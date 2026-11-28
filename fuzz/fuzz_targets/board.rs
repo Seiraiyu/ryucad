@@ -136,7 +136,13 @@ fuzz_target!(|data: &[u8]| {
     const LAYERS: [&str; 8] = ["top", "bottom", "in1", "in2", "in3", "in4", "in7", "in30"];
     for i in 0..5 {
         if b.next() % 4 != 0 {
-            let rot = if b.next() % 2 == 0 { (b.next() as i64 % 4) * 90_000 } else { b.next() as i64 * 1_409 };
+            // Now and then at the ends of the range (7.F's review, round 3).
+            let rot = match b.next() % 8 {
+                0 => i64::MIN,
+                1 => i64::MAX,
+                2..=4 => (b.next() as i64 % 4) * 90_000,
+                _ => b.next() as i64 * 1_409,
+            };
             let mut pl = json!({"at": [b.coord(), b.coord()], "rotation_mdeg": rot});
             if b.next() % 3 == 0 {
                 pl["side"] = json!("bottom");

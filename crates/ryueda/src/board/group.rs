@@ -46,7 +46,9 @@ pub fn moved(pl: &Placement, m: &Move, c: Point) -> Placement {
             };
             let q = turn.point(Point::new(pl.at[0] - c.x, pl.at[1] - c.y));
             out.at = [q.x, q.y];
-            out.rotation_mdeg = (pl.rotation_mdeg + a).rem_euclid(360_000);
+            // Each within a turn first: a file's rotation may be any i64.
+            out.rotation_mdeg =
+                (pl.rotation_mdeg.rem_euclid(360_000) + a.rem_euclid(360_000)).rem_euclid(360_000);
         }
         Move::Flip => {
             out.at = [2 * c.x - pl.at[0], pl.at[1]];
@@ -54,7 +56,7 @@ pub fn moved(pl: &Placement, m: &Move, c: Point) -> Placement {
                 PlacementSide::Top => PlacementSide::Bottom,
                 PlacementSide::Bottom => PlacementSide::Top,
             };
-            out.rotation_mdeg = (-pl.rotation_mdeg).rem_euclid(360_000);
+            out.rotation_mdeg = (-pl.rotation_mdeg.rem_euclid(360_000)).rem_euclid(360_000);
         }
     }
     out
