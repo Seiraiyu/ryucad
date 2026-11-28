@@ -810,17 +810,17 @@ fn naming(cat: &Catalogue, of: &crate::id::ProjectId, doc: &Id) -> Vec<Value> {
 /// at the commit that made it official: `{item, number, release, state,
 /// commit}`. None outside a repository.
 fn released(
-    s: &mut Session,
+    history: Result<(ryu_git::Repo<crate::Plm>, ryupdm::history::Releases)>,
+    files: &ryu_session::fresh::Files,
     of: &crate::id::ProjectId,
     doc: &Id,
     problems: &mut Vec<Value>,
     shown: &str,
 ) -> Vec<Value> {
-    let Ok((repo, releases)) = crate::release::history(s) else {
+    let Ok((repo, releases)) = history else {
         return Vec::new();
     };
-    let config =
-        ryupdm::config::Config::read_in(&s.snapshot(), crate::catalogue::NAME).unwrap_or_default();
+    let config = ryupdm::config::Config::read_in(files, crate::catalogue::NAME).unwrap_or_default();
     let mut at: std::collections::BTreeMap<String, Option<Catalogue>> = Default::default();
     let mut out = Vec::new();
     for (part, labels) in ryupdm::deps::parts::released(&releases, config.revisions) {
@@ -872,13 +872,21 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
     let mut working = tag(naming(&cat, &of, &id), &of, &here);
     let mut released_rows = Vec::new();
     if !ask.working {
-        let r = released(session, &of, &id, &mut problems, &here);
+        let r = released(
+            crate::release::history(session),
+            &session.snapshot(),
+            &of,
+            &id,
+            &mut problems,
+            &here,
+        );
         released_rows.extend(tag(r, &of, &here));
     }
     let folders = crate::where_used::folders(session.root(), ask.within, ask.no_dependents);
     let mut searched = Vec::new();
-    // Other checkouts opened and searched on threads, eight at a time, as
-    // items' where-used does (design 937's bar); the answer keeps the
+    // Other checkouts read once, with no session to keep fresh, and
+    // searched from one queue of up to eight threads, as items'
+    // where-used does (design 937's bar, #1044); the answer keeps the
     // folders' order.
     type Found = (
         String,
@@ -886,50 +894,41 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         Vec<Value>,
     );
     let others = crate::numbers::others(session.root(), &folders);
-    let mut results: Vec<Found> = Vec::with_capacity(others.len());
-    for wave in others.chunks(8) {
-        results.extend(std::thread::scope(|s| {
-            let handles: Vec<_> = wave
-                .iter()
-                .map(|dir| {
-                    let (of, id, working_only) = (&of, &id, ask.working);
-                    s.spawn(move || -> Found {
-                        let shown = dir.display().to_string();
-                        let mut problems = Vec::new();
-                        let mut s = match Session::open(dir) {
-                            Ok(s) => s,
-                            Err(e) => {
-                                return (
-                                    shown.clone(),
-                                    Err(json!(e.with("folder", &shown))),
-                                    problems,
-                                );
-                            }
-                        };
-                        let c = s.catalogue().clone();
-                        if c.manifest.project == *of {
-                            return (shown, Ok(None), problems);
-                        }
-                        let w = naming(&c, of, id);
-                        let r = if working_only {
-                            Vec::new()
-                        } else {
-                            released(&mut s, of, id, &mut problems, &shown)
-                        };
-                        (
-                            shown,
-                            Ok(Some((c.manifest.project.clone(), w, r))),
-                            problems,
-                        )
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("a where-used thread doesn't panic"))
-                .collect::<Vec<Found>>()
-        }));
-    }
+    let results: Vec<Found> = crate::where_used::each_of(&others, |dir| -> Found {
+        let shown = dir.display().to_string();
+        let mut problems = Vec::new();
+        let (files, c) = match crate::session::read_once(dir) {
+            Ok(x) => x,
+            Err(e) => {
+                return (
+                    shown.clone(),
+                    Err(json!(e.with("folder", &shown))),
+                    problems,
+                );
+            }
+        };
+        if c.manifest.project == of {
+            return (shown, Ok(None), problems);
+        }
+        let w = naming(&c, &of, &id);
+        let r = if ask.working {
+            Vec::new()
+        } else {
+            released(
+                crate::release::history_in(dir, &files),
+                &files,
+                &of,
+                &id,
+                &mut problems,
+                &shown,
+            )
+        };
+        (
+            shown,
+            Ok(Some((c.manifest.project.clone(), w, r))),
+            problems,
+        )
+    });
     for (shown, r, mut p) in results {
         problems.append(&mut p);
         match r {
