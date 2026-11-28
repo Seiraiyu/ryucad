@@ -187,6 +187,40 @@ type Searched = (
     Vec<Value>,
 );
 
+/// `f` of each of `dirs`, on up to eight threads each taking the next
+/// folder as it finishes (so at most eight catalogues are held at once and
+/// none waits for a wave, #1044), the results in `dirs`' order.
+pub(crate) fn each_of<T: Send>(dirs: &[PathBuf], f: impl Fn(&Path) -> T + Sync) -> Vec<T> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found: Vec<(usize, T)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..dirs.len().min(8))
+            .map(|_| {
+                let (next, f) = (&next, &f);
+                s.spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(dir) = dirs.get(k) else {
+                            break;
+                        };
+                        done.push((k, f(dir)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("a where-used thread doesn't panic"))
+            .collect()
+    });
+    let mut slots: Vec<Option<T>> = std::iter::repeat_with(|| None).take(dirs.len()).collect();
+    for (k, r) in found {
+        slots[k] = Some(r);
+    }
+    slots.into_iter().flatten().collect()
+}
+
 /// One other checkout searched: read once, its working rows and, unless
 /// `working_only`, its official releases' rows.
 fn search(
@@ -286,36 +320,9 @@ pub fn answer(session: &mut Session, ask: &Ask) -> Result<Value> {
     // catalogues are held at once and none waits for a wave (design 734's
     // bar: ten checkouts of 10,000 items in a second; #1044). The answer
     // keeps the folders' order.
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<Option<Searched>> = Vec::with_capacity(others.len());
-    results.resize_with(others.len(), || None);
-    let found: Vec<(usize, Searched)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..others.len().min(8))
-            .map(|_| {
-                let (t, folders, working_only, scans, next, others) =
-                    (&t, &folders, ask.working, &scans, &next, &others);
-                s.spawn(move || {
-                    let mut done = Vec::new();
-                    loop {
-                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(dir) = others.get(k) else {
-                            break;
-                        };
-                        done.push((k, search(dir, t, folders, working_only, scans)));
-                    }
-                    done
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("a where-used thread doesn't panic"))
-            .collect()
+    let results = each_of(&others, |dir| {
+        search(dir, &t, &folders, ask.working, &scans)
     });
-    for (k, r) in found {
-        results[k] = Some(r);
-    }
-    let results = results.into_iter().flatten();
     for (shown, r, mut p) in results {
         problems.append(&mut p);
         match r {
