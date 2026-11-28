@@ -26,6 +26,10 @@ on:
         options:
           - cpp-v3-runner-1
           - arc-runner-x86
+          - macos-latest
+      filter:
+        description: Only the tests whose names hold this (scratch branch)
+        default: ""
 
 permissions:
   contents: read
@@ -39,6 +43,7 @@ jobs:
       TEST: ${{ inputs.test }}
       BARS: ${{ inputs.bars }}
       RUNS: ${{ inputs.runs }}
+      FILTER: ${{ inputs.filter }}
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -54,8 +59,8 @@ jobs:
       - name: Bars
         run: |
           lscpu | grep 'Model name' || true
-          nproc
+          nproc 2>/dev/null || sysctl -n hw.ncpu machdep.cpu.brand_string
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k: $(uptime)"
-            env "$BARS=1" cargo test -p "$CRATE" --release --test "$TEST" -- --nocapture --test-threads=1 || echo "== run $k FAILED"
+            env "$BARS=1" cargo test -p "$CRATE" --release --test "$TEST" $FILTER -- --nocapture --test-threads=1 || echo "== run $k FAILED"
           done
