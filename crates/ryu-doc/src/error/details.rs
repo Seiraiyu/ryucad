@@ -605,6 +605,10 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("keeps", Arr, "What the keepout keeps out."),
     ],
+    SilkRefOverlap => [
+        key("layer", Str, "The silk layer the two designators overlap on."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+    ],
     BoardContourInvalid => [],
     PourEmpty => [
         key("net", Str, "The pour's net."),
@@ -1137,6 +1141,7 @@ mod tests {
             Code::BoardLayerNotFound,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
+            Code::SilkRefOverlap,
             Code::ImportConflict,
             Code::ImportMissing,
             Code::ImportMappingInvalid,
