@@ -1230,6 +1230,7 @@ const SCOPED: &[Code] = &[
     Code::DrcCourtyardOpen,
     Code::DrcCourtyardOverlap,
     Code::DrcKeepout,
+    Code::SilkRefOverlap,
 ];
 
 impl BoardCheck {
@@ -1746,6 +1747,11 @@ mod tests {
             )
             .courtyard("r1", (5 * MM, 5 * MM), (2 * MM, 2 * MM), false)
             .courtyard("r2", (6 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        s.designator("r1", (5 * MM, 8 * MM), "silk.top").designator(
+            "r2",
+            (5 * MM + 500 * UM, 8 * MM),
+            "silk.top",
+        );
         let rules = Rules::plain(&preset::JLC_2L);
         let c = connect::connect("b", &s);
         type Judge<'a> = Box<dyn Fn(Scope) -> Vec<Finding> + 'a>;
@@ -1764,6 +1770,7 @@ mod tests {
                 Box::new(|sc| hole_clearance(&c, &s, &rules, sc)),
             ),
             ("courtyards", Box::new(|sc| courtyards(&s, "b", &rules, sc))),
+            ("designators", Box::new(|sc| designators(&s, "b", sc))),
         ];
         for (name, rule) in &judged {
             let all = rule(Scope::All);
