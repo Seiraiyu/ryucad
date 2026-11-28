@@ -83,6 +83,19 @@ pub struct Margins {
     pub zone_connect: Option<ZoneConnect>,
 }
 
+/// Whether an angle is within one turn either way, `-360°` to `360°`:
+/// what every rotation and angle in a footprint, symbol, placement or
+/// board drawing must be (7.F's review, round 3: a pad at i64::MIN
+/// overflowed when a board placed it).
+pub fn within_a_turn(mdeg: i64) -> bool {
+    (-360_000..=360_000).contains(&mdeg)
+}
+
+/// A fault for an angle outside one turn, at `pointer`.
+pub(crate) fn turn_fault(code: Code, pointer: &str) -> Fault {
+    Fault::error(code, "an angle outside one turn (-360 to 360 degrees)").with("pointer", pointer)
+}
+
 /// Every length margins hold (7.F's review: each is judged against the
 /// range, so no shape built from it overflows).
 fn margin_lengths(m: &Margins) -> Vec<i64> {
@@ -641,6 +654,34 @@ impl Footprint {
                 );
             }
             layers(&p.layers, &format!("{ptr}/layers"), &mut out);
+            if !within_a_turn(p.rotation_mdeg) {
+                out.push(turn_fault(
+                    Code::LibraryOutOfRange,
+                    &format!("{ptr}/rotation_mdeg"),
+                ));
+            }
+            if let PadShape::Custom { primitives, .. } = &p.shape {
+                for (k, x) in primitives.iter().enumerate() {
+                    if let Shape::Text { rotation_mdeg, .. } = x
+                        && !within_a_turn(*rotation_mdeg)
+                    {
+                        out.push(turn_fault(
+                            Code::LibraryOutOfRange,
+                            &format!("{ptr}/shape/primitives/{k}/rotation_mdeg"),
+                        ));
+                    }
+                }
+            }
+            if p.thermal
+                .as_ref()
+                .and_then(|t| t.angle_mdeg)
+                .is_some_and(|a| !within_a_turn(a))
+            {
+                out.push(turn_fault(
+                    Code::LibraryOutOfRange,
+                    &format!("{ptr}/thermal/angle_mdeg"),
+                ));
+            }
             if out_of_range {
                 out.push(
                     Fault::error(
@@ -662,6 +703,14 @@ impl Footprint {
                 );
             }
             layers(std::slice::from_ref(&g.layer), &ptr, &mut out);
+            if let Shape::Text { rotation_mdeg, .. } = &g.shape
+                && !within_a_turn(*rotation_mdeg)
+            {
+                out.push(turn_fault(
+                    Code::LibraryOutOfRange,
+                    &format!("{ptr}/rotation_mdeg"),
+                ));
+            }
             if out_of_range {
                 out.push(
                     Fault::error(
@@ -708,6 +757,12 @@ impl Footprint {
                 || far(f.size_nm[0])
                 || far(f.size_nm[1])
                 || far(f.thickness_nm);
+            if !within_a_turn(f.rotation_mdeg) {
+                out.push(turn_fault(
+                    Code::LibraryOutOfRange,
+                    &format!("{ptr}/rotation_mdeg"),
+                ));
+            }
             if f.size_nm[0] <= 0 || f.size_nm[1] <= 0 || f.thickness_nm < 0 {
                 out.push(
                     Fault::error(
@@ -725,6 +780,14 @@ impl Footprint {
                     )
                     .with("pointer", &ptr),
                 );
+            }
+        }
+        for (i, m) in self.models.iter().enumerate() {
+            if !m.rotation_mdeg.iter().all(|a| within_a_turn(*a)) {
+                out.push(turn_fault(
+                    Code::LibraryOutOfRange,
+                    &format!("/models/{i}/rotation_mdeg"),
+                ));
             }
         }
         if margin_lengths(&self.margins).into_iter().any(far) {
@@ -962,5 +1025,39 @@ pub(crate) mod tests {
         ] {
             assert!(at.iter().any(|a| a == ptr), "{ptr}: {at:?}");
         }
+    }
+
+    /// Rotations outside one turn are out of range (7.F's review, round 3:
+    /// a pad at i64::MIN overflowed when a board placed it).
+    #[test]
+    fn rotations_outside_one_turn_are_out_of_range() {
+        let mut f = r0402();
+        assert!(f.check().iter().all(|x| !x.is_error()));
+        f.pads
+            .get_mut(&Id::parse("p1", "pad").unwrap())
+            .unwrap()
+            .rotation_mdeg = i64::MIN;
+        f.fields.reference.as_mut().unwrap().rotation_mdeg = 360_001;
+        f.models[0].rotation_mdeg = [0, 0, i64::MAX];
+        let at: Vec<String> = f
+            .check()
+            .iter()
+            .filter(|x| x.error.code == Code::LibraryOutOfRange)
+            .filter_map(|x| x.error.details["pointer"].as_str().map(str::to_owned))
+            .collect();
+        for ptr in [
+            "/pads/p1/rotation_mdeg",
+            "/fields/reference/rotation_mdeg",
+            "/models/0/rotation_mdeg",
+        ] {
+            assert!(at.iter().any(|a| a == ptr), "{ptr}: {at:?}");
+        }
+        // A whole turn either way is still in range.
+        let mut f = r0402();
+        f.pads
+            .get_mut(&Id::parse("p1", "pad").unwrap())
+            .unwrap()
+            .rotation_mdeg = -360_000;
+        assert!(f.check().iter().all(|x| !x.is_error()));
     }
 }

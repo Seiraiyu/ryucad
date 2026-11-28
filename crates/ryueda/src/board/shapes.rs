@@ -433,14 +433,20 @@ fn one(
             number: p.number.clone(),
             pad: names[&id.to_string()].clone(),
             at,
-            rotation_mdeg: i64::from(
-                Mdeg::new(if flipped {
-                    i64::from(place.rot.get()) - p.rotation_mdeg
-                } else {
-                    p.rotation_mdeg + i64::from(place.rot.get())
-                })
-                .get(),
-            ),
+            // Both within a turn before they are combined: a file's pad
+            // rotation may be any i64 (7.F's review, round 3).
+            rotation_mdeg: {
+                let pad_rot = i64::from(Mdeg::new(p.rotation_mdeg).get());
+                let place_rot = i64::from(place.rot.get());
+                i64::from(
+                    Mdeg::new(if flipped {
+                        place_rot - pad_rot
+                    } else {
+                        pad_rot + place_rot
+                    })
+                    .get(),
+                )
+            },
             size: p.size,
             top,
             bottom,
@@ -1562,5 +1568,55 @@ pub(crate) mod tests {
         assert!(s.layers["copper.top"].len() == 2 && s.layers.contains_key("courtyard.top"));
         assert_eq!(s.courtyards.len(), 1);
         assert!(s.notices.is_empty(), "{:?}", s.notices);
+    }
+
+    /// A pad's rotation at either end of the range, which a footprint's
+    /// check refuses but a file may still hold, is reduced before a board
+    /// adds its placement's (7.F's review, round 3).
+    #[test]
+    fn a_pad_rotation_at_the_ends_of_the_range_is_placed_safely() {
+        for (r, mirror, place_rot) in [(i64::MIN, true, 0), (i64::MAX, false, 90_000)] {
+            let mut f = crate::footprint::tests::r0402();
+            f.pads
+                .get_mut(&crate::id::Id::parse("p1", "pad").unwrap())
+                .unwrap()
+                .rotation_mdeg = r;
+            let o = Occ {
+                reference: "u1".into(),
+                refdes: Some("U1".into()),
+                value: None,
+                footprint_ref: None,
+                footprint: Some(&f),
+                footprint_error: None,
+                nets: BTreeMap::new(),
+                dnp: false,
+            };
+            let place = Place {
+                at: Point::ORIGIN,
+                rot: Mdeg::new(place_rot),
+                mirror,
+                scale: None,
+            };
+            let one = one(
+                "b",
+                &o,
+                &f,
+                place,
+                preset::DEFAULT,
+                2,
+                &super::super::file::PartFields::default(),
+            );
+            let pad = one.pads.iter().find(|p| p.pad == "1").unwrap();
+            let reduced = i64::from(Mdeg::new(r).get());
+            let expect = i64::from(
+                Mdeg::new(if mirror {
+                    place_rot - reduced
+                } else {
+                    reduced + place_rot
+                })
+                .get(),
+            );
+            assert_eq!(pad.rotation_mdeg, expect, "{r}");
+        }
     }
 }

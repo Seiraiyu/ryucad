@@ -347,6 +347,14 @@ impl Symbol {
         }
         for (id, g) in &self.graphics {
             let ptr = format!("/graphics/{id}");
+            if let Graphic::Text { rotation_mdeg, .. } = g
+                && !crate::footprint::within_a_turn(*rotation_mdeg)
+            {
+                out.push(crate::footprint::turn_fault(
+                    Code::LibraryOutOfRange,
+                    &format!("{ptr}/rotation_mdeg"),
+                ));
+            }
             if !in_range(g.unit()) {
                 out.push(at(format!("{ptr}/unit"))(Fault::error(
                     Code::LibraryUnitInvalid,
@@ -616,5 +624,28 @@ pub(crate) mod tests {
         assert_eq!(cross([min, min], [0, max], [max, 0]), -1);
         assert_eq!(cross([min, min], [0, 0], [max, max]), 0);
         assert_eq!(cross([0, 0], [2, 0], [1, 1]), 1);
+    }
+
+    /// A text's rotation outside one turn is out of range (7.F's review,
+    /// round 3).
+    #[test]
+    fn a_text_rotation_outside_one_turn_is_out_of_range() {
+        let mut s = resistor();
+        s.graphics.insert(
+            Id::parse("t1", "graphic").unwrap(),
+            Graphic::Text {
+                text: "R".into(),
+                at: [0, 0],
+                size_nm: 1_270_000,
+                rotation_mdeg: i64::MIN,
+                unit: None,
+            },
+        );
+        let f = s.check();
+        assert!(
+            f.iter().any(|x| x.error.code == Code::LibraryOutOfRange
+                && x.error.details["pointer"] == "/graphics/t1/rotation_mdeg"),
+            "{f:?}"
+        );
     }
 }

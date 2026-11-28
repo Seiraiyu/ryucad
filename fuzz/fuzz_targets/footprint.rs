@@ -40,6 +40,19 @@ impl Bytes<'_> {
         }
     }
 
+    /// An angle: mostly within a turn, sometimes just past one or at the
+    /// ends of the range (7.F's review, round 3: a pad rotation at
+    /// i64::MIN overflowed when a board placed it).
+    fn angle(&mut self) -> Value {
+        match self.next() % 8 {
+            0 => json!(i64::MAX),
+            1 => json!(i64::MIN),
+            2 => json!(360_000),
+            3 => json!(-360_001),
+            _ => json!(self.next() as i64 * 1_409),
+        }
+    }
+
     fn point(&mut self) -> Value {
         json!([self.len(), self.len()])
     }
@@ -70,9 +83,12 @@ fn op(b: &mut Bytes) -> Value {
             if b.next() % 3 == 0 {
                 v["drill"] = json!({"shape": "round", "diameter": b.len()});
             }
+            if b.next() % 2 == 0 {
+                v["rotation"] = b.angle();
+            }
             v
         }
-        1 => json!({"op": "set", "pad": id(b, "p"), "size": [b.len(), b.len()], "rotation": b.next() as i64 * 1_409}),
+        1 => json!({"op": "set", "pad": id(b, "p"), "size": [b.len(), b.len()], "rotation": b.angle()}),
         2 => json!({"op": "move", "pad": id(b, "p"), "by": b.point()}),
         3 => json!({"op": "remove", "pad": id(b, "p")}),
         4 => {
@@ -83,7 +99,7 @@ fn op(b: &mut Bytes) -> Value {
                 "circle" => { v["center"] = b.point(); v["radius"] = b.len(); }
                 "polygon" => v["points"] = json!((0..b.next() % 6).map(|_| b.point()).collect::<Vec<_>>()),
                 "arc" => { v["start"] = b.point(); v["mid"] = b.point(); v["end"] = b.point(); }
-                _ => { v["text"] = json!("R"); v["at"] = b.point(); v["size"] = json!([b.len(), b.len()]); }
+                _ => { v["text"] = json!("R"); v["at"] = b.point(); v["size"] = json!([b.len(), b.len()]); v["rotation"] = b.angle(); }
             }
             v
         }
@@ -94,7 +110,7 @@ fn op(b: &mut Bytes) -> Value {
             "keeps": ["tracks"], "layers": [b.pick(&LAYERS)]}),
         8 => json!({"op": "remove", "keepout": id(b, "k")}),
         9 => json!({"op": b.pick(&["add", "set"]), "field": b.pick(&["reference", "value", "colour"]),
-            "layer": b.pick(&LAYERS), "at": b.point(), "size": [b.len(), b.len()]}),
+            "layer": b.pick(&LAYERS), "at": b.point(), "size": [b.len(), b.len()], "rotation": b.angle()}),
         10 => json!({"op": "remove", "field": b.pick(&["reference", "value"])}),
         _ => json!({"op": b.pick(&["add", "explode"]), "model": Value::Null, "path": "library/models/x.step"}),
     }
@@ -125,7 +141,7 @@ fn symbol_op(b: &mut Bytes) -> Value {
                 "arc" => { v["start"] = b.point(); v["mid"] = b.point(); v["end"] = b.point(); }
                 "polyline" => v["points"] = json!((0..b.next() % 5).map(|_| b.point()).collect::<Vec<_>>()),
                 "bezier" => v["points"] = json!((0..4).map(|_| b.point()).collect::<Vec<_>>()),
-                _ => { v["text"] = json!("A"); v["at"] = b.point(); v["size"] = b.len(); }
+                _ => { v["text"] = json!("A"); v["at"] = b.point(); v["size"] = b.len(); v["rotation"] = b.angle(); }
             }
             v
         }
@@ -146,7 +162,12 @@ fuzz_target!(|data: &[u8]| {
         Ok(_) => {
             // As ryueda does: a footprint failing its own checks is never
             // drawn or linted (the lint returns nothing for it).
-            let faulty = f.check().iter().any(|x| x.is_error());
+            // A rotation past a turn is drawn anyway: board shapes reduce
+            // every rotation first, whatever a file holds.
+            let faulty = f.check().iter().any(|x| {
+                x.is_error()
+                    && !x.error.details["pointer"].as_str().is_some_and(|p| p.ends_with("rotation_mdeg"))
+            });
             let _ = ryueda::fplint::lint(&f);
             if !faulty {
                 let _ = ryueda::board::shapes::footprint_alone(&f);

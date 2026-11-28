@@ -6988,3 +6988,73 @@ fn a_usb_c_receptacles_stacked_lands_dont_fail_lib_check() {
         "{c}"
     );
 }
+
+/// A footprint whose pad rotation is past a turn (written by hand: the
+/// commands refuse one) leaves a project usable when a board places it
+/// on either side (7.F's review, round 3: it overflowed in board shapes,
+/// and every later request on the project panicked).
+#[test]
+fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // The commands refuse it.
+    p.fails(
+        &[
+            "footprint",
+            "edit",
+            "r_0402",
+            "--ops",
+            r#"[{"op": "set", "pad": "p1", "rotation": -9223372036854775808}]"#,
+        ],
+        "library_out_of_range",
+        1,
+    );
+    // A file may still hold it.
+    for top in [&p.direct, &p.daemon] {
+        let path = top.join("board/library/footprints/r_0402.json");
+        let mut v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        v["pads"]["p1"]["rotation_mdeg"] = json!(i64::MIN);
+        v["pads"]["p2"]["rotation_mdeg"] = json!(i64::MAX);
+        fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+    }
+    let shown = p.ok(&["footprint", "show", "r_0402"]);
+    assert!(
+        shown["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "library_out_of_range"),
+        "{shown}"
+    );
+    // The board still shows, checks and places it, on the bottom and on
+    // top turned.
+    p.ok(&["board", "show", id]);
+    p.ok(&[
+        "board", "place", id, "R1", "--at", "3,3", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "R2",
+        "--at",
+        "6,3",
+        "--rotation",
+        "90",
+    ]);
+    p.ok(&["board", "show", id, "--pads"]);
+    let _ = p.run_in(&p.direct, "board", &["board", "drc", id]);
+    // And the footprint is repaired by command.
+    let fixed = p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "set", "pad": "p1", "rotation": 0}, {"op": "set", "pad": "p2", "rotation": 0}]"#,
+    ]);
+    assert_eq!(fixed["faults"], json!([]), "{fixed}");
+}

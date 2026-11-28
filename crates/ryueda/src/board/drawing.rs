@@ -38,6 +38,14 @@ pub fn judge(g: &Graphic) -> Vec<Fault> {
             .with("pointer", "/layer"),
         );
     }
+    if let Drawn::Text { rotation_mdeg, .. } = &g.shape
+        && !crate::footprint::within_a_turn(*rotation_mdeg)
+    {
+        out.push(crate::footprint::turn_fault(
+            Code::BoardOutOfRange,
+            "/rotation_mdeg",
+        ));
+    }
     if let Some(why) = crate::footprint::undrawable(&g.shape) {
         out.push(
             Fault::error(
@@ -68,8 +76,9 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             let at0 = super::text::centred(text, [0, 0], 0, *size_nm, *thickness_nm).ok()?;
             let place = Place {
                 at: Point::new(at[0], at[1]),
+                // Reduced before it is negated: a file's may be i64::MIN.
                 rot: Mdeg::new(if bottom {
-                    -rotation_mdeg
+                    -i64::from(Mdeg::new(*rotation_mdeg).get())
                 } else {
                     *rotation_mdeg
                 }),
