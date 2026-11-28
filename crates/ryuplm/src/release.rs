@@ -8,6 +8,7 @@ use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
 use crate::write::{Writes, commit};
+use ryu_session::fresh::Files;
 use ryupdm::config::Config;
 use ryupdm::history::Releases;
 use ryupdm::product::Product;
@@ -29,6 +30,16 @@ pub fn history(session: &mut Session) -> Result<(Repo, Releases)> {
     }
     let releases = Releases::read(repo.gix(), repo.prefix(), &config)?;
     session.pdm = Some((key, releases.clone()));
+    Ok((repo, releases))
+}
+
+/// [`history`] of the catalogue at `root` whose files are `files`, read
+/// once with no session to cache it in (where-used's other checkouts,
+/// #1044).
+pub fn history_in(root: &std::path::Path, files: &Files) -> Result<(Repo, Releases)> {
+    let repo: Repo = ryu_git::repo::repo(root)?;
+    let config = Config::read_in(files, NAME)?;
+    let releases = Releases::read(repo.gix(), repo.prefix(), &config)?;
     Ok((repo, releases))
 }
 
