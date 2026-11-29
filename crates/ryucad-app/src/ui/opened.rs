@@ -85,7 +85,7 @@ pub fn elsewhere(exe: &Path, dir: &Path) {
 }
 
 /// On macOS, takes the desktop's open requests: the `kAEOpenDocuments`
-/// Apple event, handled from as AppKit finishes launching (before it hands
+/// Apple event, handled from the moment AppKit finishes launching (before it hands
 /// over the folders a launch by Open With was for), as Apple's
 /// NSAppleEventManager documents. Call before the event loop starts.
 /// winit's application delegate is its own and is left alone.
