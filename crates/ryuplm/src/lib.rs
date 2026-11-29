@@ -30,6 +30,8 @@ pub mod docstore;
 pub mod document;
 pub mod documents;
 pub mod drivers;
+pub mod eco;
+pub mod ecos;
 pub mod fault;
 pub mod ids;
 pub mod import;
