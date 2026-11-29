@@ -344,8 +344,8 @@ pub fn remove(session: &mut Session, eco: &str, expected: Option<&str>) -> Resul
 }
 
 /// `eco.show`: [`shown`], each entry with its part's number and name (or
-/// `missing: true`), the ECO's own faults, and (Task 23) its impact
-/// counts.
+/// `missing: true`), and the ECO's own faults. Not its impact: that reads
+/// other checkouts, and is `eco impact`'s.
 pub fn show(session: &mut Session, eco: &str) -> Result<Value> {
     let id = session.catalogue().find_eco(eco)?;
     let mut v = shown(session, &id);
@@ -800,9 +800,90 @@ pub fn affect_uncovered(
     affect(session, eco, &here, d, expected)
 }
 
-/// What an ECO's change reaches (Task 23).
-pub fn impact(_: &mut Session, _: &str, _: &[String], _: bool) -> Result<Value> {
-    Err(Error::new(Code::Internal, "not yet"))
+/// `eco.impact`: for each part the ECO affects, where it is used (an item:
+/// `where-used`'s working and released rows; a document: `document
+/// where-used`'s items), each parent row with whether that parent has an
+/// official release here. Information only: no finding.
+pub fn impact(
+    session: &mut Session,
+    eco: &str,
+    within: &[String],
+    no_dependents: bool,
+) -> Result<Value> {
+    let id = session.catalogue().find_eco(eco)?;
+    let e = session.catalogue().ecos[&id].clone();
+    let releases = crate::release::releases_or_none(session);
+    let released: std::collections::BTreeSet<Id> = releases
+        .official
+        .keys()
+        .filter_map(|p| ryupdm::history::record_at(p).map(|(id, _, _)| id))
+        .collect();
+    let project = json!(session.catalogue().manifest.project);
+    let mark = |rows: &Value| -> Value {
+        let mut rows = rows.clone();
+        if let Some(a) = rows.as_array_mut() {
+            for r in a {
+                let own = r["catalogue"] == project;
+                let rid = r["item"].as_str().and_then(|s| Id::parse(s, "item").ok());
+                if own && let Some(rid) = rid {
+                    r["released"] = json!(released.contains(&rid));
+                }
+            }
+        }
+        rows
+    };
+    let mut out = Vec::new();
+    let mut parents = std::collections::BTreeSet::new();
+    for a in &e.affected {
+        let p = a.part().to_string();
+        let v = match a {
+            Affected::Item { .. } if session.catalogue().items.contains_key(a.part()) => {
+                let ask = crate::where_used::Ask {
+                    item: &p,
+                    within,
+                    no_dependents,
+                    working: false,
+                };
+                crate::where_used::answer(session, &ask)?
+            }
+            Affected::Document { .. } if session.catalogue().documents.contains_key(a.part()) => {
+                let ask = crate::documents::Ask {
+                    document: &p,
+                    within,
+                    no_dependents,
+                    working: false,
+                };
+                crate::documents::where_used(session, &ask)?
+            }
+            _ => {
+                out.push(json!({"part": p, "missing": true}));
+                continue;
+            }
+        };
+        for r in v["working"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(v["released"].as_array().into_iter().flatten())
+        {
+            parents.insert(format!(
+                "{}:{}",
+                r["catalogue"].as_str().unwrap_or(""),
+                r["item"].as_str().unwrap_or("")
+            ));
+        }
+        out.push(json!({
+            "part": p,
+            "kind": if matches!(a, Affected::Document { .. }) { "document" } else { "item" },
+            "number": v["number"],
+            "working": mark(&v["working"]),
+            "released": mark(&v["released"]),
+            "problems": v["problems"],
+        }));
+    }
+    Ok(
+        json!({"schema": crate::OUTPUT_SCHEMA, "eco": id, "number": e.number, "affected": out, "parents": parents.len()}),
+    )
 }
 
 #[cfg(test)]
@@ -1117,5 +1198,50 @@ pub(crate) mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].error.code, Code::EcoAffectedMissing);
         assert!(!found[0].is_error());
+    }
+
+    #[test]
+    fn impact_is_where_what_it_affects_is_used() {
+        let (_d, mut s) = session();
+        let a1 = s.catalogue().find("A-1").unwrap();
+        crate::bom::add(
+            &mut s,
+            "A-2",
+            crate::bom::LineFields {
+                child: Some(a1.to_string()),
+                quantity: Some("2".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let id = create(
+            &mut s,
+            New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let d = Dispositions {
+            stock: Some("scrap".into()),
+            wip: Some("scrap".into()),
+            field: Some("use_as_is".into()),
+            effectivity: Some("immediate".into()),
+            notes: None,
+        };
+        affect(&mut s, &id, &["A-1".into()], &d, None).unwrap();
+        let v = impact(&mut s, &id, &[], true).unwrap();
+        assert_eq!(v["schema"], 1);
+        let parents = &v["affected"][0]["working"];
+        assert_eq!(parents[0]["number"], "A-2");
+        assert_eq!(parents[0]["via"], "own");
+        assert_eq!(v["parents"], 1);
     }
 }
