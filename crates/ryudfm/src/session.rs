@@ -12,7 +12,7 @@
 
 use crate::codes;
 use crate::error::{Code, Error, Result};
-use crate::project::{MANIFEST, Project};
+use crate::project::{BOARDS, GITATTRIBUTES, MANIFEST, Project};
 use crate::source::relative;
 use ryu_board::model::Board;
 use ryu_session::fresh::{Files, Stamps};
@@ -41,6 +41,47 @@ fn listed(root: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
         .into_iter()
         .map(|(rel, m)| (path_of(root, &rel), m))
         .collect()
+}
+
+/// The files directly in a project's folder that a session reads.
+const ROOT: [&str; 2] = [MANIFEST, GITATTRIBUTES];
+
+/// Whether `rel` (relative, with `/`) has the shape of a file
+/// [`Project::tracked`] lists, given a manifest: the manifest,
+/// `.gitattributes`, or any file under `boards/` at any depth (a board's
+/// file and its input, an archive or a folder's files).
+pub fn tracks(rel: &str) -> bool {
+    let p: Vec<&str> = rel.split('/').collect();
+    if p.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    match p.as_slice() {
+        [f] => ROOT.contains(f),
+        [b, _, ..] => *b == BOARDS,
+        _ => false,
+    }
+}
+
+/// What a project's session tracks, for the daemon's file events (ryucad
+/// 34.B): [`Project::tracked`]'s files, [`tracks`]'s shapes, the root
+/// files read through their links, and events kept for the root files
+/// and anything under `boards/`. Inputs are committed inside the
+/// project, so nothing is read from outside it.
+impl ryu_session::fresh::Tracked for crate::Dfm {
+    const NAME: &'static str = <crate::Dfm as ryu_session::Product>::NAME;
+    const ROOT_FILES: &'static [&'static str] = &ROOT;
+
+    fn listed(root: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        Ok(listed(root))
+    }
+
+    fn tracks(rel: &str) -> bool {
+        tracks(rel)
+    }
+
+    fn keep(rel: &str) -> bool {
+        ROOT.contains(&rel) || rel.split('/').next() == Some(BOARDS)
+    }
 }
 
 fn load(root: &Path, stamps: &Stamps) -> Result<Project> {
@@ -206,6 +247,64 @@ mod tests {
     use super::*;
     use crate::project::{BOARD_FILE, BoardFile, Format, InputRef, Manifest, SourceInfo};
     use crate::source::write_atomic;
+
+    /// A project holding every kind of file a session lists and some it
+    /// doesn't: `.gitattributes` linked from outside (Unix), an archive
+    /// input, a folder input, a stray file under `boards/`, and files
+    /// outside `boards/`.
+    fn every_kind(root: &Path, outside: &Path) {
+        let m = Manifest {
+            project: crate::id::ProjectId::from_bytes([1; 16]),
+            default_unit: crate::units::Unit::Mm,
+        };
+        write_atomic(&root.join(MANIFEST), m.to_text()).unwrap();
+        for (rel, text) in [
+            ("boards/a/board.json", "{}"),
+            ("boards/a/input.tgz", "tgz"),
+            ("boards/b/board.json", "{}"),
+            ("boards/b/input/odb/matrix/matrix", "m"),
+            ("boards/stray.json", "{}"),
+            ("README.md", "r"),
+            ("other/z.json", "{}"),
+        ] {
+            let p = path_of(root, rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let attributes = outside.join("gitattributes");
+        std::fs::write(&attributes, "*.json text eol=lf\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&attributes, root.join(GITATTRIBUTES)).unwrap();
+        #[cfg(not(unix))]
+        std::fs::copy(&attributes, root.join(GITATTRIBUTES)).unwrap();
+    }
+
+    #[test]
+    fn tracks_and_keep_agree_with_what_a_session_lists() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        every_kind(&root, outside.path());
+        assert_eq!(
+            ryu_session::fresh::disagreements::<crate::Dfm>(&root).unwrap(),
+            Vec::<String>::new()
+        );
+        let rels: Vec<String> = Project::tracked(&root)
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
+        for f in [
+            GITATTRIBUTES,
+            "boards/b/input/odb/matrix/matrix",
+            "boards/stray.json",
+        ] {
+            assert!(rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        }
+        for f in ["README.md", "other/z.json"] {
+            assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        }
+        assert!(tracks("boards/a/input.tgz") && !tracks("boards") && !tracks("boards//x"));
+    }
 
     #[test]
     fn removing_a_file_takes_the_folders_it_empties() {
