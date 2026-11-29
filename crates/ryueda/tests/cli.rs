@@ -8,6 +8,10 @@
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
 
@@ -2169,6 +2173,20 @@ impl Pair {
             p.write(&format!("board/{path}"), &text);
         }
         for args in breakout::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The buck (`support/buck.rs`) made ready for a board
+    /// (`support/buck_parts.rs`): footprints and the power class.
+    fn buck() -> Pair {
+        let p = Pair::projects();
+        for (path, text) in buck_parts::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in buck::script().into_iter().chain(buck_parts::script()) {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             p.ok(&args);
         }
@@ -5418,6 +5436,52 @@ fn the_breakout_board_is_clean_and_exports() {
         assert_eq!(m["left_out"], json!([]), "{m}");
         assert!(m["files"].as_array().unwrap().len() >= 14, "{m}");
     }
+}
+
+/// The buck made ready for its board (ryueda 7.G): every part has a
+/// footprint whose pads all have a pin, every pad has a net, the lint
+/// finds no unmapped pad, and +5V, +3V3, GND and PH are in `power`.
+#[test]
+fn the_buck_is_ready_for_its_board() {
+    let p = Pair::buck();
+    p.ok(&[
+        "board", "create", "Buck", "--design", "supply", "--rect", "40,30", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    let s = p.ok(&["board", "show", "b"]);
+    let occ = s["occurrences"].as_array().unwrap();
+    assert_eq!(occ.len(), 20, "{s}");
+    assert!(occ.iter().all(|o| o["footprint"].is_string()), "{s}");
+    // Every part on a grid, only to count the pads and their nets.
+    let ops: Vec<Value> = occ
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            json!({"ref": o["refdes"], "at": [format!("{}", 4 + (i % 5) * 8), format!("{}", 4 + (i / 5) * 7)]})
+        })
+        .collect();
+    p.ok(&["board", "place", "b", "--ops", &json!(ops).to_string()]);
+    let s = p.ok(&["board", "show", "b", "--pads"]);
+    let pads = s["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 46, "{s}");
+    assert!(pads.iter().all(|x| x["net"].is_string()), "{s}");
+    let check = p.ok(&["lib", "check"]);
+    assert!(
+        !check.to_string().contains("footprint_pad_unmapped"),
+        "{check}"
+    );
+    let netlist = p.ok(&["netlist", "supply"]).to_string();
+    for net in ["+5V", "+3V3", "GND", "PH"] {
+        assert!(
+            netlist.contains(&format!("\"name\":\"{net}\"")),
+            "{net}: {netlist}"
+        );
+    }
+    assert!(
+        netlist.matches("\"class\":\"power\"").count() >= 4,
+        "{netlist}"
+    );
+    p.ok(&["board", "delete", "b"]);
 }
 
 /// Boards of four copper layers from the CLI (ryueda 7.A): a stackup

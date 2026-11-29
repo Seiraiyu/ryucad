@@ -11,7 +11,7 @@ use serde_json::json;
 /// A footprint's file: `pads` as `(number, x, y, w, h)` in micrometres,
 /// SMD unless `drill` (micrometres) is given, with a courtyard round them
 /// and the reference designator on the silk above it.
-fn footprint(name: &str, pads: &[(&str, i64, i64, i64, i64)], drill: Option<i64>) -> String {
+pub fn footprint(name: &str, pads: &[(&str, i64, i64, i64, i64)], drill: Option<i64>) -> String {
     let um = 1_000;
     let mut list = serde_json::Map::new();
     for (i, (number, x, y, w, h)) in pads.iter().enumerate() {
