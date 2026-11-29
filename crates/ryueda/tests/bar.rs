@@ -51,11 +51,58 @@ fn accepted(got: Duration, want: Duration, issues: &str) {
 }
 
 fn bar(d: Duration) -> Duration {
-    if std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1") {
-        d
+    if strict() { d } else { d * 10 }
+}
+
+/// Whether this machine is set aside for measuring (`RYUEDA_BARS=1`).
+fn strict() -> bool {
+    std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1")
+}
+
+/// The round a bar over several rounds is judged on: the worst, on a
+/// machine set aside for measuring; else the median (#1200). On a shared
+/// runner one round can wait on the machine rather than on ryueda: on
+/// v0.10.0-pre.1's windows-latest one `refresh.scan` of an unchanged
+/// project took about 500 ms, where a green run's 24 took 81 ms in all.
+fn judged(rounds: &[Duration], strict: bool) -> Duration {
+    let mut r = rounds.to_vec();
+    r.sort();
+    if strict {
+        r[r.len() - 1]
     } else {
-        d * 10
+        r[r.len() / 2]
     }
+}
+
+/// A bar the owner accepted as unmet that a shared runner can't measure
+/// either (#1200, #1191): a fill parallel over its tiles, whose time
+/// follows the machine's cores (the scale board's in1 plane took 5.9 s
+/// on a 4-core windows-latest). With `RYUEDA_BARS=1` it is [`accepted`];
+/// else it is printed, not asserted.
+fn recorded(got: Duration, want: Duration, issues: &str) {
+    if strict() {
+        accepted(got, want, issues);
+    } else if got >= bar(want) {
+        println!(
+            "  recorded, not asserted off a quiet machine: {got:?} against {:?} ({issues})",
+            bar(want)
+        );
+    }
+}
+
+#[test]
+fn the_strict_bar_judges_the_worst_round() {
+    let ms = Duration::from_millis;
+    let rounds = [ms(120), ms(540), ms(48), ms(84), ms(46)];
+    assert_eq!(judged(&rounds, true), ms(540));
+}
+
+#[test]
+fn the_loose_bar_judges_the_median_round() {
+    // v0.10.0-pre.1's rounds on windows-latest (#1200): one stalled scan.
+    let ms = Duration::from_millis;
+    let rounds = [ms(120), ms(540), ms(48), ms(84), ms(46)];
+    assert_eq!(judged(&rounds, false), ms(84));
 }
 
 #[test]
@@ -114,6 +161,7 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
     // the project (a CLI process and its connection, no work), the write
     // and the read; then what the daemon itself spent on each.
     let mut rounds = Vec::new();
+    let mut each = Vec::new();
     for i in 0..5 {
         let t = Instant::now();
         ryueda(&["daemon", "status"]);
@@ -124,6 +172,7 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
         ryueda(&["net", "show", "top/l1"]);
         let both = start.elapsed();
         worst = worst.max(both);
+        each.push(both);
         rounds.push(format!(
             "{:.1}/{:.1}/{:.1}",
             bare.as_secs_f64() * 1e3,
@@ -143,7 +192,10 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
             t["publish_ms"].as_f64().unwrap_or(0.0)
         )
     };
-    println!("a write and the next read through a warm daemon: {worst:?} at worst of five");
+    let median = judged(&each, false);
+    println!(
+        "a write and the next read through a warm daemon: {worst:?} at worst of five, {median:?} the median"
+    );
     let sync = &spent["result"]["timings"]["syncer"];
     println!(
         "  rounds (bare CLI/write/read, ms): {}; daemon: {}; {}; {}; {}; {}; {}; {}; files read {}; syncer: {} batches, {} files, {:.1} ms, longest batch {:.1} ms, longest file {:.1} ms",
@@ -169,7 +221,9 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
         .env("RYUEDA_RUNTIME_DIR", &run)
         .args(["daemon", "stop"])
         .output();
-    assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    // The worst of five with RYUEDA_BARS=1; loose, the median (#1200).
+    let got = judged(&each, strict());
+    assert!(got < bar(Duration::from_millis(50)), "{got:?}");
 }
 
 /// Design 348's bar for plan 2.F: annotating a design of 10,000
@@ -903,7 +957,7 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
 /// and a part on the `in1` plane's net moved in 250 ms; the `in1` plane
 /// filled alone in 500 ms. The owner accepted all four as unmet in 7.E
 /// ([`accepted`]): the booleans are #1112, the per-write floors #1126 to
-/// #1130.
+/// #1130. The plane alone is only [`recorded`] off a quiet machine (#1200).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -946,7 +1000,7 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         "scale board: the in1 plane, {} regions, filled in {plane:?}",
         f[0].regions.len()
     );
-    accepted(plane, Duration::from_millis(500), "#1112");
+    recorded(plane, Duration::from_millis(500), "#1112, #1200");
     // Through a warm daemon.
     let run = dir.path().join("run");
     let ryueda = warm(&board, &run, dir.path());
