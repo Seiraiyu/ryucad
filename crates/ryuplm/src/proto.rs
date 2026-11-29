@@ -293,6 +293,127 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pinned: bool,
     },
+    #[serde(rename = "eco.create")]
+    EcoCreate {
+        #[serde(default, flatten)]
+        fields: crate::ecos::New,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<String>,
+        /// The ECO scheme whose next number to take ("" for the one there
+        /// is, or the built-in ECO-{seq:5}).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.edit")]
+    EcoEdit {
+        eco: String,
+        #[serde(default, flatten)]
+        fields: crate::ecos::New,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.affect")]
+    EcoAffect {
+        eco: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<String>,
+        /// Every controlled part the change leaves uncovered (Task 19).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        uncovered: bool,
+        /// With `uncovered`: the base, as `check --against` takes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        against: Option<String>,
+        #[serde(default, flatten)]
+        dispositions: crate::ecos::Dispositions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.row")]
+    EcoRow {
+        eco: String,
+        item: String,
+        row: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove: bool,
+        #[serde(default, flatten)]
+        dispositions: crate::ecos::Dispositions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.unaffect")]
+    EcoUnaffect {
+        eco: String,
+        parts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.documents")]
+    EcoDocuments {
+        eco: String,
+        documents: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        detach: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.closes")]
+    EcoCloses {
+        eco: String,
+        issues: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.resolve")]
+    EcoResolve {
+        eco: String,
+        /// `rejected` or `cancelled`; none clears the resolution.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.remove")]
+    EcoRemove {
+        eco: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "eco.list")]
+    EcoList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+    },
+    #[serde(rename = "eco.show")]
+    EcoShow { eco: String },
+    #[serde(rename = "eco.check")]
+    EcoCheck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        against: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+    },
+    #[serde(rename = "eco.impact")]
+    EcoImpact {
+        eco: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_dependents: bool,
+    },
+    #[serde(rename = "item.history")]
+    ItemHistory { item: String },
     #[serde(rename = "bom.add")]
     BomAdd {
         item: String,
@@ -424,6 +545,9 @@ pub enum Request {
         class: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<String>,
+        /// `eco` for an ECO scheme's next number; else items'.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
     },
     #[serde(rename = "settings.show")]
     SettingsShow {},
@@ -657,6 +781,15 @@ impl Request {
                 | Request::DocumentRemove { .. }
                 | Request::DocumentAttach { .. }
                 | Request::DocumentDetach { .. }
+                | Request::EcoCreate { .. }
+                | Request::EcoEdit { .. }
+                | Request::EcoAffect { .. }
+                | Request::EcoRow { .. }
+                | Request::EcoUnaffect { .. }
+                | Request::EcoDocuments { .. }
+                | Request::EcoCloses { .. }
+                | Request::EcoResolve { .. }
+                | Request::EcoRemove { .. }
                 | Request::BomAdd { .. }
                 | Request::BomEdit { .. }
                 | Request::BomRemove { .. }
@@ -827,7 +960,39 @@ mod tests {
                 next: Some(String::new()),
                 class: Some("machined".into()),
                 item: None,
+                kind: None,
             },
+            Request::NumberLocal {
+                next: Some(String::new()),
+                class: None,
+                item: None,
+                kind: Some("eco".into()),
+            },
+            Request::EcoCreate {
+                fields: crate::ecos::New {
+                    title: Some("T".into()),
+                    ..Default::default()
+                },
+                number: None,
+                next: Some(String::new()),
+                expected_revision: None,
+            },
+            Request::EcoAffect {
+                eco: "ECO-1".into(),
+                parts: vec!["A-1".into()],
+                uncovered: false,
+                against: None,
+                dispositions: crate::ecos::Dispositions {
+                    stock: Some("scrap".into()),
+                    ..Default::default()
+                },
+                expected_revision: None,
+            },
+            Request::EcoCheck {
+                against: Some("main".into()),
+                within: vec![],
+            },
+            Request::ItemHistory { item: "A-1".into() },
             Request::SelectionSet {
                 refs: vec!["item/A-1".into()],
                 mode: ryu_session::live::SelectMode::Add,

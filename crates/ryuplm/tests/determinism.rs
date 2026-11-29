@@ -240,3 +240,67 @@ fn documents_answer_the_same_everywhere() {
     }
     g.finish();
 }
+
+#[test]
+fn ecos_answer_the_same_everywhere() {
+    use ryuplm::coverage::{Input, cover};
+    use ryuplm::reps::At;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut g = Golden::new(dir.join("tests/golden/ecos.txt"));
+    let (files, mut reps) = ryuplm::testing::ecos("golden", 300, 120);
+    for (p, b) in files.iter().filter(|(p, _)| p.starts_with("changes/")) {
+        g.section("files").str(p).bytes(b);
+    }
+    let cat = Catalogue::load(&files).unwrap();
+    let faults = ryuplm::judge::all(&files, &cat, &Default::default());
+    g.section("check")
+        .str(&serde_json::to_string(&ryuplm::fault::list(&faults)).unwrap());
+    let config = ryupdm::config::Config::read_in(&files, "ryuplm").unwrap();
+    g.section("next")
+        .str(&ryuplm::numbers::next_eco(&cat, &config, None).unwrap());
+    for e in cat.ecos.values() {
+        g.section("textconv")
+            .bytes(&ryuplm::textconv::textconv(e.to_text().as_bytes()));
+    }
+    // Coverage of a change: the first forty items edited, every item
+    // controlled, the base without the last twenty ECOs.
+    let mut base = files.clone();
+    for id in cat.ecos.keys().rev().take(20) {
+        base.remove(&ryuplm::ids::eco_path(id));
+    }
+    let base_cat = Catalogue::load(&base).unwrap();
+    let mut now = files.clone();
+    for id in cat.items.keys().take(40) {
+        let mut i = cat.items[id].clone();
+        i.description = Some("changed".into());
+        now.insert(ryuplm::ids::item_path(id), i.to_text().into_bytes());
+    }
+    let now_cat = Catalogue::load(&now).unwrap();
+    let ctl: std::collections::BTreeSet<_> = cat.items.keys().cloned().collect();
+    let c = cover(
+        &Input {
+            base_files: &base,
+            base: &base_cat,
+            at_base: &At::Commit("0".repeat(40)),
+            now_files: &now,
+            now: &now_cat,
+            at_now: &At::Working,
+            controlled: &ctl,
+            required: true,
+            base_commit: &"0".repeat(40),
+            earlier: &|_| None,
+        },
+        &mut reps,
+    );
+    g.section("coverage")
+        .str(&serde_json::to_string(&ryuplm::fault::list(&c.faults)).unwrap())
+        .str(
+            &c.ecos
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .str(&c.uncovered().to_string());
+    g.finish();
+}

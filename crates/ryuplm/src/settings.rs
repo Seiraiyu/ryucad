@@ -38,6 +38,10 @@ pub struct Change {
     /// design 936).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<bool>,
+    /// Whether a change to a released part needs an ECO (`eco.required`,
+    /// design 1027), read at the base of each change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eco_required: Option<bool>,
     /// New documents' storage: `git` or `service` (design 937).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_storage: Option<String>,
@@ -73,6 +77,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         change.scheme.is_some(),
         change.property.is_some(),
         change.ledger.is_some(),
+        change.eco_required.is_some(),
         change.document_storage.is_some(),
     ]
     .iter()
@@ -81,7 +86,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     if picked != 1 {
         return Err(Error::new(
             Code::Usage,
-            "change one of --class, --scheme, --property, --ledger or --document-storage at a time",
+            "change one of --class, --scheme, --property, --ledger, --eco-required or --document-storage at a time",
         ));
     }
     let mut manifest = session.catalogue().manifest.clone();
@@ -130,9 +135,10 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
                 kind: match change.scheme_kind.as_deref() {
                     None | Some("item") => ryupdm::config::SchemeKind::Item,
                     Some("document") => ryupdm::config::SchemeKind::Document,
+                    Some("eco") => ryupdm::config::SchemeKind::Eco,
                     Some(o) => {
                         return Err(bad(&format!(
-                            "a scheme's kind is item or document, not {o:?}"
+                            "a scheme's kind is item, document or eco, not {o:?}"
                         )));
                     }
                 },
@@ -166,6 +172,9 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     if let Some(on) = change.ledger {
         config.ledger = on;
     }
+    if let Some(on) = change.eco_required {
+        config.eco_required = on;
+    }
     if let Some(s) = &change.document_storage {
         manifest.document_storage = crate::document::Storage::parse(s)
             .ok_or_else(|| bad("--document-storage is git or service"))?;
@@ -182,4 +191,50 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         ]),
     )?;
     show(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eco_required_and_eco_schemes_are_settings() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = Session::open(d.path()).unwrap();
+        let v = edit(
+            &mut s,
+            Change {
+                eco_required: Some(true),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["ryupdm"]["eco"], json!({"required": true}));
+        assert_eq!(v["ryupdm"]["format"], 8);
+        let v = edit(
+            &mut s,
+            Change {
+                scheme: Some("chg".into()),
+                scheme_kind: Some("eco".into()),
+                pattern: Some("CHG-\\d{4}".into()),
+                next_template: Some("CHG-{seq:4}".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["ryupdm"]["part_number"]["schemes"][0]["kind"], "eco");
+        let v = edit(
+            &mut s,
+            Change {
+                eco_required: Some(false),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(v["ryupdm"].get("eco").is_none());
+    }
 }

@@ -166,6 +166,8 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
         if kind == crate::item::KIND {
             crate::textconv::keyed(&mut v);
             set_keyed(&mut v);
+        } else if kind == crate::eco::KIND {
+            crate::textconv::eco_keyed(&mut v);
         }
         v
     };
@@ -180,6 +182,8 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
     if kind == crate::item::KIND {
         unkeyed(&mut value, ours, theirs);
         set_unkeyed(&mut value);
+    } else if kind == crate::eco::KIND {
+        crate::textconv::eco_unkeyed(&mut value);
     }
     Merged {
         value,
@@ -192,6 +196,7 @@ fn newest(kind: &str) -> Option<u64> {
     Some(match kind {
         crate::item::KIND => crate::item::FORMAT,
         crate::document::KIND => crate::document::FORMAT,
+        crate::eco::KIND => crate::eco::FORMAT,
         crate::catalogue::KIND => crate::catalogue::FORMAT,
         ryupdm::config::KIND => ryupdm::config::FORMAT,
         _ => return None,
@@ -410,5 +415,36 @@ mod tests {
             v["source"]["hist"]["revisions"],
             json!([{"label": "A", "state": "Released", "values": {}}, {"label": "B", "values": {}}])
         );
+    }
+
+    #[test]
+    fn ecos_merge_entry_by_entry() {
+        let base = crate::eco::tests::full();
+        let mut ours = base.clone();
+        ours["affected"][1]["disposition"]["stock"] = serde_json::json!("scrap");
+        ours["closes"] = serde_json::json!(["#12", "#99", "acme/widgets#4"]);
+        let mut theirs = base.clone();
+        theirs["affected"][1]["notes"] = serde_json::json!("Theirs");
+        theirs["documents"] = serde_json::json!(["a000000000001", "p4c1k3v9q2m8x"]);
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        let e = crate::eco::Eco::from_json(&m.value).unwrap();
+        let v = e.to_json();
+        assert_eq!(v["affected"][1]["disposition"]["stock"], "scrap");
+        assert_eq!(v["affected"][1]["notes"], "Theirs");
+        assert_eq!(
+            v["closes"],
+            serde_json::json!(["#12", "#99", "acme/widgets#4"])
+        );
+        assert_eq!(
+            v["documents"],
+            serde_json::json!(["a000000000001", "p4c1k3v9q2m8x"])
+        );
+        // One field two ways is a conflict.
+        let mut a = base.clone();
+        a["priority"] = serde_json::json!("low");
+        let mut b = base.clone();
+        b["priority"] = serde_json::json!("critical");
+        assert_eq!(merge(Some(&base), &a, &b).conflicts.len(), 1);
     }
 }

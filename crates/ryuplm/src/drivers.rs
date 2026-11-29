@@ -9,7 +9,7 @@ use std::path::Path;
 pub const HEADER: &str =
     "# ryuplm: canonical JSON, merged and diffed by ryuplm (`ryuplm git install`)";
 
-pub const LINES: [&str; 7] = [
+pub const LINES: [&str; 8] = [
     "ryuplm.json merge=ryuplm diff=ryuplm text eol=lf",
     "ryupdm.json merge=ryuplm diff=ryuplm text eol=lf",
     "items/*/*.json merge=ryuplm diff=ryuplm text eol=lf",
@@ -18,6 +18,7 @@ pub const LINES: [&str; 7] = [
     // merged or diffed as text.
     "documents/*/*/** -text -diff -merge",
     "releases/*/*.json merge=ryuplm diff=ryuplm text eol=lf",
+    "changes/*.json merge=ryuplm diff=ryuplm text eol=lf",
     ".gitattributes text eol=lf",
 ];
 

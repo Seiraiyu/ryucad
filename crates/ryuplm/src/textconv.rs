@@ -21,6 +21,8 @@ pub fn textconv(bytes: &[u8]) -> Vec<u8> {
     if kind == crate::item::KIND {
         keyed(&mut v);
         revision_lines(&mut v);
+    } else if kind == crate::eco::KIND {
+        eco_keyed(&mut v);
     }
     let Some(o) = v.as_object() else {
         return bytes.to_vec();
@@ -44,6 +46,93 @@ pub fn textconv(bytes: &[u8]) -> Vec<u8> {
         out.push('\n');
     }
     out.into_bytes()
+}
+
+/// An ECO's lists as objects keyed as the merge keys them: `affected` by
+/// part ID (an entry's own `item` or `document` removed, its kind kept as
+/// `kind`), each item entry's `rows` by row key; `documents` and `closes`
+/// as sets.
+pub fn eco_keyed(v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    if let Some(Value::Array(list)) = o.remove("affected") {
+        let mut m = Map::new();
+        for mut e in list {
+            let Some(x) = e.as_object_mut() else { continue };
+            let (k, kind) = match (x.remove("item"), x.remove("document")) {
+                (Some(Value::String(i)), _) => (i, "item"),
+                (_, Some(Value::String(d))) => (d, "document"),
+                _ => (format!("#{}", m.len()), "item"),
+            };
+            x.insert("kind".into(), Value::from(kind));
+            if let Some(Value::Array(rows)) = x.remove("rows") {
+                let mut rm = Map::new();
+                for mut r in rows {
+                    let key = r
+                        .as_object_mut()
+                        .and_then(|y| y.remove("row"))
+                        .and_then(|y| y.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| format!("#{}", rm.len()));
+                    rm.insert(key, r);
+                }
+                x.insert("rows".into(), Value::Object(rm));
+            }
+            m.insert(k, e);
+        }
+        o.insert("affected".into(), Value::Object(m));
+    }
+    for set in ["documents", "closes"] {
+        if let Some(Value::Array(a)) = o.remove(set) {
+            let m: Map<String, Value> = a
+                .into_iter()
+                .filter_map(|x| x.as_str().map(|s| (s.to_owned(), Value::Bool(true))))
+                .collect();
+            o.insert(set.into(), Value::Object(m));
+        }
+    }
+}
+
+/// [`eco_keyed`] undone: lists again, entries in key order (as the file
+/// sorts them), empty lists gone.
+pub fn eco_unkeyed(v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    if let Some(Value::Object(m)) = o.remove("affected") {
+        let mut out = Vec::new();
+        for (k, mut e) in m {
+            if let Some(x) = e.as_object_mut() {
+                let kind = x
+                    .remove("kind")
+                    .and_then(|k| k.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "item".into());
+                x.insert(kind, Value::from(k));
+                if let Some(Value::Object(rm)) = x.remove("rows") {
+                    let rows: Vec<Value> = rm
+                        .into_iter()
+                        .map(|(rk, mut r)| {
+                            if let Some(y) = r.as_object_mut() {
+                                y.insert("row".into(), Value::from(rk));
+                            }
+                            r
+                        })
+                        .collect();
+                    if !rows.is_empty() {
+                        x.insert("rows".into(), Value::Array(rows));
+                    }
+                }
+            }
+            out.push(e);
+        }
+        if !out.is_empty() {
+            o.insert("affected".into(), Value::Array(out));
+        }
+    }
+    for set in ["documents", "closes"] {
+        if let Some(Value::Object(m)) = o.remove(set) {
+            let list: Vec<Value> = m.keys().map(|k| Value::from(k.clone())).collect();
+            if !list.is_empty() {
+                o.insert(set.into(), Value::Array(list));
+            }
+        }
+    }
 }
 
 /// The item's lists as objects keyed as the merge keys them: `aml` by
@@ -207,5 +296,29 @@ mod tests {
              source.hist.revisions.B = {\"values\":{}}\n\
              source.hist.values.number = A-1\n"
         );
+    }
+
+    #[test]
+    fn an_eco_has_a_line_per_value() {
+        let out = String::from_utf8(super::textconv(
+            crate::canonical::to_string(&crate::eco::tests::full()).as_bytes(),
+        ))
+        .unwrap();
+        assert!(out.starts_with("ryuplm.eco format 1\n"), "{out}");
+        assert!(
+            out.contains("affected.k3v9q2m8x4c1p.disposition.stock = use_as_is\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "affected.k3v9q2m8x4c1p.rows.own:8x2m4c1pk3v9q.disposition.stock = scrap\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("affected.0000000000009.kind = document\n"),
+            "{out}"
+        );
+        assert!(out.contains("priority = high\n"), "{out}");
     }
 }

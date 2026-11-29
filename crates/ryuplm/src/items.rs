@@ -135,7 +135,7 @@ pub fn create(
     let mut item = Item::new(&number);
     apply(&mut item, fields);
     let id =
-        crate::ids::random(|s| Id::parse(s, "item").is_ok_and(|i| session.catalogue().holds(&i)))?;
+        crate::ids::random(|s| Id::parse(s, "item").is_ok_and(|i| session.catalogue().taken(&i)))?;
     let text = text_of(&id, &item)?;
     commit(
         session,
@@ -164,6 +164,10 @@ pub fn show(session: &mut Session, item: &str) -> Result<Value> {
     let legacy = crate::import::history::legacy(&session.catalogue().items[&id]);
     if !legacy.is_empty() {
         v["legacy"] = json!(legacy);
+    }
+    let ecos = ecos_of(session.catalogue(), &id);
+    if !ecos.is_empty() {
+        v["ecos"] = json!(ecos);
     }
     Ok(v)
 }
@@ -202,6 +206,58 @@ fn bad_param(param: &str, value: &str, allowed: &[&str]) -> Error {
 /// Each row: `id`, `number`, `name`, `class`, `unit`, `make_buy`,
 /// `state`, `label` when the state has one, and its own faults counted
 /// (`errors`, `warnings`).
+/// The ECOs naming item `id`, in ID order.
+pub(crate) fn ecos_of(cat: &crate::load::Catalogue, id: &Id) -> Vec<Id> {
+    cat.ecos
+        .iter()
+        .filter(|(_, e)| e.lists(id))
+        .map(|(e, _)| e.clone())
+        .collect()
+}
+
+/// `item.history`: `{schema, item, number, implemented: [{eco, number,
+/// title, priority, commit, releases}], open: [{eco, number, title,
+/// state}]}`, implemented newest first by arrival on the release branch.
+pub fn history(session: &mut Session, item: &str) -> Result<Value> {
+    let id = session.catalogue().find_part(item)?;
+    let h = crate::eco_history::history(session)?;
+    let cat = session.catalogue();
+    let mut implemented: Vec<(&crate::eco_history::Arrival, Value)> = Vec::new();
+    let mut open = Vec::new();
+    for (eid, e) in cat.ecos.iter().filter(|(_, e)| e.lists(&id)) {
+        let row = json!({"eco": eid, "number": e.number, "title": e.title, "priority": e.priority.as_str()});
+        match h.arrived.get(eid) {
+            Some(a) => {
+                let mut r = row;
+                r["commit"] = json!(a.commit);
+                r["releases"] = json!(a.releases);
+                implemented.push((a, r));
+            }
+            None => {
+                let mut r = row;
+                r["state"] = json!(
+                    e.resolution
+                        .as_ref()
+                        .map(|x| x.status.as_str())
+                        .unwrap_or("open")
+                );
+                open.push(r);
+            }
+        }
+    }
+    implemented.sort_by_key(|(a, _)| a.position);
+    let number = cat
+        .items
+        .get(&id)
+        .map(|i| i.number.clone())
+        .or_else(|| cat.documents.get(&id).map(|d| d.number.clone()));
+    Ok(json!({
+        "schema": crate::OUTPUT_SCHEMA, "item": id, "number": number,
+        "implemented": implemented.into_iter().map(|(_, r)| r).collect::<Vec<_>>(),
+        "open": open,
+    }))
+}
+
 pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
     use crate::listing::Sort;
     let sort = ask
@@ -720,6 +776,7 @@ mod tests {
                     next: next.map(str::to_owned),
                     class: None,
                     item: item.map(str::to_owned),
+                    kind: None,
                 },
             )
             .unwrap()
@@ -774,6 +831,7 @@ mod tests {
                 next: None,
                 class: None,
                 item: None,
+                kind: None,
             },
         )
         .unwrap();
