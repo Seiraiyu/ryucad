@@ -240,11 +240,30 @@ pub fn pin_number_ok(n: &str) -> bool {
             .all(|c| !(c.is_whitespace() || c.is_control() || c == '/'))
 }
 
-/// Twice the signed area of the triangle `a b c`: zero when collinear.
+/// The sign of twice the signed area of the triangle `a b c`: -1, 0 or 1,
+/// zero when collinear; exact for every i64 point.
 pub(crate) fn cross(a: Point, b: Point, c: Point) -> i128 {
-    let d = |p: Point, q: Point| [i128::from(q[0] - p[0]), i128::from(q[1] - p[1])];
+    // Exact for every i64 point (7.F's review): each difference's
+    // magnitude is under 2^64, so each product's is under 2^128 and fits
+    // a u128; the two products are compared with their signs. Callers
+    // only ever read the sign.
+    let d = |p: Point, q: Point| {
+        [
+            i128::from(q[0]) - i128::from(p[0]),
+            i128::from(q[1]) - i128::from(p[1]),
+        ]
+    };
     let (u, v) = (d(a, b), d(a, c));
-    u[0] * v[1] - u[1] * v[0]
+    let term = |x: i128, y: i128| (x.signum() * y.signum(), x.unsigned_abs() * y.unsigned_abs());
+    let ((sa, ma), (sb, mb)) = (term(u[0], v[1]), term(u[1], v[0]));
+    if sa != sb {
+        return (sa - sb).signum();
+    }
+    match ma.cmp(&mb) {
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => sa,
+        std::cmp::Ordering::Less => -sa,
+    }
 }
 
 impl Symbol {
@@ -328,6 +347,14 @@ impl Symbol {
         }
         for (id, g) in &self.graphics {
             let ptr = format!("/graphics/{id}");
+            if let Graphic::Text { rotation_mdeg, .. } = g
+                && !crate::footprint::within_a_turn(*rotation_mdeg)
+            {
+                out.push(crate::footprint::turn_fault(
+                    Code::LibraryOutOfRange,
+                    &format!("{ptr}/rotation_mdeg"),
+                ));
+            }
             if !in_range(g.unit()) {
                 out.push(at(format!("{ptr}/unit"))(Fault::error(
                     Code::LibraryUnitInvalid,
@@ -360,14 +387,9 @@ impl Symbol {
     }
 
     /// The next graphic ID: one past the largest `g<n>`.
-    pub fn next_graphic(&self) -> Id {
-        let n = self
-            .graphics
-            .keys()
-            .filter_map(|id| id.as_str().strip_prefix('g')?.parse::<u64>().ok())
-            .max()
-            .unwrap_or(0);
-        Id::parse(&format!("g{}", n + 1), "graphic").expect("g<n> is an ID")
+    /// The next free `g<n>`, or `None` past `g18446744073709551615`.
+    pub fn next_graphic(&self) -> Option<Id> {
+        crate::edit::next_id(&self.graphics, "g")
     }
 }
 
@@ -561,7 +583,7 @@ pub(crate) mod tests {
                 (Code::LibraryOutOfRange, "/graphics/g7".to_owned()),
             ]
         );
-        assert_eq!(s.next_graphic().as_str(), "g8");
+        assert_eq!(s.next_graphic().unwrap().as_str(), "g8");
     }
 
     #[test]
@@ -590,6 +612,40 @@ pub(crate) mod tests {
         assert_eq!(
             codes(&s),
             vec![(Code::LibraryUnitInvalid, "/units".to_owned())]
+        );
+    }
+
+    /// `cross` is exact at the ends of the range (7.F's review: its i128
+    /// product overflowed).
+    #[test]
+    fn cross_is_exact_at_the_ends_of_the_range() {
+        let (max, min) = (i64::MAX, i64::MIN);
+        assert_eq!(cross([min, min], [max, 0], [0, max]), 1);
+        assert_eq!(cross([min, min], [0, max], [max, 0]), -1);
+        assert_eq!(cross([min, min], [0, 0], [max, max]), 0);
+        assert_eq!(cross([0, 0], [2, 0], [1, 1]), 1);
+    }
+
+    /// A text's rotation outside one turn is out of range (7.F's review,
+    /// round 3).
+    #[test]
+    fn a_text_rotation_outside_one_turn_is_out_of_range() {
+        let mut s = resistor();
+        s.graphics.insert(
+            Id::parse("t1", "graphic").unwrap(),
+            Graphic::Text {
+                text: "R".into(),
+                at: [0, 0],
+                size_nm: 1_270_000,
+                rotation_mdeg: i64::MIN,
+                unit: None,
+            },
+        );
+        let f = s.check();
+        assert!(
+            f.iter().any(|x| x.error.code == Code::LibraryOutOfRange
+                && x.error.details["pointer"] == "/graphics/t1/rotation_mdeg"),
+            "{f:?}"
         );
     }
 }

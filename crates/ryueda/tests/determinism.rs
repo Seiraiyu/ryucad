@@ -16,6 +16,8 @@ mod buck;
 mod draw;
 #[path = "support/ethernet.rs"]
 mod ethernet;
+#[path = "support/footprints.rs"]
+mod footprints;
 #[path = "support/frontend.rs"]
 mod frontend;
 #[path = "support/generated.rs"]
@@ -744,7 +746,7 @@ fn placed(golden: &mut Golden, at: &Path) {
 /// `board show --pours`, DRC, a render of the bottom copper and every
 /// exported file, alike on one thread and eight. Every ID is pinned.
 fn pours(golden: &mut Golden, at: &Path) {
-    type Got = (Value, Value, String, BTreeMap<String, String>);
+    type Got = (Value, Value, String, BTreeMap<String, String>, Value);
     let id = breakout_board::BOARD;
     let mut first: Option<Got> = None;
     for threads in [1, 8] {
@@ -831,13 +833,17 @@ fn pours(golden: &mut Golden, at: &Path) {
                 export_hash(&name, &std::fs::read(e.path()).unwrap()),
             );
         }
-        let got = (show, drc, svg, exported);
+        // The ground net opened (ryueda 7.E): its next connections.
+        ryueda(&board, threads, &["board", "track", "delete", id, "gnd_c1"]);
+        let ratsnest = strip(ryueda(&board, threads, &["board", "ratsnest", id]));
+        let got = (show, drc, svg, exported, ratsnest);
         match &first {
             None => first = Some(got),
             Some(one) => assert_eq!(&got, one, "one thread and eight"),
         }
     }
-    let (show, drc, svg, exported) = first.unwrap();
+    let (show, drc, svg, exported, ratsnest) = first.unwrap();
+    golden.json("board.pour.ratsnest", &ratsnest);
     golden.json("board.pour.show", &show);
     golden.json("board.pour.drc", &drc);
     golden.got.insert("board.pour.bottom.svg".into(), svg);
@@ -1146,6 +1152,7 @@ fn netlists_and_erc_are_bit_exact() {
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
+    footprint_section(&mut golden, &dir.path().join("footprints"));
     golden.finish();
 }
 
@@ -1823,4 +1830,45 @@ fn merged(golden: &mut Golden, repo: &Path) {
         "merge.breakout.layout".to_owned(),
         blake3::hash(&one.1).to_hex()[..32].to_owned(),
     );
+}
+
+/// Footprints by command (ryueda 7.F): R_0402 drawn by ops, its file, its
+/// SVG and its lint, on one thread and eight.
+fn footprint_section(golden: &mut Golden, at: &Path) {
+    let mut first: Option<(Value, String, Value)> = None;
+    for threads in [1, 8] {
+        let dir = at.join(format!("t{threads}")).join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        ryueda(&dir, 1, &["init"]);
+        let made = ryueda(
+            &dir,
+            threads,
+            &[
+                "footprint",
+                "create",
+                "R_0402",
+                "--mount",
+                "smd",
+                "--ops",
+                footprints::R_0402,
+            ],
+        );
+        ryueda(
+            &dir,
+            threads,
+            &["footprint", "render", "r_0402", "--out", "fp.svg"],
+        );
+        let svg =
+            blake3::hash(&std::fs::read(dir.join("fp.svg")).unwrap()).to_hex()[..32].to_owned();
+        let check = ryueda(&dir, threads, &["lib", "check", "--footprint", "r_0402"]);
+        let got = (made["footprint"].clone(), svg, check["footprints"].clone());
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (file, svg, lint) = first.unwrap();
+    golden.json("footprint.authored", &file);
+    golden.got.insert("footprint.authored.svg".into(), svg);
+    golden.json("footprint.authored.lint", &lint);
 }

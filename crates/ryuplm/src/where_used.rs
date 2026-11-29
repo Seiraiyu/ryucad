@@ -99,22 +99,23 @@ pub fn rows_in(
     )
 }
 
-/// The rows of each official release of `s`'s items naming `t`, read at
+/// The rows of each official release of the items naming `t`, read at
 /// the commit that made it official: [`rows`] plus `{release, state,
-/// commit}`. None outside a repository; a commit that can't be read is a
-/// problem.
+/// commit}`, from `history` (the release branch of the catalogue whose
+/// working files are `files`). None outside a repository; a commit that
+/// can't be read is a problem.
 fn released_rows(
-    s: &mut Session,
+    history: Result<(ryu_git::Repo<crate::Plm>, ryupdm::history::Releases)>,
+    files: &ryu_session::fresh::Files,
     t: &Target,
     reps: &mut dyn Reps,
     problems: &mut Vec<Value>,
     shown: &str,
 ) -> Vec<Value> {
-    let Ok((repo, releases)) = crate::release::history(s) else {
+    let Ok((repo, releases)) = history else {
         return Vec::new();
     };
-    let config =
-        ryupdm::config::Config::read_in(&s.snapshot(), crate::catalogue::NAME).unwrap_or_default();
+    let config = ryupdm::config::Config::read_in(files, crate::catalogue::NAME).unwrap_or_default();
     let mut at_commit: BTreeMap<String, Option<Catalogue>> = BTreeMap::new();
     let mut out = Vec::new();
     for (part, labels) in ryupdm::deps::parts::released(&releases, config.revisions) {
@@ -186,6 +187,88 @@ type Searched = (
     Vec<Value>,
 );
 
+/// `f` of each of `dirs`, on up to eight threads each taking the next
+/// folder as it finishes (so at most eight catalogues are held at once and
+/// none waits for a wave, #1044), the results in `dirs`' order.
+pub(crate) fn each_of<T: Send>(dirs: &[PathBuf], f: impl Fn(&Path) -> T + Sync) -> Vec<T> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found: Vec<(usize, T)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..dirs.len().min(8))
+            .map(|_| {
+                let (next, f) = (&next, &f);
+                s.spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(dir) = dirs.get(k) else {
+                            break;
+                        };
+                        done.push((k, f(dir)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("a where-used thread doesn't panic"))
+            .collect()
+    });
+    let mut slots: Vec<Option<T>> = std::iter::repeat_with(|| None).take(dirs.len()).collect();
+    for (k, r) in found {
+        slots[k] = Some(r);
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// One other checkout searched: read once, its working rows and, unless
+/// `working_only`, its official releases' rows.
+fn search(
+    dir: &Path,
+    t: &Target,
+    folders: &[PathBuf],
+    working_only: bool,
+    scans: &crate::reps::Scans,
+) -> Searched {
+    let shown = dir.display().to_string();
+    let mut problems = Vec::new();
+    let (files, c) = match crate::session::read_once(dir) {
+        Ok(x) => x,
+        Err(e) => {
+            return (
+                shown.clone(),
+                Err(json!(e.with("folder", &shown))),
+                problems,
+            );
+        }
+    };
+    if c.manifest.project == t.catalogue {
+        return (shown, Ok((None, Vec::new(), Vec::new())), problems);
+    }
+    let mut r = crate::reps::Disk::new(
+        crate::reps::Index::scan_with(&crate::reps::tops(dir, folders), scans),
+        dir,
+    );
+    let w = rows_in(&c, t, &mut r, &At::Working, &mut problems);
+    let rel = if working_only {
+        Vec::new()
+    } else {
+        released_rows(
+            crate::release::history_in(dir, &files),
+            &files,
+            t,
+            &mut r,
+            &mut problems,
+            &shown,
+        )
+    };
+    (
+        shown,
+        Ok((Some(c.manifest.project.clone()), w, rel)),
+        problems,
+    )
+}
+
 /// `bom.where_used`: `{schema, item, number, catalogue, working,
 /// released, problems, searched}`, rows from this catalogue then each
 /// other catalogue found, each row with its `catalogue` and `folder`.
@@ -219,63 +302,27 @@ pub fn answer(session: &mut Session, ask: &Ask) -> Result<Value> {
     );
     let mut released = Vec::new();
     if !ask.working {
-        let r = released_rows(session, &t, &mut reps, &mut problems, &here);
+        let r = released_rows(
+            crate::release::history(session),
+            &session.snapshot(),
+            &t,
+            &mut reps,
+            &mut problems,
+            &here,
+        );
         released.extend(tag(r, &cat.manifest.project, &here));
     }
     let others = crate::numbers::others(session.root(), &folders);
     let mut searched = Vec::new();
-    // Other checkouts opened and searched on threads, eight at a time so
-    // at most eight catalogues are held at once (design 734's bar: ten
-    // checkouts of 10,000 items in a second); the answer keeps the
-    // folders' order.
-    let mut results: Vec<Searched> = Vec::with_capacity(others.len());
-    for wave in others.chunks(8) {
-        results.extend(std::thread::scope(|s| {
-            let handles: Vec<_> = wave
-                .iter()
-                .map(|dir| {
-                    let (t, folders, working_only, scans) = (&t, &folders, ask.working, &scans);
-                    s.spawn(move || {
-                        let shown = dir.display().to_string();
-                        let mut problems = Vec::new();
-                        let mut sess = match Session::open(dir) {
-                            Ok(s) => s,
-                            Err(e) => {
-                                return (
-                                    shown.clone(),
-                                    Err(json!(e.with("folder", &shown))),
-                                    problems,
-                                );
-                            }
-                        };
-                        let c = sess.catalogue().clone();
-                        if c.manifest.project == t.catalogue {
-                            return (shown, Ok((None, Vec::new(), Vec::new())), problems);
-                        }
-                        let mut r = crate::reps::Disk::new(
-                            crate::reps::Index::scan_with(&crate::reps::tops(dir, folders), scans),
-                            dir,
-                        );
-                        let w = rows_in(&c, t, &mut r, &At::Working, &mut problems);
-                        let rel = if working_only {
-                            Vec::new()
-                        } else {
-                            released_rows(&mut sess, t, &mut r, &mut problems, &shown)
-                        };
-                        (
-                            shown,
-                            Ok((Some(c.manifest.project.clone()), w, rel)),
-                            problems,
-                        )
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("a where-used thread doesn't panic"))
-                .collect::<Vec<Searched>>()
-        }));
-    }
+    // Other checkouts read once (no session, so no freshness stamps:
+    // nothing here outlives the answer) and searched on up to eight
+    // threads taking the next folder as they finish, so at most eight
+    // catalogues are held at once and none waits for a wave (design 734's
+    // bar: ten checkouts of 10,000 items in a second; #1044). The answer
+    // keeps the folders' order.
+    let results = each_of(&others, |dir| {
+        search(dir, &t, &folders, ask.working, &scans)
+    });
     for (shown, r, mut p) in results {
         problems.append(&mut p);
         match r {

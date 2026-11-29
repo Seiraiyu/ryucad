@@ -43,11 +43,89 @@ pub fn path_of(root: &Path, rel: &str) -> PathBuf {
 /// file one shard below `items/`, every release record. Nothing at all
 /// without a manifest.
 pub fn tracked(root: &Path) -> Vec<(String, std::fs::Metadata)> {
-    let meta = |rel: &str| {
-        std::fs::metadata(path_of(root, rel))
-            .ok()
-            .filter(|m| m.is_file())
-    };
+    listing(
+        root,
+        |p| std::fs::metadata(p).ok().filter(|m| m.is_file()),
+        |e| {
+            let m = std::fs::symlink_metadata(e.path()).ok()?;
+            m.is_file().then_some(m)
+        },
+    )
+}
+
+/// [`tracked`]'s paths alone: each file's kind taken from its directory
+/// entry, so no file is `stat`ed beyond the root files (#1044's
+/// where-used, which reads other checkouts once).
+pub fn tracked_paths(root: &Path) -> Vec<String> {
+    listing(
+        root,
+        |p| {
+            std::fs::metadata(p)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|_| ())
+        },
+        |e| e.file_type().ok().filter(|t| t.is_file()).map(|_| ()),
+    )
+    .into_iter()
+    .map(|(rel, ())| rel)
+    .collect()
+}
+
+/// A catalogue's tracked files, read once with no stamps, and the
+/// catalogue read from them: for a caller that reads another checkout and
+/// drops it (where-used), which a session's freshness would only cost.
+/// What [`Session::open`] gives as `files()` and `catalogue()`.
+pub fn read_once(root: &Path) -> Result<(Files, Catalogue)> {
+    let paths = tracked_paths(root);
+    // Read on up to eight threads, gathered in order, as the listing is.
+    let per = paths.len().div_ceil(8).max(1);
+    let read: Vec<(String, std::io::Result<Vec<u8>>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = paths
+            .chunks(per)
+            .map(|c| {
+                s.spawn(move || {
+                    c.iter()
+                        .map(|rel| (rel.clone(), std::fs::read(path_of(root, rel))))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("a reading thread doesn't panic"))
+            .collect()
+    });
+    let mut files = Files::new();
+    for (rel, r) in read {
+        match r {
+            Ok(b) => {
+                files.insert(rel, b.into());
+            }
+            // Gone since it was listed: as a session's scan would.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::io(&path_of(root, &rel), &e)),
+        }
+    }
+    if !files.contains_key(MANIFEST) {
+        return Err(Error::new(
+            Code::ProjectNotFound,
+            format!("{} has no {MANIFEST}", root.display()),
+        )
+        .with("path", root));
+    }
+    let catalogue = Catalogue::load(&files)?;
+    Ok((files, catalogue))
+}
+
+/// The tracked files under `root`: `root_file` for the root files (a
+/// path), `entry` for every file a folder lists.
+fn listing<T: Send>(
+    root: &Path,
+    root_file: impl Fn(&Path) -> Option<T>,
+    entry: impl Fn(&std::fs::DirEntry) -> Option<T> + Sync,
+) -> Vec<(String, T)> {
+    let meta = |rel: &str| root_file(&path_of(root, rel));
     if meta(MANIFEST).is_none() {
         return Vec::new();
     }
@@ -68,15 +146,14 @@ pub fn tracked(root: &Path) -> Vec<(String, std::fs::Metadata)> {
         v.sort();
         v
     };
-    let files = |rel: &str| -> Vec<(String, std::fs::Metadata)> {
-        let mut v: Vec<(String, std::fs::Metadata)> = std::fs::read_dir(path_of(root, rel))
+    let files = |rel: &str| -> Vec<(String, T)> {
+        let mut v: Vec<(String, T)> = std::fs::read_dir(path_of(root, rel))
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| {
-                let m = std::fs::symlink_metadata(e.path()).ok()?;
-                m.is_file()
-                    .then(|| (format!("{rel}/{}", e.file_name().to_string_lossy()), m))
+                let m = entry(&e)?;
+                Some((format!("{rel}/{}", e.file_name().to_string_lossy()), m))
             })
             .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
@@ -93,7 +170,7 @@ pub fn tracked(root: &Path) -> Vec<(String, std::fs::Metadata)> {
             .map(|d| format!("{top}/{d}"))
             .collect();
         let per = shards.len().div_ceil(8).max(1);
-        let listed: Vec<Vec<(String, std::fs::Metadata)>> = std::thread::scope(|s| {
+        let listed: Vec<Vec<(String, T)>> = std::thread::scope(|s| {
             let handles: Vec<_> = shards
                 .chunks(per)
                 .map(|c| {
@@ -119,7 +196,7 @@ pub fn tracked(root: &Path) -> Vec<(String, std::fs::Metadata)> {
         .map(|d| format!("{docs}/{d}"))
         .collect();
     let per = shards.len().div_ceil(8).max(1);
-    let listed: Vec<Vec<(String, std::fs::Metadata)>> = std::thread::scope(|s| {
+    let listed: Vec<Vec<(String, T)>> = std::thread::scope(|s| {
         let handles: Vec<_> = shards
             .chunks(per)
             .map(|c| {

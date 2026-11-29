@@ -298,10 +298,13 @@ pub(crate) mod testing {
             if req.0 == "long" || req.0 == "write" {
                 let stage = job.begin(crate::job::Phase::Rebuild, "units", 2000);
                 for n in 0..2000 {
-                    stage.step(|| format!("u{n}"))?;
+                    // Writing is marked before its first progress line, which a
+                    // test answers with a cancel: marked after it, a cancel could
+                    // land between and find nothing writing yet.
                     if n == 0 && req.0 == "write" {
                         job.writing();
                     }
+                    stage.step(|| format!("u{n}"))?;
                     std::thread::sleep(std::time::Duration::from_millis(5));
                     if req.0 == "write" && job.ignored() {
                         break;
