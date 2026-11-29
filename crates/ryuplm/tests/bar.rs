@@ -571,6 +571,11 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
         println!("window {w}: {took:?}, {} of {}", v["count"], v["total"]);
         worst = worst.max(took);
     }
+    // The freshness check alone, warm (#1018): what every request pays
+    // before its own work.
+    let t = Instant::now();
+    slot.as_mut().unwrap().refresh_changes().unwrap();
+    println!("a warm freshness check alone: {:?}", t.elapsed());
     // A recorded miss (#1018): about 180 ms of every warm request is the
     // session's freshness scan (ryu-session's `fresh::Stamps` statting
     // 100,000 files), the window itself about 1 ms. Strict runs
