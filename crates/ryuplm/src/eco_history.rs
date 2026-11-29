@@ -204,14 +204,31 @@ pub fn arrival(session: &mut Session, id: &Id) -> Option<Arrival> {
     history(session).ok()?.arrived.get(id).cloned()
 }
 
-/// The implemented ECO covering a release proposal of `part` (Task 22).
+/// The implemented ECO listing `part` that arrived after its latest
+/// official record, newest first: what covers a later release proposal.
 pub fn earlier(
-    _: &History,
-    _: &ryupdm::history::Releases,
-    _: &crate::load::Catalogue,
-    _: &Id,
+    h: &History,
+    releases: &ryupdm::history::Releases,
+    cat: &crate::load::Catalogue,
+    part: &Id,
 ) -> Option<Id> {
-    None
+    let latest = releases
+        .official
+        .iter()
+        .filter(|(p, _)| ryupdm::history::record_at(p).is_some_and(|(id, _, _)| id == *part))
+        .filter_map(|(_, o)| h.positions.get(&o.commit).copied())
+        .min()?; // the smallest position is the newest commit
+    h.arrived
+        .iter()
+        .filter(|(id, a)| {
+            a.position < latest
+                && cat
+                    .ecos
+                    .get(*id)
+                    .is_some_and(|e| e.lists(part) && e.resolution.is_none())
+        })
+        .min_by_key(|(_, a)| a.position)
+        .map(|(id, _)| id.clone())
 }
 
 /// `eco_implemented_changed` when ECO `id` is implemented (at the release
@@ -423,5 +440,39 @@ mod tests {
             found[0].1[0].code,
             crate::error::Code::EcoImplementedChanged
         );
+    }
+
+    #[test]
+    fn an_eco_after_the_latest_release_covers_its_proposal() {
+        let part = Id::parse("0000000000001", "item").unwrap();
+        let eco = Id::parse("e000000000001", "eco").unwrap();
+        let mut h = History::default();
+        h.positions.insert("r".repeat(40), 3);
+        h.arrived.insert(
+            eco.clone(),
+            Arrival {
+                commit: "e".repeat(40),
+                position: 1,
+                releases: vec![],
+            },
+        );
+        let mut releases = ryupdm::history::Releases::default();
+        releases.official.insert(
+            "releases/0000000000001/A.json".into(),
+            ryupdm::history::Official {
+                commit: "r".repeat(40),
+                blob: gix::ObjectId::null(gix::hash::Kind::Sha1),
+                shallow: false,
+            },
+        );
+        let mut f = crate::load::tests::files(&[("0000000000001", "A-1")]);
+        let mut e = crate::eco::Eco::new("ECO-1", "T");
+        e.put_item(&part, None, None);
+        f.insert(crate::ids::eco_path(&eco), e.to_text().into_bytes());
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        assert_eq!(earlier(&h, &releases, &cat, &part), Some(eco.clone()));
+        // Arrived with the release, or before it: not after.
+        h.arrived.get_mut(&eco).unwrap().position = 3;
+        assert_eq!(earlier(&h, &releases, &cat, &part), None);
     }
 }
