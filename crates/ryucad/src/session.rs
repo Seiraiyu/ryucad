@@ -1897,6 +1897,53 @@ pub(crate) fn tracked(rel: &str) -> bool {
         || first == crate::doc::drawing_template::TEMPLATES
 }
 
+/// Whether `rel` has the shape of a file [`listed`] gives: a root file, a
+/// part's file or one a folder below it (`parts/<p>/<f>`,
+/// `parts/<p>/<d>/<f>`), a release record (`releases/<p>/<f>`), and a
+/// file directly in `imports/`, `annotations/` or `templates/`.
+pub(crate) fn tracks(rel: &str) -> bool {
+    use crate::doc::project::{IMPORTS, RELEASES, ROOT_FILES};
+    let p: Vec<&str> = rel.split('/').collect();
+    if p.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    match p.as_slice() {
+        [f] => ROOT_FILES.contains(f),
+        ["parts", _, _] | ["parts", _, _, _] => true,
+        [r, _, _] => *r == RELEASES,
+        [d, _] => {
+            *d == IMPORTS
+                || *d == crate::doc::annotation::ANNOTATIONS
+                || *d == crate::doc::drawing_template::TEMPLATES
+        }
+        _ => false,
+    }
+}
+
+/// What a project's session tracks, for the daemon's file events
+/// (design 192's, on ryu-session's `Fresh` since ryucad 34.B): [`listed`]'s
+/// files, [`tracks`]'s shapes, [`tracked`]'s events, and [`listed_at`],
+/// the same structured walk from a named path.
+impl ryu_session::fresh::Tracked for crate::Cad {
+    const NAME: &'static str = <crate::Cad as ryu_session::Product>::NAME;
+
+    fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+        listed(root)
+    }
+
+    fn tracks(rel: &str) -> bool {
+        tracks(rel)
+    }
+
+    fn keep(rel: &str) -> bool {
+        tracked(rel)
+    }
+
+    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+        listed_at(root, rel)
+    }
+}
+
 /// The project's folders as they are on disk, and its files' bytes as
 /// the scan just read them: a part that changed is loaded again without
 /// opening every file it has (issue #25: thousands of opens per write).
@@ -2473,6 +2520,48 @@ mod tests {
         let w = s.watch_status().unwrap();
         assert_eq!(w["watching"], false);
         assert_eq!(w["unavailable"], "RYUCAD_NO_WATCH is set");
+    }
+
+    #[test]
+    fn tracks_and_keep_agree_with_what_a_session_lists() {
+        use crate::doc::annotation::ANNOTATIONS;
+        use crate::doc::drawing_template::TEMPLATES;
+        let dir = project();
+        let root = dir.path();
+        let mut rels: Vec<String> = [
+            "ryupdm.json",
+            "parts/p/properties.json",
+            "releases/p/A.json",
+            "imports/x.step",
+            // Not listed.
+            "README.md",
+            "parts/x.json",
+            "parts/p/a/b/c.json",
+            "releases/x.json",
+            "imports/d/x.step",
+            "other/z.json",
+        ]
+        .map(String::from)
+        .to_vec();
+        rels.push(format!("{ANNOTATIONS}/a.json"));
+        rels.push(format!("{TEMPLATES}/t.json"));
+        for rel in &rels {
+            let p = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "x").unwrap();
+        }
+        assert_eq!(
+            ryu_session::fresh::disagreements::<crate::Cad>(root).unwrap(),
+            Vec::<String>::new()
+        );
+        for (rel, want) in [
+            ("parts/p/features/a.json", true),
+            ("parts/p/a/b/c.json", false),
+            ("releases/x.json", false),
+            ("imports/d/x.step", false),
+        ] {
+            assert_eq!(tracks(rel), want, "{rel}");
+        }
     }
 
     #[test]
