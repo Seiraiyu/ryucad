@@ -394,6 +394,30 @@ impl Fresh {
         }
         Ok(changes)
     }
+
+    /// Takes in the files at `written` (relative, with `/`: files or
+    /// folders) that the session just wrote itself. Watched, only those
+    /// are checked, and anything else that changed meanwhile is named by
+    /// its events at the next [`Fresh::check`]; unwatched, or while
+    /// `outside`, every file is. Counts nothing. Returns what changed,
+    /// sorted (ryueda's `adopt`, moved).
+    pub fn adopt<T: Tracked>(
+        &mut self,
+        written: &[String],
+        outside: bool,
+    ) -> Result<Vec<(String, &'static str)>> {
+        let watched = matches!(&self.watching, Some(Watching { watch: Ok(_), .. }));
+        if outside || !watched {
+            let listed = T::listed(&self.root)?;
+            return self.stamps.scan(&self.root, listed);
+        }
+        let mut files = Vec::new();
+        for w in written {
+            files.extend(T::listed_at(&self.root, w)?);
+        }
+        let under: Vec<PathBuf> = written.iter().map(|w| path_of(&self.root, w)).collect();
+        self.stamps.scan_under(&self.root, files, &under)
+    }
 }
 
 #[cfg(test)]
@@ -538,7 +562,10 @@ mod tests {
         fs::remove_file(root.join("m.json")).unwrap();
         fs::write(d.path().join("elsewhere.json"), "m").unwrap();
         std::os::unix::fs::symlink(d.path().join("elsewhere.json"), root.join("m.json")).unwrap();
-        assert_eq!(disagreements::<Linked>(&root).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            disagreements::<Linked>(&root).unwrap(),
+            Vec::<String>::new()
+        );
         assert_eq!(
             rels(&root, Linked::listed_at(&root, "m.json").unwrap()),
             ["m.json"]
@@ -681,7 +708,10 @@ mod tests {
             .collect();
         f.freeze(now.clone());
         assert_eq!(*f.stamps().snapshot(), now);
-        assert_eq!(f.status().unwrap()["unavailable"], json!("off for the test"));
+        assert_eq!(
+            f.status().unwrap()["unavailable"],
+            json!("off for the test")
+        );
     }
 
     #[test]
@@ -702,6 +732,47 @@ mod tests {
         let s = f.status().unwrap();
         assert_eq!(s["full_checks"], json!(1), "{s}");
         assert_eq!(s["narrowed_checks"], json!(1), "{s}");
+    }
+
+    #[test]
+    fn adopt_checks_only_what_was_written_when_watched() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        fs::write(root.join("m.json"), "mm").unwrap();
+        assert_eq!(
+            f.adopt::<Toy>(&["a/x.json".to_owned()], false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        // The other write is the next check's, named by its event.
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("m.json".to_owned(), "modified")]
+        );
+        // A folder written: the files under it.
+        fs::write(root.join("a/d/z.json"), "z").unwrap();
+        assert_eq!(
+            f.adopt::<Toy>(&["a/d".to_owned()], false).unwrap(),
+            [("a/d/z.json".to_owned(), "created")]
+        );
+        // While outside: every file.
+        fs::write(root.join("a/d/y.json"), "yy").unwrap();
+        assert_eq!(
+            f.adopt::<Toy>(&[], true).unwrap(),
+            [("a/d/y.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["full_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(1), "{s}");
+        // Unwatched: every file.
+        let mut g = Fresh::open::<Toy>(&root).unwrap();
+        fs::write(root.join("a/x.json"), "xxx").unwrap();
+        assert_eq!(
+            g.adopt::<Toy>(&[], false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
     }
 
     #[test]
