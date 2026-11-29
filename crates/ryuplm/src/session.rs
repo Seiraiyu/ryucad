@@ -14,6 +14,8 @@ pub struct Session {
     stamps: Stamps,
     /// The release branch as read, by its refs' key (ryueda's `Session::pdm`).
     pub pdm: Option<(String, ryupdm::history::Releases)>,
+    /// The release branch as ECOs read it, by its tip's key.
+    pub eco_history: Option<(String, std::sync::Arc<crate::eco_history::History>)>,
     /// Set by [`Session::opened_now`]: the next refresh is skipped, since
     /// opening has just read every file (at 100,000 items a second scan
     /// costs as much as the answer).
@@ -259,6 +261,7 @@ impl Session {
             catalogue,
             stamps,
             pdm: None,
+            eco_history: None,
             fresh: false,
             generation: 0,
             listing: None,
