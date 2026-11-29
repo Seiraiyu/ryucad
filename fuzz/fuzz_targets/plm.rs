@@ -10,7 +10,9 @@
 //! planned from any bytes, nor a date read by any pattern; a reference
 //! that parses prints back the same and stands or doesn't without
 //! panicking; a document record that reads writes canonically and reads
-//! back; a clean merge of three readable documents reads.
+//! back; a clean merge of three readable documents reads; a seeded
+//! compliance catalogue with any item is judged and rolled up, and a
+//! declaration or day that reads reads back.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -19,7 +21,7 @@ use std::collections::BTreeMap;
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, rest)) = data.split_first() else { return };
     let id = ryuplm::id::Id::parse("k3v9q2m8x4c1p", "item").unwrap();
-    match mode % 16 {
+    match mode % 18 {
         0 => {
             if let Ok(item) = ryuplm::item::Item::read(&id, rest) {
                 let text = item.to_text();
@@ -187,7 +189,7 @@ fuzz_target!(|data: &[u8]| {
                 let _ = ryuplm::judge::all(&f, &c, &Default::default());
             }
         }
-        _ => {
+        15 => {
             // Three document records split by NUL bytes: a clean merge of
             // readable records is a record.
             let id = ryuplm::id::Id::parse("k3v9q2m8x4c1p", "document").unwrap();
@@ -198,6 +200,39 @@ fuzz_target!(|data: &[u8]| {
                 if outcome == ryuplm::merge::Outcome::Clean && reads(o) && reads(t) && (b.is_empty() || reads(b)) {
                     ryuplm::document::Document::read(&id, &out).expect("a clean merge of documents is a document");
                 }
+            }
+        }
+        16 => {
+            // A seeded compliance catalogue with these bytes as an item and
+            // the manifest's compliance: judged, rolled up and its evidence
+            // judged without panicking.
+            let (mut f, mut reps) = ryuplm::testing::compliance("fuzz", 24);
+            f.insert(ryuplm::ids::item_path(&id), rest.to_vec());
+            if let Ok(c) = ryuplm::load::Catalogue::load(&f) {
+                let _ = ryuplm::judge::all(&f, &c, &Default::default());
+                let w = ryuplm::rollup::World::alone(&c);
+                let r = ryuplm::rollup::of(&w, &mut reps, &ryuplm::reps::At::Working);
+                let _ = ryuplm::rollup::findings(&c, &r);
+                let _ = ryuplm::compliance::evidence(&c, &ryuplm::day::Day::parse("2026-06-15").unwrap());
+                if c.items.contains_key(&id) {
+                    let _ = ryuplm::complying::show_of(&w, &r, &id, None, &ryuplm::day::Day::parse("2026-06-15").unwrap());
+                }
+            }
+        }
+        _ => {
+            // A declaration and a day from any bytes: one that reads writes
+            // back the same.
+            if let Ok(v) = std::str::from_utf8(rest).map(ryuplm::canonical::parse) {
+                if let Ok(v) = v
+                    && let Ok(d) = ryuplm::compliance::Declaration::from_json(&v, "")
+                {
+                    assert_eq!(ryuplm::compliance::Declaration::from_json(&d.to_json(), "").unwrap(), d);
+                }
+            }
+            if let Ok(s) = std::str::from_utf8(rest)
+                && let Some(d) = ryuplm::day::Day::parse(s)
+            {
+                assert_eq!(ryuplm::day::Day::from_unix_days(d.unix_days()), d);
             }
         }
     }
