@@ -1244,4 +1244,45 @@ pub(crate) mod tests {
         assert_eq!(parents[0]["via"], "own");
         assert_eq!(v["parents"], 1);
     }
+
+    #[test]
+    fn an_items_ecos_are_named_and_its_history_listed() {
+        let (_d, mut s) = session();
+        let id = create(
+            &mut s,
+            New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let d = Dispositions {
+            stock: Some("scrap".into()),
+            wip: Some("scrap".into()),
+            field: Some("scrap".into()),
+            effectivity: Some("immediate".into()),
+            notes: None,
+        };
+        affect(&mut s, &id, &["A-1".into()], &d, None).unwrap();
+        assert_eq!(
+            crate::items::show(&mut s, "A-1").unwrap()["ecos"],
+            json!([id])
+        );
+        assert!(
+            crate::items::show(&mut s, "A-2")
+                .unwrap()
+                .get("ecos")
+                .is_none(),
+            "only when there are any"
+        );
+        let h = crate::items::history(&mut s, "A-1").unwrap();
+        assert_eq!(h["implemented"], json!([]), "none on a release branch here");
+        assert_eq!(h["open"][0]["number"], "ECO-1");
+    }
 }

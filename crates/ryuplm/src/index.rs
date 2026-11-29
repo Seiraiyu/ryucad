@@ -186,6 +186,10 @@ pub fn render(
         let (errors, warnings) = counts.get(id.as_str()).copied().unwrap_or((0, 0));
         o.insert("errors".into(), json!(errors));
         o.insert("warnings".into(), json!(warnings));
+        let ecos = crate::items::ecos_of(cat, id);
+        if !ecos.is_empty() {
+            o.insert("ecos".into(), json!(ecos));
+        }
         put(out, &v, &mut n)?;
         n.items += 1;
     }
