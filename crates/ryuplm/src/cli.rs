@@ -632,6 +632,12 @@ struct DocArgs {
     doc_type: Option<String>,
     #[arg(long)]
     description: Option<String>,
+    /// The first day it is valid, YYYY-MM-DD.
+    #[arg(long)]
+    valid_from: Option<String>,
+    /// The last day it is valid, YYYY-MM-DD: evidence after it is expired.
+    #[arg(long)]
+    valid_until: Option<String>,
 }
 
 impl DocArgs {
@@ -641,6 +647,8 @@ impl DocArgs {
             doc_type: self.doc_type.clone(),
             description: self.description.clone(),
             media_type,
+            valid_from: self.valid_from.clone(),
+            valid_until: self.valid_until.clone(),
         }
     }
 }

@@ -164,6 +164,40 @@ pub struct New {
     /// `add` only: the media type, else the one the name gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_type: Option<String>,
+    /// The first and last days it is valid (design 1028), `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+}
+
+/// Sets `d`'s validity from `from` and `until` where given: each a day,
+/// `valid_from` not after `valid_until` (`invalid_param` otherwise).
+fn set_validity(d: &mut Document, from: Option<String>, until: Option<String>) -> Result<()> {
+    let day = |s: String, param: &str| {
+        crate::day::Day::parse(&s).ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!("{param} {s:?} isn't a day, YYYY-MM-DD"),
+            )
+            .with("param", param)
+        })
+    };
+    if let Some(f) = from {
+        d.valid_from = Some(day(f, "valid_from")?);
+    }
+    if let Some(u) = until {
+        d.valid_until = Some(day(u, "valid_until")?);
+    }
+    if let (Some(f), Some(u)) = (&d.valid_from, &d.valid_until)
+        && f > u
+    {
+        return Err(
+            Error::new(Code::InvalidParam, "valid_until is on or after valid_from")
+                .with("param", "valid_until"),
+        );
+    }
+    Ok(())
 }
 
 /// The source file `path`: its name made safe and its bytes. Refused
@@ -375,6 +409,7 @@ pub fn add(
     });
     d.description = fields.description;
     set_type(&mut d, fields.doc_type)?;
+    set_validity(&mut d, fields.valid_from, fields.valid_until)?;
     let id = crate::ids::random(|s| {
         Id::parse(s, "document").is_ok_and(|i| session.catalogue().holds(&i))
     })?;
@@ -483,7 +518,13 @@ pub fn list(
             let mut v = json!({"id": id, "number": d.number, "title": d.title, "type": d.doc_type,
                                "size": d.file.size, "storage": d.storage.as_str(),
                                "file": full["file"]});
-            for k in ["description", "pin", "previous_numbers"] {
+            for k in [
+                "description",
+                "pin",
+                "previous_numbers",
+                "valid_from",
+                "valid_until",
+            ] {
                 if let Some(x) = full.get(k) {
                     v[k] = x.clone();
                 }
@@ -508,10 +549,12 @@ pub fn edit(
     for u in &unset {
         match u.as_str() {
             "description" => d.description = None,
+            "valid_from" => d.valid_from = None,
+            "valid_until" => d.valid_until = None,
             other => {
                 return Err(Error::new(
                     Code::InvalidParam,
-                    format!("can't unset {other:?}: description"),
+                    format!("can't unset {other:?}: description, valid_from, valid_until"),
                 )
                 .with("field", other));
             }
@@ -530,6 +573,7 @@ pub fn edit(
         d.description = fields.description;
     }
     set_type(&mut d, fields.doc_type)?;
+    set_validity(&mut d, fields.valid_from, fields.valid_until)?;
     let text = text_of(&id, &d)?;
     commit(
         session,

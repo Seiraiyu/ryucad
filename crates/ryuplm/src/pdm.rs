@@ -94,9 +94,18 @@ pub fn document_properties(d: &crate::document::Document) -> Properties {
 pub fn document_content(d: &crate::document::Document) -> String {
     let mut v = d.to_json();
     let o = v.as_object_mut().expect("an object");
-    for k in ["storage", "pin", "previous_numbers"] {
+    for k in [
+        "storage",
+        "pin",
+        "previous_numbers",
+        "valid_from",
+        "valid_until",
+    ] {
         o.remove(k);
     }
+    // The format is the writer's choice, never content: validity alone
+    // writes format 2, which mustn't revise the document.
+    o.insert("format".into(), Value::from(1));
     let body = crate::canonical::to_string(&v);
     let mut h = blake3::Hasher::new();
     for piece in [b"ryuplm.document.1".as_slice(), body.as_bytes()] {
@@ -226,6 +235,19 @@ pub(crate) mod tests {
     use ryupdm::product::{PartFiles, PartKind, Product};
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn validity_doesnt_revise_a_document() {
+        let id = Id::parse("k3v9q2m8x4c1p", "document").unwrap();
+        let mut d = crate::document::Document::read(
+            &id,
+            crate::canonical::to_string(&crate::document::tests::full()).as_bytes(),
+        )
+        .unwrap();
+        let c = document_content(&d);
+        d.valid_until = crate::day::Day::parse("2027-01-01");
+        assert_eq!(document_content(&d), c);
+    }
 
     fn id(s: &str) -> Id {
         Id::parse(s, "item").unwrap()
