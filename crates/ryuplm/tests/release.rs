@@ -786,3 +786,85 @@ fn a_required_regulation_needs_a_known_status_to_release() {
         "not_compliant may release: {v}"
     );
 }
+
+#[test]
+fn a_compliance_diff_names_what_a_commit_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    ryuplm::server::init(&root, None).unwrap();
+    ask(
+        &root,
+        Request::SettingsEdit {
+            change: serde_json::from_value(
+                json!({"regulation": "rohs", "regulation_title": "EU RoHS"}),
+            )
+            .unwrap(),
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    for n in ["KIT-1", "LEAF-1"] {
+        ask(
+            &root,
+            Request::ItemCreate {
+                fields: Default::default(),
+                number: Some(n.into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    }
+    ask(
+        &root,
+        Request::BomAdd {
+            item: "KIT-1".into(),
+            fields: serde_json::from_value(json!({"child": "LEAF-1", "quantity": "1"})).unwrap(),
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    let declare = |s: &str| {
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["LEAF-1".into()],
+                regulation: "rohs".into(),
+                declaration: ryuplm::complying::Declare {
+                    status: s.into(),
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap()
+    };
+    declare("compliant");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "x"]);
+    declare("not_compliant");
+    let v = ask(
+        &root,
+        Request::ComplianceDiff {
+            from: None,
+            to: None,
+            regulation: None,
+            within: vec![],
+        },
+    )
+    .unwrap();
+    let kit = v["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["number"] == "KIT-1")
+        .unwrap();
+    assert_eq!(
+        (kit["from"].clone(), kit["to"].clone()),
+        (json!("compliant"), json!("not_compliant")),
+        "{v}"
+    );
+    assert_eq!(kit["through"].as_array().unwrap().len(), 1);
+}

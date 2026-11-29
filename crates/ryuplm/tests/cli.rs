@@ -970,3 +970,129 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         assert_eq!(Path::new(dir.trim()), p.direct.join("p"));
     }
 }
+
+#[test]
+fn compliance_from_the_cli() {
+    let p = Pair::project();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("cert.pdf"), b"%PDF cert").unwrap();
+    }
+    p.ok(&[
+        "settings",
+        "edit",
+        "--regulation",
+        "rohs",
+        "--title",
+        "EU RoHS",
+        "--required",
+        "on",
+        "--evidence",
+        "on",
+    ]);
+    p.ok(&["item", "create", "KIT-1"]);
+    p.ok(&["item", "create", "SCREW-1"]);
+    p.ok(&["bom", "add", "KIT-1", "SCREW-1", "4"]);
+    let doc = p.ok(&[
+        "document",
+        "add",
+        "../cert.pdf",
+        "--number",
+        "CERT-1",
+        "--title",
+        "RoHS CoC",
+        "--type",
+        "certificate",
+        "--valid-until",
+        "2026-06-30",
+    ]);
+    let _ = doc;
+    p.ok(&[
+        "compliance",
+        "declare",
+        "SCREW-1",
+        "rohs",
+        "--status",
+        "exempt",
+        "--exemption",
+        "7(a)",
+        "--evidence",
+        "CERT-1",
+        "--as-of",
+        "2026-01-10",
+    ]);
+    let show = p.ok(&["compliance", "show", "KIT-1", "--as-of", "2026-01-15"]);
+    assert_eq!(show["regulations"][0]["effective"], "exempt");
+    assert_eq!(show["regulations"][0]["exemptions"][0]["exemption"], "7(a)");
+    let list = p.ok(&[
+        "compliance",
+        "list",
+        "--regulation",
+        "rohs",
+        "--as-of",
+        "2026-01-15",
+    ]);
+    assert_eq!(list["counts"]["rohs"]["exempt"], 2);
+    // Expired by July: a warning, so check still passes.
+    let (code, v) = p.both(&["check", "--as-of", "2026-07-01"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "compliance_evidence_expired"),
+        "{v}"
+    );
+    p.fails(
+        &[
+            "compliance",
+            "declare",
+            "SCREW-1",
+            "prop65",
+            "--status",
+            "compliant",
+        ],
+        "compliance_regulation_unknown",
+        1,
+    );
+    // Several items, the regulation last.
+    let two = p.ok(&[
+        "compliance",
+        "declare",
+        "KIT-1",
+        "SCREW-1",
+        "rohs",
+        "--status",
+        "not_applicable",
+    ]);
+    assert_eq!(two["items"].as_array().unwrap().len(), 2);
+    p.ok(&["compliance", "clear", "KIT-1", "rohs"]);
+    p.ok(&[
+        "compliance",
+        "declare",
+        "SCREW-1",
+        "rohs",
+        "--status",
+        "exempt",
+        "--exemption",
+        "7(a)",
+        "--evidence",
+        "CERT-1",
+        "--as-of",
+        "2026-01-10",
+    ]);
+    p.fails(
+        &["settings", "edit", "--regulation", "rohs", "--remove"],
+        "compliance_regulation_in_use",
+        1,
+    );
+    p.ok(&["compliance", "clear", "SCREW-1", "rohs"]);
+    // Undo needs the daemon: there only.
+    let (code, v) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = p.run_in(&p.daemon, &["item", "show", "SCREW-1"]);
+    assert_eq!(
+        v["result"]["compliance"]["rohs"]["effective"], "exempt",
+        "{v}"
+    );
+}
