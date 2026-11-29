@@ -5,19 +5,21 @@
 use crate::catalogue::MANIFEST;
 use crate::error::{Code, Error, Result};
 use crate::load::Catalogue;
-use ryu_session::fresh::{Files, Stamps};
+use ryu_session::fresh::{Files, Fresh, Stamps};
 use std::path::{Path, PathBuf};
 
 pub struct Session {
     root: PathBuf,
     catalogue: Catalogue,
-    stamps: Stamps,
+    /// The tracked files by stamp and, in a daemon, the file events
+    /// that narrow their checks (ryucad 34.A).
+    fresh: Fresh,
     /// The release branch as read, by its refs' key (ryueda's `Session::pdm`).
     pub pdm: Option<(String, ryupdm::history::Releases)>,
     /// Set by [`Session::opened_now`]: the next refresh is skipped, since
     /// opening has just read every file (at 100,000 items a second scan
     /// costs as much as the answer).
-    fresh: bool,
+    just_opened: bool,
     /// Counts catalogue loads: what was derived from the catalogue (the
     /// listing) is good while it stands. Hashing every file for
     /// [`Session::revision`] would cost more than a list window.
@@ -281,15 +283,14 @@ fn load(root: &Path, stamps: &Stamps) -> Result<Catalogue> {
 
 impl Session {
     pub fn open(root: &Path) -> Result<Session> {
-        let mut stamps = Stamps::default();
-        stamps.scan(root, listed(root))?;
-        let catalogue = load(root, &stamps)?;
+        let fresh = Fresh::open::<crate::Plm>(root)?;
+        let catalogue = load(root, fresh.stamps())?;
         Ok(Session {
             root: root.to_path_buf(),
             catalogue,
-            stamps,
+            fresh,
             pdm: None,
-            fresh: false,
+            just_opened: false,
             generation: 0,
             listing: None,
             listings: 0,
@@ -307,16 +308,16 @@ impl Session {
     /// Marks a session opened for the request about to be answered: its
     /// files were read just now, so that request's refresh is skipped.
     pub fn opened_now(&mut self) {
-        self.fresh = true;
+        self.just_opened = true;
     }
 
     pub fn refresh_changes(&mut self) -> Result<Vec<(String, &'static str)>> {
-        if std::mem::take(&mut self.fresh) {
+        if std::mem::take(&mut self.just_opened) {
             return Ok(Vec::new());
         }
-        let changes = self.stamps.scan(&self.root, listed(&self.root))?;
+        let changes = self.fresh.check::<crate::Plm>(false)?;
         if !changes.is_empty() {
-            self.catalogue = load(&self.root, &self.stamps)?;
+            self.catalogue = load(&self.root, self.fresh.stamps())?;
             self.generation += 1;
         }
         Ok(changes)
@@ -342,11 +343,11 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> Files {
-        Files::clone(&self.stamps.snapshot())
+        Files::clone(&self.fresh.stamps().snapshot())
     }
 
     pub fn files(&self) -> std::sync::Arc<Files> {
-        self.stamps.snapshot()
+        self.fresh.stamps().snapshot()
     }
 
     /// The catalogue's revision: BLAKE3 over every tracked file's path and
