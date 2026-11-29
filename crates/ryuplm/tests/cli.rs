@@ -523,13 +523,13 @@ fn imports_from_the_cli() {
         2,
     );
     assert_eq!(p.files(&p.direct), p.files(&p.daemon));
-    // A quantity column alone: a BOM with no parent, level or root. The
+    // A quantity column alone, and an MPN with no manufacturer: the
     // proposal says what to finish, and refuses to be saved unfinished.
     for top in [&p.direct, &p.daemon] {
         fs::write(top.join("p/bom.csv"), "MPN,Qty\nX-1,2\n").unwrap();
     }
     let g = p.ok(&["import", "guess", "bom.csv"]);
-    assert_eq!(g["todo"].as_array().unwrap().len(), 1);
+    assert_eq!(g["todo"].as_array().unwrap().len(), 2, "{g}");
     p.fails(
         &["import", "guess", "bom.csv", "--save", "bom"],
         "invalid_param",

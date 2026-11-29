@@ -59,6 +59,13 @@ const SPELLINGS: &[(&str, &[&str])] = &[
             "mfrpartnumber",
             "mfrpn",
             "mfgpartnumber",
+            "mfrpart",
+            "mfgpart",
+            "manufacturerpart",
+            "mfrpartno",
+            "mfgpartno",
+            "manufacturerpartno",
+            "mfgpn",
         ],
     ),
 ];
@@ -243,6 +250,34 @@ pub fn propose(
     (m, verdicts)
 }
 
+/// What the proposal leaves to finish, each a sentence: `--save` refuses
+/// the proposal while any is left.
+pub fn todo(m: &Mapping) -> Vec<String> {
+    let mut out = Vec::new();
+    if m.bom
+        .as_ref()
+        .is_some_and(|b| b.parent.is_none() && b.level.is_none())
+    {
+        out.push("bom: no parent or level column; set bom.root to the number of the item this is the BOM of".to_owned());
+    }
+    // An AML group needs both halves, or every row with one is refused
+    // (#1161).
+    for g in 0..10 {
+        let mf = m.fields.get(&format!("aml.{g}.manufacturer"));
+        let mpn = m.fields.get(&format!("aml.{g}.mpn"));
+        let (f, has, lacks) = match (mf, mpn) {
+            (Some(f), None) => (f, "manufacturer", "mpn"),
+            (None, Some(f)) => (f, "mpn", "manufacturer"),
+            _ => continue,
+        };
+        out.push(format!(
+            "aml.{g}: {:?} gives its {has} but no column its {lacks}; map aml.{g}.{lacks}, or leave aml.{g}.{has} out",
+            f.from
+        ));
+    }
+    out
+}
+
 /// `import.guess`: the proposal for the file at `file`, saved as
 /// `imports/<save>.json` when asked.
 pub fn answer(
@@ -354,13 +389,7 @@ pub fn answer(
         .take(5)
         .map(|r| json!({"row": r.at, "cells": table.cells(r)}))
         .collect();
-    let mut todo = Vec::new();
-    if m.bom
-        .as_ref()
-        .is_some_and(|b| b.parent.is_none() && b.level.is_none())
-    {
-        todo.push("bom: no parent or level column; set bom.root to the number of the item this is the BOM of");
-    }
+    let todo = todo(&m);
     let mut v = json!({"mapping": m.to_json(), "columns": columns, "rows": table.rows.len(), "sample": sample, "todo": todo});
     if !sheets.is_null() {
         v["sheets"] = sheets;
@@ -400,7 +429,7 @@ pub fn answer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::import::rows::Table;
 
@@ -424,6 +453,90 @@ mod tests {
             children: None,
             lines: false,
         }
+    }
+
+    /// The 1.B e2e's sheet (#1161, #1162, #1163): `Parent` names `Item No`
+    /// values, the part number is another column, Make/Buy in title case.
+    pub(crate) const LAMP_CSV: &str = "Item No,Part Number,Description,Make/Buy,Manufacturer,MFR Part #,Qty,Parent\n\
+1,LO-ASM-100,Lamp base assembly,Make,,,1,\n\
+2,LO-ASM-200,Lamp head assembly,Make,,,1,\n\
+3,LO-P-101,Base plate,Make,,,1,1\n\
+4,LO-P-102,Base weight,Buy,Acme Metals,AM-W-500,2,1\n\
+5,LO-P-103,Rubber foot,Buy,Grip Co,GF-12,4,1\n\
+6,LO-P-104,\"Screw, M3 x 8\",Buy,Bossard,BN-610-M3x8,6,1\n\
+7,LO-P-201,Shade,Make,,,1,2\n\
+8,LO-P-202,LED board,Buy,Lumen Ltd,LB-2200,1,2\n\
+9,LO-P-203,Heat sink,Buy,Cool Inc,HS-40,1,2\n\
+10,LO-P-204,Switch,Buy,Omron,D2F-01,1,2\n\
+11,LO-P-301,Spacer 3 × 5 mm – nylon,Buy,Harwin,R30-3000502,1,\n\
+12,LO-P-302,Capacitor 10 µF – 25 V,Buy,Murata,GRM21BR61E106KA73L,1,\n";
+
+    fn plain() -> Config {
+        Config::from_json_in(&json!({"format": 5, "kind": "ryupdm.config"}), "ryuplm").unwrap()
+    }
+
+    /// `import.guess` of `text` written as `parts.csv` in `root`.
+    fn guess_csv(root: &Path, text: &str, save: Option<&str>) -> Result<Value> {
+        let f = root.join("parts.csv");
+        std::fs::write(&f, text).unwrap();
+        crate::server::tests::ask(
+            root,
+            crate::proto::Request::ImportGuess {
+                file: f.display().to_string(),
+                sheet: None,
+                delimiter: None,
+                encoding: None,
+                records: None,
+                save: save.map(str::to_owned),
+            },
+        )
+    }
+
+    /// #1161: `MFR Part #` and its spellings are the MPN; a group with one
+    /// half only is left to do, and `--save` refuses it.
+    #[test]
+    fn a_mfr_part_column_is_the_mpn_and_half_an_aml_is_left_to_do() {
+        for name in [
+            "MFR Part #",
+            "Mfr. Part #",
+            "Mfg Part #",
+            "Manufacturer Part #",
+            "Mfr Part No",
+        ] {
+            let t = table(&["PN", "Manufacturer", name]);
+            let (m, _) = propose("x", &t, csv(), &plain());
+            assert_eq!(
+                m.fields.get("aml.0.mpn").map(|f| f.from.as_str()),
+                Some(name),
+                "{name}"
+            );
+            assert_eq!(todo(&m), Vec::<String>::new(), "{name}");
+        }
+        let t = table(&["PN", "Manufacturer", "Supplier"]);
+        let (m, _) = propose("x", &t, csv(), &plain());
+        assert_eq!(
+            todo(&m),
+            [
+                "aml.0: \"Manufacturer\" gives its manufacturer but no column its mpn; map aml.0.mpn, or leave aml.0.manufacturer out"
+            ]
+        );
+        let t = table(&["PN", "Manufacturer 2", "MPN 2", "MPN 3"]);
+        let (m, _) = propose("x", &t, csv(), &plain());
+        assert_eq!(
+            todo(&m),
+            [
+                "aml.2: \"MPN 3\" gives its mpn but no column its manufacturer; map aml.2.manufacturer, or leave aml.2.mpn out"
+            ]
+        );
+        let (_d, root) = crate::server::tests::catalogue();
+        let v = guess_csv(&root, LAMP_CSV, None).unwrap();
+        assert_eq!(
+            v["mapping"]["fields"]["aml.0.mpn"]["from"], "MFR Part #",
+            "{v}"
+        );
+        let e = guess_csv(&root, "PN,Manufacturer\nA,Acme\n", Some("half")).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert!(!root.join("imports/half.json").exists());
     }
 
     #[test]
