@@ -675,3 +675,56 @@ pub fn documents(seed: &str, n: usize, m: usize) -> BTreeMap<String, Vec<u8>> {
     }
     f
 }
+
+/// A catalogue judging evidence (design 1028): `rohs` asks for it; two
+/// certificates with their bytes, `00000000000a1` valid until 2026-06-30
+/// and `00000000000a2` until 2027-06-30; item `…1` declares rohs on the
+/// first, `…2` on both, `…3` with none. Answers the files and the two IDs.
+pub fn evidence_files() -> (BTreeMap<String, Vec<u8>>, crate::id::Id, crate::id::Id) {
+    use crate::compliance::{Declaration, Status};
+    use crate::document::{DocRef, Document, File};
+    use crate::id::Id;
+    let mut f = BTreeMap::new();
+    let mut m = Manifest::new(ProjectId::from_bytes([7; 16]), Unit::Mm);
+    m.compliance.regulations.insert(
+        "rohs".into(),
+        crate::regulation::Regulation {
+            title: "EU RoHS".into(),
+            evidence: true,
+            ..Default::default()
+        },
+    );
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let mut docs = Vec::new();
+    for (k, until) in [
+        ("00000000000a1", "2026-06-30"),
+        ("00000000000a2", "2027-06-30"),
+    ] {
+        let id = Id::parse(k, "document").expect("an ID");
+        let bytes = format!("%PDF cert {k}").into_bytes();
+        let mut d = Document::new(
+            &format!("CERT-{k}"),
+            "RoHS certificate",
+            File::of("cert.pdf", &bytes, None).expect("a file"),
+        );
+        d.doc_type = "certificate".into();
+        d.valid_until = crate::day::Day::parse(until);
+        f.insert(crate::ids::document_path(&id), d.to_text().into_bytes());
+        f.insert(crate::ids::bytes_path(&id, "cert.pdf"), bytes);
+        docs.push(id);
+    }
+    for (k, evidence) in [(1, vec![0]), (2, vec![0, 1]), (3, vec![])] {
+        let id = Id::parse(&format!("000000000000{k}"), "item").expect("an ID");
+        let mut item = Item::new(&format!("A-{k}"));
+        let mut d = Declaration::new(Status::Compliant);
+        for e in evidence {
+            d.evidence.push(DocRef {
+                catalogue: None,
+                document: docs[e].clone(),
+            });
+        }
+        item.compliance.insert("rohs".into(), d);
+        f.insert(crate::ids::item_path(&id), item.to_text().into_bytes());
+    }
+    (f, docs[0].clone(), docs[1].clone())
+}

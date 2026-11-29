@@ -422,6 +422,123 @@ pub fn naming(cat: &Catalogue, of: &crate::id::ProjectId, doc: &Id) -> Vec<Value
     out
 }
 
+use crate::fault::{Fault, Severity};
+
+/// Evidence findings at `day`, source `compliance`, all warnings, per
+/// item in ID order, its own declarations then each AML entry's, by
+/// regulation:
+/// - `compliance_evidence_missing`: the regulation asks for evidence and a
+///   declaration other than `not_applicable` names none;
+/// - `compliance_evidence_expired`: it names dated documents of this
+///   catalogue, none is valid at `day`, and one had expired by then;
+/// - `compliance_evidence_expiring`: some is valid at `day`, none is still
+///   valid `warn_days` later.
+///
+/// Another catalogue's documents aren't judged.
+pub fn evidence(cat: &Catalogue, day: &crate::day::Day) -> Vec<Fault> {
+    let regs = &cat.manifest.compliance;
+    let later = day.plus(i64::from(regs.warn_days()));
+    let own = &cat.manifest.project;
+    let mut out = Vec::new();
+    let mut one =
+        |id: &Id, k: &str, d: &Declaration, at: String, out: &mut Vec<Fault>| {
+            let Some(reg) = regs.regulations.get(k) else {
+                return;
+            };
+            let base = |code: Code, msg: String| {
+                Error::new(code, msg)
+                    .with("item", id)
+                    .with("regulation", k)
+                    .with("source", "compliance")
+            };
+            if d.evidence.is_empty() {
+                if reg.evidence && d.status != Status::NotApplicable {
+                    out.push(Fault::of(Severity::Warning, base(
+                    Code::ComplianceEvidenceMissing,
+                    format!("item {id}: its {k} declaration names no evidence, which {k} asks for"),
+                ).with("pointer", at)));
+                }
+                return;
+            }
+            let docs: Vec<(&Id, &crate::document::Document)> = d
+                .evidence
+                .iter()
+                .filter(|r| r.is_in(own))
+                .filter_map(|r| cat.documents.get(&r.document).map(|x| (&r.document, x)))
+                .collect();
+            if docs.is_empty()
+                || docs
+                    .iter()
+                    .any(|(_, x)| x.valid_until.is_none() && x.valid_from.is_none())
+            {
+                return;
+            }
+            let listed: Vec<Value> = docs
+                .iter()
+                .map(|(i, x)| {
+                    json!({"document": i, "number": x.number,
+                                 "valid_from": x.valid_from.as_ref().map(|v| v.as_str()),
+                                 "valid_until": x.valid_until.as_ref().map(|v| v.as_str())})
+                })
+                .collect();
+            let valid_now = docs.iter().any(|(_, x)| x.valid_at(day));
+            let pointer = format!("{at}/evidence");
+            if !valid_now {
+                if docs
+                    .iter()
+                    .any(|(_, x)| x.valid_until.as_ref().is_some_and(|u| u < day))
+                {
+                    out.push(Fault::of(
+                        Severity::Warning,
+                        base(
+                            Code::ComplianceEvidenceExpired,
+                            format!(
+                                "item {id}: the evidence of its {k} declaration had expired by {}",
+                                day.as_str()
+                            ),
+                        )
+                        .with("pointer", pointer)
+                        .with("documents", listed)
+                        .with("as_of", day.as_str()),
+                    ));
+                }
+            } else if !docs.iter().any(|(_, x)| x.valid_at(&later)) {
+                let until = docs
+                    .iter()
+                    .filter_map(|(_, x)| x.valid_until.as_ref())
+                    .max()
+                    .map(|u| u.as_str().to_owned());
+                out.push(Fault::of(
+                    Severity::Warning,
+                    base(
+                        Code::ComplianceEvidenceExpiring,
+                        format!(
+                            "item {id}: the evidence of its {k} declaration expires {}",
+                            until.as_deref().unwrap_or("")
+                        ),
+                    )
+                    .with("pointer", pointer)
+                    .with("documents", listed)
+                    .with("as_of", day.as_str())
+                    .with("until", until),
+                ));
+            }
+        };
+    for (id, item) in &cat.items {
+        for (k, d) in &item.compliance {
+            one(id, k, d, format!("/compliance/{k}"), &mut out);
+        }
+        for (i, v) in item.aml.iter().enumerate() {
+            if let Ok(e) = crate::aml::Entry::from_json(v, &format!("/aml/{i}")) {
+                for (k, d) in &e.compliance {
+                    one(id, k, d, format!("/aml/{i}/compliance/{k}"), &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -497,5 +614,60 @@ pub(crate) mod tests {
         for bad in ["7439-92-2", "7439921", "1-00-0", "12345678-00-1", "ab-cd-e"] {
             assert!(!cas_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn evidence_expires_at_a_day() {
+        use crate::day::Day;
+        let (f, doc_old, doc_new) = crate::testing::evidence_files();
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        let at = |d: &str| -> Vec<(String, String)> {
+            evidence(&cat, &Day::parse(d).unwrap())
+                .iter()
+                .map(|x| {
+                    (
+                        json!(x.error.code).as_str().unwrap().to_owned(),
+                        x.error.details["pointer"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        // Item 1's rohs names doc_old (until 2026-06-30) only; item 2's names
+        // doc_old and doc_new (until 2027-06-30); item 3 declares rohs with no
+        // evidence, and rohs asks for it; warn_days is 30.
+        assert_eq!(
+            at("2026-05-15"),
+            [(
+                "compliance_evidence_missing".into(),
+                "/compliance/rohs".into()
+            )]
+        );
+        assert_eq!(
+            at("2026-06-15"),
+            [
+                (
+                    "compliance_evidence_expiring".into(),
+                    "/compliance/rohs/evidence".into()
+                ),
+                (
+                    "compliance_evidence_missing".into(),
+                    "/compliance/rohs".into()
+                ),
+            ]
+        );
+        assert_eq!(
+            at("2026-07-01"),
+            [
+                (
+                    "compliance_evidence_expired".into(),
+                    "/compliance/rohs/evidence".into()
+                ),
+                (
+                    "compliance_evidence_missing".into(),
+                    "/compliance/rohs".into()
+                ),
+            ]
+        );
+        let _ = (doc_old, doc_new);
     }
 }
