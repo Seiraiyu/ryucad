@@ -8,6 +8,12 @@
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
 
@@ -2169,6 +2175,20 @@ impl Pair {
             p.write(&format!("board/{path}"), &text);
         }
         for args in breakout::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The buck (`support/buck.rs`) made ready for a board
+    /// (`support/buck_parts.rs`): footprints and the power class.
+    fn buck() -> Pair {
+        let p = Pair::projects();
+        for (path, text) in buck_parts::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in buck::script().into_iter().chain(buck_parts::script()) {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             p.ok(&args);
         }
@@ -4744,6 +4764,15 @@ fn board_help_says_the_frame_and_track_joins() {
     assert!(add.contains("joins it"), "{add}");
 }
 
+/// A designator's offset and rotation are in the part's own frame, turned
+/// and mirrored with it, and the help says so (round 7.G turned offsets
+/// back by hand).
+#[test]
+fn board_place_help_says_designator_offsets_turn_with_the_part() {
+    let place = board_help(&["place"]);
+    assert!(place.contains("turned and mirrored with it"), "{place}");
+}
+
 /// The export's help says pick and place rotations are the placements'
 /// own, with no fabricator's per-package offsets (design 732; round 5.D
 /// couldn't tell).
@@ -5549,6 +5578,173 @@ fn the_breakout_board_is_clean_and_exports() {
         assert_eq!(m["allow_errors"], false, "{m}");
         assert_eq!(m["left_out"], json!([]), "{m}");
         assert!(m["files"].as_array().unwrap().len() >= 14, "{m}");
+    }
+}
+
+/// The buck made ready for its board (ryueda 7.G): every part has a
+/// footprint whose pads all have a pin, every pad has a net, the lint
+/// finds no unmapped pad, and +5V, +3V3, GND and PH are in `power`.
+#[test]
+fn the_buck_is_ready_for_its_board() {
+    let p = Pair::buck();
+    p.ok(&[
+        "board", "create", "Buck", "--design", "supply", "--rect", "40,30", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    let s = p.ok(&["board", "show", "b"]);
+    let occ = s["occurrences"].as_array().unwrap();
+    assert_eq!(occ.len(), 20, "{s}");
+    assert!(occ.iter().all(|o| o["footprint"].is_string()), "{s}");
+    // Every part on a grid, only to count the pads and their nets.
+    let ops: Vec<Value> = occ
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            json!({"ref": o["refdes"], "at": [format!("{}", 4 + (i % 5) * 8), format!("{}", 4 + (i / 5) * 7)]})
+        })
+        .collect();
+    p.ok(&["board", "place", "b", "--ops", &json!(ops).to_string()]);
+    let s = p.ok(&["board", "show", "b", "--pads"]);
+    let pads = s["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 46, "{s}");
+    assert!(pads.iter().all(|x| x["net"].is_string()), "{s}");
+    let check = p.ok(&["lib", "check"]);
+    assert!(
+        !check.to_string().contains("footprint_pad_unmapped"),
+        "{check}"
+    );
+    let netlist = p.ok(&["netlist", "supply"]).to_string();
+    for net in ["+5V", "+3V3", "GND", "PH"] {
+        assert!(
+            netlist.contains(&format!("\"name\":\"{net}\"")),
+            "{net}: {netlist}"
+        );
+    }
+    assert!(
+        netlist.matches("\"class\":\"power\"").count() >= 4,
+        "{netlist}"
+    );
+    // A footprint's courtyard spans its pads, wherever its origin is: the
+    // header's origin is pad 1 (round 7.G, buck-1 finding 1).
+    let h = p.ok(&["footprint", "show", "pinheader_1x02"]);
+    let g = &h["footprint"]["graphics"]["g1"];
+    assert_eq!(
+        (&g["start"], &g["end"]),
+        (
+            &json!([-1_100_000, 1_100_000]),
+            &json!([1_100_000, -3_640_000])
+        ),
+        "{h}"
+    );
+    p.ok(&["board", "delete", "b"]);
+}
+
+/// The buck's board as agent round 7.G laid it out
+/// (`support/buck_board.rs`), replayed both ways: four layers on
+/// `jlc-4l`, a GND plane on `in1`, pours of +5V, PH and +3V3 on an outer
+/// layer, `power`'s own width and clearance, R8, R9 and C7 placed near
+/// and J4 on an edge, no waiver; every part placed, every net routed,
+/// nothing found, and the package written without `--allow-errors`.
+#[test]
+fn the_buck_board_is_four_layers_clean_and_exports() {
+    use ryueda::board::file::{Constraint, CopperLayer};
+    let p = Pair::buck();
+    let script = buck_board::script();
+    assert!(
+        !script
+            .iter()
+            .any(|c| c.get(1).map(String::as_str) == Some("waive")),
+        "the round waived a finding"
+    );
+    for args in &script {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    assert_eq!(
+        (&s["errors"], &s["warnings"]),
+        (&json!(0), &json!(0)),
+        "{s}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_eq!(d["incomplete"], false, "{d}");
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let b = &proj.boards[&bid];
+        let board = b.board.item.as_ref().unwrap();
+        assert_eq!(board.preset, "jlc-4l");
+        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        let pours: Vec<(String, CopperLayer)> = b
+            .pours
+            .values()
+            .map(|l| {
+                let x = l.item.as_ref().unwrap();
+                (x.net.clone(), x.layer)
+            })
+            .collect();
+        let on = |net: &str, inner: bool| {
+            pours.iter().any(|(n, l)| {
+                n.rsplit([':', '/']).next() == Some(net) && (*l == CopperLayer::Inner(1)) == inner
+            })
+        };
+        assert!(on("gnd", true), "a GND plane on in1: {pours:?}");
+        for net in ["v5v", "ph", "v3v3"] {
+            assert!(on(net, false), "a {net} pour outside: {pours:?}");
+        }
+        let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
+        let power = rules
+            .classes
+            .iter()
+            .find(|(k, _)| k.as_str() == "power")
+            .map(|(_, r)| r)
+            .expect("the power class's rules");
+        let power = serde_json::to_value(power).unwrap();
+        for key in ["track_width_nm", "clearance_nm"] {
+            assert!(
+                power.get(key).is_some_and(|v| !v.is_null()),
+                "{key}: {power}"
+            );
+        }
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        let constraints = |r: &str| {
+            b.placements
+                .iter()
+                .find(|(k, _)| k.rsplit('/').next() == Some(r))
+                .and_then(|(_, l)| l.item.as_ref().ok())
+                .map(|x| x.constraints.clone())
+                .unwrap_or_default()
+        };
+        for r in ["r8", "r9", "c7"] {
+            assert!(
+                constraints(r)
+                    .iter()
+                    .any(|c| matches!(c, Constraint::Near { .. })),
+                "{r} placed near"
+            );
+        }
+        assert!(
+            constraints("j4")
+                .iter()
+                .any(|c| matches!(c, Constraint::Edge { .. })),
+            "J4 on an edge"
+        );
+    }
+    let r = p.ok(&["board", "export", id, "--out", "fab"]);
+    assert_eq!(r["allow_errors"], false, "{r}");
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(m["allow_errors"], false, "{m}");
+        assert_eq!(m["left_out"], json!([]), "{m}");
+        for f in ["copper-in1.g2", "copper-in2.g3"] {
+            assert!(dir.join(format!("{id}-{f}")).is_file(), "{f}");
+        }
     }
 }
 

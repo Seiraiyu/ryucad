@@ -617,8 +617,12 @@ pub fn findings(s: &BoardShapes, board: &str) -> Vec<super::drc::Finding> {
                     Severity::Warning,
                     board,
                     vec![me.clone(), pad.clone()],
-                    format!("{pad} meets {me} by {spokes} thermal spoke(s)"),
-                    json!({"spokes": spokes}),
+                    format!(
+                        "{pad} meets {me} by {spokes} thermal spoke(s), and at least 2 are wanted: \
+                         clear the copper or keepout blocking the pad's other sides, or connect \
+                         the pour solid (board pour edit … --connect solid)"
+                    ),
+                    json!({"spokes": spokes, "wanted": 2}),
                 ));
             }
         }
@@ -838,6 +842,18 @@ mod tests {
             .collect();
         assert_eq!(starved.len(), 1, "{f:?}");
         assert_eq!(starved[0].details["spokes"], 1);
+        // It says what is wanted and the ways out (round 7.G, buck-1).
+        assert_eq!(starved[0].details["wanted"], 2);
+        assert!(
+            starved[0].message.contains("at least 2"),
+            "{}",
+            starved[0].message
+        );
+        assert!(
+            starved[0].message.contains("--connect solid"),
+            "{}",
+            starved[0].message
+        );
         assert!(starved[0].refs.contains(&"b:r1/1".to_owned()));
     }
 
