@@ -18,6 +18,12 @@ mod board_gen;
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
 
@@ -658,4 +664,39 @@ fn gerbv_reads_the_breakouts_package() {
     let id = breakout_board::BOARD;
     ryueda(&root, &["board", "export", id, "--out", "fab"]);
     check_package(&root, id, &root.join("fab"));
+}
+
+/// The buck as agent round 7.G laid it out (design 924's gate): four
+/// layers, the GND plane on `in1`, the outer pours, exported clean, and
+/// every file read by gerbv against `ryu-board`'s raster.
+#[test]
+#[ignore = "needs gerbv: the devcontainer, full.yml"]
+fn gerbv_reads_the_bucks_package() {
+    if !have_gerbv() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("board");
+    std::fs::create_dir_all(&root).unwrap();
+    ryueda(&root, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&root, &args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&root, &["board", "export", id, "--out", "fab"]);
+    let fab = root.join("fab");
+    for f in ["copper-in1.g2", "copper-in2.g3"] {
+        assert!(fab.join(format!("{id}-{f}")).is_file(), "{f}");
+    }
+    check_package(&root, id, &fab);
 }
