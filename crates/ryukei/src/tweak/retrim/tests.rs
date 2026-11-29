@@ -941,6 +941,53 @@ fn a_released_build_is_never_walked_again_whole() {
     assert!(!holds_pins_whole(Build::Only, &releases().unwrap()));
 }
 
+/// Plan 24.D: the held seams a result past the tolerance cap names. A
+/// held seam whose edge, or one of whose vertices, is past the cap in the
+/// result is named; one within it isn't; an edge past the cap that isn't
+/// held never is.
+#[test]
+fn the_held_seams_past_the_cap_are_named_by_the_result() {
+    use super::held::{Held, past_cap_seams};
+    use crate::intersect::SeamKind;
+    use crate::tol::Tolerance;
+    use std::collections::BTreeSet;
+    let b = block();
+    let edges: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let held_of = |e: crate::topo::EdgeId| {
+        let fs: Vec<FaceId> = b
+            .edge_fins(e)
+            .map(|fin| b.loops[b.fins[fin].loop_].face)
+            .collect();
+        Held {
+            edge: e,
+            faces: [fs[0], fs[1]],
+            kind: SeamKind::Fixed,
+        }
+    };
+    let (e0, e1, e2) = (edges[0], edges[1], edges[2]);
+    let held = vec![held_of(e0), held_of(e1)];
+    let past = Tolerance::new(2.0 * crate::tol::TOLERANCE_CAP).unwrap();
+    // Nothing past the cap: nothing named.
+    assert!(past_cap_seams(&b, &held, &b).is_empty());
+    // Held e0 past the cap: named. Unheld e2 past it: not.
+    let mut out = b.clone();
+    out.edges[e0].tolerance = past;
+    out.edges[e2].tolerance = past;
+    assert_eq!(past_cap_seams(&b, &held, &out), BTreeSet::from([e0]));
+    // Held e1's start vertex past the cap names e1, and only held seams
+    // that vertex bounds.
+    let mut out = b.clone();
+    let v = b.edges[e1].start;
+    out.vertices[v].tolerance = past;
+    let named = past_cap_seams(&b, &held, &out);
+    assert!(named.contains(&e1));
+    for e in &named {
+        let x = &b.edges[*e];
+        assert!(x.start == v || x.end == v);
+    }
+}
+
+
 /// Design 919, plan 23.A: released builds have their own budget, apart
 /// from `ADJUSTS`. An ask releasing a face is built; one that builds
 /// answers; at most `RELEASES` are made, after any number of room builds
