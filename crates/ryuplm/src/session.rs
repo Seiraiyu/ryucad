@@ -480,7 +480,10 @@ mod tests {
     /// Every kind of file a catalogue's session lists, misplaced ones
     /// included, beside files it doesn't.
     fn every_kind(root: &Path) {
-        let mut files: Vec<String> = crate::pdm::ROOT_FILES.iter().map(|f| f.to_string()).collect();
+        let mut files: Vec<String> = crate::pdm::ROOT_FILES
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
         files.extend(
             [
                 "README.md",
@@ -518,10 +521,19 @@ mod tests {
             Vec::<String>::new()
         );
         let rels: Vec<String> = tracked(&root).into_iter().map(|(r, _)| r).collect();
-        for f in ["items/ab/notes.txt", "documents/cd/cdefghijklmno/a.pdf", "imports/bom.json"] {
+        for f in [
+            "items/ab/notes.txt",
+            "documents/cd/cdefghijklmno/a.pdf",
+            "imports/bom.json",
+        ] {
             assert!(rels.contains(&f.to_owned()), "{f}: {rels:?}");
         }
-        for f in ["README.md", "items/ab/deep/x.json", "imports/x/y.json", "other/z.json"] {
+        for f in [
+            "README.md",
+            "items/ab/deep/x.json",
+            "imports/x/y.json",
+            "other/z.json",
+        ] {
             assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
         }
     }
