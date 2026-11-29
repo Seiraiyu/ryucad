@@ -1006,7 +1006,7 @@ enum SettingsCmd {
         pattern: Option<String>,
         #[arg(long)]
         scheme_class: Option<String>,
-        /// With --scheme: what it numbers, item (the default) or document.
+        /// With --scheme: what it numbers, item (the default), document or eco.
         #[arg(long)]
         scheme_kind: Option<String>,
         /// New documents' storage: git (the default) or service.
@@ -1025,6 +1025,9 @@ enum SettingsCmd {
         /// numbers: on or off.
         #[arg(long, value_parser = on_off)]
         ledger: Option<bool>,
+        /// Whether a change to a released part needs an ECO.
+        #[arg(long, value_name = "true|false")]
+        eco_required: Option<bool>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1803,6 +1806,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             declaration,
             remove,
             ledger,
+            eco_required,
             expect,
         }) => {
             let declaration = declaration
@@ -1825,6 +1829,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         declaration,
                         remove: *remove,
                         ledger: *ledger,
+                        eco_required: *eco_required,
                     },
                     expected_revision: exp(expect),
                 },
