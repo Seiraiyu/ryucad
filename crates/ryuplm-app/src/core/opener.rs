@@ -273,7 +273,13 @@ mod tests {
         let opener = d.path().join("opener");
         std::fs::write(
             &opener,
-            format!("#!/bin/sh\necho \"$1\" > '{}'\n", said.display()),
+            // Written aside and moved into place: `said` exists only
+            // once it holds the path (a shell's `>` creates it empty
+            // first, and the test could read it then).
+            format!(
+                "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+                said.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
