@@ -43,47 +43,60 @@ pub trait Tracked {
     /// The tracked files at or under `rel`: the file itself when
     /// [`Tracked::tracks`] takes it, or the files under the folder it
     /// names that `tracks` takes, walking only folders [`Tracked::keep`]
-    /// takes. Symlinks aren't followed, as ryuplm's, ryueda's and
-    /// ryudfm's listings don't. Nothing when `rel` is gone.
+    /// takes: [`walk_at`]. A product whose listing follows a link (ryuplm's
+    /// root files) says so here.
     fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
-        let path = path_of(root, rel);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            return Ok(Vec::new());
+        walk_at::<Self>(root, rel)
+    }
+}
+
+/// The tracked files at or under `rel`, by `T`'s shapes: `rel` itself when
+/// [`Tracked::tracks`] takes it, or the files under the folder it names
+/// that `tracks` takes, walking only folders [`Tracked::keep`] takes.
+/// Symlinks aren't followed, as ryuplm's, ryueda's and ryudfm's listings
+/// don't below their root. Nothing when `rel` is gone. What
+/// [`Tracked::listed_at`] gives unless a product says otherwise.
+pub fn walk_at<T: Tracked + ?Sized>(
+    root: &Path,
+    rel: &str,
+) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+    let path = path_of(root, rel);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return Ok(Vec::new());
+    };
+    if meta.is_file() {
+        return Ok(if T::tracks(rel) {
+            vec![(path, meta)]
+        } else {
+            Vec::new()
+        });
+    }
+    let mut out = Vec::new();
+    if !meta.is_dir() {
+        return Ok(out);
+    }
+    let mut stack = vec![(rel.to_owned(), path)];
+    while let Some((rel, dir)) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Error::io(&dir, &e)),
         };
-        if meta.is_file() {
-            return Ok(if Self::tracks(rel) {
-                vec![(path, meta)]
-            } else {
-                Vec::new()
-            });
-        }
-        let mut out = Vec::new();
-        if !meta.is_dir() {
-            return Ok(out);
-        }
-        let mut stack = vec![(rel.to_owned(), path)];
-        while let Some((rel, dir)) = stack.pop() {
-            let entries = match fs::read_dir(&dir) {
-                Ok(e) => e,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(Error::io(&dir, &e)),
+        for entry in entries {
+            let entry = entry.map_err(|e| Error::io(&dir, &e))?;
+            // Gone since the folder was listed: as a scan would.
+            let Ok(meta) = entry.metadata() else {
+                continue;
             };
-            for entry in entries {
-                let entry = entry.map_err(|e| Error::io(&dir, &e))?;
-                // Gone since the folder was listed: as a scan would.
-                let Ok(meta) = entry.metadata() else {
-                    continue;
-                };
-                let r = format!("{rel}/{}", entry.file_name().to_string_lossy());
-                if meta.is_dir() && Self::keep(&r) {
-                    stack.push((r, entry.path()));
-                } else if meta.is_file() && Self::tracks(&r) {
-                    out.push((entry.path(), meta));
-                }
+            let r = format!("{rel}/{}", entry.file_name().to_string_lossy());
+            if meta.is_dir() && T::keep(&r) {
+                stack.push((r, entry.path()));
+            } else if meta.is_file() && T::tracks(&r) {
+                out.push((entry.path(), meta));
             }
         }
-        Ok(out)
     }
+    Ok(out)
 }
 
 /// How `T`'s listing, its shapes and its events filter disagree under
@@ -94,8 +107,8 @@ pub trait Tracked {
 ///   [`Tracked::listed`] gives;
 /// - [`Tracked::keep`] takes every listed file and each folder on the
 ///   way to it, so no change to one is dropped;
-/// - [`Tracked::listed_at`] of each top-level name gives what the
-///   listing has at or under it.
+/// - [`Tracked::listed_at`] of each listed file gives that file, and of
+///   each top-level name what the listing has at or under it.
 pub fn disagreements<T: Tracked>(root: &Path) -> Result<Vec<String>> {
     let listed: BTreeSet<String> = T::listed(root)?
         .into_iter()
@@ -120,6 +133,14 @@ pub fn disagreements<T: Tracked>(root: &Path) -> Result<Vec<String>> {
             }
         }
     }
+    // The walk follows no link; a link the listing gives (ryuplm's root
+    // files) is the product's to follow, so only its shape is judged here.
+    for r in &listed {
+        let link = fs::symlink_metadata(path_of(root, r)).is_ok_and(|m| m.file_type().is_symlink());
+        if link && T::tracks(r) {
+            walked.insert(r.clone());
+        }
+    }
     let mut out: Vec<String> = Vec::new();
     out.extend(
         listed
@@ -142,6 +163,17 @@ pub fn disagreements<T: Tracked>(root: &Path) -> Result<Vec<String>> {
                 out.push(format!("events dropped at {at} (on the way to {r})"));
                 break;
             }
+        }
+    }
+    // Each listed file named by an event comes back by itself (#1177: a
+    // linked root file listed but not given by `listed_at` was dropped).
+    for r in &listed {
+        let got: Vec<String> = T::listed_at(root, r)?
+            .into_iter()
+            .map(|(p, _)| relative(root, &p))
+            .collect();
+        if got != [r.as_str()] {
+            out.push(format!("listed_at({r}) gives {got:?}"));
         }
     }
     let tops: BTreeSet<&str> = listed
@@ -417,6 +449,22 @@ mod tests {
     fn the_toy_agrees_with_itself() {
         let (_d, root, _) = project();
         assert_eq!(disagreements::<Toy>(&root).unwrap(), Vec::<String>::new());
+    }
+
+    /// A link the listing follows and `listed_at` doesn't is named: the
+    /// toy's listing follows links (`read_dir`), the default walk doesn't.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_listed_but_not_given_by_listed_at_is_named() {
+        let (d, root, _) = project();
+        fs::remove_file(root.join("m.json")).unwrap();
+        fs::write(d.path().join("elsewhere.json"), "m").unwrap();
+        std::os::unix::fs::symlink(d.path().join("elsewhere.json"), root.join("m.json")).unwrap();
+        let got = disagreements::<Toy>(&root).unwrap();
+        assert!(
+            got.contains(&"listed_at(m.json) gives []".to_owned()),
+            "{got:?}"
+        );
     }
 
     #[test]

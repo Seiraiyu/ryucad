@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 mod watched;
-pub use watched::{Fresh, Tracked, disagreements, no_watch_var};
+pub use watched::{Fresh, Tracked, disagreements, no_watch_var, walk_at};
 
 /// A modification time this close to when it was read may be followed by
 /// another write in the same timestamp tick, so it isn't trusted.

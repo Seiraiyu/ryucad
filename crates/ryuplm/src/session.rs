@@ -274,6 +274,21 @@ impl ryu_session::fresh::Tracked for crate::Plm {
         let first = rel.split('/').next().unwrap_or_default();
         crate::pdm::ROOT_FILES.contains(&rel) || crate::pdm::FOLDERS.contains(&first)
     }
+
+    /// A root file through its link, as [`tracked`] lists it (#1177's
+    /// review: a linked manifest was otherwise called deleted); anything
+    /// else by the shapes, following no link.
+    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        if crate::pdm::ROOT_FILES.contains(&rel) {
+            let path = path_of(root, rel);
+            return Ok(std::fs::metadata(&path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| vec![(path, m)])
+                .unwrap_or_default());
+        }
+        ryu_session::fresh::walk_at::<Self>(root, rel)
+    }
 }
 
 fn load(root: &Path, stamps: &Stamps) -> Result<Catalogue> {
@@ -499,7 +514,7 @@ mod tests {
 
     /// Every kind of file a catalogue's session lists, misplaced ones
     /// included, beside files it doesn't.
-    fn every_kind(root: &Path) {
+    fn every_kind(root: &Path, outside: &Path) {
         let mut files: Vec<String> = crate::pdm::ROOT_FILES
             .iter()
             .map(|f| f.to_string())
@@ -529,13 +544,26 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "{}").unwrap();
         }
+        // Links (#1177's review): a root file through a link is tracked,
+        // as `tracked` follows it; one below the root isn't.
+        #[cfg(unix)]
+        for f in [ryupdm::PDM_CONFIG, "items/ab/link.json"] {
+            let target = outside.join(f.replace('/', "-"));
+            std::fs::write(&target, "{}").unwrap();
+            let p = path_of(root, f);
+            let _ = std::fs::remove_file(&p);
+            std::os::unix::fs::symlink(&target, &p).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = outside;
     }
 
     #[test]
     fn tracks_and_keep_agree_with_what_a_session_lists() {
         let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
-        every_kind(&root);
+        every_kind(&root, outside.path());
         assert_eq!(
             ryu_session::fresh::disagreements::<crate::Plm>(&root).unwrap(),
             Vec::<String>::new()
@@ -548,6 +576,10 @@ mod tests {
         ] {
             assert!(rels.contains(&f.to_owned()), "{f}: {rels:?}");
         }
+        #[cfg(unix)]
+        assert!(rels.contains(&ryupdm::PDM_CONFIG.to_owned()), "{rels:?}");
+        #[cfg(unix)]
+        assert!(!rels.contains(&"items/ab/link.json".to_owned()), "{rels:?}");
         for f in [
             "README.md",
             "items/ab/deep/x.json",
@@ -597,5 +629,31 @@ mod tests {
         assert_eq!(w["watching"], false, "{w}");
         assert_eq!(w["unavailable"], "off for the test", "{w}");
         assert!(Session::open(&root).unwrap().watch_status().is_none());
+    }
+
+    /// #1177's review: a manifest reached through a link, the link then
+    /// replaced by an identical one (as `git checkout` does). Events name
+    /// it, and the watched check reads it through the link as a full check
+    /// would, rather than calling it deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_manifest_replaced_is_read_through_its_link() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("ryuplm.json");
+        std::fs::copy(root.join(MANIFEST), &target).unwrap();
+        std::fs::remove_file(root.join(MANIFEST)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(MANIFEST)).unwrap();
+        let marks = tempfile::tempdir().unwrap();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m"));
+        assert!(s.refresh_changes().unwrap().is_empty());
+        std::fs::remove_file(root.join(MANIFEST)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(MANIFEST)).unwrap();
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.files().contains_key(MANIFEST));
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["narrowed_checks"], 1, "{w}");
     }
 }
