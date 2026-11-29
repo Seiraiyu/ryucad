@@ -400,6 +400,7 @@ fn a_first_release_continues_a_carried_legacy_label() {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     ) {
         Ok(v) => v,
@@ -458,6 +459,7 @@ fn a_check_against_a_base_marks_what_is_new() {
             Request::Check {
                 within: vec![],
                 against: against.map(str::to_owned),
+                as_of: None,
             },
         )
     };

@@ -130,6 +130,7 @@ fn a_hundred_thousand_items() {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     );
     within(
@@ -768,6 +769,7 @@ fn ten_thousand_documents() {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     );
     within(
@@ -785,6 +787,7 @@ fn ten_thousand_documents() {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     );
     within(

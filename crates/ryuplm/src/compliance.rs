@@ -440,7 +440,7 @@ pub fn evidence(cat: &Catalogue, day: &crate::day::Day) -> Vec<Fault> {
     let later = day.plus(i64::from(regs.warn_days()));
     let own = &cat.manifest.project;
     let mut out = Vec::new();
-    let mut one =
+    let one =
         |id: &Id, k: &str, d: &Declaration, at: String, out: &mut Vec<Fault>| {
             let Some(reg) = regs.regulations.get(k) else {
                 return;
@@ -537,6 +537,28 @@ pub fn evidence(cat: &Catalogue, day: &crate::day::Day) -> Vec<Fault> {
         }
     }
     out
+}
+
+/// Items by their own declared status, `unknown` for none, per
+/// regulation: `check`'s block until rollups count it (plan 7.A, Task 16).
+pub fn own_counts(cat: &Catalogue) -> Value {
+    let mut out = Map::new();
+    for (k, reg) in &cat.manifest.compliance.regulations {
+        let mut c: BTreeMap<&str, u64> = BTreeMap::new();
+        for item in cat.items.values() {
+            let s = if !reg.applies(item) {
+                Status::NotApplicable
+            } else {
+                item.compliance
+                    .get(k)
+                    .map(|d| d.status)
+                    .unwrap_or(Status::Unknown)
+            };
+            *c.entry(s.as_str()).or_default() += 1;
+        }
+        out.insert(k.clone(), json!(c));
+    }
+    Value::Object(out)
 }
 
 #[cfg(test)]

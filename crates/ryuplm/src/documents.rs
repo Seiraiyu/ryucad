@@ -1848,6 +1848,7 @@ pub(crate) mod tests {
             Request::Check {
                 within: vec![top.display().to_string()],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap();
@@ -2104,6 +2105,7 @@ pub(crate) mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap();

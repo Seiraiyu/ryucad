@@ -108,6 +108,9 @@ enum Command {
         /// new since then, and the report lists what changed.
         #[arg(long, value_name = "REV")]
         against: Option<String>,
+        /// The day evidence is judged at: today (UTC) by default.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
     },
     #[command(subcommand)]
     Release(ReleaseCmd),
@@ -1031,6 +1034,13 @@ fn abs_file(here: &Path, file: &Path) -> String {
     p.canonicalize().unwrap_or(p).display().to_string()
 }
 
+/// The day asked, else today (UTC): the CLI sends the day it was run.
+fn today_or(asked: &Option<String>) -> String {
+    asked
+        .clone()
+        .unwrap_or_else(|| ryuplm::day::today().as_str().to_owned())
+}
+
 fn on_off(s: &str) -> core::result::Result<bool, String> {
     match s {
         "on" | "true" => Ok(true),
@@ -1584,11 +1594,16 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 expected_revision: exp(expect),
             },
         ),
-        Command::Check { within, against } => (
+        Command::Check {
+            within,
+            against,
+            as_of,
+        } => (
             root()?,
             Request::Check {
                 within: absolute(here, within),
                 against: against.clone(),
+                as_of: Some(today_or(as_of)),
             },
         ),
         Command::Release(ReleaseCmd::Propose {

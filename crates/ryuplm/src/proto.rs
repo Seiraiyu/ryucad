@@ -463,6 +463,10 @@ pub enum Request {
         /// changed (`against`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         against: Option<String>,
+        /// The day evidence is judged at (design 1028): today, as the CLI
+        /// fills it, when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
     },
     #[serde(rename = "release.propose")]
     ReleasePropose {
@@ -799,6 +803,7 @@ mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
             Request::ReleasePropose {
                 items: vec!["A-1".into()],

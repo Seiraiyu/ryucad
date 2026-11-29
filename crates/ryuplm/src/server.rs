@@ -506,7 +506,14 @@ fn dispatch(
             aml.as_deref(),
             expected_revision.as_deref(),
         )?,
-        Request::Check { within, against } => check::check(session, &within, against.as_deref())?,
+        Request::Check {
+            within,
+            against,
+            as_of,
+        } => {
+            let day = crate::day::as_of(as_of.as_deref())?;
+            check::check(session, &within, against.as_deref(), &day)?
+        }
         Request::ReleasePropose {
             items,
             all,

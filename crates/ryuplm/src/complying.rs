@@ -255,6 +255,47 @@ pub(crate) mod tests {
         (d, root)
     }
 
+    /// A document valid until `until` added, and `rohs` declared
+    /// compliant on `item` with it as evidence.
+    pub(crate) fn declare_with_cert(root: &std::path::Path, item: &str, until: &str) {
+        let file = root.join(format!("cert-{until}.pdf"));
+        std::fs::write(&file, format!("%PDF cert {until}")).unwrap();
+        let added = ask(
+            root,
+            Request::DocumentAdd {
+                file: Some(file.display().to_string()),
+                number: Some(format!("CERT-{until}")),
+                next: None,
+                fields: crate::documents::New {
+                    title: Some("RoHS certificate".into()),
+                    doc_type: Some("certificate".into()),
+                    valid_until: Some(until.into()),
+                    ..Default::default()
+                },
+                storage: None,
+                drive: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let doc = added["document"]["id"].as_str().unwrap().to_owned();
+        ask(
+            root,
+            Request::ComplianceDeclare {
+                items: vec![item.into()],
+                regulation: "rohs".into(),
+                declaration: Declare {
+                    status: "compliant".into(),
+                    evidence: vec![doc],
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     fn declarations_are_set_replaced_and_cleared() {
         let (_d, root) = declared();

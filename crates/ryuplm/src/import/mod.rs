@@ -297,6 +297,7 @@ mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap();
@@ -310,6 +311,7 @@ mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap_err();
