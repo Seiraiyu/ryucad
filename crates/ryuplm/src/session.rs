@@ -8,6 +8,9 @@ use crate::load::Catalogue;
 use ryu_session::fresh::{Files, Stamps};
 use std::path::{Path, PathBuf};
 
+/// What a kept rollup was built for: the generation and `within`.
+type RollupKey = (u64, Vec<String>);
+
 pub struct Session {
     root: PathBuf,
     catalogue: Catalogue,
@@ -27,7 +30,7 @@ pub struct Session {
     listing: Option<crate::listing::Listing>,
     /// The working files' rollup and what it was built for (generation,
     /// `within`): lists read it (plan 7.A, decision 10).
-    rollup: Option<((u64, Vec<String>), std::sync::Arc<crate::rollup::Rollup>)>,
+    rollup: Option<(RollupKey, std::sync::Arc<crate::rollup::Rollup>)>,
     listings: u64,
     /// [`Session::revisions`] as last computed, by generation: a
     /// subscribed window has it asked after every request and every poll,

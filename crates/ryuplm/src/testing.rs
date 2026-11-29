@@ -910,7 +910,7 @@ fn compliance_with(
             };
             if let Some(mut s) = status {
                 declared_leaves += 1;
-                if edited && declared_leaves % 11 == 0 {
+                if edited && declared_leaves.is_multiple_of(11) {
                     s = Status::NotCompliant;
                 }
                 let mut d = Declaration::new(s);
