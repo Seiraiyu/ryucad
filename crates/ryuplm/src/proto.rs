@@ -959,7 +959,10 @@ mod tests {
                 item: None,
             },
             Request::EcoCreate {
-                fields: crate::ecos::New { title: Some("T".into()), ..Default::default() },
+                fields: crate::ecos::New {
+                    title: Some("T".into()),
+                    ..Default::default()
+                },
                 number: None,
                 next: Some(String::new()),
                 expected_revision: None,
@@ -969,10 +972,16 @@ mod tests {
                 parts: vec!["A-1".into()],
                 uncovered: false,
                 against: None,
-                dispositions: crate::ecos::Dispositions { stock: Some("scrap".into()), ..Default::default() },
+                dispositions: crate::ecos::Dispositions {
+                    stock: Some("scrap".into()),
+                    ..Default::default()
+                },
                 expected_revision: None,
             },
-            Request::EcoCheck { against: Some("main".into()), within: vec![] },
+            Request::EcoCheck {
+                against: Some("main".into()),
+                within: vec![],
+            },
             Request::ItemHistory { item: "A-1".into() },
             Request::SelectionSet {
                 refs: vec!["item/A-1".into()],
