@@ -5542,8 +5542,18 @@ mod tests {
                 walk(s, &here, groups, bad);
             }
         }
-        let mut bad = Vec::new();
-        walk(&Cli::command(), "ryueda", &groups, &mut bad);
+        // The whole command is built on the CLI's own stack, as `main` runs
+        // it: a debug build's frames outgrow a test thread's 2 MiB (7.G).
+        let bad = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(move || {
+                let mut bad = Vec::new();
+                walk(&Cli::command(), "ryueda", &groups, &mut bad);
+                bad
+            })
+            .unwrap()
+            .join()
+            .unwrap();
         assert!(bad.is_empty(), "{bad:#?}");
     }
 }
