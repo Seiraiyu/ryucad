@@ -313,6 +313,8 @@ fn every_protocol_method_has_a_command() {
         ("document.sync", &["document", "sync"]),
         ("settings.show", &["settings", "show"]),
         ("settings.edit", &["settings", "edit"]),
+        ("compliance.declare", &["compliance", "declare"]),
+        ("compliance.clear", &["compliance", "clear"]),
         ("check", &["check"]),
         ("release.propose", &["release", "propose"]),
         ("release.obsolete", &["release", "obsolete"]),
