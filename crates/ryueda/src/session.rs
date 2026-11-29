@@ -69,12 +69,16 @@ pub struct Session {
     watching: Option<Watching>,
 }
 
-/// Whether the manifest names a library folder outside the project's,
-/// which a watch of the project's folder can't see.
+/// Whether the manifest names a library read from a folder, which the
+/// watch can't see: beside the project (`../lib`), outside its folder; or
+/// inside it (`vendor/lib`), under no folder [`Tracked`]'s `keep` takes.
+/// A session checks every file while it has one (ryucad 34.B, Q1380;
+/// before, only `..` paths counted, and a library inside was seen by the
+/// rescan alone).
+///
+/// [`Tracked`]: ryu_session::fresh::Tracked
 fn reads_outside(m: &Manifest) -> bool {
-    m.libraries
-        .values()
-        .any(|a| a.url.is_none() && (a.path.starts_with("..") || Path::new(&a.path).is_absolute()))
+    m.libraries.values().any(|a| a.url.is_none())
 }
 
 /// Turns a daemon's file events off: every request checks every file.
@@ -88,14 +92,15 @@ struct Watching {
 }
 
 /// The tracked files at or under `rel` (relative, with `/`): `rel` itself
-/// when it is a project file, or every project file under it.
+/// when [`tracks`] takes it, or every file under it that `tracks` takes,
+/// following links as [`Project::tracked`] does.
 fn listed_at(root: &Path, rel: &str) -> Vec<(PathBuf, std::fs::Metadata)> {
     let path = path_of(root, rel);
     let Ok(meta) = std::fs::metadata(&path) else {
         return Vec::new();
     };
     if meta.is_file() {
-        return if crate::git::project_file(rel) {
+        return if tracks(rel) {
             vec![(path, meta)]
         } else {
             Vec::new()
@@ -119,12 +124,69 @@ fn listed_at(root: &Path, rel: &str) -> Vec<(PathBuf, std::fs::Metadata)> {
             };
             if m.is_dir() {
                 stack.push((e.path(), rel));
-            } else if crate::git::project_file(&rel) {
+            } else if tracks(&rel) {
                 out.push((e.path(), m));
             }
         }
     }
     out
+}
+
+/// Whether `rel` has the shape of a file [`Project::tracked`] lists in
+/// the project's own folder: a root file; a file directly in `designs/`,
+/// `rails/`, `classes/`, `presets/`, `properties/` or `library/`, or a
+/// block's or board's name that is a file; a file one folder below
+/// `releases/`, `blocks/`, `boards/` or `library/`; a file two folders
+/// below `blocks/` or `boards/`. Misplaced files (`boards/b/notes.json`)
+/// are tracked, as the listing has them, though Git's layout
+/// ([`crate::git::project_file`]) rejects them. A library's files beside
+/// the project (`../lib/...`) are not: they are outside the watch.
+pub fn tracks(rel: &str) -> bool {
+    use crate::board::{BOARDS, preset::PRESETS};
+    use crate::conn::{BLOCKS, CLASSES, DESIGNS, RAILS};
+    use crate::library::DIR as LIBRARY;
+    use crate::pdm::{PROPERTIES, RELEASES};
+    let p: Vec<&str> = rel.split('/').collect();
+    if p.iter().any(|s| s.is_empty() || *s == "..") {
+        return false;
+    }
+    match p.as_slice() {
+        [f] => crate::project::ROOT_FILES.contains(f),
+        [d, _] => [
+            DESIGNS, RAILS, CLASSES, PRESETS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
+        ]
+        .contains(d),
+        [d, _, _] => [RELEASES, BLOCKS, BOARDS, LIBRARY].contains(d),
+        [d, _, _, _] => [BLOCKS, BOARDS].contains(d),
+        _ => false,
+    }
+}
+
+/// What a project's session tracks, for the daemon's file events (ryucad
+/// 34.B): [`Project::tracked`]'s files, [`tracks`]'s shapes, events kept
+/// for the root files and anything under the project's folders, and
+/// [`listed_at`], which follows links as the listing does.
+impl ryu_session::fresh::Tracked for crate::Eda {
+    const NAME: &'static str = <crate::Eda as ryu_session::Product>::NAME;
+
+    fn listed(root: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        Ok(listed(root))
+    }
+
+    fn tracks(rel: &str) -> bool {
+        tracks(rel)
+    }
+
+    fn keep(rel: &str) -> bool {
+        let first = rel.split('/').next().unwrap_or_default();
+        crate::project::ROOT_FILES.contains(&rel)
+            || crate::git::FOLDERS.contains(&first)
+            || first == crate::board::preset::PRESETS
+    }
+
+    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        Ok(listed_at(root, rel))
+    }
 }
 
 /// How many designs' working netlists a session keeps (#976).
@@ -800,6 +862,90 @@ mod tests {
         );
         assert_ne!(s.project().library("passives").unwrap().revision, before);
         assert_eq!(current(&board).unwrap(), s.snapshot());
+    }
+
+    #[test]
+    fn tracks_and_keep_agree_with_what_a_session_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        manifest(&board, ProjectKind::Design, &[]);
+        let board = board.canonicalize().unwrap();
+        for rel in [
+            ".gitattributes",
+            "erc.json",
+            "designs/d.json",
+            "rails/r.json",
+            "classes/c.json",
+            "presets/p.json",
+            "properties/d.json",
+            "releases/d/A.json",
+            "blocks/top/block.json",
+            "blocks/top/nets/sda.json",
+            "blocks/stray",
+            "library/standards.json",
+            "library/symbols/r.json",
+            "boards/b/board.json",
+            "boards/b/placements/s1.u1.json",
+            "boards/b/notes.json",
+            "boards/stray",
+            // Not listed.
+            "README.md",
+            "designs/x/d.json",
+            "releases/d.json",
+            "library/a/b/c.json",
+            "boards/b/a/b/c.json",
+            "other/z.json",
+        ] {
+            let p = path_of(&board, rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        let style = outside.path().join("style.json");
+        std::fs::write(&style, "{}").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&style, board.join(crate::project::STYLE)).unwrap();
+        assert_eq!(
+            ryu_session::fresh::disagreements::<crate::Eda>(&board).unwrap(),
+            Vec::<String>::new()
+        );
+        let rels: Vec<String> = Project::tracked(&board)
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
+        for f in ["boards/b/notes.json", "blocks/stray", "presets/p.json"] {
+            assert!(rels.contains(&f.to_owned()), "{f}: {rels:?}");
+            // What Git's layout rejects, the watch still keeps.
+            assert!(<crate::Eda as ryu_session::fresh::Tracked>::keep(f), "{f}");
+        }
+        for f in [
+            "README.md",
+            "designs/x/d.json",
+            "boards/b/a/b/c.json",
+            "other/z.json",
+        ] {
+            assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        }
+    }
+
+    /// A library read from a folder lies outside what the watch sees,
+    /// beside the project (`../lib`) or inside it (`vendor/lib`, under no
+    /// folder `keep` takes): the session checks every file while it has
+    /// one.
+    #[test]
+    fn a_library_read_from_a_folder_is_outside_the_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let read =
+            |board: &Path| Manifest::read(&std::fs::read(board.join(MANIFEST)).unwrap()).unwrap();
+        for path in ["../lib", "vendor/lib"] {
+            manifest(&board, ProjectKind::Design, &[("passives", path)]);
+            assert!(reads_outside(&read(&board)), "{path}");
+        }
+        manifest(&board, ProjectKind::Design, &[]);
+        assert!(!reads_outside(&read(&board)));
     }
 
     #[test]
