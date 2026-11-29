@@ -15,11 +15,12 @@ use ryupdm::{PDM_CONFIG, RELEASES};
 use serde_json::Value;
 
 pub const ROOT_FILES: [&str; 3] = [MANIFEST, PDM_CONFIG, ".gitattributes"];
-pub const FOLDERS: [&str; 4] = [
+pub const FOLDERS: [&str; 5] = [
     ITEMS,
     crate::ids::DOCUMENTS,
     RELEASES,
     crate::import::IMPORTS,
+    crate::ids::CHANGES,
 ];
 
 impl ryu_git::Layout for Plm {
@@ -36,6 +37,7 @@ impl ryu_git::Layout for Plm {
                 .strip_prefix("releases/")
                 .is_some_and(|f| f.matches('/').count() == 1)
             || crate::import::name_of(rel).is_some()
+            || crate::ids::eco_of(rel).is_some()
     }
 }
 

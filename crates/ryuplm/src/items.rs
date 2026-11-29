@@ -135,7 +135,7 @@ pub fn create(
     let mut item = Item::new(&number);
     apply(&mut item, fields);
     let id =
-        crate::ids::random(|s| Id::parse(s, "item").is_ok_and(|i| session.catalogue().holds(&i)))?;
+        crate::ids::random(|s| Id::parse(s, "item").is_ok_and(|i| session.catalogue().taken(&i)))?;
     let text = text_of(&id, &item)?;
     commit(
         session,

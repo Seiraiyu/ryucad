@@ -22,6 +22,8 @@ pub struct Catalogue {
     /// The names of the files in each document's folder, sorted: what is
     /// there, whatever the records say. Bytes are never read here.
     pub document_files: BTreeMap<Id, Vec<String>>,
+    /// Every ECO file that reads, by ID (design 1027).
+    pub ecos: BTreeMap<Id, crate::eco::Eco>,
 }
 
 /// Every file path under `dir`, sorted.
@@ -121,6 +123,29 @@ impl Catalogue {
                 faults.push(e);
             }
         }
+        let mut ecos = BTreeMap::new();
+        let mut eco_paths = Vec::new();
+        walk(src, crate::ids::CHANGES, &mut eco_paths)?;
+        eco_paths.sort();
+        for path in eco_paths {
+            match crate::ids::eco_of(&path) {
+                Some(id) => {
+                    let Some(bytes) = src.read_shared(&path)? else {
+                        continue; // listed, then gone
+                    };
+                    match crate::eco::Eco::read(&id, &bytes) {
+                        Ok(e) => {
+                            ecos.insert(id, e);
+                        }
+                        Err(e) => faults.push(e),
+                    }
+                }
+                None => faults.push(
+                    ryu_doc::files::invalid("", "not an ECO file: changes/<ID>.json")
+                        .with("path", &path),
+                ),
+            }
+        }
         faults.sort_by(|a, b| a.details["path"].as_str().cmp(&b.details["path"].as_str()));
         Ok(Catalogue {
             manifest,
@@ -128,6 +153,7 @@ impl Catalogue {
             faults,
             documents,
             document_files,
+            ecos,
         })
     }
 
@@ -218,6 +244,34 @@ impl Catalogue {
     /// parts).
     pub fn holds(&self, id: &Id) -> bool {
         self.items.contains_key(id) || self.documents.contains_key(id)
+    }
+
+    /// Whether `id` is taken by a part or an ECO: what a new item's,
+    /// document's or ECO's random ID must not be (design 1027: an ECO's
+    /// tag name is never a part's).
+    pub fn taken(&self, id: &Id) -> bool {
+        self.holds(id) || self.ecos.contains_key(id)
+    }
+
+    /// The ECOs whose number is `n`, in ID order.
+    pub fn ecos_by_number(&self, n: &str) -> Vec<Id> {
+        self.ecos
+            .iter()
+            .filter(|(_, e)| e.number == n)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// The ECO `s` names: its ID, or its number, or `eco_not_found`.
+    pub fn find_eco(&self, s: &str) -> Result<Id> {
+        if let Ok(id) = Id::parse(s, "eco")
+            && self.ecos.contains_key(&id)
+        {
+            return Ok(id);
+        }
+        self.ecos_by_number(s).into_iter().next().ok_or_else(|| {
+            Error::new(Code::EcoNotFound, format!("no ECO with ID or number {s:?}")).with("eco", s)
+        })
     }
 }
 
@@ -314,6 +368,32 @@ pub(crate) mod tests {
             c.by_number("A-2"),
             vec![Id::parse("0000000000000", "item").unwrap()]
         );
+    }
+
+    #[test]
+    fn ecos_are_read_and_found_by_number() {
+        let mut f = files(&[("0000000000001", "A-1")]);
+        let e = Id::parse("m8x4c1pk3v9q2", "eco").unwrap();
+        f.insert(
+            crate::ids::eco_path(&e),
+            crate::eco::Eco::new("ECO-00001", "Thicker")
+                .to_text()
+                .into_bytes(),
+        );
+        f.insert("changes/zz.json".into(), b"{".to_vec());
+        f.insert("changes/sub/x.json".into(), b"{}".to_vec());
+        let c = Catalogue::load(&f).unwrap();
+        assert_eq!(c.ecos.keys().collect::<Vec<_>>(), [&e]);
+        assert_eq!(c.find_eco("ECO-00001").unwrap(), e);
+        assert_eq!(c.find_eco("m8x4c1pk3v9q2").unwrap(), e);
+        assert_eq!(c.find_eco("ECO-9").unwrap_err().code, Code::EcoNotFound);
+        let paths: Vec<&str> = c
+            .faults
+            .iter()
+            .map(|e| e.details["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["changes/sub/x.json", "changes/zz.json"]);
+        assert!(c.taken(&e) && !c.holds(&e));
     }
 
     #[test]

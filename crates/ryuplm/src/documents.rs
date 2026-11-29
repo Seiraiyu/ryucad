@@ -376,7 +376,7 @@ pub fn add(
     d.description = fields.description;
     set_type(&mut d, fields.doc_type)?;
     let id = crate::ids::random(|s| {
-        Id::parse(s, "document").is_ok_and(|i| session.catalogue().holds(&i))
+        Id::parse(s, "document").is_ok_and(|i| session.catalogue().taken(&i))
     })?;
     let text = text_of(&id, &d)?;
     let bytes = git_bytes

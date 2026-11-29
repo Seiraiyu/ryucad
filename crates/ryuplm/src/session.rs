@@ -221,6 +221,12 @@ fn listing<T: Send>(
     out.extend(listed.into_iter().flatten());
     // Mapping files (`imports/<name>.json`): one level, no shards.
     out.extend(files(crate::import::IMPORTS));
+    // ECO files (design 1027): one level, no shards. Anything below a
+    // folder of changes/ is listed too, so a misplaced file is reported.
+    out.extend(files(crate::ids::CHANGES));
+    for d in dirs(crate::ids::CHANGES) {
+        out.extend(files(&format!("{}/{d}", crate::ids::CHANGES)));
+    }
     out
 }
 
@@ -365,6 +371,15 @@ impl Session {
         Some(h.finalize().to_hex()[..32].to_owned())
     }
 
+    /// ECO `id`'s revision: BLAKE3 over its file's bytes, 32 hex digits.
+    pub fn eco_revision(&self, id: &crate::id::Id) -> Option<String> {
+        let b = self.files().get(&crate::ids::eco_path(id)).cloned()?;
+        let mut h = blake3::Hasher::new();
+        h.update(b"ryuplm.eco.1");
+        h.update(&b);
+        Some(h.finalize().to_hex()[..32].to_owned())
+    }
+
     /// Every item's revision, and `catalogue`'s: what `project.changed`
     /// tells subscribers.
     pub fn revisions(&self) -> Revisions {
@@ -390,6 +405,12 @@ impl Session {
             self.catalogue.documents.keys().filter_map(|id| {
                 Some((format!("document/{id}"), self.document_revision(id)?.into()))
             }),
+        );
+        out.extend(
+            self.catalogue
+                .ecos
+                .keys()
+                .filter_map(|id| Some((format!("eco/{id}"), self.eco_revision(id)?.into()))),
         );
         out.insert("catalogue".into(), self.revision().into());
         out
@@ -420,4 +441,22 @@ pub fn current(root: &Path) -> Result<Files> {
             Ok((rel, std::sync::Arc::from(b)))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ecos_are_tracked() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        std::fs::create_dir_all(d.path().join("changes")).unwrap();
+        std::fs::write(d.path().join("changes/m8x4c1pk3v9q2.json"), b"{}").unwrap();
+        let paths = tracked_paths(d.path());
+        assert!(
+            paths.contains(&"changes/m8x4c1pk3v9q2.json".to_owned()),
+            "{paths:?}"
+        );
+    }
 }
