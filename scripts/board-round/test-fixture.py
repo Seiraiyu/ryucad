@@ -121,5 +121,70 @@ class Render(unittest.TestCase):
         self.assertTrue(text.endswith("}\n"))
 
 
+class Stage7(unittest.TestCase):
+    def test_stage_7_writes_are_found(self):
+        for args, cmd in (
+            (["board", "pour", "add", "b", "--net", "rail:gnd", "--layer", "in1", "--whole"],
+             ("board", "pour", "add")),
+            (["board", "pour", "edit", "b", "gnd", "--clearance", "0.3mm"], ("board", "pour", "edit")),
+            (["board", "pour", "delete", "b", "gnd"], ("board", "pour", "delete")),
+            (["board", "keepout", "add", "b", "--rect", "0,0,1,1", "--keep", "vias"],
+             ("board", "keepout", "add")),
+            (["board", "keepout", "edit", "b", "k1", "--keep", "tracks"], ("board", "keepout", "edit")),
+            (["board", "keepout", "delete", "b", "k1"], ("board", "keepout", "delete")),
+            (["board", "text", "add", "b", "--layer", "silk.top", "--at", "1,1", "--text", "BUCK"],
+             ("board", "text", "add")),
+            (["board", "drawing", "add", "b", "--ops", "[]"], ("board", "drawing", "add")),
+            (["board", "drawing", "edit", "b", "d1", "--ops", "[]"], ("board", "drawing", "edit")),
+            (["board", "drawing", "delete", "b", "d1"], ("board", "drawing", "delete")),
+            (["board", "rules", "set", "b", "--class", "power", "track_width=0.5mm"],
+             ("board", "rules", "set")),
+            (["board", "rules", "unset", "b", "clearance"], ("board", "rules", "unset")),
+            (["board", "group", "move", "b", "g", "--by", "1,0"], ("board", "group", "move")),
+            (["board", "group", "flip", "b", "g"], ("board", "group", "flip")),
+            (["board", "waive", "b", "f1", "--reason", "x"], ("board", "waive")),
+            (["board", "place", "b", "C7", "--near", "U1/1", "--within", "2mm"], ("board", "place")),
+        ):
+            self.assertEqual(fx.command(args), cmd, args)
+
+    def test_stage_7_reads_are_not_writes(self):
+        for args in (["board", "rules", "show", "b"], ["board", "rules", "explain", "b", "U1/1"],
+                     ["board", "group", "list", "b"], ["board", "measure", "b", "U1/1", "C7/1"],
+                     ["board", "ratsnest", "b"], ["board", "status", "b"],
+                     ["board", "show", "b", "--pours"], ["preset", "show", "jlc-4l"],
+                     ["board", "pour", "add", "--help"]):
+            self.assertIsNone(fx.command(args), args)
+
+    def test_flags_values_are_not_words(self):
+        args = ["board", "--near", "U1/1", "place", "b", "C7"]
+        self.assertEqual(fx.positionals(args), ["board", "place", "b", "C7"])
+
+    def test_a_pour_takes_its_answered_id(self):
+        args = ["board", "pour", "add", "b", "--net", "rail:gnd", "--layer", "in1", "--whole"]
+        got = fx.pinned(("board", "pour", "add"), args, {"result": {"pours": [{"id": "gnd"}]}})
+        self.assertEqual(got, args + ["--id", "gnd"])
+
+    def test_a_text_takes_its_drawing_id(self):
+        args = ["board", "text", "add", "b", "--layer", "silk.top", "--at", "1,1", "--text", "BUCK"]
+        got = fx.pinned(("board", "text", "add"), args,
+                        {"result": {"drawings": [{"id": "d3"}]}})
+        self.assertEqual(got, args + ["--id", "d3"])
+
+    def test_drawing_ops_take_their_ids(self):
+        ops = json.dumps([{"type": "line", "layer": "silk.top"}])
+        got = fx.pinned(("board", "drawing", "add"), ["board", "drawing", "add", "b", "--ops", ops],
+                        {"result": {"drawings": [{"id": "d1"}]}})
+        self.assertEqual(json.loads(got[-1])[0]["id"], "d1")
+
+    def test_the_bucks_header(self):
+        applied = [(("board", "create"), ["board", "create", "B", "--design", "supply",
+                                          "--rect", "30,20", "--id", "b"])]
+        text = fx.render(applied, "buck-1", "buck")
+        self.assertIn("The buck supply's board (design 924, plan 7.G)", text)
+        self.assertIn("agent round `buck-1`", text)
+        self.assertIn("buck_parts::script()", text)
+        self.assertEqual(fx.render(applied, "board-1"), fx.render(applied, "board-1", "breakout"))
+
+
 if __name__ == "__main__":
     unittest.main()
