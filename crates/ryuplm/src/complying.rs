@@ -517,6 +517,99 @@ pub fn list(session: &mut Session, ask: &ListAsk, day: &crate::day::Day) -> Resu
     Ok(v)
 }
 
+/// Items whose effective status differs between `a` (from) and `b` (to),
+/// per regulation both or either declares: `{item, number, regulation,
+/// from, to, through}`, `through` the children whose own status changed
+/// too (at most 10). Items only on one side have `null` there. Ordered by
+/// regulation, then `to` worst first, then ID.
+pub fn diff_of(
+    a: &crate::load::Catalogue,
+    ra: &crate::rollup::Rollup,
+    b: &crate::load::Catalogue,
+    rb: &crate::rollup::Rollup,
+    only: Option<&str>,
+) -> Value {
+    use crate::rollup::Child;
+    let mut regs: Vec<&String> = ra.regulations.iter().chain(&rb.regulations).collect();
+    regs.sort();
+    regs.dedup();
+    let mut rows: Vec<(String, Option<Status>, Id, Value)> = Vec::new();
+    let ids: std::collections::BTreeSet<&Id> = a.items.keys().chain(b.items.keys()).collect();
+    for k in regs {
+        if only.is_some_and(|o| o != k) {
+            continue;
+        }
+        let (ia, ib) = (ra.index(k), rb.index(k));
+        for id in &ids {
+            let sa = ia
+                .filter(|_| a.items.contains_key(*id))
+                .map(|i| ra.standing(id, i).effective);
+            let sb = ib
+                .filter(|_| b.items.contains_key(*id))
+                .map(|i| rb.standing(id, i).effective);
+            if sa == sb {
+                continue;
+            }
+            let through: Vec<String> = rb
+                .children
+                .get(&(b.manifest.project.clone(), (*id).clone()))
+                .map(|kids| {
+                    kids.iter()
+                        .filter_map(|c| match c {
+                            Child::Item(ck) => {
+                                let was = ia.and_then(|i| ra.of_key(ck).map(|v| v[i].effective));
+                                let now = ib.and_then(|i| rb.of_key(ck).map(|v| v[i].effective));
+                                (was != now).then(|| ck.1.to_string())
+                            }
+                            Child::Unknown(_) => None,
+                        })
+                        .take(10)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let number = b
+                .items
+                .get(*id)
+                .or_else(|| a.items.get(*id))
+                .map(|i| i.number.clone());
+            rows.push((k.clone(), sb, (*id).clone(), json!({
+                "item": id, "number": number, "regulation": k,
+                "from": sa.map(Status::as_str), "to": sb.map(Status::as_str), "through": through,
+            })));
+        }
+    }
+    rows.sort_by(|x, y| {
+        (&x.0, x.1.unwrap_or(Status::NotApplicable), &x.2).cmp(&(
+            &y.0,
+            y.1.unwrap_or(Status::NotApplicable),
+            &y.2,
+        ))
+    });
+    let changes: Vec<Value> = rows.into_iter().map(|r| r.3).collect();
+    json!({"schema": crate::OUTPUT_SCHEMA, "count": changes.len(), "changes": changes})
+}
+
+/// `compliance diff`: [`diff_of`] from `from` (`HEAD` by default) to `to`
+/// (the working files by default), each side rolled up at its revision.
+pub fn diff(
+    session: &mut Session,
+    from: Option<&str>,
+    to: Option<&str>,
+    regulation: Option<&str>,
+    within: &[String],
+) -> Result<Value> {
+    let (a, at_a) = crate::bom::at_rev(session, Some(from.unwrap_or("HEAD")))?;
+    let (b, at_b) = crate::bom::at_rev(session, to)?;
+    let others = crate::numbers::others(session.root(), &crate::check::elsewhere(within));
+    let mut reps = crate::bom::disk(session, within);
+    let ra = crate::rollup::of(&crate::rollup::World::load(&a, &others), &mut reps, &at_a);
+    let rb = crate::rollup::of(&crate::rollup::World::load(&b, &others), &mut reps, &at_b);
+    let mut v = diff_of(&a, &ra, &b, &rb, regulation);
+    v["from"] = json!(from.unwrap_or("HEAD"));
+    v["to"] = json!(to.unwrap_or("working"));
+    Ok(v)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -774,5 +867,40 @@ pub(crate) mod tests {
         // Cached per generation: a declaration is seen at once.
         declare("A-2", "not_compliant");
         assert_eq!(list(Some("not_compliant"))["total"], 1);
+    }
+
+    #[test]
+    fn diff_names_status_changes_and_their_children() {
+        use crate::bom::tests::{id, line};
+        use crate::rollup::tests::{item, world_of};
+        let mut kit = item("KIT", None);
+        kit.bom = vec![line(1, "0000000000002", "1")];
+        let (a, _) = world_of(vec![
+            ("0000000000001", kit.clone()),
+            ("0000000000002", item("A", Some(Status::Compliant))),
+        ]);
+        let (b, _) = world_of(vec![
+            ("0000000000001", kit),
+            ("0000000000002", item("A", Some(Status::NotCompliant))),
+        ]);
+        let ra = crate::rollup::of(
+            &crate::rollup::World::alone(&a),
+            &mut crate::reps::Fixed::default(),
+            &crate::reps::At::Working,
+        );
+        let rb = crate::rollup::of(
+            &crate::rollup::World::alone(&b),
+            &mut crate::reps::Fixed::default(),
+            &crate::reps::At::Working,
+        );
+        let v = diff_of(&a, &ra, &b, &rb, None);
+        assert_eq!(
+            v["changes"],
+            json!([
+                {"item": "0000000000001", "number": "KIT", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": ["0000000000002"]},
+                {"item": "0000000000002", "number": "A", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": []},
+            ])
+        );
+        let _ = id;
     }
 }

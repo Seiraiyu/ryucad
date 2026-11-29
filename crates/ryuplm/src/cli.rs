@@ -931,6 +931,18 @@ enum ComplianceCmd {
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
+    /// Items whose effective status changed between two revisions (HEAD
+    /// and the working files by default).
+    Diff {
+        #[arg(long, value_name = "REV")]
+        from: Option<String>,
+        #[arg(long, value_name = "REV")]
+        to: Option<String>,
+        #[arg(long)]
+        regulation: Option<String>,
+        #[arg(long = "in", value_name = "DIR")]
+        within: Vec<String>,
+    },
     /// Remove REGULATION's declaration from each ITEM (or its AML entry).
     Clear {
         #[arg(required = true, num_args = 1..)]
@@ -1653,6 +1665,20 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 fresh: *fresh,
                 as_of: Some(today_or(as_of)),
                 limit: *limit,
+                within: absolute(here, within),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::Diff {
+            from,
+            to,
+            regulation,
+            within,
+        }) => (
+            root()?,
+            Request::ComplianceDiff {
+                from: from.clone(),
+                to: to.clone(),
+                regulation: regulation.clone(),
                 within: absolute(here, within),
             },
         ),

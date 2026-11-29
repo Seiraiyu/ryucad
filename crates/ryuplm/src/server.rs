@@ -533,6 +533,18 @@ fn dispatch(
             };
             crate::complying::list(session, &ask, &day)?
         }
+        Request::ComplianceDiff {
+            from,
+            to,
+            regulation,
+            within,
+        } => crate::complying::diff(
+            session,
+            from.as_deref(),
+            to.as_deref(),
+            regulation.as_deref(),
+            &within,
+        )?,
         Request::ComplianceClear {
             items,
             regulation,
