@@ -62,7 +62,7 @@ board.place.legalised b6d06fc17cb6216b5dda609e3cb161f3
 board.place.show a5df5ad8e0e48efb39d7c80fb80dcf90
 board.place.silk.bottom.svg 0ba0aee0c15b783870d38d7d63f86270
 board.pour.bottom.svg 253cbfd5103e9042ac1e0e9421edad5f
-board.pour.drc aa54c4151fc295fe0409c0df471a60bf
+board.pour.drc f28132849451f4a8c6c0e11c1430cca5
 board.pour.export.manifest.json 25e55ae987761d2d49a56fd880af26cf
 board.pour.export.q7smdsgi6u-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.pour.export.q7smdsgi6u-bom.csv 4945c2859f6f0d99ddb29a40404b044c
