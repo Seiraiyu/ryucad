@@ -23,7 +23,7 @@ use crate::boolean::{Fail, past_cap};
 use crate::check::Fault;
 use crate::name::{Journal, Name, OpKey};
 use crate::split::Piece;
-use crate::topo::{Body, FaceId};
+use crate::topo::{Body, EdgeId, FaceId};
 use crate::tweak::engine::Changes;
 use crate::work::Meter;
 use crate::{Error, TopologyError, TweakError};
@@ -499,11 +499,8 @@ fn attempt_with(
     )
 }
 
-/// [`attempt_with`] with each working face's near box adjusted by
-/// `adjusts` (design 724, plan 22.A); `ask` is set to what a failed walk
-/// asks for an adjusted build ([`ask_room`]) and, where room asks
-/// nothing, the release of the pins a failed walk lies at
-/// ([`ask_release`]), and left `None` otherwise.
+/// [`attempt_capped`] with no held seam certified to the cap: every build
+/// but the cap's one retry (plan 24.D).
 #[allow(clippy::too_many_arguments)]
 fn attempt_adjusted(
     key: OpKey,
@@ -517,6 +514,45 @@ fn attempt_adjusted(
     adjusts: &near::Adjusts,
     ask: &mut Option<near::Adjusts>,
     m: &Meter,
+) -> Rung {
+    attempt_capped(
+        key,
+        body,
+        changes,
+        region,
+        bx,
+        rung,
+        which,
+        forced,
+        adjusts,
+        ask,
+        m,
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`attempt_with`] with each working face's near box adjusted by
+/// `adjusts` (design 724, plan 22.A); `ask` is set to what a failed walk
+/// asks for an adjusted build ([`ask_room`]) and, where room asks
+/// nothing, the release of the pins a failed walk lies at
+/// ([`ask_release`]), and left `None` otherwise. `capped` names held
+/// seams whose certificate is asked for no more than the tolerance cap
+/// ([`crate::intersect::Seam::capped`]): none but in the cap's retry
+/// (plan 24.D).
+#[allow(clippy::too_many_arguments)]
+fn attempt_capped(
+    key: OpKey,
+    body: &Body,
+    changes: &Changes,
+    region: &Region,
+    bx: &crate::geom::Box3,
+    rung: usize,
+    which: Build,
+    forced: Option<&std::collections::BTreeSet<FaceId>>,
+    adjusts: &near::Adjusts,
+    ask: &mut Option<near::Adjusts>,
+    m: &Meter,
+    capped: &std::collections::BTreeSet<EdgeId>,
 ) -> Rung {
     let narrowed = which.narrowed();
     let mut ws = BTreeMap::new();
@@ -795,7 +831,7 @@ fn attempt_adjusted(
     // Kept faces tangent along an input edge meet along it (#652): those
     // left as they are, and the faces outside the region, held by `held`.
     let seams: crate::intersect::Seams = w
-        .seams(body, &held, narrowed)
+        .seams(body, &held, narrowed, capped)
         .into_iter()
         .filter(|(k, _)| pairs.contains(k))
         .collect();
@@ -944,6 +980,13 @@ fn attempt_adjusted(
         }
     }
     if let Some((at, needed)) = past_cap(&out) {
+        // Held seams past the cap (plan 24.D): built once more with them
+        // certified to it, inside this rung's cap.
+        if let Some(retry) = capped_retry(capped, held::past_cap_seams(body, &held, &out)) {
+            return attempt_capped(
+                key, body, changes, region, bx, rung, which, forced, adjusts, ask, m, &retry,
+            );
+        }
         return done(Err(TweakError::ToleranceTooLarge { at, needed }.into()));
     }
     // A curved result inside out, as #704's planar one is.
@@ -1087,6 +1130,17 @@ fn ask_room(
 /// 8, "Released faces").
 fn holds_pins_whole(which: Build, adjusts: &near::Adjusts) -> bool {
     which.narrowed() && near::released(adjusts).is_empty()
+}
+
+/// The held seams the cap's retry certifies to the cap (plan 24.D):
+/// `past`, the seams a refused result names, where the refused build
+/// capped none and `past` isn't empty; `None` otherwise. One retry, never
+/// a second.
+fn capped_retry(
+    capped: &std::collections::BTreeSet<EdgeId>,
+    past: std::collections::BTreeSet<EdgeId>,
+) -> Option<std::collections::BTreeSet<EdgeId>> {
+    (capped.is_empty() && !past.is_empty()).then_some(past)
 }
 
 /// The pins a walk's failure lies at (design 919, plan 23.A), as

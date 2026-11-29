@@ -88,6 +88,39 @@ pub(crate) fn held(body: &Body, region: &Region, still: &dyn Fn(FaceId) -> bool)
     out
 }
 
+/// The held seams of `held` a re-trim past the tolerance cap names (plan
+/// 24.D): those whose input edge in `body`, or its start or end vertex,
+/// has the name of an edge or vertex of `out` whose tolerance is past
+/// [`crate::tol::TOLERANCE_CAP`]. Their certificate against `SEAM_SLACK`
+/// edge tolerances cost more than the cap allows; against the cap it may
+/// not.
+pub(crate) fn past_cap_seams(
+    body: &Body,
+    held: &[Held],
+    out: &Body,
+) -> std::collections::BTreeSet<EdgeId> {
+    let cap = crate::tol::TOLERANCE_CAP;
+    let names: std::collections::BTreeSet<crate::name::Name> = out
+        .edges()
+        .filter(|&e| out.edges[e].tolerance.get() > cap)
+        .map(|e| out.edges[e].name)
+        .chain(
+            out.vertices()
+                .filter(|&v| out.vertices[v].tolerance.get() > cap)
+                .map(|v| out.vertices[v].name),
+        )
+        .collect();
+    held.iter()
+        .map(|h| h.edge)
+        .filter(|&e| {
+            let x = &body.edges[e];
+            names.contains(&x.name)
+                || names.contains(&body.vertices[x.start].name)
+                || names.contains(&body.vertices[x.end].name)
+        })
+        .collect()
+}
+
 /// Whether every face round each end of edge `e` stays (a closed edge's
 /// one vertex is its only end).
 fn ends_stay(body: &Body, e: EdgeId, stays: &dyn Fn(FaceId) -> bool) -> bool {
