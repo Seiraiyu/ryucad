@@ -2,14 +2,14 @@
 //! and first rows, by column name and spelling only. No vendor's layout
 //! is known here: the spellings are generic words.
 
-use super::mapping::{Bom, Field, Mapping, Numbers, Reader, ReaderKind};
+use super::mapping::{Bom, Case, Field, Mapping, Numbers, Reader, ReaderKind};
 use super::rows::Table;
 use super::text::Encoding;
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
 use ryupdm::config::Config;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Generic spellings, normalized (lower case, letters and digits only).
@@ -218,6 +218,9 @@ pub fn propose(
         }
         let mut f = Field::from(c);
         f.trim = true;
+        if t == "make_buy" {
+            f.case = make_buy_case(table, c);
+        }
         fields.insert(t.clone(), f);
     }
     let bom = given.get("bom.quantity").map(|q| Bom {
@@ -250,9 +253,34 @@ pub fn propose(
     (m, verdicts)
 }
 
+/// A make/buy column's values, trimmed and non-empty, as `todo` and the
+/// case judge them.
+fn values<'a>(table: &'a Table, column: &str) -> BTreeSet<&'a str> {
+    let Some(i) = table.column(column) else {
+        return BTreeSet::new();
+    };
+    table
+        .rows
+        .iter()
+        .map(|r| r.cells[i].trim())
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
+/// `case: lower` for a make/buy column whose values are all make and buy,
+/// some in another case (`Make`, `BUY`), as spreadsheets write them
+/// (#1162).
+fn make_buy_case(table: &Table, column: &str) -> Option<Case> {
+    let vs = values(table, column);
+    let all = vs
+        .iter()
+        .all(|v| matches!(v.to_lowercase().as_str(), "make" | "buy"));
+    (all && vs.iter().any(|v| *v != "make" && *v != "buy")).then_some(Case::Lower)
+}
+
 /// What the proposal leaves to finish, each a sentence: `--save` refuses
 /// the proposal while any is left.
-pub fn todo(m: &Mapping) -> Vec<String> {
+pub fn todo(m: &Mapping, table: &Table) -> Vec<String> {
     let mut out = Vec::new();
     if m.bom
         .as_ref()
@@ -274,6 +302,22 @@ pub fn todo(m: &Mapping) -> Vec<String> {
             "aml.{g}: {:?} gives its {has} but no column its {lacks}; map aml.{g}.{lacks}, or leave aml.{g}.{has} out",
             f.from
         ));
+    }
+    // Values that no case makes make or buy are refused at every row.
+    if let Some(f) = m.fields.get("make_buy") {
+        let odd: Vec<String> = values(table, &f.from)
+            .into_iter()
+            .filter(|v| !matches!(v.to_lowercase().as_str(), "make" | "buy"))
+            .take(5)
+            .map(|v| format!("{v:?}"))
+            .collect();
+        if let Some(first) = odd.first() {
+            out.push(format!(
+                "make_buy: {:?} holds {} besides make and buy; give the field values, such as {{{first}: \"make\"}}",
+                f.from,
+                odd.join(", ")
+            ));
+        }
     }
     out
 }
@@ -389,7 +433,7 @@ pub fn answer(
         .take(5)
         .map(|r| json!({"row": r.at, "cells": table.cells(r)}))
         .collect();
-    let todo = todo(&m);
+    let todo = todo(&m, &table);
     let mut v = json!({"mapping": m.to_json(), "columns": columns, "rows": table.rows.len(), "sample": sample, "todo": todo});
     if !sheets.is_null() {
         v["sheets"] = sheets;
@@ -475,6 +519,11 @@ pub(crate) mod tests {
         Config::from_json_in(&json!({"format": 5, "kind": "ryupdm.config"}), "ryuplm").unwrap()
     }
 
+    /// `text` read as a comma-separated table, header on row 1.
+    fn csv_table(text: &str) -> Table {
+        Table::from_raw(crate::import::csv::parse(text, ',').unwrap(), 1).unwrap()
+    }
+
     /// `import.guess` of `text` written as `parts.csv` in `root`.
     fn guess_csv(root: &Path, text: &str, save: Option<&str>) -> Result<Value> {
         let f = root.join("parts.csv");
@@ -510,12 +559,12 @@ pub(crate) mod tests {
                 Some(name),
                 "{name}"
             );
-            assert_eq!(todo(&m), Vec::<String>::new(), "{name}");
+            assert_eq!(todo(&m, &t), Vec::<String>::new(), "{name}");
         }
         let t = table(&["PN", "Manufacturer", "Supplier"]);
         let (m, _) = propose("x", &t, csv(), &plain());
         assert_eq!(
-            todo(&m),
+            todo(&m, &t),
             [
                 "aml.0: \"Manufacturer\" gives its manufacturer but no column its mpn; map aml.0.mpn, or leave aml.0.manufacturer out"
             ]
@@ -523,7 +572,7 @@ pub(crate) mod tests {
         let t = table(&["PN", "Manufacturer 2", "MPN 2", "MPN 3"]);
         let (m, _) = propose("x", &t, csv(), &plain());
         assert_eq!(
-            todo(&m),
+            todo(&m, &t),
             [
                 "aml.2: \"MPN 3\" gives its mpn but no column its manufacturer; map aml.2.manufacturer, or leave aml.2.mpn out"
             ]
@@ -725,5 +774,40 @@ pub(crate) mod tests {
         let e = guess(&x, Some("E/I"), None).unwrap_err();
         assert_eq!(e.code, Code::Usage, "{e:?}");
         assert_eq!(guess(&l, Some("/x"), None).unwrap_err().code, Code::Usage);
+    }
+
+    /// #1162: Make and Buy as spreadsheets write them are lowered by the
+    /// proposal; values that are neither are left to do.
+    #[test]
+    fn make_and_buy_in_another_case_are_lowered() {
+        let t = csv_table(LAMP_CSV);
+        let (m, _) = propose("x", &t, csv(), &plain());
+        assert_eq!(m.fields["make_buy"].case, Some(Case::Lower));
+        assert_eq!(todo(&m, &t), Vec::<String>::new());
+        let t = csv_table("PN,Make/Buy\nA,make\nB,buy\n");
+        let (m, _) = propose("x", &t, csv(), &plain());
+        assert_eq!(m.fields["make_buy"].case, None, "already lowercase");
+        let t = csv_table("PN,Make/Buy\nA,M\nB,Buy\nC,M\n");
+        let (m, _) = propose("x", &t, csv(), &plain());
+        assert_eq!(m.fields["make_buy"].case, None);
+        assert_eq!(
+            todo(&m, &t),
+            [
+                "make_buy: \"Make/Buy\" holds \"M\" besides make and buy; give the field values, such as {\"M\": \"make\"}"
+            ]
+        );
+        // The sheet's own guess, saved, reads every row.
+        let (_d, root) = crate::server::tests::catalogue();
+        guess_csv(&root, LAMP_CSV, Some("lo")).unwrap();
+        let e = crate::server::tests::ask(
+            &root,
+            crate::proto::Request::ImportCheck {
+                name: "lo".into(),
+                file: root.join("parts.csv").display().to_string(),
+                limit: None,
+            },
+        );
+        // Before Task 6's check plans placement, check passes here.
+        assert!(e.is_ok(), "{e:?}");
     }
 }
