@@ -411,6 +411,193 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
     Ok(json!({"schema": crate::OUTPUT_SCHEMA, "count": rows.len(), "ecos": rows}))
 }
 
+/// Dispositions and effectivity as the CLI and protocol give them, each
+/// optional: absent keeps an entry's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dispositions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// `immediate`, `date:YYYY-MM-DD`, `serial:<text>` or `lot:<text>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effectivity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+fn dispose(s: &Option<String>, what: &str) -> Result<Option<Dispose>> {
+    s.as_deref()
+        .map(|x| {
+            Dispose::parse(x).ok_or_else(|| bad(format!("--{what} is one of {}", Dispose::list())))
+        })
+        .transpose()
+}
+
+impl Dispositions {
+    /// The disposition these give over `old`: all three needed between
+    /// them, else `None`.
+    fn over(&self, old: Option<Disposition>) -> Result<Option<Disposition>> {
+        let (s, w, f) = (dispose(&self.stock, "stock")?, dispose(&self.wip, "wip")?, dispose(&self.field, "field")?);
+        Ok(match (s.or(old.map(|o| o.stock)), w.or(old.map(|o| o.wip)), f.or(old.map(|o| o.field))) {
+            (Some(stock), Some(wip), Some(field)) => Some(Disposition { stock, wip, field }),
+            _ => None,
+        })
+    }
+
+    fn effectivity(&self) -> Result<Option<Effectivity>> {
+        self.effectivity.as_deref().map(Effectivity::parse_arg).transpose()
+    }
+}
+
+/// Adds or updates the entries of `parts` (items or documents, by ID or
+/// number). An item's first entry needs all three dispositions and an
+/// effectivity (`eco_disposition_missing` from the write's judge).
+pub fn affect(
+    session: &mut Session,
+    eco: &str,
+    parts: &[String],
+    d: &Dispositions,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut e) = current(session, eco, expected)?;
+    if parts.is_empty() {
+        return Err(Error::new(Code::Usage, "name the items or documents it affects, or --uncovered"));
+    }
+    for p in parts {
+        let part = session.catalogue().find_part(p)?;
+        if session.catalogue().documents.contains_key(&part) {
+            let notes = d.notes.clone().or_else(|| match e.entry(&part) {
+                Some(Affected::Document { notes, .. }) => notes.clone(),
+                _ => None,
+            });
+            e.put(Affected::Document { document: part, notes });
+            continue;
+        }
+        let (old_d, old_e, rows, old_notes) = match e.entry(&part) {
+            Some(Affected::Item { disposition, effectivity, rows, notes, .. }) => {
+                (*disposition, effectivity.clone(), rows.clone(), notes.clone())
+            }
+            _ => (None, None, Vec::new(), None),
+        };
+        e.put(Affected::Item {
+            item: part,
+            disposition: d.over(old_d)?,
+            effectivity: d.effectivity()?.or(old_e),
+            rows,
+            notes: d.notes.clone().or(old_notes),
+        });
+    }
+    put(session, &id, &e, &format!("ECO {}: affected parts", e.number))?;
+    Ok(shown(session, &id))
+}
+
+/// Sets (or with `remove`, removes) item `item`'s override of BOM row
+/// `key`. The item must already have an entry.
+#[allow(clippy::too_many_arguments)]
+pub fn row(
+    session: &mut Session,
+    eco: &str,
+    item: &str,
+    key: &str,
+    d: &Dispositions,
+    remove: bool,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut e) = current(session, eco, expected)?;
+    let part = session.catalogue().find(item)?;
+    let Some(Affected::Item { item: i, disposition, effectivity, rows, notes }) = e.entry(&part).cloned() else {
+        return Err(bad(format!("ECO {} doesn't list item {part}: eco affect it first", e.number)));
+    };
+    let mut rows = rows;
+    // An update keeps what it isn't told; removing an absent override is
+    // not an error.
+    let old = rows.iter().find(|r| r.row == key).map(|r| r.disposition);
+    rows.retain(|r| r.row != key);
+    if !remove {
+        let disposition_of_row = d.over(old)?.ok_or_else(|| {
+            Error::new(Code::EcoDispositionMissing, "a row's override needs --stock, --wip and --field")
+                .with("eco", &id)
+                .with("item", &part)
+                .with("missing", ["stock", "wip", "field"])
+        })?;
+        rows.push(Row { row: key.to_owned(), disposition: disposition_of_row, effectivity: d.effectivity()? });
+        rows.sort_by(|a, b| a.row.cmp(&b.row));
+    }
+    e.put(Affected::Item { item: i, disposition, effectivity, rows, notes });
+    put(session, &id, &e, &format!("ECO {}: a row override", e.number))?;
+    Ok(shown(session, &id))
+}
+
+pub fn unaffect(session: &mut Session, eco: &str, parts: &[String], expected: Option<&str>) -> Result<Value> {
+    let (id, mut e) = current(session, eco, expected)?;
+    for p in parts {
+        // A part gone from the catalogue is still named by its ID.
+        let part = session
+            .catalogue()
+            .find_part(p)
+            .or_else(|_| Id::parse(p, "item"))?;
+        if !e.remove(&part) {
+            return Err(bad(format!("ECO {} doesn't list {p}", e.number)));
+        }
+    }
+    put(session, &id, &e, &format!("ECO {}: parts no longer affected", e.number))?;
+    Ok(shown(session, &id))
+}
+
+/// Attaches (or with `detach`, detaches) supporting documents.
+pub fn documents(session: &mut Session, eco: &str, docs: &[String], detach: bool, expected: Option<&str>) -> Result<Value> {
+    let (id, mut e) = current(session, eco, expected)?;
+    for d in docs {
+        let doc = session.catalogue().find_document(d)?;
+        e.documents.retain(|x| *x != doc);
+        if !detach {
+            e.documents.push(doc);
+        }
+    }
+    e.documents.sort();
+    put(session, &id, &e, &format!("ECO {}: supporting documents", e.number))?;
+    Ok(shown(session, &id))
+}
+
+/// Adds (or with `remove`, removes) change requests it closes.
+pub fn closes(session: &mut Session, eco: &str, issues: &[String], remove: bool, expected: Option<&str>) -> Result<Value> {
+    let (id, mut e) = current(session, eco, expected)?;
+    for i in issues {
+        if !crate::eco::issue_ok(i) {
+            return Err(bad(format!("{i:?} isn't an issue: #<number> or <owner>/<repo>#<number>")).with("issue", i));
+        }
+        e.closes.retain(|x| x != i);
+        if !remove {
+            e.closes.push(i.clone());
+        }
+    }
+    e.closes.sort();
+    put(session, &id, &e, &format!("ECO {}: change requests", e.number))?;
+    Ok(shown(session, &id))
+}
+
+/// Writes a resolution (`rejected` or `cancelled`, with its text), or with
+/// no status clears it.
+pub fn resolve(session: &mut Session, eco: &str, status: Option<&str>, text: Option<&str>, expected: Option<&str>) -> Result<Value> {
+    let (id, mut e) = current(session, eco, expected)?;
+    e.resolution = match status {
+        None => None,
+        Some(s) => Some(Resolution {
+            status: Resolved::parse(s).ok_or_else(|| bad("a resolution is rejected or cancelled".into()))?,
+            text: text
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| Error::new(Code::Usage, "a resolution needs --text"))?
+                .to_owned(),
+        }),
+    };
+    put(session, &id, &e, &format!("ECO {}: resolution", e.number))?;
+    Ok(shown(session, &id))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -524,5 +711,44 @@ pub(crate) mod tests {
         assert_eq!(show(&mut s, "ECO-00002").unwrap_err().code, Code::EcoNotFound);
         let stale = edit(&mut s, &id, New::default(), vec![], Some("0".repeat(32).as_str())).unwrap_err();
         assert_eq!(stale.code, Code::Conflict);
+    }
+
+    #[test]
+    fn entries_are_added_overridden_and_removed() {
+        let (_d, mut s) = session();
+        let id = create(&mut s, New { title: Some("T".into()), ..Default::default() }, Some("ECO-1".into()), None, None)
+            .unwrap()["eco"]["id"].as_str().unwrap().to_owned();
+        // A first entry needs its dispositions and effectivity.
+        let e = affect(&mut s, &id, &["A-1".into()], &Dispositions::default(), None).unwrap_err();
+        assert_eq!(e.code, Code::EcoDispositionMissing);
+        let d = Dispositions {
+            stock: Some("use_as_is".into()), wip: Some("rework".into()), field: Some("use_as_is".into()),
+            effectivity: Some("date:2026-12-01".into()), notes: None,
+        };
+        let v = affect(&mut s, &id, &["A-1".into(), "A-2".into()], &d, None).unwrap();
+        let a1 = s.catalogue().find_part("A-1").unwrap().to_string();
+        let of = |v: &Value| -> Value {
+            v["eco"]["affected"].as_array().unwrap().iter().find(|a| a["item"] == a1.as_str()).unwrap().clone()
+        };
+        assert_eq!(v["eco"]["affected"].as_array().unwrap().len(), 2);
+        // An update keeps what it isn't told.
+        let v = affect(&mut s, &id, &["A-1".into()], &Dispositions { stock: Some("scrap".into()), ..Default::default() }, None).unwrap();
+        assert_eq!(of(&v)["disposition"], json!({"stock": "scrap", "wip": "rework", "field": "use_as_is"}));
+        assert_eq!(of(&v)["effectivity"], json!({"date": "2026-12-01"}));
+        let r = row(&mut s, &id, "A-1", "own:8x2m4c1pk3v9q", &d, false, None).unwrap();
+        assert_eq!(of(&r)["rows"][0]["row"], "own:8x2m4c1pk3v9q");
+        let r = row(&mut s, &id, "A-1", "own:8x2m4c1pk3v9q", &Dispositions::default(), true, None).unwrap();
+        assert!(of(&r).get("rows").is_none());
+        let u = unaffect(&mut s, &id, &["A-2".into()], None).unwrap();
+        assert_eq!(u["eco"]["affected"].as_array().unwrap().len(), 1);
+        assert_eq!(unaffect(&mut s, &id, &["A-2".into()], None).unwrap_err().code, Code::InvalidParam);
+        assert_eq!(affect(&mut s, &id, &["Z-9".into()], &d, None).unwrap_err().code, Code::ItemNotFound);
+        let c = closes(&mut s, &id, &["#12".into(), "acme/w#3".into()], false, None).unwrap();
+        assert_eq!(c["eco"]["closes"], json!(["#12", "acme/w#3"]));
+        assert_eq!(closes(&mut s, &id, &["12".into()], false, None).unwrap_err().code, Code::InvalidParam);
+        let v = resolve(&mut s, &id, Some("cancelled"), Some("Superseded"), None).unwrap();
+        assert_eq!(v["state"], "cancelled");
+        let v = resolve(&mut s, &id, None, None, None).unwrap();
+        assert_eq!(v["state"], "open", "no status clears the resolution");
     }
 }
