@@ -247,9 +247,19 @@ fn ours(shapes: &[&Shape], window: Rect, w: usize, h: usize) -> Raster {
 fn check(file: &Path, shapes: &[&Shape], dir: &Path) {
     let name = file.file_name().unwrap().to_string_lossy().into_owned();
     let bounds = ryu_board::render::bounds(shapes.iter().copied());
+    // The dpi is the nearest multiple of 254: a whole number of pixels per
+    // 0.1 mm, so outlines and pads on a 0.1 mm grid fall on pixel edges in
+    // both pictures. At 3,165 dpi the buck's 32 mm outline spanned 3,987.4
+    // pixels, and gerbv put a long side a pixel from ours (7.G: 5.2 % of a
+    // profile that is all edge; 0 % at 3,302). Not always down: small holes
+    // and stroke text are nearly all edge too, and drawn coarser they
+    // differ more (rounding down took two drill files from 3.0 % to 4.0 %,
+    // always up the buck's silk from 1.0 % to 3.0 %; the nearest keeps every
+    // file at or under 2.2 %, devcontainer gerbv 2.10.0).
     let dpi = bounds.map_or(100, |b| {
         let long = (b.max.x - b.min.x).max(b.max.y - b.min.y) as f64 / 25_400_000.0;
-        (LONG_SIDE / long).clamp(50.0, 4000.0) as u32
+        let raw = (LONG_SIDE / long).clamp(50.0, 4000.0) as u32;
+        ((raw + 127) / 254).max(1) * 254
     });
     let (theirs, said) = gerbv_raster(file, dpi, None, dir);
     let notes = said.lines().filter(|l| x2_attribute_note(l)).count();
