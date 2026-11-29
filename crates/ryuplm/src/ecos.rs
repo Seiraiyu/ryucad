@@ -728,15 +728,76 @@ pub fn resolve(
     Ok(shown(session, &id))
 }
 
-/// Adds every controlled part the change leaves uncovered (Task 19).
+/// [`affect`] with every part the change leaves uncovered against the base
+/// (`against`, else the merge-base with the release branch).
 pub fn affect_uncovered(
-    _: &mut Session,
-    _: &str,
-    _: Option<&str>,
-    _: &Dispositions,
-    _: Option<&str>,
+    session: &mut Session,
+    eco: &str,
+    against: Option<&str>,
+    d: &Dispositions,
+    expected: Option<&str>,
 ) -> Result<Value> {
-    Err(Error::new(Code::Internal, "not yet"))
+    let b = match crate::coverage::base(session, against)? {
+        crate::coverage::Judged::Base(b) => b,
+        crate::coverage::Judged::None(why) => {
+            return Err(bad(format!(
+                "no base to judge coverage against: {why}; give --against REV"
+            )));
+        }
+    };
+    let c = crate::coverage::of_session(session, &b, &[])?;
+    let parts: Vec<String> = c
+        .judged
+        .iter()
+        .filter(|j| !j.covered())
+        .map(|j| j.change.part.to_string())
+        .collect();
+    if parts.is_empty() {
+        let id = session.catalogue().find_eco(eco)?;
+        return Ok(shown(session, &id));
+    }
+    // A deleted part is named by its ID, which `affect` can't find in the
+    // catalogue: such parts are entered directly.
+    let (gone, here): (Vec<String>, Vec<String>) = parts
+        .into_iter()
+        .partition(|p| Id::parse(p, "item").is_ok_and(|i| !session.catalogue().holds(&i)));
+    let mut expected = expected;
+    if !gone.is_empty() {
+        let (id, mut e) = current(session, eco, expected)?;
+        for g in &gone {
+            let gid = Id::parse(g, "item")?;
+            let doc = b
+                .cat
+                .as_ref()
+                .is_some_and(|c| c.documents.contains_key(&gid));
+            if doc {
+                e.put(Affected::Document {
+                    document: gid,
+                    notes: d.notes.clone(),
+                });
+            } else {
+                e.put(Affected::Item {
+                    item: gid,
+                    disposition: d.over(None)?,
+                    effectivity: d.effectivity()?,
+                    rows: Vec::new(),
+                    notes: d.notes.clone(),
+                });
+            }
+        }
+        put(
+            session,
+            &id,
+            &e,
+            &format!("ECO {}: parts deleted in this change", e.number),
+        )?;
+        // Checked once, before the first write.
+        expected = None;
+        if here.is_empty() {
+            return Ok(shown(session, &id));
+        }
+    }
+    affect(session, eco, &here, d, expected)
 }
 
 /// What an ECO's change reaches (Task 23).
@@ -1010,5 +1071,51 @@ pub(crate) mod tests {
         assert_eq!(v["state"], "cancelled");
         let v = resolve(&mut s, &id, None, None, None).unwrap();
         assert_eq!(v["state"], "open", "no status clears the resolution");
+    }
+
+    #[test]
+    fn uncovered_needs_a_base() {
+        let (_d, mut s) = session();
+        let id = create(
+            &mut s,
+            New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let e = affect_uncovered(&mut s, &id, None, &Dispositions::default(), None).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert!(
+            e.message.contains("not in a Git repository"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn a_deleted_released_item_is_a_warning() {
+        let mut e = Eco::new("ECO-00001", "T");
+        e.put_item(
+            &iid("0000000000099"),
+            Some(Disposition::all(Dispose::Scrap)),
+            Some(Effectivity::Immediate),
+        );
+        let mut f = with(&e);
+        let cat = Catalogue::load(&f).unwrap();
+        assert!(judge(&f, &cat).iter().all(|x| x.is_error()));
+        // Its release records stay when a released item is deleted.
+        f.insert("releases/0000000000099/A.json".into(), b"{}".to_vec());
+        let cat = Catalogue::load(&f).unwrap();
+        let found = judge(&f, &cat);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].error.code, Code::EcoAffectedMissing);
+        assert!(!found[0].is_error());
     }
 }
