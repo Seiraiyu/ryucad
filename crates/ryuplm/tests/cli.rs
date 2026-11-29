@@ -1083,3 +1083,25 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         assert_eq!(Path::new(dir.trim()), p.direct.join("p"));
     }
 }
+
+/// A daemon's session watches its catalogue (ryucad 34.A, #1018): after
+/// a request, `daemon status` says so, and a write from outside is seen.
+#[test]
+fn a_daemon_watches_its_catalogue() {
+    let p = Pair::project();
+    let root = p.daemon.join("p");
+    let (code, v) = p.run_in(&p.daemon, &["info"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(&p.daemon, &["info"]);
+    assert_eq!(code, 0, "{v}");
+    let out = ryuplm(&p.run)
+        .current_dir(&root)
+        .args(["daemon", "status"])
+        .output()
+        .unwrap();
+    let (code, v) = parse(out, &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let w = &v["result"]["session"]["watch"];
+    assert_eq!(w["watching"], true, "{v}");
+    assert_eq!(w["full_checks"], 1, "{v}");
+}

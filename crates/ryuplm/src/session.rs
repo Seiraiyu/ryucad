@@ -5,13 +5,15 @@
 use crate::catalogue::MANIFEST;
 use crate::error::{Code, Error, Result};
 use crate::load::Catalogue;
-use ryu_session::fresh::{Files, Stamps};
+use ryu_session::fresh::{Files, Fresh, Stamps};
 use std::path::{Path, PathBuf};
 
 pub struct Session {
     root: PathBuf,
     catalogue: Catalogue,
-    stamps: Stamps,
+    /// The tracked files by stamp and, in a daemon, the file events
+    /// that narrow their checks (ryucad 34.A).
+    fresh: Fresh,
     /// The release branch as read, by its refs' key (ryueda's `Session::pdm`).
     pub pdm: Option<(String, ryupdm::history::Releases)>,
     /// The release branch as ECOs read it, by its tip's key.
@@ -19,7 +21,7 @@ pub struct Session {
     /// Set by [`Session::opened_now`]: the next refresh is skipped, since
     /// opening has just read every file (at 100,000 items a second scan
     /// costs as much as the answer).
-    fresh: bool,
+    just_opened: bool,
     /// Counts catalogue loads: what was derived from the catalogue (the
     /// listing) is good while it stands. Hashing every file for
     /// [`Session::revision`] would cost more than a list window.
@@ -239,6 +241,64 @@ fn listed(root: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
         .collect()
 }
 
+/// Whether `rel` has the shape of a file [`tracked`] lists (given a
+/// manifest): a root file; any file directly under `items/`,
+/// `releases/`, `documents/`, `imports/` or `changes/`; any file one
+/// folder below `items/`, `releases/`, `documents/` or `changes/`; any file two folders below
+/// `documents/` (a document's bytes). Misplaced files are tracked so
+/// that `check` reports them.
+pub fn tracks(rel: &str) -> bool {
+    use crate::ids::{CHANGES, DOCUMENTS, ITEMS};
+    use crate::import::IMPORTS;
+    use ryupdm::RELEASES;
+    let p: Vec<&str> = rel.split('/').collect();
+    if p.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    match p.as_slice() {
+        [f] => crate::pdm::ROOT_FILES.contains(f),
+        [t, _] => [ITEMS, RELEASES, DOCUMENTS, IMPORTS, CHANGES].contains(t),
+        [t, _, _] => [ITEMS, RELEASES, DOCUMENTS, CHANGES].contains(t),
+        [t, _, _, _] => *t == DOCUMENTS,
+        _ => false,
+    }
+}
+
+/// What a catalogue's session tracks, for the daemon's file events
+/// (ryucad 34.A): [`tracked`]'s files, [`tracks`]'s shapes, and events
+/// kept for the root files and anything under the catalogue's folders.
+impl ryu_session::fresh::Tracked for crate::Plm {
+    const NAME: &'static str = crate::catalogue::NAME;
+
+    fn listed(root: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        Ok(listed(root))
+    }
+
+    fn tracks(rel: &str) -> bool {
+        tracks(rel)
+    }
+
+    fn keep(rel: &str) -> bool {
+        let first = rel.split('/').next().unwrap_or_default();
+        crate::pdm::ROOT_FILES.contains(&rel) || crate::pdm::FOLDERS.contains(&first)
+    }
+
+    /// A root file through its link, as [`tracked`] lists it (#1177's
+    /// review: a linked manifest was otherwise called deleted); anything
+    /// else by the shapes, following no link.
+    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        if crate::pdm::ROOT_FILES.contains(&rel) {
+            let path = path_of(root, rel);
+            return Ok(std::fs::metadata(&path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| vec![(path, m)])
+                .unwrap_or_default());
+        }
+        ryu_session::fresh::walk_at::<Self>(root, rel)
+    }
+}
+
 fn load(root: &Path, stamps: &Stamps) -> Result<Catalogue> {
     let files = stamps.snapshot();
     if !files.contains_key(MANIFEST) {
@@ -253,16 +313,15 @@ fn load(root: &Path, stamps: &Stamps) -> Result<Catalogue> {
 
 impl Session {
     pub fn open(root: &Path) -> Result<Session> {
-        let mut stamps = Stamps::default();
-        stamps.scan(root, listed(root))?;
-        let catalogue = load(root, &stamps)?;
+        let fresh = Fresh::open::<crate::Plm>(root)?;
+        let catalogue = load(root, fresh.stamps())?;
         Ok(Session {
             root: root.to_path_buf(),
             catalogue,
-            stamps,
+            fresh,
             pdm: None,
             eco_history: None,
-            fresh: false,
+            just_opened: false,
             generation: 0,
             listing: None,
             listings: 0,
@@ -281,16 +340,43 @@ impl Session {
     /// Marks a session opened for the request about to be answered: its
     /// files were read just now, so that request's refresh is skipped.
     pub fn opened_now(&mut self) {
-        self.fresh = true;
+        self.just_opened = true;
+    }
+
+    /// The session, watching its folder for file events with its markers
+    /// in `markers` (outside the catalogue): a daemon's (ryucad 34.A).
+    /// Each request then checks only the files events name, and every
+    /// file every [`ryu_session::fresh::RESCAN`]. `RYUPLM_NO_WATCH`, or a
+    /// folder that can't be watched, checks every file on every request.
+    pub fn with_watch(mut self, markers: &Path) -> Session {
+        self.fresh
+            .watch::<crate::Plm>(markers, ryu_session::fresh::RESCAN);
+        self
+    }
+
+    /// The session with `watch`, or why it has none.
+    #[cfg(test)]
+    pub(crate) fn watched(
+        mut self,
+        watch: std::result::Result<ryu_session::fresh::Watch, String>,
+    ) -> Session {
+        self.fresh
+            .set_watch::<crate::Plm>(watch, ryu_session::fresh::RESCAN);
+        self
+    }
+
+    /// The watch's counts, for `daemon status`; `None` in process.
+    pub fn watch_status(&self) -> Option<serde_json::Value> {
+        self.fresh.status()
     }
 
     pub fn refresh_changes(&mut self) -> Result<Vec<(String, &'static str)>> {
-        if std::mem::take(&mut self.fresh) {
+        if std::mem::take(&mut self.just_opened) {
             return Ok(Vec::new());
         }
-        let changes = self.stamps.scan(&self.root, listed(&self.root))?;
+        let changes = self.fresh.check::<crate::Plm>(false)?;
         if !changes.is_empty() {
-            self.catalogue = load(&self.root, &self.stamps)?;
+            self.catalogue = load(&self.root, self.fresh.stamps())?;
             self.generation += 1;
         }
         Ok(changes)
@@ -316,11 +402,11 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> Files {
-        Files::clone(&self.stamps.snapshot())
+        Files::clone(&self.fresh.stamps().snapshot())
     }
 
     pub fn files(&self) -> std::sync::Arc<Files> {
-        self.stamps.snapshot()
+        self.fresh.stamps().snapshot()
     }
 
     /// The catalogue's revision: BLAKE3 over every tracked file's path and
@@ -461,5 +547,153 @@ mod tests {
             paths.contains(&"changes/m8x4c1pk3v9q2.json".to_owned()),
             "{paths:?}"
         );
+    }
+
+    /// Every kind of file a catalogue's session lists, misplaced ones
+    /// included, beside files it doesn't.
+    fn every_kind(root: &Path, outside: &Path) {
+        let mut files: Vec<String> = crate::pdm::ROOT_FILES
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        files.extend(
+            [
+                "README.md",
+                "items/stray.json",
+                "items/ab/abcdefghijklm.json",
+                "items/ab/notes.txt",
+                "items/ab/deep/x.json",
+                "releases/r.json",
+                "releases/P-1/A.json",
+                "releases/P-1/x/y.json",
+                "documents/stray.json",
+                "documents/cd/cdefghijklmno.json",
+                "documents/cd/cdefghijklmno/a.pdf",
+                "documents/cd/cdefghijklmno/sub/b.pdf",
+                "imports/bom.json",
+                "imports/x/y.json",
+                "changes/k3v9q2m8x4c1p.json",
+                "changes/notes.txt",
+                "changes/x/y.json",
+                "other/z.json",
+            ]
+            .map(String::from),
+        );
+        for f in files {
+            let p = path_of(root, &f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "{}").unwrap();
+        }
+        // Links (#1177's review): a root file through a link is tracked,
+        // as `tracked` follows it; one below the root isn't.
+        #[cfg(unix)]
+        for f in [ryupdm::PDM_CONFIG, "items/ab/link.json"] {
+            let target = outside.join(f.replace('/', "-"));
+            std::fs::write(&target, "{}").unwrap();
+            let p = path_of(root, f);
+            let _ = std::fs::remove_file(&p);
+            std::os::unix::fs::symlink(&target, &p).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = outside;
+    }
+
+    #[test]
+    fn tracks_and_keep_agree_with_what_a_session_lists() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        every_kind(&root, outside.path());
+        assert_eq!(
+            ryu_session::fresh::disagreements::<crate::Plm>(&root).unwrap(),
+            Vec::<String>::new()
+        );
+        let rels: Vec<String> = tracked(&root).into_iter().map(|(r, _)| r).collect();
+        for f in [
+            "items/ab/notes.txt",
+            "documents/cd/cdefghijklmno/a.pdf",
+            "imports/bom.json",
+        ] {
+            assert!(rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        }
+        #[cfg(unix)]
+        assert!(rels.contains(&ryupdm::PDM_CONFIG.to_owned()), "{rels:?}");
+        #[cfg(unix)]
+        assert!(!rels.contains(&"items/ab/link.json".to_owned()), "{rels:?}");
+        for f in [
+            "README.md",
+            "items/ab/deep/x.json",
+            "imports/x/y.json",
+            "other/z.json",
+        ] {
+            assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        }
+    }
+
+    #[test]
+    fn a_watched_session_checks_only_what_events_name() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let marks = tempfile::tempdir().unwrap();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m"));
+        // The watch started: every file once, then only what events name.
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.refresh_changes().unwrap().is_empty());
+        let attrs = root.join(".gitattributes");
+        let mut text = std::fs::read_to_string(&attrs).unwrap();
+        text.push_str("# written outside\n");
+        std::fs::write(&attrs, text).unwrap();
+        assert_eq!(
+            s.refresh_changes().unwrap(),
+            [(".gitattributes".to_owned(), "modified")]
+        );
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["watching"], true, "{w}");
+        assert_eq!(w["full_checks"], 1, "{w}");
+        assert_eq!(w["narrowed_checks"], 2, "{w}");
+    }
+
+    #[test]
+    fn a_session_that_cant_watch_checks_every_file_and_says_why() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .watched(Err("off for the test".into()));
+        std::fs::write(root.join(".gitattributes"), "# replaced\n").unwrap();
+        assert_eq!(
+            s.refresh_changes().unwrap(),
+            [(".gitattributes".to_owned(), "modified")]
+        );
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["watching"], false, "{w}");
+        assert_eq!(w["unavailable"], "off for the test", "{w}");
+        assert!(Session::open(&root).unwrap().watch_status().is_none());
+    }
+
+    /// #1177's review: a manifest reached through a link, the link then
+    /// replaced by an identical one (as `git checkout` does). Events name
+    /// it, and the watched check reads it through the link as a full check
+    /// would, rather than calling it deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_manifest_replaced_is_read_through_its_link() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("ryuplm.json");
+        std::fs::copy(root.join(MANIFEST), &target).unwrap();
+        std::fs::remove_file(root.join(MANIFEST)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(MANIFEST)).unwrap();
+        let marks = tempfile::tempdir().unwrap();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m"));
+        assert!(s.refresh_changes().unwrap().is_empty());
+        std::fs::remove_file(root.join(MANIFEST)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(MANIFEST)).unwrap();
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.files().contains_key(MANIFEST));
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["narrowed_checks"], 1, "{w}");
     }
 }

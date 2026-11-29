@@ -513,7 +513,13 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
     write_catalogue(&root, "bar", 100_000);
-    let mut slot = None;
+    // A daemon's session: watched, as the daemon's are (ryucad 34.A).
+    let marks = tempfile::tempdir().unwrap();
+    let mut slot = Some(
+        ryuplm::session::Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m")),
+    );
     ask(&mut slot, &root, Request::ProjectInfo {});
     // The index, warm: judged, joined and written.
     let out = d.path().join("index.jsonl");
@@ -568,6 +574,12 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
         json!({"sort": "number", "limit": 200, "faults": "warnings"}),
         json!({"limit": 200, "make_buy": "buy", "text": "m3"}),
     ];
+    let full = |slot: &Option<ryuplm::session::Session>| {
+        slot.as_ref().unwrap().watch_status().unwrap()["full_checks"]
+            .as_u64()
+            .unwrap()
+    };
+    let full_before = full(&slot);
     let mut worst = Duration::ZERO;
     for w in &windows {
         let t = Instant::now();
@@ -576,21 +588,28 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
         println!("window {w}: {took:?}, {} of {}", v["count"], v["total"]);
         worst = worst.max(took);
     }
-    // A recorded miss (#1018): about 180 ms of every warm request is the
-    // session's freshness scan (ryu-session's `fresh::Stamps` statting
-    // 100,000 files), the window itself about 1 ms. Strict runs
-    // (RYUPLM_BARS=1) still assert 20 ms, so they show the miss; the loose
-    // run (full.yml) would sit just above the measured time and go red at
-    // random, so it says the time instead. The fix is a later designed
-    // plan: every product shares the freshness check.
-    let what = "a 200-row window of 100,000 items, warm";
-    if strict() {
-        within(what, worst, Duration::from_millis(20));
-    } else {
-        println!(
-            "{what}: {worst:?} (bar 20ms, a recorded miss: #1018; asserted only with RYUPLM_BARS=1)"
-        );
-    }
+    // The freshness check alone, warm (#1018): what every request pays
+    // before its own work.
+    let t = Instant::now();
+    slot.as_mut().unwrap().refresh_changes().unwrap();
+    println!("a warm freshness check alone: {:?}", t.elapsed());
+    // The guard (as ryucad's scale_bar): measure a watched session, not
+    // a fallback. At most one full check over the windows (the 60 s net).
+    let w = slot.as_ref().unwrap().watch_status().unwrap();
+    println!("watch: {w}");
+    assert_eq!(
+        w["watching"], true,
+        "the bar measures a watched session: {w}"
+    );
+    assert!(
+        full(&slot) - full_before <= 1,
+        "more than one full check over the windows: {w}"
+    );
+    within(
+        "a 200-row window of 100,000 items, warm",
+        worst,
+        Duration::from_millis(20),
+    );
 }
 
 /// Design 936's client bar: a 100,000-row first import on a ledger
@@ -914,13 +933,15 @@ fn ten_thousand_ecos() {
         .env("RYUPLM_RUNTIME_DIR", &run)
         .args(["daemon", "stop"])
         .output();
-    // eco list, warm.
-    let mut slot = None;
+    // eco list, warm, in a daemon's session: watched, as the daemon's are
+    // (ryucad 34.A).
+    let marks = tempfile::tempdir().unwrap();
+    let mut slot = Some(
+        ryuplm::session::Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m")),
+    );
     ask(&mut slot, &root, Request::ProjectInfo {});
-    // A warm request's floor at this size: the freshness scan (#1018).
-    let t = Instant::now();
-    ask(&mut slot, &root, Request::ProjectInfo {});
-    let floor = t.elapsed();
     let t = Instant::now();
     let l = ask(
         &mut slot,
@@ -931,19 +952,16 @@ fn ten_thousand_ecos() {
             item: None,
         },
     );
-    let took = t.elapsed();
-    // As the item list's windows (#1018): most of a warm request at
-    // 100,000 items is the session's freshness scan, which `info` takes as
-    // long; strict runs assert the bar and show the miss, loose ones say it.
-    let what = "eco list over 10,000 ECOs, warm";
-    println!("{what}: {took:?}; a warm info: {floor:?}");
-    if strict() {
-        within(what, took, Duration::from_millis(100));
-    } else {
-        println!(
-            "{what}: {took:?} (bar 100ms, a recorded miss: #1018; asserted only with RYUPLM_BARS=1)"
-        );
-    }
+    within(
+        "eco list over 10,000 ECOs, warm",
+        t.elapsed(),
+        Duration::from_millis(100),
+    );
+    let w = slot.as_ref().unwrap().watch_status().unwrap();
+    assert_eq!(
+        w["watching"], true,
+        "the bar measures a watched session: {w}"
+    );
     assert!(l["count"].as_u64().unwrap() > 0);
     // Coverage of a change touching 1,000 controlled items.
     let files = ryuplm::session::read_once(&root).unwrap().0;
