@@ -783,17 +783,21 @@ fn ftc_07s_and_ftc_10s_blends_are_deleted() {
 /// and refuses STC 10 and FTC 07 AP242.
 ///
 /// Plan 23.A releases a pin a narrowed build's walk failed at (design
-/// 919): CTC 02 with PMI #295's rung 3 asks its pinned cylinder
-/// `e153cd0e` released once `1294043e`, given room twice, fails there.
-/// The released build's walk finds two closures (planes `06252748` and
-/// `ad25abb3`, or the cylinder and `1294043e`; census VIII, #658), so it
-/// still refuses `GapNotHealed` and stays out, one capped build later
-/// (moved to ryukei 24).
-/// The 18 defeature as on main.
+/// 919). Plan 24.B holds a pin whole where the walk's closures disagree
+/// at it, and plan 24.D certifies a held seam the tolerance cap refuses
+/// to the cap instead (design 990): CTC 02 with PMI #295's rung 3
+/// Room(2) walk closes with pinned cylinder `e153cd0e` as it was, and its
+/// far loop of plane `06252748` with NURBS `f0fefb8d`, 2.83e-4 held, is
+/// certified within 7.51e-5 (censuses IX to XII, #1119). It deletes its
+/// three blends as one operation, 487 faces to 484, checking clean, as
+/// SolidWorks 2026 does (SolidWorks' solid was not taken for comparison:
+/// the owner's skip, 2026-11-28).
+/// The 19 defeature.
 const PINNED_DEFEATURED: &[(&str, u64)] = &[
     ("nist_ctc_01_asme1_ap203.stp", 148),
     ("nist_ctc_01_asme1_rd.stp", 13),
     ("nist_ctc_02_asme1_rc.stp", 20754),
+    ("nist_ctc_02_asme1_ap203.stp", 295),
     ("nist_ctc_03_asme1_ap203.stp", 154),
     ("nist_ctc_03_asme1_rc.stp", 13),
     ("nist_ctc_04_asme1_ap203.stp", 559),

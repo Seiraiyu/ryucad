@@ -253,8 +253,16 @@ impl WorkBody {
     /// boxes ([`seam_for`]); by the pair, in face order. A working surface
     /// holds its face's surface, carried past its domain with the same
     /// parameters, so it holds the edge's curve and pcurve. In a stopped
-    /// build (`stopped`), each marked so (plan 19.B).
-    pub(crate) fn seams(&self, input: &Body, held: &[super::held::Held], stopped: bool) -> Seams {
+    /// build (`stopped`), each marked so (plan 19.B). The seams of the
+    /// held edges in `capped` are certified to the tolerance cap (plan
+    /// 24.D): none but in the cap's one retry.
+    pub(crate) fn seams(
+        &self,
+        input: &Body,
+        held: &[super::held::Held],
+        stopped: bool,
+        capped: &BTreeSet<EdgeId>,
+    ) -> Seams {
         let back: BTreeMap<FaceId, FaceId> = self.origin.iter().map(|(&w, &i)| (i, w)).collect();
         let mut out = Seams::new();
         for h in held {
@@ -267,6 +275,7 @@ impl WorkBody {
                 continue;
             };
             seam.stopped = stopped;
+            seam.capped = capped.contains(&h.edge);
             let key = if wa < wb {
                 (wa, wb)
             } else {
@@ -318,6 +327,7 @@ pub(crate) fn seam_for(
         pcurves: [lift(wa, pa)?, lift(wb, pb)?],
         kind,
         stopped: false,
+        capped: false,
     })
 }
 
@@ -379,7 +389,7 @@ mod tests {
         let w = work_body(K, &b, &r, &ws, &crate::work::Meter::free()).unwrap();
         let still = |f: FaceId| r.faces.contains(&f) && f != top;
         let held = super::super::held::held(&b, &r, &still);
-        let seams = w.seams(&b, &held, false);
+        let seams = w.seams(&b, &held, false, &BTreeSet::new());
         // The round is tangent to the two sides it joins, each along a
         // line; no other kept pair is tangent along an edge.
         assert_eq!(seams.len(), 2, "{seams:?}");
@@ -388,9 +398,21 @@ mod tests {
             assert!(w.working.contains(x) && w.working.contains(y));
             assert_eq!(list.len(), 1);
             assert!(matches!(list[0].curve, crate::geom::Curve::Line(_)));
+            assert!(!list[0].capped);
         }
+        // Plan 24.D: the edges given are certified to the cap, the others
+        // as before.
+        let one = held[0].edge;
+        let capped = w.seams(&b, &held, false, &BTreeSet::from([one]));
+        let flags: Vec<bool> = capped.values().flatten().map(|s| s.capped).collect();
+        assert_eq!(flags.iter().filter(|&&c| c).count(), 1, "{flags:?}");
         // The top, changed, records none.
-        let none = w.seams(&b, &super::super::held::held(&b, &r, &|_| false), false);
+        let none = w.seams(
+            &b,
+            &super::super::held::held(&b, &r, &|_| false),
+            false,
+            &BTreeSet::new(),
+        );
         assert!(none.is_empty());
     }
 
