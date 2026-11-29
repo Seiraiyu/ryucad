@@ -309,6 +309,10 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   url str The dependency's URL.
   alias str The dependency's alias.
 
+silk_ref_overlap exit 1 "Silk ref overlap"
+  layer str The silk layer the two designators overlap on.
+  uncertain bool Whether the verdict is uncertain.
+
 board_stackup_invalid exit 1 "Board stackup invalid"
 
 board_layer_not_found exit 1 "Board layer not found"
