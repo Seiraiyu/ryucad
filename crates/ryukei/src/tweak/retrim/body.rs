@@ -318,6 +318,7 @@ pub(crate) fn seam_for(
         pcurves: [lift(wa, pa)?, lift(wb, pb)?],
         kind,
         stopped: false,
+        capped: false,
     })
 }
 
