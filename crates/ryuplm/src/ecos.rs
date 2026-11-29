@@ -233,10 +233,16 @@ fn put(session: &mut Session, id: &Id, e: &Eco, what: &str) -> Result<()> {
 /// `open`, `implemented`, `rejected` or `cancelled`, and where it arrived
 /// when implemented (Task 20).
 pub(crate) fn state(session: &mut Session, id: &Id) -> Value {
-    if let Some(r) = &session.catalogue().ecos[id].resolution {
+    let h = crate::eco_history::history(session).unwrap_or_default();
+    state_in(&h, &session.catalogue().ecos[id], id)
+}
+
+/// [`state`] with the release branch already read.
+fn state_in(h: &crate::eco_history::History, e: &Eco, id: &Id) -> Value {
+    if let Some(r) = &e.resolution {
         return json!({"state": r.status.as_str()});
     }
-    match crate::eco_history::arrival(session, id) {
+    match h.arrived.get(id) {
         Some(a) => json!({"state": "implemented", "commit": a.commit, "releases": a.releases}),
         None => json!({"state": "open"}),
     }
@@ -408,14 +414,14 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
     {
         return Err(bad(format!("priority is one of {}", Priority::list())));
     }
-    let mut ids: Vec<Id> = session.catalogue().ecos.keys().cloned().collect();
-    ids.sort_by(|a, b| {
-        let c = &session.catalogue().ecos;
-        (&c[a].number, a).cmp(&(&c[b].number, b))
-    });
+    // The release branch read once for every ECO's state.
+    let history = crate::eco_history::history(session)?;
+    let ecos = &session.catalogue().ecos;
+    let mut ids: Vec<&Id> = ecos.keys().collect();
+    ids.sort_by(|a, b| (&ecos[*a].number, a).cmp(&(&ecos[*b].number, b)));
     let mut rows = Vec::new();
     for id in ids {
-        let e = session.catalogue().ecos[&id].clone();
+        let e = &ecos[id];
         if ask
             .priority
             .as_deref()
@@ -424,7 +430,7 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
         {
             continue;
         }
-        let st = state(session, &id);
+        let st = state_in(&history, &e, &id);
         if ask.state.as_deref().is_some_and(|s| st["state"] != s) {
             continue;
         }
@@ -834,17 +840,31 @@ pub fn impact(
     };
     let mut out = Vec::new();
     let mut parents = std::collections::BTreeSet::new();
+    // Every affected item's where-used in one search (the bar: 100 items in
+    // a second among 100,000).
+    let items: Vec<Id> = e
+        .affected
+        .iter()
+        .filter(|a| matches!(a, Affected::Item { .. }))
+        .map(|a| a.part().clone())
+        .filter(|p| session.catalogue().items.contains_key(p))
+        .collect();
+    let mut used: BTreeMap<Id, Value> = items
+        .iter()
+        .cloned()
+        .zip(crate::where_used::answers(
+            session,
+            &items,
+            within,
+            no_dependents,
+            false,
+        )?)
+        .collect();
     for a in &e.affected {
         let p = a.part().to_string();
         let v = match a {
-            Affected::Item { .. } if session.catalogue().items.contains_key(a.part()) => {
-                let ask = crate::where_used::Ask {
-                    item: &p,
-                    within,
-                    no_dependents,
-                    working: false,
-                };
-                crate::where_used::answer(session, &ask)?
+            Affected::Item { .. } if used.contains_key(a.part()) => {
+                used.remove(a.part()).expect("asked above")
             }
             Affected::Document { .. } if session.catalogue().documents.contains_key(a.part()) => {
                 let ask = crate::documents::Ask {
@@ -1284,5 +1304,37 @@ pub(crate) mod tests {
         let h = crate::items::history(&mut s, "A-1").unwrap();
         assert_eq!(h["implemented"], json!([]), "none on a release branch here");
         assert_eq!(h["open"][0]["number"], "ECO-1");
+    }
+
+    #[test]
+    fn where_used_of_many_items_is_each_ones() {
+        let (_d, mut s) = session();
+        let a1 = s.catalogue().find("A-1").unwrap();
+        let a2 = s.catalogue().find("A-2").unwrap();
+        crate::bom::add(
+            &mut s,
+            "A-2",
+            crate::bom::LineFields {
+                child: Some(a1.to_string()),
+                quantity: Some("2".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let one = |s: &mut Session, item: &str| {
+            let ask = crate::where_used::Ask {
+                item,
+                within: &[],
+                no_dependents: true,
+                working: false,
+            };
+            crate::where_used::answer(s, &ask).unwrap()
+        };
+        let each = vec![one(&mut s, "A-1"), one(&mut s, "A-2"), one(&mut s, "A-1")];
+        let many =
+            crate::where_used::answers(&mut s, &[a1.clone(), a2, a1], &[], true, false).unwrap();
+        assert_eq!(many, each);
+        assert_eq!(many[0]["working"].as_array().unwrap().len(), 1);
     }
 }
