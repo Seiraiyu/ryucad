@@ -71,18 +71,29 @@ pub fn handle_safely(
     root: &Path,
     req: Request,
 ) -> Result<Answer> {
-    guarded(slot, root, |s| answer(s, live, me, req))
+    // A daemon's session lives on: file events narrow its checks.
+    let watch = live.is_some();
+    guarded(slot, root, watch, |s| answer(s, live, me, req))
 }
 
 fn guarded<T>(
     slot: &mut Option<Session>,
     root: &Path,
+    watch: bool,
     f: impl FnOnce(&mut Session) -> Result<T>,
 ) -> Result<T> {
     let session = match slot {
         Some(s) => s,
         None => {
-            let s = slot.insert(Session::open(root)?);
+            let mut s = Session::open(root)?;
+            // Its markers beside the daemon's log, as ryueda's (ryucad 34.A).
+            if watch {
+                let markers = ryu_session::endpoint::Endpoint::<Plm>::for_project(root)?
+                    .log
+                    .with_extension("watch");
+                s = s.with_watch(&markers);
+            }
+            let s = slot.insert(s);
             s.opened_now();
             s
         }
@@ -770,7 +781,7 @@ pub fn publish(live: &mut Live<Plm>, session: &Session) {
 /// Brings the session and what subscribers know up to date with the
 /// files: before a subscription, and while anyone watches.
 pub fn settle(slot: &mut Option<Session>, live: &mut Live<Plm>, root: &Path) {
-    let _ = guarded(slot, root, |s| {
+    let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
         let external = s.refresh_changes()?;
         if !external.is_empty() {
