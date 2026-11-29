@@ -39,8 +39,23 @@ fn walk(src: &dyn Source, dir: &str, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many catalogues this thread has loaded: what the tests of ECO
+    /// costs count (a catalogue with no ECOs never loads its base).
+    pub(crate) static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`LOADS`] now.
+#[cfg(test)]
+pub(crate) fn loads() -> usize {
+    LOADS.with(|c| c.get())
+}
+
 impl Catalogue {
     pub fn load(src: &dyn Source) -> Result<Catalogue> {
+        #[cfg(test)]
+        LOADS.with(|c| c.set(c.get() + 1));
         let bytes = src.read(MANIFEST)?.ok_or_else(|| {
             Error::new(
                 Code::ProjectNotFound,

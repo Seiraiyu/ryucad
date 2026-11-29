@@ -37,14 +37,34 @@ pub enum Judged {
     None(String),
 }
 
+/// A base found, before its files are read: what decides cheaply
+/// whether coverage is judged at all.
+pub struct Located {
+    /// As asked (`--against`'s text) or the release branch's name.
+    pub rev: String,
+    pub commit: String,
+    /// `eco.required` in the base's `ryupdm.json`.
+    pub required: bool,
+    /// Whether the base holds any ECO file.
+    pub ecos: bool,
+}
+
+/// A base located, or why there is none.
+pub enum Found {
+    At(Located),
+    None(String),
+}
+
 /// The base: `against` when given, else the merge-base of `HEAD` with the
 /// release branch as this clone has it. Outside a repository, with no
 /// release branch, no commit or no shared history there is none, and why.
-pub fn base(session: &mut Session, against: Option<&str>) -> Result<Judged> {
+/// Reads only the base's `ryupdm.json` and whether its `changes/` tree has
+/// entries, so a catalogue without ECOs pays nothing more.
+pub fn locate(session: &mut Session, against: Option<&str>) -> Result<Found> {
     let repo = match crate::release::history(session) {
         Ok((repo, _)) => repo,
         Err(e) if e.code == Code::NotAGitRepo => {
-            return Ok(Judged::None("not in a Git repository".into()));
+            return Ok(Found::None("not in a Git repository".into()));
         }
         Err(e) => return Err(e),
     };
@@ -53,16 +73,16 @@ pub fn base(session: &mut Session, against: Option<&str>) -> Result<Judged> {
         None => {
             let config = Config::read_in(&session.snapshot(), NAME)?;
             let Some(branch) = ryupdm::history::branch(repo.gix(), &config.release_branch)? else {
-                return Ok(Judged::None(format!(
+                return Ok(Found::None(format!(
                     "no release branch {}",
                     config.release_branch
                 )));
             };
             let Some(head) = repo.head_commit() else {
-                return Ok(Judged::None("no commit yet".into()));
+                return Ok(Found::None("no commit yet".into()));
             };
             let Some(mb) = repo.merge_base(&head, &branch.tip)? else {
-                return Ok(Judged::None(format!(
+                return Ok(Found::None(format!(
                     "HEAD and {} share no history",
                     branch.name
                 )));
@@ -70,21 +90,54 @@ pub fn base(session: &mut Session, against: Option<&str>) -> Result<Judged> {
             (branch.name, mb)
         }
     };
-    let files = ryupdm::history::files_for::<Plm>(repo.gix(), &commit, repo.prefix())?;
+    let config = ryupdm::history::file_at(repo.gix(), &commit, repo.prefix(), ryupdm::PDM_CONFIG)?;
+    let required = config
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|t| crate::canonical::parse(&t).ok())
+        .and_then(|v| Config::from_json_in(&v, NAME).ok())
+        .is_some_and(|c| c.eco_required);
+    let oid = gix::ObjectId::from_hex(commit.as_bytes()).map_err(ryupdm::history::git_error)?;
+    let ecos = crate::eco_history::changes_of(repo.gix(), oid, repo.prefix())?
+        .is_some_and(|(_, entries)| !entries.is_empty());
+    Ok(Found::At(Located {
+        rev,
+        commit,
+        required,
+        ecos,
+    }))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bases this thread has read for coverage (tests of cost).
+    pub(crate) static BASES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The located base's files and catalogue, read from its commit.
+pub fn load(session: &mut Session, at: Located) -> Result<Base> {
+    #[cfg(test)]
+    BASES.with(|c| c.set(c.get() + 1));
+    let (repo, _) = crate::release::history(session)?;
+    let files = ryupdm::history::files_for::<Plm>(repo.gix(), &at.commit, repo.prefix())?;
     let cat = files
         .contains_key(MANIFEST)
         .then(|| Catalogue::load(&files))
         .transpose()?;
-    let required = Config::read_in(&files, NAME)
-        .map(|c| c.eco_required)
-        .unwrap_or(false);
-    Ok(Judged::Base(Box::new(Base {
-        rev,
-        commit,
+    Ok(Base {
+        rev: at.rev,
+        commit: at.commit,
         files,
         cat,
-        required,
-    })))
+        required: at.required,
+    })
+}
+
+/// [`locate`] then [`load`]: the base, its files read.
+pub fn base(session: &mut Session, against: Option<&str>) -> Result<Judged> {
+    Ok(match locate(session, against)? {
+        Found::None(why) => Judged::None(why),
+        Found::At(at) => Judged::Base(Box::new(load(session, at)?)),
+    })
 }
 
 /// The parts `files` (the base) holds an official release record of: a

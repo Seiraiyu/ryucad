@@ -37,7 +37,8 @@ pub const KIND: &str = "ryupdm.config";
 /// The newest format this build reads: 2 added `approvals` (and
 /// `dependencies`), 3 teams in its rules and revoked keys, 4 `packages`
 /// (design 436), 5 `part_number.schemes` (design 734), 6
-/// `part_number.ledger` (design 936), 7 schemes' `kind` (design 937).
+/// `part_number.ledger` (design 936), 7 schemes' `kind` (design 937), 8
+/// `eco.required` and schemes of `kind: eco`, ryuplm's only (design 1027).
 pub const FORMAT: u64 = 8;
 
 /// How a part's revisions are labelled. Labels are always derived from the

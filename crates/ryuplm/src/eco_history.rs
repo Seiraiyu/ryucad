@@ -37,7 +37,7 @@ pub struct History {
 }
 
 /// The `changes` tree of `commit` below `prefix`, and its entries.
-fn changes_of(
+pub(crate) fn changes_of(
     repo: &gix::Repository,
     commit: gix::ObjectId,
     prefix: &str,
@@ -80,19 +80,8 @@ pub fn read(
         ..History::default()
     };
     let Some((mut tree, at_tip)) = changes_of(g, tip, prefix)? else {
-        // No ECO at the tip: only the chain's positions matter.
-        let mut next = Some(tip);
-        let mut i = 0;
-        while let Some(id) = next {
-            h.positions.insert(id.to_string(), i);
-            i += 1;
-            next = g
-                .find_commit(id)
-                .map_err(git_error)?
-                .parent_ids()
-                .next()
-                .map(|p| p.detach());
-        }
+        // No ECO at the tip: nothing arrived, so nothing can cover a
+        // proposal and no position is asked; the chain isn't walked.
         return Ok(h);
     };
     h.at_tip = at_tip.clone();
@@ -284,12 +273,37 @@ pub fn guard(
             .split('/')
             .filter(|s| !s.is_empty())
             .fold(workdir.clone(), |p, s| p.join(s));
-        let Ok(mut session) = Session::open(&root) else {
+        // No session and no catalogue (this runs on every commit): the
+        // release branch named by the staged settings, else HEAD's, and
+        // its tip's ECO files; a tip without `changes/` is skipped.
+        let settings = format!("{prefix}{}", ryupdm::PDM_CONFIG);
+        let bytes = match staged.get(&settings) {
+            Some(b) => Some(
+                repo.find_object(*b)
+                    .map_err(ryupdm::history::git_error)?
+                    .data
+                    .clone(),
+            ),
+            None => match &head {
+                Some(c) => ryupdm::history::file_at(&repo, c, &prefix, ryupdm::PDM_CONFIG)?,
+                None => None,
+            },
+        };
+        let config = bytes
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| crate::canonical::parse(&t).ok())
+            .and_then(|v| ryupdm::config::Config::from_json_in(&v, crate::catalogue::NAME).ok())
+            .unwrap_or_default();
+        let Some(branch) = ryupdm::history::branch(&repo, &config.release_branch)? else {
             continue;
         };
-        let h = history(&mut session)?;
+        let tip =
+            gix::ObjectId::from_hex(branch.tip.as_bytes()).map_err(ryupdm::history::git_error)?;
+        let Some((_, at_tip)) = changes_of(&repo, tip, &prefix)? else {
+            continue;
+        };
         let mut found = Vec::new();
-        for (id, blob) in &h.at_tip {
+        for (id, blob) in &at_tip {
             let rel = crate::ids::eco_path(id);
             let held = match &head {
                 Some(c) => ryupdm::history::file_at(&repo, c, &prefix, &rel)?.is_some(),
@@ -474,5 +488,23 @@ mod tests {
         // Arrived with the release, or before it: not after.
         h.arrived.get_mut(&eco).unwrap().position = 3;
         assert_eq!(earlier(&h, &releases, &cat, &part), None);
+    }
+
+    /// The commit guard on a catalogue whose release branch holds no ECO:
+    /// nothing found and no catalogue loaded (it runs on every commit).
+    #[test]
+    fn the_guard_without_ecos_loads_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        crate::server::init(&root, None).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "catalogue"]);
+        let mut s = Session::open(&root).unwrap();
+        crate::items::create(&mut s, Default::default(), Some("A-1".into()), None, None).unwrap();
+        git(&root, &["add", "-A"]);
+        let before = crate::load::loads();
+        assert!(guard(&root).unwrap().is_empty());
+        assert_eq!(crate::load::loads(), before, "the guard loaded a catalogue");
     }
 }
