@@ -30,6 +30,9 @@ pub struct Row {
     pub warnings: u32,
     /// The import mappings its provenance names (`item.source`'s keys).
     pub sources: Vec<String>,
+    /// Its effective status under each regulation, in the catalogue's
+    /// order (design 1028).
+    pub compliance: Vec<crate::compliance::Status>,
     /// What `--text` searches, lower-cased: the number, previous numbers,
     /// name and description, each on its own line.
     pub hay: String,
@@ -125,6 +128,8 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
             }
         }
     }
+    let rolled = session.rollup(&[]);
+    let regs = rolled.regulations.len();
     let rows = session
         .catalogue()
         .items
@@ -161,6 +166,9 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
                 errors,
                 warnings,
                 sources: i.source.keys().cloned().collect(),
+                compliance: (0..regs)
+                    .map(|r| rolled.standing(id, r).effective)
+                    .collect(),
                 hay,
             }
         })

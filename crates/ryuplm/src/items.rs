@@ -161,6 +161,25 @@ pub fn show(session: &mut Session, item: &str) -> Result<Value> {
     .map(|f| f.to_json())
     .collect();
     v["faults"] = json!(faults);
+    if !session
+        .catalogue()
+        .manifest
+        .compliance
+        .regulations
+        .is_empty()
+    {
+        let r = session.rollup(&[]);
+        let item = &session.catalogue().items[&id];
+        let mut c = serde_json::Map::new();
+        for (i, k) in r.regulations.iter().enumerate() {
+            let mut x = json!({"effective": r.standing(&id, i).effective.as_str()});
+            if let Some(d) = item.compliance.get(k) {
+                x["own"] = d.to_json();
+            }
+            c.insert(k.clone(), x);
+        }
+        v["compliance"] = Value::Object(c);
+    }
     let legacy = crate::import::history::legacy(&session.catalogue().items[&id]);
     if !legacy.is_empty() {
         v["legacy"] = json!(legacy);
@@ -179,6 +198,9 @@ pub struct ListAsk {
     pub faults: Option<String>,
     /// An import mapping's name: items it made or updated.
     pub source: Option<String>,
+    /// `REG` or `REG:STATUS`: items by their effective status (design
+    /// 1028); `REG` alone is any status but `not_applicable`.
+    pub compliance: Option<String>,
     /// Count every item by class, state, findings and import too.
     pub counts: bool,
     pub sort: Option<String>,
@@ -219,6 +241,39 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
         .number
         .as_deref()
         .map(|n| session.catalogue().by_number(n));
+    let regs: Vec<String> = session
+        .catalogue()
+        .manifest
+        .compliance
+        .regulations
+        .keys()
+        .cloned()
+        .collect();
+    let complying = match ask.compliance.as_deref() {
+        None => None,
+        Some(c) => {
+            let (k, st) = match c.split_once(':') {
+                Some((k, s)) => (k, Some(s)),
+                None => (c, None),
+            };
+            let at = regs.iter().position(|r| r == k).ok_or_else(|| {
+                Error::new(
+                    Code::InvalidParam,
+                    format!("compliance: no regulation {k:?}"),
+                )
+                .with("param", "compliance")
+            })?;
+            let st = st
+                .map(|s| {
+                    crate::compliance::Status::parse(s).ok_or_else(|| {
+                        Error::new(Code::InvalidParam, format!("compliance: no status {s:?}"))
+                            .with("param", "compliance")
+                    })
+                })
+                .transpose()?;
+            Some((at, st))
+        }
+    };
     let mut listing = crate::listing::of(session);
     // The order walked: a named sort's; else a number's own; else by ID.
     let order: std::sync::Arc<Vec<u32>> = match (&sort, &picked) {
@@ -248,7 +303,14 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
                 .is_none_or(|m| r.make_buy.as_ref() == Some(m))
             && faults.is_none_or(|errors| if errors { r.errors > 0 } else { r.warnings > 0 })
             && ask.source.as_ref().is_none_or(|s| r.sources.contains(s))
-            && needle.as_ref().is_none_or(|t| r.hay.contains(t.as_str()));
+            && needle.as_ref().is_none_or(|t| r.hay.contains(t.as_str()))
+            && complying.is_none_or(|(at, st)| match st {
+                Some(s) => r.compliance.get(at) == Some(&s),
+                None => r
+                    .compliance
+                    .get(at)
+                    .is_some_and(|s| *s != crate::compliance::Status::NotApplicable),
+            });
         if !keep {
             continue;
         }
@@ -261,11 +323,19 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
             if let Some(l) = &r.label {
                 v["label"] = json!(l);
             }
+            if !regs.is_empty() {
+                v["compliance"] = regs
+                    .iter()
+                    .zip(&r.compliance)
+                    .map(|(k, s)| (k.clone(), json!(s.as_str())))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
             rows.push(v);
         }
         total += 1;
     }
-    let counts = ask.counts.then(|| counts_of(listing.rows()));
+    let counts = ask.counts.then(|| counts_of(listing.rows(), &regs));
     crate::listing::put(session, listing);
     let mut v = json!({
         "schema": crate::OUTPUT_SCHEMA,
@@ -283,7 +353,7 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
 /// `item.list --counts`: every item (no filter) counted by class, state,
 /// findings and import, in one pass over the list's rows, so a window's
 /// Navigator needs one request rather than one per count.
-fn counts_of(rows: &[crate::listing::Row]) -> Value {
+fn counts_of(rows: &[crate::listing::Row], regs: &[String]) -> Value {
     use std::collections::BTreeMap;
     let mut class: BTreeMap<&str, u64> = BTreeMap::new();
     let mut state: BTreeMap<&str, u64> = BTreeMap::new();
@@ -300,8 +370,22 @@ fn counts_of(rows: &[crate::listing::Row]) -> Value {
         errors += u64::from(r.errors > 0);
         warnings += u64::from(r.warnings > 0);
     }
-    json!({"all": rows.len(), "class": class, "state": state, "source": source,
-           "errors": errors, "warnings": warnings})
+    let mut v = json!({"all": rows.len(), "class": class, "state": state, "source": source,
+           "errors": errors, "warnings": warnings});
+    if !regs.is_empty() {
+        let mut c = serde_json::Map::new();
+        for (i, k) in regs.iter().enumerate() {
+            let mut by: BTreeMap<&str, u64> = BTreeMap::new();
+            for r in rows {
+                if let Some(s) = r.compliance.get(i) {
+                    *by.entry(s.as_str()).or_default() += 1;
+                }
+            }
+            c.insert(k.clone(), json!(by));
+        }
+        v["compliance"] = Value::Object(c);
+    }
+    v
 }
 
 /// The item `item` names, its revision checked against `expected`.
@@ -381,6 +465,55 @@ mod tests {
     use crate::proto::Request;
     use crate::server::tests::{ask, catalogue};
     use serde_json::json;
+
+    #[test]
+    fn items_say_their_compliance_and_filter_by_it() {
+        let (_d, root) = crate::complying::tests::declared();
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["A-1".into()],
+                regulation: "rohs".into(),
+                declaration: crate::complying::Declare {
+                    status: "compliant".into(),
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let v = ask(&root, Request::ItemShow { item: "A-1".into() }).unwrap();
+        assert_eq!(
+            v["compliance"]["rohs"],
+            json!({"effective": "compliant", "own": {"status": "compliant"}})
+        );
+        assert_eq!(v["compliance"]["reach"], json!({"effective": "unknown"}));
+        let v = ask(
+            &root,
+            Request::ItemList {
+                number: None,
+                class: None,
+                text: None,
+                state: None,
+                make_buy: None,
+                faults: None,
+                source: None,
+                compliance: Some("rohs:unknown".into()),
+                counts: true,
+                sort: None,
+                offset: None,
+                limit: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(v["total"], 1);
+        assert_eq!(v["items"][0]["number"], "A-2");
+        assert_eq!(
+            v["counts"]["compliance"]["rohs"],
+            json!({"compliant": 1, "unknown": 1})
+        );
+    }
 
     fn fields(v: serde_json::Value) -> super::Fields {
         serde_json::from_value(v).unwrap()
@@ -638,6 +771,7 @@ mod tests {
                 make_buy: None,
                 faults: None,
                 source: None,
+                compliance: None,
                 counts: false,
                 sort: None,
                 offset: None,

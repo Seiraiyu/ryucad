@@ -91,6 +91,9 @@ pub enum Request {
         /// An import mapping's name: items whose provenance names it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// `REG` or `REG:STATUS`: items by effective status (design 1028).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compliance: Option<String>,
         /// Also count every item by class, state, findings and import,
         /// in the same pass (the window's Navigator).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

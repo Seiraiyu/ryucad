@@ -467,6 +467,7 @@ fn where_used_across_ten_checkouts() {
             make_buy: None,
             faults: None,
             source: None,
+            compliance: None,
             counts: false,
             sort: None,
             offset: None,
