@@ -17,6 +17,12 @@ mod board_gen;
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
 #[path = "support/parts.rs"]
@@ -27,6 +33,7 @@ mod rp2040;
 use assert_cmd::Command;
 // `board_gen` includes the generated design; one copy of it serves both.
 use board_gen::generated;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -1106,5 +1113,144 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
     }
     println!("a breakout track write with its delta through a warm daemon: worst {worst:?}");
     assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 924's buck bar: on the buck as agent round 7.G laid it out,
+/// through a warm daemon, a write answers its DRC delta in 50 ms: a track
+/// on the top pours' layer (its pours refilled), a via down to the `in1`
+/// plane (the plane refilled round it), a part moved, and an undo. A
+/// class rule changed, and the first write after undoing it, refill every
+/// pour (about 75 ms of fills on cox-worker-2, five pours in turn): those
+/// are timed and printed, not asserted, a miss accepted by the owner,
+/// 2026-11-29, with #1189 to refill independent pours in parallel. The
+/// times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_buck_write_answers_its_delta_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    // The bar's own GND track and via go in the bottom left corner, open
+    // top GND pour over the in1 plane in the round's board (32 x 16 mm,
+    // TP3 above it): DRC judges them wherever they land, so each delta is
+    // real either way.
+    let (x0, y0) = (3.0, 1.2);
+    let outer = "top";
+    let mut worst = BTreeMap::new();
+    let mut time = |what: &str, args: &[&str]| {
+        let t = Instant::now();
+        let v = ryueda(args);
+        let e = t.elapsed();
+        let w = worst.entry(what.to_owned()).or_insert(Duration::ZERO);
+        *w = (*w).max(e);
+        println!("  {what}: {e:?}");
+        // Undo answers what it put back; every other write its delta.
+        assert!(what == "undo" || v.get("drc").is_some(), "{what}: {v}");
+    };
+    for i in 0..5 {
+        let (x, y) = (x0 + 1.0 + i as f64 * 0.5, y0 + 1.0);
+        let track = format!("bt{i}");
+        time(
+            "track on the pours' layer",
+            &[
+                "board",
+                "track",
+                "add",
+                id,
+                "--net",
+                "rail:gnd",
+                "--layer",
+                outer,
+                "--path",
+                &format!("{x},{y}"),
+                &format!("{x},{}", y + 0.4),
+                "--id",
+                &track,
+            ],
+        );
+        time(
+            "via to the plane",
+            &[
+                "board",
+                "via",
+                "add",
+                id,
+                "--net",
+                "rail:gnd",
+                "--at",
+                &format!("{x},{}", y + 0.4),
+                "--id",
+                &format!("bv{i}"),
+            ],
+        );
+        time(
+            "part moved",
+            &[
+                "board",
+                "place",
+                id,
+                "TP3",
+                "--at",
+                &format!("{},{}", x + 0.1, y + 2.0),
+            ],
+        );
+        time("undo", &["undo"]);
+    }
+    // Accepted by the owner, 2026-11-29: timed, not asserted.
+    for i in 0..3 {
+        let x = x0 + 4.0 + i as f64 * 0.5;
+        let clearance = format!("clearance=0.{}mm", 25 + i);
+        time(
+            "rule changed (accepted)",
+            &["board", "rules", "set", id, "--class", "power", &clearance],
+        );
+        time("undo", &["undo"]);
+        time(
+            "first write after its undo (accepted)",
+            &[
+                "board",
+                "track",
+                "add",
+                id,
+                "--net",
+                "rail:gnd",
+                "--layer",
+                outer,
+                "--path",
+                &format!("{x},{y0}"),
+                &format!("{x},{}", y0 + 0.4),
+                "--id",
+                &format!("ba{i}"),
+            ],
+        );
+    }
+    println!("buck writes with their deltas through a warm daemon, worst: {worst:#?}");
+    for (what, w) in &worst {
+        if !what.ends_with("(accepted)") {
+            assert!(*w < bar(Duration::from_millis(50)), "{what}: {w:?}");
+        }
+    }
     ryueda(&["daemon", "stop"]);
 }
