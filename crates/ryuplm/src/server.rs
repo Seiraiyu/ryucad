@@ -280,6 +280,49 @@ fn dispatch(
             storage.as_deref(),
             pinned,
         )?,
+        Request::EcoCreate { fields, number, next, expected_revision } => {
+            crate::ecos::create(session, fields, number, next, expected_revision.as_deref())?
+        }
+        Request::EcoEdit { eco, fields, unset, expected_revision } => {
+            crate::ecos::edit(session, &eco, fields, unset, expected_revision.as_deref())?
+        }
+        Request::EcoAffect { eco, parts, uncovered, against, dispositions, expected_revision } => {
+            if uncovered {
+                crate::ecos::affect_uncovered(session, &eco, against.as_deref(), &dispositions, expected_revision.as_deref())?
+            } else {
+                crate::ecos::affect(session, &eco, &parts, &dispositions, expected_revision.as_deref())?
+            }
+        }
+        Request::EcoRow { eco, item, row, remove, dispositions, expected_revision } => {
+            crate::ecos::row(session, &eco, &item, &row, &dispositions, remove, expected_revision.as_deref())?
+        }
+        Request::EcoUnaffect { eco, parts, expected_revision } => {
+            crate::ecos::unaffect(session, &eco, &parts, expected_revision.as_deref())?
+        }
+        Request::EcoDocuments { eco, documents, detach, expected_revision } => {
+            crate::ecos::documents(session, &eco, &documents, detach, expected_revision.as_deref())?
+        }
+        Request::EcoCloses { eco, issues, remove, expected_revision } => {
+            crate::ecos::closes(session, &eco, &issues, remove, expected_revision.as_deref())?
+        }
+        Request::EcoResolve { eco, status, text, expected_revision } => crate::ecos::resolve(
+            session, &eco, status.as_deref(), text.as_deref(), expected_revision.as_deref(),
+        )?,
+        Request::EcoRemove { eco, expected_revision } => {
+            crate::ecos::remove(session, &eco, expected_revision.as_deref())?
+        }
+        Request::EcoList { state, priority, item } => crate::ecos::list(
+            session,
+            &crate::ecos::ListAsk { state, priority, item },
+        )?,
+        Request::EcoShow { eco } => crate::ecos::show(session, &eco)?,
+        Request::EcoCheck { against, within } => {
+            crate::coverage::answer(session, against.as_deref(), &within)?
+        }
+        Request::EcoImpact { eco, within, no_dependents } => {
+            crate::ecos::impact(session, &eco, &within, no_dependents)?
+        }
+        Request::ItemHistory { item } => crate::items::history(session, &item)?,
         Request::DocumentShow { document } => crate::documents::show(session, &document)?,
         Request::DocumentList {
             doc_type,

@@ -598,6 +598,22 @@ pub fn resolve(session: &mut Session, eco: &str, status: Option<&str>, text: Opt
     Ok(shown(session, &id))
 }
 
+/// Adds every controlled part the change leaves uncovered (Task 19).
+pub fn affect_uncovered(
+    _: &mut Session,
+    _: &str,
+    _: Option<&str>,
+    _: &Dispositions,
+    _: Option<&str>,
+) -> Result<Value> {
+    Err(Error::new(Code::Internal, "not yet"))
+}
+
+/// What an ECO's change reaches (Task 23).
+pub fn impact(_: &mut Session, _: &str, _: &[String], _: bool) -> Result<Value> {
+    Err(Error::new(Code::Internal, "not yet"))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

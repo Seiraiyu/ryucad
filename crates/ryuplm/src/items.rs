@@ -202,6 +202,11 @@ fn bad_param(param: &str, value: &str, allowed: &[&str]) -> Error {
 /// Each row: `id`, `number`, `name`, `class`, `unit`, `make_buy`,
 /// `state`, `label` when the state has one, and its own faults counted
 /// (`errors`, `warnings`).
+/// The ECOs that changed an item, and those open on it (Task 24).
+pub fn history(_: &mut Session, _: &str) -> Result<Value> {
+    Err(Error::new(Code::Internal, "not yet"))
+}
+
 pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
     use crate::listing::Sort;
     let sort = ask

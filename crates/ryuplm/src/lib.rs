@@ -22,6 +22,7 @@ pub mod bom;
 pub mod bom_diff;
 pub mod catalogue;
 pub mod check;
+pub mod coverage;
 pub mod client;
 pub mod daemon;
 pub mod diff;
