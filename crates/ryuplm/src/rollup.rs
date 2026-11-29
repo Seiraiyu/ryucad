@@ -115,18 +115,27 @@ pub struct Rollup {
     /// The own catalogue's regulations, in key order: a standing's index.
     pub regulations: Vec<String>,
     pub own: ProjectId,
-    pub standings: HashMap<Key, Vec<Standing>>,
-    pub children: HashMap<Key, Vec<Child>>,
+    /// Every node walked, by key, and the own catalogue's by item ID: an
+    /// index into `standings` and `children`.
+    index: HashMap<Key, u32>,
+    own_index: HashMap<Id, u32>,
+    standings: Vec<Vec<Standing>>,
+    children: Vec<Vec<Child>>,
 }
 
 impl Rollup {
     /// Item `id` of the own catalogue under regulation index `r`.
     pub fn standing(&self, id: &Id, r: usize) -> &Standing {
-        &self.standings[&(self.own.clone(), id.clone())][r]
+        &self.standings[self.own_index[id] as usize][r]
     }
 
     pub fn of_key(&self, k: &Key) -> Option<&Vec<Standing>> {
-        self.standings.get(k)
+        self.index.get(k).map(|n| &self.standings[*n as usize])
+    }
+
+    /// A node's children, as the walk read them.
+    pub fn children_of(&self, k: &Key) -> Option<&Vec<Child>> {
+        self.index.get(k).map(|n| &self.children[*n as usize])
     }
 
     pub fn index(&self, regulation: &str) -> Option<usize> {
@@ -147,6 +156,29 @@ fn children_of(
     let cat = world
         .catalogue(p)
         .expect("a node's catalogue is in the world");
+    let item = &cat.items[id];
+    // No links: the own lines alone, without building joined lines
+    // (100,000 items, plan 7.A's bar).
+    if item.links.is_empty() {
+        return item
+            .bom
+            .iter()
+            .map(|l| {
+                let cp = l.item.catalogue.clone().unwrap_or_else(|| p.clone());
+                let held = world
+                    .catalogue(&cp)
+                    .is_some_and(|c| c.items.contains_key(&l.item.item));
+                if held {
+                    Child::Item((cp, l.item.item.clone()))
+                } else {
+                    Child::Unknown(Cause {
+                        child: Some(l.item.text()),
+                        why: Why::Unresolved,
+                    })
+                }
+            })
+            .collect();
+    }
     let l = linked
         .entry(p.clone())
         .or_insert_with(|| crate::links::linked(cat));
@@ -207,8 +239,8 @@ fn finish(
     regs: &[String],
     key: &Key,
     kids: &[Child],
-    done: &HashMap<Key, Vec<Standing>>,
-    on_stack: &impl Fn(&Key) -> bool,
+    kix: &[Option<u32>],
+    child: &impl Fn(u32, usize) -> Option<Status>,
 ) -> Vec<Standing> {
     let cat = world.catalogue(&key.0).expect("in the world");
     let item = &cat.items[&key.1];
@@ -259,31 +291,31 @@ fn finish(
                 }))
             });
             let rolled = (!kids.is_empty()).then(|| {
-                Status::worst(kids.iter().map(|c| match c {
-                    Child::Unknown(cause) => {
+                Status::worst(kids.iter().zip(kix).map(|(c, n)| match (c, n) {
+                    (Child::Item(ck), Some(n)) => match child(*n, r) {
+                        // Still on the walk's stack: a loop.
+                        None => {
+                            causes.push(Cause {
+                                child: Some(child_text(world, ck)),
+                                why: Why::Cycle,
+                            });
+                            Status::Unknown
+                        }
+                        Some(s) => {
+                            if s == Status::Unknown {
+                                causes.push(Cause {
+                                    child: Some(child_text(world, ck)),
+                                    why: Why::Undeclared,
+                                });
+                            }
+                            s
+                        }
+                    },
+                    (Child::Unknown(cause), _) => {
                         causes.push(cause.clone());
                         Status::Unknown
                     }
-                    Child::Item(ck) if on_stack(ck) => {
-                        causes.push(Cause {
-                            child: Some(child_text(world, ck)),
-                            why: Why::Cycle,
-                        });
-                        Status::Unknown
-                    }
-                    Child::Item(ck) => {
-                        let s = done
-                            .get(ck)
-                            .map(|v| v[r].effective)
-                            .unwrap_or(Status::Unknown);
-                        if s == Status::Unknown {
-                            causes.push(Cause {
-                                child: Some(child_text(world, ck)),
-                                why: Why::Undeclared,
-                            });
-                        }
-                        s
-                    }
+                    (Child::Item(_), None) => Status::Unknown,
                 }))
             });
             let effective = match own {
@@ -358,43 +390,100 @@ pub fn of(world: &World, reps: &mut dyn Reps, at: &At) -> Rollup {
         .cloned()
         .collect();
     let own = world.own.manifest.project.clone();
-    let mut done: HashMap<Key, Vec<Standing>> = HashMap::new();
-    let mut children: HashMap<Key, Vec<Child>> = HashMap::new();
+    // Nodes by index: each key cloned once, when first met.
+    let mut index: HashMap<Key, u32> = HashMap::new();
+    let mut keys: Vec<Key> = Vec::new();
+    // 0 not yet visited, 1 on the walk's stack, 2 done.
+    let mut state: Vec<u8> = Vec::new();
+    let mut standings: Vec<Option<Vec<Standing>>> = Vec::new();
+    let mut children: Vec<Option<Vec<Child>>> = Vec::new();
+    let mut kids_ix: Vec<Vec<Option<u32>>> = Vec::new();
     let mut linked = HashMap::new();
-    let mut on: std::collections::HashSet<Key> = Default::default();
+    let node = |k: Key,
+                index: &mut HashMap<Key, u32>,
+                keys: &mut Vec<Key>,
+                state: &mut Vec<u8>,
+                standings: &mut Vec<Option<Vec<Standing>>>,
+                children: &mut Vec<Option<Vec<Child>>>,
+                kids_ix: &mut Vec<Vec<Option<u32>>>|
+     -> u32 {
+        if let Some(n) = index.get(&k) {
+            return *n;
+        }
+        let n = keys.len() as u32;
+        index.insert(k.clone(), n);
+        keys.push(k);
+        state.push(0);
+        standings.push(None);
+        children.push(None);
+        kids_ix.push(Vec::new());
+        n
+    };
+    let mut own_index: HashMap<Id, u32> = HashMap::with_capacity(world.own.items.len());
     for id in world.own.items.keys() {
-        let root = (own.clone(), id.clone());
-        if done.contains_key(&root) {
+        let root = node(
+            (own.clone(), id.clone()),
+            &mut index,
+            &mut keys,
+            &mut state,
+            &mut standings,
+            &mut children,
+            &mut kids_ix,
+        );
+        own_index.insert(id.clone(), root);
+        if state[root as usize] == 2 {
             continue;
         }
         // (node, index of the next child to visit)
-        let mut stack: Vec<(Key, usize)> = vec![(root.clone(), 0)];
-        on.insert(root.clone());
-        while let Some((key, next)) = stack.last().cloned() {
-            if !children.contains_key(&key) {
-                let kids = children_of(world, &mut linked, &key, reps, at);
-                children.insert(key.clone(), kids);
+        let mut stack: Vec<(u32, usize)> = vec![(root, 0)];
+        state[root as usize] = 1;
+        while let Some(&(n, next)) = stack.last() {
+            let nu = n as usize;
+            if children[nu].is_none() {
+                let kids = children_of(world, &mut linked, &keys[nu], reps, at);
+                let ix: Vec<Option<u32>> = kids
+                    .iter()
+                    .map(|c| match c {
+                        Child::Item(k) => Some(node(
+                            k.clone(),
+                            &mut index,
+                            &mut keys,
+                            &mut state,
+                            &mut standings,
+                            &mut children,
+                            &mut kids_ix,
+                        )),
+                        Child::Unknown(_) => None,
+                    })
+                    .collect();
+                children[nu] = Some(kids);
+                kids_ix[nu] = ix;
             }
-            let kids = &children[&key];
-            let step = kids[next..].iter().position(
-                |c| matches!(c, Child::Item(k) if !done.contains_key(k) && !on.contains(k)),
-            );
+            let step = kids_ix[nu][next..]
+                .iter()
+                .position(|c| c.is_some_and(|c| state[c as usize] == 0));
             match step {
                 Some(s) => {
-                    let Child::Item(k) = kids[next + s].clone() else {
-                        unreachable!()
-                    };
+                    let c = kids_ix[nu][next + s].expect("an item");
                     stack.last_mut().expect("non-empty").1 = next + s + 1;
-                    on.insert(k.clone());
-                    stack.push((k, 0));
+                    state[c as usize] = 1;
+                    stack.push((c, 0));
                 }
                 None => {
-                    let kids = children[&key].clone();
-                    let s = finish(world, &regs, &key, &kids, &done, &|k: &Key| {
-                        on.contains(k) && *k != key
-                    });
-                    on.remove(&key);
-                    done.insert(key, s);
+                    let kids = children[nu].as_deref().unwrap_or(&[]);
+                    let got = |c: u32, r: usize| -> Option<Status> {
+                        match state[c as usize] {
+                            1 => None,
+                            _ => Some(
+                                standings[c as usize]
+                                    .as_ref()
+                                    .map_or(Status::Unknown, |v| v[r].effective),
+                            ),
+                        }
+                    };
+                    let s = finish(world, &regs, &keys[nu], kids, &kids_ix[nu], &got);
+                    standings[nu] = Some(s);
+                    state[nu] = 2;
                     stack.pop();
                 }
             }
@@ -403,8 +492,16 @@ pub fn of(world: &World, reps: &mut dyn Reps, at: &At) -> Rollup {
     Rollup {
         regulations: regs,
         own,
-        standings: done,
-        children,
+        index,
+        own_index,
+        standings: standings
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect(),
+        children: children
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect(),
     }
 }
 

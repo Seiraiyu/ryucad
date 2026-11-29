@@ -297,7 +297,7 @@ pub fn show_of(
                 continue;
             }
             let mut kids: Vec<(Key, Vec<String>)> = Vec::new();
-            for ch in r.children.get(&key).map(Vec::as_slice).unwrap_or(&[]) {
+            for ch in r.children_of(&key).map(Vec::as_slice).unwrap_or(&[]) {
                 match ch {
                     Child::Item(ck) => {
                         let mut p = path.clone();
@@ -551,8 +551,7 @@ pub fn diff_of(
                 continue;
             }
             let through: Vec<String> = rb
-                .children
-                .get(&(b.manifest.project.clone(), (*id).clone()))
+                .children_of(&(b.manifest.project.clone(), (*id).clone()))
                 .map(|kids| {
                     kids.iter()
                         .filter_map(|c| match c {
