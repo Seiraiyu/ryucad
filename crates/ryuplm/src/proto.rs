@@ -425,6 +425,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<String>,
     },
+    #[serde(rename = "compliance.declare")]
+    ComplianceDeclare {
+        items: Vec<String>,
+        regulation: String,
+        #[serde(flatten)]
+        declaration: crate::complying::Declare,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aml: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "compliance.clear")]
+    ComplianceClear {
+        items: Vec<String>,
+        regulation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aml: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "settings.show")]
     SettingsShow {},
     #[serde(rename = "settings.edit")]
@@ -661,6 +681,8 @@ impl Request {
                 | Request::BomEdit { .. }
                 | Request::BomRemove { .. }
                 | Request::SettingsEdit { .. }
+                | Request::ComplianceDeclare { .. }
+                | Request::ComplianceClear { .. }
                 | Request::ImportGuess { .. }
                 | Request::ImportRun { .. }
                 | Request::ReleasePropose { .. }

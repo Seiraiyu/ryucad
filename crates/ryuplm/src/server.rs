@@ -480,6 +480,32 @@ fn dispatch(
             change,
             expected_revision,
         } => settings::edit(session, change, expected_revision.as_deref())?,
+        Request::ComplianceDeclare {
+            items,
+            regulation,
+            declaration,
+            aml,
+            expected_revision,
+        } => crate::complying::declare(
+            session,
+            &items,
+            &regulation,
+            &declaration,
+            aml.as_deref(),
+            expected_revision.as_deref(),
+        )?,
+        Request::ComplianceClear {
+            items,
+            regulation,
+            aml,
+            expected_revision,
+        } => crate::complying::clear(
+            session,
+            &items,
+            &regulation,
+            aml.as_deref(),
+            expected_revision.as_deref(),
+        )?,
         Request::Check { within, against } => check::check(session, &within, against.as_deref())?,
         Request::ReleasePropose {
             items,
@@ -713,6 +739,20 @@ pub(crate) mod tests {
 
     pub(crate) fn ask(root: &Path, req: Request) -> Result<Value> {
         handle_safely(&mut None, None, None, root, req).map(|a| a.result)
+    }
+
+    /// Item `number`, made through `item.create`.
+    pub(crate) fn create(root: &Path, number: &str) -> Value {
+        ask(
+            root,
+            Request::ItemCreate {
+                fields: Default::default(),
+                number: Some(number.into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap()
     }
 
     #[test]

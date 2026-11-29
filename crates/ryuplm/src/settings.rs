@@ -41,6 +41,25 @@ pub struct Change {
     /// New documents' storage: `git` or `service` (design 937).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_storage: Option<String>,
+    /// Set, edit or (with `remove`) remove a regulation (design 1028).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulation_classes: Option<Vec<String>>,
+    /// `make`, `buy`, or `any` to clear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulation_make_buy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulation_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulation_evidence: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulation_revising: Option<bool>,
+    /// How early check warns of expiring evidence: 1 to 365 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compliance_warn_days: Option<u32>,
     /// Remove the named class, scheme or property instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remove: bool,
@@ -74,6 +93,8 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         change.property.is_some(),
         change.ledger.is_some(),
         change.document_storage.is_some(),
+        change.regulation.is_some(),
+        change.compliance_warn_days.is_some(),
     ]
     .iter()
     .filter(|b| **b)
@@ -81,7 +102,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     if picked != 1 {
         return Err(Error::new(
             Code::Usage,
-            "change one of --class, --scheme, --property, --ledger or --document-storage at a time",
+            "change one of --class, --scheme, --property, --ledger, --document-storage, --regulation or --compliance-warn-days at a time",
         ));
     }
     let mut manifest = session.catalogue().manifest.clone();
@@ -170,6 +191,83 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         manifest.document_storage = crate::document::Storage::parse(s)
             .ok_or_else(|| bad("--document-storage is git or service"))?;
     }
+    if let Some(key) = &change.regulation {
+        let regs = &mut manifest.compliance.regulations;
+        if change.remove {
+            let users: Vec<&crate::id::Id> = session
+                .catalogue()
+                .items
+                .iter()
+                .filter(|(_, i)| {
+                    i.compliance.contains_key(key)
+                        || i.aml
+                            .iter()
+                            .any(|a| a.get("compliance").and_then(|c| c.get(key)).is_some())
+                })
+                .map(|(id, _)| id)
+                .collect();
+            if !users.is_empty() {
+                return Err(Error::new(
+                    Code::ComplianceRegulationInUse,
+                    format!(
+                        "{} item(s) declare {key:?}; clear their declarations first",
+                        users.len()
+                    ),
+                )
+                .with("regulation", key)
+                .with("count", users.len())
+                .with("items", users.iter().take(100).collect::<Vec<_>>()));
+            }
+            regs.remove(key)
+                .ok_or_else(|| bad(&format!("no regulation {key:?}")))?;
+        } else {
+            if !ryupdm::config::scheme_name(key) {
+                return Err(bad("a regulation's key is 1 to 63 of a-z, 0-9, _ and -"));
+            }
+            let mut r = match regs.get(key) {
+                Some(r) => r.clone(),
+                None => crate::regulation::Regulation {
+                    title: change
+                        .regulation_title
+                        .clone()
+                        .ok_or_else(|| bad("a new regulation needs --title"))?,
+                    ..Default::default()
+                },
+            };
+            if let Some(t) = &change.regulation_title {
+                if !crate::document::title_ok(t) {
+                    return Err(bad("a title is 1 to 200 characters, no control characters"));
+                }
+                r.title = t.clone();
+            }
+            if let Some(c) = &change.regulation_classes {
+                r.classes = (!c.is_empty()).then(|| c.clone());
+            }
+            if let Some(m) = &change.regulation_make_buy {
+                r.make_buy = match m.as_str() {
+                    "any" => None,
+                    "make" | "buy" => Some(m.clone()),
+                    _ => return Err(bad("--make-buy is make, buy or any")),
+                };
+            }
+            if let Some(b) = change.regulation_required {
+                r.required = b;
+            }
+            if let Some(b) = change.regulation_evidence {
+                r.evidence = b;
+            }
+            if let Some(b) = change.regulation_revising {
+                r.revising = b;
+            }
+            regs.insert(key.clone(), r);
+        }
+    }
+    if let Some(w) = change.compliance_warn_days {
+        if !(1..=365).contains(&w) {
+            return Err(bad("--compliance-warn-days is 1 to 365"));
+        }
+        manifest.compliance.warn_days = Some(w);
+    }
     // The settings must read back as written.
     let config_text = crate::canonical::to_string(&config.to_json());
     Config::from_json_in(&config.to_json(), crate::catalogue::NAME)?;
@@ -182,4 +280,93 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         ]),
     )?;
     show(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::proto::Request;
+    use crate::server::tests::{ask, catalogue};
+    use serde_json::json;
+
+    fn edit(root: &std::path::Path, c: super::Change) -> crate::error::Result<serde_json::Value> {
+        ask(
+            root,
+            Request::SettingsEdit {
+                change: c,
+                expected_revision: None,
+            },
+        )
+    }
+
+    #[test]
+    fn regulations_are_set_edited_and_removed() {
+        let (_d, root) = catalogue();
+        let mut c = super::Change {
+            regulation: Some("rohs".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            edit(&root, c.clone()).unwrap_err().code,
+            crate::error::Code::InvalidParam,
+            "a new one needs a title"
+        );
+        c.regulation_title = Some("EU RoHS".into());
+        c.regulation_required = Some(true);
+        let v = edit(&root, c).unwrap();
+        assert_eq!(
+            v["catalogue"]["compliance"]["regulations"]["rohs"],
+            json!({"title": "EU RoHS", "required": true})
+        );
+        assert_eq!(v["catalogue"]["format"], 2);
+        // An edit keeps what it doesn't name.
+        let v = edit(
+            &root,
+            super::Change {
+                regulation: Some("rohs".into()),
+                regulation_classes: Some(vec!["fastener".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            v["catalogue"]["compliance"]["regulations"]["rohs"]["required"],
+            true
+        );
+        let v = edit(
+            &root,
+            super::Change {
+                compliance_warn_days: Some(45),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v["catalogue"]["compliance"]["warn_days"], 45);
+        // In use: refused.
+        crate::server::tests::create(&root, "A-1");
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["A-1".into()],
+                regulation: "rohs".into(),
+                declaration: crate::complying::Declare {
+                    status: "compliant".into(),
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let e = edit(
+            &root,
+            super::Change {
+                regulation: Some("rohs".into()),
+                remove: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::ComplianceRegulationInUse);
+        assert_eq!(e.details["count"], 1);
+    }
 }

@@ -95,6 +95,10 @@ enum Command {
     Document(DocumentCmd),
     #[command(subcommand)]
     Settings(SettingsCmd),
+    /// Compliance declarations (RoHS, REACH, any regulation the catalogue
+    /// declares): declare, clear, show, list and diff.
+    #[command(subcommand)]
+    Compliance(ComplianceCmd),
     /// Every finding: file faults, AML, classes, properties, numbers, releases.
     Check {
         /// Also compare numbers with the catalogues under this folder.
@@ -818,6 +822,73 @@ enum SettingsCmd {
         /// numbers: on or off.
         #[arg(long, value_parser = on_off)]
         ledger: Option<bool>,
+        /// Set or edit (or with --remove remove) a regulation the catalogue
+        /// tracks; a new one needs --title.
+        #[arg(long)]
+        regulation: Option<String>,
+        #[arg(long, requires = "regulation")]
+        title: Option<String>,
+        /// The classes in scope; empty for every item.
+        #[arg(long, value_delimiter = ',', requires = "regulation")]
+        classes: Option<Vec<String>>,
+        /// make, buy, or any.
+        #[arg(long, requires = "regulation")]
+        make_buy: Option<String>,
+        /// A release of an item in scope needs a known status: on or off.
+        #[arg(long, value_parser = on_off, requires = "regulation")]
+        required: Option<bool>,
+        /// A declaration needs evidence: on or off.
+        #[arg(long, value_parser = on_off, requires = "regulation")]
+        evidence: Option<bool>,
+        /// Its declarations revise an item: on or off.
+        #[arg(long, value_parser = on_off, requires = "regulation")]
+        revising: Option<bool>,
+        /// How early check warns of expiring evidence, 1 to 365 days.
+        #[arg(long)]
+        compliance_warn_days: Option<u32>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum ComplianceCmd {
+    /// Declare REGULATION's status on each ITEM (or on one AML entry with
+    /// --aml MANUFACTURER:MPN), replacing what was declared.
+    Declare {
+        /// One or more items, then the regulation: `declare A-1 A-2 rohs`.
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+        regulation: String,
+        /// compliant, exempt, contains, not_compliant or not_applicable.
+        #[arg(long)]
+        status: String,
+        #[arg(long = "exemption")]
+        exemptions: Vec<String>,
+        /// NAME[,CAS[,FRACTION]]
+        #[arg(long = "substance")]
+        substances: Vec<String>,
+        /// A document by number or ID, or <project>:<id>.
+        #[arg(long = "evidence")]
+        evidence: Vec<String>,
+        #[arg(long)]
+        as_of: Option<String>,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        aml: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove REGULATION's declaration from each ITEM (or its AML entry).
+    Clear {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+        regulation: String,
+        #[arg(long)]
+        aml: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1416,6 +1487,14 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             declaration,
             remove,
             ledger,
+            regulation,
+            title,
+            classes,
+            make_buy,
+            required,
+            evidence,
+            revising,
+            compliance_warn_days,
             expect,
         }) => {
             let declaration = declaration
@@ -1438,11 +1517,65 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         declaration,
                         remove: *remove,
                         ledger: *ledger,
+                        regulation: regulation.clone(),
+                        regulation_title: title.clone(),
+                        regulation_classes: classes
+                            .clone()
+                            .map(|c| c.into_iter().filter(|x| !x.is_empty()).collect()),
+                        regulation_make_buy: make_buy.clone(),
+                        regulation_required: *required,
+                        regulation_evidence: *evidence,
+                        regulation_revising: *revising,
+                        compliance_warn_days: *compliance_warn_days,
                     },
                     expected_revision: exp(expect),
                 },
             )
         }
+        Command::Compliance(ComplianceCmd::Declare {
+            items,
+            regulation,
+            status,
+            exemptions,
+            substances,
+            evidence,
+            as_of,
+            source,
+            notes,
+            aml,
+            expect,
+        }) => (
+            root()?,
+            Request::ComplianceDeclare {
+                items: items.clone(),
+                regulation: regulation.clone(),
+                declaration: ryuplm::complying::Declare {
+                    status: status.clone(),
+                    exemptions: exemptions.clone(),
+                    substances: substances.clone(),
+                    evidence: evidence.clone(),
+                    as_of: as_of.clone(),
+                    source: source.clone(),
+                    notes: notes.clone(),
+                },
+                aml: aml.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::Clear {
+            items,
+            regulation,
+            aml,
+            expect,
+        }) => (
+            root()?,
+            Request::ComplianceClear {
+                items: items.clone(),
+                regulation: regulation.clone(),
+                aml: aml.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
         Command::Check { within, against } => (
             root()?,
             Request::Check {
