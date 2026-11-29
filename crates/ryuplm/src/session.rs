@@ -311,6 +311,33 @@ impl Session {
         self.just_opened = true;
     }
 
+    /// The session, watching its folder for file events with its markers
+    /// in `markers` (outside the catalogue): a daemon's (ryucad 34.A).
+    /// Each request then checks only the files events name, and every
+    /// file every [`ryu_session::fresh::RESCAN`]. `RYUPLM_NO_WATCH`, or a
+    /// folder that can't be watched, checks every file on every request.
+    pub fn with_watch(mut self, markers: &Path) -> Session {
+        self.fresh
+            .watch::<crate::Plm>(markers, ryu_session::fresh::RESCAN);
+        self
+    }
+
+    /// The session with `watch`, or why it has none.
+    #[cfg(test)]
+    pub(crate) fn watched(
+        mut self,
+        watch: std::result::Result<ryu_session::fresh::Watch, String>,
+    ) -> Session {
+        self.fresh
+            .set_watch::<crate::Plm>(watch, ryu_session::fresh::RESCAN);
+        self
+    }
+
+    /// The watch's counts, for `daemon status`; `None` in process.
+    pub fn watch_status(&self) -> Option<serde_json::Value> {
+        self.fresh.status()
+    }
+
     pub fn refresh_changes(&mut self) -> Result<Vec<(String, &'static str)>> {
         if std::mem::take(&mut self.just_opened) {
             return Ok(Vec::new());
@@ -497,5 +524,46 @@ mod tests {
         for f in ["README.md", "items/ab/deep/x.json", "imports/x/y.json", "other/z.json"] {
             assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
         }
+    }
+
+    #[test]
+    fn a_watched_session_checks_only_what_events_name() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let marks = tempfile::tempdir().unwrap();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m"));
+        // The watch started: every file once, then only what events name.
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.refresh_changes().unwrap().is_empty());
+        let attrs = root.join(".gitattributes");
+        let mut text = std::fs::read_to_string(&attrs).unwrap();
+        text.push_str("# written outside\n");
+        std::fs::write(&attrs, text).unwrap();
+        assert_eq!(
+            s.refresh_changes().unwrap(),
+            [(".gitattributes".to_owned(), "modified")]
+        );
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["watching"], true, "{w}");
+        assert_eq!(w["full_checks"], 1, "{w}");
+        assert_eq!(w["narrowed_checks"], 2, "{w}");
+    }
+
+    #[test]
+    fn a_session_that_cant_watch_checks_every_file_and_says_why() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .watched(Err("off for the test".into()));
+        std::fs::write(root.join(".gitattributes"), "# replaced\n").unwrap();
+        assert_eq!(
+            s.refresh_changes().unwrap(),
+            [(".gitattributes".to_owned(), "modified")]
+        );
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["watching"], false, "{w}");
+        assert_eq!(w["unavailable"], "off for the test", "{w}");
+        assert!(Session::open(&root).unwrap().watch_status().is_none());
     }
 }
