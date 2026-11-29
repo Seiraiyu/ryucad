@@ -459,6 +459,7 @@ pub fn show(session: &mut Session, document: &str) -> Result<Value> {
         .map(|(iid, i)| json!({"id": iid, "number": i.number}))
         .collect();
     v["items"] = json!(items);
+    v["evidence_for"] = json!(crate::compliance::naming(session.catalogue(), &own, &id));
     Ok(v)
 }
 
@@ -945,6 +946,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
     };
     let mut problems = Vec::new();
     let mut working = tag(naming(&cat, &of, &id), &of, &here);
+    let mut evidence = tag(crate::compliance::naming(&cat, &of, &id), &of, &here);
     let mut released_rows = Vec::new();
     if !ask.working {
         let r = released(
@@ -965,7 +967,10 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
     // folders' order.
     type Found = (
         String,
-        std::result::Result<Option<(crate::id::ProjectId, Vec<Value>, Vec<Value>)>, Value>,
+        std::result::Result<
+            Option<(crate::id::ProjectId, Vec<Value>, Vec<Value>, Vec<Value>)>,
+            Value,
+        >,
         Vec<Value>,
     );
     let others = crate::numbers::others(session.root(), &folders);
@@ -986,6 +991,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
             return (shown, Ok(None), problems);
         }
         let w = naming(&c, &of, &id);
+        let e = crate::compliance::naming(&c, &of, &id);
         let r = if ask.working {
             Vec::new()
         } else {
@@ -1000,7 +1006,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         };
         (
             shown,
-            Ok(Some((c.manifest.project.clone(), w, r))),
+            Ok(Some((c.manifest.project.clone(), w, r, e))),
             problems,
         )
     });
@@ -1009,9 +1015,10 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         match r {
             Err(e) => problems.push(e),
             Ok(None) => {}
-            Ok(Some((project, w, rel))) => {
+            Ok(Some((project, w, rel, e))) => {
                 searched.push(shown.clone());
                 working.extend(tag(w, &project, &shown));
+                evidence.extend(tag(e, &project, &shown));
                 released_rows.extend(tag(rel, &project, &shown));
             }
         }
@@ -1022,6 +1029,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         "number": cat.documents[&id].number,
         "catalogue": of,
         "working": working,
+        "evidence_for": evidence,
         "released": released_rows,
         "problems": problems,
         "searched": searched,
@@ -1271,6 +1279,57 @@ pub(crate) mod tests {
     use super::*;
     use crate::document::{Document, File, Storage};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_document_says_what_it_is_evidence_for() {
+        let (_d, root) = crate::complying::tests::declared();
+        let file = root.join("cert.pdf");
+        std::fs::write(&file, b"%PDF cert").unwrap();
+        let added = ask(
+            &root,
+            Request::DocumentAdd {
+                file: Some(file.display().to_string()),
+                number: Some("CERT-1".into()),
+                next: None,
+                fields: New {
+                    title: Some("RoHS CoC".into()),
+                    doc_type: Some("certificate".into()),
+                    ..Default::default()
+                },
+                storage: None,
+                drive: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let doc = added["document"]["id"].as_str().unwrap().to_owned();
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["A-1".into()],
+                regulation: "rohs".into(),
+                declaration: crate::complying::Declare {
+                    status: "compliant".into(),
+                    evidence: vec![doc.clone()],
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let v = ask(
+            &root,
+            Request::DocumentShow {
+                document: doc.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            v["evidence_for"],
+            json!([{"item": v["evidence_for"][0]["item"], "number": "A-1", "regulation": "rohs"}])
+        );
+    }
 
     pub(crate) fn did(s: &str) -> Id {
         Id::parse(s, "document").unwrap()

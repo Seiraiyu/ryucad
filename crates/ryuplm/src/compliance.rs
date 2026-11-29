@@ -392,6 +392,36 @@ pub fn judge_item(cat: &Catalogue, id: &Id) -> Vec<Error> {
     out
 }
 
+/// Every declaration in `cat` naming document `doc` of catalogue `of` as
+/// evidence: `{item, number, regulation, aml?}` in item, then regulation
+/// order, the item's own before its entries'.
+pub fn naming(cat: &Catalogue, of: &crate::id::ProjectId, doc: &Id) -> Vec<Value> {
+    let mut out = Vec::new();
+    let names = |d: &Declaration| {
+        d.evidence.iter().any(|r| {
+            r.catalogue.as_ref().unwrap_or(&cat.manifest.project) == of && r.document == *doc
+        })
+    };
+    for (id, item) in &cat.items {
+        for (k, d) in &item.compliance {
+            if names(d) {
+                out.push(json!({"item": id, "number": item.number, "regulation": k}));
+            }
+        }
+        for (i, v) in item.aml.iter().enumerate() {
+            if let Ok(e) = crate::aml::Entry::from_json(v, &format!("/aml/{i}")) {
+                for (k, d) in &e.compliance {
+                    if names(d) {
+                        out.push(json!({"item": id, "number": item.number, "regulation": k,
+                                        "aml": {"manufacturer": e.manufacturer, "mpn": e.mpn}}));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
