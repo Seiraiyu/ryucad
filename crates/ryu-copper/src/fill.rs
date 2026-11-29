@@ -442,6 +442,20 @@ pub fn fill_tiled(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> Tiled {
     fill_tiled_counted(ask, side, prev).0
 }
 
+/// `cell`'s value, computed by `f` if it has none yet, never waiting for
+/// another computation of it. `f` runs a parallel boolean, and a thread
+/// waiting inside it may steal another tile's job that asks for the same
+/// cell; behind `OnceLock::get_or_init` that thread waited on itself
+/// (7.G). Two threads may each grow it once: `poly::grow` gives the same
+/// bits every time, so whichever `set` lands first is the same value.
+fn grown_once(cell: &std::sync::OnceLock<Polygons>, f: impl FnOnce() -> Polygons) -> &Polygons {
+    if let Some(v) = cell.get() {
+        return v;
+    }
+    let _ = cell.set(f());
+    cell.get().expect("set above or by another thread")
+}
+
 /// [`fill_tiled`], and how many tiles it filled rather than reused.
 pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, usize) {
     let filled = std::sync::atomic::AtomicUsize::new(0);
@@ -531,7 +545,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
             let d = ask.min_width / 2;
             let g: Vec<&Polygons> = idx
                 .iter()
-                .map(|&k| grown[k].get_or_init(|| poly::grow(&ask.obstacles[k], d, &opts())))
+                .map(|&k| grown_once(&grown[k], || poly::grow(&ask.obstacles[k], d, &opts())))
                 .collect();
             opened_grown(window_area, &g, ask.min_width)
         } else {
@@ -865,6 +879,30 @@ pub(crate) mod tests {
             own: Vec::new(),
             keep_islands: true,
         }
+    }
+
+    /// A tile's grown obstacle asked for again while it is being grown:
+    /// the growing thread, waiting on the parallel boolean inside, steals
+    /// another tile's job that needs the same obstacle. Behind a blocking
+    /// `OnceLock::get_or_init` the thread waited on itself (7.G: the buck's
+    /// daemon hung under load). It must finish, with the value grown.
+    #[test]
+    fn a_grown_obstacle_asked_for_while_growing_never_deadlocks() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let cell = std::sync::OnceLock::new();
+            let got = grown_once(&cell, || {
+                let inner = grown_once(&cell, || rect(0, 0, MM, MM)).clone();
+                assert_eq!(inner, rect(0, 0, MM, MM));
+                rect(0, 0, MM, MM)
+            })
+            .clone();
+            tx.send(got).unwrap();
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the cell asked for from its own init: a deadlock");
+        assert_eq!(got, rect(0, 0, MM, MM));
     }
 
     #[test]

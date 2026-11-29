@@ -1805,7 +1805,9 @@ enum BoardCmd {
         /// Take the part out of its group.
         #[arg(long, conflicts_with = "group")]
         ungroup: bool,
-        /// The designator's place relative to the part: DX,DY.
+        /// The designator's place relative to the part: DX,DY, in the part's
+        /// own frame, turned and mirrored with it (as the footprint's field
+        /// is); --ref-rotation likewise.
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         ref_at: Option<String>,
         /// The designator's rotation relative to the part, degrees.
@@ -1819,7 +1821,8 @@ enum BoardCmd {
         ref_show: bool,
         /// JSON: [{ref, at?: [x, y], rotation?, side?, near?, edge?, within?,
         /// constraints?: [{near, within} | {edge, within} | {side}], group?,
-        /// fields?: {reference?: {at?, rotation?, hidden?, size?}, value?: …}}];
+        /// fields?: {reference?: {at?, rotation?, hidden?, size?}, value?: …}}],
+        /// a field's at and rotation in the part's frame, turned and mirrored with it;
         /// integers are nanometres (a rotation millidegrees), strings lengths
         /// (a rotation degrees): "90", not 90.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
@@ -5564,8 +5567,18 @@ mod tests {
                 walk(s, &here, groups, bad);
             }
         }
-        let mut bad = Vec::new();
-        walk(&Cli::command(), "ryueda", &groups, &mut bad);
+        // The whole command is built on the CLI's own stack, as `main` runs
+        // it: a debug build's frames outgrow a test thread's 2 MiB (7.G).
+        let bad = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(move || {
+                let mut bad = Vec::new();
+                walk(&Cli::command(), "ryueda", &groups, &mut bad);
+                bad
+            })
+            .unwrap()
+            .join()
+            .unwrap();
         assert!(bad.is_empty(), "{bad:#?}");
     }
 }

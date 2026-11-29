@@ -11,7 +11,7 @@ use serde_json::json;
 /// A footprint's file: `pads` as `(number, x, y, w, h)` in micrometres,
 /// SMD unless `drill` (micrometres) is given, with a courtyard round them
 /// and the reference designator on the silk above it.
-fn footprint(name: &str, pads: &[(&str, i64, i64, i64, i64)], drill: Option<i64>) -> String {
+pub fn footprint(name: &str, pads: &[(&str, i64, i64, i64, i64)], drill: Option<i64>) -> String {
     let um = 1_000;
     let mut list = serde_json::Map::new();
     for (i, (number, x, y, w, h)) in pads.iter().enumerate() {
@@ -31,20 +31,23 @@ fn footprint(name: &str, pads: &[(&str, i64, i64, i64, i64)], drill: Option<i64>
         }
         list.insert(format!("p{}", i + 1), pad);
     }
-    let reach =
+    // The courtyard spans the pads' own bounds, 250 µm out, wherever the
+    // origin is (a pin header's is pad 1). The breakout's footprints are
+    // symmetric, so theirs is centred as before.
+    let hi =
         |f: fn(&(&str, i64, i64, i64, i64)) -> i64| pads.iter().map(f).max().unwrap_or(0) + 250;
-    let (x, y) = (
-        reach(|p| p.1.abs() + p.3 / 2),
-        reach(|p| p.2.abs() + p.4 / 2),
-    );
+    let lo =
+        |f: fn(&(&str, i64, i64, i64, i64)) -> i64| pads.iter().map(f).min().unwrap_or(0) - 250;
+    let (x0, x1) = (lo(|p| p.1 - p.3 / 2), hi(|p| p.1 + p.3 / 2));
+    let (y0, y1) = (lo(|p| p.2 - p.4 / 2), hi(|p| p.2 + p.4 / 2));
     let v = json!({
         "kind": "ryueda.footprint", "format": 1, "name": name, "mount": if drill.is_some() { "through" } else { "smd" },
         "pads": list,
         "graphics": {"g1": {"layer": "courtyard.top", "type": "rect",
-            "start": [-x * um, y * um], "end": [x * um, -y * um], "width_nm": 50_000}},
+            "start": [x0 * um, y1 * um], "end": [x1 * um, y0 * um], "width_nm": 50_000}},
         // The designator on the silk above the courtyard, 1 mm high, as
         // KiCad's footprints place it.
-        "fields": {"reference": {"layer": "silk.top", "at": [0, (y + 700) * um],
+        "fields": {"reference": {"layer": "silk.top", "at": [(x0 + x1) / 2 * um, (y1 + 700) * um],
             "size_nm": [1_000_000, 1_000_000], "thickness_nm": 150_000}},
     });
     ryueda::canonical::to_string(&v)

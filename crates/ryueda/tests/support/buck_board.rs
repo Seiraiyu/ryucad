@@ -1,0 +1,140 @@
+//! The buck supply's board (design 924, plan 7.G): the board writes
+//! agent round `buck-1` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes left out, every ID the round was answered pinned with `--id`).
+//! Replayed after `buck::script()` and `buck_parts::script()`, the board
+//! is four layers on `jlc-4l` with a ground plane and pours, DRC clean
+//! with no waiver, and exports. Change it by running a round again, not
+//! by hand.
+
+#![allow(dead_code)]
+
+/// The board's ID.
+pub const BOARD: &str = "mi637mewmf";
+
+/// The board's commands, in the order the round gave them.
+pub fn script() -> Vec<Vec<String>> {
+    let commands: &[&[&str]] = &[
+        &[
+            "board",
+            "create",
+            "--design",
+            "supply",
+            "--preset",
+            "jlc-4l",
+            "--rect",
+            "32,26",
+            "buck",
+            "--id",
+            "mi637mewmf",
+        ],
+        &[
+            "board",
+            "rules",
+            "set",
+            "buck",
+            "--class",
+            "power",
+            "track_width=1mm",
+            "clearance=0.2mm",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "--ops",
+            "[{\"ref\": \"U1\", \"at\": [\"14mm\", \"9mm\"], \"rotation\": \"0\"}, {\"ref\": \"C7\", \"at\": [\"14mm\", \"12.3mm\"], \"rotation\": \"0\", \"constraints\": [{\"near\": \"U1/1\", \"within\": \"3mm\"}]}, {\"ref\": \"D1\", \"at\": [\"15.5mm\", \"14.4mm\"], \"rotation\": \"180\"}, {\"ref\": \"L1\", \"at\": [\"22.6mm\", \"11.3mm\"], \"rotation\": \"0\"}, {\"ref\": \"C3\", \"at\": [\"9.4mm\", \"11.6mm\"], \"rotation\": \"270\"}, {\"ref\": \"C2\", \"at\": [\"7.4mm\", \"11.6mm\"], \"rotation\": \"90\"}, {\"ref\": \"C1\", \"at\": [\"5.3mm\", \"11.6mm\"], \"rotation\": \"90\"}, {\"ref\": \"C4\", \"at\": [\"8.3mm\", \"6.5mm\"], \"rotation\": \"0\"}, {\"ref\": \"R22\", \"at\": [\"8.3mm\", \"8.0mm\"], \"rotation\": \"0\"}, {\"ref\": \"J5\", \"at\": [\"2mm\", \"9mm\"], \"rotation\": \"0\"}, {\"ref\": \"C6\", \"at\": [\"19.4mm\", \"7.3mm\"], \"rotation\": \"0\"}, {\"ref\": \"C5\", \"at\": [\"22.4mm\", \"7.3mm\"], \"rotation\": \"0\"}, {\"ref\": \"R9\", \"at\": [\"16.6mm\", \"4.8mm\"], \"rotation\": \"90\", \"constraints\": [{\"near\": \"U1/5\", \"within\": \"3.5mm\"}]}, {\"ref\": \"R8\", \"at\": [\"19.4mm\", \"4.8mm\"], \"rotation\": \"0\", \"constraints\": [{\"near\": \"U1/5\", \"within\": \"4mm\"}]}, {\"ref\": \"R7\", \"at\": [\"22.4mm\", \"4.8mm\"], \"rotation\": \"0\"}, {\"ref\": \"R1\", \"at\": [\"25.0mm\", \"7.0mm\"], \"rotation\": \"90\"}, {\"ref\": \"C8\", \"at\": [\"27.6mm\", \"11.0mm\"], \"rotation\": \"270\"}, {\"ref\": \"C9\", \"at\": [\"30.0mm\", \"11.0mm\"], \"rotation\": \"270\"}, {\"ref\": \"J4\", \"at\": [\"30.4mm\", \"5.0mm\"], \"rotation\": \"0\", \"constraints\": [{\"edge\": \"right\", \"within\": \"1mm\"}]}, {\"ref\": \"TP3\", \"at\": [\"2.5mm\", \"2.5mm\"], \"rotation\": \"0\"}]",
+        ],
+        &[
+            "board",
+            "edit",
+            "buck",
+            "--outline",
+            "{\"start\":[\"0mm\",\"0mm\"],\"edges\":[{\"type\":\"line\",\"to\":[\"32mm\",\"0mm\"]},{\"type\":\"line\",\"to\":[\"32mm\",\"17mm\"]},{\"type\":\"line\",\"to\":[\"0mm\",\"17mm\"]},{\"type\":\"line\",\"to\":[\"0mm\",\"0mm\"]}]}",
+        ],
+        &[
+            "board",
+            "pour",
+            "add",
+            "buck",
+            "--ops",
+            "[{\"id\":\"gnd_in1\",\"net\":\"rail:gnd\",\"layer\":\"in1\",\"whole\":true,\"priority\":0},{\"id\":\"gnd_top\",\"net\":\"rail:gnd\",\"layer\":\"top\",\"whole\":true,\"priority\":0},{\"id\":\"v5v_top\",\"net\":\"rail:v5v\",\"layer\":\"top\",\"priority\":2,\"connect\":\"solid\",\"rect\":[\"4.3mm\",\"8.95mm\",\"12.25mm\",\"11.4mm\"]},{\"id\":\"ph_top\",\"net\":\"ph\",\"layer\":\"top\",\"priority\":2,\"connect\":\"solid\",\"contour\":{\"start\":[\"14.3mm\",\"11.7mm\"],\"edges\":[{\"type\":\"line\",\"to\":[\"15.7mm\",\"11.7mm\"]},{\"type\":\"line\",\"to\":[\"15.7mm\",\"10.45mm\"]},{\"type\":\"line\",\"to\":[\"21.8mm\",\"10.45mm\"]},{\"type\":\"line\",\"to\":[\"21.8mm\",\"15.4mm\"]},{\"type\":\"line\",\"to\":[\"15.0mm\",\"15.4mm\"]},{\"type\":\"line\",\"to\":[\"15.0mm\",\"13.1mm\"]},{\"type\":\"line\",\"to\":[\"14.3mm\",\"13.1mm\"]},{\"type\":\"line\",\"to\":[\"14.3mm\",\"11.7mm\"]}]}},{\"id\":\"v3v3_top\",\"net\":\"rail:v3v3\",\"layer\":\"top\",\"priority\":2,\"connect\":\"solid\",\"contour\":{\"start\":[\"23.4mm\",\"13.9mm\"],\"edges\":[{\"type\":\"line\",\"to\":[\"26.2mm\",\"13.9mm\"]},{\"type\":\"line\",\"to\":[\"26.2mm\",\"10.4mm\"]},{\"type\":\"line\",\"to\":[\"31.7mm\",\"10.4mm\"]},{\"type\":\"line\",\"to\":[\"31.7mm\",\"1.2mm\"]},{\"type\":\"line\",\"to\":[\"22.75mm\",\"1.2mm\"]},{\"type\":\"line\",\"to\":[\"22.75mm\",\"5.45mm\"]},{\"type\":\"line\",\"to\":[\"26.0mm\",\"5.45mm\"]},{\"type\":\"line\",\"to\":[\"26.0mm\",\"8.6mm\"]},{\"type\":\"line\",\"to\":[\"23.4mm\",\"8.6mm\"]},{\"type\":\"line\",\"to\":[\"23.4mm\",\"13.9mm\"]}]}}]",
+        ],
+        &[
+            "board",
+            "pour",
+            "edit",
+            "buck",
+            "gnd_top",
+            "--connect",
+            "solid",
+        ],
+        &[
+            "board",
+            "via",
+            "add",
+            "buck",
+            "--net",
+            "buck_en",
+            "--at",
+            "10.05,8.2",
+            "--diameter",
+            "0.6mm",
+            "--drill",
+            "0.3mm",
+            "--id",
+            "i3qp7lu3n5",
+        ],
+        &[
+            "board",
+            "track",
+            "add",
+            "buck",
+            "--ops",
+            "[{\"net\":\"boot\",\"layer\":\"top\",\"width\":\"0.25mm\",\"path\":[\"U1/1\",[\"12.4mm\",\"10.905mm\"],[\"13.225mm\",\"11.73mm\"],\"C7/1\"],\"id\":\"bjp6knfuuh\"},{\"net\":\"ss\",\"layer\":\"top\",\"width\":\"0.25mm\",\"path\":[\"U1/4\",[\"10.2mm\",\"7.095mm\"],\"C4/2\"],\"id\":\"ne6fzro7zc\"},{\"net\":\"buck_en\",\"layer\":\"top\",\"width\":\"0.25mm\",\"path\":[\"U1/3\",[\"10.05mm\",\"8.2mm\"],\"R22/2\"],\"id\":\"uflewxgnlt\"},{\"net\":\"comp\",\"layer\":\"top\",\"width\":\"0.25mm\",\"path\":[\"U1/6\",[\"18.0mm\",\"8.365mm\"],[\"18.3mm\",\"8.15mm\"],[\"20.175mm\",\"8.15mm\"],\"C6/2\",\"C5/1\"],\"id\":\"5d5zfq2aya\"},{\"net\":\"n_c5_2\",\"layer\":\"top\",\"width\":\"0.25mm\",\"path\":[\"C5/2\",[\"24.5mm\",\"7.3mm\"],\"R1/2\"],\"id\":\"ci42iw6dgi\"},{\"net\":\"vsns\",\"layer\":\"top\",\"width\":\"0.25mm\",\"path\":[\"U1/5\",[\"16.6mm\",\"6.5mm\"],\"R9/2\",\"R8/1\"],\"id\":\"oi325vewri\"},{\"net\":\"n_r7_1\",\"layer\":\"top\",\"width\":\"0.25mm\",\"path\":[\"R8/2\",\"R7/1\"],\"id\":\"m4nmut3ikf\"},{\"net\":\"rail:gnd\",\"layer\":\"top\",\"width\":\"1mm\",\"path\":[\"U1/7\",\"U1/9\"],\"id\":\"onzvuzygf4\"},{\"net\":\"buck_en\",\"layer\":\"bottom\",\"width\":\"0.25mm\",\"path\":[[\"10.05mm\",\"8.2mm\"],[\"9.1mm\",\"7.25mm\"],[\"3.2mm\",\"7.25mm\"],\"J5/2\"],\"id\":\"yimbvohl26\"}]",
+        ],
+        &[
+            "board",
+            "via",
+            "add",
+            "buck",
+            "--ops",
+            "[{\"net\":\"rail:gnd\",\"at\":[\"14mm\",\"9mm\"],\"id\":\"s2nprkujsp\"},{\"net\":\"rail:gnd\",\"at\":[\"13.4mm\",\"9.8mm\"],\"id\":\"rbnbbhnugk\"},{\"net\":\"rail:gnd\",\"at\":[\"14.6mm\",\"9.8mm\"],\"id\":\"cuf6bddyt2\"},{\"net\":\"rail:gnd\",\"at\":[\"13.4mm\",\"8.2mm\"],\"id\":\"qrceihqibd\"},{\"net\":\"rail:gnd\",\"at\":[\"14.6mm\",\"8.2mm\"],\"id\":\"zbwyrzvgke\"},{\"net\":\"rail:gnd\",\"at\":[\"5.3mm\",\"13.6mm\"],\"id\":\"eqp436vur5\"},{\"net\":\"rail:gnd\",\"at\":[\"7.4mm\",\"13.6mm\"],\"id\":\"5qoffkni6n\"},{\"net\":\"rail:gnd\",\"at\":[\"9.4mm\",\"13.5mm\"],\"id\":\"76in73x754\"},{\"net\":\"rail:gnd\",\"at\":[\"11.5mm\",\"14.4mm\"],\"id\":\"h4azrrzccd\"},{\"net\":\"rail:gnd\",\"at\":[\"11.5mm\",\"13.4mm\"],\"id\":\"posurogaqo\"},{\"net\":\"rail:gnd\",\"at\":[\"6.4mm\",\"6.5mm\"],\"id\":\"wpvbgjqi3y\"},{\"net\":\"rail:gnd\",\"at\":[\"6.4mm\",\"8.0mm\"],\"id\":\"2cakkkl6es\"},{\"net\":\"rail:gnd\",\"at\":[\"18.6mm\",\"6.25mm\"],\"id\":\"avlfvwikyv\"},{\"net\":\"rail:gnd\",\"at\":[\"16.6mm\",\"3.0mm\"],\"id\":\"yhtpzuwyfc\"},{\"net\":\"rail:gnd\",\"at\":[\"24.0mm\",\"6.2mm\"],\"id\":\"6cmvz32tur\"},{\"net\":\"rail:gnd\",\"at\":[\"27.6mm\",\"14.0mm\"],\"id\":\"duagghvoak\"},{\"net\":\"rail:gnd\",\"at\":[\"30.0mm\",\"14.0mm\"],\"id\":\"mz4bbfdfwu\"},{\"net\":\"rail:gnd\",\"at\":[\"4.0mm\",\"2.5mm\"],\"id\":\"2gpn6wvatz\"}]",
+        ],
+        &[
+            "board",
+            "edit",
+            "buck",
+            "--outline",
+            "{\"start\":[\"0mm\",\"0mm\"],\"edges\":[{\"type\":\"line\",\"to\":[\"32mm\",\"0mm\"]},{\"type\":\"line\",\"to\":[\"32mm\",\"16mm\"]},{\"type\":\"line\",\"to\":[\"0mm\",\"16mm\"]},{\"type\":\"line\",\"to\":[\"0mm\",\"0mm\"]}]}",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "C1",
+            "--ref-at",
+            "0,3.2mm",
+            "--ref-rotation",
+            "0",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "--ops",
+            "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-3.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.0mm\", \"1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}]",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "--ops",
+            "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.5mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"0.6mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"-0.4mm\", \"-3.0mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.2mm\", \"1.7mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}]",
+        ],
+    ];
+    commands
+        .iter()
+        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
+}
