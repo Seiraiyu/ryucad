@@ -749,3 +749,77 @@ pub fn write_catalogue_with_project(
     }
     project.to_string()
 }
+
+/// A catalogue declaring `rohs` with `n` items from `seed`: item k has 0
+/// to 3 own lines, only to later items (no loop, no AML), and about a
+/// third declare one of the five statuses at random. For the rollup's
+/// property test.
+pub fn random_dag(seed: u64, n: usize) -> BTreeMap<String, Vec<u8>> {
+    use crate::compliance::{Declaration, Status, Substance};
+    let mut f = BTreeMap::new();
+    let mut m = Manifest::new(ProjectId::from_bytes([7; 16]), Unit::Mm);
+    m.compliance.regulations.insert(
+        "rohs".into(),
+        crate::regulation::Regulation {
+            title: "RoHS".into(),
+            ..Default::default()
+        },
+    );
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let mut x = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x >> 33
+    };
+    let name = format!("dag{seed}");
+    let mut seeded = crate::ids::Seeded::new(&name);
+    let ids: Vec<crate::id::Id> = (0..n).map(|_| seeded.next().expect("IDs")).collect();
+    let mut line = 0u64;
+    for k in 0..n {
+        let mut item = Item::new(&format!("D-{k}"));
+        let lines = if k + 1 < n { next() % 4 } else { 0 };
+        for _ in 0..lines {
+            let child = k + 1 + (next() as usize % (n - k - 1));
+            line += 1;
+            item.bom.push(crate::item::Line {
+                line: crate::id::Id::parse(&crate::ids::text(line), "line").expect("a line ID"),
+                item: crate::item::ItemRef {
+                    catalogue: None,
+                    item: ids[child].clone(),
+                },
+                quantity: "1".into(),
+                unit: None,
+                find: None,
+                refdes: None,
+                notes: None,
+            });
+        }
+        if next() % 3 == 0 {
+            let s = [
+                Status::Compliant,
+                Status::Exempt,
+                Status::Contains,
+                Status::NotCompliant,
+                Status::NotApplicable,
+            ][next() as usize % 5];
+            let mut d = Declaration::new(s);
+            if s == Status::Exempt {
+                d.exemptions = vec!["7(a)".into()];
+            }
+            if s == Status::Contains {
+                d.substances = vec![Substance {
+                    name: "Lead".into(),
+                    cas: None,
+                    fraction: None,
+                }];
+            }
+            item.compliance.insert("rohs".into(), d);
+        }
+        f.insert(crate::ids::item_path(&ids[k]), item.to_text().into_bytes());
+    }
+    f
+}
