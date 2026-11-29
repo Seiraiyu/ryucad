@@ -448,6 +448,25 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         within: Vec<String>,
     },
+    #[serde(rename = "compliance.list")]
+    ComplianceList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regulation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expiring: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+    },
     #[serde(rename = "compliance.clear")]
     ComplianceClear {
         items: Vec<String>,

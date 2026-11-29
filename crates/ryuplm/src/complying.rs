@@ -383,6 +383,140 @@ pub fn show(
     Ok(v)
 }
 
+/// How `compliance.list` asks.
+#[derive(Clone, Debug, Default)]
+pub struct ListAsk {
+    pub regulation: Option<String>,
+    pub status: Option<String>,
+    pub declared: Option<String>,
+    pub expiring: bool,
+    pub fresh: bool,
+    pub limit: Option<usize>,
+    pub within: Vec<String>,
+}
+
+fn bad_param(param: &str, value: &str, allowed: &str) -> Error {
+    Error::new(
+        Code::InvalidParam,
+        format!("{param} {value:?}: one of {allowed}"),
+    )
+    .with("param", param)
+}
+
+/// `compliance list`: own items in ID order by effective status, under
+/// one regulation or each, with counts over every item.
+pub fn list(session: &mut Session, ask: &ListAsk, day: &crate::day::Day) -> Result<Value> {
+    if let Some(k) = &ask.regulation {
+        regulation_known(session, k)?;
+    }
+    let status = match &ask.status {
+        None => None,
+        Some(s) => Some(Status::parse(s).ok_or_else(|| {
+            bad_param(
+                "status",
+                s,
+                "compliant, exempt, contains, not_compliant, not_applicable, unknown",
+            )
+        })?),
+    };
+    if let Some(d) = &ask.declared
+        && !["own", "supplied", "rolled", "none"].contains(&d.as_str())
+    {
+        return Err(bad_param("declared", d, "own, supplied, rolled, none"));
+    }
+    let r = if ask.fresh {
+        let mut reps = crate::bom::disk(session, &ask.within);
+        let others = crate::numbers::others(session.root(), &crate::check::elsewhere(&ask.within));
+        let world = crate::rollup::World::load(session.catalogue(), &others);
+        std::sync::Arc::new(crate::rollup::of(
+            &world,
+            &mut reps,
+            &crate::reps::At::Working,
+        ))
+    } else {
+        session.rollup(&ask.within)
+    };
+    let cat = session.catalogue();
+    let regs: Vec<(usize, &String)> = r
+        .regulations
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| ask.regulation.as_ref().is_none_or(|o| o == *k))
+        .collect();
+    let evidence: Vec<crate::fault::Fault> = if ask.expiring {
+        crate::compliance::evidence(cat, day)
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.error.code,
+                    Code::ComplianceEvidenceExpired | Code::ComplianceEvidenceExpiring
+                ) && ask
+                    .regulation
+                    .as_ref()
+                    .is_none_or(|k| f.error.details["regulation"] == json!(k))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let expiring: std::collections::BTreeSet<&str> = evidence
+        .iter()
+        .filter_map(|f| f.error.details["item"].as_str())
+        .collect();
+    let mut counts = serde_json::Map::new();
+    for (i, k) in &regs {
+        let mut c: std::collections::BTreeMap<&str, u64> = Default::default();
+        for id in cat.items.keys() {
+            *c.entry(r.standing(id, *i).effective.as_str()).or_default() += 1;
+        }
+        counts.insert((*k).clone(), json!(c));
+    }
+    let limit = ask.limit.unwrap_or(1000);
+    let mut total = 0usize;
+    let mut rows = Vec::new();
+    for (id, item) in &cat.items {
+        let st: Vec<(&String, &crate::rollup::Standing)> =
+            regs.iter().map(|(i, k)| (*k, r.standing(id, *i))).collect();
+        let fits = st.iter().any(|(_, s)| {
+            status.is_none_or(|x| s.effective == x)
+                && ask.declared.as_deref().is_none_or(|d| match d {
+                    "own" => s.own.is_some(),
+                    "supplied" => s.supplied.is_some(),
+                    "rolled" => s.rolled.is_some(),
+                    _ => s.own.is_none() && s.supplied.is_none() && s.rolled.is_none(),
+                })
+        }) && (!ask.expiring || expiring.contains(id.as_str()));
+        if !fits {
+            continue;
+        }
+        total += 1;
+        if rows.len() >= limit {
+            continue;
+        }
+        let mut c = serde_json::Map::new();
+        for (k, s) in st {
+            let mut x = json!({"effective": s.effective.as_str()});
+            if let Some(o) = s.own {
+                x["own"] = json!(o.as_str());
+            }
+            if let Some(o) = s.supplied {
+                x["supplied"] = json!(o.as_str());
+            }
+            if let Some(o) = s.rolled {
+                x["rolled"] = json!(o.as_str());
+            }
+            c.insert(k.clone(), x);
+        }
+        rows.push(json!({"id": id, "number": item.number, "name": item.name, "compliance": c}));
+    }
+    let mut v = json!({"schema": crate::OUTPUT_SCHEMA, "as_of": day.as_str(), "total": total,
+                       "count": rows.len(), "counts": counts, "items": rows});
+    if ask.expiring {
+        v["evidence"] = json!(crate::fault::list(&evidence));
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -594,5 +728,51 @@ pub(crate) mod tests {
             rohs["unknown"],
             json!([{"path": ["0000000000002", "0000000000004"], "why": "undeclared"}])
         );
+    }
+
+    #[test]
+    fn list_filters_by_status_and_counts() {
+        let (_d, root) = declared();
+        let declare = |n: &str, s: &str| {
+            ask(
+                &root,
+                Request::ComplianceDeclare {
+                    items: vec![n.into()],
+                    regulation: "rohs".into(),
+                    declaration: Declare {
+                        status: s.into(),
+                        ..Default::default()
+                    },
+                    aml: None,
+                    expected_revision: None,
+                },
+            )
+            .unwrap()
+        };
+        declare("A-1", "compliant");
+        let list = |status: Option<&str>| {
+            ask(
+                &root,
+                Request::ComplianceList {
+                    regulation: Some("rohs".into()),
+                    status: status.map(Into::into),
+                    declared: None,
+                    expiring: false,
+                    fresh: false,
+                    as_of: Some("2026-01-01".into()),
+                    limit: None,
+                    within: vec![],
+                },
+            )
+            .unwrap()
+        };
+        let v = list(None);
+        assert_eq!(v["counts"]["rohs"], json!({"compliant": 1, "unknown": 1}));
+        assert_eq!(v["total"], 2);
+        let v = list(Some("unknown"));
+        assert_eq!(v["items"][0]["number"], "A-2");
+        // Cached per generation: a declaration is seen at once.
+        declare("A-2", "not_compliant");
+        assert_eq!(list(Some("not_compliant"))["total"], 1);
     }
 }

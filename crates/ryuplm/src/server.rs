@@ -511,6 +511,28 @@ fn dispatch(
                 &within,
             )?
         }
+        Request::ComplianceList {
+            regulation,
+            status,
+            declared,
+            expiring,
+            fresh,
+            as_of,
+            limit,
+            within,
+        } => {
+            let day = crate::day::as_of(as_of.as_deref())?;
+            let ask = crate::complying::ListAsk {
+                regulation,
+                status,
+                declared,
+                expiring,
+                fresh,
+                limit,
+                within,
+            };
+            crate::complying::list(session, &ask, &day)?
+        }
         Request::ComplianceClear {
             items,
             regulation,

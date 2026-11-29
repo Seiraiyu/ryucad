@@ -316,6 +316,7 @@ fn every_protocol_method_has_a_command() {
         ("compliance.declare", &["compliance", "declare"]),
         ("compliance.clear", &["compliance", "clear"]),
         ("compliance.show", &["compliance", "show"]),
+        ("compliance.list", &["compliance", "list"]),
         ("check", &["check"]),
         ("release.propose", &["release", "propose"]),
         ("release.obsolete", &["release", "obsolete"]),

@@ -908,6 +908,29 @@ enum ComplianceCmd {
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
+    /// Items by their effective status under each regulation (or one).
+    List {
+        #[arg(long)]
+        regulation: Option<String>,
+        /// compliant, exempt, contains, not_compliant, not_applicable or unknown.
+        #[arg(long)]
+        status: Option<String>,
+        /// own, supplied, rolled or none: where the status comes from.
+        #[arg(long)]
+        declared: Option<String>,
+        /// Only items whose evidence has expired or is about to.
+        #[arg(long)]
+        expiring: bool,
+        /// Roll up afresh, not the session's kept rollup.
+        #[arg(long)]
+        fresh: bool,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long = "in", value_name = "DIR")]
+        within: Vec<String>,
+    },
     /// Remove REGULATION's declaration from each ITEM (or its AML entry).
     Clear {
         #[arg(required = true, num_args = 1..)]
@@ -1608,6 +1631,28 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 regulation: regulation.clone(),
                 rev: rev.clone(),
                 as_of: Some(today_or(as_of)),
+                within: absolute(here, within),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::List {
+            regulation,
+            status,
+            declared,
+            expiring,
+            fresh,
+            as_of,
+            limit,
+            within,
+        }) => (
+            root()?,
+            Request::ComplianceList {
+                regulation: regulation.clone(),
+                status: status.clone(),
+                declared: declared.clone(),
+                expiring: *expiring,
+                fresh: *fresh,
+                as_of: Some(today_or(as_of)),
+                limit: *limit,
                 within: absolute(here, within),
             },
         ),

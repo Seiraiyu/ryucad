@@ -25,6 +25,9 @@ pub struct Session {
     /// The item list as last built ([`crate::listing`]), and how many
     /// were built.
     listing: Option<crate::listing::Listing>,
+    /// The working files' rollup and what it was built for (generation,
+    /// `within`): lists read it (plan 7.A, decision 10).
+    rollup: Option<((u64, Vec<String>), std::sync::Arc<crate::rollup::Rollup>)>,
     listings: u64,
     /// [`Session::revisions`] as last computed, by generation: a
     /// subscribed window has it asked after every request and every poll,
@@ -256,6 +259,7 @@ impl Session {
             fresh: false,
             generation: 0,
             listing: None,
+            rollup: None,
             listings: 0,
             revisions: std::sync::Mutex::new(None),
         })
@@ -293,6 +297,30 @@ impl Session {
     }
 
     /// The listing held, taken out, and how many have been built.
+    /// The rollup for the working files, kept per (generation, `within`):
+    /// lists and the window read it (decision 10 of plan 7.A); `check`,
+    /// `show` and `diff` compute their own.
+    pub fn rollup(&mut self, within: &[String]) -> std::sync::Arc<crate::rollup::Rollup> {
+        let key = (self.generation(), within.to_vec());
+        if let Some((k, r)) = &self.rollup
+            && *k == key
+        {
+            return r.clone();
+        }
+        let mut reps = crate::bom::disk(self, within);
+        let others = crate::numbers::others(self.root(), &crate::check::elsewhere(within));
+        let r = {
+            let world = crate::rollup::World::load(self.catalogue(), &others);
+            std::sync::Arc::new(crate::rollup::of(
+                &world,
+                &mut reps,
+                &crate::reps::At::Working,
+            ))
+        };
+        self.rollup = Some((key, r.clone()));
+        r
+    }
+
     pub fn take_listing(&mut self) -> (Option<crate::listing::Listing>, u64) {
         (self.listing.take(), self.listings)
     }
