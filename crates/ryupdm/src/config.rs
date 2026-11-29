@@ -38,7 +38,7 @@ pub const KIND: &str = "ryupdm.config";
 /// `dependencies`), 3 teams in its rules and revoked keys, 4 `packages`
 /// (design 436), 5 `part_number.schemes` (design 734), 6
 /// `part_number.ledger` (design 936), 7 schemes' `kind` (design 937).
-pub const FORMAT: u64 = 7;
+pub const FORMAT: u64 = 8;
 
 /// How a part's revisions are labelled. Labels are always derived from the
 /// scheme, never typed.
@@ -392,6 +392,8 @@ pub enum SchemeKind {
     #[default]
     Item,
     Document,
+    /// ryuplm's ECOs (format 8, design 1027): a catalogue's only.
+    Eco,
 }
 
 impl SchemeKind {
@@ -399,11 +401,12 @@ impl SchemeKind {
         match self {
             SchemeKind::Item => "item",
             SchemeKind::Document => "document",
+            SchemeKind::Eco => "eco",
         }
     }
 
     pub fn parse(s: &str) -> Option<SchemeKind> {
-        [SchemeKind::Item, SchemeKind::Document]
+        [SchemeKind::Item, SchemeKind::Document, SchemeKind::Eco]
             .into_iter()
             .find(|k| k.as_str() == s)
     }
@@ -427,7 +430,7 @@ impl NumberScheme {
         if let Some(c) = &self.class {
             v["class"] = json!(c);
         }
-        if self.kind == SchemeKind::Document {
+        if self.kind != SchemeKind::Item {
             v["kind"] = json!(self.kind.as_str());
         }
         if let Some(n) = &self.next {
@@ -436,7 +439,7 @@ impl NumberScheme {
         v
     }
 
-    fn from_json(v: &Value, at: &str, declared: u64) -> Result<NumberScheme> {
+    fn from_json(v: &Value, at: &str, declared: u64, product: &str) -> Result<NumberScheme> {
         let mut o = Obj::new(v, at)?;
         let name = o.take("name")?;
         let name = name
@@ -461,14 +464,25 @@ impl NumberScheme {
         let kind = match o.take_opt("kind") {
             None => SchemeKind::Item,
             Some(k) => {
-                let kind = k
-                    .as_str()
-                    .and_then(SchemeKind::parse)
-                    .ok_or_else(|| invalid(&format!("{at}/kind"), "kind is item or document"))?;
+                let kind = k.as_str().and_then(SchemeKind::parse).ok_or_else(|| {
+                    invalid(&format!("{at}/kind"), "kind is item, document or eco")
+                })?;
                 if kind == SchemeKind::Document && declared < 7 {
                     return Err(invalid(
                         &format!("{at}/kind"),
                         "document schemes need format 7: write the file at format 7",
+                    ));
+                }
+                if kind == SchemeKind::Eco && declared < 8 {
+                    return Err(invalid(
+                        &format!("{at}/kind"),
+                        "ECO schemes need format 8: write the file at format 8",
+                    ));
+                }
+                if kind == SchemeKind::Eco && product != "ryuplm" {
+                    return Err(invalid(
+                        &format!("{at}/kind"),
+                        "ECO schemes are a ryuplm catalogue's",
                     ));
                 }
                 kind
@@ -524,6 +538,9 @@ pub struct Config {
     /// committed, so every clone and the hosted service agree. ryupdm
     /// judges nothing by it; ryuplm's CLI asks the ledger.
     pub ledger: bool,
+    /// ryuplm's `eco.required` (format 8, design 1027): whether a change to
+    /// a released part needs an ECO. A catalogue's only.
+    pub eco_required: bool,
     /// The custom properties, by name.
     pub properties: BTreeMap<String, Decl>,
     /// Who must approve releases, and the keys trusted to say they did
@@ -546,6 +563,7 @@ impl Default for Config {
             pattern: None,
             schemes: Vec::new(),
             ledger: false,
+            eco_required: false,
             properties: BTreeMap::new(),
             approvals: None,
             bump: Bump::None,
@@ -571,7 +589,9 @@ impl Config {
 
     /// The lowest format that holds these settings.
     pub fn format(&self) -> u64 {
-        if self.schemes.iter().any(|s| s.kind == SchemeKind::Document) {
+        if self.eco_required || self.schemes.iter().any(|s| s.kind == SchemeKind::Eco) {
+            8
+        } else if self.schemes.iter().any(|s| s.kind == SchemeKind::Document) {
             7
         } else if self.ledger {
             6
@@ -637,6 +657,9 @@ impl Config {
         if let Some(f) = &self.packages {
             v["packages"] = json!({"formats": f.iter().map(|f| f.as_str()).collect::<Vec<_>>()});
         }
+        if self.eco_required {
+            v["eco"] = json!({"required": true});
+        }
         v
     }
 
@@ -672,6 +695,26 @@ impl Config {
                 .ok_or_else(|| invalid("/release_branch", "release_branch must be a branch name"))?
                 .to_owned();
         }
+        // ryuplm's ECO setting (design 1027), read before the schemes so a
+        // file another product can't hold is refused at /eco first.
+        if let Some(e) = o.take_opt("eco") {
+            if declared < 8 {
+                return Err(invalid(
+                    "/eco",
+                    "eco needs format 8: write the file at format 8",
+                ));
+            }
+            if product != "ryuplm" {
+                return Err(invalid("/eco", "eco is a ryuplm catalogue's setting"));
+            }
+            let mut eo = Obj::new(&e, "/eco")?;
+            if let Some(r) = eo.take_opt("required") {
+                c.eco_required = r
+                    .as_bool()
+                    .ok_or_else(|| invalid("/eco/required", "required is true or false"))?;
+            }
+            eo.finish()?;
+        }
         if let Some(p) = o.take_opt("part_number") {
             let mut po = Obj::new(&p, "/part_number")?;
             if po.has("pattern") && po.has("schemes") {
@@ -703,7 +746,7 @@ impl Config {
                     .ok_or_else(|| invalid("/part_number/schemes", "schemes must be a list"))?;
                 for (i, s) in items.iter().enumerate() {
                     let at = format!("/part_number/schemes/{i}");
-                    let s = NumberScheme::from_json(s, &at, declared)?;
+                    let s = NumberScheme::from_json(s, &at, declared, product)?;
                     if c.schemes.iter().any(|o| o.name == s.name) {
                         return Err(invalid(
                             &format!("{at}/name"),
@@ -1128,6 +1171,43 @@ mod tests {
                            "format": 3, "kind": "ryupdm.config"});
         assert_eq!(Config::from_json(&plain).unwrap().to_json()["format"], 2);
     }
+    #[test]
+    fn eco_schemes_and_eco_required_need_format_8_and_ryuplm() {
+        let v = json!({"format": 8, "kind": "ryupdm.config",
+            "release_branch": "main", "revisions": "letters",
+            "eco": {"required": true},
+            "part_number": {"schemes": [
+                {"name": "eco", "kind": "eco", "pattern": "ECO-\\d{5}", "next": "ECO-{seq:5}"}]}});
+        let c = Config::from_json_in(&v, "ryuplm").unwrap();
+        assert!(c.eco_required);
+        assert_eq!(c.schemes[0].kind, SchemeKind::Eco);
+        assert_eq!(c.format(), 8);
+        assert_eq!(c.to_json(), v);
+        let mut old = v.clone();
+        old["format"] = json!(7);
+        let e = Config::from_json_in(&old, "ryuplm").unwrap_err();
+        assert_eq!(e.details["pointer"], "/eco");
+        old.as_object_mut().unwrap().remove("eco");
+        let e = Config::from_json_in(&old, "ryuplm").unwrap_err();
+        assert_eq!(e.details["pointer"], "/part_number/schemes/0/kind");
+        for product in ["ryucad", "ryueda"] {
+            let e = Config::from_json_in(&v, product).unwrap_err();
+            assert_eq!(e.details["pointer"], "/eco", "{product}");
+        }
+        let mut s = v.clone();
+        s.as_object_mut().unwrap().remove("eco");
+        let e = Config::from_json_in(&s, "ryucad").unwrap_err();
+        assert_eq!(e.details["pointer"], "/part_number/schemes/0/kind");
+        let mut off = c.clone();
+        off.eco_required = false;
+        assert!(off.to_json().get("eco").is_none());
+        assert_eq!(off.format(), 8, "the ECO scheme still needs 8");
+        let mut bad = v.clone();
+        bad["eco"] = json!({"required": "yes"});
+        let e = Config::from_json_in(&bad, "ryuplm").unwrap_err();
+        assert_eq!(e.details["pointer"], "/eco/required");
+    }
+
     #[test]
     fn document_schemes_need_format_7_and_write_it() {
         let v = json!({"format": 7, "kind": "ryupdm.config", "release_branch": "main", "revisions": "letters",
