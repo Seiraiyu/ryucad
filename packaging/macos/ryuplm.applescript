@@ -1,8 +1,9 @@
-on launch(args)
-	do shell script quoted form of "@BIN@/ryuplm-app" & args & " > /dev/null 2>&1 &"
-end launch
+-- With no folder (opened from Finder, whose apps start in /), ask for one;
+-- Cancel quits (as ryueda's, #1102).
 on run
-	launch("")
+	try
+		open {choose folder with prompt "Choose a ryuplm catalogue folder"}
+	end try
 end run
 on open theItems
 	repeat with f in theItems
