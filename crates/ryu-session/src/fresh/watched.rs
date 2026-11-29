@@ -170,6 +170,155 @@ pub fn disagreements<T: Tracked>(root: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// A session's files by stamp and, in a daemon, the watch that narrows
+/// their checks: ryucad's design 192 pattern, for every product.
+pub struct Fresh {
+    root: PathBuf,
+    stamps: Stamps,
+    /// `None` in process: every check is a full one.
+    watching: Option<Watching>,
+}
+
+/// A daemon's watch of its folder, or why it has none, and its counts.
+struct Watching {
+    watch: std::result::Result<Watch, String>,
+    last_full: Instant,
+    every: Duration,
+    stats: WatchStats,
+}
+
+impl Fresh {
+    /// Every file `T` tracks under `root`, read.
+    pub fn open<T: Tracked>(root: &Path) -> Result<Fresh> {
+        // Every file is read now: drop what this process noted of them.
+        let _ = ryu_doc::source::take_written(&[root.to_path_buf()]);
+        let mut stamps = Stamps::default();
+        stamps.scan(root, T::listed(root)?)?;
+        Ok(Fresh {
+            root: root.to_path_buf(),
+            stamps,
+            watching: None,
+        })
+    }
+
+    /// The files as last read.
+    pub fn stamps(&self) -> &Stamps {
+        &self.stamps
+    }
+
+    /// Watches the folder for file events, with markers in `markers`
+    /// (outside the project), checking every file at least every
+    /// `every`: what a daemon's session does. `<NAME>_NO_WATCH` set, or a
+    /// folder that can't be watched, leaves every request checking every
+    /// file, and says why.
+    pub fn watch<T: Tracked>(&mut self, markers: &Path, every: Duration) {
+        let var = no_watch_var(T::NAME);
+        let watch = if std::env::var_os(&var).is_some() {
+            Err(format!("{var} is set"))
+        } else {
+            Watch::start(&self.root, markers, T::keep)
+        };
+        self.set_watch::<T>(watch, every);
+    }
+
+    /// [`Fresh::watch`] with `watch` given, or why there is none (tests).
+    pub fn set_watch<T: Tracked>(
+        &mut self,
+        watch: std::result::Result<Watch, String>,
+        every: Duration,
+    ) {
+        if let Err(why) = &watch {
+            eprintln!(
+                "{}: watch_unavailable: can't watch {} ({why}); checking every file on every \
+                 request",
+                T::NAME,
+                self.root.display()
+            );
+        }
+        self.watching = Some(Watching {
+            watch,
+            last_full: Instant::now(),
+            every,
+            stats: WatchStats::default(),
+        });
+    }
+
+    /// The watch's counts for `daemon status` (`session.watch`), `None`
+    /// when the session was never asked to watch.
+    pub fn status(&self) -> Option<serde_json::Value> {
+        let w = self.watching.as_ref()?;
+        Some(w.stats.to_json(w.watch.as_ref().err().map(String::as_str)))
+    }
+
+    /// Checks the files against their stamps, reading only those whose
+    /// size or time moved or whose time is too recent to trust. A watched
+    /// session checks those that events named, and every file when they
+    /// can't say, every `every`, or while `outside` (the session also
+    /// reads files outside its folder, which the watch can't see). Any
+    /// other session checks every file. Returns what changed, sorted.
+    pub fn check<T: Tracked>(&mut self, outside: bool) -> Result<Vec<(String, &'static str)>> {
+        let root = self.root.clone();
+        let Some(Watching {
+            watch: Ok(watch),
+            last_full,
+            every,
+            stats,
+        }) = &mut self.watching
+        else {
+            // Every file is read anyway: drop what this process noted.
+            let _ = ryu_doc::source::take_written(std::slice::from_ref(&root));
+            return self.stamps.scan(&root, T::listed(&root)?);
+        };
+        if outside {
+            // The events are drained, but every file is checked.
+            let _ = watch.changes();
+            return self.stamps.scan(&root, T::listed(&root)?);
+        }
+        let named = match watch.changes() {
+            Changes::All(why) => {
+                stats.full += 1;
+                stats.last_full = Some(why);
+                *last_full = Instant::now();
+                return self.stamps.scan(&root, T::listed(&root)?);
+            }
+            Changes::Paths(p) => p,
+        };
+        stats.narrowed += 1;
+        let mut files = Vec::new();
+        let mut under = Vec::new();
+        for rel in &named {
+            files.extend(T::listed_at(&root, rel)?);
+            under.push(path_of(&root, rel));
+        }
+        let mut changes = self.stamps.scan_under(&root, files, &under)?;
+        if last_full.elapsed() >= *every {
+            // The safety net: what events missed, which a platform whose
+            // events lie would show here, not as stale answers.
+            *last_full = Instant::now();
+            stats.full += 1;
+            stats.last_full = Some("the time came to check every file");
+            let missed = self.stamps.scan(&root, T::listed(&root)?)?;
+            if !missed.is_empty() {
+                if stats.missed == 0 {
+                    eprintln!(
+                        "{}: file events missed {} change(s) in {}, first {}; a full check \
+                         found them",
+                        T::NAME,
+                        missed.len(),
+                        root.display(),
+                        missed[0].0
+                    );
+                }
+                stats.missed += missed.len() as u64;
+                changes.extend(missed);
+                changes.sort();
+                changes.dedup();
+            }
+        }
+        Ok(changes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +444,34 @@ mod tests {
                 .unwrap()
                 .contains(&"events dropped at a (on the way to a/d/y.json)".to_owned())
         );
+    }
+
+    #[test]
+    fn an_unwatched_session_checks_every_file() {
+        let (_d, root, _) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        assert!(f.status().is_none());
+        assert_eq!(f.stamps().snapshot().len(), 3);
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+    }
+
+    #[test]
+    fn a_watch_that_cant_start_checks_every_file_and_says_why() {
+        let (_d, root, _) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.set_watch::<Toy>(Err("off for the test".into()), crate::fresh::RESCAN);
+        fs::write(root.join("m.json"), "mm").unwrap();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("m.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["watching"], json!(false), "{s}");
+        assert_eq!(s["unavailable"], json!("off for the test"), "{s}");
+        assert_eq!(s["code"], json!("watch_unavailable"), "{s}");
     }
 }
