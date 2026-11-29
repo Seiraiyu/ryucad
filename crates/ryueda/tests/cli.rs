@@ -10,6 +10,8 @@ mod breakout;
 mod breakout_board;
 #[path = "support/buck.rs"]
 mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -5503,6 +5505,115 @@ fn the_buck_is_ready_for_its_board() {
         "{h}"
     );
     p.ok(&["board", "delete", "b"]);
+}
+
+/// The buck's board as agent round 7.G laid it out
+/// (`support/buck_board.rs`), replayed both ways: four layers on
+/// `jlc-4l`, a GND plane on `in1`, pours of +5V, PH and +3V3 on an outer
+/// layer, `power`'s own width and clearance, R8, R9 and C7 placed near
+/// and J4 on an edge, no waiver; every part placed, every net routed,
+/// nothing found, and the package written without `--allow-errors`.
+#[test]
+fn the_buck_board_is_four_layers_clean_and_exports() {
+    use ryueda::board::file::{Constraint, CopperLayer};
+    let p = Pair::buck();
+    let script = buck_board::script();
+    assert!(
+        !script
+            .iter()
+            .any(|c| c.get(1).map(String::as_str) == Some("waive")),
+        "the round waived a finding"
+    );
+    for args in &script {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    assert_eq!(
+        (&s["errors"], &s["warnings"]),
+        (&json!(0), &json!(0)),
+        "{s}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_eq!(d["incomplete"], false, "{d}");
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let b = &proj.boards[&bid];
+        let board = b.board.item.as_ref().unwrap();
+        assert_eq!(board.preset, "jlc-4l");
+        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        let pours: Vec<(String, CopperLayer)> = b
+            .pours
+            .values()
+            .map(|l| {
+                let x = l.item.as_ref().unwrap();
+                (x.net.clone(), x.layer)
+            })
+            .collect();
+        let on = |net: &str, inner: bool| {
+            pours.iter().any(|(n, l)| {
+                n.rsplit([':', '/']).next() == Some(net) && (*l == CopperLayer::Inner(1)) == inner
+            })
+        };
+        assert!(on("gnd", true), "a GND plane on in1: {pours:?}");
+        for net in ["v5v", "ph", "v3v3"] {
+            assert!(on(net, false), "a {net} pour outside: {pours:?}");
+        }
+        let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
+        let power = rules
+            .classes
+            .iter()
+            .find(|(k, _)| k.as_str() == "power")
+            .map(|(_, r)| r)
+            .expect("the power class's rules");
+        let power = serde_json::to_value(power).unwrap();
+        for key in ["track_width_nm", "clearance_nm"] {
+            assert!(
+                power.get(key).is_some_and(|v| !v.is_null()),
+                "{key}: {power}"
+            );
+        }
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        let constraints = |r: &str| {
+            b.placements
+                .iter()
+                .find(|(k, _)| k.rsplit('/').next() == Some(r))
+                .and_then(|(_, l)| l.item.as_ref().ok())
+                .map(|x| x.constraints.clone())
+                .unwrap_or_default()
+        };
+        for r in ["r8", "r9", "c7"] {
+            assert!(
+                constraints(r)
+                    .iter()
+                    .any(|c| matches!(c, Constraint::Near { .. })),
+                "{r} placed near"
+            );
+        }
+        assert!(
+            constraints("j4")
+                .iter()
+                .any(|c| matches!(c, Constraint::Edge { .. })),
+            "J4 on an edge"
+        );
+    }
+    let r = p.ok(&["board", "export", id, "--out", "fab"]);
+    assert_eq!(r["allow_errors"], false, "{r}");
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(m["allow_errors"], false, "{m}");
+        assert_eq!(m["left_out"], json!([]), "{m}");
+        for f in ["copper-in1.g2", "copper-in2.g3"] {
+            assert!(dir.join(format!("{id}-{f}")).is_file(), "{f}");
+        }
+    }
 }
 
 /// Boards of four copper layers from the CLI (ryueda 7.A): a stackup
