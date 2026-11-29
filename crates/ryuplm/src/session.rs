@@ -224,6 +224,49 @@ fn listed(root: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
         .collect()
 }
 
+/// Whether `rel` has the shape of a file [`tracked`] lists (given a
+/// manifest): a root file; any file directly under `items/`,
+/// `releases/`, `documents/` or `imports/`; any file one folder below
+/// `items/`, `releases/` or `documents/`; any file two folders below
+/// `documents/` (a document's bytes). Misplaced files are tracked so
+/// that `check` reports them.
+pub fn tracks(rel: &str) -> bool {
+    use crate::ids::{DOCUMENTS, ITEMS};
+    use crate::import::IMPORTS;
+    use ryupdm::RELEASES;
+    let p: Vec<&str> = rel.split('/').collect();
+    if p.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    match p.as_slice() {
+        [f] => crate::pdm::ROOT_FILES.contains(f),
+        [t, _] => [ITEMS, RELEASES, DOCUMENTS, IMPORTS].contains(t),
+        [t, _, _] => [ITEMS, RELEASES, DOCUMENTS].contains(t),
+        [t, _, _, _] => *t == DOCUMENTS,
+        _ => false,
+    }
+}
+
+/// What a catalogue's session tracks, for the daemon's file events
+/// (ryucad 34.A): [`tracked`]'s files, [`tracks`]'s shapes, and events
+/// kept for the root files and anything under the catalogue's folders.
+impl ryu_session::fresh::Tracked for crate::Plm {
+    const NAME: &'static str = crate::catalogue::NAME;
+
+    fn listed(root: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        Ok(listed(root))
+    }
+
+    fn tracks(rel: &str) -> bool {
+        tracks(rel)
+    }
+
+    fn keep(rel: &str) -> bool {
+        let first = rel.split('/').next().unwrap_or_default();
+        crate::pdm::ROOT_FILES.contains(&rel) || crate::pdm::FOLDERS.contains(&first)
+    }
+}
+
 fn load(root: &Path, stamps: &Stamps) -> Result<Catalogue> {
     let files = stamps.snapshot();
     if !files.contains_key(MANIFEST) {
@@ -400,4 +443,58 @@ pub fn current(root: &Path) -> Result<Files> {
             Ok((rel, std::sync::Arc::from(b)))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind of file a catalogue's session lists, misplaced ones
+    /// included, beside files it doesn't.
+    fn every_kind(root: &Path) {
+        let mut files: Vec<String> = crate::pdm::ROOT_FILES.iter().map(|f| f.to_string()).collect();
+        files.extend(
+            [
+                "README.md",
+                "items/stray.json",
+                "items/ab/abcdefghijklm.json",
+                "items/ab/notes.txt",
+                "items/ab/deep/x.json",
+                "releases/r.json",
+                "releases/P-1/A.json",
+                "releases/P-1/x/y.json",
+                "documents/stray.json",
+                "documents/cd/cdefghijklmno.json",
+                "documents/cd/cdefghijklmno/a.pdf",
+                "documents/cd/cdefghijklmno/sub/b.pdf",
+                "imports/bom.json",
+                "imports/x/y.json",
+                "other/z.json",
+            ]
+            .map(String::from),
+        );
+        for f in files {
+            let p = path_of(root, &f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "{}").unwrap();
+        }
+    }
+
+    #[test]
+    fn tracks_and_keep_agree_with_what_a_session_lists() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        every_kind(&root);
+        assert_eq!(
+            ryu_session::fresh::disagreements::<crate::Plm>(&root).unwrap(),
+            Vec::<String>::new()
+        );
+        let rels: Vec<String> = tracked(&root).into_iter().map(|(r, _)| r).collect();
+        for f in ["items/ab/notes.txt", "documents/cd/cdefghijklmno/a.pdf", "imports/bom.json"] {
+            assert!(rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        }
+        for f in ["README.md", "items/ab/deep/x.json", "imports/x/y.json", "other/z.json"] {
+            assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        }
+    }
 }
