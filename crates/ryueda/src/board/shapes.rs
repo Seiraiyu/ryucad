@@ -40,6 +40,10 @@ pub struct PadInfo {
     pub copper: Shape,
     /// Its solder mask openings on the top and bottom, placed.
     pub mask: [Option<Shape>; 2],
+    /// The footprint pad's own pour connection, when it sets one.
+    pub connect: Option<crate::footprint::ZoneConnect>,
+    /// The footprint pad's own thermal: (gap, spoke).
+    pub thermal: Option<(i64, i64)>,
 }
 
 /// A drilled hole and what owns it.
@@ -73,6 +77,18 @@ pub struct CourtyardInfo {
     pub open: bool,
     /// The part is on the bottom.
     pub bottom: bool,
+}
+
+/// A designator as drawn (#1095): whose, on which layer, its strokes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesignatorInfo {
+    /// `<board>:<refdes>`, the placement's owner.
+    pub owner: String,
+    pub refdes: String,
+    /// The silk layer it's drawn on, sided (`silk.top`, `silk.bottom`).
+    pub layer: String,
+    /// Its strokes, placed.
+    pub shape: Shape,
 }
 
 /// A keepout as placed: the board's own, or a part's.
@@ -154,8 +170,12 @@ pub struct BoardShapes {
     pub tracks: Vec<TrackInfo>,
     pub vias: Vec<ViaInfo>,
     pub courtyards: Vec<CourtyardInfo>,
+    /// The parts' designators as drawn, shown ones only (#1095).
+    pub designators: Vec<DesignatorInfo>,
     /// The board's keepouts and its parts' (ryueda 7.C).
     pub keepouts: Vec<KeepoutInfo>,
+    /// The board's pours as filled (ryueda 7.D).
+    pub pours: Vec<super::pour::PourInfo>,
     /// The outline less its cutouts.
     pub outline: Shape,
     /// The outline's and cutouts' boundaries, zero width.
@@ -284,15 +304,46 @@ fn field_with(f: Option<&Field>, over: Option<&super::file::FieldPlace>) -> Opti
     Some(out)
 }
 
+/// A board object (ryueda 7.E): what one file, or one placed occurrence,
+/// adds to the board's shapes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Obj {
+    /// By occurrence reference (`s1/u1`).
+    Placement(String),
+    Track(crate::id::Id),
+    Via(crate::id::Id),
+    Hole(crate::id::Id),
+    Keepout(crate::id::Id),
+    Drawing(crate::id::Id),
+}
+
+/// What one object adds, in the order [`build`] adds it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjShapes {
+    pub layers: Vec<(String, String, Shape)>,
+    pub holes: Vec<HoleInfo>,
+    pub pads: Vec<PadInfo>,
+    pub tracks: Vec<TrackInfo>,
+    pub vias: Vec<ViaInfo>,
+    pub courtyards: Vec<CourtyardInfo>,
+    /// Its designators as drawn, shown ones only (#1095).
+    pub designators: Vec<DesignatorInfo>,
+    pub keepouts: Vec<KeepoutInfo>,
+    pub notices: Vec<Fault>,
+}
+
 /// What one placement adds.
-#[derive(Default)]
-struct One {
-    layers: Vec<(String, String, Shape)>,
-    holes: Vec<HoleInfo>,
-    pads: Vec<PadInfo>,
-    courtyards: Vec<CourtyardInfo>,
-    keepouts: Vec<KeepoutInfo>,
-    notices: Vec<Fault>,
+type One = ObjShapes;
+
+/// A board's objects' shapes (ryueda 7.E): each with the hash of what it
+/// was built from, and the objects in [`build`]'s order.
+#[derive(Clone, Debug, Default)]
+pub struct Pieces {
+    /// What every piece depends on: the board file, its preset and its
+    /// copper count. A different `base` reuses nothing.
+    pub base: [u8; 32],
+    pub order: Vec<Obj>,
+    pub by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)>,
 }
 
 fn unsupported(o: &Occ, why: &str) -> Fault {
@@ -398,14 +449,20 @@ fn one(
             number: p.number.clone(),
             pad: names[&id.to_string()].clone(),
             at,
-            rotation_mdeg: i64::from(
-                Mdeg::new(if flipped {
-                    i64::from(place.rot.get()) - p.rotation_mdeg
-                } else {
-                    p.rotation_mdeg + i64::from(place.rot.get())
-                })
-                .get(),
-            ),
+            // Both within a turn before they are combined: a file's pad
+            // rotation may be any i64 (7.F's review, round 3).
+            rotation_mdeg: {
+                let pad_rot = i64::from(Mdeg::new(p.rotation_mdeg).get());
+                let place_rot = i64::from(place.rot.get());
+                i64::from(
+                    Mdeg::new(if flipped {
+                        place_rot - pad_rot
+                    } else {
+                        pad_rot + place_rot
+                    })
+                    .get(),
+                )
+            },
             size: p.size,
             top,
             bottom,
@@ -413,6 +470,8 @@ fn one(
             net: p.number.as_ref().and_then(|n| o.nets.get(n)).cloned(),
             copper: copper.placed(&place, Polarity::Positive),
             mask,
+            connect: p.margins.zone_connect,
+            thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
         });
     }
     let refdes = o.label().to_owned();
@@ -446,16 +505,18 @@ fn one(
         note_missing(&mut out.notices, o, &s);
         put(&mut out, &sided(&g.layer, flipped), s);
     }
-    for (field, over, string) in [
+    for (field, over, string, designator) in [
         (
             f.fields.reference.as_ref(),
             fields.reference.as_ref(),
             refdes.as_str(),
+            true,
         ),
         (
             f.fields.value.as_ref(),
             fields.value.as_ref(),
             value.as_str(),
+            false,
         ),
     ] {
         let Some(fl) = field_with(field, over) else {
@@ -466,7 +527,16 @@ fn one(
         }
         if let Ok(s) = text::centred(string, fl.at, fl.rotation_mdeg, fl.size_nm, fl.thickness_nm) {
             note_missing(&mut out.notices, o, &s);
-            put(&mut out, &sided(&fl.layer, flipped), s);
+            let layer = sided(&fl.layer, flipped);
+            if designator && layer.starts_with("silk.") && !s.parts.is_empty() {
+                out.designators.push(DesignatorInfo {
+                    owner: owner.clone(),
+                    refdes: refdes.clone(),
+                    layer: layer.clone(),
+                    shape: s.placed(&place, Polarity::Positive),
+                });
+            }
+            put(&mut out, &layer, s);
         }
     }
     let court: Vec<&crate::footprint::Graphic> = f
@@ -513,6 +583,51 @@ pub(crate) fn part(
     (one.pads, one.courtyards.into_iter().next())
 }
 
+/// A footprint alone (ryueda 7.F), as a two-layer board draws it placed
+/// at the origin on top: its layers, pads, holes, courtyard and keepouts,
+/// for `footprint render` and the lint. Its reference reads `REF**` and
+/// its value its name, as KiCad shows a footprint on its own.
+pub fn footprint_alone(f: &Footprint) -> BoardShapes {
+    let o = Occ {
+        reference: "fp".into(),
+        refdes: Some("REF**".into()),
+        value: Some(f.name.clone()),
+        footprint_ref: None,
+        footprint: Some(f),
+        footprint_error: None,
+        nets: BTreeMap::new(),
+        dnp: false,
+    };
+    let place = Place {
+        at: Point::ORIGIN,
+        rot: Mdeg::new(0),
+        mirror: false,
+        scale: None,
+    };
+    let one = one(
+        "footprint",
+        &o,
+        f,
+        place,
+        preset::DEFAULT,
+        2,
+        &super::file::PartFields::default(),
+    );
+    let mut out = BoardShapes {
+        copper_layers: 2,
+        ..BoardShapes::default()
+    };
+    for (layer, owner, s) in one.layers {
+        out.layers.entry(layer).or_default().push((owner, s));
+    }
+    out.holes = one.holes;
+    out.pads = one.pads;
+    out.courtyards = one.courtyards;
+    out.keepouts = one.keepouts;
+    out.notices = one.notices;
+    out
+}
+
 fn note_missing(notices: &mut Vec<Fault>, o: &Occ, s: &Shape) {
     if !s.missing.is_empty() {
         notices.push(
@@ -532,6 +647,37 @@ fn note_missing(notices: &mut Vec<Fault>, o: &Occ, s: &Shape) {
 /// The board's shapes. A design that doesn't flatten refuses with its
 /// faults; a board file that doesn't read refuses with its error.
 pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
+    assemble(p, b, &pieces(p, b, None)?, &[])
+}
+
+/// A piece's hash: BLAKE3 over its inputs, each length-prefixed.
+fn hash_of(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"ryueda.board-piece.1");
+    for p in parts {
+        crate::design::piece(&mut h, p);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Anything serialisable, as JSON text, through one object-safe trait.
+mod erased {
+    pub trait Json {
+        fn json(&self) -> String;
+    }
+    impl<T: serde::Serialize> Json for T {
+        fn json(&self) -> String {
+            serde_json::to_string(self).unwrap_or_default()
+        }
+    }
+}
+
+/// The board file, its preset and its copper count: what every piece is
+/// built against.
+fn base_of<'a>(
+    p: &Project,
+    b: &'a BoardFiles,
+) -> Result<(&'a Board, std::sync::Arc<preset::Preset>, usize)> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let preset = preset::resolve(p, &file.preset).ok_or_else(|| {
         Error::new(
@@ -539,9 +685,42 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
             format!("preset {} isn't known", file.preset),
         )
     })?;
+    let n = super::stackup::copper_count(file);
+    Ok((file, preset, n))
+}
+
+/// A file is left out of the shapes when it has an error fault (`check`
+/// reports them).
+fn fine(faults: &[Fault]) -> bool {
+    faults.iter().all(|f| !f.is_error())
+}
+
+/// Each object's shapes, in [`build`]'s order. Objects whose inputs hash
+/// as they did in `prev` keep `prev`'s pieces (Task 4 of ryueda 7.E).
+pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Pieces> {
+    let (file, preset, n) = base_of(p, b)?;
     let (_, occs) = occ::occurrences(p, &file.design)?;
     let board = b.id.to_string();
-    let n = super::stackup::copper_count(file);
+    let json = |v: &dyn erased::Json| v.json();
+    let base = hash_of(&[
+        b"base",
+        json(file).as_bytes(),
+        json(&*preset).as_bytes(),
+        n.to_string().as_bytes(),
+        board.as_bytes(),
+    ]);
+    let prev = prev.filter(|p| p.base == base);
+    // What an object's hash says it was built from, and its old piece
+    // when that is unchanged.
+    let kept = |k: &Obj, h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
+        let (g, piece) = prev?.by.get(k)?;
+        (g == h).then(|| piece.clone())
+    };
+    let faults_of = |f: &[Fault]| -> String {
+        f.iter()
+            .map(|x| format!("{:?}{};", x.error.code, x.is_error()))
+            .collect()
+    };
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
         .iter()
         .filter_map(|o| {
@@ -558,11 +737,45 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
             ))
         })
         .collect();
-    let mut notices = Vec::new();
-    let parts: Vec<One> = placed
+    let mut out = Pieces {
+        base,
+        ..Pieces::default()
+    };
+    // Each object: its key, its hash, and its piece (kept or built).
+    let put = |out: &mut Pieces, k: Obj, h: [u8; 32], piece: std::sync::Arc<ObjShapes>| {
+        out.order.push(k.clone());
+        out.by.insert(k, (h, piece));
+    };
+    let mut footprints: BTreeMap<String, [u8; 32]> = BTreeMap::new();
+    let hashed: Vec<[u8; 32]> = placed
+        .iter()
+        .map(|(o, _, _)| {
+            let pl = &b.placements[&o.reference];
+            let fp = match (&o.footprint, &o.footprint_error) {
+                (Some(f), _) => *footprints
+                    .entry(o.footprint_ref.clone().unwrap_or_default())
+                    .or_insert_with(|| hash_of(&[json(*f).as_bytes()])),
+                (None, e) => hash_of(&[format!("{e:?}").as_bytes()]),
+            };
+            hash_of(&[
+                b"placement",
+                &base,
+                json(pl.item.as_ref().ok().unwrap()).as_bytes(),
+                &fp,
+                o.reference.as_bytes(),
+                format!("{:?}{:?}{:?}{}", o.refdes, o.value, o.nets, o.dnp).as_bytes(),
+                o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
+            ])
+        })
+        .collect();
+    let parts: Vec<std::sync::Arc<One>> = placed
         .par_iter()
-        .map(
-            |(o, place, fields)| match (&o.footprint, &o.footprint_error) {
+        .zip(&hashed)
+        .map(|((o, place, fields), h)| {
+            if let Some(piece) = kept(&Obj::Placement(o.reference.clone()), h) {
+                return piece;
+            }
+            std::sync::Arc::new(match (&o.footprint, &o.footprint_error) {
                 (Some(f), _) => one(&board, o, f, *place, &preset, n, fields),
                 (None, e) => One {
                     notices: vec![unsupported(
@@ -576,26 +789,16 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
                     )],
                     ..One::default()
                 },
-            },
-        )
+            })
+        })
         .collect();
-    let mut out = BoardShapes {
-        copper_layers: n,
-        ..BoardShapes::default()
-    };
-    for one in parts {
-        for (layer, owner, s) in one.layers {
-            out.layers.entry(layer).or_default().push((owner, s));
-        }
-        out.holes.extend(one.holes);
-        out.pads.extend(one.pads);
-        out.courtyards.extend(one.courtyards);
-        out.keepouts.extend(one.keepouts);
-        notices.extend(one.notices);
+    for (((o, _, _), one), h) in placed.iter().zip(parts).zip(hashed) {
+        put(&mut out, Obj::Placement(o.reference.clone()), h, one);
     }
-    // The routes; files with an error fault are left out (`check`
-    // reports them).
-    let fine = |faults: &[Fault]| faults.iter().all(|f| !f.is_error());
+    // A file's object: its hash over its kind, its file and its faults.
+    let file_hash = |kind: &[u8], j: String, f: &[Fault]| {
+        hash_of(&[kind, &base, j.as_bytes(), faults_of(f).as_bytes()])
+    };
     for (tid, t) in &b.tracks {
         let (Ok(track), true) = (&t.item, fine(&t.faults)) else {
             continue;
@@ -603,18 +806,33 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
         if track.layer.index(n).is_none() {
             continue;
         }
+        let h = file_hash(b"track", json(track), &t.faults);
+        if let Some(piece) = kept(&Obj::Track(tid.clone()), &h) {
+            put(&mut out, Obj::Track(tid.clone()), h, piece);
+            continue;
+        }
         let shape = track_shape(track);
-        out.layers
-            .entry(track.layer.name())
-            .or_default()
-            .push((format!("{board}:track/{tid}"), shape.clone()));
-        out.tracks.push(TrackInfo {
-            id: tid.clone(),
-            net: track.net.clone(),
-            layer: track.layer,
-            width_nm: track.width_nm,
-            shape,
-        });
+        let piece = ObjShapes {
+            layers: vec![(
+                track.layer.name(),
+                format!("{board}:track/{tid}"),
+                shape.clone(),
+            )],
+            tracks: vec![TrackInfo {
+                id: tid.clone(),
+                net: track.net.clone(),
+                layer: track.layer,
+                width_nm: track.width_nm,
+                shape,
+            }],
+            ..ObjShapes::default()
+        };
+        put(
+            &mut out,
+            Obj::Track(tid.clone()),
+            h,
+            std::sync::Arc::new(piece),
+        );
     }
     for (vid, v) in &b.vias {
         let (Ok(via), true) = (&v.item, fine(&v.faults)) else {
@@ -623,15 +841,20 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
         let Some((from, to)) = via.span(n) else {
             continue;
         };
+        let h = file_hash(b"via", json(via), &v.faults);
+        if let Some(piece) = kept(&Obj::Via(vid.clone()), &h) {
+            put(&mut out, Obj::Via(vid.clone()), h, piece);
+            continue;
+        }
         let at = Point::new(via.at[0], via.at[1]);
         let shape = disc(at, via.diameter_nm);
+        let mut piece = ObjShapes::default();
         for layer in &super::stackup::names(n)[from..=to] {
-            out.layers
-                .entry(layer.clone())
-                .or_default()
-                .push((format!("{board}:via/{vid}"), shape.clone()));
+            piece
+                .layers
+                .push((layer.clone(), format!("{board}:via/{vid}"), shape.clone()));
         }
-        out.holes.push(HoleInfo {
+        piece.holes.push(HoleInfo {
             owner: format!("{board}:via/{vid}"),
             shape: HoleShape::Round {
                 at,
@@ -641,7 +864,7 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
             of: HoleOf::Via(vid.clone()),
             span: (from, to),
         });
-        out.vias.push(ViaInfo {
+        piece.vias.push(ViaInfo {
             id: vid.clone(),
             from,
             to,
@@ -651,21 +874,41 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
             diameter_nm: via.diameter_nm,
             shape,
         });
+        put(
+            &mut out,
+            Obj::Via(vid.clone()),
+            h,
+            std::sync::Arc::new(piece),
+        );
     }
     for (hid, h) in &b.holes {
         let (Ok(hole), true) = (&h.item, fine(&h.faults)) else {
             continue;
         };
-        out.holes.push(HoleInfo {
-            owner: format!("{board}:hole/{hid}"),
-            shape: HoleShape::Round {
-                at: Point::new(hole.at[0], hole.at[1]),
-                d: hole.drill_nm,
-            },
-            plated: false,
-            of: HoleOf::Hole(hid.clone()),
-            span: (0, n - 1),
-        });
+        let hh = file_hash(b"hole", json(hole), &h.faults);
+        if let Some(piece) = kept(&Obj::Hole(hid.clone()), &hh) {
+            put(&mut out, Obj::Hole(hid.clone()), hh, piece);
+            continue;
+        }
+        let piece = ObjShapes {
+            holes: vec![HoleInfo {
+                owner: format!("{board}:hole/{hid}"),
+                shape: HoleShape::Round {
+                    at: Point::new(hole.at[0], hole.at[1]),
+                    d: hole.drill_nm,
+                },
+                plated: false,
+                of: HoleOf::Hole(hid.clone()),
+                span: (0, n - 1),
+            }],
+            ..ObjShapes::default()
+        };
+        put(
+            &mut out,
+            Obj::Hole(hid.clone()),
+            hh,
+            std::sync::Arc::new(piece),
+        );
     }
     for (kid, k) in &b.keepouts {
         let (Ok(ko), true) = (&k.item, fine(&k.faults)) else {
@@ -674,23 +917,43 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
         let Ok(c) = super::outline::contour(&ko.contour) else {
             continue;
         };
-        out.keepouts.push(KeepoutInfo {
-            reference: format!("{board}:keepout/{kid}"),
-            part: None,
-            layers: ko.indices(n),
-            keeps: ko.keeps.clone(),
-            shape: Shape::regions(Polarity::Positive, [Region::solid(super::outline::ccw(c))]),
-        });
+        let h = file_hash(b"keepout", json(ko), &k.faults);
+        if let Some(piece) = kept(&Obj::Keepout(kid.clone()), &h) {
+            put(&mut out, Obj::Keepout(kid.clone()), h, piece);
+            continue;
+        }
+        let piece = ObjShapes {
+            keepouts: vec![KeepoutInfo {
+                reference: format!("{board}:keepout/{kid}"),
+                part: None,
+                layers: ko.indices(n),
+                keeps: ko.keeps.clone(),
+                shape: Shape::regions(Polarity::Positive, [Region::solid(super::outline::ccw(c))]),
+            }],
+            ..ObjShapes::default()
+        };
+        put(
+            &mut out,
+            Obj::Keepout(kid.clone()),
+            h,
+            std::sync::Arc::new(piece),
+        );
     }
     for (did, d) in &b.drawings {
         let (Ok(g), true) = (&d.item, fine(&d.faults)) else {
             continue;
         };
+        let h = file_hash(b"drawing", json(g), &d.faults);
+        if let Some(piece) = kept(&Obj::Drawing(did.clone()), &h) {
+            put(&mut out, Obj::Drawing(did.clone()), h, piece);
+            continue;
+        }
         let Some((shape, missing)) = super::drawing::shape(g) else {
             continue;
         };
+        let mut piece = ObjShapes::default();
         if !missing.is_empty() {
-            notices.push(
+            piece.notices.push(
                 Fault::warning(
                     Code::BoardTextMissingGlyph,
                     format!(
@@ -701,10 +964,77 @@ pub fn build(p: &Project, b: &BoardFiles) -> Result<BoardShapes> {
                 .with("drawing", did.as_str()),
             );
         }
-        out.layers
-            .entry(g.layer.clone())
-            .or_default()
-            .push((format!("{board}:drawing/{did}"), shape));
+        piece
+            .layers
+            .push((g.layer.clone(), format!("{board}:drawing/{did}"), shape));
+        put(
+            &mut out,
+            Obj::Drawing(did.clone()),
+            h,
+            std::sync::Arc::new(piece),
+        );
+    }
+    Ok(out)
+}
+
+/// The board's shapes from its pieces, in their order, then its pours
+/// filled over them (`prev_pours`, the last fills, for Task 17's reuse)
+/// and its outline.
+pub fn assemble(
+    p: &Project,
+    b: &BoardFiles,
+    ps: &Pieces,
+    prev_pours: &[super::pour::PourInfo],
+) -> Result<BoardShapes> {
+    let (file, preset, n) = base_of(p, b)?;
+    let board = b.id.to_string();
+    let mut out = BoardShapes {
+        copper_layers: n,
+        ..BoardShapes::default()
+    };
+    let mut notices = Vec::new();
+    let concat = crate::profile::stage("assemble.concat");
+    for k in &ps.order {
+        let piece = &ps.by[k].1;
+        for (layer, owner, s) in &piece.layers {
+            out.layers
+                .entry(layer.clone())
+                .or_default()
+                .push((owner.clone(), s.clone()));
+        }
+        out.holes.extend(piece.holes.iter().cloned());
+        out.pads.extend(piece.pads.iter().cloned());
+        out.tracks.extend(piece.tracks.iter().cloned());
+        out.vias.extend(piece.vias.iter().cloned());
+        out.courtyards.extend(piece.courtyards.iter().cloned());
+        out.designators.extend(piece.designators.iter().cloned());
+        out.keepouts.extend(piece.keepouts.iter().cloned());
+        notices.extend(piece.notices.iter().cloned());
+    }
+    drop(concat);
+    if !b.pours.is_empty() {
+        let pours: Vec<(crate::id::Id, super::pour::Pour)> = b
+            .pours
+            .iter()
+            .filter(|(_, l)| fine(&l.faults))
+            .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.clone())))
+            .collect();
+        let (region, edges) = outline(file);
+        out.outline = region;
+        out.edges = edges;
+        let rules = super::rules::of(p, b)?;
+        let stage = crate::profile::stage("assemble.pours");
+        out.pours = super::pour::fill_all(&pours, &out, &rules, &preset, prev_pours);
+        drop(stage);
+        for f in &out.pours {
+            let name = &super::stackup::names(n)[f.layer];
+            for r in &f.regions {
+                out.layers
+                    .entry(name.clone())
+                    .or_default()
+                    .push((format!("{board}:pour/{}", f.id), r.clone()));
+            }
+        }
     }
     let (region, edges) = outline(file);
     out.outline = region;
@@ -745,6 +1075,7 @@ pub fn pads_json(s: &BoardShapes) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::Arc;
 
     /// The netlist fixture with a board placing every occurrence on a
     /// 5 mm grid.
@@ -1033,6 +1364,61 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_board_is_its_pieces_assembled() {
+        for (_d, p, id) in [placed(), placed_on(4, &[])] {
+            let b = &p.boards[&id];
+            let ps = pieces(&p, b, None).unwrap();
+            assert!(ps.order.iter().any(|k| matches!(k, Obj::Placement(_))));
+            assert_eq!(ps.order.len(), ps.by.len());
+            assert_eq!(
+                format!("{:?}", assemble(&p, b, &ps, &[]).unwrap()),
+                format!("{:?}", build(&p, b).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn unchanged_objects_reuse_their_pieces() {
+        let (_d, p, id) = placed();
+        let b = &p.boards[&id];
+        let first = pieces(&p, b, None).unwrap();
+        let again = pieces(&p, b, Some(&first)).unwrap();
+        for (k, (h, piece)) in &again.by {
+            assert!(Arc::ptr_eq(piece, &first.by[k].1), "{k:?} built again");
+            assert_eq!(h, &first.by[k].0);
+        }
+        // One placement moved: only its piece is new.
+        let o = first
+            .order
+            .iter()
+            .find_map(|k| match k {
+                Obj::Placement(r) => Some(r.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let path = format!(
+            "boards/b/placements/{}.json",
+            super::super::file::placement_name(&o)
+        );
+        let text =
+            r#"{"at":[1000000,1000000],"format":1,"kind":"ryueda.placement","rotation_mdeg":0}"#;
+        let (_d2, p2, _) = placed_with(&[(path, text.into())]);
+        let b2 = &p2.boards[&id];
+        let moved = pieces(&p2, b2, Some(&first)).unwrap();
+        let fresh: Vec<&Obj> = moved
+            .by
+            .iter()
+            .filter(|(k, (_, pc))| !Arc::ptr_eq(pc, &first.by[*k].1))
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(fresh, vec![&Obj::Placement(o)]);
+        assert_eq!(
+            format!("{:?}", assemble(&p2, b2, &moved, &[]).unwrap()),
+            format!("{:?}", build(&p2, b2).unwrap())
+        );
+    }
+
+    #[test]
     fn a_placements_field_places_override_the_footprints() {
         let (_d, p0, id) = placed();
         let design = crate::netlist::one_design(&p0, None).unwrap();
@@ -1143,5 +1529,122 @@ pub(crate) mod tests {
                 .iter()
                 .any(|n| n.error.code == Code::BoardFootprintUnsupported)
         );
+    }
+
+    #[test]
+    fn pads_carry_their_own_pour_connections() {
+        use crate::footprint::{Thermal, ZoneConnect};
+        let (_dir, mut p, id) = placed();
+        for lib in p.libraries.values_mut().flatten() {
+            for f in lib.footprints.values_mut() {
+                if let Ok(f) = f.item.as_mut() {
+                    let mut pads = f.pads.values_mut();
+                    if let Some(a) = pads.next() {
+                        a.margins.zone_connect = Some(ZoneConnect::Solid);
+                    }
+                    if let Some(b) = pads.next() {
+                        b.thermal = Some(Thermal {
+                            spoke_nm: 300_000,
+                            gap_nm: 400_000,
+                            angle_mdeg: None,
+                        });
+                    }
+                }
+            }
+        }
+        let s = build(&p, &p.boards[&id]).unwrap();
+        assert!(s.pads.iter().any(|x| x.connect == Some(ZoneConnect::Solid)));
+        assert!(s.pads.iter().any(|x| x.thermal == Some((400_000, 300_000))));
+    }
+
+    #[test]
+    fn a_whole_pour_fills_its_layer() {
+        let (_d, p0, id) = placed();
+        let net = a_net(&p0);
+        let pour = super::super::pour::Pour::whole(&net, super::super::file::CopperLayer::Top);
+        let text = crate::doc::to_string(&pour, super::super::file::POUR_KIND, 1);
+        let (_d, p, _) = placed_with(&[("boards/b/pours/p1.json".into(), text)]);
+        let s = build(&p, &p.boards[&id]).unwrap();
+        assert_eq!(s.pours.len(), 1);
+        assert!(!s.pours[0].regions.is_empty());
+        assert!(
+            s.layers["copper.top"]
+                .iter()
+                .any(|(owner, _)| owner == "b:pour/p1")
+        );
+        let built = super::super::layout::build("b", &s);
+        let items: Vec<_> = built
+            .layout
+            .items
+            .iter()
+            .filter(|(k, _)| matches!(k, super::super::layout::Key::Pour { id, .. } if id == "p1"))
+            .collect();
+        assert_eq!(items.len(), s.pours[0].regions.len());
+        assert!(
+            items
+                .iter()
+                .all(|(_, it)| it.net.as_deref() == Some(net.as_str()))
+        );
+    }
+    #[test]
+    fn a_footprint_alone_is_drawn_as_a_board_draws_it() {
+        let f = crate::footprint::tests::r0402();
+        let s = footprint_alone(&f);
+        assert_eq!(s.n(), 2);
+        assert_eq!(s.pads.len(), 2);
+        assert_eq!(s.pads[0].reference, "footprint:REF**/1");
+        assert!(s.layers["copper.top"].len() == 2 && s.layers.contains_key("courtyard.top"));
+        assert_eq!(s.courtyards.len(), 1);
+        assert!(s.notices.is_empty(), "{:?}", s.notices);
+    }
+
+    /// A pad's rotation at either end of the range, which a footprint's
+    /// check refuses but a file may still hold, is reduced before a board
+    /// adds its placement's (7.F's review, round 3).
+    #[test]
+    fn a_pad_rotation_at_the_ends_of_the_range_is_placed_safely() {
+        for (r, mirror, place_rot) in [(i64::MIN, true, 0), (i64::MAX, false, 90_000)] {
+            let mut f = crate::footprint::tests::r0402();
+            f.pads
+                .get_mut(&crate::id::Id::parse("p1", "pad").unwrap())
+                .unwrap()
+                .rotation_mdeg = r;
+            let o = Occ {
+                reference: "u1".into(),
+                refdes: Some("U1".into()),
+                value: None,
+                footprint_ref: None,
+                footprint: Some(&f),
+                footprint_error: None,
+                nets: BTreeMap::new(),
+                dnp: false,
+            };
+            let place = Place {
+                at: Point::ORIGIN,
+                rot: Mdeg::new(place_rot),
+                mirror,
+                scale: None,
+            };
+            let one = one(
+                "b",
+                &o,
+                &f,
+                place,
+                preset::DEFAULT,
+                2,
+                &super::super::file::PartFields::default(),
+            );
+            let pad = one.pads.iter().find(|p| p.pad == "1").unwrap();
+            let reduced = i64::from(Mdeg::new(r).get());
+            let expect = i64::from(
+                Mdeg::new(if mirror {
+                    place_rot - reduced
+                } else {
+                    reduced + place_rot
+                })
+                .get(),
+            );
+            assert_eq!(pad.rotation_mdeg, expect, "{r}");
+        }
     }
 }

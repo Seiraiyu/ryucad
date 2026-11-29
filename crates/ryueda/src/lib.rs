@@ -25,6 +25,7 @@ pub mod cascade;
 pub mod clash;
 pub mod client;
 pub mod compare;
+pub mod config;
 pub mod conn;
 pub mod coord;
 pub mod daemon;
@@ -38,6 +39,8 @@ pub mod edit;
 pub mod erc;
 pub mod fault;
 pub mod footprint;
+pub mod fpedit;
+pub mod fplint;
 pub mod git;
 pub mod kicad;
 pub mod libcmd;
@@ -56,6 +59,7 @@ pub mod parts;
 pub mod pdf;
 pub mod pdm;
 pub mod pin;
+pub mod profile;
 pub mod project;
 pub mod props;
 pub mod proto;
@@ -107,6 +111,25 @@ impl ryu_session::Product for Eda {
         }
     }
 }
+
+/// Every preference `ryueda config` knows, in the order `get` lists them
+/// (#1077): the keys [`Schema::accepts`](ryu_session::prefs::Schema::accepts)
+/// takes.
+pub const PREFERENCE_KEYS: &[&str] = &[
+    "daemon.poll_ms",
+    "parts.max_age",
+    "pdm.dependents",
+    "review.url",
+    "ui.theme",
+    "ui.style",
+    "ui.contrast",
+    "ui.notify",
+    "ui.layout",
+    "ui.keys",
+    "app.window",
+    "ui.flash_changes",
+    "ui.follow_shows",
+];
 
 impl ryu_session::prefs::Schema for Eda {
     const CONFIG_DIR_VAR: &'static str = "RYUEDA_CONFIG_DIR";

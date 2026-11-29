@@ -392,6 +392,7 @@ class Code(str, Enum):
     DRC_EDGE_CLEARANCE = "drc_edge_clearance"
     DRC_COURTYARD_OVERLAP = "drc_courtyard_overlap"
     DRC_COURTYARD_OPEN = "drc_courtyard_open"
+    SILK_REF_OVERLAP = "silk_ref_overlap"
     BOARD_STACKUP_INVALID = "board_stackup_invalid"
     BOARD_LAYER_NOT_FOUND = "board_layer_not_found"
     DRC_VIA_SPAN = "drc_via_span"
@@ -407,6 +408,13 @@ class Code(str, Enum):
     PLACEMENT_NO_ROOM = "placement_no_room"
     DRC_KEEPOUT = "drc_keepout"
     BOARD_CONTOUR_INVALID = "board_contour_invalid"
+    POUR_EMPTY = "pour_empty"
+    POUR_THERMAL_STARVED = "pour_thermal_starved"
+    FOOTPRINT_PADS_OVERLAP = "footprint_pads_overlap"
+    FOOTPRINT_PAD_NUMBER_REPEATED = "footprint_pad_number_repeated"
+    FOOTPRINT_COURTYARD_OPEN = "footprint_courtyard_open"
+    FOOTPRINT_NO_REFERENCE = "footprint_no_reference"
+    FOOTPRINT_PAD_UNMAPPED = "footprint_pad_unmapped"
     DRC_FAILED = "drc_failed"
     ITEM_NOT_FOUND = "item_not_found"
     ITEM_CLASS_UNKNOWN = "item_class_unknown"
@@ -823,6 +831,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_EDGE_CLEARANCE: 1,
     Code.DRC_COURTYARD_OVERLAP: 1,
     Code.DRC_COURTYARD_OPEN: 1,
+    Code.SILK_REF_OVERLAP: 1,
     Code.BOARD_STACKUP_INVALID: 1,
     Code.BOARD_LAYER_NOT_FOUND: 1,
     Code.DRC_VIA_SPAN: 1,
@@ -838,6 +847,13 @@ EXIT: dict[Code, int] = {
     Code.PLACEMENT_NO_ROOM: 1,
     Code.DRC_KEEPOUT: 1,
     Code.BOARD_CONTOUR_INVALID: 1,
+    Code.POUR_EMPTY: 1,
+    Code.POUR_THERMAL_STARVED: 1,
+    Code.FOOTPRINT_PADS_OVERLAP: 1,
+    Code.FOOTPRINT_PAD_NUMBER_REPEATED: 1,
+    Code.FOOTPRINT_COURTYARD_OPEN: 1,
+    Code.FOOTPRINT_NO_REFERENCE: 1,
+    Code.FOOTPRINT_PAD_UNMAPPED: 1,
     Code.DRC_FAILED: 1,
     Code.ITEM_NOT_FOUND: 1,
     Code.ITEM_CLASS_UNKNOWN: 1,

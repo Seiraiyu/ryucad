@@ -74,6 +74,8 @@ impl BoardShapes {
             inner: false,
             net: net.map(Into::into),
             mask: [Some(copper.clone()), None],
+            connect: None,
+            thermal: None,
             copper,
         });
         self
@@ -103,6 +105,8 @@ impl BoardShapes {
             inner: true,
             net: net.map(Into::into),
             mask: [Some(copper.clone()), Some(copper.clone())],
+            connect: None,
+            thermal: None,
             copper,
         });
         self.holes.push(HoleInfo {
@@ -234,6 +238,19 @@ impl BoardShapes {
             shape: rect(Point::new(at.0, at.1), size.0, size.1),
             open,
             bottom: false,
+        });
+        self
+    }
+
+    /// A part's designator `refdes`, 1 mm high, centred on `at`, on
+    /// `layer` (`silk.top` or `silk.bottom`).
+    pub fn designator(&mut self, refdes: &str, at: (i64, i64), layer: &str) -> &mut Self {
+        let shape = super::text::centred(refdes, [at.0, at.1], 0, [MM, MM], 150 * UM).unwrap();
+        self.designators.push(super::shapes::DesignatorInfo {
+            owner: format!("b:{refdes}"),
+            refdes: refdes.into(),
+            layer: layer.into(),
+            shape,
         });
         self
     }

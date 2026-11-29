@@ -629,8 +629,13 @@ impl Project {
         let lint = src.read(LINT)?;
         let parts = src.read(PARTS)?;
         let style = src.read(STYLE)?;
+        let stage = crate::profile::stage("load.design");
         let mut conn = design::load(src)?;
+        drop(stage);
+        let stage = crate::profile::stage("load.boards");
         let (boards, mut board_faults) = crate::board::load::load(src)?;
+        drop(stage);
+        let _stage = crate::profile::stage("load.rest");
         let (presets, preset_faults) = crate::board::preset::load(src)?;
         board_faults.extend(preset_faults);
         let mut h = blake3::Hasher::new();
@@ -924,12 +929,23 @@ impl Project {
                     board_faults.push(f.with("path", &path));
                 }
             }
+            if let Ok(board) = &b.board.item
+                && let Some(preset) = crate::board::preset::resolve(&p, &board.preset)
+            {
+                for (pid, pour) in &b.pours {
+                    let Ok(pour) = &pour.item else { continue };
+                    let path = crate::board::file::route_path(id, crate::board::file::POURS, pid);
+                    for f in crate::board::pour::floors(pour, &preset) {
+                        board_faults.push(f.with("path", &path));
+                    }
+                }
+            }
             // Route nets against the design's flattened nets: only for
             // boards with routes, and only when the design flattens (its
             // own faults say why when it doesn't).
             if let Ok(board) = &b.board.item
                 && p.conn.designs.contains_key(&board.design)
-                && (!b.tracks.is_empty() || !b.vias.is_empty())
+                && (!b.tracks.is_empty() || !b.vias.is_empty() || !b.pours.is_empty())
                 && let Ok(n) = crate::netlist::flatten(&p, &board.design)
             {
                 let nets: std::collections::BTreeSet<String> = n
@@ -945,6 +961,9 @@ impl Project {
                     })
                     .chain(b.vias.iter().filter_map(|(i, v)| {
                         Some((crate::board::VIAS, i, &v.item.as_ref().ok()?.net))
+                    }))
+                    .chain(b.pours.iter().filter_map(|(i, p)| {
+                        Some((crate::board::file::POURS, i, &p.item.as_ref().ok()?.net))
                     }));
                 for (folder, rid, net) in routes {
                     if !nets.contains(net) {

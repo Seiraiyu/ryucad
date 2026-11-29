@@ -790,3 +790,64 @@ Design 919, plan 23.C (#658).
   - The order is greedy: a unit kept might have gone in another order, and the design forbids searching orders.
   - A unit that refuses costs about what its set's refusal did (23.B), so a body's partial delete costs roughly its refused sets plus its refused units, each up to a gap.
   - Where a body's sets refuse alone, as FTC 07's do, no order of units helps: the refusal is the growth's (#652).
+
+## SolidWorks parity: the verdict (decided in ryukei phase 23.D)
+
+Design 919, plan 23.D (phase 6; #652, #658). The owner's direction (2026-11-18) was "go for SW parity and call it good". The bars, from 23.A to 23.D:
+
+| Bar (design 919) | SolidWorks 2026 | Result |
+|---|---|---|
+| CTC 02 with PMI #295, one operation | deleted, 3 faces | **Unmet** (23.A): the release is asked and built, and the delete still refuses `GapNotHealed`; moved to ryukei 24 |
+| One-operation refusals inside 10 s | 0.1–2 s | **Unmet** (23.B, the owner's choice): `GAP` = `1 << 26` keeps main's answers and times, 26.5 to 55.5 s on cox-worker-2 |
+| Partial, FTC 07 rd | 75 of 101 faces | **Unmet** (23.C): 32 |
+| Partial, FTC 10 rb | 90 of 94 | **Unmet**: 28 |
+| Partial, STC 10 #3044 | 104 of 108 | **Unmet**: 38 |
+| Partial, FTC 07 AP242 #13541 | 68 of 101 | **Unmet**: 0 |
+| Partial results valid | every one valid | **Met**: one valid solid each, every kept face under its name, every cause typed |
+| Partial, time inside 120 s | – | **Unmet**: hours on cox-worker-4; the strict run was skipped, since the bar is unmet by hours (the coxswain) |
+| No delete changed, goldens, work figures, property suites, fuzzing | – | **Met** in 23.A, 23.B, 23.C and 23.D |
+| ryucad's `delete_blend` with `partial` | – | **Met** (23.D; `ryucad-direct-editing.md`) |
+
+- **The reading** (census VIII, #658's issuecomment-7110808604):
+  - In every NIST body, every unit kept refuses when grown on its own, as the set holding it does, mostly `Uncertain` near the gap at 10 to 67 M units each.
+  - No unit was tried again, because nothing built after a refusal.
+  - So the limit is the re-trim's growth on these bodies (#652's family), not the order of deletes. Phases 16 to 23 each moved a failure rather than removing the family.
+- **The verdict** (the owner, 2026-11-24, question 1279 on plan 981): **accept this level.** #652 and #658 are closed with the measured shortfall and every kept unit's cause on record. No new stage follows from them. CTC 02 with PMI's one operation continues in ryukei 24, which design 919's verdict doesn't close.
+
+## The closures read (decided in ryukei phase 24.A)
+
+Design 990, plan 24.A (issue #1119). No kernel behaviour changed: this plan measured.
+
+- **Census IX** (cox-worker-2, AMD Ryzen 7 9700X, 2026-11-25, main `4b32eee3f`, release, one thread; #1119's issuecomment-7234610200). NIST CTC 02 with PMI #295's failing set, rung 3 `Retry`:
+  - **Room(2)** (121 pins): `Ambiguous` at piece 454 of pinned cylinder `e153cd0e`. Two closures, the whole search done in 44 tries. They disagree on pieces 454 (`e153cd0e`, the pin, inside its old face), 490 (plane `06252748`, grown), 511 (plane `ad25abb3`, grown) and 517 (plane `1294043e`, inside its old face). Closure 0 keeps 490 and 511; closure 1 keeps 454 and 517.
+  - **Released** (23.A, 120 pins): `Ambiguous` at piece 491 of working plane `06252748`. Two closures in 30 tries, disagreeing on 491, 513 (`ad25abb3`), 520 (`e153cd0e`, released, inside its old face) and 528 (`1294043e`): the same two shells.
+  - The two earlier builds of the rung (no adjust, Room(1)) now fail `RegionTooSmall` at `1294043e` (census VIII read `Clipped`): 22.A's dropped-face guard answers first.
+  - **Forced and built:** every closure of either walk gets past the walk and is then refused `ToleranceTooLarge` (2.83e-4 m) at the closed edge `2d33569a` and its vertex `96b48134`. That edge lies between the 450 mm working plane `06252748` and NURBS `f0fefb8d`, 0.24 m from the blends. The re-trim intersects the plane with the NURBS again there and needs four times the input's tolerance (6.9e-5 m, the input's largest). The cause is the same in every closure. With that check skipped (census only), every closure builds 484 faces, one shell, and passes `check` and `check_intersections`, with no mesh fault.
+  - **In the part's terms:** the two closures are nearly one solid. Their volumes differ by 5.4e-15 m³ while `e153cd0e` and `ad25abb3` trade 0.97 mm²: a sliver about 6 nm thick, where the grown plane `ad25abb3` runs within tolerance of the cylinder. Closure 0 closes the gap with the two grown planes and trims the cylinder to 16.383 mm². Closure 1 keeps the cylinder as it was (17.351 mm², every digit) and closes with it and plane `1294043e`; `ad25abb3` grows to 30.733 mm² rather than 31.700. Mass's volume bound (1.5e-3 m³, widened by the 2.8e-4 edge) can't tell them apart; face areas can.
+- **The walk with the pins whole** (design 990's rule, as a hook): at the Room(2) walk it adds the pin's 2 pieces and closes on closure 1. The build is then refused at `2d33569a` as above, and the delete answers `GapNotHealed` (13.3 s, 25,423,196 units). Past that check it is closure 1's body to the last digit (484 faces, volume 0.047101289087887105 m³).
+- **SolidWorks 2026: not taken.** The brief (Delete Face → Delete and Patch on the three blends, with the four faces' areas before and after) went to four sessions, one on seiraiyu1 and three on seiraiyu2. None could reach SolidWorks through the solidworks-mcp and CADapter COM servers. The owner then skipped the reference (2026-11-28: "I don't think this is an issue any more"), and no data file is committed. So parity is shown by validity, not by SolidWorks' solid. If the run is ever made, `e153cd0e`'s area after the delete tells the closures apart (17.3511 mm² in closure 1, 16.3825 mm² in closure 0).
+- **What else the rule would move** (14 ambiguous narrowed walks across ryukei's tweak suites, `edit_props`, both corpora and ryucad's `direct_edits`): only CTC 02's two walks have closures at all. Every other `Ambiguous` walk is an edge the seeds over-use, with no closure to choose. Three others lie at pins: the `released_pin` twin (`4c241197`), FTC 10 AP242 #17967 (`4ce243c4`, `a1bfdf45`) and STC 10 #3044 (`672562b3`). Whole pins closes none of them. Applied everywhere, it changes no test, no body's answer and no face count: 7 committed and 18 pinned bodies deleted as on main, `edit_props` 40 of 78.
+- **The verdict** (census IX, 2026-11-28, given to the coxswain): **case 2 of design 990, with a local cause after the walk for 24.B.** The whole-pin walk closes on the closure that keeps the pin whole, and that body checks clean once the cap's local cause is set aside. The `ToleranceTooLarge` at `2d33569a` is the same whatever the closure and lies 0.24 m from the gap, so it is not case 3 (Task 9's note). No SolidWorks reference was taken. 24.B lands whole pins on its premise, and it must also build `06252748`'s far loop with `f0fefb8d` within the 1e-4 m cap, or CTC 02 still refuses.
+- **The cuts.** `tests/data/nist_ctc_02_closures_room2.arr` and `nist_ctc_02_closures_released.arr`: each walk's arrangement, with its pinned faces (`pins`) and the closures the census read (`closure`), in `nist_ftc_10_slit.arr`'s format.
+- **Testing.** `seeds`' `a_cut_carries_its_pins_and_closures` (the reader and `is_closure`, a test-only check by counting), `ctc_02s_room_walk_closes_two_ways_at_its_pin` and `ctc_02s_released_walk_closes_by_two_planes_or_the_cylinder_and_a_third`. All run in debug CI.
+- **Limits.** The hooks that listed and forced closures, and skipped the tolerance check, are not committed (`~/census-24a/hooks.patch` on cox-worker-2). The committed code still stops at two closures and lists none. Whole pins alone doesn't make CTC 02 build: 24.B also needs the far loop of `06252748` built within the cap.
+
+## Whole pins (decided in ryukei phase 24.B)
+
+Design 990, plan 24.B (#1119). CTC 02 with PMI #295 still refuses: its last cause is a held seam past the tolerance cap (census X, below), which needs a rule design 990 doesn't have. That rule is with the owner.
+
+- **The rule.** In a narrowed build, a walk still `Ambiguous` after every seed set and the seed retry, and lying at pins (`pins_at`, 23.A's reading), walks once more with every piece of those pins seeded, on each seed set in order (`seeds::walk_whole`). The first walk that closes, or a halt, answers. One that fails again leaves the first failure, and the build asks a release as before. A try that already holds every piece of the pins is skipped without walking. Released faces are working faces and are never held whole, and a released build doesn't run the rule at all: still `Ambiguous`, it refuses as before (design 990, Decision 8; `holds_pins_whole`). A first build has no pins, so the rule never runs there either.
+- **Why it holds.** Seeding removes choices and adds none, so the closure is one the walk could have found anyway. Between two closed shells, it keeps the one where a face that touches no change is unchanged.
+- **CTC 02 #295's Room(2) walk** (rung 3 `Retry`, 121 pins) now closes with pin `e153cd0e` whole, on census IX's closure 1. The build is then refused `ToleranceTooLarge` at `2d33569a`, and the delete answers `GapNotHealed`, as on main.
+- **Census X** (cox-worker-2, 2026-11-28, main `732108e54`, the whole-pin Room(2) build; `~/census-24a/census-x.md`). `2d33569a` is the closed edge where plane `06252748` (working) meets NURBS `f0fefb8d` (pinned), 0.24 m from the blends:
+  - It is **tangent** (`classify::tangent` is `Ok(true)`). Both faces are still and both ends stay, so it is **already a held seam** (design 642).
+  - `known_seam` meets the pair along it at **2.83e-4**: certifying the edge's curve and pcurves, which `SEAM_SLACK` allows up to 10 × the edge's 6.9e-5, reaches that bound. That is past the 1e-4 cap.
+  - Traced fresh, the same pair meets in two tangent stretches at **1e-6**.
+  - So plan 24.B's rule A (hold an unheld transversal edge) doesn't apply. By its stop rule, no cap rule landed. The owner was asked (2026-11-28) to choose: trace held seams past the cap once, only where a build is refused (keeps every body's bits); tighten `known_seam`'s certification (moves bits wherever held seams are met); or stop. The answer comes as a new plan or a revision of design 990.
+- **Nothing else moves.** On the branch, the 7 committed and 18 pinned bodies delete to main's face counts. Every refusal is main's, linkrods past the deadline as on main. `edit_props` builds 40 of 78, every line as on main. The `released_pin` golden and its 71,126 units are unmoved: every piece of its pin is already a seed, so its walk isn't repeated.
+- **No twin** (question 1342). 23.A's `released_pin` candidate leaves whole pins nothing to seed, and no closed-form shape was sought. The rule is covered by `seeds`' unit tests, CTC 02's committed cuts and the pinned corpus.
+- **Where it lives.** `seeds::walk_whole` walks with the pins whole. `seeds::retried` runs the seed retry and then whole pins, and `attempt_adjusted`'s `select` calls it after every seed set has failed.
+- **No SolidWorks solid.** The owner skipped the reference (2026-11-28) after four sessions couldn't reach SolidWorks through MCP. Design 990's "same solid" bar wasn't judged.
+- **Bars** (cox-worker-2, 2026-11-28, main then the branch): every bar but CTC 02's is met. The corpora, refusals, goldens (ryukei, ryustep, ryucad, ryusketch, ryumate), `tests/work.rs` and `edit_props` are as on main; the pinned corpus took 302.2 s on main and 298.1 s on the branch, and no body that builds is more than 10% slower. The fuzz run is `fuzz.yml` run 46121790969.
+- **Testing.** `seeds`' `a_walk_ambiguous_at_a_pin_closes_with_the_pin_whole`, `every_piece_of_the_pin_is_seeded`, `a_whole_pin_walk_that_fails_again_answers_nothing`, `no_pin_or_a_pin_already_seeded_is_never_walked_again`, `the_first_try_that_closes_with_the_pin_whole_answers`, `a_halt_in_the_whole_pin_walk_answers`, `ctc_02s_room_walk_closes_with_its_pin_whole` and `ctc_02s_released_walk_has_no_pin_to_hold`, all in debug CI. `the_seed_retry_answers_before_whole_pins` tests `seeds::retried`, which runs the seed retry before whole pins. Six mutations were run: four caught as planned; one first caught by no test (whole pins before the seed retry), which is why the order moved into `retried` and got its test; and one equivalent (dropping the `narrowed` guard, since a first build has no pins).
+- **Limits.** CTC 02 with PMI isn't in `PINNED_DEFEATURED`. The bars that need it to build (one operation inside 120 s, the stage's verdict) wait on the owner's choice.

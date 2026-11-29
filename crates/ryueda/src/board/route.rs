@@ -57,7 +57,7 @@ fn layer_of(v: Option<&Value>, n: usize) -> Result<CopperLayer> {
 }
 
 /// A copper layer the board has, by name.
-fn named_layer(text: &str, n: usize, param: &str) -> Result<CopperLayer> {
+pub(crate) fn named_layer(text: &str, n: usize, param: &str) -> Result<CopperLayer> {
     let list = super::load::layer_list(n);
     let layer = CopperLayer::parse(text)
         .ok_or_else(|| invalid(format!("--{param} is one of {list}, not {text}"), param))?;
@@ -72,7 +72,7 @@ fn named_layer(text: &str, n: usize, param: &str) -> Result<CopperLayer> {
 }
 
 /// A length that must be positive.
-fn positive(v: &Value, unit: Unit, param: &str) -> Result<i64> {
+pub(crate) fn positive(v: &Value, unit: Unit, param: &str) -> Result<i64> {
     let n = coord::nm(v, unit)?;
     if n <= 0 {
         return Err(invalid(format!("--{param} is a positive length"), param));
@@ -135,7 +135,10 @@ pub(crate) fn start(
     let b = find(session.project(), board)?;
     check_revision(&format!("board {}", b.id), &b.revision, expected)?;
     let id = b.id.clone();
-    let before = super::drc::now(session, &id);
+    let before = {
+        let _s = crate::profile::stage("before");
+        super::drc::now(session, &id)
+    };
     Ok((id, before))
 }
 
@@ -145,7 +148,10 @@ pub(crate) fn answer(session: &mut Session, id: &Id, made: Value, before: Before
     let mut v = made;
     v["board"] = json!(format!("board/{id}"));
     v["revision"] = json!(session.project().boards.get(id).map(|b| b.revision.clone()));
-    v["drc"] = super::drc::delta(session, id, before);
+    v["drc"] = {
+        let _s = crate::profile::stage("delta");
+        super::drc::delta(session, id, before)
+    };
     v
 }
 
@@ -288,6 +294,7 @@ pub(crate) fn delete(
             VIAS => b.vias.contains_key(&rid),
             KEEPOUTS => b.keepouts.contains_key(&rid),
             DRAWINGS => b.drawings.contains_key(&rid),
+            super::file::POURS => b.pours.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {

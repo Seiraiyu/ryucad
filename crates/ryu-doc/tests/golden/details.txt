@@ -21,6 +21,7 @@ invalid_param exit 1 "Invalid param"
   wanted any What would have been accepted.
   expected any An older spelling of `wanted`, carried beside it.
   known arr The names accepted.
+  accepts arr An older spelling of `known`, carried beside it.
   feature str The feature at fault.
   part str The part at fault.
   solid str The solid at fault.
@@ -133,6 +134,7 @@ duplicate_id exit 1 "Duplicate ID"
 
 not_found exit 1 "Not found"
   part str The part asked for.
+  pad str The footprint pad asked for, by ID.
   feature str The feature asked for.
   solid str The solid asked for.
   solids any The solids there are.
@@ -307,6 +309,10 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   url str The dependency's URL.
   alias str The dependency's alias.
 
+silk_ref_overlap exit 1 "Silk ref overlap"
+  layer str The silk layer the two designators overlap on.
+  uncertain bool Whether the verdict is uncertain.
+
 board_stackup_invalid exit 1 "Board stackup invalid"
 
 board_layer_not_found exit 1 "Board layer not found"
@@ -366,6 +372,31 @@ drc_keepout exit 1 "DRC keepout"
   keeps arr What the keepout keeps out.
 
 board_contour_invalid exit 1 "Board contour invalid"
+
+pour_empty exit 1 "Pour empty"
+  net str The pour's net.
+  islands_removed num How many islands its net's copper doesn't reach were dropped.
+
+pour_thermal_starved exit 1 "Pour thermal starved"
+  spokes num The thermal spokes that reach the pad.
+
+footprint_pads_overlap exit 1 "Footprint pads overlap"
+  pads arr The two pads, by ID.
+  numbers arr Their numbers.
+  uncertain bool Whether the verdict is uncertain.
+
+footprint_pad_number_repeated exit 1 "Footprint pad number repeated"
+  number str The pad number.
+  pads arr Its pads, by ID, one list per separate piece of copper.
+
+footprint_courtyard_open exit 1 "Footprint courtyard open"
+  side str The courtyard's side: top or bottom.
+
+footprint_no_reference exit 1 "Footprint no reference"
+
+footprint_pad_unmapped exit 1 "Footprint pad unmapped"
+  pin str The symbol pin.
+  pad str The pad number the footprint lacks.
 
 drc_failed exit 1 "DRC failed"
   report obj The board's DRC report: `board`, `findings` and `drc`.

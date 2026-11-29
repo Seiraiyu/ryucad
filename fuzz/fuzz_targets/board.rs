@@ -136,7 +136,13 @@ fuzz_target!(|data: &[u8]| {
     const LAYERS: [&str; 8] = ["top", "bottom", "in1", "in2", "in3", "in4", "in7", "in30"];
     for i in 0..5 {
         if b.next() % 4 != 0 {
-            let rot = if b.next() % 2 == 0 { (b.next() as i64 % 4) * 90_000 } else { b.next() as i64 * 1_409 };
+            // Now and then at the ends of the range (7.F's review, round 3).
+            let rot = match b.next() % 8 {
+                0 => i64::MIN,
+                1 => i64::MAX,
+                2..=4 => (b.next() as i64 % 4) * 90_000,
+                _ => b.next() as i64 * 1_409,
+            };
             let mut pl = json!({"at": [b.coord(), b.coord()], "rotation_mdeg": rot});
             if b.next() % 3 == 0 {
                 pl["side"] = json!("bottom");
@@ -254,6 +260,41 @@ fuzz_target!(|data: &[u8]| {
         };
         put(&mut files, &format!("boards/f/drawings/d{i}.json"), "ryueda.board-drawing", d);
     }
+    // Pours (ryueda 7.D): a net of the design or not, any layer, the
+    // whole board, a rectangle or a contour that doesn't close, and drawn
+    // settings.
+    for i in 0..b.next() % 3 {
+        let net = if b.next() % 5 == 0 { "nope".to_owned() } else { nets[b.next() % nets.len()].clone() };
+        let mut pour = json!({"net": net, "layer": LAYERS[b.next() % LAYERS.len()]});
+        let (x, y, w, h) = (b.coord(), b.coord(), b.length(), b.length());
+        match b.next() % 4 {
+            0 | 1 => pour["whole"] = json!(true),
+            2 => {
+                pour["contour"] = json!({"start": [x, y], "edges": [{"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]},
+                    {"type": "line", "to": [x, y + h]}, {"type": "line", "to": [x, y]}]})
+            }
+            _ => pour["contour"] = json!({"start": [x, y], "edges": [{"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]}]}),
+        }
+        if b.next() % 2 == 0 {
+            pour["priority"] = json!(b.next() as i64 % 4 - 1);
+        }
+        if b.next() % 2 == 0 {
+            pour["clearance_nm"] = json!(b.length());
+        }
+        if b.next() % 2 == 0 {
+            pour["min_width_nm"] = json!(b.length());
+        }
+        if b.next() % 3 == 0 {
+            pour["connect"] = json!("solid");
+        }
+        if b.next() % 3 == 0 {
+            pour["thermal"] = json!({"gap_nm": b.length(), "spoke_nm": b.length()});
+        }
+        if b.next() % 3 == 0 {
+            pour["islands"] = json!("keep");
+        }
+        put(&mut files, &format!("boards/f/pours/p{i}.json"), "ryueda.pour", pour);
+    }
     let p = load(&files);
     let _ = p.faults();
     let (one, eight) = pools();
@@ -309,4 +350,108 @@ fuzz_target!(|data: &[u8]| {
         };
         assert_eq!(run(one), run(eight), "one thread and eight");
     }
+    // Edit sequences (ryueda 7.E): up to four edits drawn from the bytes
+    // left, one `Live` carried through them, saying after each what a
+    // check built from the files says.
+    let Some(f) = p.boards.values().find(|x| x.id.as_str() == "f") else {
+        return;
+    };
+    let Ok(mut live) = ryueda::board::live::Live::build(&p, f) else {
+        return;
+    };
+    for step in 0..b.next() % 5 {
+        edit(&mut files, &mut b, nets);
+        let p = load(&files);
+        let Some(f) = p.boards.values().find(|x| x.id.as_str() == "f") else {
+            return;
+        };
+        let fresh = ryueda::board::drc::check(&p, f);
+        match (live.update(&p, f), fresh) {
+            (Ok(_), Ok(c)) => assert_eq!(
+                ryueda::board::live::said(live.check()),
+                ryueda::board::live::said(&c),
+                "step {step}"
+            ),
+            (Err(a), Err(c)) => {
+                assert_eq!(a.code, c.code, "step {step}");
+                return;
+            }
+            (a, c) => panic!("step {step}: live {:?}, a check {:?}", a.map(|_| ()), c.map(|_| ())),
+        }
+    }
 });
+
+/// A file's JSON, if it is there and reads.
+fn read(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Option<Value> {
+    serde_json::from_slice(files.get(path)?).ok()
+}
+
+/// One edit to the board's files: a track added, moved or removed; a
+/// placement moved or turned; a via added or removed; a pour's
+/// `min_width_nm` changed; or the design alone edited, a component on N1
+/// added unplaced or removed.
+fn edit(files: &mut BTreeMap<String, Vec<u8>>, b: &mut Bytes, nets: &[String]) {
+    const LAYERS: [&str; 3] = ["top", "bottom", "in1"];
+    match b.next() % 5 {
+        0 => {
+            let path = format!("boards/f/tracks/t{}.json", b.next() % 9);
+            match (read(files, &path), b.next() % 3) {
+                (Some(_), 0) => {
+                    files.remove(&path);
+                }
+                (Some(mut t), _) => {
+                    let (dx, dy) = (b.coord() / 4, b.coord() / 4);
+                    if let Some(ps) = t["points"].as_array_mut() {
+                        for q in ps {
+                            let x = q[0].as_i64().unwrap_or(0).saturating_add(dx);
+                            let y = q[1].as_i64().unwrap_or(0).saturating_add(dy);
+                            *q = json!([x, y]);
+                        }
+                    }
+                    put(files, &path, "ryueda.track", t);
+                }
+                (None, _) => {
+                    let n = 2 + b.next() % 3;
+                    let points: Vec<Value> = (0..n).map(|_| json!([b.coord(), b.coord()])).collect();
+                    put(files, &path, "ryueda.track", json!({
+                        "net": nets[b.next() % nets.len()], "layer": LAYERS[b.next() % LAYERS.len()],
+                        "width_nm": b.length(), "points": points}));
+                }
+            }
+        }
+        1 => {
+            let path = format!("boards/f/placements/r{}.json", b.next() % 5);
+            if let Some(mut pl) = read(files, &path) {
+                if b.next() % 2 == 0 {
+                    pl["at"] = json!([b.coord(), b.coord()]);
+                } else {
+                    let r = pl["rotation_mdeg"].as_i64().unwrap_or(0);
+                    pl["rotation_mdeg"] = json!((r + 90_000) % 360_000);
+                }
+                put(files, &path, "ryueda.placement", pl);
+            }
+        }
+        2 => {
+            let path = format!("boards/f/vias/v{}.json", b.next() % 5);
+            if files.remove(&path).is_none() {
+                put(files, &path, "ryueda.via", json!({
+                    "net": nets[b.next() % nets.len()], "at": [b.coord(), b.coord()],
+                    "drill_nm": b.length(), "diameter_nm": b.length()}));
+            }
+        }
+        3 => {
+            let path = format!("boards/f/pours/p{}.json", b.next() % 3);
+            if let Some(mut pour) = read(files, &path) {
+                pour["min_width_nm"] = json!(b.length());
+                put(files, &path, "ryueda.pour", pour);
+            }
+        }
+        _ => {
+            let path = "blocks/top/components/x0.json";
+            if files.remove(path).is_none() {
+                put(files, path, "ryueda.component",
+                    json!({"of": {"id": "r"}, "refdes": "R9", "pins": {"1": "n1", "2": "n1"}}));
+            }
+        }
+    }
+}

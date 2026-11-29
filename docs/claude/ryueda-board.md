@@ -45,13 +45,13 @@ The design is document 732 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The round.** `scripts/board-round/` (never run in CI): `session.sh` copies the breakout's project (`schematic_corpus`'s `round_projects`) and writes the brief, and the `ryueda` wrapper logs every call with its answer. One fresh session, given only the brief and `--help`, laid the board out through the CLI alone: one round, 57 calls, 2 refused (`usage`: a guessed `board route`; `check_failed`: a `board drc` with findings), 5 minutes, 113k tokens. It ended DRC clean and exported: 16.3 x 10.7 mm, 21 tracks, 6 vias, ground routed as a bottom-side trunk (no pours this stage).
 - **The fixture.** `tests/support/breakout_board.rs` is the round's board writes, taken from its log by `fixture.py`: undone writes and calls for help left out, `--expect` and global flags dropped, every ID pinned with `--id`, so the replay is the same files under any `RYUEDA_ID_SEED`. `tests/cli.rs`'s `the_breakout_board_is_clean_and_exports` replays it both ways. Change it by running a round again.
 - **Goldens.** `board.breakout.*` are the round's board: its pads, renders, clean `drc`, layout, islands and every exported file (no `--allow-errors`). They replaced 5.A to 5.C's hand-placed board. `tests/gerbv.rs` reads both packages: the round's, and the hand-placed one (`gerbv_reads_a_partly_routed_breakouts_package`) for `npth.drl` and the via's paths.
-- **The breakout's footprints carry a `reference` field** (silk, 1 mm, above the courtyard), as KiCad's do, so its silk layer draws designators in the built-in stroke font. The hand-written footprints had none, and the round's silk came out empty. The round placed parts without them, so some designators sit over pads or past the edge: nothing judges silk this stage (silk over pads is ryudfm 8's DFM; fabricators clip silk at pads and the edge).
+- **The breakout's footprints carry a `reference` field** (silk, 1 mm, above the courtyard), as KiCad's do, so its silk layer draws designators in the built-in stroke font. The hand-written footprints had none, and the round's silk came out empty. The round placed parts without them, so some designators sit over pads or past the edge. Two parts' designators on one silk layer are a warning, `silk_ref_overlap` (#1095, question 1349: their strokes touching, through ryu-copper's bodies as courtyards are; `--ref-at` its fix); silk over pads is still ryudfm 8's DFM (fabricators clip silk at pads and the edge). R2's turned designator touched U2's, so `breakout_board::script()` carries one command the round didn't give, `board place q7smdsgi6u R2 --ref-at 0,-2.2` after R2's last move, and the board stays clean.
 - **What the round found, fixed:**
   - Fourteen commands (`board via delete` and `board hole delete` among them) showed `--expect`'s text as their summary: clap takes a flattened group's doc when a variant has none. Each got a doc comment; `cli::tests::no_subcommand_borrows_a_groups_summary` walks the command tree.
   - `board place --ops` read `"rotation": 180` as millidegrees. That is the convention (JSON integers are nanometres and millidegrees, strings lengths and degrees), but no `--ops` help said so. Every board `--ops` help now does (`board_ops_help_says_how_numbers_read`).
   - The frame (x right, y up, a `--rect` board's lower left corner at 0,0) and that a track ending on another track joins it are in `board create`, `place` and `track add`'s help (`board_help_says_the_frame_and_track_joins`).
   - `board export`'s help says pick and place rotations are the placements' own, with no per-package offsets (`board_export_help_says_rotations_carry_no_offsets`).
-- **What it found that waits** (ryueda 7, design 732's scope): copper pours (ground hand-routed as tracks and vias); board-level silk text and moving a designator; courtyards in `board render`; a clearance query between two items. Not faults: an edit that opens a net answers `ok` with `net_open` in `drc.added` (the round read it and fixed it next call); vias aren't checked against courtyards (no such rule this stage).
+- **What it found that waits** (ryueda 7, design 732's scope): copper pours (ground hand-routed as tracks and vias); board-level silk text and moving a designator (both 7.C's; designators overlapping are judged since #1095); courtyards in `board render`; a clearance query between two items. Not faults: an edit that opens a net answers `ok` with `net_open` in `drc.added` (the round read it and fixed it next call); vias aren't checked against courtyards (no such rule this stage).
 - **The export's folder.** `write_package` writes the manifest last, and removes an earlier export's leftover files only after it. An export that fails partway keeps the earlier manifest, and the folder is taken again (5.C's review).
 - **The manifest's golden** leaves out each file's `blake3` and `bytes`: a release stamps its version into every Gerber's header, so those moved and ryueda-release.yml's golden step failed on `aarch64-unknown-linux-musl` (found by 5.D's dry run). Each file keeps its own key, its version written as `VERSION`.
 - **gerbv's raster is judged under the closer of two registrations.** 5.C cut both pictures to their ink, which registers them only to a whole pixel; the breakout's designators, stroke text that is nearly all edge, then differed by half a pixel along every stroke (3.4 % against `MAX_SHARE`'s 3 %, every differing pixel on an edge). Rendering both over one window gerbv is given too (`--origin` a whole number of 254 nm, written in five decimals since gerbv refuses an origin over 20 characters; `--window_inch`, since `--window` stops at 2000 pixels) brings them to 1.0 %, but misregisters gerbv's outlines at some dpi (the profile at 3,892 dpi, 3.7 %, against 0.005 % cut to ink). So `check` judges both, each over the nine alignments within a pixel, and keeps the closer; each layer's line says which. `MAX_SHARE` and the rule that no pixel differs away from an edge are unchanged. Local gerbv 2.9.6 (Debian bookworm) gave CI's 2.10.0 numbers to the pixel.
@@ -134,7 +134,7 @@ The design is document 924 in the Coxswain planning project `ryucad-ryukei`; the
   - A turn goes through `Place::point` (exact for quarter turns, `ryu_math` otherwise) and adds A to each rotation.
   - A flip mirrors about the centre's vertical line (`x' = 2c - x`), swaps the side and negates the rotation.
   - Every move is all or nothing. Tracks don't follow: the DRC delta says what moved under them.
-- **Designator fields.** `fields.reference` and `fields.value` are each `{at?, rotation_mdeg?, hidden?, size_nm?}` relative to the part, over the footprint's field key by key (`shapes::field_with`). A field the footprint lacks is drawn from the override on `silk.top` at 1 mm, 0.15 mm thick, when it gives `at`.
+- **Designator fields.** `fields.reference` and `fields.value` are each `{at?, rotation_mdeg?, hidden?, size_nm?}` relative to the part, over the footprint's field key by key (`shapes::field_with`). A field the footprint lacks is drawn from the override on `silk.top` at 1 mm, 0.15 mm thick, when it gives `at`. A shown reference on a silk layer is also kept in `BoardShapes.designators` (`DesignatorInfo`: owner, refdes, sided layer, placed strokes) for `drc::designators`, which pairs them through `Index::pairs` and warns, `silk_ref_overlap`, when two parts' strokes touch on one layer (refs sorted, the fix `board place BOARD REF --ref-at X,Y` for the later refdes). Values aren't judged, nor a footprint's own text graphics.
 - **Keepout files.** `boards/<b>/keepouts/<id>.json`, kind `ryueda.keepout`, format 1: `contour` (lines and arcs, as an outline), `layers` (`top`, `in1` …, `bottom`, or `all`), `keeps`.
   - `footprint::Keep` gains `placements` and `holes` beside `copper`, `tracks`, `vias`, `pads` and `pours`. `copper` keeps tracks, vias, pads and pours; `pours` waits for 7.D.
   - Faults: `board_contour_invalid` at `/contour` (open, crossing itself through `outline::ring`/`simple`, or no area), `board_layer_not_found` at `/layers`, `invalid_document` for empty `keeps` or `layers`. The commit refuses a write that adds one.
@@ -161,3 +161,128 @@ The design is document 924 in the Coxswain planning project `ryucad-ryukei`; the
   - Goldens: `board.place.*`, added only.
   - Fuzz: the `board` target draws constraints, groups, field places, keepouts and drawings, and runs the legaliser. It ran 45,009 times in 10 minutes on GitHub's runner with no finding: https://github.com/Seiraiyu/ryucad/actions/runs/45118804212.
 - **Bars** (cox-worker-2, Ryzen 7 9700X, shared, load about 11, `RYUEDA_BARS=1`, one test at a time): the breakout's track write 7.2 ms (50 ms); the generated board checked cold in 90 ms (1 s), a write 180 ms (250 ms). The 10,000-occurrence write-and-read bar read 185 ms once under that load and 18 to 25 ms on three reruns (50 ms). No 7.C bar is asserted.
+
+## Pours (decided in ryueda 7.D)
+
+The design is document 924 in the Coxswain planning project `ryucad-ryukei`; these are its phases 7 and 8, plan 7.D.
+
+- **`ryu_copper::fill`**, product-neutral. An `Ask` holds `area`, `obstacles` (each already grown by its rule), `spoke_obstacles` (other nets' copper, grown), `thermals`, `min_width`, `own` (the net's copper as bodies) and `keep_islands`. Five steps, each `poly`'s exact integer booleans:
+  1. the area less the union of the obstacles;
+  2. opened (shrunk then grown) by half the least width, so no neck or sliver under it is left;
+  3. each thermal pad's four spokes (rectangles along its axes, past its gap by the larger of the spoke and the least width), kept when it meets the opened fill and misses every spoke obstacle;
+  4. the union clipped to the area again (the opening's grow and a spoke near the edge can reach past it; the clearance property found this);
+  5. islands: a polygon touching none of `own` (`measure::touches`) is dropped unless `keep_islands`; an uncertain contact is kept and listed.
+  - Fills are flattened at `BOUND` (10 nm in 7.D; 1 µm since 7.E, question 1305), so every obstacle is grown by its rule plus `BOUND` plus a nanometre: the fill is then exactly clear of the ungrown copper by the rule.
+  - **Inside the area to the grid's rounding (decided in 7.E).** The fill is clipped to its area, but a later boolean against the area (`difference(fill, area)`) may snap-round their shared edge through a hot pixel the clip didn't have, where an edge of the area isn't on the 1 nm grid, and keep a sliver under 2 nm wide. So "inside its area" is judged by `fill::outside` (that difference shrunk by 1 nm), never the bare difference: the fuzz target `copper`, `fill_props` and the fill's unit tests assert it empty. The fuzzer found it (pinned seed `fuzz/corpus/copper/spoke-across-a-sloped-edge`, and the unit test `a_spoke_across_a_sloped_edge_stays_within_a_nanometre`): a spoke to a pad outside a triangle crossing its sloped edge, leaving fill vertices 0.55 nm and 0.30 nm either side of the exact edge, against the result's declared bound of 480 nm. It is snap rounding as specified, not copper outside the pour.
+- **Pour files.** `boards/<b>/pours/<id>.json`, kind `ryueda.pour`, format 1: `net`, `layer`, `contour` or `whole: true` (the outline less its cutouts, following its edits), `cutouts`, `priority`, `clearance_nm`, `min_width_nm`, `connect` (`thermal`, the default, or `solid`), `thermal` (`gap_nm`, `spoke_nm`), `islands` (`remove`, the default, or `keep`). Defaults are left out of the file. The fill is derived, never stored.
+  - Faults: `invalid_document` for both a contour and `whole`, or neither, and for a length not positive; `board_contour_invalid` for a contour that doesn't close or crosses itself; `board_layer_not_found`; `rule_below_preset` for a clearance or least width under the preset's; `board_net_not_found` for a net the design lacks.
+  - Merges: `/contour`, `/cutouts` and `/thermal` are atoms. `pours/` joins `git::project_file`, the board's revision and `merge::newest`.
+- **Pour rules** (`Rules::pour`): each value from the pour's file, else its net's class's `pour` rules, else the board's, else the net's clearance and least width and 0.5 mm thermals (KiCad's zone defaults, question 1262). A clearance or least width under the net's is raised to it, a gap is never under the clearance and a spoke never under the least width. Each value keeps its source (`pour`, `class:<id>`, `board`, `preset:<name>`, `ryueda`).
+- **Pads' own connections.** A footprint pad's `zone_connect` and `thermal` (`PadInfo.connect`, `PadInfo.thermal`) win over the pour's: `solid` joins solid; `thermal_through` is thermal on through pads and solid on the rest; `none` keeps the pad clear by its gap with no spokes. Only pads the pour's area reaches within a spoke's length get thermals.
+- **Order and parallelism.** Pours fill per layer by priority (higher first) then ID; a lower pour is cut by the higher ones, other nets' grown by the pair's clearance and its own net's as they are. Layers fill in parallel; one thread and eight give the same fills.
+- **What a fill avoids.** Other nets' pads, tracks, vias and fills by the pair's clearance (at least the pour's); holes the net doesn't own by the hole clearance (the rules' or the preset's for the hole's kind and layer); keepouts keeping `pours` or `copper`, by the bound; and the outline by the edge clearance.
+- **Fills in the board.** `BoardShapes.pours` holds each `PourInfo` (net, layer, rules, polygons, regions as shapes, islands removed, uncertain regions, spokes per thermal pad). Regions join `copper.<layer>` as `<board>:pour/<id>` and the layout as `Key::Pour { id, n }` with the pour's net, so connectivity, shorts, opens and clearances see them like tracks. `drc_keepout` judges fills against keepouts keeping pours.
+- **Findings** (`pour::findings`, the 15th DRC rule), each a warning: `pour_empty` (a pour fills nothing); `pour_thermal_starved` (a pad met by fewer than two spokes, `details.spokes`); `copper_contact_uncertain` for a region whose contact with its net's copper is within the bound (`<board>:pour/<id>#<k>`).
+- **Refills.** Fills are part of the board's shapes, so every write refills them and every revision's shapes, DRC, renders and exports have them. The refill isn't windowed (that is stage 8's).
+- **Gerbers and renders.** Each region is a `Conductor` item of its net in its copper Gerber (`%TO.N,<net>*%`, `%TA.AperFunction,Conductor*%`), holed regions fractured by `fab::fracture`. `board render --net` highlights the net's fills, and accepts a net only a fill carries.
+- **Commands.** `board pour add B --net N --layer L (--whole | --rect X0,Y0,X1,Y1 | --contour JSON) [--priority] [--clearance] [--min-width] [--connect] [--thermal-gap] [--thermal-spoke] [--islands] [--id]` (`--ops` for several; one thermal value takes the rules' resolved other), `board pour edit B ID …` (the same less `--net`, plus `--cutouts JSON`; `--whole` and a contour replace each other), `board pour delete B ID…`. `board show --pours` lists each fill: reference, net, layer, regions, `area_nm2` (a string: it can pass 2^53), islands removed, thermals and the resolved rules with their sources.
+- **What didn't move.** No fixture board has a pour. Every existing golden section is unchanged; 7.D adds `fill.*` (ryu-copper) and `board.pour.*` (ryueda) only.
+- **Testing.**
+  - ryu-doc declares `pour_empty`'s details (`net`, `islands_removed`) and `pour_thermal_starved`'s (`spokes`).
+  - Unit tests per module: the fill's steps (obstacles, necks, spokes, spokes at the area's edge, islands); pour files, faults and floors; pour rules' sources; pads' own connections; fills avoiding other nets, priority, one thread and eight; findings; keepouts on fills; Gerbers and the `--net` highlight.
+  - `ryu-copper/tests/fill_props.rs`, 64 seeds: fills of seeded rectangles and discs exactly clear of them by the clearance (`measure::closer` is `No`), inside their area (`fill::outside` empty, 7.E), `poly::faults`-clean; one thread and eight; dropped islands leave only polygons touching the net's copper.
+  - `tests/cli.rs`: a bottom ground plane on the breakout, DRC clean, shown, edited, refused for an unknown net, a missing layer and no boundary, deleted.
+  - `board_gen::Spec` gained `pours`, empty on every board it made before. `board_props.rs`, 16 seeded boards of four or six layers with an `in1` plane, a `bottom` pour over it in priority and a contour on `top`: no finding but opens, starved thermals and empty fills; every region exactly clear of other nets' copper; one thread and eight. Pours round-trip byte for byte.
+  - Goldens: `fill.0` to `fill.7`; `board.pour.*` (show, DRC, the bottom copper render, every exported file) on one thread and eight.
+  - Fuzz: `copper` also fills the first operand less the second with a thermal pad; `board` draws up to two pours. On GitHub's runner, 10 minutes each, no finding: `copper` 23,475 runs, `board` 52,285 runs (https://github.com/Seiraiyu/ryucad/actions/runs/45372832436).
+- **Bars** (cox-worker-2, Ryzen 7 9700X, shared, load 6 to 9, `RYUEDA_BARS=1`, one test at a time, four threads):
+  - The board bars hold: the breakout's track write 7.1 ms (50 ms); the generated board checked cold in 90 ms (1 s); a write 198 ms (250 ms).
+  - **The plane bar misses.** A whole `top` plane on the bars' board (2,000 pads, 1,998 tracks) fills in 11.6 s, not design 924's 500 ms (#1067).
+    - The fill started at 37 s. The opening's shrink now goes through the difference (the area shrunk, less each obstacle grown, in parallel), the difference and the final clip are one boolean each, spokes are checked against nearby copper only, and obstacles are grown in parallel.
+    - What remains is three plane-sized booleans (the difference, the opening's grow and the join), at about 3.7, 3.7 and 2.2 s.
+    - Every write, DRC and export on a board with a large plane refills it in seconds. Windowing the refill is stage 8's work, not 7.D's.
+    - `bar.rs`'s `a_plane_fills_within_its_bar` is ignored until then (`--ignored` runs it). Its plane is on `top`: the bars' board has no bottom copper and no vias, so a bottom plane is one island its net never reaches.
+    - **Met in ryueda 7.E:** 0.32 to 0.35 s (500 ms), at 1 µm and by tile (#1067 closed); the test runs again.
+
+## Continuous DRC (decided in ryueda 7.E)
+
+The design is document 924 in the Coxswain planning project `ryucad-ryukei`; these are its phases 9 and 10, plan 7.E.
+
+- **The write path, profiled first.** `RYUEDA_PROFILE=1` prints stage timings to stderr, and `=<file>` appends them to a file, which is the only way to see a daemon's (`crate::profile`). On `Spec::bar()`'s board (1,000 parts), Task 1's profile of a track write (about 110 ms worst) showed two costs:
+  - the freshness scans, a full listing and stat of 3,000 files twice, 17 ms;
+  - parsing, 6.6 ms.
+
+  So the daemon's session watches its folder through `ryu_session`'s `Watch` (ryucad's pattern): a request checks only the files that events name, plus every file every `RESCAN`, and `RYUEDA_NO_WATCH` turns that off. `adopt` stamps only the files written. The bars age their generated files (`board_gen::age`), since a stamp is trusted only two seconds after it was taken. Board files keep their parse across a session's loads, keyed by the shared `Arc<[u8]>` buffer of an unchanged file (`board/load.rs`). On the scale board that took a load from 67 to 60 ms: the rest is per-file bookkeeping over 50,000 files and hashing for the revision (#1126).
+
+  | Track write with its delta, `Spec::bar()` | Worst |
+  |---|---|
+  | 7.D | about 110 ms |
+  | file events, stamps of the written files | 60 ms |
+  | pieces, `Live`, scoped rules, tiles | 46 ms |
+  | the layout edited by object | 38.8 ms (bar 25 ms) |
+- **Pieces by object** (`shapes::pieces`, `ObjShapes`, `Pieces`): a board's shapes are built per object (`Obj`: a placement by occurrence, a track, via, hole, keepout or drawing). Each piece carries the hash of what it was built from. A piece whose hash held is reused, and `assemble` concatenates the pieces in `build`'s order, then fills the pours. `Pieces::base` (the board file, its preset, the copper count and the board's name) reuses nothing when it moves.
+- **Copper edited, not rebuilt.**
+  - `Copper::apply_layout` (ryu-copper) edits the copper built from one layout into that of another, by key. It is named so because a private `apply` already exists.
+  - `Connectivity::apply_delta` is told which pieces changed and which pours differ. It builds and compares only their items and holes (`layout::put_items`, `put_pour`, `put_holes`), edits the layout by key, and removes and inserts only those keys in the copper.
+  - `Copper::mark_changes` and `take_marks` note the box of every item whose body or pieces an edit changed, and of every hole it drilled or filled. `Copper::land` (the nodes a point lands on) and `placement_of` (those nodes read as islands) split `place`. A net point that didn't move and lies outside every mark keeps its landing, and only its islands are read again.
+  - The result equals `connect(board, s)`. On the scale board that took `live.apply` from about 210 to about 88 ms.
+- **`Live` and the session's LRU.** `board::live::Live` keeps a board's pieces, its rules' key and its check (connectivity included) between requests. `update` carries it to the files as they are now, and says `Same`, `Edited` or `Rebuilt`. When the pieces, the pours and the copper all held, the whole-board rules still run again: they read the design too, and an unplaced component added to the schematic changes no board file. That is `Same` if the findings held and `Edited` if they moved; the 7.E review found this. The check is an `Option` the update takes; when something else still holds it (`Arc` shared), the update rebuilds. The session keeps the four most recently used boards' `Live` (`Session::lives`, `BOARDS`), and drops one whose update fails.
+- **What rebuilds from nothing:**
+  - a change of `rules_key` (the rules file, the board file, its preset, the design's nets' classes);
+  - a change of `Pieces::base`;
+  - copper layers that differ (a stackup change: `apply` says `None`);
+  - a check that is still shared.
+
+  An edit that dirties more than half the objects is judged whole.
+- **The dirty set** (`drc::Dirty`) is the copper's changed keys, every object whose piece changed (new, gone or hashed differently), and the references of those objects in the old shapes and the new. It is then widened to every layout key a dirty reference names. There are three kinds of rule (`drc::SCOPED` lists the scoped codes):
+  - per-object rules judge only the dirty objects: track width, drills, via spans, annular rings, edge clearance;
+  - pairwise rules judge only pairs with a dirty end (`Index::pairs_with`, `clearance_of`, `hole_clearance_of`): clearance, mask clearance, hole spacing, hole clearance, courtyards, keepouts;
+  - whole-board rules run every time: placements, the copper's opens, shorts and mismatches, placement constraints, and the pours' findings.
+- **Findings merged.** `BoardCheck::raw` keeps the rules' findings before folding. An edit keeps the scoped codes' raw findings that name nothing dirty, adds what it judged, and folds, waives and sorts the result as a check does. So an edited check says what a check built from the files says (`live::said`: the findings, islands and uncertain contacts, and each pour's polygons, places, islands removed, uncertain regions and thermals, but not the tiles and grown obstacles it keeps).
+- **The fill's bound** (question 1305): fills flatten at `fill::BOUND` = 1 µm, not 7.D's 10 nm. With 10 nm a plane's time was in its round corners' vertices (9.9 s against 0.64 s on the bars' board). Obstacles still grow by their rule plus `BOUND` plus a nanometre, so a fill is exactly clear by its rule. A fill is inside its area to the grid's rounding (`fill::outside`; see 7.D's steps above).
+- **Tiles** (question 1306, #1067; `fill::fill_tiled`, `fill::TILE` = 8 mm):
+  - A pour fills square tiles in parallel, each from its window: the tile grown by the least width, the longest spoke and `4·BOUND + 2`. Each pad's spokes are chosen in the tile that holds its centre, and each tile's fill is clipped exactly to the tile.
+  - Pieces join into regions by their contacts across seams; only the 8 neighbouring tiles are looked at, and own copper is found through an `Index`.
+  - Obstacles are bucketed by tile and grow by `TILE_SNAP` more for the seams; each is grown once (`OnceLock`).
+  - A refill reuses every tile whose inputs' 128-bit fingerprint held (`Print`; ryu-copper takes no hashing crate, `tests/deps.rs`), so a write refills only the tiles it reaches.
+  - Pour pieces are keyed `Key::Pour { id, tile, n }`, stable while other tiles change: renumbering them made a part move cost 6 s.
+  - `pour::Grown` keeps each grown obstacle, keyed by a fingerprint of its shape and reach (`GrowRef`) and checked for equality on a hit. A refill then grows only the copper that changed: a scale track write went from 2.4 s to 0.9 s.
+  - 16 mm tiles fill faster (0.29 s against 0.37 s) but make each tile's refill three times dearer.
+- **`board.checked`**: `server::publish_boards` sends it on the `boards` topic (`Hub::watches_topic`) for each board whose findings moved since its watchers were last told. It carries `board`, `revision`, `delta` (`added` findings, `removed` IDs), `errors`, `warnings` and `waived`, or `error` for a board that can't be checked. A board first seen while watched is told whole, and nothing is checked while nobody watches.
+- **`board ratsnest B [--net N] [--ref R]`** (`R` a part's label, `U1`, or its occurrence path, `s1/u1`) gives each open net's unrouted connections: a spanning tree over its islands (Prim's from the least island, each edge the nearest pair of pieces), measuring only the island just joined against the rest. It equals the all-pairs table, which is kept as the test's reference. Each connection carries `a`, `b`, their layers and points, `distance_nm` and `net`, plus `unplaced` for the parts with no place. `board render --ratsnest` draws the connections and `--findings` the findings' points.
+- **`board_gen::Spec::scale()`**: 5,000 parts, 10,000 pads, 39,724 track segments, 4 layers, planes on `in2`, `in1` and `bottom` on nets the chain's vias join (via_every 4), and a top pour round the first row (`Spec.planes`). `scale_boards_are_clean_at_a_tenth` checks it at a tenth of its parts.
+- **Testing.**
+  - Unit tests per module: pieces and their reuse, `Live`'s update kinds, the dirty set, scoped per-object and pairwise rules, the merge, tiles and their reuse, `board.checked`, the ratsnest and its renders.
+  - ryu-copper: `apply_matches_a_rebuild` (32 seeded layout pairs); `landings_outside_the_marks_are_kept` (random edits; a point outside every mark lands where it did, and every placement is a rebuild's); the near queries' properties (`pairs_with_keys_are_the_whole_pairs_filtered`, `clearance_of_keys_is_the_whole_query_filtered`); the tiled fill's (`tiled_fills_keep_the_whole_fills_promises`, `a_refill_rebuilds_only_the_tiles_an_edit_reaches`).
+  - `board_props.rs`'s `live_equals_a_rebuild_after_every_edit`: 16 seeded multilayer boards, 12 steps each: writes, a component added to the design unplaced and removed again (`board_gen::edit` kind 7), and file-level undos. Each update says what a check built from the files says. `a_design_only_edit_is_judged_as_a_rebuild` is the review's case.
+  - Fuzz: the `board` target carries one `Live` through up to four edits drawn from the bytes (a track added, moved or removed; a placement moved or turned; a via added or removed; a pour's `min_width_nm` changed; a component added to the design unplaced or removed) against `drc::check`. On GitHub's runner, 10 minutes each, with the design-side edit: `board` 45,987 runs and `copper` 40,033 runs, no finding (https://github.com/Seiraiyu/ryucad/actions/runs/46123903671). The first run's `copper` finding is the seed `spoke-across-a-sloped-edge`.
+  - Goldens: `board.pour.ratsnest` is new (the breakout's ratsnest after `gnd_c1` is deleted, alike on one thread and eight). What moved is the fills at 1 µm and by tile, and nothing else:
+
+    | Key | Moved |
+    |---|---|
+    | `fill.0` to `fill.7` | yes (1 µm) |
+    | `fill.tiled.0` to `fill.tiled.7` | added |
+    | `board.pour.show`, `board.pour.bottom.svg`, the copper-top and copper-bottom Gerbers | yes |
+    | `board.pour.ratsnest` | added |
+    | `board.pour.drc`, the manifest, every other section | no |
+- **Bars** (cox-worker-2, Ryzen 7 9700X, eight threads, `RYUEDA_BARS=1`, one test at a time; load under 2 at the start and 8.9 by the end, so the scale rows run high; a quiet loose run on the same box gave cold 5.3 s, `in1` plane 1.52 s, track write 0.76 s, part move 0.78 s):
+
+  | Board | Bar (design 924) | Measured |
+  |---|---|---|
+  | `Spec::bar()`, 1,000 parts | checked cold, 1 s | 57 ms |
+  | | the whole top plane, 500 ms | 0.35 s (met; #1067) |
+  | | a track write with its delta, 25 ms | 39.6 ms, accepted |
+  | `Spec::scale()`, 5,000 parts | cold, 3 s | 6.6 s, accepted |
+  | | the `in1` plane, 500 ms | 1.82 s, accepted |
+  | | a top track write, its pour refilled, 150 ms | 0.82 s, accepted |
+  | | a part on the `in1` net moved, 250 ms | 0.80 s, accepted |
+
+  **The owner accepted the misses** (2026-11-28, option (a)): the scale board's four, and `Spec::bar()`'s 25 ms track write (38.8 ms on a quiet box; the same per-write floors, #1126 to #1130). With `RYUEDA_BARS=1`, `bar.rs`'s `accepted` prints them with their issues instead of failing; loose (10×) they are asserted as every bar is.
+  - A warm scale update is about 590 ms: assemble about 200 (concat 42, the pours about 135), check about 130, the re-read files about 90, `apply` about 88 (the netlist compare 50), pieces about 65, the dirty set and the rules key about 40.
+  - These are floors that grow with the board, not with the edit:
+    - #1126: the project reloaded whole per write;
+    - #1127: the check's whole-board state;
+    - #1128: every object's hash;
+    - #1129: the netlist compare;
+    - #1130: shapes cloned, not `Arc<Shape>`.
+  - The plane and cold bars are the polygon booleans' raw speed (#1112): the `in1` plane spends 783 ms growing obstacles and 713 ms filling its 1,216 tiles.

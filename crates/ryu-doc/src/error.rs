@@ -1151,6 +1151,9 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a courtyard whose graphics don't
     /// close, judged by its box.
     DrcCourtyardOpen,
+    /// ryueda DRC finding (a warning): two parts' designators overlap on
+    /// one silk layer (#1095).
+    SilkRefOverlap,
     /// A board's stackup doesn't start and end with copper, doesn't
     /// alternate copper and dielectric, has fewer than 2 or more than 32
     /// copper layers, or has a thickness that isn't positive.
@@ -1190,6 +1193,23 @@ pub enum Code {
     DrcKeepout,
     /// A keepout's contour doesn't close, crosses itself, or has no area.
     BoardContourInvalid,
+    /// ryueda DRC finding (a warning): a pour whose fill is nothing.
+    PourEmpty,
+    /// ryueda DRC finding (a warning): a pad a pour reaches by fewer than
+    /// two thermal spokes (`details.spokes`).
+    PourThermalStarved,
+    /// Footprint lint (ryueda 7.F, a warning): two pads of different
+    /// numbers whose copper touches on a layer both are on.
+    FootprintPadsOverlap,
+    /// Footprint lint (a warning): pads of one number whose copper isn't
+    /// one piece; a board joins them only through its own copper.
+    FootprintPadNumberRepeated,
+    /// Footprint lint (a warning): a courtyard that doesn't close.
+    FootprintCourtyardOpen,
+    /// Footprint lint (a warning): no reference designator field.
+    FootprintNoReference,
+    /// A library component maps a pin to a pad its footprint lacks.
+    FootprintPadUnmapped,
     /// `board export` refused: the board has DRC errors (its report in
     /// `details.report`); fix them, or export with `--allow-errors`,
     /// which the manifest records.
@@ -1686,6 +1706,7 @@ impl Code {
         Code::DrcEdgeClearance,
         Code::DrcCourtyardOverlap,
         Code::DrcCourtyardOpen,
+        Code::SilkRefOverlap,
         Code::BoardStackupInvalid,
         Code::BoardLayerNotFound,
         Code::DrcViaSpan,
@@ -1701,6 +1722,13 @@ impl Code {
         Code::PlacementNoRoom,
         Code::DrcKeepout,
         Code::BoardContourInvalid,
+        Code::PourEmpty,
+        Code::PourThermalStarved,
+        Code::FootprintPadsOverlap,
+        Code::FootprintPadNumberRepeated,
+        Code::FootprintCourtyardOpen,
+        Code::FootprintNoReference,
+        Code::FootprintPadUnmapped,
         Code::DrcFailed,
         Code::ItemNotFound,
         Code::ItemClassUnknown,
@@ -1929,6 +1957,7 @@ mod tests {
             (Code::DrcEdgeClearance, "drc_edge_clearance"),
             (Code::DrcCourtyardOverlap, "drc_courtyard_overlap"),
             (Code::DrcCourtyardOpen, "drc_courtyard_open"),
+            (Code::SilkRefOverlap, "silk_ref_overlap"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -1960,6 +1989,37 @@ mod tests {
             (Code::FindingNotFound, "finding_not_found"),
             (Code::FindingNotWaivable, "finding_not_waivable"),
             (Code::PresetInUse, "preset_in_use"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        }
+    }
+
+    #[test]
+    fn footprint_lint_codes() {
+        for (c, s) in [
+            (Code::FootprintPadsOverlap, "footprint_pads_overlap"),
+            (
+                Code::FootprintPadNumberRepeated,
+                "footprint_pad_number_repeated",
+            ),
+            (Code::FootprintCourtyardOpen, "footprint_courtyard_open"),
+            (Code::FootprintNoReference, "footprint_no_reference"),
+            (Code::FootprintPadUnmapped, "footprint_pad_unmapped"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn pour_codes() {
+        for (c, s) in [
+            (Code::PourEmpty, "pour_empty"),
+            (Code::PourThermalStarved, "pour_thermal_starved"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

@@ -850,6 +850,10 @@ fn every_protocol_method_has_a_command() {
         ("symbol.delete", &["symbol", "delete"]),
         ("footprint.show", &["footprint", "show"]),
         ("footprint.list", &["footprint", "list"]),
+        ("footprint.create", &["footprint", "create"]),
+        ("footprint.edit", &["footprint", "edit"]),
+        ("footprint.delete", &["footprint", "delete"]),
+        ("footprint.render", &["footprint", "render"]),
         ("libcomp.create", &["libcomp", "create"]),
         ("libcomp.edit", &["libcomp", "edit"]),
         ("libcomp.show", &["libcomp", "show"]),
@@ -906,6 +910,7 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
+        ("board.ratsnest", &["board", "ratsnest"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
         ("board.text.add", &["board", "text", "add"]),
@@ -914,6 +919,9 @@ fn every_protocol_method_has_a_command() {
         ("board.drawing.delete", &["board", "drawing", "delete"]),
         ("board.keepout.edit", &["board", "keepout", "edit"]),
         ("board.keepout.delete", &["board", "keepout", "delete"]),
+        ("board.pour.add", &["board", "pour", "add"]),
+        ("board.pour.edit", &["board", "pour", "edit"]),
+        ("board.pour.delete", &["board", "pour", "delete"]),
         ("board.group.move", &["board", "group", "move"]),
         ("board.group.flip", &["board", "group", "flip"]),
         ("board.export", &["board", "export"]),
@@ -3464,6 +3472,138 @@ fn regions_from_the_cli() {
     );
     let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
     assert_eq!(code, 0);
+}
+
+/// #1093: a one-sheet block laid out again whole keeps every hard rule, as
+/// laid out again by its sheet does, so `place` still takes an instruction.
+#[test]
+fn a_block_laid_out_again_whole_keeps_its_stacks_labels() {
+    let p = Pair::projects();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    for top in [&p.direct, &p.daemon] {
+        copy_tree(&data, &top.join("kicad"));
+    }
+    p.ok_in(
+        "passives",
+        &[
+            "import",
+            "kicad",
+            "../kicad/symbols/Ryu_Test.kicad_sym",
+            "../kicad/footprints/Ryu_Test.pretty",
+            "--models",
+            "../kicad/3dmodels",
+        ],
+    );
+    // Warnings (an open pin) aren't the point: code and ok only.
+    let go = |args: &[&str]| {
+        let (code, v) = p.both_in("board", args);
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{args:?}: {v}");
+        v["result"].clone()
+    };
+    for args in [
+        &["rail", "add", "VIN", "--id", "vin", "--voltage", "5 V"][..],
+        &["rail", "add", "GND", "--id", "gnd"],
+        &["block", "create", "Divider", "--id", "div"],
+        &["block", "edit", "div", "--add-port", "IN:in"],
+        &["block", "edit", "div", "--add-port", "OUT:out"],
+        &[
+            "component",
+            "add",
+            "div",
+            "--of",
+            "lib/passives/libcomp/ryu_test_r",
+            "--id",
+            "r1",
+            "--value",
+            "4k7",
+        ],
+        &[
+            "component",
+            "add",
+            "div",
+            "--of",
+            "lib/passives/libcomp/ryu_test_r_10k",
+            "--id",
+            "r2",
+        ],
+        &["connect", "div/r1/1", "port:IN"],
+        &["connect", "div/r1/2", "port:OUT"],
+        &["connect", "div/r2/1", "port:OUT"],
+        &["connect", "div/r2/2", "rail:GND"],
+        &["block", "create", "Top", "--id", "top"],
+        &["net", "add", "top", "SENSE_A", "--id", "sense_a"],
+        &["net", "add", "top", "SENSE_B", "--id", "sense_b"],
+        &[
+            "instance",
+            "add",
+            "top",
+            "--of",
+            "div",
+            "--id",
+            "a",
+            "--port",
+            "IN=rail:VIN",
+            "--port",
+            "OUT=SENSE_A",
+            "--suffix",
+            "_A",
+        ],
+        &[
+            "instance",
+            "add",
+            "top",
+            "--of",
+            "div",
+            "--id",
+            "b",
+            "--port",
+            "IN=rail:VIN",
+            "--port",
+            "OUT=SENSE_B",
+            "--suffix",
+            "_B",
+        ],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "lib/passives/libcomp/ryu_test_r",
+            "--id",
+            "r9",
+            "--value",
+            "100k",
+            "--refdes",
+            "R9",
+        ],
+        &["connect", "top/r9/1", "rail:VIN"],
+        &["connect", "top/r9/2", "SENSE_A"],
+        &[
+            "component",
+            "add",
+            "top",
+            "--of",
+            "lib/passives/libcomp/ryu_test_r",
+            "--id",
+            "r8",
+            "--value",
+            "1k",
+            "--refdes",
+            "R8",
+        ],
+        &["connect", "top/r8/1", "SENSE_B"],
+        &["design", "create", "Board", "--root", "top", "--id", "d"],
+        &["layout"],
+        &["place", "top", "beside R8 R9 below", "region Sensing R9 R8"],
+    ] {
+        go(args);
+    }
+    for whole in ["top", "top/s1", "top"] {
+        go(&["layout", "--relayout", whole]);
+        go(&["place", "top", "orient R8 90", "--dry-run"]);
+        let c = go(&["check"]);
+        assert!(!c.to_string().contains("\"connected\""), "{whole}: {c}");
+    }
 }
 
 /// Plan 2.A's paper fit: a small block takes A4, drawn and paged so.
@@ -6289,6 +6429,44 @@ fn parts_placed_by_constraint_from_the_cli() {
     assert!(placement_of(&p, "main", "R1").get("side").is_none());
 }
 
+/// #1095: two parts' designators on one another are a warning naming both,
+/// with `--ref-at` as its fix; moving one clears it.
+#[test]
+fn designators_overlapping_are_a_warning() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let ops = json!([{"ref": "R2", "at": ["14", "10"], "ref_at": ["-4", "1.26"]}]).to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    let f = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "silk_ref_overlap")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    assert_eq!(f["severity"], "warning", "{f}");
+    assert_eq!(f["refs"].as_array().unwrap().len(), 2, "{f}");
+    assert!(f["message"].as_str().unwrap().contains("--ref-at"), "{f}");
+    // The other parts aren't placed, so `board drc` exits 1 with its report.
+    let d = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    assert!(
+        d["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == f["id"]),
+        "{d}"
+    );
+    let m = p.ok(&["board", "place", "main", "R2", "--ref-at", "0,1.26"]);
+    assert!(
+        m["drc"]["removed"].as_array().unwrap().contains(&f["id"]),
+        "{m}"
+    );
+}
+
 /// Groups from the CLI (ryueda 7.C): listed, moved, turned and flipped
 /// rigidly, all or nothing; an unknown group refused.
 #[test]
@@ -6473,4 +6651,640 @@ fn text_and_drawings_from_the_cli() {
     }
     p.ok(&["board", "drawing", "delete", id, "rev"]);
     p.fails(&["board", "drawing", "delete", id, "rev"], "not_found", 1);
+}
+
+/// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,
+/// its fill reaching the ground pads with spokes and clear of every
+/// other net (DRC clean), shown, edited to solid, deleted.
+#[test]
+fn pours_from_the_cli() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board", "pour", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--whole", "--id",
+        "gnd",
+    ]);
+    assert_eq!(a["pours"][0]["reference"], format!("{id}:pour/gnd"), "{a}");
+    let errors = a["drc"]["errors"].as_u64().unwrap();
+    assert_eq!(errors, 0, "the plane is DRC clean: {a}");
+    let s = p.ok(&["board", "show", id, "--pours"]);
+    let gnd = &s["pours"][0];
+    assert!(
+        gnd["area_nm2"].as_str().unwrap().parse::<i128>().unwrap() > 0,
+        "{gnd}"
+    );
+    assert!(!gnd["regions"].as_array().unwrap().is_empty());
+    assert_eq!(gnd["rules"]["clearance_nm"]["source"], "preset:jlc-2l");
+    let e = p.ok(&[
+        "board",
+        "pour",
+        "edit",
+        id,
+        "gnd",
+        "--connect",
+        "solid",
+        "--clearance",
+        "0.3mm",
+    ]);
+    assert_eq!(e["pours"][0]["pour"]["connect"], "solid", "{e}");
+    p.fails(
+        &[
+            "board", "pour", "add", id, "--net", "nope", "--layer", "top", "--whole",
+        ],
+        "board_net_not_found",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "pour", "add", id, "--net", "rail:gnd", "--layer", "in1", "--whole",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "pour", "add", id, "--net", "rail:gnd", "--layer", "top",
+        ],
+        "invalid_param",
+        1,
+    );
+    p.ok(&["board", "pour", "delete", id, "gnd"]);
+}
+
+/// The daemon's kept board state (ryueda 7.E) answers what a process
+/// reading the files does: after writes (`both_in` compares the two),
+/// after an undo, and after an edit from outside the session.
+#[test]
+fn a_kept_board_answers_as_a_fresh_one() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let drc = ["board", "drc", id];
+    p.both_in("board", &drc);
+    p.ok(&[
+        "board", "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path", "22,3",
+        "24,3", "--id", "k1",
+    ]);
+    p.both_in("board", &drc);
+    // Undo, in the daemon's folder only: the daemon's answer, then a
+    // process reading that folder's files.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let kept = p.run_in(&p.daemon, "board", &drc);
+    let mut fresh = p.command_in(&p.daemon, "board", &drc);
+    fresh.env("RYUEDA_NO_DAEMON", "1");
+    let fresh = parse(fresh.output().unwrap(), &p.daemon);
+    assert_eq!(kept, fresh, "after an undo");
+    // The other folder catches up by a delete, so the two match again.
+    let (code, v) = p.run_in(&p.direct, "board", &["board", "track", "delete", id, "k1"]);
+    assert_eq!(code, 0, "{v}");
+    p.both_in("board", &drc);
+    // An edit from outside: a placement file rewritten on disk, in both.
+    let dir = p.daemon.join("board/boards").join(id).join("placements");
+    let f = fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
+    let rel = f
+        .strip_prefix(&p.daemon)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+    v["rotation_mdeg"] = json!(90_000);
+    let text = ryueda::canonical::to_string(&v);
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join(&rel), &text).unwrap();
+    }
+    p.both_in("board", &drc);
+}
+
+/// A board write through the daemon publishes `board.checked` to a
+/// watcher of `boards` (ryueda 7.E), with what the write added and the
+/// board's counts.
+#[test]
+fn board_writes_publish_board_checked() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let watch = p.command_in(
+        &p.daemon,
+        "board",
+        &[
+            "--as",
+            "watcher",
+            "watch",
+            "--topic",
+            "boards",
+            "--count",
+            "2",
+            "--timeout",
+            "20",
+        ],
+    );
+    let waiting = std::thread::spawn(move || {
+        let mut watch = watch;
+        watch.output().unwrap()
+    });
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x["name"] == "watcher"))
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed: write and undo until
+    // it has heard two changes.
+    let mut added = false;
+    while !waiting.is_finished() {
+        let args: &[&str] = if added {
+            &["undo"]
+        } else {
+            &[
+                "board", "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path",
+                "2,9", "3,9", "--id", "k1",
+            ]
+        };
+        let (code, v) = p.run_in(&p.daemon, "board", args);
+        assert_eq!(code, 0, "{v}");
+        added = !added;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = waiting.join().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert!(!notes.is_empty(), "{v}");
+    for n in notes {
+        assert_eq!(n["method"], "board.checked", "{v}");
+        assert_eq!(n["params"]["board"], format!("board/{id}"), "{v}");
+        assert!(n["params"]["errors"].is_u64(), "{v}");
+        assert!(n["params"]["delta"]["added"].is_array(), "{v}");
+    }
+}
+
+/// `board ratsnest` (ryueda 7.E): the breakout routed is an empty
+/// ratsnest; a track removed gives the connection it made, with its
+/// layers and points; `--net` and `--ref` narrow it.
+#[test]
+fn ratsnest_from_the_cli() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let r = p.ok(&["board", "ratsnest", id]);
+    assert_eq!(r["connections"].as_array().unwrap().len(), 0, "{r}");
+    p.ok(&["board", "track", "delete", id, "sda"]);
+    let r = p.ok(&["board", "ratsnest", id]);
+    let c = &r["connections"][0];
+    assert_eq!(c["net"], "sda", "{r}");
+    assert!(c["distance_nm"].as_i64().unwrap() > 0, "{r}");
+    assert!(c["a_at"].is_array() && c["b_layer"].is_string(), "{r}");
+    let scl = p.ok(&["board", "ratsnest", id, "--net", "scl"]);
+    assert_eq!(scl["connections"].as_array().unwrap().len(), 0, "{scl}");
+    let u1 = p.ok(&["board", "ratsnest", id, "--ref", "U1"]);
+    assert!(!u1["connections"].as_array().unwrap().is_empty(), "{u1}");
+    // By its occurrence path too: the same connections (a review of 7.E
+    // found the path validated and then matched nothing).
+    let path = p.ok(&["board", "ratsnest", id, "--ref", "s1/u1"]);
+    assert_eq!(path["connections"], u1["connections"], "{path}");
+    // Drawn over the layers, with the open net's findings marked.
+    let r = p.ok(&[
+        "board",
+        "render",
+        id,
+        "--out",
+        "nest.svg",
+        "--ratsnest",
+        "--findings",
+    ]);
+    assert!(r.get("layers").is_some(), "{r}");
+    let svg = fs::read_to_string(p.daemon.join("board/nest.svg")).unwrap();
+    assert!(svg.contains("<path"), "the ratsnest and marks are drawn");
+    p.fails(&["board", "ratsnest", id, "--ref", "Z9"], "not_found", 1);
+    p.fails(
+        &["board", "ratsnest", id, "--net", "nope"],
+        "board_net_not_found",
+        1,
+    );
+}
+
+/// #1077: `ryueda config` reads and writes this machine's preferences.
+#[test]
+fn config_gets_and_sets_a_preference() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let config = |args: &[&str]| {
+        parse(
+            ryueda(&run)
+                .current_dir(d.path())
+                .arg("config")
+                .args(args)
+                .output()
+                .unwrap(),
+            d.path(),
+        )
+    };
+    let (code, v) = config(&["get", "pdm.dependents"]);
+    assert_eq!(
+        (code, &v["result"]["value"], &v["result"]["default"]),
+        (0, &json!([]), &json!(true)),
+        "{v}"
+    );
+    let (code, v) = config(&["set", "pdm.dependents", r#"["../boards"]"#]);
+    assert_eq!(
+        (code, &v["result"]["value"]),
+        (0, &json!(["../boards"])),
+        "{v}"
+    );
+    let file = fs::read_to_string(d.path().join("config/preferences.json")).unwrap();
+    assert!(file.contains("\"pdm.dependents\""), "{file}");
+    let (_, v) = config(&["get"]);
+    assert!(
+        v["result"]["preferences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["key"] == "pdm.dependents" && p["default"] == false),
+        "{v}"
+    );
+    let (code, v) = config(&["set", "pdm.dependents", "../boards"]);
+    assert_ne!(code, 0);
+    assert_eq!(v["error"]["code"], "invalid_setting", "{v}");
+    let (code, v) = config(&["get", "nope"]);
+    assert_ne!(code, 0);
+    assert_eq!(v["error"]["code"], "unknown_setting", "{v}");
+    assert_eq!(config(&["set", "pdm.dependents", "[]"]).0, 0);
+    assert_eq!(
+        config(&["get", "pdm.dependents"]).1["result"]["default"],
+        true,
+        "its default: gone"
+    );
+}
+
+/// A footprint by ops (ryueda 7.F): one pad, a courtyard, a reference.
+const PAD_FP: &str = r#"[
+    {"op": "add", "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at": [0, 0], "size": ["1", "1"], "layers": ["copper.top", "mask.top"]},
+    {"op": "add", "graphic": null, "type": "rect", "layer": "courtyard.top", "start": ["-1", "1"], "end": ["1", "-1"], "width": "0.05"},
+    {"op": "add", "field": "reference", "layer": "silk.top", "at": [0, "1.5"], "size": ["1", "1"], "thickness": "0.15"}
+]"#;
+
+#[test]
+fn a_footprint_is_created_from_the_cli() {
+    let p = Pair::projects();
+    let made = p.ok(&[
+        "footprint",
+        "create",
+        "Test_Pad",
+        "--mount",
+        "smd",
+        "--ops",
+        PAD_FP,
+    ]);
+    assert_eq!(made["reference"], "lib/self/footprint/test_pad", "{made}");
+    assert_eq!(made["path"], "library/footprints/test_pad.json");
+    assert_eq!(made["added"], json!(["p1", "g1"]));
+    assert_eq!(
+        made["footprint"]["pads"]["p1"]["size"],
+        json!([1_000_000, 1_000_000])
+    );
+    assert_eq!(made["footprint"]["mount"], "smd");
+    assert_eq!(made["faults"], json!([]));
+    let again = p.ok(&["footprint", "create", "Test_Pad"]);
+    assert_eq!(again["reference"], "lib/self/footprint/test_pad-2");
+    p.fails(
+        &["footprint", "create", "X", "--id", "test_pad"],
+        "duplicate_id",
+        1,
+    );
+    p.fails(
+        &["footprint", "create", "X", "--mount", "glued"],
+        "invalid_param",
+        1,
+    );
+    // A write that would leave a fault is refused, with every fault.
+    let e = p.fails(
+        &["footprint", "create", "Bad", "--ops", r#"[{"op": "add", "pad": null, "kind": "smd", "shape": "rect", "at": [0, 0], "size": [0, 1], "layers": ["copper.top"]}]"#],
+        "library_pad_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["faults"][0]["details"]["pointer"], "/pads/p1");
+    let gone = p.ok(&["footprint", "delete", "test_pad-2"]);
+    assert_eq!(gone["deleted"], "lib/self/footprint/test_pad-2");
+    p.fails(&["footprint", "delete", "test_pad-2"], "not_found", 1);
+    let r = p.ok(&["footprint", "render", "test_pad", "--out", "fp.svg"]);
+    assert_eq!(r["footprint"], "lib/self/footprint/test_pad", "{r}");
+    assert!(r.get("board").is_none(), "{r}");
+    let svg = fs::read_to_string(p.daemon.join("board/fp.svg")).unwrap();
+    assert!(svg.contains("<path"), "the footprint is drawn");
+    let r = p.ok(&[
+        "footprint",
+        "render",
+        "test_pad",
+        "--out",
+        "fp.png",
+        "--layer",
+        "copper.top",
+        "--size",
+        "200",
+    ]);
+    assert_eq!(
+        (r["width"].as_u64(), r["layers"].clone()),
+        (Some(200), json!(["copper.top"]))
+    );
+    p.fails(
+        &[
+            "footprint",
+            "render",
+            "test_pad",
+            "--out",
+            "x.svg",
+            "--layer",
+            "copper.in9",
+        ],
+        "invalid_param",
+        1,
+    );
+    // A footprint failing its own checks (written by hand: no command
+    // makes one) isn't drawn; its faults say why.
+    p.write(
+        "board/library/footprints/far.json",
+        r#"{"format":1,"kind":"ryueda.footprint","name":"Far","graphics":{"g1":{"layer":"courtyard.top","type":"arc","start":[0,0],"mid":[80000,1099511627776],"end":[0,360000],"width_nm":640000}}}"#,
+    );
+    p.fails(
+        &["footprint", "render", "far", "--out", "far.svg"],
+        "library_out_of_range",
+        1,
+    );
+    let bad = p.ok(&["footprint", "create", "Short", "--ops", r#"[
+        {"op": "add", "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at": ["-0.4", 0], "size": ["1", "1"], "layers": ["copper.top"]},
+        {"op": "add", "pad": null, "number": "2", "kind": "smd", "shape": "rect", "at": ["0.4", 0], "size": ["1", "1"], "layers": ["copper.top"]}
+    ]"#]);
+    let codes = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        codes(&bad["findings"]),
+        ["footprint_pads_overlap", "footprint_no_reference"],
+        "{bad}"
+    );
+    // Overlapping pads are a warning (KiCad stacks lands on purpose).
+    let e = p.ok(&["lib", "check", "--footprint", "short"]);
+    let fps = e["footprints"].as_array().unwrap();
+    assert_eq!(fps.len(), 1, "{e}");
+    assert_eq!(fps[0]["reference"], "lib/self/footprint/short");
+    assert_eq!(
+        (e["errors"].as_u64(), e["warnings"].as_u64()),
+        (Some(0), Some(2)),
+        "{e}"
+    );
+    let clean = p.ok(&["lib", "check", "--footprint", "test_pad"]);
+    assert_eq!(clean["footprints"][0]["findings"], json!([]), "{clean}");
+    assert!(
+        clean.get("symbols").is_none() || clean["symbols"] == json!([]),
+        "{clean}"
+    );
+    let only = p.ok(&["lib", "check", "--code", "footprint_pads_overlap"]);
+    assert_eq!(only["footprints"].as_array().unwrap().len(), 1, "{only}");
+    p.fails(
+        &["lib", "check", "--footprint", "short", "--symbol", "x"],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn a_footprint_is_edited_and_its_boards_are_checked_again() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let shown = p.ok(&["footprint", "show", "r_0402"]);
+    let rev = shown["revision"].as_str().unwrap().to_owned();
+    // Pads grown into each other: the boards placing R_0402 hear of it.
+    let e = p.ok(&[
+        "footprint", "edit", "r_0402", "--expect", &rev, "--description", "grown",
+        "--tag", "resistor", "--tag", "0402", "--flag", "exclude_from_bom",
+        "--ops", r#"[{"op": "set", "pad": "p1", "size": ["1.2", "0.62"]}, {"op": "set", "pad": "p2", "size": ["1.2", "0.62"]}]"#,
+    ]);
+    assert_eq!(e["footprint"]["description"], "grown", "{e}");
+    assert_eq!(e["footprint"]["tags"], json!(["resistor", "0402"]));
+    assert_eq!(e["footprint"]["flags"], json!(["exclude_from_bom"]));
+    let boards = e["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 1, "{e}");
+    assert_eq!(
+        boards[0]["board"],
+        format!("board/{}", breakout_board::BOARD)
+    );
+    assert!(boards[0]["drc"]["errors"].as_u64().unwrap() > 0, "{e}");
+    // Taking pad 2 away while R_0402's component maps it is refused.
+    let e = p.fails(
+        &[
+            "footprint",
+            "edit",
+            "r_0402",
+            "--ops",
+            r#"[{"op": "remove", "pad": "p2"}]"#,
+        ],
+        "has_dependents",
+        1,
+    );
+    assert_eq!(e["details"]["pads"], json!(["2"]), "{e}");
+    p.fails(
+        &["footprint", "edit", "r_0402", "--expect", &rev],
+        "conflict",
+        1,
+    );
+    p.fails(&["footprint", "edit", "nope"], "not_found", 1);
+    let e = p.ok(&["footprint", "edit", "r_0402", "--no-flags", "--no-tags"]);
+    assert_eq!(
+        (e["footprint"].get("flags"), e["footprint"].get("tags")),
+        (None, None),
+        "{e}"
+    );
+    let e = p.fails(&["footprint", "delete", "r_0402"], "has_dependents", 1);
+    assert!(
+        !e["details"]["dependents"].as_array().unwrap().is_empty(),
+        "{e}"
+    );
+}
+
+/// Footprints by command through the daemon: each write is in the
+/// activity log, undone and redone, and a watcher of `project` hears of
+/// it (ryueda 7.F).
+#[test]
+fn footprint_writes_undo_and_redo_through_the_daemon() {
+    let p = Pair::projects();
+    p.ok(&["footprint", "create", "Test_Pad", "--ops", PAD_FP]);
+    let path = p.daemon.join("board/library/footprints/test_pad.json");
+    assert!(path.exists());
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["footprint", "edit", "test_pad", "--description", "d"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let log = p.run_in(&p.daemon, "board", &["history"]).1;
+    let methods: Vec<&str> = log["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["method"].as_str().unwrap())
+        .collect();
+    assert!(
+        methods.contains(&"footprint.create") && methods.contains(&"footprint.edit"),
+        "{log}"
+    );
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    let shown = p
+        .run_in(&p.daemon, "board", &["footprint", "show", "test_pad"])
+        .1;
+    assert_eq!(
+        shown["result"]["footprint"].get("description"),
+        None,
+        "{shown}"
+    );
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    assert!(!path.exists(), "undo takes the create back");
+    assert_eq!(p.run_in(&p.daemon, "board", &["redo"]).0, 0);
+    assert!(path.exists());
+}
+
+/// A USB-C receptacle's stacked lands, as KiCad's own footprints draw them
+/// (A1 on B12 for GND, A4 on B9 for VBUS), in a KiCad 9 file we wrote.
+const USB_C_STACKED: &str = r#"(footprint "USB_C_Stacked"
+	(version 20241229)
+	(generator "ryueda_tests")
+	(layer "F.Cu")
+	(property "Reference" "REF**" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+	(attr smd)
+	(fp_rect (start -4.5 -2) (end 4.5 2) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))
+	(pad "A1" smd rect (at -3.2 0) (size 0.6 1.2) (layers "F.Cu" "F.Mask" "F.Paste"))
+	(pad "B12" smd rect (at -3.2 0) (size 0.6 1.2) (layers "F.Cu" "F.Mask" "F.Paste"))
+	(pad "A4" smd rect (at -2.4 0) (size 0.6 1.2) (layers "F.Cu" "F.Mask" "F.Paste"))
+	(pad "B9" smd rect (at -2.4 0) (size 0.6 1.2) (layers "F.Cu" "F.Mask" "F.Paste"))
+)
+"#;
+
+/// Importing a USB-C receptacle doesn't fail lib check (ryueda 7.F): its
+/// stacked lands of different numbers are warnings, not errors, since KiCad
+/// draws them on purpose and a board's DRC judges real shorts.
+#[test]
+fn a_usb_c_receptacles_stacked_lands_dont_fail_lib_check() {
+    let p = Pair::projects();
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("usb/Ryu_USB.pretty");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("USB_C_Stacked.kicad_mod"), USB_C_STACKED).unwrap();
+    }
+    p.ok(&["import", "kicad", "../usb/Ryu_USB.pretty"]);
+    let c = p.ok(&["lib", "check", "--footprint", "ryu_usb_usb_c_stacked"]);
+    assert_eq!(c["errors"], 0, "{c}");
+    let found: Vec<&str> = c["footprints"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        ["footprint_pads_overlap", "footprint_pads_overlap"],
+        "{c}"
+    );
+    assert!(
+        c["footprints"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["severity"] == "warning"),
+        "{c}"
+    );
+}
+
+/// A footprint whose pad rotation is past a turn (written by hand: the
+/// commands refuse one) leaves a project usable when a board places it
+/// on either side (7.F's review, round 3: it overflowed in board shapes,
+/// and every later request on the project panicked).
+#[test]
+fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // The commands refuse it.
+    p.fails(
+        &[
+            "footprint",
+            "edit",
+            "r_0402",
+            "--ops",
+            r#"[{"op": "set", "pad": "p1", "rotation": -9223372036854775808}]"#,
+        ],
+        "library_out_of_range",
+        1,
+    );
+    // A file may still hold it.
+    for top in [&p.direct, &p.daemon] {
+        let path = top.join("board/library/footprints/r_0402.json");
+        let mut v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        v["pads"]["p1"]["rotation_mdeg"] = json!(i64::MIN);
+        v["pads"]["p2"]["rotation_mdeg"] = json!(i64::MAX);
+        fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+    }
+    let shown = p.ok(&["footprint", "show", "r_0402"]);
+    assert!(
+        shown["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "library_out_of_range"),
+        "{shown}"
+    );
+    // The board still shows, checks and places it, on the bottom and on
+    // top turned.
+    p.ok(&["board", "show", id]);
+    p.ok(&[
+        "board", "place", id, "R1", "--at", "3,3", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "R2",
+        "--at",
+        "6,3",
+        "--rotation",
+        "90",
+    ]);
+    p.ok(&["board", "show", id, "--pads"]);
+    let _ = p.run_in(&p.direct, "board", &["board", "drc", id]);
+    // And the footprint is repaired by command.
+    let fixed = p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "set", "pad": "p1", "rotation": 0}, {"op": "set", "pad": "p2", "rotation": 0}]"#,
+    ]);
+    assert_eq!(fixed["faults"], json!([]), "{fixed}");
 }

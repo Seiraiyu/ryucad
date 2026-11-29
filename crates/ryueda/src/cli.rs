@@ -124,7 +124,8 @@ enum Command {
     Release(ReleaseCmd),
     /// Where a library component is used (PDM), run in its library
     /// project: designs of this repository's projects, of other checkouts
-    /// (--in, else the pdm.dependents preference) and their releases.
+    /// (--in, else the pdm.dependents preference: `ryueda config set
+    /// pdm.dependents '["../boards"]'`) and their releases.
     WhereUsed {
         part: String,
         /// Only designs placing this release label.
@@ -604,7 +605,8 @@ enum Command {
     Cancel { token: String },
     /// Wait for the daemon's notifications.
     Watch {
-        /// project, participants, activity; all when none.
+        /// project, participants, activity, progress, merge, pdm, boards; all
+        /// when none.
         #[arg(long = "topic")]
         topics: Vec<String>,
         #[arg(long, default_value_t = 1)]
@@ -636,6 +638,19 @@ enum Command {
     },
     #[command(subcommand)]
     Daemon(DaemonCmd),
+    /// This machine's preferences (preferences.json in the config folder;
+    /// RYUEDA_CONFIG_DIR moves it).
+    #[command(subcommand)]
+    Config(ConfigCmd),
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// A preference's value, or every one's.
+    Get { key: Option<String> },
+    /// Set a preference: JSON, or else a string. Set to its default, it is
+    /// removed.
+    Set { key: String, value: String },
 }
 
 #[derive(Subcommand)]
@@ -786,6 +801,9 @@ enum LibCmd {
         /// One symbol (<id>, or lib/<alias>/symbol/<id>).
         #[arg(long)]
         symbol: Option<String>,
+        /// One footprint (<id>, or lib/<alias>/footprint/<id>).
+        #[arg(long)]
+        footprint: Option<String>,
         /// Each symbol's counts by code and the library's (by_code), not
         /// the findings: what to read first over a large library.
         #[arg(long)]
@@ -878,6 +896,81 @@ enum FootprintCmd {
     List {
         #[arg(long)]
         library: Option<String>,
+    },
+    /// A footprint in this project's library, its ID made from its name
+    /// unless given, with --ops applied (ryueda 7.F): {"op": "add",
+    /// "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at":
+    /// [0, 0], "size": ["1 mm", "1 mm"], "layers": ["copper.top"]},
+    /// {"op": "add", "graphic": null, "type": "rect", "layer":
+    /// "courtyard.top", ...}, {"op": "add", "field": "reference", ...}.
+    Create {
+        name: String,
+        #[arg(long)]
+        id: Option<String>,
+        /// smd, through or unspecified.
+        #[arg(long)]
+        mount: Option<String>,
+        #[arg(long, value_parser = ops, default_value = "[]")]
+        ops: Ops,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Apply a batch of ops (add, remove, set, move on pads, graphics,
+    /// keepouts, fields and models) all or nothing, and set its fields.
+    /// The answer gives each board placing it its DRC delta.
+    Edit {
+        footprint: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        /// A tag; repeat for more (the whole list).
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// No tags.
+        #[arg(long)]
+        no_tags: bool,
+        /// smd, through or unspecified.
+        #[arg(long)]
+        mount: Option<String>,
+        /// board_only, exclude_from_pos, exclude_from_bom,
+        /// allow_missing_courtyard, allow_soldermask_bridges, dnp; repeat
+        /// for more (the whole list).
+        #[arg(long = "flag")]
+        flags: Vec<String>,
+        /// No flags.
+        #[arg(long)]
+        no_flags: bool,
+        #[arg(long, value_parser = ops, default_value = "[]")]
+        ops: Ops,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete a footprint; refused while a library component lists it.
+    Delete {
+        footprint: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A footprint alone as PNG or SVG (by --out's extension, or --format).
+    Render {
+        footprint: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// Layers bottom first: copper.top, mask.top, paste.top, silk.top,
+        /// fab.top, courtyard.top, their .bottom, keepout, drill, and any
+        /// layer the footprint draws on.
+        #[arg(long = "layer")]
+        layers: Vec<String>,
+        /// top (the default) or bottom, seen from below.
+        #[arg(long)]
+        side: Option<String>,
+        /// The long side in pixels (1600 by default).
+        #[arg(long)]
+        size: Option<u32>,
+        /// svg or png.
+        #[arg(long)]
+        format: Option<String>,
     },
 }
 
@@ -1760,6 +1853,12 @@ enum BoardCmd {
         /// svg or png.
         #[arg(long)]
         format: Option<String>,
+        /// Draw the open nets' unrouted connections over the layers.
+        #[arg(long)]
+        ratsnest: bool,
+        /// Mark each finding's place.
+        #[arg(long)]
+        findings: bool,
     },
     /// Remove a part's placement.
     Unplace {
@@ -1775,11 +1874,14 @@ enum BoardCmd {
         #[command(flatten)]
         rev: Rev,
     },
-    /// A board: its file, each occurrence's placement, with --pads every pad.
+    /// A board: its file, each occurrence's placement, with --pads every
+    /// pad, with --pours every pour as filled.
     Show {
         board: String,
         #[arg(long)]
         pads: bool,
+        #[arg(long)]
+        pours: bool,
         #[command(flatten)]
         rev: Rev,
     },
@@ -1793,6 +1895,9 @@ enum BoardCmd {
     #[command(subcommand)]
     Hole(HoleCmd),
     /// The board's DRC findings; exits 1 when any is an error.
+    ///
+    /// Two parts' designators on one silk layer are a warning
+    /// (`silk_ref_overlap`); `board place BOARD REF --ref-at X,Y` moves one.
     Drc {
         board: String,
         /// Only findings of this code; repeat for more.
@@ -1809,6 +1914,11 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// Pours: copper of one net filled over an area or the whole board,
+    /// clear of other nets, with thermal spokes to its pads; refilled on
+    /// every write.
+    #[command(subcommand)]
+    Pour(PourCmd),
     /// Text on silk, fab, mask or a documentation layer.
     #[command(subcommand)]
     Text(TextCmd),
@@ -1825,6 +1935,16 @@ enum BoardCmd {
         b: String,
         #[arg(long)]
         layer: Option<String>,
+    },
+    /// The unrouted connections of the board's open nets: for each, the
+    /// nearest link joining two of its islands, with each end's reference,
+    /// layer and point. --net for one net, --ref for a part's.
+    Ratsnest {
+        board: String,
+        #[arg(long)]
+        net: Option<String>,
+        #[arg(long = "ref")]
+        reference: Option<String>,
     },
     /// Waive a finding by ID with --reason (kept with its measurement as a
     /// limit: a finding that gets worse counts again), or --remove its
@@ -2092,6 +2212,110 @@ enum KeepoutCmd {
         board: String,
         #[arg(required = true)]
         keepouts: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+/// A pour's boundary: the whole board, a rectangle or a contour.
+#[derive(Subcommand)]
+enum PourCmd {
+    /// A pour of --net on --layer over --whole board, --rect X0,Y0,X1,Y1
+    /// or --contour JSON. --ops for several, all or nothing.
+    Add {
+        board: String,
+        #[arg(long)]
+        net: Option<String>,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long, group = "boundary")]
+        whole: bool,
+        #[arg(
+            long,
+            value_name = "X0,Y0,X1,Y1",
+            allow_hyphen_values = true,
+            group = "boundary"
+        )]
+        rect: Option<String>,
+        /// JSON: {start: [x, y], edges: [{type: line, to} | {type: arc, mid, to}]}.
+        #[arg(long, value_name = "JSON", group = "boundary")]
+        contour: Option<String>,
+        /// Higher pours fill first; a lower one clears them.
+        #[arg(long, allow_hyphen_values = true)]
+        priority: Option<i64>,
+        /// To other nets' copper (a length); the rules' when absent.
+        #[arg(long)]
+        clearance: Option<String>,
+        /// No neck narrower than this is left (a length).
+        #[arg(long)]
+        min_width: Option<String>,
+        /// How it meets its net's pads: thermal (the default) or solid.
+        #[arg(long)]
+        connect: Option<String>,
+        #[arg(long)]
+        thermal_gap: Option<String>,
+        #[arg(long)]
+        thermal_spoke: Option<String>,
+        /// What it does with copper its net doesn't reach: remove (the
+        /// default) or keep.
+        #[arg(long)]
+        islands: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: [{net, layer, whole | rect | contour, priority?, clearance?, …, id?}].
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "whole", "rect", "contour", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Replace a pour's fields: its layer, boundary (--whole, --rect or
+    /// --contour), --cutouts JSON list of contours, or settings.
+    Edit {
+        board: String,
+        pour: String,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long, group = "boundary")]
+        whole: bool,
+        #[arg(
+            long,
+            value_name = "X0,Y0,X1,Y1",
+            allow_hyphen_values = true,
+            group = "boundary"
+        )]
+        rect: Option<String>,
+        #[arg(long, value_name = "JSON", group = "boundary")]
+        contour: Option<String>,
+        #[arg(long, value_name = "JSON")]
+        cutouts: Option<String>,
+        /// Higher pours fill first; a lower one clears them.
+        #[arg(long, allow_hyphen_values = true)]
+        priority: Option<i64>,
+        /// To other nets' copper (a length); the rules' when absent.
+        #[arg(long)]
+        clearance: Option<String>,
+        /// No neck narrower than this is left (a length).
+        #[arg(long)]
+        min_width: Option<String>,
+        /// How it meets its net's pads: thermal (the default) or solid.
+        #[arg(long)]
+        connect: Option<String>,
+        #[arg(long)]
+        thermal_gap: Option<String>,
+        #[arg(long)]
+        thermal_spoke: Option<String>,
+        /// What it does with copper its net doesn't reach: remove (the
+        /// default) or keep.
+        #[arg(long)]
+        islands: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete pours by ID.
+    Delete {
+        board: String,
+        #[arg(required = true)]
+        pours: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2976,12 +3200,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Lib(LibCmd::Check {
             library,
             symbol,
+            footprint,
             summary,
             codes,
             rev,
         }) => Request::LibCheck {
             library: library.clone(),
             symbol: symbol.clone(),
+            footprint: footprint.clone(),
             summary: *summary,
             codes: codes.clone(),
             rev: rev.rev.clone(),
@@ -3145,6 +3371,51 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
             footprint: footprint.clone(),
         },
+        Command::Footprint(FootprintCmd::Create { name, id, mount, ops, expect }) => {
+            Request::FootprintCreate {
+                name: name.clone(),
+                id: id.clone(),
+                mount: mount.clone(),
+                ops: ops.0.clone(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Footprint(FootprintCmd::Edit {
+            footprint, name, description, tags, no_tags, mount, flags, no_flags, ops, expect,
+        }) => {
+            let list = |none: bool, v: &Vec<String>| match (none, v.is_empty()) {
+                (true, _) => Some(Vec::new()),
+                (false, true) => None,
+                (false, false) => Some(v.clone()),
+            };
+            Request::FootprintEdit {
+                footprint: footprint.clone(),
+                name: name.clone(),
+                description: description.clone(),
+                tags: list(*no_tags, tags),
+                mount: mount.clone(),
+                flags: list(*no_flags, flags),
+                ops: ops.0.clone(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Footprint(FootprintCmd::Delete { footprint, expect }) => Request::FootprintDelete {
+            footprint: footprint.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Footprint(FootprintCmd::Render { footprint, out, layers, side, size, format }) => {
+            Request::FootprintRender {
+                footprint: footprint.clone(),
+                layers: layers.clone(),
+                side: side.clone(),
+                size: *size,
+                format: match picture_format(format.as_deref(), out)? {
+                    ryueda::schemcmd::Format::Png => "png",
+                    ryueda::schemcmd::Format::Svg => "svg",
+                }
+                .to_owned(),
+            }
+        }
         Command::Footprint(FootprintCmd::List { library }) => Request::FootprintList {
             library: library.clone(),
         },
@@ -4231,7 +4502,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             window,
             size,
             format,
+            ratsnest,
+            findings,
         }) => Request::BoardRender {
+            ratsnest: *ratsnest,
+            findings: *findings,
             board: board.clone(),
             layers: layers.clone(),
             side: side.clone(),
@@ -4265,9 +4540,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::List { rev }) => Request::BoardList {
             rev: rev.rev.clone(),
         },
-        Command::Board(BoardCmd::Show { board, pads, rev }) => Request::BoardShow {
+        Command::Board(BoardCmd::Show {
+            board,
+            pads,
+            pours,
+            rev,
+        }) => Request::BoardShow {
             board: board.clone(),
             pads: *pads,
+            pours: *pours,
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
@@ -4341,6 +4622,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Drc { board, codes }) => Request::BoardDrc {
             board: board.clone(),
             codes: codes.clone(),
+        },
+        Command::Board(BoardCmd::Ratsnest {
+            board,
+            net,
+            reference,
+        }) => Request::BoardRatsnest {
+            board: board.clone(),
+            net: net.clone(),
+            reference: reference.clone(),
         },
         Command::Board(BoardCmd::Measure { board, a, b, layer }) => Request::BoardMeasure {
             board: board.clone(),
@@ -4439,6 +4729,83 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardKeepoutDelete {
             board: board.clone(),
             keepouts: keepouts.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Pour(PourCmd::Add {
+            board,
+            net,
+            layer,
+            whole,
+            rect,
+            contour,
+            priority,
+            clearance,
+            min_width,
+            connect,
+            thermal_gap,
+            thermal_spoke,
+            islands,
+            id,
+            ops,
+            expect,
+        })) => Request::BoardPourAdd {
+            board: board.clone(),
+            net: net.clone(),
+            layer: layer.clone(),
+            whole: *whole,
+            rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
+            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            priority: *priority,
+            clearance: clearance.clone(),
+            min_width: min_width.clone(),
+            connect: connect.clone(),
+            thermal_gap: thermal_gap.clone(),
+            thermal_spoke: thermal_spoke.clone(),
+            islands: islands.clone(),
+            id: id.clone(),
+            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Pour(PourCmd::Edit {
+            board,
+            pour,
+            layer,
+            whole,
+            rect,
+            contour,
+            cutouts,
+            priority,
+            clearance,
+            min_width,
+            connect,
+            thermal_gap,
+            thermal_spoke,
+            islands,
+            expect,
+        })) => Request::BoardPourEdit {
+            board: board.clone(),
+            pour: pour.clone(),
+            layer: layer.clone(),
+            whole: *whole,
+            rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
+            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            cutouts: cutouts.as_deref().map(|c| json_arg("--cutouts", c)).transpose()?,
+            priority: *priority,
+            clearance: clearance.clone(),
+            min_width: min_width.clone(),
+            connect: connect.clone(),
+            thermal_gap: thermal_gap.clone(),
+            thermal_spoke: thermal_spoke.clone(),
+            islands: islands.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Pour(PourCmd::Delete {
+            board,
+            pours,
+            expect,
+        })) => Request::BoardPourDelete {
+            board: board.clone(),
+            pours: pours.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Group(GroupCmd::List { board })) => Request::BoardGroupList {
@@ -4566,6 +4933,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         | Command::Init { .. }
         | Command::Watch { .. }
         | Command::Daemon(_)
+        | Command::Config(_)
         | Command::Git(_)
         | Command::Review(_)
         | Command::WhereUsed { org: true, .. }
@@ -4658,6 +5026,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             ryueda::review::run(&here, action)
         }
+        // This machine's preferences file, under its lock: never through a
+        // daemon or the log.
+        Command::Config(ConfigCmd::Get { key }) => ryueda::config::get(key.as_deref()),
+        Command::Config(ConfigCmd::Set { key, value }) => ryueda::config::set(
+            key,
+            serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone())),
+        ),
         Command::Git(GitCmd::Attributes) => Ok(json!({
             "schema": ryueda::OUTPUT_SCHEMA,
             "lines": ryueda::drivers::LINES,
@@ -4841,6 +5216,7 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     };
     let (Command::Render { out, .. }
     | Command::Board(BoardCmd::Render { out, .. })
+    | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Output { out, .. }
     | Command::Place {
         render: Some(out), ..
