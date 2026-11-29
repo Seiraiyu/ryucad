@@ -225,6 +225,28 @@ run footprint render test_pad --out fp.svg
 run lib check --footprint test_pad
 has '"findings":[]' "the footprint is clean"
 run footprint delete test_pad
+# The small board with what stage 7 added kept to its export (ryueda
+# 7.G): a power class with its own rule and a ground plane on in1,
+# exported clean; then the five writes undone. (A bottom part is 7.A's
+# step above: this board has no room for R3's vias to the bottom.)
+run class add Power --id power
+run rail edit vin --class power
+run board rules set main --class power clearance=0.15mm
+has '"source":"class' "the power class's rule"
+# GND's copper is all on the top: a via on t3's run (6.51,3 to 6.51,6)
+# takes it down to the plane, which an island without one would leave out.
+run board via add main --net rail:gnd --at 6.51,4.5 --id gv
+run board pour add main --net rail:gnd --layer in1 --whole --id gndplane
+run board drc main
+has '"findings":[]' "a ground plane on in1, DRC finds nothing"
+run board export main --out fab7
+has '"allow_errors":false' "the board with its plane and class exports clean"
+[ -s fab7/main-copper-in1.g2 ] || { echo "FAIL no in1 copper file" && exit 1; }
+run undo
+run undo
+run undo
+run undo
+run undo
 if [ -n "$app" ]; then
     out=$("$app" --smoke "$work/project") || true
     case "$out" in

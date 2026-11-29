@@ -1,0 +1,593 @@
+//! A session's stamps and, in a daemon, its file events: the one check
+//! every product's session makes before a request (ryucad 34, design
+//! 1022), lifted from ryucad's and ryueda's sessions.
+
+use super::{Changes, Stamps, Watch, WatchStats};
+use ryu_doc::error::{Error, Result};
+use ryu_doc::source::relative;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// `rel` (relative, with `/`) as a path under `root`.
+fn path_of(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s))
+}
+
+/// The variable that turns a product's file events off, every request
+/// then checking every file: `RYUCAD_NO_WATCH` for `ryucad`.
+pub fn no_watch_var(name: &str) -> String {
+    format!("{}_NO_WATCH", name.to_ascii_uppercase())
+}
+
+/// What a product's session tracks, for a check that file events narrow.
+pub trait Tracked {
+    /// The product's name, in what the check logs and in
+    /// [`no_watch_var`].
+    const NAME: &'static str;
+
+    /// Every tracked file under `root`, with its metadata: what a full
+    /// check lists.
+    fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>>;
+
+    /// Whether `rel` (relative, with `/`) has the shape of a file
+    /// [`Tracked::listed`] gives.
+    fn tracks(rel: &str) -> bool;
+
+    /// Whether an event at `rel` may concern a tracked file: `rel` is one,
+    /// or a folder one may lie under. The watch keeps only these; what it
+    /// drops only a full check sees.
+    fn keep(rel: &str) -> bool;
+
+    /// The tracked files at or under `rel`: the file itself when
+    /// [`Tracked::tracks`] takes it, or the files under the folder it
+    /// names that `tracks` takes, walking only folders [`Tracked::keep`]
+    /// takes: [`walk_at`]. A product whose listing follows a link (ryuplm's
+    /// root files) says so here.
+    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+        walk_at::<Self>(root, rel)
+    }
+}
+
+/// The tracked files at or under `rel`, by `T`'s shapes: `rel` itself when
+/// [`Tracked::tracks`] takes it, or the files under the folder it names
+/// that `tracks` takes, walking only folders [`Tracked::keep`] takes.
+/// Symlinks aren't followed, as ryuplm's, ryueda's and ryudfm's listings
+/// don't below their root. Nothing when `rel` is gone. What
+/// [`Tracked::listed_at`] gives unless a product says otherwise.
+pub fn walk_at<T: Tracked + ?Sized>(
+    root: &Path,
+    rel: &str,
+) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+    let path = path_of(root, rel);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return Ok(Vec::new());
+    };
+    if meta.is_file() {
+        return Ok(if T::tracks(rel) {
+            vec![(path, meta)]
+        } else {
+            Vec::new()
+        });
+    }
+    let mut out = Vec::new();
+    if !meta.is_dir() {
+        return Ok(out);
+    }
+    let mut stack = vec![(rel.to_owned(), path)];
+    while let Some((rel, dir)) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Error::io(&dir, &e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| Error::io(&dir, &e))?;
+            // Gone since the folder was listed: as a scan would.
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let r = format!("{rel}/{}", entry.file_name().to_string_lossy());
+            if meta.is_dir() && T::keep(&r) {
+                stack.push((r, entry.path()));
+            } else if meta.is_file() && T::tracks(&r) {
+                out.push((entry.path(), meta));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// How `T`'s listing, its shapes and its events filter disagree under
+/// `root`, each said in a line; empty when they agree. Every product's
+/// tests call it on a seeded project holding every kind of file it
+/// tracks:
+/// - every file under `root` that [`Tracked::tracks`] takes is what
+///   [`Tracked::listed`] gives;
+/// - [`Tracked::keep`] takes every listed file and each folder on the
+///   way to it, so no change to one is dropped;
+/// - [`Tracked::listed_at`] of each listed file gives that file, and of
+///   each top-level name what the listing has at or under it.
+pub fn disagreements<T: Tracked>(root: &Path) -> Result<Vec<String>> {
+    let listed: BTreeSet<String> = T::listed(root)?
+        .into_iter()
+        .map(|(p, _)| relative(root, &p))
+        .collect();
+    let mut walked = BTreeSet::new();
+    let mut stack = vec![(String::new(), root.to_path_buf())];
+    while let Some((rel, dir)) = stack.pop() {
+        for e in fs::read_dir(&dir).map_err(|e| Error::io(&dir, &e))? {
+            let e = e.map_err(|e| Error::io(&dir, &e))?;
+            let t = e.file_type().map_err(|x| Error::io(&e.path(), &x))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if t.is_dir() {
+                stack.push((r, e.path()));
+            } else if t.is_file() && T::tracks(&r) {
+                walked.insert(r);
+            }
+        }
+    }
+    // The walk follows no link; a link the listing gives (ryuplm's root
+    // files) is the product's to follow, so only its shape is judged here.
+    for r in &listed {
+        let link = fs::symlink_metadata(path_of(root, r)).is_ok_and(|m| m.file_type().is_symlink());
+        if link && T::tracks(r) {
+            walked.insert(r.clone());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    out.extend(
+        listed
+            .difference(&walked)
+            .map(|r| format!("listed, not tracked: {r}")),
+    );
+    out.extend(
+        walked
+            .difference(&listed)
+            .map(|r| format!("tracked, not listed: {r}")),
+    );
+    for r in &listed {
+        let mut at = String::new();
+        for step in r.split('/') {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(step);
+            if !T::keep(&at) {
+                out.push(format!("events dropped at {at} (on the way to {r})"));
+                break;
+            }
+        }
+    }
+    // Each listed file named by an event comes back by itself (#1177: a
+    // linked root file listed but not given by `listed_at` was dropped).
+    for r in &listed {
+        let got: Vec<String> = T::listed_at(root, r)?
+            .into_iter()
+            .map(|(p, _)| relative(root, &p))
+            .collect();
+        if got != [r.as_str()] {
+            out.push(format!("listed_at({r}) gives {got:?}"));
+        }
+    }
+    let tops: BTreeSet<&str> = listed
+        .iter()
+        .map(|r| r.split('/').next().unwrap_or_default())
+        .collect();
+    for top in tops {
+        let at: BTreeSet<String> = T::listed_at(root, top)?
+            .into_iter()
+            .map(|(p, _)| relative(root, &p))
+            .collect();
+        let under = format!("{top}/");
+        let full: BTreeSet<String> = listed
+            .iter()
+            .filter(|r| *r == top || r.starts_with(&under))
+            .cloned()
+            .collect();
+        if at != full {
+            let more: Vec<_> = at.difference(&full).collect();
+            let less: Vec<_> = full.difference(&at).collect();
+            out.push(format!(
+                "listed_at({top}) adds {more:?} and leaves out {less:?}"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// A session's files by stamp and, in a daemon, the watch that narrows
+/// their checks: ryucad's design 192 pattern, for every product.
+pub struct Fresh {
+    root: PathBuf,
+    stamps: Stamps,
+    /// `None` in process: every check is a full one.
+    watching: Option<Watching>,
+}
+
+/// A daemon's watch of its folder, or why it has none, and its counts.
+struct Watching {
+    watch: std::result::Result<Watch, String>,
+    last_full: Instant,
+    every: Duration,
+    stats: WatchStats,
+}
+
+impl Fresh {
+    /// Every file `T` tracks under `root`, read.
+    pub fn open<T: Tracked>(root: &Path) -> Result<Fresh> {
+        // Every file is read now: drop what this process noted of them.
+        let _ = ryu_doc::source::take_written(&[root.to_path_buf()]);
+        let mut stamps = Stamps::default();
+        stamps.scan(root, T::listed(root)?)?;
+        Ok(Fresh {
+            root: root.to_path_buf(),
+            stamps,
+            watching: None,
+        })
+    }
+
+    /// The files as last read.
+    pub fn stamps(&self) -> &Stamps {
+        &self.stamps
+    }
+
+    /// Watches the folder for file events, with markers in `markers`
+    /// (outside the project), checking every file at least every
+    /// `every`: what a daemon's session does. `<NAME>_NO_WATCH` set, or a
+    /// folder that can't be watched, leaves every request checking every
+    /// file, and says why.
+    pub fn watch<T: Tracked>(&mut self, markers: &Path, every: Duration) {
+        let var = no_watch_var(T::NAME);
+        let watch = if std::env::var_os(&var).is_some() {
+            Err(format!("{var} is set"))
+        } else {
+            Watch::start(&self.root, markers, T::keep)
+        };
+        self.set_watch::<T>(watch, every);
+    }
+
+    /// [`Fresh::watch`] with `watch` given, or why there is none (tests).
+    pub fn set_watch<T: Tracked>(
+        &mut self,
+        watch: std::result::Result<Watch, String>,
+        every: Duration,
+    ) {
+        if let Err(why) = &watch {
+            eprintln!(
+                "{}: watch_unavailable: can't watch {} ({why}); checking every file on every \
+                 request",
+                T::NAME,
+                self.root.display()
+            );
+        }
+        self.watching = Some(Watching {
+            watch,
+            last_full: Instant::now(),
+            every,
+            stats: WatchStats::default(),
+        });
+    }
+
+    /// The watch's counts for `daemon status` (`session.watch`), `None`
+    /// when the session was never asked to watch.
+    pub fn status(&self) -> Option<serde_json::Value> {
+        let w = self.watching.as_ref()?;
+        Some(w.stats.to_json(w.watch.as_ref().err().map(String::as_str)))
+    }
+
+    /// Checks the files against their stamps, reading only those whose
+    /// size or time moved or whose time is too recent to trust. A watched
+    /// session checks those that events named, and every file when they
+    /// can't say, every `every`, or while `outside` (the session also
+    /// reads files outside its folder, which the watch can't see). Any
+    /// other session checks every file. Returns what changed, sorted.
+    pub fn check<T: Tracked>(&mut self, outside: bool) -> Result<Vec<(String, &'static str)>> {
+        let root = self.root.clone();
+        let Some(Watching {
+            watch: Ok(watch),
+            last_full,
+            every,
+            stats,
+        }) = &mut self.watching
+        else {
+            // Every file is read anyway: drop what this process noted.
+            let _ = ryu_doc::source::take_written(std::slice::from_ref(&root));
+            return self.stamps.scan(&root, T::listed(&root)?);
+        };
+        if outside {
+            // The events are drained, but every file is checked.
+            let _ = watch.changes();
+            return self.stamps.scan(&root, T::listed(&root)?);
+        }
+        let named = match watch.changes() {
+            Changes::All(why) => {
+                stats.full += 1;
+                stats.last_full = Some(why);
+                *last_full = Instant::now();
+                return self.stamps.scan(&root, T::listed(&root)?);
+            }
+            Changes::Paths(p) => p,
+        };
+        stats.narrowed += 1;
+        let mut files = Vec::new();
+        let mut under = Vec::new();
+        for rel in &named {
+            files.extend(T::listed_at(&root, rel)?);
+            under.push(path_of(&root, rel));
+        }
+        let mut changes = self.stamps.scan_under(&root, files, &under)?;
+        if last_full.elapsed() >= *every {
+            // The safety net: what events missed, which a platform whose
+            // events lie would show here, not as stale answers.
+            *last_full = Instant::now();
+            stats.full += 1;
+            stats.last_full = Some("the time came to check every file");
+            let missed = self.stamps.scan(&root, T::listed(&root)?)?;
+            if !missed.is_empty() {
+                if stats.missed == 0 {
+                    eprintln!(
+                        "{}: file events missed {} change(s) in {}, first {}; a full check \
+                         found them",
+                        T::NAME,
+                        missed.len(),
+                        root.display(),
+                        missed[0].0
+                    );
+                }
+                stats.missed += missed.len() as u64;
+                changes.extend(missed);
+                changes.sort();
+                changes.dedup();
+            }
+        }
+        Ok(changes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The toy product: `m.json`, and the files of `a/` and of each
+    /// folder in it.
+    pub(super) struct Toy;
+
+    impl Tracked for Toy {
+        const NAME: &'static str = "toy";
+        fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+            let mut out: Vec<_> = crate::fresh::read_dir(root)?
+                .into_iter()
+                .filter(|(p, m)| m.is_file() && p.file_name().is_some_and(|n| n == "m.json"))
+                .collect();
+            for (p, m) in crate::fresh::read_dir(&root.join("a"))? {
+                if m.is_file() {
+                    out.push((p, m));
+                } else if m.is_dir() {
+                    out.extend(
+                        crate::fresh::read_dir(&p)?
+                            .into_iter()
+                            .filter(|(_, m)| m.is_file()),
+                    );
+                }
+            }
+            Ok(out)
+        }
+        fn tracks(rel: &str) -> bool {
+            let p: Vec<&str> = rel.split('/').collect();
+            matches!(p.as_slice(), ["m.json"] | ["a", _] | ["a", _, _])
+        }
+        fn keep(rel: &str) -> bool {
+            rel == "m.json" || rel.split('/').next() == Some("a")
+        }
+    }
+
+    /// The toy's files, its events all dropped: what a platform whose
+    /// events lie would give.
+    struct Blind;
+
+    impl Tracked for Blind {
+        const NAME: &'static str = "blind";
+        fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+            Toy::listed(root)
+        }
+        fn tracks(rel: &str) -> bool {
+            Toy::tracks(rel)
+        }
+        fn keep(_: &str) -> bool {
+            false
+        }
+    }
+
+    /// A project: `m.json`, `a/x.json`, `a/d/y.json` tracked, `b.json` not;
+    /// and a markers folder beside it.
+    fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("p");
+        fs::create_dir_all(root.join("a/d")).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::write(root.join("m.json"), "m").unwrap();
+        fs::write(root.join("a/x.json"), "x").unwrap();
+        fs::write(root.join("a/d/y.json"), "y").unwrap();
+        fs::write(root.join("b.json"), "b").unwrap();
+        let marks = d.path().join("m");
+        (d, root, marks)
+    }
+
+    fn rels(root: &Path, files: Vec<(PathBuf, fs::Metadata)>) -> Vec<String> {
+        let mut v: Vec<String> = files.into_iter().map(|(p, _)| relative(root, &p)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn listed_at_gives_the_tracked_files_at_or_under_a_path() {
+        let (_d, root, _) = project();
+        let at = |rel| rels(&root, Toy::listed_at(&root, rel).unwrap());
+        assert_eq!(at("a"), ["a/d/y.json", "a/x.json"]);
+        assert_eq!(at("a/d"), ["a/d/y.json"]);
+        assert_eq!(at("a/x.json"), ["a/x.json"]);
+        assert_eq!(at("m.json"), ["m.json"]);
+        assert!(at("b.json").is_empty());
+        assert!(at("a/gone").is_empty());
+    }
+
+    #[test]
+    fn the_variable_is_named_for_the_product() {
+        assert_eq!(no_watch_var("ryuplm"), "RYUPLM_NO_WATCH");
+        assert_eq!(no_watch_var("ryucad"), "RYUCAD_NO_WATCH");
+    }
+
+    #[test]
+    fn the_toy_agrees_with_itself() {
+        let (_d, root, _) = project();
+        assert_eq!(disagreements::<Toy>(&root).unwrap(), Vec::<String>::new());
+    }
+
+    /// A link the listing follows and `listed_at` doesn't is named: the
+    /// toy's listing follows links (`read_dir`), the default walk doesn't.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_listed_but_not_given_by_listed_at_is_named() {
+        let (d, root, _) = project();
+        fs::remove_file(root.join("m.json")).unwrap();
+        fs::write(d.path().join("elsewhere.json"), "m").unwrap();
+        std::os::unix::fs::symlink(d.path().join("elsewhere.json"), root.join("m.json")).unwrap();
+        let got = disagreements::<Toy>(&root).unwrap();
+        assert!(
+            got.contains(&"listed_at(m.json) gives []".to_owned()),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_listing_that_disagrees_is_named() {
+        let (_d, root, _) = project();
+        /// Takes `a/x.json` out of `tracks` but not out of `listed`.
+        struct Wrong;
+        impl Tracked for Wrong {
+            const NAME: &'static str = "wrong";
+            fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+                Toy::listed(root)
+            }
+            fn tracks(rel: &str) -> bool {
+                Toy::tracks(rel) && rel != "a/x.json"
+            }
+            fn keep(rel: &str) -> bool {
+                Toy::keep(rel)
+            }
+        }
+        let got = disagreements::<Wrong>(&root).unwrap();
+        assert!(
+            got.contains(&"listed, not tracked: a/x.json".to_owned()),
+            "{got:?}"
+        );
+        // Events under `a/` dropped: named on the way to the file.
+        assert!(
+            disagreements::<Blind>(&root)
+                .unwrap()
+                .contains(&"events dropped at a (on the way to a/d/y.json)".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_unwatched_session_checks_every_file() {
+        let (_d, root, _) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        assert!(f.status().is_none());
+        assert_eq!(f.stamps().snapshot().len(), 3);
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+    }
+
+    #[test]
+    fn a_watch_that_cant_start_checks_every_file_and_says_why() {
+        let (_d, root, _) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.set_watch::<Toy>(Err("off for the test".into()), crate::fresh::RESCAN);
+        fs::write(root.join("m.json"), "mm").unwrap();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("m.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["watching"], json!(false), "{s}");
+        assert_eq!(s["unavailable"], json!("off for the test"), "{s}");
+        assert_eq!(s["code"], json!("watch_unavailable"), "{s}");
+    }
+
+    #[test]
+    fn a_watched_session_checks_what_events_name() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        // The watch started: every file, once.
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        fs::write(root.join("b.json"), "bb").unwrap(); // not tracked
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        // A folder renamed: checked under both names.
+        fs::rename(root.join("a/d"), root.join("a/e")).unwrap();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [
+                ("a/d/y.json".to_owned(), "deleted"),
+                ("a/e/y.json".to_owned(), "created")
+            ]
+        );
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        let s = f.status().unwrap();
+        assert_eq!(s["watching"], json!(true), "{s}");
+        assert_eq!(s["full_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(3), "{s}");
+        assert_eq!(s["missed"], json!(0), "{s}");
+        assert_eq!(s["last_full"], json!("the watch started"), "{s}");
+    }
+
+    #[test]
+    fn what_events_miss_the_rescan_finds_and_counts() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Blind>(&root).unwrap();
+        f.watch::<Blind>(&marks, std::time::Duration::ZERO);
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        assert_eq!(
+            f.check::<Blind>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["missed"], json!(1), "{s}");
+        assert_eq!(
+            s["last_full"],
+            json!("the time came to check every file"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn a_session_reading_outside_its_folder_checks_every_file() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Blind>(&root).unwrap();
+        f.watch::<Blind>(&marks, std::time::Duration::from_secs(3600));
+        assert!(f.check::<Blind>(true).unwrap().is_empty());
+        fs::write(root.join("a/d/y.json"), "yy").unwrap();
+        assert_eq!(
+            f.check::<Blind>(true).unwrap(),
+            [("a/d/y.json".to_owned(), "modified")]
+        );
+        assert_eq!(f.status().unwrap()["narrowed_checks"], json!(0));
+    }
+}
