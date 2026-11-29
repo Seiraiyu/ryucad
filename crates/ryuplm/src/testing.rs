@@ -728,3 +728,24 @@ pub fn evidence_files() -> (BTreeMap<String, Vec<u8>>, crate::id::Id, crate::id:
     }
     (f, docs[0].clone(), docs[1].clone())
 }
+
+/// `cat`'s manifest and items written under `dir` as a catalogue of
+/// project `project`: another catalogue for tests. Answers the project ID.
+pub fn write_catalogue_with_project(
+    dir: &std::path::Path,
+    cat: &crate::load::Catalogue,
+    project: ProjectId,
+) -> String {
+    let mut m = cat.manifest.clone();
+    m.project = project.clone();
+    let mut files: Vec<(String, Vec<u8>)> = vec![(MANIFEST.to_owned(), m.to_text().into_bytes())];
+    for (id, item) in &cat.items {
+        files.push((crate::ids::item_path(id), item.to_text().into_bytes()));
+    }
+    for (p, b) in files {
+        let at = dir.join(p);
+        std::fs::create_dir_all(at.parent().expect("a folder")).expect("written");
+        std::fs::write(at, b).expect("written");
+    }
+    project.to_string()
+}

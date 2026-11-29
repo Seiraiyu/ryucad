@@ -624,4 +624,69 @@ pub(crate) mod tests {
         );
         assert_eq!(effective(&r, &ids[0]), Compliant);
     }
+
+    #[test]
+    fn representation_lines_roll_up_and_unlinked_ones_are_unknown() {
+        // testing::structure's item 0 links ryucad a0, whose lines place
+        // screw0 (no item links it) and a10 (item 10's).
+        let (mut f, mut reps) = crate::testing::structure("rollup", 40);
+        let mut m = crate::catalogue::Manifest::read(&f[crate::catalogue::MANIFEST]).unwrap();
+        m.compliance.regulations.insert(
+            "rohs".into(),
+            crate::regulation::Regulation {
+                title: "RoHS".into(),
+                ..Default::default()
+            },
+        );
+        f.insert(crate::catalogue::MANIFEST.into(), m.to_text().into_bytes());
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        let r = of(&World::alone(&cat), &mut reps, &crate::reps::At::Working);
+        let first = cat.items.keys().next().unwrap();
+        let s = r.standing(first, 0);
+        assert_eq!(s.effective, Status::Unknown);
+        assert!(
+            s.causes.iter().any(|c| c.why == Why::Unlinked
+                && c.child.as_deref().is_some_and(|x| x.ends_with(":screw0"))),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn another_catalogues_child_is_judged_there_or_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (theirs, _) = world_of(vec![("0000000000007", item("T", Some(Status::Exempt)))]);
+        // theirs written to disk under another project ID.
+        let tp = crate::testing::write_catalogue_with_project(
+            dir.path(),
+            &theirs,
+            crate::id::ProjectId::from_bytes([9; 16]),
+        );
+        let mut kit = item("KIT", None);
+        kit.bom = vec![
+            line(1, &format!("{tp}:0000000000007"), "1"),
+            line(2, &format!("{tp}:0000000000008"), "1"),
+        ];
+        let (cat, _) = world_of(vec![("0000000000001", kit)]);
+        let w = World::load(&cat, &[dir.path().to_path_buf()]);
+        let r = of(
+            &w,
+            &mut crate::reps::Fixed::default(),
+            &crate::reps::At::Working,
+        );
+        let s = r.standing(&id("0000000000001"), 0);
+        assert_eq!(s.effective, Status::Unknown);
+        assert_eq!(
+            s.causes.iter().map(|c| c.why).collect::<Vec<_>>(),
+            [Why::Unresolved]
+        );
+        assert_eq!(
+            r.of_key(&(
+                crate::id::ProjectId::from_bytes([9; 16]),
+                id("0000000000007")
+            ))
+            .unwrap()[0]
+                .effective,
+            Status::Exempt
+        );
+    }
 }
