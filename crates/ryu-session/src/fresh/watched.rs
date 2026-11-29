@@ -2,7 +2,7 @@
 //! every product's session makes before a request (ryucad 34, design
 //! 1022), lifted from ryucad's and ryueda's sessions.
 
-use super::{Changes, Stamps, Watch, WatchStats};
+use super::{Changes, Files, Stamps, Watch, WatchStats};
 use ryu_doc::error::{Error, Result};
 use ryu_doc::source::relative;
 use std::collections::BTreeSet;
@@ -247,6 +247,35 @@ impl Fresh {
             stamps,
             watching: None,
         })
+    }
+
+    /// A session over `files` under `root`, which never change on disk (a
+    /// Git revision's), unwatched: [`Stamps::frozen`]'s stamps, nothing
+    /// read. With no files, a session over a folder that holds no project
+    /// yet (ryucad's open of a folder with no manifest).
+    pub fn frozen(root: &Path, files: Files) -> Fresh {
+        Fresh {
+            root: root.to_path_buf(),
+            stamps: Stamps::frozen(root, files),
+            watching: None,
+        }
+    }
+
+    /// The stamps become `files`' bytes, as [`Fresh::frozen`]'s, the watch
+    /// and its counts kept: a session whose writes are captured rather
+    /// than written (ryucad's capture sink).
+    pub fn freeze(&mut self, files: Files) {
+        self.stamps = Stamps::frozen(&self.root, files);
+    }
+
+    /// Checks every file, whatever events said, counting nothing: after a
+    /// product had another tool write its folder (ryucad's `branch.switch`
+    /// through Git) before any event came. Returns what changed, sorted.
+    pub fn check_all<T: Tracked>(&mut self) -> Result<Vec<(String, &'static str)>> {
+        // Every file is read anyway: drop what this process noted.
+        let _ = ryu_doc::source::take_written(std::slice::from_ref(&self.root));
+        let listed = T::listed(&self.root)?;
+        self.stamps.scan(&self.root, listed)
     }
 
     /// The files as last read.
@@ -629,6 +658,50 @@ mod tests {
             json!("the time came to check every file"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn a_frozen_session_holds_its_files_and_reads_none() {
+        use std::sync::Arc;
+        let (_d, root, _) = project();
+        let then: crate::fresh::Files = [("a/x.json".to_owned(), Arc::<[u8]>::from(&b"then"[..]))]
+            .into_iter()
+            .collect();
+        let mut f = Fresh::frozen(&root, then.clone());
+        assert_eq!(*f.stamps().snapshot(), then);
+        assert_eq!(
+            f.stamps().bytes(&root.join("a").join("x.json")),
+            Some(&b"then"[..])
+        );
+        assert!(f.status().is_none());
+        // Frozen again over other bytes: the bytes replaced, the watch kept.
+        f.set_watch::<Toy>(Err("off for the test".into()), crate::fresh::RESCAN);
+        let now: crate::fresh::Files = [("m.json".to_owned(), Arc::<[u8]>::from(&b"now"[..]))]
+            .into_iter()
+            .collect();
+        f.freeze(now.clone());
+        assert_eq!(*f.stamps().snapshot(), now);
+        assert_eq!(f.status().unwrap()["unavailable"], json!("off for the test"));
+    }
+
+    #[test]
+    fn check_all_checks_every_file_whatever_events_said() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Blind>(&root).unwrap();
+        f.watch::<Blind>(&marks, std::time::Duration::from_secs(3600));
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        // Blind's events are all dropped: a narrowed check misses the
+        // write, a forced full one doesn't.
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        assert_eq!(
+            f.check_all::<Blind>().unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        // Counted as neither: only the watch's own checks are.
+        let s = f.status().unwrap();
+        assert_eq!(s["full_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(1), "{s}");
     }
 
     #[test]
