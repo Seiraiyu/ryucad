@@ -193,9 +193,249 @@ pub fn changes(
     out
 }
 
-/// `eco check`'s answer (Task 17).
-pub fn answer(_: &mut Session, _: Option<&str>, _: &[String]) -> Result<Value> {
-    Err(Error::new(Code::Internal, "not yet"))
+/// What [`cover`] judges.
+#[derive(Clone, Copy)]
+pub struct Input<'a> {
+    pub base_files: &'a dyn Source,
+    pub base: &'a Catalogue,
+    pub at_base: &'a At,
+    pub now_files: &'a dyn Source,
+    pub now: &'a Catalogue,
+    pub at_now: &'a At,
+    pub controlled: &'a BTreeSet<Id>,
+    /// `eco.required` at the base: whether an uncovered change is an error.
+    pub required: bool,
+    pub base_commit: &'a str,
+    /// The implemented ECO that covers a release proposal of a part, if
+    /// any (Task 22): one that arrived after the part's latest official
+    /// record and lists it.
+    pub earlier: &'a dyn Fn(&Id) -> Option<Id>,
+}
+
+/// One controlled change and what covers it.
+#[derive(Clone, Debug)]
+pub struct Judgement {
+    pub change: Change,
+    /// ECOs in the change listing it.
+    pub covered_by: Vec<Id>,
+    /// An implemented ECO covering a release proposal, when no ECO in the
+    /// change does.
+    pub earlier: Option<Id>,
+}
+
+impl Judgement {
+    pub fn covered(&self) -> bool {
+        !self.covered_by.is_empty() || self.earlier.is_some()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Covered {
+    /// The ECO files changed or added since the base, with no resolution.
+    pub ecos: Vec<Id>,
+    pub judged: Vec<Judgement>,
+    pub faults: Vec<Fault>,
+}
+
+impl Covered {
+    pub fn uncovered(&self) -> usize {
+        self.judged.iter().filter(|j| !j.covered()).count()
+    }
+}
+
+fn bytes_of(s: &dyn Source, path: &str) -> Option<Vec<u8>> {
+    s.read(path).ok().flatten().map(|b| b.to_vec())
+}
+
+/// Coverage of the change from `i.base` to `i.now`.
+pub fn cover(i: &Input, reps: &mut dyn Reps) -> Covered {
+    let ecos: Vec<Id> = i
+        .now
+        .ecos
+        .iter()
+        .filter(|(id, e)| {
+            let p = crate::ids::eco_path(id);
+            e.resolution.is_none() && bytes_of(i.base_files, &p) != bytes_of(i.now_files, &p)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let changed = changes(
+        i.base_files,
+        i.base,
+        i.at_base,
+        i.now_files,
+        i.now,
+        i.at_now,
+        i.controlled,
+        reps,
+    );
+    let mut faults = Vec::new();
+    let mut judged = Vec::new();
+    for c in changed {
+        let covered_by: Vec<Id> = ecos
+            .iter()
+            .filter(|e| i.now.ecos[*e].lists(&c.part))
+            .cloned()
+            .collect();
+        let only_proposed = c.what.iter().all(|w| matches!(*w, "release" | "obsolete"));
+        let earlier = (covered_by.is_empty() && only_proposed)
+            .then(|| (i.earlier)(&c.part))
+            .flatten();
+        let j = Judgement {
+            change: c,
+            covered_by,
+            earlier,
+        };
+        if !j.covered() && i.required {
+            let c = &j.change;
+            let who = if c.document { "document" } else { "item" };
+            faults.push(Fault::of(
+                Severity::Error,
+                Error::new(
+                    Code::EcoUncovered,
+                    format!(
+                        "{who} {} ({}) has an official release and changed ({}); no ECO in this change lists it: run `ryuplm eco affect <eco> {} …`",
+                        c.part, c.number, c.what.iter().copied().collect::<Vec<_>>().join(", "), c.number
+                    ),
+                )
+                .with(who, &c.part)
+                .with("number", &c.number)
+                .with("changes", c.what.iter().collect::<Vec<_>>())
+                .with("rows", &c.rows)
+                .with("base", i.base_commit)
+                .with("path", if c.document { crate::ids::document_path(&c.part) } else { crate::ids::item_path(&c.part) }),
+            ));
+        }
+        judged.push(j);
+    }
+    // An ECO in the change listing a part that didn't change at all, and
+    // row overrides naming rows that didn't change.
+    let changed_rows: BTreeMap<&Id, &BTreeSet<String>> = judged
+        .iter()
+        .map(|j| (&j.change.part, &j.change.rows))
+        .collect();
+    for eid in &ecos {
+        let e = &i.now.ecos[eid];
+        for (n, a) in e.affected.iter().enumerate() {
+            let p = a.part();
+            let differs = changed_rows.contains_key(p) || {
+                let c = |s: &dyn Source| <Plm as Product>::content(s, p).ok();
+                c(i.base_files) != c(i.now_files)
+                    || !proposed(i.base_files, i.now_files, p).is_empty()
+            };
+            let at = |e: Error| {
+                Fault::of(
+                    Severity::Warning,
+                    e.with("eco", eid)
+                        .with("path", crate::ids::eco_path(eid))
+                        .with("pointer", format!("/affected/{n}")),
+                )
+            };
+            if !differs {
+                faults.push(at(Error::new(
+                    Code::EcoAffectedUnchanged,
+                    format!(
+                        "ECO {} lists {p}, which this change doesn't change",
+                        e.number
+                    ),
+                )
+                .with("part", p)));
+                continue;
+            }
+            if let crate::eco::Affected::Item { rows, .. } = a {
+                let empty = BTreeSet::new();
+                let known = changed_rows.get(p).copied().unwrap_or(&empty);
+                for r in rows.iter().filter(|r| !known.contains(&r.row)) {
+                    faults.push(at(Error::new(
+                        Code::EcoRowUnknown,
+                        format!(
+                            "ECO {}: item {p}'s override names row {}, which didn't change",
+                            e.number, r.row
+                        ),
+                    )
+                    .with("item", p)
+                    .with("row", &r.row)));
+                }
+            }
+        }
+    }
+    Covered {
+        ecos,
+        judged,
+        faults,
+    }
+}
+
+/// A judgement as answers give it.
+fn judged_json(j: &Judgement) -> Value {
+    let c = &j.change;
+    let mut v = json!({
+        "part": c.part, "kind": if c.document { "document" } else { "item" }, "number": c.number,
+        "changes": c.what.iter().collect::<Vec<_>>(), "rows": c.rows,
+        "covered_by": j.covered_by, "covered": j.covered(),
+    });
+    if let Some(e) = &j.earlier {
+        v["earlier"] = json!(e);
+    }
+    v
+}
+
+/// The coverage of the session's working files against `base`, with the
+/// release branch read (for the earlier-ECO rule): what `check` and
+/// `eco check` share.
+pub fn of_session(session: &mut Session, base: &Base, within: &[String]) -> Result<Covered> {
+    let releases = crate::release::releases_or_none(session);
+    // A base without a catalogue here controls nothing.
+    let Some(base_cat) = base.cat.clone() else {
+        return Ok(Covered {
+            ecos: Vec::new(),
+            judged: Vec::new(),
+            faults: Vec::new(),
+        });
+    };
+    let ctl = controlled(&base.files, &releases);
+    let history = crate::eco_history::history(session)?;
+    let now_files = session.snapshot();
+    let now = session.catalogue().clone();
+    let earlier = |p: &Id| crate::eco_history::earlier(&history, &releases, &now, p);
+    let mut reps = crate::bom::disk(session, within);
+    let input = Input {
+        base_files: &base.files,
+        base: &base_cat,
+        at_base: &At::Commit(base.commit.clone()),
+        now_files: &now_files,
+        now: &now,
+        at_now: &At::Working,
+        controlled: &ctl,
+        required: base.required,
+        base_commit: &base.commit,
+        earlier: &earlier,
+    };
+    Ok(cover(&input, &mut reps))
+}
+
+/// `eco.check`: `{schema, required, base: {rev, commit} | null, why?,
+/// ecos, changes: [{part, kind, number, changes, rows, covered_by,
+/// covered, earlier?}], uncovered, faults}`.
+pub fn answer(session: &mut Session, against: Option<&str>, within: &[String]) -> Result<Value> {
+    match base(session, against)? {
+        Judged::None(why) => Ok(
+            json!({"schema": crate::OUTPUT_SCHEMA, "required": false, "base": null,
+            "why": why, "ecos": [], "changes": [], "uncovered": 0, "faults": []}),
+        ),
+        Judged::Base(b) => {
+            let c = of_session(session, &b, within)?;
+            Ok(json!({
+                "schema": crate::OUTPUT_SCHEMA,
+                "required": b.required,
+                "base": {"rev": b.rev, "commit": b.commit},
+                "ecos": c.ecos,
+                "changes": c.judged.iter().map(judged_json).collect::<Vec<_>>(),
+                "uncovered": c.uncovered(),
+                "faults": crate::fault::list(&c.faults),
+            }))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -270,5 +510,117 @@ pub(crate) mod tests {
             keys[1].starts_with("ryueda:") && keys[1].ends_with(":mcu"),
             "{keys:?}"
         );
+    }
+
+    use crate::eco::{Dispose, Disposition, Eco, Effectivity};
+
+    fn eco_listing(parts: &[&Id]) -> Eco {
+        let mut e = Eco::new("ECO-00001", "T");
+        for p in parts {
+            e.put_item(
+                p,
+                Some(Disposition::all(Dispose::UseAsIs)),
+                Some(Effectivity::Immediate),
+            );
+        }
+        e
+    }
+
+    #[test]
+    fn an_eco_in_the_change_covers_what_it_lists() {
+        let (base_files, mut reps) = crate::bom::tests::pcba();
+        let base = Catalogue::load(&base_files).unwrap();
+        let ids: Vec<Id> = base.items.keys().cloned().collect();
+        let (a, b, c) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+        let mut now_files = base_files.clone();
+        for p in [&a, &b] {
+            let mut i = base.items[p].clone();
+            i.name = Some("Changed".into());
+            now_files.insert(crate::ids::item_path(p), i.to_text().into_bytes());
+        }
+        let eid = Id::parse("e000000000001", "eco").unwrap();
+        let mut e = eco_listing(&[&a, &c]);
+        // A row override naming a row that didn't change.
+        if let Some(crate::eco::Affected::Item { rows, .. }) =
+            e.affected.iter_mut().find(|x| *x.part() == a)
+        {
+            rows.push(crate::eco::Row {
+                row: "own:nothing".into(),
+                disposition: Disposition::all(Dispose::Scrap),
+                effectivity: None,
+            });
+        }
+        now_files.insert(crate::ids::eco_path(&eid), e.to_text().into_bytes());
+        let now = Catalogue::load(&now_files).unwrap();
+        let ctl: BTreeSet<Id> = [a.clone(), b.clone(), c.clone()].into();
+        let bc = "b".repeat(40);
+        let input = Input {
+            base_files: &base_files,
+            base: &base,
+            at_base: &At::Commit("b".repeat(40)),
+            now_files: &now_files,
+            now: &now,
+            at_now: &At::Working,
+            controlled: &ctl,
+            required: true,
+            base_commit: &bc,
+            earlier: &|_: &Id| None,
+        };
+        let got = cover(&input, &mut reps);
+        assert_eq!(got.ecos, [eid.clone()]);
+        let codes: Vec<(Code, Severity, String)> = got
+            .faults
+            .iter()
+            .map(|f| {
+                (
+                    f.error.code,
+                    f.severity,
+                    f.error.details["item"]
+                        .as_str()
+                        .or(f.error.details["part"].as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                )
+            })
+            .collect();
+        // Uncovered changes first, then each ECO's entries in its order.
+        assert_eq!(
+            codes,
+            [
+                (Code::EcoUncovered, Severity::Error, b.to_string()),
+                (Code::EcoRowUnknown, Severity::Warning, a.to_string()),
+                (Code::EcoAffectedUnchanged, Severity::Warning, c.to_string()),
+            ]
+        );
+        assert_eq!(got.uncovered(), 1);
+        // Without eco.required nothing is an error, and the uncovered change is still listed.
+        let off = cover(
+            &Input {
+                required: false,
+                ..input
+            },
+            &mut reps,
+        );
+        assert!(off.faults.iter().all(|f| !f.is_error()));
+        assert_eq!(off.uncovered(), 1);
+        // A resolved ECO covers nothing.
+        let mut r = e.clone();
+        r.resolution = Some(crate::eco::Resolution {
+            status: crate::eco::Resolved::Cancelled,
+            text: "x".into(),
+        });
+        let mut nf = now_files.clone();
+        nf.insert(crate::ids::eco_path(&eid), r.to_text().into_bytes());
+        let nc = Catalogue::load(&nf).unwrap();
+        let resolved = cover(
+            &Input {
+                now_files: &nf,
+                now: &nc,
+                ..input
+            },
+            &mut reps,
+        );
+        assert!(resolved.ecos.is_empty());
+        assert_eq!(resolved.uncovered(), 2);
     }
 }
