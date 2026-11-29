@@ -86,6 +86,90 @@ pub trait Tracked {
     }
 }
 
+/// How `T`'s listing, its shapes and its events filter disagree under
+/// `root`, each said in a line; empty when they agree. Every product's
+/// tests call it on a seeded project holding every kind of file it
+/// tracks:
+/// - every file under `root` that [`Tracked::tracks`] takes is what
+///   [`Tracked::listed`] gives;
+/// - [`Tracked::keep`] takes every listed file and each folder on the
+///   way to it, so no change to one is dropped;
+/// - [`Tracked::listed_at`] of each top-level name gives what the
+///   listing has at or under it.
+pub fn disagreements<T: Tracked>(root: &Path) -> Result<Vec<String>> {
+    let listed: BTreeSet<String> = T::listed(root)?
+        .into_iter()
+        .map(|(p, _)| relative(root, &p))
+        .collect();
+    let mut walked = BTreeSet::new();
+    let mut stack = vec![(String::new(), root.to_path_buf())];
+    while let Some((rel, dir)) = stack.pop() {
+        for e in fs::read_dir(&dir).map_err(|e| Error::io(&dir, &e))? {
+            let e = e.map_err(|e| Error::io(&dir, &e))?;
+            let t = e.file_type().map_err(|x| Error::io(&e.path(), &x))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if t.is_dir() {
+                stack.push((r, e.path()));
+            } else if t.is_file() && T::tracks(&r) {
+                walked.insert(r);
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    out.extend(
+        listed
+            .difference(&walked)
+            .map(|r| format!("listed, not tracked: {r}")),
+    );
+    out.extend(
+        walked
+            .difference(&listed)
+            .map(|r| format!("tracked, not listed: {r}")),
+    );
+    for r in &listed {
+        let mut at = String::new();
+        for step in r.split('/') {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(step);
+            if !T::keep(&at) {
+                out.push(format!("events dropped at {at} (on the way to {r})"));
+                break;
+            }
+        }
+    }
+    let tops: BTreeSet<&str> = listed
+        .iter()
+        .map(|r| r.split('/').next().unwrap_or_default())
+        .collect();
+    for top in tops {
+        let at: BTreeSet<String> = T::listed_at(root, top)?
+            .into_iter()
+            .map(|(p, _)| relative(root, &p))
+            .collect();
+        let under = format!("{top}/");
+        let full: BTreeSet<String> = listed
+            .iter()
+            .filter(|r| *r == top || r.starts_with(&under))
+            .cloned()
+            .collect();
+        if at != full {
+            let more: Vec<_> = at.difference(&full).collect();
+            let less: Vec<_> = full.difference(&at).collect();
+            out.push(format!(
+                "listed_at({top}) adds {more:?} and leaves out {less:?}"
+            ));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +262,38 @@ mod tests {
     fn the_variable_is_named_for_the_product() {
         assert_eq!(no_watch_var("ryuplm"), "RYUPLM_NO_WATCH");
         assert_eq!(no_watch_var("ryucad"), "RYUCAD_NO_WATCH");
+    }
+
+    #[test]
+    fn the_toy_agrees_with_itself() {
+        let (_d, root, _) = project();
+        assert_eq!(disagreements::<Toy>(&root).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_listing_that_disagrees_is_named() {
+        let (_d, root, _) = project();
+        /// Takes `a/x.json` out of `tracks` but not out of `listed`.
+        struct Wrong;
+        impl Tracked for Wrong {
+            const NAME: &'static str = "wrong";
+            fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+                Toy::listed(root)
+            }
+            fn tracks(rel: &str) -> bool {
+                Toy::tracks(rel) && rel != "a/x.json"
+            }
+            fn keep(rel: &str) -> bool {
+                Toy::keep(rel)
+            }
+        }
+        let got = disagreements::<Wrong>(&root).unwrap();
+        assert!(got.contains(&"listed, not tracked: a/x.json".to_owned()), "{got:?}");
+        // Events under `a/` dropped: named on the way to the file.
+        assert!(
+            disagreements::<Blind>(&root)
+                .unwrap()
+                .contains(&"events dropped at a (on the way to a/d/y.json)".to_owned())
+        );
     }
 }
