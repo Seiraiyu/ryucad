@@ -1,12 +1,13 @@
 //! A loaded project, kept fresh against the files. Before every request
 //! the session checks each file it depends on (the manifest, this
-//! project's library, and each alias's library project), as ryucad's
-//! does, and loads the project again when any changed. It keeps every
-//! file's bytes, so the activity log's snapshots cost no reading.
+//! project's library, and each alias's library project), or in a daemon
+//! those file events name (ryu-session's `Fresh`), as ryucad's does, and
+//! loads the project again when any changed. It keeps every file's
+//! bytes, so the activity log's snapshots cost no reading.
 
 use crate::error::{Code, Error, Result};
 use crate::project::{MANIFEST, Manifest, Project, resolve};
-use ryu_session::fresh::{Files, Stamps};
+use ryu_session::fresh::{Files, Fresh, Stamps};
 use std::path::{Path, PathBuf};
 
 /// How many revisions a session keeps read, most recently used first.
@@ -26,7 +27,10 @@ pub type LaidThen = std::sync::Arc<Result<Option<crate::schem::Laid>>>;
 pub struct Session {
     root: PathBuf,
     project: Project,
-    stamps: Stamps,
+    /// The files as last read and, in a daemon, the watch that narrows
+    /// their checks (ryueda 7.E, on ryu-session's `Fresh` since ryucad
+    /// 34.B): every file every [`ryu_session::fresh::RESCAN`].
+    fresh: Fresh,
     /// What a long request's lock-free work made, taken by its answer.
     pub(crate) prepared: Option<Result<serde_json::Value>>,
     /// This machine's catalogues, opened once and kept while their
@@ -64,9 +68,6 @@ pub struct Session {
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
     netlists: Vec<(crate::id::Id, std::sync::Arc<crate::netlist::Netlist>)>,
-    /// A daemon's file events (ryueda 7.E): each request checks only the
-    /// files they name, and every file every [`ryu_session::fresh::RESCAN`].
-    watching: Option<Watching>,
 }
 
 /// Whether the manifest names a library read from a folder, which the
@@ -79,16 +80,6 @@ pub struct Session {
 /// [`Tracked`]: ryu_session::fresh::Tracked
 fn reads_outside(m: &Manifest) -> bool {
     m.libraries.values().any(|a| a.url.is_none())
-}
-
-/// Turns a daemon's file events off: every request checks every file.
-pub const NO_WATCH_VAR: &str = "RYUEDA_NO_WATCH";
-
-struct Watching {
-    watch: std::result::Result<ryu_session::fresh::Watch, String>,
-    last_full: std::time::Instant,
-    every: std::time::Duration,
-    stats: ryu_session::fresh::WatchStats,
 }
 
 /// The tracked files at or under `rel` (relative, with `/`): `rel` itself
@@ -266,14 +257,13 @@ impl Session {
         root: &Path,
         pins: Box<dyn crate::pin::Resolve + Send>,
     ) -> Result<Session> {
-        let mut stamps = Stamps::default();
-        stamps.scan(root, listed(root))?;
-        let project = load(root, &stamps, &*pins)?;
+        let fresh = Fresh::open::<crate::Eda>(root)?;
+        let project = load(root, fresh.stamps(), &*pins)?;
         let pins_key = pins_key(root, &project.manifest);
         Ok(Session {
             root: root.to_path_buf(),
             project,
-            stamps,
+            fresh,
             prepared: None,
             catalogues: None,
             revisions: Vec::new(),
@@ -286,7 +276,6 @@ impl Session {
             fetched: None,
             lives: Vec::new(),
             netlists: Vec::new(),
-            watching: None,
         })
     }
 
@@ -437,7 +426,7 @@ impl Session {
 
     /// A hash of every file the project's state depends on, as last read.
     pub fn digest(&self) -> String {
-        self.stamps.digest()
+        self.fresh.stamps().digest()
     }
 
     pub fn root(&self) -> &Path {
@@ -466,96 +455,23 @@ impl Session {
         Ok(n)
     }
 
-    /// The project read again: what was derived from the old one goes.
     /// The session, watching its folder for file events with its markers
     /// in `markers` (outside the project): a daemon's. A folder that can't
-    /// be watched is checked whole on every request, and so is a project
-    /// while it reads a library outside its folder, which the watch can't
-    /// see.
+    /// be watched, or `RYUEDA_NO_WATCH`, is checked whole on every request,
+    /// and so is a project while it reads a library from a folder, which
+    /// the watch can't see.
     pub fn with_watch(mut self, markers: &Path) -> Session {
-        let watch = if std::env::var_os(NO_WATCH_VAR).is_some() {
-            Err(format!("{NO_WATCH_VAR} is set"))
-        } else {
-            ryu_session::fresh::Watch::start(&self.root, markers, crate::git::project_file)
-        };
-        if let Err(why) = &watch {
-            eprintln!(
-                "ryueda: watch_unavailable: can't watch {} ({why}); checking every file on every request",
-                self.root.display()
-            );
-        }
-        self.watching = Some(Watching {
-            watch,
-            last_full: std::time::Instant::now(),
-            every: ryu_session::fresh::RESCAN,
-            stats: ryu_session::fresh::WatchStats::default(),
-        });
+        self.fresh
+            .watch::<crate::Eda>(markers, ryu_session::fresh::RESCAN);
         self
     }
 
-    /// The files whose stamps moved: those file events named when the
-    /// session watches (every file when they can't say, and every
-    /// [`ryu_session::fresh::RESCAN`]), else every file.
-    fn scan(&mut self) -> Result<Vec<(String, &'static str)>> {
-        let root = self.root.clone();
-        // A library outside the folder: its files are only seen by a full
-        // check.
-        let outside = reads_outside(&self.project.manifest);
-        let Some(Watching {
-            watch: Ok(watch),
-            last_full,
-            every,
-            stats,
-        }) = &mut self.watching
-        else {
-            let _ = ryu_doc::source::take_written(std::slice::from_ref(&root));
-            return self.stamps.scan(&root, listed(&root));
-        };
-        if outside {
-            // The events are drained, but every file is checked.
-            let _ = watch.changes();
-            return self.stamps.scan(&root, listed(&root));
-        }
-        let named = match watch.changes() {
-            ryu_session::fresh::Changes::All(why) => {
-                stats.full += 1;
-                stats.last_full = Some(why);
-                *last_full = std::time::Instant::now();
-                return self.stamps.scan(&root, listed(&root));
-            }
-            ryu_session::fresh::Changes::Paths(p) => p,
-        };
-        stats.narrowed += 1;
-        let mut files = Vec::new();
-        let mut under = Vec::new();
-        for rel in &named {
-            files.extend(listed_at(&root, rel));
-            under.push(path_of(&root, rel));
-        }
-        let mut changes = self.stamps.scan_under(&root, files, &under)?;
-        if last_full.elapsed() >= *every {
-            *last_full = std::time::Instant::now();
-            stats.full += 1;
-            stats.last_full = Some("the time came to check every file");
-            let missed = self.stamps.scan(&root, listed(&root))?;
-            if !missed.is_empty() {
-                if stats.missed == 0 {
-                    eprintln!(
-                        "ryueda: file events missed {} change(s) in {}, first {}; a full check found them",
-                        missed.len(),
-                        root.display(),
-                        missed[0].0
-                    );
-                }
-                stats.missed += missed.len() as u64;
-                changes.extend(missed);
-                changes.sort();
-                changes.dedup();
-            }
-        }
-        Ok(changes)
+    /// The watch's counts, for `daemon status`; `None` in process.
+    pub fn watch_status(&self) -> Option<serde_json::Value> {
+        self.fresh.status()
     }
 
+    /// The project read again: what was derived from the old one goes.
     fn set_project(&mut self, project: Project) {
         self.project = project;
         self.netlists.clear();
@@ -564,14 +480,17 @@ impl Session {
     /// Brings the session up to date with the files, returning those that
     /// changed (relative, with `/`) and how.
     pub fn refresh_changes(&mut self) -> Result<Vec<(String, &'static str)>> {
-        let changes = self.scan()?;
+        // A library read from a folder: its files are only seen by a full
+        // check.
+        let outside = reads_outside(&self.project.manifest);
+        let changes = self.fresh.check::<crate::Eda>(outside)?;
         if !changes.is_empty() {
-            self.set_project(load(&self.root, &self.stamps, &*self.pins)?);
+            self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
             self.pins_key = pins_key(&self.root, &self.project.manifest);
         } else {
             let key = pins_key(&self.root, &self.project.manifest);
             if key != self.pins_key {
-                self.set_project(load(&self.root, &self.stamps, &*self.pins)?);
+                self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
                 self.pins_key = key;
             }
         }
@@ -581,7 +500,7 @@ impl Session {
     /// Reads the project again over the same files: what resolves its
     /// pins may have changed (a fetch into the dependency cache).
     pub(crate) fn reload_pins(&mut self) -> Result<()> {
-        self.set_project(load(&self.root, &self.stamps, &*self.pins)?);
+        self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
         self.pins_key = pins_key(&self.root, &self.project.manifest);
         Ok(())
     }
@@ -598,20 +517,11 @@ impl Session {
         // Watched, only the files written are stamped: anything else that
         // changed meanwhile is named by its events at the next request.
         let outside = reads_outside(&self.project.manifest) || reads_outside(&project.manifest);
-        let changes = if !outside && matches!(&self.watching, Some(Watching { watch: Ok(_), .. })) {
-            let files: Vec<_> = written
-                .iter()
-                .flat_map(|w| listed_at(&self.root, w))
-                .collect();
-            let under: Vec<PathBuf> = written.iter().map(|w| path_of(&self.root, w)).collect();
-            self.stamps.scan_under(&self.root, files, &under)?
-        } else {
-            self.stamps.scan(&self.root, listed(&self.root))?
-        };
+        let changes = self.fresh.adopt::<crate::Eda>(written, outside)?;
         if changes.iter().all(|(p, _)| written.contains(p)) {
             self.set_project(project);
         } else {
-            self.set_project(load(&self.root, &self.stamps, &*self.pins)?);
+            self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
         }
         self.pins_key = pins_key(&self.root, &self.project.manifest);
         Ok(())
@@ -628,13 +538,13 @@ impl Session {
 
     /// Every file the project's state depends on, as last read.
     pub fn snapshot(&self) -> Files {
-        Files::clone(&self.stamps.snapshot())
+        Files::clone(&self.fresh.stamps().snapshot())
     }
 
     /// [`Self::snapshot`], shared: a pointer, where the caller only reads
     /// it (a write's files before and after, for the activity log).
     pub fn files(&self) -> std::sync::Arc<Files> {
-        self.stamps.snapshot()
+        self.fresh.stamps().snapshot()
     }
 }
 
@@ -677,10 +587,7 @@ mod tests {
         let mut s = Session::open(&root)
             .unwrap()
             .with_watch(&marks.path().join("m"));
-        assert!(
-            matches!(&s.watching, Some(Watching { watch: Ok(_), .. })),
-            "watching"
-        );
+        assert_eq!(s.watch_status().unwrap()["watching"], true);
         // The first request checks every file: the watch just started.
         s.refresh_changes().unwrap();
         let rail = std::fs::read_dir(root.join("rails"))
@@ -702,6 +609,13 @@ mod tests {
         crate::write::commit(&mut s, "a rail", w).unwrap();
         assert!(s.refresh_changes().unwrap().is_empty(), "its own write");
         assert_eq!(std::fs::read_to_string(&rail).unwrap(), text);
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["full_checks"], 1, "{w}");
+        assert!(w["narrowed_checks"].as_u64().unwrap() >= 3, "{w}");
+        assert_eq!(
+            ryu_session::fresh::no_watch_var(<crate::Eda as ryu_session::Product>::NAME),
+            "RYUEDA_NO_WATCH"
+        );
     }
 
     #[test]
