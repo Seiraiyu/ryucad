@@ -964,6 +964,7 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         let dir = fs::read_to_string(&said).unwrap();
         assert_eq!(Path::new(dir.trim()), p.direct.join("p"));
     }
+}
 
 /// A daemon's session watches its catalogue (ryucad 34.A, #1018): after
 /// a request, `daemon status` says so, and a write from outside is seen.
