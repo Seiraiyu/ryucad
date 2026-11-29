@@ -411,7 +411,36 @@ pub fn of_session(session: &mut Session, base: &Base, within: &[String]) -> Resu
         base_commit: &base.commit,
         earlier: &earlier,
     };
-    Ok(cover(&input, &mut reps))
+    let mut c = cover(&input, &mut reps);
+    // Implemented ECOs don't change: one the base and the release branch's
+    // tip hold, changed or gone here.
+    let tip = history.tip.clone().unwrap_or_default();
+    for id in history.at_tip.keys() {
+        let path = crate::ids::eco_path(id);
+        let Some(was) = bytes_of(&base.files, &path) else {
+            continue;
+        };
+        let is = bytes_of(&now_files, &path);
+        if is.as_deref() == Some(was.as_slice()) {
+            continue;
+        }
+        let gone = is.is_none();
+        c.faults.push(Fault::of(
+            Severity::Error,
+            Error::new(
+                Code::EcoImplementedChanged,
+                format!(
+                    "ECO {id} is implemented: restore it (`git checkout {} -- {}`); a later ECO supersedes it",
+                    base.commit, path
+                ),
+            )
+            .with("eco", id)
+            .with("path", &path)
+            .with("tip", &tip)
+            .with("deleted", gone),
+        ));
+    }
+    Ok(c)
 }
 
 /// `eco.check`: `{schema, required, base: {rev, commit} | null, why?,

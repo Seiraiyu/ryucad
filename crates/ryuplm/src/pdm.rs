@@ -109,7 +109,10 @@ pub fn document_content(d: &crate::document::Document) -> String {
 }
 
 impl Product for Plm {
-    const PART_FOLDERS: &'static [&'static str] = &[ITEMS, crate::ids::DOCUMENTS];
+    /// ECOs (`changes/`) aren't parts, but a revision's files hold them:
+    /// coverage, `check --against` and diffs read a base's ECOs.
+    const PART_FOLDERS: &'static [&'static str] =
+        &[ITEMS, crate::ids::DOCUMENTS, crate::ids::CHANGES];
 
     fn parts(src: &dyn Source) -> Result<Vec<(Id, PartKind)>> {
         let mut out = Vec::new();

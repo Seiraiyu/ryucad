@@ -214,9 +214,95 @@ pub fn earlier(
     None
 }
 
-/// Refuses a change to an implemented ECO (Task 21).
-pub fn refuse_implemented(_: &mut Session, _: &Id) -> Result<()> {
+/// `eco_implemented_changed` when ECO `id` is implemented (at the release
+/// branch's tip): implemented ECOs don't change.
+pub fn refuse_implemented(session: &mut Session, id: &Id) -> Result<()> {
+    let h = history(session)?;
+    if h.at_tip.contains_key(id) {
+        return Err(crate::error::Error::new(
+            crate::error::Code::EcoImplementedChanged,
+            format!("ECO {id} is implemented (on the release branch): it doesn't change; a later ECO supersedes it"),
+        )
+        .with("eco", id)
+        .with("tip", h.tip.clone().unwrap_or_default()));
+    }
     Ok(())
+}
+
+/// The commit guard's ECO half: for each catalogue the index holds, every
+/// staged ECO file the release branch's tip holds with other bytes, and
+/// every one the index no longer has. As `ryupdm::release::guard_for`.
+pub fn guard(
+    here: &std::path::Path,
+) -> Result<Vec<(std::path::PathBuf, Vec<crate::error::Error>)>> {
+    let Some(repo) = ryu_git::discover_upwards(here, false) else {
+        return Ok(Vec::new());
+    };
+    let Some(workdir) = repo.workdir().map(std::path::Path::to_path_buf) else {
+        return Ok(Vec::new());
+    };
+    let Ok(index) = repo.open_index() else {
+        return Ok(Vec::new());
+    };
+    let mut staged: BTreeMap<String, gix::ObjectId> = BTreeMap::new();
+    let mut prefixes = std::collections::BTreeSet::new();
+    for e in index.entries() {
+        if e.stage() != gix::index::entry::Stage::Unconflicted {
+            continue;
+        }
+        let path = e.path(&index).to_string();
+        if path == crate::catalogue::MANIFEST {
+            prefixes.insert(String::new());
+        } else if let Some(dir) = path.strip_suffix(&format!("/{}", crate::catalogue::MANIFEST)) {
+            prefixes.insert(format!("{dir}/"));
+        }
+        staged.insert(path, e.id);
+    }
+    // A branch that forked before an ECO merged doesn't hold it: only the
+    // ECOs HEAD's tree holds are judged.
+    let head = repo.head_id().ok().map(|i| i.detach().to_string());
+    let mut out = Vec::new();
+    for prefix in prefixes {
+        let root = prefix
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .fold(workdir.clone(), |p, s| p.join(s));
+        let Ok(mut session) = Session::open(&root) else {
+            continue;
+        };
+        let h = history(&mut session)?;
+        let mut found = Vec::new();
+        for (id, blob) in &h.at_tip {
+            let rel = crate::ids::eco_path(id);
+            let held = match &head {
+                Some(c) => ryupdm::history::file_at(&repo, c, &prefix, &rel)?.is_some(),
+                None => false,
+            };
+            if !held {
+                continue;
+            }
+            let path = format!("{prefix}{rel}");
+            match staged.get(&path) {
+                Some(b) if b == blob => {}
+                other => found.push(
+                    crate::error::Error::new(
+                        crate::error::Code::EcoImplementedChanged,
+                        format!(
+                            "ECO {id} is implemented: this commit would {} it",
+                            if other.is_none() { "delete" } else { "change" }
+                        ),
+                    )
+                    .with("eco", id)
+                    .with("path", &path)
+                    .with("deleted", other.is_none()),
+                ),
+            }
+        }
+        if !found.is_empty() {
+            out.push((root, found));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -293,5 +379,49 @@ mod tests {
         let b = arrival(&mut s, &id).unwrap();
         assert_eq!(b.commit, a.commit);
         assert_eq!(b.position, 1);
+        // Editing it is refused, through ryuplm …
+        let e = crate::ecos::edit(
+            &mut s,
+            id.as_str(),
+            crate::ecos::New {
+                title: Some("Changed".into()),
+                ..Default::default()
+            },
+            vec![],
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::EcoImplementedChanged);
+        assert_eq!(
+            crate::ecos::remove(&mut s, id.as_str(), None)
+                .unwrap_err()
+                .code,
+            crate::error::Code::EcoImplementedChanged
+        );
+        // … by check, when edited by hand …
+        let path = root.join(crate::ids::eco_path(&id));
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        let was = text.clone();
+        text = text.replace("\"title\": \"T\"", "\"title\": \"Edited\"");
+        assert_ne!(text, was, "the edit took");
+        std::fs::write(&path, &text).unwrap();
+        let mut s = Session::open(&root).unwrap();
+        let r = crate::check::report(&mut s, &[], None).unwrap();
+        assert!(
+            r["faults"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "eco_implemented_changed"),
+            "{r}"
+        );
+        // … and by the commit guard, staged.
+        git(&root, &["add", "-A"]);
+        let found = guard(&root).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].1[0].code,
+            crate::error::Code::EcoImplementedChanged
+        );
     }
 }

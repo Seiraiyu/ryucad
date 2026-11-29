@@ -2411,6 +2411,29 @@ fn hook_check(here: &Path) -> ExitCode {
             eprintln!("ryuplm: checking the release records staged: {}", e.message);
         }
     }
+    match ryuplm::eco_history::guard(here) {
+        Ok(found) => {
+            for (root, list) in found {
+                failed = true;
+                eprintln!(
+                    "ryuplm: this commit would change {} implemented ECO(s) in {}:",
+                    list.len(),
+                    root.display()
+                );
+                for e in &list {
+                    eprintln!(
+                        "  {}: {}",
+                        json!(e.code).as_str().unwrap_or_default(),
+                        e.message
+                    );
+                }
+            }
+        }
+        Err(e) => {
+            failed = true;
+            eprintln!("ryuplm: checking the ECOs staged: {}", e.message);
+        }
+    }
     for root in catalogues {
         let left = ryuplm::merge::unresolved(&root);
         if !left.is_empty() {
