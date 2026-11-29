@@ -563,9 +563,9 @@ jobs:
           desktop-file-validate packaging/linux/ryuplm.desktop
           xmllint --noout packaging/linux/ryuplm.xml
       - if: runner.os == 'macOS'
-        name: the launchers the installers compile
+        name: ryucad.app's Info.plist and ryueda's launcher
         run: |
-          osacompile -o "$RUNNER_TEMP/ryucad.app" packaging/macos/ryucad.applescript
+          plutil -lint packaging/macos/Info.plist
           osacompile -o "$RUNNER_TEMP/ryueda.app" packaging/macos/ryueda.applescript
           osacompile -o "$RUNNER_TEMP/ryuplm.app" packaging/macos/ryuplm.applescript
       - if: runner.os == 'Linux'
