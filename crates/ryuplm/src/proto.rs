@@ -545,6 +545,9 @@ pub enum Request {
         class: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<String>,
+        /// `eco` for an ECO scheme's next number; else items'.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
     },
     #[serde(rename = "settings.show")]
     SettingsShow {},
@@ -957,6 +960,13 @@ mod tests {
                 next: Some(String::new()),
                 class: Some("machined".into()),
                 item: None,
+                kind: None,
+            },
+            Request::NumberLocal {
+                next: Some(String::new()),
+                class: None,
+                item: None,
+                kind: Some("eco".into()),
             },
             Request::EcoCreate {
                 fields: crate::ecos::New {

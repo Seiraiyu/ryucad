@@ -2247,7 +2247,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 let mut send_one = |r: Request| send(cli, &root, r, &mut sent);
                 let open = || ryuplm::ledger::Ledger::open(&root);
                 match &req {
-                    Request::ItemCreate { .. } | Request::ItemRenumber { .. } => {
+                    Request::ItemCreate { .. }
+                    | Request::ItemRenumber { .. }
+                    | Request::EcoCreate { .. } => {
                         ryuplm::ledger::numbered(&mut send_one, &open, req, warnings)
                     }
                     Request::ImportRun { .. } => {

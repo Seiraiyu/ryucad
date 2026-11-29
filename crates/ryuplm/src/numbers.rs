@@ -177,13 +177,21 @@ pub fn local(
     next: Option<&str>,
     class: Option<&str>,
     item: Option<&str>,
+    kind: Option<&str>,
 ) -> Result<Value> {
     let src = session.snapshot();
     let config = Config::read_in(&src, crate::catalogue::NAME)?;
     let cat = session.catalogue();
     let mut v = json!({"catalogue": cat.manifest.project, "ledger": config.ledger,
                        "revision": session.revision()});
-    if let Some(name) = next {
+    if let (Some(name), Some("eco")) = (next, kind) {
+        let (s, t) = eco_template(&config, (!name.is_empty()).then_some(name))?;
+        let floor = eco_floor(cat, &t);
+        v["scheme"] = json!(s);
+        v["template"] = json!(t.text());
+        v["floor"] = json!(floor);
+        v["next"] = json!(t.fill(floor + 1));
+    } else if let Some(name) = next {
         let class = match item {
             Some(i) => {
                 let id = cat.find(i)?;

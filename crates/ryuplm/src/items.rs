@@ -725,6 +725,7 @@ mod tests {
                     next: next.map(str::to_owned),
                     class: None,
                     item: item.map(str::to_owned),
+                    kind: None,
                 },
             )
             .unwrap()
@@ -779,6 +780,7 @@ mod tests {
                 next: None,
                 class: None,
                 item: None,
+                kind: None,
             },
         )
         .unwrap();
