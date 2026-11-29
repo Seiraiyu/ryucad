@@ -159,6 +159,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_declaration_has_a_line_per_field() {
+        let v = serde_json::json!({"format": 2, "kind": "ryuplm.item", "number": "A-1",
+            "compliance": {"rohs": crate::compliance::tests::exempt()}});
+        let out =
+            String::from_utf8(super::textconv(crate::canonical::to_string(&v).as_bytes())).unwrap();
+        assert!(out.starts_with("ryuplm.item format 2\n"), "{out}");
+        assert!(out.contains("compliance.rohs.status = exempt\n"), "{out}");
+        assert!(out.contains("compliance.rohs.exemptions = 7(a)\n"), "{out}");
+    }
+
+    #[test]
     fn a_document_has_a_line_per_field() {
         let out = String::from_utf8(super::textconv(
             crate::canonical::to_string(&crate::document::tests::full()).as_bytes(),
