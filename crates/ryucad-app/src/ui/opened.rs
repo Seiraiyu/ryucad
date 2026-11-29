@@ -84,11 +84,11 @@ pub fn elsewhere(exe: &Path, dir: &Path) {
     let _ = c.spawn();
 }
 
-/// On macOS, takes the desktop's open requests (`application:openURLs:`)
-/// as the app's own delegate. Call before the event loop starts: the
-/// delegate is set as AppKit finishes launching, before it hands over the
-/// folders a launch by Open With was for. winit sets no delegate of its
-/// own.
+/// On macOS, takes the desktop's open requests: the `kAEOpenDocuments`
+/// Apple event, handled from as AppKit finishes launching (before it hands
+/// over the folders a launch by Open With was for), as Apple's
+/// NSAppleEventManager documents. Call before the event loop starts.
+/// winit's application delegate is its own and is left alone.
 #[cfg(target_os = "macos")]
 pub fn listen() {
     mac::listen();
@@ -101,35 +101,71 @@ pub fn listen() {}
 #[cfg(target_os = "macos")]
 mod mac {
     use objc2::rc::Retained;
-    use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::runtime::NSObject;
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_app_kit::{
-        NSApplication, NSApplicationDelegate, NSApplicationWillFinishLaunchingNotification,
+    use objc2_app_kit::NSApplicationWillFinishLaunchingNotification;
+    use objc2_foundation::{
+        NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter,
     };
-    use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSURL};
+
+    /// `kCoreEventClass` ('aevt'), `kAEOpenDocuments` ('odoc') and
+    /// `keyDirectObject` ('----'), as Carbon's headers define them.
+    const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
+    const OPEN_DOCUMENTS: u32 = u32::from_be_bytes(*b"odoc");
+    const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and the
-        // delegate holds no state of its own.
+        // listener holds no state of its own.
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[name = "RyucadAppDelegate"]
-        struct Delegate;
+        #[name = "RyucadOpenDocuments"]
+        struct Listener;
 
-        unsafe impl NSObjectProtocol for Delegate {}
-
-        unsafe impl NSApplicationDelegate for Delegate {
-            #[unsafe(method(application:openURLs:))]
-            fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
-                super::push(urls.iter().filter_map(|u| u.to_file_path()));
-            }
-        }
-
-        impl Delegate {
+        impl Listener {
+            /// As AppKit finishes launching, before it hands a launch's
+            /// documents over: the documents' Apple event is this
+            /// listener's from then on. winit's application delegate is
+            /// left as winit set it (#1181's review).
             #[unsafe(method(willFinishLaunching:))]
             fn will_finish_launching(&self, _note: &NSNotification) {
-                let app = NSApplication::sharedApplication(self.mtm());
-                app.setDelegate(Some(ProtocolObject::from_ref(self)));
+                let events = NSAppleEventManager::sharedAppleEventManager();
+                // SAFETY: the selector is this listener's own method below,
+                // taking the event and the reply; the class and event IDs
+                // are Carbon's.
+                unsafe {
+                    let _: () = msg_send![
+                        &*events,
+                        setEventHandler: self,
+                        andSelector: sel!(handleOpen:withReply:),
+                        forEventClass: CORE_EVENT_CLASS,
+                        andEventID: OPEN_DOCUMENTS
+                    ];
+                }
+            }
+
+            /// `kAEOpenDocuments`: its direct object is a list of file
+            /// URLs (or one), each queued to open.
+            #[unsafe(method(handleOpen:withReply:))]
+            fn handle_open(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+                // SAFETY: `paramDescriptorForKeyword:` takes a keyword and
+                // answers a descriptor or nil.
+                let list: Option<Retained<NSAppleEventDescriptor>> =
+                    unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT] };
+                let Some(list) = list else {
+                    return;
+                };
+                let n = list.numberOfItems();
+                let items: Vec<Retained<NSAppleEventDescriptor>> = if n > 0 {
+                    (1..=n).filter_map(|i| list.descriptorAtIndex(i)).collect()
+                } else {
+                    vec![list]
+                };
+                super::push(
+                    items
+                        .iter()
+                        .filter_map(|d| d.fileURLValue()?.to_file_path()),
+                );
             }
         }
     );
@@ -139,20 +175,20 @@ mod mac {
             return;
         };
         // SAFETY: `init` on a fresh NSObject subclass with no ivars.
-        let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
-        // SAFETY: the selector is the delegate's own method above, taking
+        let listener: Retained<Listener> = unsafe { msg_send![Listener::alloc(mtm), init] };
+        // SAFETY: the selector is the listener's own method above, taking
         // the notification; the name is AppKit's.
         unsafe {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                &delegate,
+                &listener,
                 sel!(willFinishLaunching:),
                 Some(NSApplicationWillFinishLaunchingNotification),
                 None,
             );
         }
-        // Neither the notification centre nor the application keeps it: it
-        // lives as long as the process.
-        std::mem::forget(delegate);
+        // Neither the notification centre nor the event manager keeps it:
+        // it lives as long as the process.
+        std::mem::forget(listener);
     }
 }
 
