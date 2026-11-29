@@ -870,3 +870,126 @@ fn rel(root: &Path, p: &Path) -> String {
         .to_string_lossy()
         .replace('\\', "/")
 }
+
+/// `git ARGS` in `dir`, as a committer named `bar`; panics on failure.
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: the bars time a release build"
+)]
+fn compliance_of_a_hundred_thousand_items() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("big");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    ryuplm::server::init(&root, None).unwrap();
+    let init = ryuplm::catalogue::Manifest::read(&std::fs::read(root.join("ryuplm.json")).unwrap())
+        .unwrap();
+    let (files, _) = ryuplm::testing::compliance("bar", 100_000);
+    for (p, b) in files {
+        let b = if p == ryuplm::catalogue::MANIFEST {
+            // init's project ID, the seeded catalogue's regulations.
+            let mut m = ryuplm::catalogue::Manifest::read(&b).unwrap();
+            m.project = init.project.clone();
+            m.to_text().into_bytes()
+        } else {
+            b
+        };
+        let at = root.join(&p);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, b).unwrap();
+    }
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=bar",
+            "-c",
+            "user.email=bar@example.com",
+            "commit",
+            "-qm",
+            "seeded",
+        ],
+    );
+    let mut slot = None;
+    ask(&mut slot, &root, Request::ProjectInfo {});
+    let t = Instant::now();
+    let _ = ryuplm::server::handle_safely(
+        &mut slot,
+        None,
+        None,
+        &root,
+        Request::Check {
+            within: vec![],
+            against: None,
+            as_of: Some("2026-06-15".into()),
+        },
+    );
+    within(
+        "check of 100,000 items with two regulations",
+        t.elapsed(),
+        Duration::from_millis(1500),
+    );
+    let list = Request::ComplianceList {
+        regulation: Some("rohs".into()),
+        status: Some("unknown".into()),
+        declared: None,
+        expiring: false,
+        fresh: false,
+        as_of: Some("2026-06-15".into()),
+        limit: Some(200),
+        within: vec![],
+    };
+    ask(&mut slot, &root, list.clone());
+    let t = Instant::now();
+    ask(&mut slot, &root, list);
+    within(
+        "compliance list, warm",
+        t.elapsed(),
+        Duration::from_millis(100),
+    );
+    // 1,000 leaves turned not_compliant against HEAD.
+    let (edited, _) = ryuplm::testing::compliance_edited("bar", 100_000);
+    let mut changed = 0;
+    for (p, b) in edited {
+        if changed < 1_000
+            && p.starts_with("items/")
+            && std::fs::read(root.join(&p)).ok().as_deref() != Some(&b[..])
+        {
+            std::fs::write(root.join(&p), b).unwrap();
+            changed += 1;
+        }
+    }
+    let t = Instant::now();
+    ask(
+        &mut slot,
+        &root,
+        Request::ComplianceDiff {
+            from: Some("HEAD".into()),
+            to: None,
+            regulation: None,
+            within: vec![],
+        },
+    );
+    within(
+        "compliance diff of 1,000 changed leaves",
+        t.elapsed(),
+        Duration::from_secs(2),
+    );
+}
