@@ -437,7 +437,10 @@ mod tests {
             }
         }
         let got = disagreements::<Wrong>(&root).unwrap();
-        assert!(got.contains(&"listed, not tracked: a/x.json".to_owned()), "{got:?}");
+        assert!(
+            got.contains(&"listed, not tracked: a/x.json".to_owned()),
+            "{got:?}"
+        );
         // Events under `a/` dropped: named on the way to the file.
         assert!(
             disagreements::<Blind>(&root)
@@ -473,5 +476,70 @@ mod tests {
         assert_eq!(s["watching"], json!(false), "{s}");
         assert_eq!(s["unavailable"], json!("off for the test"), "{s}");
         assert_eq!(s["code"], json!("watch_unavailable"), "{s}");
+    }
+
+    #[test]
+    fn a_watched_session_checks_what_events_name() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        // The watch started: every file, once.
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        fs::write(root.join("b.json"), "bb").unwrap(); // not tracked
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        // A folder renamed: checked under both names.
+        fs::rename(root.join("a/d"), root.join("a/e")).unwrap();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [
+                ("a/d/y.json".to_owned(), "deleted"),
+                ("a/e/y.json".to_owned(), "created")
+            ]
+        );
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        let s = f.status().unwrap();
+        assert_eq!(s["watching"], json!(true), "{s}");
+        assert_eq!(s["full_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(3), "{s}");
+        assert_eq!(s["missed"], json!(0), "{s}");
+        assert_eq!(s["last_full"], json!("the watch started"), "{s}");
+    }
+
+    #[test]
+    fn what_events_miss_the_rescan_finds_and_counts() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Blind>(&root).unwrap();
+        f.watch::<Blind>(&marks, std::time::Duration::ZERO);
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        assert_eq!(
+            f.check::<Blind>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["missed"], json!(1), "{s}");
+        assert_eq!(
+            s["last_full"],
+            json!("the time came to check every file"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn a_session_reading_outside_its_folder_checks_every_file() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Blind>(&root).unwrap();
+        f.watch::<Blind>(&marks, std::time::Duration::from_secs(3600));
+        assert!(f.check::<Blind>(true).unwrap().is_empty());
+        fs::write(root.join("a/d/y.json"), "yy").unwrap();
+        assert_eq!(
+            f.check::<Blind>(true).unwrap(),
+            [("a/d/y.json".to_owned(), "modified")]
+        );
+        assert_eq!(f.status().unwrap()["narrowed_checks"], json!(0));
     }
 }
