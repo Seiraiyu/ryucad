@@ -422,6 +422,71 @@ pub fn counts(cat: &Catalogue, r: &Rollup) -> serde_json::Value {
     serde_json::Value::Object(out)
 }
 
+/// `check`'s rollup findings, source `compliance`, warnings, per own item
+/// in ID order, by regulation: `compliance_conflict` (an own claim of
+/// compliant or exempt that its BOM or AML is known to refute) and, under
+/// a required regulation, `compliance_undeclared`.
+pub fn findings(cat: &Catalogue, r: &Rollup) -> Vec<Fault> {
+    use crate::error::{Code, Error};
+    let mut out = Vec::new();
+    for id in cat.items.keys() {
+        for (i, k) in r.regulations.iter().enumerate() {
+            let s = r.standing(id, i);
+            let reg = &cat.manifest.compliance.regulations[k];
+            if let Some(o) = s.own
+                && matches!(o, Status::Compliant | Status::Exempt)
+                && (s.rolled.is_some_and(Status::refutes_claim)
+                    || s.supplied.is_some_and(Status::refutes_claim))
+            {
+                let mut e = Error::new(
+                    Code::ComplianceConflict,
+                    format!(
+                        "item {id}: declares {k} {}, but its parts are known to be worse",
+                        o.as_str()
+                    ),
+                )
+                .with("item", id)
+                .with("regulation", k)
+                .with("own", o.as_str())
+                .with("pointer", format!("/compliance/{k}"))
+                .with("source", "compliance");
+                if let Some(x) = s.rolled {
+                    e = e.with("rolled", x.as_str());
+                }
+                if let Some(x) = s.supplied {
+                    e = e.with("supplied", x.as_str());
+                }
+                out.push(Fault::of(Severity::Warning, e));
+            }
+            if reg.required && s.effective == Status::Unknown {
+                out.push(Fault::of(Severity::Warning, undeclared(id, k, s)));
+            }
+        }
+    }
+    out
+}
+
+/// `compliance_undeclared` for `id` under `k`: in findings and in release
+/// readiness.
+pub fn undeclared(id: &Id, k: &str, s: &Standing) -> crate::error::Error {
+    use crate::error::{Code, Error};
+    let causes: Vec<serde_json::Value> = s
+        .causes
+        .iter()
+        .map(|c| serde_json::json!({"child": c.child, "why": c.why.as_str()}))
+        .collect();
+    Error::new(
+        Code::ComplianceUndeclared,
+        format!("item {id}: no known {k} status; declare it, or its parts'"),
+    )
+    .with("item", id)
+    .with("regulation", k)
+    .with("pointer", format!("/compliance/{k}"))
+    .with("causes", causes)
+    .with("more", s.more)
+    .with("source", "compliance")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -687,6 +752,59 @@ pub(crate) mod tests {
             .unwrap()[0]
                 .effective,
             Status::Exempt
+        );
+    }
+
+    #[test]
+    fn claims_worse_than_their_parts_conflict_and_required_unknowns_are_reported() {
+        let mut kit = item("KIT", Some(Status::Compliant));
+        kit.bom = vec![line(1, "0000000000002", "1")];
+        let mut bare = item("BARE", None);
+        bare.bom = vec![line(2, "0000000000003", "1")];
+        let (mut cat, _) = world_of(vec![
+            ("0000000000001", kit),
+            ("0000000000002", item("A", Some(Status::NotCompliant))),
+            ("0000000000003", item("B", None)),
+            ("0000000000004", bare),
+        ]);
+        let r = of(
+            &World::alone(&cat),
+            &mut crate::reps::Fixed::default(),
+            &crate::reps::At::Working,
+        );
+        let codes = |cat: &crate::load::Catalogue, r: &Rollup| -> Vec<(String, String)> {
+            findings(cat, r)
+                .iter()
+                .map(|f| {
+                    (
+                        serde_json::json!(f.error.code).as_str().unwrap().to_owned(),
+                        f.error.details["item"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            codes(&cat, &r),
+            [("compliance_conflict".into(), "0000000000001".into())]
+        );
+        cat.manifest
+            .compliance
+            .regulations
+            .get_mut("rohs")
+            .unwrap()
+            .required = true;
+        let r = of(
+            &World::alone(&cat),
+            &mut crate::reps::Fixed::default(),
+            &crate::reps::At::Working,
+        );
+        assert_eq!(
+            codes(&cat, &r),
+            [
+                ("compliance_conflict".into(), "0000000000001".into()),
+                ("compliance_undeclared".into(), "0000000000003".into()),
+                ("compliance_undeclared".into(), "0000000000004".into()),
+            ]
         );
     }
 }

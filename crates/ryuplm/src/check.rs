@@ -75,6 +75,11 @@ fn base(
         &crate::reps::At::Commit(commit.clone()),
     ));
     faults.extend(crate::documents::elsewhere(&cat, &others));
+    if !cat.manifest.compliance.regulations.is_empty() {
+        let world = crate::rollup::World::load(&cat, &others);
+        let r = crate::rollup::of(&world, &mut reps, &crate::reps::At::Commit(commit.clone()));
+        faults.extend(crate::rollup::findings(&cat, &r));
+    }
     faults.extend(crate::compliance::evidence(&cat, day));
     Ok((commit, Some(faults.iter().map(key).collect())))
 }
@@ -107,17 +112,24 @@ pub fn report(
         &crate::reps::At::Working,
     ));
     faults.extend(crate::documents::elsewhere(session.catalogue(), &others));
-    faults.extend(crate::compliance::evidence(session.catalogue(), day));
-    let compliance = (!session
+    let rolled = (!session
         .catalogue()
         .manifest
         .compliance
         .regulations
         .is_empty())
     .then(|| {
+        let world = crate::rollup::World::load(session.catalogue(), &others);
+        crate::rollup::of(&world, &mut reps, &crate::reps::At::Working)
+    });
+    if let Some(r) = &rolled {
+        faults.extend(crate::rollup::findings(session.catalogue(), r));
+    }
+    faults.extend(crate::compliance::evidence(session.catalogue(), day));
+    let compliance = rolled.as_ref().map(|r| {
         json!({
             "as_of": day.as_str(),
-            "regulations": crate::compliance::own_counts(session.catalogue()),
+            "regulations": crate::rollup::counts(session.catalogue(), r),
         })
     });
     let release = crate::release::findings(session)?;
