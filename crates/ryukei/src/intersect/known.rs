@@ -67,6 +67,11 @@ pub(crate) struct Seam {
     /// 1): the section plane then leaves out parts apart from the other
     /// face's box.
     pub(crate) stopped: bool,
+    /// Whether it is certified to the tolerance cap (plan 24.D): its
+    /// pcurves within no more than [`crate::tol::TOLERANCE_CAP`], not
+    /// only [`SEAM_SLACK`] edge tolerances. Set only in the cap's one
+    /// retry, for the held seams a refused result names.
+    pub(crate) capped: bool,
 }
 
 /// Known seams by pair of one body's faces, each pair and each seam's
@@ -79,6 +84,19 @@ const TOUCH: f64 = 100.0;
 /// How far a seam run on past its edge may stray from either surface, in
 /// the edge's tolerances, for the rule to hold.
 const SEAM_SLACK: f64 = 10.0;
+
+/// What a seam's pcurves must be certified within: [`SEAM_SLACK`] times
+/// its tolerance `tolerance`, and for a seam certified to the cap no more
+/// than [`crate::tol::TOLERANCE_CAP`] (plan 24.D). A seam whose slack is
+/// within the cap is certified as it always was.
+fn seam_target(s: &Seam, tolerance: f64) -> f64 {
+    let slack = SEAM_SLACK * tolerance;
+    if s.capped {
+        slack.min(crate::tol::TOLERANCE_CAP)
+    } else {
+        slack
+    }
+}
 
 /// The part limits each face's search apart is tried under, the other's
 /// between: the check's `apart_beside` ladder.
@@ -219,11 +237,12 @@ pub(crate) fn known_seam(
 /// The seam as a tangent branch run on over `region` (see [`run_on`]),
 /// its tolerance the edge's or what its pcurves are certified within,
 /// whichever is more. `None` where a pcurve isn't certified within
-/// [`SEAM_SLACK`] edge tolerances.
+/// [`SEAM_SLACK`] edge tolerances. A seam certified to the cap is
+/// withheld past it ([`seam_target`]).
 fn branch(s: &Seam, surfaces: [&Surface; 2], region: &Box3, m: &Meter) -> Option<Branch> {
     let range = run_on(s, region);
     let mut tolerance = s.tolerance.max(LINEAR_RESOLUTION);
-    let target = SEAM_SLACK * tolerance;
+    let target = seam_target(s, tolerance);
     let mut pcurves = s.pcurves.clone();
     for (k, surface) in surfaces.into_iter().enumerate() {
         let (c2, map) = &s.pcurves[k];
@@ -391,6 +410,7 @@ mod tests {
             ],
             kind: SeamKind::Running,
             stopped: false,
+            capped: false,
         };
         (a, b, seam)
     }
@@ -439,6 +459,51 @@ mod tests {
         let (a, b, seam) = plane_and_cylinder(0.3, 0.0);
         let m = Meter::free(); // unmetered: a test
         assert!(known_seam((&a, only(&a)), (&b, only(&b)), &[seam], &m).is_err());
+    }
+
+    /// Plan 24.D: a seam certified to the cap asks its pcurves for no
+    /// more than `TOLERANCE_CAP`. Its edge's tolerance is 5e-5 (slack
+    /// 5e-4), and the plane lies 0.2 mm under the seam: certified within
+    /// the slack, past the cap; certified to the cap, withheld.
+    #[test]
+    fn a_seam_certified_to_the_cap_is_within_it_or_withheld() {
+        use crate::tol::TOLERANCE_CAP;
+        let (a, b, mut seam) = plane_and_cylinder(0.0, 2e-4);
+        seam.tolerance = 5e-5;
+        let (sa, sb) = (
+            surface_of((&a, only(&a))).unwrap(),
+            surface_of((&b, only(&b))).unwrap(),
+        );
+        let region = face_box(&a, only(&a)).union(&face_box(&b, only(&b)));
+        let m = Meter::free(); // unmetered: a test
+        let loose = branch(&seam, [sa, sb], &region, &m).expect("within the slack");
+        assert!(loose.tolerance > TOLERANCE_CAP, "{}", loose.tolerance);
+        assert!(loose.tolerance <= SEAM_SLACK * 5e-5, "{}", loose.tolerance);
+        seam.capped = true;
+        assert!(branch(&seam, [sa, sb], &region, &m).is_none());
+    }
+
+    /// Plan 24.D: a seam whose slack is within the cap is certified as
+    /// it always was, capped or not, bit for bit.
+    #[test]
+    fn a_seam_within_the_cap_is_certified_as_before() {
+        let (a, b, mut seam) = plane_and_cylinder(0.0, 0.0);
+        let (sa, sb) = (
+            surface_of((&a, only(&a))).unwrap(),
+            surface_of((&b, only(&b))).unwrap(),
+        );
+        let region = face_box(&a, only(&a)).union(&face_box(&b, only(&b)));
+        let m = Meter::free(); // unmetered: a test
+        let before = branch(&seam, [sa, sb], &region, &m).unwrap();
+        seam.capped = true;
+        assert_eq!(branch(&seam, [sa, sb], &region, &m).unwrap(), before);
+        assert_eq!(
+            seam_target(&seam, 1e-6).to_bits(),
+            (SEAM_SLACK * 1e-6).to_bits()
+        );
+        assert_eq!(seam_target(&seam, 6.9e-5), crate::tol::TOLERANCE_CAP);
+        seam.capped = false;
+        assert_eq!(seam_target(&seam, 6.9e-5), SEAM_SLACK * 6.9e-5);
     }
 
     #[test]
@@ -539,6 +604,7 @@ mod tests {
             ],
             kind: SeamKind::Running,
             stopped: false,
+            capped: false,
         };
         // Against sampling: 1 mm past the seam, the cylinder's outer
         // point lies outside the tube and its inner point inside.
@@ -625,6 +691,7 @@ mod tests {
             ],
             kind: SeamKind::Fixed,
             stopped: false,
+            capped: false,
         };
         // Against sampling: 1 mm before the seam on the run, the inner
         // point lies inside the tube carried on past u = 0, the outer
