@@ -596,7 +596,7 @@ pub(crate) mod tests {
             earlier: &|_: &Id| None,
         };
         let got = cover(&input, &mut reps);
-        assert_eq!(got.ecos, [eid.clone()]);
+        assert_eq!(got.ecos, std::slice::from_ref(&eid));
         let codes: Vec<(Code, Severity, String)> = got
             .faults
             .iter()
