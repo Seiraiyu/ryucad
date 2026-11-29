@@ -559,6 +559,56 @@ fn writes_are_logged_and_undone_through_the_daemon() {
     assert!(s["result"]["version"]["ryudfm"].is_string());
 }
 
+/// A daemon's session watches its project (ryucad 34.B, #1018): after the
+/// first request each checks only what events name, and a board removed
+/// from outside is gone from the next answer.
+#[test]
+fn a_daemon_watches_its_project() {
+    let p = Pair::project();
+    let run = |args: &[&str]| p.run_in(&p.daemon, args);
+    let tgz = corpus("minimal-clean.tgz");
+    let (code, v) = run(&["import", tgz.to_str().unwrap(), "--board", "mc"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = run(&["info"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["result"]["boards"].get("mc").is_some(), "{v}");
+    fs::remove_dir_all(p.daemon.join("p/boards/mc")).unwrap();
+    let (code, v) = run(&["info"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["boards"], json!({}), "{v}");
+    let (code, v) = run(&["daemon", "status"]);
+    assert_eq!(code, 0, "{v}");
+    let w = &v["result"]["session"]["watch"];
+    assert_eq!(w["watching"], true, "{v}");
+    assert_eq!(w["full_checks"], 1, "{v}");
+    assert!(w["narrowed_checks"].as_u64().unwrap() >= 2, "{v}");
+}
+
+/// `RYUDFM_NO_WATCH` leaves a daemon checking every file on every
+/// request, and `daemon status` says why.
+#[test]
+fn ryudfm_no_watch_checks_every_file_and_says_why() {
+    let p = Pair::project();
+    let root = p.daemon.join("p");
+    let run = |args: &[&str]| {
+        let out = ryudfm(&p.run)
+            .current_dir(&root)
+            .env("RYUDFM_NO_WATCH", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        parse(out, &p.daemon)
+    };
+    let (code, v) = run(&["info"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = run(&["daemon", "status"]);
+    assert_eq!(code, 0, "{v}");
+    let w = &v["result"]["session"]["watch"];
+    assert_eq!(w["watching"], false, "{v}");
+    assert_eq!(w["unavailable"], "RYUDFM_NO_WATCH is set", "{v}");
+    assert_eq!(w["code"], "watch_unavailable", "{v}");
+}
+
 #[test]
 fn watchers_hear_of_board_changes() {
     let p = Pair::project();
