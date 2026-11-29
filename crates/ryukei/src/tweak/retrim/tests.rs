@@ -987,6 +987,22 @@ fn the_held_seams_past_the_cap_are_named_by_the_result() {
     }
 }
 
+/// Plan 24.D: the cap retries only from a build that capped no seam, and
+/// only with some held seam to cap; a capped build refused again
+/// answers.
+#[test]
+fn the_cap_retries_once_and_only_with_seams_to_cap() {
+    use super::capped_retry;
+    use std::collections::BTreeSet;
+    let b = block();
+    let e: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let none = BTreeSet::new();
+    let some = BTreeSet::from([e[0]]);
+    assert_eq!(capped_retry(&none, some.clone()), Some(some.clone()));
+    assert_eq!(capped_retry(&none, BTreeSet::new()), None);
+    assert_eq!(capped_retry(&some, BTreeSet::from([e[1]])), None);
+    assert_eq!(capped_retry(&some, some.clone()), None);
+}
 
 /// Design 919, plan 23.A: released builds have their own budget, apart
 /// from `ADJUSTS`. An ask releasing a face is built; one that builds
