@@ -946,7 +946,13 @@ fn compliance_of_a_hundred_thousand_items() {
             "seeded",
         ],
     );
-    let mut slot = None;
+    // A daemon's session: watched, as the daemon's are (ryucad 34.A).
+    let marks = tempfile::tempdir().unwrap();
+    let mut slot = Some(
+        ryuplm::session::Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m")),
+    );
     ask(&mut slot, &root, Request::ProjectInfo {});
     let t = Instant::now();
     let _ = ryuplm::server::handle_safely(
@@ -1010,5 +1016,11 @@ fn compliance_of_a_hundred_thousand_items() {
         "compliance diff of 1,000 changed leaves",
         t.elapsed(),
         Duration::from_secs(2),
+    );
+    // The guard: a watched session was measured, not a fallback.
+    let w = slot.as_ref().unwrap().watch_status().unwrap();
+    assert_eq!(
+        w["watching"], true,
+        "the bar measures a watched session: {w}"
     );
 }
