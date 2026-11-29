@@ -2439,6 +2439,11 @@ mod tests {
         let w = s.watch_status().unwrap();
         assert_eq!(w["watching"], false);
         assert_eq!(w["unavailable"], "RYUCAD_NO_WATCH is set");
+        // The variable `Fresh` reads is the one ryucad has always named.
+        assert_eq!(
+            NO_WATCH_VAR,
+            ryu_session::fresh::no_watch_var(<crate::Cad as ryu_session::Product>::NAME)
+        );
     }
 
     #[test]
