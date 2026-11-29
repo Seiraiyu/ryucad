@@ -231,6 +231,76 @@ fn items_from_the_cli() {
 }
 
 #[test]
+fn ecos_from_the_cli() {
+    let p = Pair::project();
+    p.ok(&["item", "create", "A-1"]);
+    p.ok(&["item", "create", "A-2"]);
+    let e = p.ok(&[
+        "eco",
+        "create",
+        "--title",
+        "Thicker bracket",
+        "--priority",
+        "high",
+        "--next",
+    ]);
+    assert_eq!(e["eco"]["number"], "ECO-00001");
+    let id = e["eco"]["id"].as_str().unwrap().to_owned();
+    p.fails(
+        &["eco", "affect", "ECO-00001", "A-1"],
+        "eco_disposition_missing",
+        1,
+    );
+    p.ok(&[
+        "eco",
+        "affect",
+        "ECO-00001",
+        "A-1",
+        "A-2",
+        "--stock",
+        "use_as_is",
+        "--wip",
+        "rework",
+        "--field",
+        "use_as_is",
+        "--effectivity",
+        "date:2026-12-01",
+    ]);
+    p.ok(&["eco", "closes", "ECO-00001", "#12"]);
+    let s = p.ok(&["eco", "show", &id]);
+    assert_eq!(s["affected"][0]["number"], "A-1");
+    assert_eq!(s["eco"]["closes"], json!(["#12"]));
+    assert_eq!(p.ok(&["eco", "list", "--item", "A-2"])["count"], 1);
+    assert_eq!(p.ok(&["item", "show", "A-1"])["ecos"], json!([id]));
+    let c = p.ok(&["eco", "check"]);
+    assert_eq!(c["why"], "not in a Git repository");
+    let (code, v) = p.both(&["check"]);
+    assert_eq!(
+        (code, &v["result"]["eco"]["why"]),
+        (0, &json!("not in a Git repository"))
+    );
+    p.fails(&["eco", "show", "ECO-9"], "eco_not_found", 1);
+    p.ok(&[
+        "eco",
+        "resolve",
+        "ECO-00001",
+        "--cancelled",
+        "--text",
+        "Superseded",
+    ]);
+    assert_eq!(p.ok(&["eco", "list", "--state", "cancelled"])["count"], 1);
+    // Undone through the daemon; in process, where there is no log, the
+    // resolution cleared by hand.
+    let (code, _) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(code, 0);
+    let (code, v) = p.run_in(&p.direct, &["eco", "resolve", "ECO-00001", "--clear"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(p.ok(&["eco", "list", "--state", "open"])["count"], 1);
+    p.ok(&["eco", "remove", "ECO-00001"]);
+    assert_eq!(p.files(&p.direct), p.files(&p.daemon));
+}
+
+#[test]
 fn writes_are_logged_and_undone_through_the_daemon() {
     let p = Pair::project();
     let a = p.run_in(&p.daemon, &["item", "create", "A-1"]);
