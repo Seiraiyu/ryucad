@@ -893,6 +893,21 @@ enum ComplianceCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// ITEM's standing under each regulation (or one), with the paths
+    /// behind it, its AML's declarations and its evidence.
+    Show {
+        item: String,
+        #[arg(long)]
+        regulation: Option<String>,
+        /// A Git revision of the catalogue: the working files by default.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
+        /// The day evidence is judged at: today (UTC) by default.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
+        #[arg(long = "in", value_name = "DIR")]
+        within: Vec<String>,
+    },
     /// Remove REGULATION's declaration from each ITEM (or its AML entry).
     Clear {
         #[arg(required = true, num_args = 1..)]
@@ -1578,6 +1593,22 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 },
                 aml: aml.clone(),
                 expected_revision: exp(expect),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::Show {
+            item,
+            regulation,
+            rev,
+            as_of,
+            within,
+        }) => (
+            root()?,
+            Request::ComplianceShow {
+                item: item.clone(),
+                regulation: regulation.clone(),
+                rev: rev.clone(),
+                as_of: Some(today_or(as_of)),
+                within: absolute(here, within),
             },
         ),
         Command::Compliance(ComplianceCmd::Clear {

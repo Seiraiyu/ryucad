@@ -436,6 +436,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    #[serde(rename = "compliance.show")]
+    ComplianceShow {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regulation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+    },
     #[serde(rename = "compliance.clear")]
     ComplianceClear {
         items: Vec<String>,

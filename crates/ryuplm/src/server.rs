@@ -494,6 +494,23 @@ fn dispatch(
             aml.as_deref(),
             expected_revision.as_deref(),
         )?,
+        Request::ComplianceShow {
+            item,
+            regulation,
+            rev,
+            as_of,
+            within,
+        } => {
+            let day = crate::day::as_of(as_of.as_deref())?;
+            crate::complying::show(
+                session,
+                &item,
+                regulation.as_deref(),
+                rev.as_deref(),
+                &day,
+                &within,
+            )?
+        }
         Request::ComplianceClear {
             items,
             regulation,

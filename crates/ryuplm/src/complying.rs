@@ -1,7 +1,7 @@
 //! The compliance commands (design 1028): declare and clear here, and
 //! show, list and diff over the rollup.
 
-use crate::compliance::Declaration;
+use crate::compliance::{Declaration, Status};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::ids::item_path;
@@ -223,6 +223,166 @@ pub fn clear(
     put(session, items, regulation, None, aml, expected, "clearing")
 }
 
+/// What `compliance show` lists per kind, at most.
+pub const SHOWN: usize = 100;
+
+/// Item `id`'s standing under each regulation (or `only`), with what is
+/// behind it: exemptions and substances from the nodes that declare them,
+/// unknown leaves with why, each with the first path to it (item IDs below
+/// `id`, `id` itself excluded), at most [`SHOWN`] of each, then counts;
+/// the AML's declarations; evidence with validity at `day`.
+pub fn show_of(
+    world: &crate::rollup::World,
+    r: &crate::rollup::Rollup,
+    id: &Id,
+    only: Option<&str>,
+    day: &crate::day::Day,
+) -> Value {
+    use crate::rollup::{Child, Key, child_text};
+    let cat = world.own;
+    let item = &cat.items[id];
+    let root: Key = (cat.manifest.project.clone(), id.clone());
+    let mut regs = Vec::new();
+    for (ri, k) in r.regulations.iter().enumerate() {
+        if only.is_some_and(|o| o != k) {
+            continue;
+        }
+        let s = r.standing(id, ri);
+        let (mut ex, mut subs, mut unknown): (Vec<Value>, Vec<Value>, Vec<Value>) =
+            Default::default();
+        let mut counted = (0usize, 0usize, 0usize);
+        let mut seen: std::collections::HashSet<Key> = Default::default();
+        // Depth first, each node once: (node, path below the root).
+        let mut todo: Vec<(Key, Vec<String>)> = vec![(root.clone(), vec![])];
+        while let Some((key, path)) = todo.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let Some(st) = r.of_key(&key).map(|v| &v[ri]) else {
+                continue;
+            };
+            let c = world.catalogue(&key.0).expect("in the world");
+            let it = &c.items[&key.1];
+            // A node's own claim stands: what it declares, and nothing below.
+            let decls: Vec<&crate::compliance::Declaration> = match it.compliance.get(k) {
+                Some(d) => vec![d],
+                None => Vec::new(),
+            };
+            for d in &decls {
+                for e in &d.exemptions {
+                    counted.0 += 1;
+                    if ex.len() < SHOWN {
+                        ex.push(json!({"exemption": e, "path": path}));
+                    }
+                }
+                for x in &d.substances {
+                    counted.1 += 1;
+                    if subs.len() < SHOWN {
+                        subs.push(json!({"name": x.name, "cas": x.cas, "fraction": x.fraction, "path": path}));
+                    }
+                }
+            }
+            if !decls.is_empty() && key != root {
+                continue;
+            }
+            if st.effective == Status::Unknown
+                && st.rolled.is_none()
+                && st.supplied.is_none()
+                && key != root
+            {
+                counted.2 += 1;
+                if unknown.len() < SHOWN {
+                    unknown.push(json!({"path": path, "why": "undeclared"}));
+                }
+                continue;
+            }
+            let mut kids: Vec<(Key, Vec<String>)> = Vec::new();
+            for ch in r.children.get(&key).map(Vec::as_slice).unwrap_or(&[]) {
+                match ch {
+                    Child::Item(ck) => {
+                        let mut p = path.clone();
+                        p.push(child_text(world, ck));
+                        kids.push((ck.clone(), p));
+                    }
+                    Child::Unknown(cause) => {
+                        counted.2 += 1;
+                        if unknown.len() < SHOWN {
+                            let mut p = path.clone();
+                            if let Some(c) = &cause.child {
+                                p.push(c.clone());
+                            }
+                            unknown.push(json!({"path": p, "why": cause.why.as_str()}));
+                        }
+                    }
+                }
+            }
+            // Pushed in reverse, so children are visited in their order.
+            todo.extend(kids.into_iter().rev());
+        }
+        let own = item.compliance.get(k);
+        let evidence: Vec<Value> = own
+            .map(|d| d.evidence.iter().map(|ref_| {
+                let doc = ref_.is_in(&cat.manifest.project).then(|| cat.documents.get(&ref_.document)).flatten();
+                json!({"document": ref_.text(), "number": doc.map(|d| d.number.clone()),
+                       "valid_from": doc.and_then(|d| d.valid_from.as_ref().map(|x| x.as_str().to_owned())),
+                       "valid_until": doc.and_then(|d| d.valid_until.as_ref().map(|x| x.as_str().to_owned())),
+                       "valid": doc.map(|d| d.valid_at(day))})
+            }).collect())
+            .unwrap_or_default();
+        let aml: Vec<Value> = item.aml.iter().enumerate().filter_map(|(i, v)| crate::aml::Entry::from_json(v, &format!("/aml/{i}")).ok())
+            .map(|e| json!({"manufacturer": e.manufacturer, "mpn": e.mpn, "status": e.status.as_str(),
+                            "declaration": e.compliance.get(k).map(crate::compliance::Declaration::to_json)}))
+            .collect();
+        let reg = &cat.manifest.compliance.regulations[k];
+        regs.push(json!({
+            "regulation": k, "title": reg.title, "in_scope": s.in_scope,
+            "own": own.map(crate::compliance::Declaration::to_json),
+            "supplied": s.supplied.map(Status::as_str), "rolled": s.rolled.map(Status::as_str),
+            "effective": s.effective.as_str(),
+            "exemptions": ex, "substances": subs, "unknown": unknown,
+            "counts": {"exemptions": counted.0, "substances": counted.1, "unknown": counted.2},
+            "aml": aml, "evidence": evidence,
+        }));
+    }
+    json!({"schema": crate::OUTPUT_SCHEMA, "item": id, "number": item.number, "as_of": day.as_str(), "regulations": regs})
+}
+
+pub fn show(
+    session: &mut Session,
+    item: &str,
+    regulation: Option<&str>,
+    rev: Option<&str>,
+    day: &crate::day::Day,
+    within: &[String],
+) -> Result<Value> {
+    let (cat, at) = crate::bom::at_rev(session, rev)?;
+    let id = cat.find(item)?;
+    if let Some(k) = regulation
+        && !cat.manifest.compliance.regulations.contains_key(k)
+    {
+        return Err(Error::new(
+            Code::ComplianceRegulationUnknown,
+            format!("regulation {k:?} isn't declared"),
+        )
+        .with("regulation", k));
+    }
+    let mut reps = crate::bom::disk(session, within);
+    let others = crate::numbers::others(session.root(), &crate::check::elsewhere(within));
+    let world = crate::rollup::World::load(&cat, &others);
+    let r = crate::rollup::of(&world, &mut reps, &at);
+    let mut v = show_of(&world, &r, &id, regulation, day);
+    v["rev"] = json!(rev.unwrap_or("working"));
+    let mut faults: Vec<Value> = crate::rollup::findings(&cat, &r)
+        .into_iter()
+        .chain(crate::compliance::evidence(&cat, day))
+        .filter(|f| f.error.details["item"] == json!(id))
+        .map(|f| f.to_json())
+        .collect();
+    faults.sort_by(|a, b| a["regulation"].as_str().cmp(&b["regulation"].as_str()));
+    v["findings"] = json!(faults);
+    Ok(v)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -395,5 +555,44 @@ pub(crate) mod tests {
         let v = ask(&root, Request::ItemShow { item: "A-1".into() }).unwrap();
         assert!(v["item"].get("compliance").is_none(), "{v}");
         assert_eq!(v["item"]["format"], json!(null), "shown without its header");
+    }
+
+    #[test]
+    fn show_gives_the_paths_behind_a_status() {
+        use crate::bom::tests::{id, line};
+        use crate::rollup::tests::{item, world_of};
+        let mut kit = item("KIT", None);
+        kit.bom = vec![line(1, "0000000000002", "1")];
+        let mut sub = item("SUB", None);
+        sub.bom = vec![line(2, "0000000000003", "1"), line(3, "0000000000004", "1")];
+        let (cat, _) = world_of(vec![
+            ("0000000000001", kit),
+            ("0000000000002", sub),
+            ("0000000000003", item("A", Some(Status::Exempt))),
+            ("0000000000004", item("B", None)),
+        ]);
+        let world = crate::rollup::World::alone(&cat);
+        let r = crate::rollup::of(
+            &world,
+            &mut crate::reps::Fixed::default(),
+            &crate::reps::At::Working,
+        );
+        let v = show_of(
+            &world,
+            &r,
+            &id("0000000000001"),
+            None,
+            &crate::day::Day::parse("2026-01-01").unwrap(),
+        );
+        let rohs = &v["regulations"][0];
+        assert_eq!(rohs["effective"], "unknown");
+        assert_eq!(
+            rohs["exemptions"],
+            json!([{"exemption": "7(a)", "path": ["0000000000002", "0000000000003"]}])
+        );
+        assert_eq!(
+            rohs["unknown"],
+            json!([{"path": ["0000000000002", "0000000000004"], "why": "undeclared"}])
+        );
     }
 }
