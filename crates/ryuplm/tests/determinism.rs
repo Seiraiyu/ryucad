@@ -97,6 +97,7 @@ fn structure_answers_the_same_everywhere() {
             faults: &all,
             rev: "working",
             commit: None,
+            rollup: None,
         },
         &mut reps,
         &at,
