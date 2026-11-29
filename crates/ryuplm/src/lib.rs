@@ -31,6 +31,7 @@ pub mod document;
 pub mod documents;
 pub mod drivers;
 pub mod eco;
+pub mod eco_history;
 pub mod ecos;
 pub mod fault;
 pub mod ids;

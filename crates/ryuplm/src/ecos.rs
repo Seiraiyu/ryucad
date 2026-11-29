@@ -116,6 +116,301 @@ pub fn judge(src: &dyn crate::source::Source, cat: &Catalogue) -> Vec<Fault> {
     out
 }
 
+use crate::eco::{Category, ChangeType, Disposition, Dispose, Effectivity, Priority, Reason, Resolution, Resolved, Row};
+use serde::{Deserialize, Serialize};
+
+/// An ECO's own fields, as `eco.create` and `eco.edit` take them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct New {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn bad(msg: String) -> Error {
+    Error::new(Code::InvalidParam, msg)
+}
+
+fn check_expected(what: &str, actual: &str, expected: Option<&str>) -> Result<()> {
+    match expected {
+        Some(e) if e != actual => Err(Error::new(
+            Code::Conflict,
+            format!("{what} changed; read it again and retry"),
+        )
+        .with("expected", e)
+        .with("actual", actual)),
+        _ => Ok(()),
+    }
+}
+
+/// `fields` applied to `e`, then `unset`'s fields removed.
+fn apply(e: &mut Eco, f: New, unset: &[String]) -> Result<()> {
+    if let Some(t) = f.title {
+        if !crate::document::title_ok(&t) {
+            return Err(bad("a title is 1 to 200 characters, no control characters".into()));
+        }
+        e.title = t;
+    }
+    if let Some(d) = f.description {
+        e.description = Some(d);
+    }
+    if let Some(p) = f.priority {
+        e.priority = Priority::parse(&p)
+            .ok_or_else(|| bad(format!("priority is one of {}", Priority::list())))?;
+    }
+    if let Some(t) = f.change_type {
+        e.change_type = Some(
+            ChangeType::parse(&t)
+                .ok_or_else(|| bad(format!("change type is one of {}", ChangeType::list())))?,
+        );
+    }
+    match (f.reason_category, f.reason) {
+        (None, None) => {}
+        (c, t) => {
+            let category = match c {
+                Some(c) => Category::parse(&c)
+                    .ok_or_else(|| bad(format!("reason category is one of {}", Category::list())))?,
+                None => e
+                    .reason
+                    .as_ref()
+                    .map(|r| r.category)
+                    .unwrap_or(Category::Other),
+            };
+            let text = t.or_else(|| e.reason.as_ref().and_then(|r| r.text.clone()));
+            e.reason = Some(Reason { category, text });
+        }
+    }
+    for u in unset {
+        match u.as_str() {
+            "description" => e.description = None,
+            "change_type" => e.change_type = None,
+            "reason" => e.reason = None,
+            other => {
+                return Err(bad(format!(
+                    "--unset takes description, change_type or reason, not {other:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The ECO `s` names, its revision checked against `expected`.
+fn current(session: &Session, s: &str, expected: Option<&str>) -> Result<(Id, Eco)> {
+    let id = session.catalogue().find_eco(s)?;
+    let rev = session.eco_revision(&id).unwrap_or_default();
+    check_expected(&format!("ECO {id}"), &rev, expected)?;
+    Ok((id.clone(), session.catalogue().ecos[&id].clone()))
+}
+
+/// Writes `e` as ECO `id`, judged as every write is (Task 21 refuses an
+/// implemented one here).
+fn put(session: &mut Session, id: &Id, e: &Eco, what: &str) -> Result<()> {
+    crate::eco_history::refuse_implemented(session, id)?;
+    commit(
+        session,
+        what,
+        Writes(vec![(crate::ids::eco_path(id), Some(e.to_text()))]),
+    )
+}
+
+/// `open`, `implemented`, `rejected` or `cancelled`, and where it arrived
+/// when implemented (Task 20).
+pub(crate) fn state(session: &mut Session, id: &Id) -> Value {
+    if let Some(r) = &session.catalogue().ecos[id].resolution {
+        return json!({"state": r.status.as_str()});
+    }
+    match crate::eco_history::arrival(session, id) {
+        Some(a) => json!({"state": "implemented", "commit": a.commit, "releases": a.releases}),
+        None => json!({"state": "open"}),
+    }
+}
+
+/// An ECO as answers show it: its fields with its ID, path, revision and
+/// state.
+pub(crate) fn shown(session: &mut Session, id: &Id) -> Value {
+    let e = &session.catalogue().ecos[id];
+    let mut v = e.to_json();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("format");
+        o.remove("kind");
+        o.insert("id".into(), json!(id));
+    }
+    let st = state(session, id);
+    json!({
+        "schema": crate::OUTPUT_SCHEMA,
+        "eco": v,
+        "path": crate::ids::eco_path(id),
+        "revision": session.eco_revision(id),
+        "state": st["state"],
+        "implemented": st.get("commit").map(|_| json!({"commit": st["commit"], "releases": st["releases"]})),
+    })
+}
+
+pub fn create(
+    session: &mut Session,
+    fields: New,
+    number: Option<String>,
+    next: Option<String>,
+    expected: Option<&str>,
+) -> Result<Value> {
+    check_expected("the catalogue", &session.revision(), expected)?;
+    let title = fields
+        .title
+        .clone()
+        .ok_or_else(|| Error::new(Code::Usage, "an ECO needs --title"))?;
+    let number = match (number, next) {
+        (Some(n), None) => {
+            if !crate::item::number_ok(&n) {
+                return Err(bad(format!("{n:?} isn't a number: 1 to 200 characters, no control characters, no space at either end")));
+            }
+            n
+        }
+        (None, Some(scheme)) => {
+            let config = ryupdm::config::Config::read_in(&session.snapshot(), crate::catalogue::NAME)?;
+            crate::numbers::next_eco(
+                session.catalogue(),
+                &config,
+                (!scheme.is_empty()).then_some(scheme.as_str()),
+            )?
+        }
+        _ => {
+            return Err(Error::new(Code::Usage, "give --number N or --next [<scheme>], not both"));
+        }
+    };
+    let mut e = Eco::new(&number, &title);
+    apply(&mut e, New { title: None, ..fields }, &[])?;
+    let id = crate::ids::random(|s| Id::parse(s, "eco").is_ok_and(|i| session.catalogue().taken(&i)))?;
+    commit(
+        session,
+        &format!("adding ECO {number}"),
+        Writes(vec![(crate::ids::eco_path(&id), Some(e.to_text()))]),
+    )?;
+    Ok(shown(session, &id))
+}
+
+pub fn edit(
+    session: &mut Session,
+    eco: &str,
+    fields: New,
+    unset: Vec<String>,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut e) = current(session, eco, expected)?;
+    apply(&mut e, fields, &unset)?;
+    put(session, &id, &e, &format!("editing ECO {}", e.number))?;
+    Ok(shown(session, &id))
+}
+
+pub fn remove(session: &mut Session, eco: &str, expected: Option<&str>) -> Result<Value> {
+    let (id, e) = current(session, eco, expected)?;
+    crate::eco_history::refuse_implemented(session, &id)?;
+    commit(
+        session,
+        &format!("removing ECO {}", e.number),
+        Writes(vec![(crate::ids::eco_path(&id), None)]),
+    )?;
+    Ok(json!({"removed": id, "number": e.number, "revision": session.revision()}))
+}
+
+/// `eco.show`: [`shown`], each entry with its part's number and name (or
+/// `missing: true`), the ECO's own faults, and (Task 23) its impact
+/// counts.
+pub fn show(session: &mut Session, eco: &str) -> Result<Value> {
+    let id = session.catalogue().find_eco(eco)?;
+    let mut v = shown(session, &id);
+    let cat = session.catalogue();
+    let entries: Vec<Value> = cat.ecos[&id]
+        .affected
+        .iter()
+        .map(|a| {
+            let mut x = a.to_json();
+            let p = a.part();
+            match (cat.items.get(p), cat.documents.get(p)) {
+                (Some(i), _) => {
+                    x["number"] = json!(i.number);
+                    if let Some(n) = &i.name {
+                        x["name"] = json!(n);
+                    }
+                }
+                (None, Some(d)) => {
+                    x["number"] = json!(d.number);
+                    x["name"] = json!(d.title);
+                }
+                (None, None) => x["missing"] = json!(true),
+            }
+            x
+        })
+        .collect();
+    v["affected"] = json!(entries);
+    let faults: Vec<Value> = crate::judge::all(&session.snapshot(), session.catalogue(), &Default::default())
+        .into_iter()
+        .filter(|f| f.error.details["eco"] == json!(id))
+        .map(|f| f.to_json())
+        .collect();
+    v["faults"] = json!(faults);
+    Ok(v)
+}
+
+/// How `eco.list` asks.
+#[derive(Clone, Debug, Default)]
+pub struct ListAsk {
+    pub state: Option<String>,
+    pub priority: Option<String>,
+    /// Only ECOs that list this item or document (ID or number).
+    pub item: Option<String>,
+}
+
+/// `eco.list`: `{schema, count, ecos: [{id, number, title, priority,
+/// change_type?, state, affected}]}` in number order, then ID.
+pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
+    let part = ask
+        .item
+        .as_deref()
+        .map(|p| session.catalogue().find_part(p))
+        .transpose()?;
+    if let Some(p) = &ask.priority
+        && Priority::parse(p).is_none()
+    {
+        return Err(bad(format!("priority is one of {}", Priority::list())));
+    }
+    let mut ids: Vec<Id> = session.catalogue().ecos.keys().cloned().collect();
+    ids.sort_by(|a, b| {
+        let c = &session.catalogue().ecos;
+        (&c[a].number, a).cmp(&(&c[b].number, b))
+    });
+    let mut rows = Vec::new();
+    for id in ids {
+        let e = session.catalogue().ecos[&id].clone();
+        if ask.priority.as_deref().is_some_and(|p| p != e.priority.as_str())
+            || part.as_ref().is_some_and(|p| !e.lists(p))
+        {
+            continue;
+        }
+        let st = state(session, &id);
+        if ask.state.as_deref().is_some_and(|s| st["state"] != s) {
+            continue;
+        }
+        let mut row = json!({"id": id, "number": e.number, "title": e.title,
+            "priority": e.priority.as_str(), "state": st["state"], "affected": e.affected.len()});
+        if let Some(t) = e.change_type {
+            row["change_type"] = json!(t.as_str());
+        }
+        rows.push(row);
+    }
+    Ok(json!({"schema": crate::OUTPUT_SCHEMA, "count": rows.len(), "ecos": rows}))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -176,5 +471,58 @@ pub(crate) mod tests {
         assert!(judge(&f, &cat).iter().all(|x| x.is_error()));
         let all = crate::judge::all(&f, &cat, &Default::default());
         assert!(all.iter().any(|x| x.error.code == Code::EcoAffectedMissing));
+    }
+
+    fn session() -> (tempfile::TempDir, Session) {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = Session::open(d.path()).unwrap();
+        for n in ["A-1", "A-2"] {
+            crate::items::create(&mut s, Default::default(), Some(n.into()), None, None).unwrap();
+        }
+        (d, s)
+    }
+
+    #[test]
+    fn ecos_are_created_edited_listed_and_removed() {
+        unsafe { std::env::set_var(crate::ids::SEED_VAR, "test") };
+        let (_d, mut s) = session();
+        let made = create(
+            &mut s,
+            New { title: Some("Thicker bracket".into()), priority: Some("high".into()), ..Default::default() },
+            None,
+            Some(String::new()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(made["eco"]["number"], "ECO-00001");
+        assert_eq!(made["eco"]["priority"], "high");
+        assert_eq!(made["state"], "open");
+        let id = made["eco"]["id"].as_str().unwrap().to_owned();
+        assert!(!s.catalogue().holds(&Id::parse(&id, "eco").unwrap()));
+        let second = create(&mut s, New { title: Some("Label".into()), ..Default::default() }, None, Some(String::new()), None).unwrap();
+        assert_eq!(second["eco"]["number"], "ECO-00002");
+        assert_eq!(second["eco"]["priority"], "medium");
+        let e = edit(
+            &mut s,
+            "ECO-00001",
+            New { change_type: Some("corrective".into()), reason_category: Some("defect".into()), reason: Some("Cracks".into()), ..Default::default() },
+            vec![],
+            None,
+        )
+        .unwrap();
+        assert_eq!(e["eco"]["reason"], json!({"category": "defect", "text": "Cracks"}));
+        let e = edit(&mut s, &id, New::default(), vec!["reason".into(), "change_type".into()], None).unwrap();
+        assert!(e["eco"].get("reason").is_none());
+        let bad = edit(&mut s, &id, New { priority: Some("urgent".into()), ..Default::default() }, vec![], None).unwrap_err();
+        assert_eq!(bad.code, Code::InvalidParam);
+        let l = list(&mut s, &ListAsk { priority: Some("high".into()), ..Default::default() }).unwrap();
+        assert_eq!(l["count"], 1);
+        assert_eq!(l["ecos"][0]["number"], "ECO-00001");
+        assert_eq!(l["schema"], 1);
+        remove(&mut s, "ECO-00002", None).unwrap();
+        assert_eq!(show(&mut s, "ECO-00002").unwrap_err().code, Code::EcoNotFound);
+        let stale = edit(&mut s, &id, New::default(), vec![], Some("0".repeat(32).as_str())).unwrap_err();
+        assert_eq!(stale.code, Code::Conflict);
     }
 }
