@@ -258,9 +258,11 @@ pub fn tracks(rel: &str) -> bool {
 
 /// What a catalogue's session tracks, for the daemon's file events
 /// (ryucad 34.A): [`tracked`]'s files, [`tracks`]'s shapes, and events
-/// kept for the root files and anything under the catalogue's folders.
+/// kept for the root files (read through their links) and anything
+/// under the catalogue's folders.
 impl ryu_session::fresh::Tracked for crate::Plm {
     const NAME: &'static str = crate::catalogue::NAME;
+    const ROOT_FILES: &'static [&'static str] = &crate::pdm::ROOT_FILES;
 
     fn listed(root: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
         Ok(listed(root))
@@ -273,21 +275,6 @@ impl ryu_session::fresh::Tracked for crate::Plm {
     fn keep(rel: &str) -> bool {
         let first = rel.split('/').next().unwrap_or_default();
         crate::pdm::ROOT_FILES.contains(&rel) || crate::pdm::FOLDERS.contains(&first)
-    }
-
-    /// A root file through its link, as [`tracked`] lists it (#1177's
-    /// review: a linked manifest was otherwise called deleted); anything
-    /// else by the shapes, following no link.
-    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
-        if crate::pdm::ROOT_FILES.contains(&rel) {
-            let path = path_of(root, rel);
-            return Ok(std::fs::metadata(&path)
-                .ok()
-                .filter(|m| m.is_file())
-                .map(|m| vec![(path, m)])
-                .unwrap_or_default());
-        }
-        ryu_session::fresh::walk_at::<Self>(root, rel)
     }
 }
 

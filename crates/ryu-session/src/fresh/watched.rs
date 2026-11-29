@@ -27,6 +27,12 @@ pub trait Tracked {
     /// [`no_watch_var`].
     const NAME: &'static str;
 
+    /// The files directly in the root that [`Tracked::listed`] reads
+    /// through a link, as `fs::metadata` does (ryuplm's manifest and
+    /// `.gitattributes`, ryudfm's): [`Tracked::listed_at`] gives these
+    /// through theirs. None by default.
+    const ROOT_FILES: &'static [&'static str] = &[];
+
     /// Every tracked file under `root`, with its metadata: what a full
     /// check lists.
     fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>>;
@@ -40,12 +46,22 @@ pub trait Tracked {
     /// drops only a full check sees.
     fn keep(rel: &str) -> bool;
 
-    /// The tracked files at or under `rel`: the file itself when
+    /// The tracked files at or under `rel`: a [`Tracked::ROOT_FILES`]
+    /// file through its link, else the file itself when
     /// [`Tracked::tracks`] takes it, or the files under the folder it
     /// names that `tracks` takes, walking only folders [`Tracked::keep`]
-    /// takes: [`walk_at`]. A product whose listing follows a link (ryuplm's
-    /// root files) says so here.
+    /// takes: [`walk_at`]. A product with a structured walk (ryucad's
+    /// parts) or one that follows links everywhere (ryueda's) gives its
+    /// own.
     fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+        if Self::ROOT_FILES.contains(&rel) {
+            let path = path_of(root, rel);
+            return Ok(fs::metadata(&path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| vec![(path, m)])
+                .unwrap_or_default());
+        }
         walk_at::<Self>(root, rel)
     }
 }
@@ -465,6 +481,44 @@ mod tests {
             got.contains(&"listed_at(m.json) gives []".to_owned()),
             "{got:?}"
         );
+    }
+
+    /// The toy, its `m.json` read through a link as its listing reads it.
+    struct Linked;
+
+    impl Tracked for Linked {
+        const NAME: &'static str = "linked";
+        const ROOT_FILES: &'static [&'static str] = &["m.json"];
+        fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+            Toy::listed(root)
+        }
+        fn tracks(rel: &str) -> bool {
+            Toy::tracks(rel)
+        }
+        fn keep(rel: &str) -> bool {
+            Toy::keep(rel)
+        }
+    }
+
+    /// A root file named in `ROOT_FILES` is given through its link, so the
+    /// listing and `listed_at` agree (#1177's review, for every product).
+    #[cfg(unix)]
+    #[test]
+    fn a_root_file_is_read_through_its_link() {
+        let (d, root, _) = project();
+        fs::remove_file(root.join("m.json")).unwrap();
+        fs::write(d.path().join("elsewhere.json"), "m").unwrap();
+        std::os::unix::fs::symlink(d.path().join("elsewhere.json"), root.join("m.json")).unwrap();
+        assert_eq!(disagreements::<Linked>(&root).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            rels(&root, Linked::listed_at(&root, "m.json").unwrap()),
+            ["m.json"]
+        );
+        // Gone, or a folder: nothing.
+        fs::remove_file(root.join("m.json")).unwrap();
+        assert!(Linked::listed_at(&root, "m.json").unwrap().is_empty());
+        fs::create_dir(root.join("m.json")).unwrap();
+        assert!(Linked::listed_at(&root, "m.json").unwrap().is_empty());
     }
 
     #[test]
