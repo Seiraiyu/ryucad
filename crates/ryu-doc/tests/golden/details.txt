@@ -539,3 +539,47 @@ part_number_taken exit 1 "Part number taken"
 ledger_unavailable exit 4 "Ledger unavailable"
   why str Why the ledger can't be asked, as a code (`ledger_off`, `review_unreachable`).
   cause obj The error asking it gave.
+
+compliance_regulation_unknown exit 1 "Compliance regulation unknown"
+  item str The item whose file declares it.
+  regulation str The regulation named, which ryuplm.json doesn't declare.
+
+compliance_regulation_in_use exit 1 "Compliance regulation in use"
+  regulation str The regulation being removed.
+  items arr The items whose declarations name it (the first 100).
+  count num How many items name it.
+
+compliance_conflict exit 1 "Compliance conflict"
+  item str The item whose own declaration is the claim.
+  regulation str The regulation.
+  own str The item's own status.
+  rolled str Its status from its BOM, when it has lines.
+  supplied str Its status from its AML, when it has entries.
+  source str Always `compliance`: the check source.
+
+compliance_undeclared exit 1 "Compliance undeclared"
+  item str The item in scope with no known status.
+  regulation str The required regulation.
+  causes arr Why: each child or entry and its reason (`undeclared`, `unlinked`, `unresolved`, `unreadable`, `cycle`), the first 10.
+  more num Causes beyond those listed.
+  source str Always `compliance`: the check source.
+
+compliance_evidence_expired exit 1 "Compliance evidence expired"
+  item str The item whose declaration it is.
+  regulation str The regulation.
+  documents arr The evidence documents with their validity.
+  as_of str The day judged.
+  source str Always `compliance`: the check source.
+
+compliance_evidence_expiring exit 1 "Compliance evidence expiring"
+  item str The item whose declaration it is.
+  regulation str The regulation.
+  documents arr The evidence documents with their validity.
+  as_of str The day judged.
+  until str The last day any of its evidence is valid.
+  source str Always `compliance`: the check source.
+
+compliance_evidence_missing exit 1 "Compliance evidence missing"
+  item str The item whose declaration it is.
+  regulation str The regulation, which asks for evidence.
+  source str Always `compliance`: the check source.

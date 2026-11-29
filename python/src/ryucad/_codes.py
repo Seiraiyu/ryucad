@@ -446,6 +446,13 @@ class Code(str, Enum):
     ITEM_HISTORY_LABEL_FOREIGN = "item_history_label_foreign"
     PART_NUMBER_TAKEN = "part_number_taken"
     LEDGER_UNAVAILABLE = "ledger_unavailable"
+    COMPLIANCE_REGULATION_UNKNOWN = "compliance_regulation_unknown"
+    COMPLIANCE_REGULATION_IN_USE = "compliance_regulation_in_use"
+    COMPLIANCE_CONFLICT = "compliance_conflict"
+    COMPLIANCE_UNDECLARED = "compliance_undeclared"
+    COMPLIANCE_EVIDENCE_EXPIRED = "compliance_evidence_expired"
+    COMPLIANCE_EVIDENCE_EXPIRING = "compliance_evidence_expiring"
+    COMPLIANCE_EVIDENCE_MISSING = "compliance_evidence_missing"
 
 
 #: Each code's exit class.
@@ -885,4 +892,11 @@ EXIT: dict[Code, int] = {
     Code.ITEM_HISTORY_LABEL_FOREIGN: 1,
     Code.PART_NUMBER_TAKEN: 1,
     Code.LEDGER_UNAVAILABLE: 4,
+    Code.COMPLIANCE_REGULATION_UNKNOWN: 1,
+    Code.COMPLIANCE_REGULATION_IN_USE: 1,
+    Code.COMPLIANCE_CONFLICT: 1,
+    Code.COMPLIANCE_UNDECLARED: 1,
+    Code.COMPLIANCE_EVIDENCE_EXPIRED: 1,
+    Code.COMPLIANCE_EVIDENCE_EXPIRING: 1,
+    Code.COMPLIANCE_EVIDENCE_MISSING: 1,
 }

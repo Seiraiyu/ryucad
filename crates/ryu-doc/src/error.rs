@@ -1317,6 +1317,28 @@ pub enum Code {
     /// `--next` and imports fall back to the local next number with this
     /// as a warning; `ryuplm number` fails with it.
     LedgerUnavailable,
+    /// An item or AML entry declares compliance with a regulation the
+    /// catalogue's ryuplm.json doesn't declare (ryuplm 7, design 1028).
+    ComplianceRegulationUnknown,
+    /// Removing a regulation that declarations still name
+    /// (`details.items`).
+    ComplianceRegulationInUse,
+    /// ryuplm check finding (a warning): an item's own declaration claims
+    /// compliance, but its BOM or AML is known to be worse.
+    ComplianceConflict,
+    /// ryuplm check finding (a warning) and release problem: under a
+    /// required regulation, an item in scope whose effective status is
+    /// unknown.
+    ComplianceUndeclared,
+    /// ryuplm check finding (a warning): every dated document a
+    /// declaration names as evidence had expired by the day judged.
+    ComplianceEvidenceExpired,
+    /// ryuplm check finding (a warning): a declaration's evidence expires
+    /// within the catalogue's `warn_days`.
+    ComplianceEvidenceExpiring,
+    /// ryuplm check finding (a warning): the regulation asks for evidence
+    /// and the declaration names none.
+    ComplianceEvidenceMissing,
 }
 
 impl Code {
@@ -1760,6 +1782,13 @@ impl Code {
         Code::ItemHistoryLabelForeign,
         Code::PartNumberTaken,
         Code::LedgerUnavailable,
+        Code::ComplianceRegulationUnknown,
+        Code::ComplianceRegulationInUse,
+        Code::ComplianceConflict,
+        Code::ComplianceUndeclared,
+        Code::ComplianceEvidenceExpired,
+        Code::ComplianceEvidenceExpiring,
+        Code::ComplianceEvidenceMissing,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -1874,8 +1903,13 @@ mod tests {
         assert_eq!(json!(Code::LedgerUnavailable), json!("ledger_unavailable"));
         assert_eq!(Code::PartNumberTaken.exit_code(), 1);
         assert_eq!(Code::LedgerUnavailable.exit_code(), 4);
+        // Side by side in declaration order (compliance's codes follow).
+        let at = Code::ALL
+            .iter()
+            .position(|c| *c == Code::PartNumberTaken)
+            .unwrap();
         assert_eq!(
-            &Code::ALL[Code::ALL.len() - 2..],
+            &Code::ALL[at..at + 2],
             &[Code::PartNumberTaken, Code::LedgerUnavailable]
         );
     }
@@ -1890,6 +1924,39 @@ mod tests {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), exit);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        }
+    }
+
+    #[test]
+    fn compliance_codes() {
+        for (c, s) in [
+            (
+                Code::ComplianceRegulationUnknown,
+                "compliance_regulation_unknown",
+            ),
+            (
+                Code::ComplianceRegulationInUse,
+                "compliance_regulation_in_use",
+            ),
+            (Code::ComplianceConflict, "compliance_conflict"),
+            (Code::ComplianceUndeclared, "compliance_undeclared"),
+            (
+                Code::ComplianceEvidenceExpired,
+                "compliance_evidence_expired",
+            ),
+            (
+                Code::ComplianceEvidenceExpiring,
+                "compliance_evidence_expiring",
+            ),
+            (
+                Code::ComplianceEvidenceMissing,
+                "compliance_evidence_missing",
+            ),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
         }
     }
 
