@@ -96,6 +96,29 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
         &crate::reps::At::Working,
     ));
     faults.extend(crate::documents::elsewhere(session.catalogue(), &others));
+    // ECO coverage (design 1027): judged when the base has eco.required or
+    // the catalogue has ECO files, at the base or now; else nothing moves.
+    let mut eco_block = None;
+    let has_ecos = !session.catalogue().ecos.is_empty();
+    match crate::coverage::base(session, against)? {
+        crate::coverage::Judged::Base(b) => {
+            if b.required || has_ecos || b.cat.as_ref().is_some_and(|c| !c.ecos.is_empty()) {
+                let c = crate::coverage::of_session(session, &b, within)?;
+                eco_block = Some(json!({
+                    "required": b.required,
+                    "base": {"rev": b.rev, "commit": b.commit},
+                    "ecos": c.ecos,
+                    "uncovered": c.uncovered(),
+                    "changes": c.judged.len(),
+                }));
+                faults.extend(c.faults);
+            }
+        }
+        crate::coverage::Judged::None(why) if has_ecos => {
+            eco_block = Some(json!({"required": false, "base": null, "why": why}));
+        }
+        crate::coverage::Judged::None(_) => {}
+    }
     let release = crate::release::findings(session)?;
     let errors = faults.iter().filter(|f| f.is_error()).count()
         + release.iter().filter(|f| f["severity"] == "error").count();
@@ -123,6 +146,9 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
     // Only when there are release findings, as ryueda's.
     if !release.is_empty() {
         r["release"] = Value::Array(release);
+    }
+    if let Some(b) = eco_block {
+        r["eco"] = b;
     }
     if let (Some(rev), Some((commit, was))) = (against, &old) {
         r["against"] = match was {
@@ -206,5 +232,35 @@ mod tests {
         assert_eq!(r["errors"], 1);
         assert_eq!(r["faults"][0]["code"], "item_class_unknown");
         assert_eq!(r["faults"][0]["severity"], "error");
+    }
+
+    #[test]
+    fn a_catalogue_without_ecos_checks_as_before() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = crate::session::Session::open(d.path()).unwrap();
+        let r = super::report(&mut s, &[], None).unwrap();
+        assert!(r.get("eco").is_none(), "{r}");
+    }
+
+    #[test]
+    fn an_eco_outside_git_says_coverage_wasnt_judged() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = crate::session::Session::open(d.path()).unwrap();
+        crate::ecos::create(
+            &mut s,
+            crate::ecos::New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        let r = super::report(&mut s, &[], None).unwrap();
+        assert_eq!(r["eco"]["why"], "not in a Git repository");
+        assert_eq!(r["eco"]["base"], serde_json::Value::Null);
     }
 }
