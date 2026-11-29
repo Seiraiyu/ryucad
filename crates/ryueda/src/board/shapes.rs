@@ -449,14 +449,20 @@ fn one(
             number: p.number.clone(),
             pad: names[&id.to_string()].clone(),
             at,
-            rotation_mdeg: i64::from(
-                Mdeg::new(if flipped {
-                    i64::from(place.rot.get()) - p.rotation_mdeg
-                } else {
-                    p.rotation_mdeg + i64::from(place.rot.get())
-                })
-                .get(),
-            ),
+            // Both within a turn before they are combined: a file's pad
+            // rotation may be any i64 (7.F's review, round 3).
+            rotation_mdeg: {
+                let pad_rot = i64::from(Mdeg::new(p.rotation_mdeg).get());
+                let place_rot = i64::from(place.rot.get());
+                i64::from(
+                    Mdeg::new(if flipped {
+                        place_rot - pad_rot
+                    } else {
+                        pad_rot + place_rot
+                    })
+                    .get(),
+                )
+            },
             size: p.size,
             top,
             bottom,
@@ -575,6 +581,51 @@ pub(crate) fn part(
 ) -> (Vec<PadInfo>, Option<CourtyardInfo>) {
     let one = one(board, o, f, place, preset, n, fields);
     (one.pads, one.courtyards.into_iter().next())
+}
+
+/// A footprint alone (ryueda 7.F), as a two-layer board draws it placed
+/// at the origin on top: its layers, pads, holes, courtyard and keepouts,
+/// for `footprint render` and the lint. Its reference reads `REF**` and
+/// its value its name, as KiCad shows a footprint on its own.
+pub fn footprint_alone(f: &Footprint) -> BoardShapes {
+    let o = Occ {
+        reference: "fp".into(),
+        refdes: Some("REF**".into()),
+        value: Some(f.name.clone()),
+        footprint_ref: None,
+        footprint: Some(f),
+        footprint_error: None,
+        nets: BTreeMap::new(),
+        dnp: false,
+    };
+    let place = Place {
+        at: Point::ORIGIN,
+        rot: Mdeg::new(0),
+        mirror: false,
+        scale: None,
+    };
+    let one = one(
+        "footprint",
+        &o,
+        f,
+        place,
+        preset::DEFAULT,
+        2,
+        &super::file::PartFields::default(),
+    );
+    let mut out = BoardShapes {
+        copper_layers: 2,
+        ..BoardShapes::default()
+    };
+    for (layer, owner, s) in one.layers {
+        out.layers.entry(layer).or_default().push((owner, s));
+    }
+    out.holes = one.holes;
+    out.pads = one.pads;
+    out.courtyards = one.courtyards;
+    out.keepouts = one.keepouts;
+    out.notices = one.notices;
+    out
 }
 
 fn note_missing(notices: &mut Vec<Fault>, o: &Occ, s: &Shape) {
@@ -1534,5 +1585,66 @@ pub(crate) mod tests {
                 .iter()
                 .all(|(_, it)| it.net.as_deref() == Some(net.as_str()))
         );
+    }
+    #[test]
+    fn a_footprint_alone_is_drawn_as_a_board_draws_it() {
+        let f = crate::footprint::tests::r0402();
+        let s = footprint_alone(&f);
+        assert_eq!(s.n(), 2);
+        assert_eq!(s.pads.len(), 2);
+        assert_eq!(s.pads[0].reference, "footprint:REF**/1");
+        assert!(s.layers["copper.top"].len() == 2 && s.layers.contains_key("courtyard.top"));
+        assert_eq!(s.courtyards.len(), 1);
+        assert!(s.notices.is_empty(), "{:?}", s.notices);
+    }
+
+    /// A pad's rotation at either end of the range, which a footprint's
+    /// check refuses but a file may still hold, is reduced before a board
+    /// adds its placement's (7.F's review, round 3).
+    #[test]
+    fn a_pad_rotation_at_the_ends_of_the_range_is_placed_safely() {
+        for (r, mirror, place_rot) in [(i64::MIN, true, 0), (i64::MAX, false, 90_000)] {
+            let mut f = crate::footprint::tests::r0402();
+            f.pads
+                .get_mut(&crate::id::Id::parse("p1", "pad").unwrap())
+                .unwrap()
+                .rotation_mdeg = r;
+            let o = Occ {
+                reference: "u1".into(),
+                refdes: Some("U1".into()),
+                value: None,
+                footprint_ref: None,
+                footprint: Some(&f),
+                footprint_error: None,
+                nets: BTreeMap::new(),
+                dnp: false,
+            };
+            let place = Place {
+                at: Point::ORIGIN,
+                rot: Mdeg::new(place_rot),
+                mirror,
+                scale: None,
+            };
+            let one = one(
+                "b",
+                &o,
+                &f,
+                place,
+                preset::DEFAULT,
+                2,
+                &super::super::file::PartFields::default(),
+            );
+            let pad = one.pads.iter().find(|p| p.pad == "1").unwrap();
+            let reduced = i64::from(Mdeg::new(r).get());
+            let expect = i64::from(
+                Mdeg::new(if mirror {
+                    place_rot - reduced
+                } else {
+                    reduced + place_rot
+                })
+                .get(),
+            );
+            assert_eq!(pad.rotation_mdeg, expect, "{r}");
+        }
     }
 }

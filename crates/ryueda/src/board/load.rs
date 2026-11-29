@@ -512,6 +512,12 @@ fn placement_faults(p: &Placement) -> Vec<Fault> {
             Fault::error(Code::BoardOutOfRange, "a placement past ±2^40 nm").with("pointer", "/at"),
         );
     }
+    if !crate::footprint::within_a_turn(p.rotation_mdeg) {
+        out.push(crate::footprint::turn_fault(
+            Code::BoardOutOfRange,
+            "/rotation_mdeg",
+        ));
+    }
     for (i, c) in p.constraints.iter().enumerate() {
         let w = match c {
             Constraint::Near { within_nm, .. } | Constraint::Edge { within_nm, .. } => *within_nm,
@@ -545,6 +551,15 @@ fn placement_faults(p: &Placement) -> Vec<Fault> {
             out.push(invalid(
                 "a field's size is positive",
                 &format!("/fields/{name}/size_nm"),
+            ));
+        }
+        if let Some(f) = f
+            && f.rotation_mdeg
+                .is_some_and(|r| !crate::footprint::within_a_turn(r))
+        {
+            out.push(crate::footprint::turn_fault(
+                Code::BoardOutOfRange,
+                &format!("/fields/{name}/rotation_mdeg"),
             ));
         }
         if let Some(f) = f
