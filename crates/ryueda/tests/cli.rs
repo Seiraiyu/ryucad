@@ -4630,6 +4630,15 @@ fn board_help_says_the_frame_and_track_joins() {
     assert!(add.contains("joins it"), "{add}");
 }
 
+/// A designator's offset and rotation are in the part's own frame, turned
+/// and mirrored with it, and the help says so (round 7.G turned offsets
+/// back by hand).
+#[test]
+fn board_place_help_says_designator_offsets_turn_with_the_part() {
+    let place = board_help(&["place"]);
+    assert!(place.contains("turned and mirrored with it"), "{place}");
+}
+
 /// The export's help says pick and place rotations are the placements'
 /// own, with no fabricator's per-package offsets (design 732; round 5.D
 /// couldn't tell).
@@ -5480,6 +5489,18 @@ fn the_buck_is_ready_for_its_board() {
     assert!(
         netlist.matches("\"class\":\"power\"").count() >= 4,
         "{netlist}"
+    );
+    // A footprint's courtyard spans its pads, wherever its origin is: the
+    // header's origin is pad 1 (round 7.G, buck-1 finding 1).
+    let h = p.ok(&["footprint", "show", "pinheader_1x02"]);
+    let g = &h["footprint"]["graphics"]["g1"];
+    assert_eq!(
+        (&g["start"], &g["end"]),
+        (
+            &json!([-1_100_000, 1_100_000]),
+            &json!([1_100_000, -3_640_000])
+        ),
+        "{h}"
     );
     p.ok(&["board", "delete", "b"]);
 }
