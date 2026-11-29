@@ -430,7 +430,7 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
         {
             continue;
         }
-        let st = state_in(&history, &e, &id);
+        let st = state_in(&history, e, id);
         if ask.state.as_deref().is_some_and(|s| st["state"] != s) {
             continue;
         }
