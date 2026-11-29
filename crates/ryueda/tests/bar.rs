@@ -51,7 +51,7 @@ fn accepted(got: Duration, want: Duration, issues: &str) {
 }
 
 fn bar(d: Duration) -> Duration {
-    if strict() { d } else { d * 10 }
+    bar_of(d, strict())
 }
 
 /// Whether this machine is set aside for measuring (`RYUEDA_BARS=1`).
@@ -90,6 +90,28 @@ fn recorded(got: Duration, want: Duration, issues: &str) {
     }
 }
 
+/// Whether an [`accepted`] bar over several rounds fails the test: never
+/// with `RYUEDA_BARS=1` (a miss of the worst round is printed); loose,
+/// when the median round is at or over ten times the bar (#1191, #1200).
+fn misses(rounds: &[Duration], want: Duration, strict: bool) -> bool {
+    !strict && judged(rounds, false) >= bar_of(want, false)
+}
+
+fn bar_of(d: Duration, strict: bool) -> Duration {
+    if strict { d } else { d * 10 }
+}
+
+/// [`accepted`] over several rounds: the worst judged with
+/// `RYUEDA_BARS=1`, the median loose ([`judged`], #1191).
+fn accepted_over(rounds: &[Duration], want: Duration, issues: &str) {
+    let got = judged(rounds, strict());
+    if strict() && got >= want {
+        println!("  unmet, accepted in ryueda 7.E: {got:?} against {want:?} ({issues})");
+    } else {
+        assert!(!misses(rounds, want, strict()), "{rounds:?}");
+    }
+}
+
 #[test]
 fn the_strict_bar_judges_the_worst_round() {
     let ms = Duration::from_millis;
@@ -103,6 +125,32 @@ fn the_loose_bar_judges_the_median_round() {
     let ms = Duration::from_millis;
     let rounds = [ms(120), ms(540), ms(48), ms(84), ms(46)];
     assert_eq!(judged(&rounds, false), ms(84));
+}
+
+#[test]
+fn a_loose_accepted_bar_over_rounds_passes_one_stalled_round() {
+    // The generated board's track write (#1191): 7.G's dry run on
+    // windows-latest had a worst of 433.6 ms against the loose 250 ms.
+    let ms = Duration::from_millis;
+    let rounds = [ms(61), ms(434), ms(58), ms(66), ms(59)];
+    assert!(!misses(&rounds, ms(25), false));
+}
+
+#[test]
+fn a_loose_accepted_bar_over_rounds_fails_when_most_rounds_are_slow() {
+    let ms = Duration::from_millis;
+    let rounds = [ms(61), ms(434), ms(258), ms(266), ms(259)];
+    assert!(misses(&rounds, ms(25), false));
+}
+
+#[test]
+fn a_strict_accepted_bar_over_rounds_reports_its_worst_and_never_fails() {
+    // With RYUEDA_BARS=1 an accepted miss is printed (the worst round),
+    // not failed.
+    let ms = Duration::from_millis;
+    let rounds = [ms(30), ms(39), ms(31)];
+    assert!(!misses(&rounds, ms(25), true));
+    assert_eq!(judged(&rounds, true), ms(39));
 }
 
 #[test]
@@ -920,6 +968,7 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         .unwrap()
         .to_owned();
     let mut worst = Duration::ZERO;
+    let mut each = Vec::new();
     for i in 0..5 {
         let y = format!("{}", 1 + i);
         let t = Instant::now();
@@ -941,12 +990,19 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         let took = t.elapsed();
         assert_eq!(v["drc"]["errors"], 0, "{v}");
         worst = worst.max(took);
+        each.push(took);
     }
-    println!("a track write with its delta through a warm daemon: worst {worst:?}");
+    println!(
+        "a track write with its delta through a warm daemon: worst {worst:?}, median {:?}, rounds {each:?}",
+        judged(&each, false)
+    );
     // Design 924 (ryueda 7.E): 25 ms, edited in place (design 732's was
     // 250). Unmet and accepted in 7.E (38.8 ms on a quiet box): the same
-    // per-write floors as the scale board's.
-    accepted(worst, Duration::from_millis(25), "#1126 to #1130");
+    // per-write floors as the scale board's. The worst of five with
+    // RYUEDA_BARS=1; loose, the median, since one CLI start on a shared
+    // runner can wait on the machine (#1191: 433.6 ms at worst on
+    // windows-latest).
+    accepted_over(&each, Duration::from_millis(25), "#1126 to #1130");
     ryueda(&["daemon", "stop"]);
 }
 
