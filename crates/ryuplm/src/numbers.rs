@@ -388,6 +388,110 @@ pub fn next_document(
     Ok(t.fill(highest + 1))
 }
 
+/// The template ECOs take with no ECO scheme declared (design 1027).
+pub const ECO_TEMPLATE: &str = "ECO-{seq:5}";
+
+/// `eco_number_duplicate` for each ECO sharing its number with another,
+/// each naming the others; in ECO ID order.
+pub fn eco_duplicates(cat: &Catalogue) -> Vec<Error> {
+    let mut by: BTreeMap<&str, Vec<&Id>> = BTreeMap::new();
+    for (id, e) in &cat.ecos {
+        by.entry(e.number.as_str()).or_default().push(id);
+    }
+    let mut out = Vec::new();
+    for (id, e) in &cat.ecos {
+        let others: Vec<&&Id> = by[e.number.as_str()].iter().filter(|o| **o != id).collect();
+        if others.is_empty() {
+            continue;
+        }
+        out.push(
+            Error::new(
+                Code::EcoNumberDuplicate,
+                format!(
+                    "ECO {id}: number {:?} is also ECO {}'s",
+                    e.number, others[0]
+                ),
+            )
+            .with("eco", id)
+            .with("path", crate::ids::eco_path(id))
+            .with("pointer", "/number")
+            .with("value", &e.number)
+            .with("others", others.iter().take(10).collect::<Vec<_>>()),
+        );
+    }
+    out
+}
+
+/// `part_number_unschemed` (`kind: eco`) for each ECO whose number matches
+/// no ECO scheme; none when there are no ECO schemes.
+pub fn eco_unschemed(cat: &Catalogue, config: &Config) -> Vec<Error> {
+    let schemes: Vec<&NumberScheme> = config
+        .schemes
+        .iter()
+        .filter(|s| s.kind == SchemeKind::Eco)
+        .collect();
+    if schemes.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<&str> = schemes.iter().map(|s| s.name.as_str()).collect();
+    cat.ecos
+        .iter()
+        .filter(|(_, e)| !schemes.iter().any(|s| s.pattern.matches(&e.number)))
+        .map(|(id, e)| {
+            Error::new(
+                Code::PartNumberUnschemed,
+                format!(
+                    "ECO {id}: number {:?} matches no ECO scheme ({})",
+                    e.number,
+                    names.join(", ")
+                ),
+            )
+            .with("eco", id)
+            .with("kind", "eco")
+            .with("path", crate::ids::eco_path(id))
+            .with("pointer", "/number")
+            .with("value", &e.number)
+            .with("schemes", &names)
+        })
+        .collect()
+}
+
+/// The ECO template: scheme `name`'s (or the one ECO scheme there is), else
+/// the built-in [`ECO_TEMPLATE`] when no ECO scheme is declared.
+pub fn eco_template(config: &Config, name: Option<&str>) -> Result<(String, Template)> {
+    if name.is_none() && !config.schemes.iter().any(|s| s.kind == SchemeKind::Eco) {
+        return Ok((
+            "eco".to_owned(),
+            Template::new(ECO_TEMPLATE).expect("the built-in template reads"),
+        ));
+    }
+    let s = scheme_of(config, name, None, SchemeKind::Eco)?;
+    let t = s.next.clone().ok_or_else(|| {
+        Error::new(
+            Code::InvalidParam,
+            format!("scheme {:?} has no next template", s.name),
+        )
+        .with("scheme", &s.name)
+    })?;
+    Ok((s.name.clone(), t))
+}
+
+/// The highest ECO number that reads through `t`, 0 for none.
+pub fn eco_floor(cat: &Catalogue, t: &Template) -> u64 {
+    cat.ecos
+        .values()
+        .filter_map(|e| t.read(&e.number))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The next ECO number of scheme `name` (or the one there is, or the
+/// built-in template).
+pub fn next_eco(cat: &Catalogue, config: &Config, name: Option<&str>) -> Result<String> {
+    let (_, t) = eco_template(config, name)?;
+    Ok(t.fill(eco_floor(cat, &t) + 1))
+}
+
 /// The catalogues under `folders` and in `here`'s work tree, but `here`.
 pub fn others(here: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
     let me = here.canonicalize().unwrap_or_else(|_| here.to_path_buf());
@@ -461,6 +565,49 @@ pub fn elsewhere(cat: &Catalogue, others: &[PathBuf]) -> Vec<Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn eco_numbers_are_their_own_space() {
+        use super::*;
+        use ryupdm::config::Pattern;
+        use serde_json::json;
+        let mut f = crate::load::tests::files(&[("0000000000001", "ECO-00001")]);
+        let put = |f: &mut BTreeMap<String, Vec<u8>>, id: &str, n: &str| {
+            let id = Id::parse(id, "eco").unwrap();
+            f.insert(
+                crate::ids::eco_path(&id),
+                crate::eco::Eco::new(n, "T").to_text().into_bytes(),
+            );
+        };
+        put(&mut f, "e000000000001", "ECO-00001");
+        put(&mut f, "e000000000002", "ECO-00007");
+        put(&mut f, "e000000000003", "ECO-00007");
+        let cat = Catalogue::load(&f).unwrap();
+        let config = Config::default();
+        // Built in: ECO-{seq:5}, from the highest ECO number, never items'.
+        assert_eq!(next_eco(&cat, &config, None).unwrap(), "ECO-00008");
+        let dup = eco_duplicates(&cat);
+        assert_eq!(dup.len(), 2, "each holder named");
+        assert_eq!(dup[0].code, Code::EcoNumberDuplicate);
+        assert_eq!(dup[0].details["eco"], "e000000000002");
+        assert_eq!(dup[0].details["others"], json!(["e000000000003"]));
+        assert!(
+            eco_unschemed(&cat, &config).is_empty(),
+            "no ECO schemes, no finding"
+        );
+        let mut config = config;
+        config.schemes.push(NumberScheme {
+            name: "chg".into(),
+            class: None,
+            kind: SchemeKind::Eco,
+            pattern: Pattern::new("CHG-\\d{4}").unwrap(),
+            next: Some(Template::new("CHG-{seq:4}").unwrap()),
+        });
+        assert_eq!(next_eco(&cat, &config, None).unwrap(), "CHG-0001");
+        let u = eco_unschemed(&cat, &config);
+        assert_eq!(u.len(), 3);
+        assert_eq!(u[0].details["kind"], "eco");
+    }
+
     #[test]
     fn documents_have_their_own_number_space() {
         let mut f = crate::load::tests::files(&[("0000000000001", "100-200")]);
