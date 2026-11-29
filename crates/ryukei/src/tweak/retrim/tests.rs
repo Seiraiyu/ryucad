@@ -1923,6 +1923,65 @@ fn ctc_02s_untouched_pair_is_pinned() {
     );
 }
 
+/// CTC 02 with PMI's far loop (censuses X to XII, plan 24.D): plane
+/// `06252748`, working, and NURBS `f0fefb8d`, pinned, tangent along the
+/// closed input edge `2d33569a` (tolerance 6.9e-5), 0.24 m from the
+/// blends. Met along that edge as a held seam it needs 2.83e-4, past the
+/// cap: the NURBS face's pcurve certified within ten edge tolerances.
+/// Certified to the cap, it is within 7.51e-5.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn ctc_02s_far_loop_is_past_the_cap_held_and_within_it_capped() {
+    use crate::codec::decode_body;
+    use crate::intersect::{FaceMeet, SeamKind, known_seam};
+    let input = decode_body(include_bytes!(
+        "../../../tests/data/nist_ctc_02_far_loop_input.body"
+    ))
+    .unwrap();
+    let work = decode_body(include_bytes!(
+        "../../../tests/data/nist_ctc_02_far_loop_work.body"
+    ))
+    .unwrap();
+    let by_name = |b: &Body, n: Name| match b.by_name(n) {
+        Some(EntityId::Face(f)) => f,
+        _ => panic!("no face {n:?}"),
+    };
+    let e = input
+        .edges()
+        .find(|&e| input.edges[e].name.to_u128() >> 96 == 0x2d33569a)
+        .expect("the far loop");
+    let fs: Vec<FaceId> = input
+        .edge_fins(e)
+        .map(|fin| input.loops[input.fins[fin].loop_].face)
+        .collect();
+    let (wa, wb) = (
+        by_name(&work, input.faces[fs[0]].name),
+        by_name(&work, input.faces[fs[1]].name),
+    );
+    let m = crate::work::Meter::free(); // unmetered: a unit test
+    let tolerances = |r: FaceMeet| match r {
+        FaceMeet::Meet { stretches, .. } => {
+            stretches.iter().map(|s| s.tolerance).collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+    let mut seam = super::body::seam_for(&input, e, (&work, wa), (&work, wb), SeamKind::Fixed)
+        .expect("the held seam");
+    let cap = crate::tol::TOLERANCE_CAP;
+    let held = tolerances(known_seam((&work, wa), (&work, wb), &[seam.clone()], &m).unwrap());
+    assert!(
+        held.iter().any(|&t| t > cap),
+        "held within the cap: {held:?}"
+    );
+    seam.capped = true;
+    let capped = tolerances(known_seam((&work, wa), (&work, wb), &[seam], &m).unwrap());
+    assert!(!capped.is_empty());
+    assert!(capped.iter().all(|&t| t <= cap), "{capped:?}");
+}
+
 /// Plan 21.A: the block's top raised 0.2, over the whole body (rung 2's
 /// region). The bottom touches no change: a narrowed build pins it and
 /// builds the taller box, as the first build does.
