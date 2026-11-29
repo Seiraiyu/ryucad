@@ -1,7 +1,8 @@
 //! A loaded project, kept fresh against the files, and the boards read
 //! from it. Before every request the session checks each file it depends
-//! on (the manifest, `.gitattributes` and everything under `boards/`), as
-//! ryucad's and ryueda's do, and loads the project again when any changed.
+//! on (the manifest, `.gitattributes` and everything under `boards/`), or
+//! in a daemon those file events name (ryucad 34.B), as ryucad's and
+//! ryueda's do, and loads the project again when any changed.
 //! It keeps every file's bytes, so the activity log's snapshots and the
 //! boards' inputs cost no reading.
 //!
@@ -15,7 +16,7 @@ use crate::error::{Code, Error, Result};
 use crate::project::{BOARDS, GITATTRIBUTES, MANIFEST, Project};
 use crate::source::relative;
 use ryu_board::model::Board;
-use ryu_session::fresh::{Files, Stamps};
+use ryu_session::fresh::{Files, Fresh, Stamps};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,7 +26,9 @@ pub const KEPT: usize = 8;
 pub struct Session {
     root: PathBuf,
     project: Project,
-    stamps: Stamps,
+    /// The files as last read and, in a daemon, the watch that narrows
+    /// their checks (ryucad 34.B).
+    fresh: Fresh,
     /// Boards read, most recently used first, by input hash and step.
     boards: Vec<(String, Arc<Board>)>,
     coppers: Vec<(String, Arc<crate::copper::CopperBoard>)>,
@@ -99,16 +102,42 @@ fn load(root: &Path, stamps: &Stamps) -> Result<Project> {
 impl Session {
     /// Loads the project at `root`.
     pub fn open(root: &Path) -> Result<Session> {
-        let mut stamps = Stamps::default();
-        stamps.scan(root, listed(root))?;
-        let project = load(root, &stamps)?;
+        let fresh = Fresh::open::<crate::Dfm>(root)?;
+        let project = load(root, fresh.stamps())?;
         Ok(Session {
             root: root.to_path_buf(),
             project,
-            stamps,
+            fresh,
             boards: Vec::new(),
             coppers: Vec::new(),
         })
+    }
+
+    /// The session, watching its folder for file events with its markers
+    /// in `markers` (outside the project): a daemon's (ryucad 34.B). Each
+    /// request then checks only the files events name, and every file
+    /// every [`ryu_session::fresh::RESCAN`]. `RYUDFM_NO_WATCH`, or a
+    /// folder that can't be watched, checks every file on every request.
+    pub fn with_watch(mut self, markers: &Path) -> Session {
+        self.fresh
+            .watch::<crate::Dfm>(markers, ryu_session::fresh::RESCAN);
+        self
+    }
+
+    /// The session with `watch`, or why it has none.
+    #[cfg(test)]
+    pub(crate) fn watched(
+        mut self,
+        watch: std::result::Result<ryu_session::fresh::Watch, String>,
+    ) -> Session {
+        self.fresh
+            .set_watch::<crate::Dfm>(watch, ryu_session::fresh::RESCAN);
+        self
+    }
+
+    /// The watch's counts, for `daemon status`; `None` in process.
+    pub fn watch_status(&self) -> Option<serde_json::Value> {
+        self.fresh.status()
     }
 
     pub fn root(&self) -> &Path {
@@ -122,9 +151,11 @@ impl Session {
     /// Brings the session up to date with the files, returning those that
     /// changed (relative, with `/`) and how.
     pub fn refresh_changes(&mut self) -> Result<Vec<(String, &'static str)>> {
-        let changes = self.stamps.scan(&self.root, listed(&self.root))?;
+        // Boards' inputs are committed inside the project: nothing is read
+        // from outside its folder.
+        let changes = self.fresh.check::<crate::Dfm>(false)?;
         if !changes.is_empty() {
-            self.project = load(&self.root, &self.stamps)?;
+            self.project = load(&self.root, self.fresh.stamps())?;
         }
         Ok(changes)
     }
@@ -136,13 +167,13 @@ impl Session {
 
     /// Every file the project's state depends on, as last read.
     pub fn snapshot(&self) -> Files {
-        Files::clone(&self.stamps.snapshot())
+        Files::clone(&self.fresh.stamps().snapshot())
     }
 
     /// [`Self::snapshot`], shared: a pointer, where the caller only reads
     /// it (a write's files before and after, for the activity log).
     pub fn files(&self) -> std::sync::Arc<Files> {
-        self.stamps.snapshot()
+        self.fresh.stamps().snapshot()
     }
 
     /// Board `id` read, from the session's boards when its input and step
@@ -304,6 +335,82 @@ mod tests {
             assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
         }
         assert!(tracks("boards/a/input.tgz") && !tracks("boards") && !tracks("boards//x"));
+    }
+
+    /// A project of its manifest and `.gitattributes`, and a markers
+    /// folder beside it.
+    fn bare() -> (tempfile::TempDir, PathBuf, tempfile::TempDir) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let m = Manifest {
+            project: crate::id::ProjectId::from_bytes([1; 16]),
+            default_unit: crate::units::Unit::Mm,
+        };
+        write_atomic(&root.join(MANIFEST), m.to_text()).unwrap();
+        std::fs::write(root.join(GITATTRIBUTES), "*.json text eol=lf\n").unwrap();
+        (d, root, tempfile::tempdir().unwrap())
+    }
+
+    #[test]
+    fn a_watched_session_checks_only_what_events_name() {
+        let (_d, root, marks) = bare();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m"));
+        // The watch started: every file once, then only what events name.
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.refresh_changes().unwrap().is_empty());
+        std::fs::write(root.join(GITATTRIBUTES), "*.json text eol=lf\n# outside\n").unwrap();
+        assert_eq!(
+            s.refresh_changes().unwrap(),
+            [(GITATTRIBUTES.to_owned(), "modified")]
+        );
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["watching"], true, "{w}");
+        assert_eq!(w["full_checks"], 1, "{w}");
+        assert_eq!(w["narrowed_checks"], 2, "{w}");
+    }
+
+    #[test]
+    fn a_session_that_cant_watch_checks_every_file_and_says_why() {
+        let (_d, root, _marks) = bare();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .watched(Err("off for the test".into()));
+        std::fs::write(root.join(GITATTRIBUTES), "# replaced\n").unwrap();
+        assert_eq!(
+            s.refresh_changes().unwrap(),
+            [(GITATTRIBUTES.to_owned(), "modified")]
+        );
+        let w = s.watch_status().unwrap();
+        assert_eq!(w["watching"], false, "{w}");
+        assert_eq!(w["unavailable"], "off for the test", "{w}");
+        assert!(Session::open(&root).unwrap().watch_status().is_none());
+    }
+
+    /// `.gitattributes` reached through a link, the link replaced by an
+    /// identical one (as `git checkout` does): events name it, and the
+    /// watched check reads it through the link as a full check would. An
+    /// edit to the link's target outside the project is seen only by the
+    /// next full check (60 s), as in ryucad, ryueda and ryuplm.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_root_file_replaced_is_read_through_its_link() {
+        let (_d, root, marks) = bare();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("gitattributes");
+        std::fs::copy(root.join(GITATTRIBUTES), &target).unwrap();
+        std::fs::remove_file(root.join(GITATTRIBUTES)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(GITATTRIBUTES)).unwrap();
+        let mut s = Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m"));
+        assert!(s.refresh_changes().unwrap().is_empty());
+        std::fs::remove_file(root.join(GITATTRIBUTES)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(GITATTRIBUTES)).unwrap();
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.files().contains_key(GITATTRIBUTES));
+        assert_eq!(s.watch_status().unwrap()["narrowed_checks"], 1);
     }
 
     #[test]
