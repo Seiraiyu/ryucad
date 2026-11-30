@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `release_hash_mismatch` | error | An official record's content or properties differ from the part at its official commit |
 //! | `release_stale` | error | A proposed record differs from the working part |
-//! | `release_modified` | error | An official record was changed or deleted later |
+//! | `release_modified` | error | An official record was changed or deleted later, on the release branch or in the working files |
 //! | `release_sequence` | error | A label isn't the scheme's next after `supersedes`, `supersedes` isn't the part's previous release, or an obsolete record names no release |
 //! | `release_project_mismatch` | error | A record's `project` isn't the manifest's |
 //! | `release_part_deleted` | error | A part folder is gone while its latest official release isn't obsolete |
@@ -478,6 +478,33 @@ pub fn run_for<P: Product>(
                 .with("official", &m.official)
                 .with("at", &m.at)
                 .with("deleted", m.deleted),
+            );
+        }
+        // An official record the working files no longer hold: deleted
+        // in the checkout, not (yet) on the branch (#1165).
+        let held: std::collections::BTreeSet<&str> =
+            records.entries.iter().map(|e| e.path.as_str()).collect();
+        for (path, o) in &releases.official {
+            if held.contains(path.as_str()) || releases.modified.contains_key(path) {
+                continue;
+            }
+            let Some((part, label, _)) = crate::history::record_at(path) else {
+                continue;
+            };
+            out.push(
+                Finding::new(
+                    "release_modified",
+                    &part,
+                    Some(&label),
+                    format!(
+                        "{path} was official at {} and is deleted in the working files: records never change once official (`git checkout -- {path}` restores it)",
+                        short(&o.commit)
+                    ),
+                )
+                .with("path", path)
+                .with("official", &o.commit)
+                .with("deleted", true)
+                .with("working", true),
             );
         }
         for key in releases.orphaned_tags() {
@@ -1078,6 +1105,36 @@ mod tests {
         assert_eq!(codes(&found), [("release_modified", "A".into())]);
         assert_eq!(found[0].details["deleted"], false);
         assert_eq!(found[0].details["official"], official);
+    }
+
+    #[test]
+    fn an_official_record_gone_from_the_checkout_is_modified() {
+        let dir = crate::history::tests::repo();
+        let d = dir.path();
+        let mut f = project();
+        let a = release_now(&f, "A", None);
+        add(&mut f, &a);
+        write(d, &f);
+        let official = commit(d, "release A");
+        git(d, &["tag", "ryupdm/p/A", &official]);
+        assert!(checked(d).is_empty());
+        // Deleted in the checkout, not on the branch (#1165).
+        std::fs::remove_file(d.join(a.path())).unwrap();
+        let found = checked(d);
+        assert_eq!(codes(&found), [("release_modified", "A".into())]);
+        assert_eq!(
+            (
+                found[0].details["deleted"].clone(),
+                found[0].details["working"].clone(),
+                found[0].details["official"].clone()
+            ),
+            (json!(true), json!(true), json!(official))
+        );
+        assert!(
+            found[0].message.contains("git checkout"),
+            "{}",
+            found[0].message
+        );
     }
 
     #[test]

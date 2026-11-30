@@ -490,10 +490,15 @@ details! {
         key("item", Str, "The item whose BOM it is."),
         key("line", Str, "The line that names the child."),
         key("child", Str, "The item its representation places too."),
+        key("first", Str, "Two own lines alike: the earlier line (#1164)."),
     ],
     BomCycle => [
         key("item", Str, "The first item of the cycle."),
         key("cycle", Arr, "The items of the cycle, in order."),
+    ],
+    BomAmountMissing => [
+        key("item", Str, "The item counted in a unit that isn't each."),
+        key("unit", Str, "The unit the item is counted in."),
     ],
     BoardStackupInvalid => [],
     BoardLayerNotFound => [
@@ -851,6 +856,10 @@ details! {
         key("status", Num, "The HTTP status the service answered."),
         key("service_code", Str, "The service's own code."),
         key("service", Any, "The service's details."),
+    ],
+    UndoReleased => [
+        key("files", Arr, "The official release records the entry would change or delete."),
+        key("official", Arr, "Each record's path and the commit it became official at."),
     ],
 }
 

@@ -977,6 +977,27 @@ fn lines(
         let shown = json!({"item": parent, "child": r.record.key, "row": r.record.at});
         match at {
             None => {
+                // A line this import never made, beside one of the same
+                // child and find number that the parent holds from elsewhere
+                // (another mapping, or made by hand): adding it would count
+                // the child twice. Lines aren't adopted (#1164).
+                let own = &cat.manifest.project;
+                if let Some(other) = item.bom.iter().find(|l| {
+                    crate::bom::local(own, &l.item) == Some(&child)
+                        && l.find == r.record.find
+                        && !p.lines.iter().any(|pl| pl.line == l.line)
+                }) {
+                    refusals.push(super::rows::Refusal::at(
+                        r.record.at,
+                        None,
+                        format!(
+                            "{:?} with find number {:?} is placed under {parent} by line {}, which isn't this import's; remove that line, or give the rows find numbers",
+                            r.record.key, r.record.find, other.line
+                        ),
+                    ));
+                    work.insert(parent, item);
+                    continue;
+                }
                 let line = crate::ids::random(|s| item.bom.iter().any(|l| l.line.as_str() == s))?;
                 item.bom.push(crate::item::Line {
                     line: line.clone(),

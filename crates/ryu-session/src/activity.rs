@@ -405,6 +405,14 @@ pub trait Project {
     fn remove(&self, path: &Path) -> Result<()>;
     /// Takes in the files undo just wrote.
     fn reload(&mut self) -> Result<()>;
+    /// Refuses to put `files` back (undo: each `before`; redo: the same
+    /// list, `before` and `after` swapped by the undo that made it)
+    /// before anything is written: a product's own rule, such as
+    /// ryuplm's official release records (#1165). Nothing by default.
+    fn may_revert(&mut self, files: &[FileChange]) -> Result<()> {
+        let _ = files;
+        Ok(())
+    }
 }
 
 /// Puts each file back the way it was before `files` changed it, but only
@@ -509,6 +517,7 @@ pub fn undo<P: Product>(
         }
     };
     let files = live.log.get(target).expect("found above").files.clone();
+    project.may_revert(&files)?;
     let changes = revert(project, &files)?;
     project.reload()?;
     let kind = if redo {

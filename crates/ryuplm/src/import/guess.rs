@@ -2,14 +2,14 @@
 //! and first rows, by column name and spelling only. No vendor's layout
 //! is known here: the spellings are generic words.
 
-use super::mapping::{Bom, Field, Mapping, Numbers, Reader, ReaderKind};
-use super::rows::Table;
+use super::mapping::{Bom, Case, Field, Mapping, Numbers, Reader, ReaderKind};
+use super::rows::{Raw, Table};
 use super::text::Encoding;
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
 use ryupdm::config::Config;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Generic spellings, normalized (lower case, letters and digits only).
@@ -72,6 +72,13 @@ const SPELLINGS: &[(&str, &[&str])] = &[
             "mfrpartnumber",
             "mfrpn",
             "mfgpartnumber",
+            "mfrpart",
+            "mfgpart",
+            "manufacturerpart",
+            "mfrpartno",
+            "mfgpartno",
+            "manufacturerpartno",
+            "mfgpn",
         ],
     ),
 ];
@@ -231,12 +238,25 @@ pub fn propose(
             });
         }
     }
-    let key = given
+    let mut key = given
         .get("key")
         .or_else(|| given.get("number"))
         .or_else(|| given.get("aml.0.mpn"))
         .cloned()
         .unwrap_or_else(|| table.columns.first().cloned().unwrap_or_default());
+    // A BOM's parents name rows by the key: when the key's values don't
+    // hold every parent, the column whose do is the key (#1163; an ERP's
+    // `Item No` beside its part number).
+    if let Some(i) = given
+        .get("bom.parent")
+        .and_then(|p| referred(table, p, &key))
+    {
+        key = table.columns[i].clone();
+        if verdicts[i].get("target").is_none() {
+            verdicts[i]["target"] = json!("key");
+            verdicts[i]["why"] = json!("the values its parent column names");
+        }
+    }
     let mut fields = BTreeMap::new();
     for (t, c) in &given {
         if t == "key" || t.starts_with("bom.") {
@@ -244,6 +264,9 @@ pub fn propose(
         }
         let mut f = Field::from(c);
         f.trim = true;
+        if t == "make_buy" {
+            f.case = make_buy_case(table, c);
+        }
         fields.insert(t.clone(), f);
     }
     let bom = given.get("bom.quantity").map(|q| Bom {
@@ -276,8 +299,134 @@ pub fn propose(
     (m, verdicts)
 }
 
+/// The column names' row when the first filled row is a title (#1168):
+/// one filled cell, then a row of two or more distinct names with no gap
+/// before the last, none a number.
+fn title_row(raw: &[Raw]) -> Option<u64> {
+    let filled = |c: &[String]| c.iter().filter(|x| !x.trim().is_empty()).count();
+    let mut it = raw.iter().filter(|(_, c)| filled(c) > 0);
+    let (_, first) = it.next()?;
+    let (at, next) = it.next()?;
+    let names: Vec<&str> = next.iter().map(|x| x.trim()).collect();
+    let last = names.iter().rposition(|x| !x.is_empty())?;
+    let names = &names[..=last];
+    let distinct: BTreeSet<&str> = names.iter().copied().collect();
+    (filled(first) == 1
+        && names.len() >= 2
+        && distinct.len() == names.len()
+        && !distinct.contains("")
+        && names.iter().all(|n| n.parse::<f64>().is_err()))
+    .then_some(*at)
+}
+/// The column a BOM's parent column refers to, when it isn't `key`: the
+/// first other column whose values are filled, distinct, and hold every
+/// parent. `None` with no parents, when `key` holds them, or when no
+/// column does.
+fn referred(table: &Table, parent: &str, key: &str) -> Option<usize> {
+    let p = table.column(parent)?;
+    let col = |i: usize| -> Vec<&str> { table.rows.iter().map(|r| r.cells[i].trim()).collect() };
+    let parents: BTreeSet<&str> = col(p).into_iter().filter(|v| !v.is_empty()).collect();
+    if parents.is_empty() {
+        return None;
+    }
+    if let Some(k) = table.column(key)
+        && parents.is_subset(&col(k).into_iter().collect())
+    {
+        return None;
+    }
+    (0..table.columns.len()).filter(|&i| i != p).find(|&i| {
+        let vs = col(i);
+        let set: BTreeSet<&str> = vs.iter().copied().collect();
+        set.len() == vs.len() && !set.contains("") && parents.is_subset(&set)
+    })
+}
+
+/// A make/buy column's values, trimmed and non-empty, as `todo` and the
+/// case judge them.
+fn values<'a>(table: &'a Table, column: &str) -> BTreeSet<&'a str> {
+    let Some(i) = table.column(column) else {
+        return BTreeSet::new();
+    };
+    table
+        .rows
+        .iter()
+        .map(|r| r.cells[i].trim())
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
+/// `case: lower` for a make/buy column whose values are all make and buy,
+/// some in another case (`Make`, `BUY`), as spreadsheets write them
+/// (#1162).
+fn make_buy_case(table: &Table, column: &str) -> Option<Case> {
+    let vs = values(table, column);
+    let all = vs
+        .iter()
+        .all(|v| matches!(v.to_lowercase().as_str(), "make" | "buy"));
+    (all && vs.iter().any(|v| *v != "make" && *v != "buy")).then_some(Case::Lower)
+}
+
+/// What the proposal leaves to finish, each a sentence: `--save` refuses
+/// the proposal while any is left.
+pub fn todo(m: &Mapping, table: &Table) -> Vec<String> {
+    let mut out = Vec::new();
+    if m.bom
+        .as_ref()
+        .is_some_and(|b| b.parent.is_none() && b.level.is_none())
+    {
+        out.push("bom: no parent or level column; set bom.root to the number of the item this is the BOM of".to_owned());
+    }
+    // An AML group needs both halves, or every row with one is refused
+    // (#1161).
+    for g in 0..10 {
+        let mf = m.fields.get(&format!("aml.{g}.manufacturer"));
+        let mpn = m.fields.get(&format!("aml.{g}.mpn"));
+        let (f, has, lacks) = match (mf, mpn) {
+            (Some(f), None) => (f, "manufacturer", "mpn"),
+            (None, Some(f)) => (f, "mpn", "manufacturer"),
+            _ => continue,
+        };
+        out.push(format!(
+            "aml.{g}: {:?} gives its {has} but no column its {lacks}; map aml.{g}.{lacks}, or leave aml.{g}.{has} out",
+            f.from
+        ));
+    }
+    // Values that no case makes make or buy are refused at every row.
+    if let Some(f) = m.fields.get("make_buy") {
+        let odd: Vec<String> = values(table, &f.from)
+            .into_iter()
+            .filter(|v| !matches!(v.to_lowercase().as_str(), "make" | "buy"))
+            .take(5)
+            .map(|v| format!("{v:?}"))
+            .collect();
+        if let Some(first) = odd.first() {
+            out.push(format!(
+                "make_buy: {:?} holds {} besides make and buy; give the field values, such as {{{first}: \"make\"}}",
+                f.from,
+                odd.join(", ")
+            ));
+        }
+    }
+    // A header of one name, the rest blank: likely a title (#1168).
+    let n = table.columns.len();
+    let blank = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| **c == format!("#{}", i + 1))
+        .count();
+    if !m.reader.kind.tree() && n >= 2 && blank == n - 1 {
+        out.push(format!(
+            "the header (row {}) names one column of {n}; if the column names are on a later row, guess again with --header-row",
+            m.reader.header_row
+        ));
+    }
+    out
+}
+
 /// `import.guess`: the proposal for the file at `file`, saved as
 /// `imports/<save>.json` when asked.
+#[allow(clippy::too_many_arguments)]
 pub fn answer(
     session: &mut Session,
     file: &Path,
@@ -285,6 +434,7 @@ pub fn answer(
     delimiter: Option<String>,
     encoding: Option<String>,
     records: Option<String>,
+    header_row: Option<u64>,
     save: Option<String>,
 ) -> Result<Value> {
     let bytes = super::read_file(file)?;
@@ -301,10 +451,15 @@ pub fn answer(
         _ => (ReaderKind::Csv, false),
     };
     let usage = |m: &str| Error::new(Code::Usage, m);
-    if kind.tree() && (sheet.is_some() || delimiter.is_some() || encoding.is_some()) {
+    if kind.tree()
+        && (sheet.is_some() || delimiter.is_some() || encoding.is_some() || header_row.is_some())
+    {
         return Err(usage(
-            "--sheet, --delimiter and --encoding are for CSV and XLSX files",
+            "--sheet, --delimiter, --encoding and --header-row are for CSV and XLSX files",
         ));
+    }
+    if header_row.is_some_and(|h| !(1..=1_000_000).contains(&h)) {
+        return Err(usage("--header-row is a row number from 1"));
     }
     if !kind.tree() && records.is_some() {
         return Err(usage("--records is for JSON and XML files"));
@@ -377,6 +532,26 @@ pub fn answer(
             reader.children = c;
         }
     }
+    // A title above the column names (Numbers' `Table 1`) is skipped
+    // unless the row is given (#1168).
+    if let Some(h) = header_row {
+        reader.header_row = h;
+    } else if !kind.tree() {
+        let raw = match kind {
+            ReaderKind::Xlsx => super::xlsx::read(&bytes, reader.sheet.as_deref()),
+            _ => super::text::decode(
+                &bytes,
+                reader.encoding.expect("CSV's encoding is set above"),
+            )
+            .and_then(|t| {
+                super::csv::parse(&t, reader.delimiter.expect("CSV's delimiter is set above"))
+            }),
+        }
+        .map_err(Error::from)?;
+        if let Some(h) = title_row(&raw) {
+            reader.header_row = h;
+        }
+    }
     let table = super::read_table(&bytes, &reader).map_err(Error::from)?;
     let config = Config::read_in(&session.snapshot(), crate::catalogue::NAME)?;
     let name = save.clone().unwrap_or_else(|| "proposed".to_owned());
@@ -393,13 +568,7 @@ pub fn answer(
         .take(5)
         .map(|r| json!({"row": r.at, "cells": table.cells(r)}))
         .collect();
-    let mut todo = Vec::new();
-    if m.bom
-        .as_ref()
-        .is_some_and(|b| b.parent.is_none() && b.level.is_none())
-    {
-        todo.push("bom: no parent or level column; set bom.root to the number of the item this is the BOM of");
-    }
+    let todo = todo(&m, &table);
     let mut v = json!({"mapping": m.to_json(), "columns": columns, "rows": table.rows.len(), "sample": sample, "todo": todo});
     if !sheets.is_null() {
         v["sheets"] = sheets;
@@ -439,7 +608,7 @@ pub fn answer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::import::rows::Table;
 
@@ -463,6 +632,96 @@ mod tests {
             children: None,
             lines: false,
         }
+    }
+
+    /// The 1.B e2e's sheet (#1161, #1162, #1163): `Parent` names `Item No`
+    /// values, the part number is another column, Make/Buy in title case.
+    pub(crate) const LAMP_CSV: &str = "Item No,Part Number,Description,Make/Buy,Manufacturer,MFR Part #,Qty,Parent\n\
+1,LO-ASM-100,Lamp base assembly,Make,,,1,\n\
+2,LO-ASM-200,Lamp head assembly,Make,,,1,\n\
+3,LO-P-101,Base plate,Make,,,1,1\n\
+4,LO-P-102,Base weight,Buy,Acme Metals,AM-W-500,2,1\n\
+5,LO-P-103,Rubber foot,Buy,Grip Co,GF-12,4,1\n\
+6,LO-P-104,\"Screw, M3 x 8\",Buy,Bossard,BN-610-M3x8,6,1\n\
+7,LO-P-201,Shade,Make,,,1,2\n\
+8,LO-P-202,LED board,Buy,Lumen Ltd,LB-2200,1,2\n\
+9,LO-P-203,Heat sink,Buy,Cool Inc,HS-40,1,2\n\
+10,LO-P-204,Switch,Buy,Omron,D2F-01,1,2\n\
+11,LO-P-301,Spacer 3 × 5 mm – nylon,Buy,Harwin,R30-3000502,1,\n\
+12,LO-P-302,Capacitor 10 µF – 25 V,Buy,Murata,GRM21BR61E106KA73L,1,\n";
+
+    fn plain() -> Config {
+        Config::from_json_in(&json!({"format": 5, "kind": "ryupdm.config"}), "ryuplm").unwrap()
+    }
+
+    /// `text` read as a comma-separated table, header on row 1.
+    fn csv_table(text: &str) -> Table {
+        Table::from_raw(crate::import::csv::parse(text, ',').unwrap(), 1).unwrap()
+    }
+
+    /// `import.guess` of `text` written as `parts.csv` in `root`.
+    fn guess_csv(root: &Path, text: &str, save: Option<&str>) -> Result<Value> {
+        let f = root.join("parts.csv");
+        std::fs::write(&f, text).unwrap();
+        crate::server::tests::ask(
+            root,
+            crate::proto::Request::ImportGuess {
+                file: f.display().to_string(),
+                sheet: None,
+                delimiter: None,
+                encoding: None,
+                records: None,
+                header_row: None,
+                save: save.map(str::to_owned),
+            },
+        )
+    }
+
+    /// #1161: `MFR Part #` and its spellings are the MPN; a group with one
+    /// half only is left to do, and `--save` refuses it.
+    #[test]
+    fn a_mfr_part_column_is_the_mpn_and_half_an_aml_is_left_to_do() {
+        for name in [
+            "MFR Part #",
+            "Mfr. Part #",
+            "Mfg Part #",
+            "Manufacturer Part #",
+            "Mfr Part No",
+        ] {
+            let t = table(&["PN", "Manufacturer", name]);
+            let (m, _) = propose("x", &t, csv(), &plain(), &Default::default());
+            assert_eq!(
+                m.fields.get("aml.0.mpn").map(|f| f.from.as_str()),
+                Some(name),
+                "{name}"
+            );
+            assert_eq!(todo(&m, &t), Vec::<String>::new(), "{name}");
+        }
+        let t = table(&["PN", "Manufacturer", "Supplier"]);
+        let (m, _) = propose("x", &t, csv(), &plain(), &Default::default());
+        assert_eq!(
+            todo(&m, &t),
+            [
+                "aml.0: \"Manufacturer\" gives its manufacturer but no column its mpn; map aml.0.mpn, or leave aml.0.manufacturer out"
+            ]
+        );
+        let t = table(&["PN", "Manufacturer 2", "MPN 2", "MPN 3"]);
+        let (m, _) = propose("x", &t, csv(), &plain(), &Default::default());
+        assert_eq!(
+            todo(&m, &t),
+            [
+                "aml.2: \"MPN 3\" gives its mpn but no column its manufacturer; map aml.2.manufacturer, or leave aml.2.mpn out"
+            ]
+        );
+        let (_d, root) = crate::server::tests::catalogue();
+        let v = guess_csv(&root, LAMP_CSV, None).unwrap();
+        assert_eq!(
+            v["mapping"]["fields"]["aml.0.mpn"]["from"], "MFR Part #",
+            "{v}"
+        );
+        let e = guess_csv(&root, "PN,Manufacturer\nA,Acme\n", Some("half")).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert!(!root.join("imports/half.json").exists());
     }
 
     #[test]
@@ -657,6 +916,7 @@ mod tests {
                     delimiter: None,
                     encoding: None,
                     records: records.map(str::to_owned),
+                    header_row: None,
                     save: None,
                 },
             )
@@ -709,5 +969,157 @@ mod tests {
         let e = guess(&x, Some("E/I"), None).unwrap_err();
         assert_eq!(e.code, Code::Usage, "{e:?}");
         assert_eq!(guess(&l, Some("/x"), None).unwrap_err().code, Code::Usage);
+    }
+
+    /// #1162: Make and Buy as spreadsheets write them are lowered by the
+    /// proposal; values that are neither are left to do.
+    #[test]
+    fn make_and_buy_in_another_case_are_lowered() {
+        let t = csv_table(LAMP_CSV);
+        let (m, _) = propose("x", &t, csv(), &plain(), &Default::default());
+        assert_eq!(m.fields["make_buy"].case, Some(Case::Lower));
+        assert_eq!(todo(&m, &t), Vec::<String>::new());
+        let t = csv_table("PN,Make/Buy\nA,make\nB,buy\n");
+        let (m, _) = propose("x", &t, csv(), &plain(), &Default::default());
+        assert_eq!(m.fields["make_buy"].case, None, "already lowercase");
+        let t = csv_table("PN,Make/Buy\nA,M\nB,Buy\nC,M\n");
+        let (m, _) = propose("x", &t, csv(), &plain(), &Default::default());
+        assert_eq!(m.fields["make_buy"].case, None);
+        assert_eq!(
+            todo(&m, &t),
+            [
+                "make_buy: \"Make/Buy\" holds \"M\" besides make and buy; give the field values, such as {\"M\": \"make\"}"
+            ]
+        );
+        // The sheet's own guess, saved, reads every row.
+        let (_d, root) = crate::server::tests::catalogue();
+        guess_csv(&root, LAMP_CSV, Some("lo")).unwrap();
+        let e = crate::server::tests::ask(
+            &root,
+            crate::proto::Request::ImportCheck {
+                name: "lo".into(),
+                file: root.join("parts.csv").display().to_string(),
+                limit: None,
+            },
+        );
+        // Before Task 6's check plans placement, check passes here.
+        assert!(e.is_ok(), "{e:?}");
+    }
+
+    /// #1163: a BOM's key is the column its parent column names, when the
+    /// number isn't it.
+    #[test]
+    fn the_key_is_the_column_the_parents_name() {
+        let t = csv_table(LAMP_CSV);
+        let (m, cols) = propose("x", &t, csv(), &plain(), &Default::default());
+        assert_eq!(m.key, "Item No");
+        assert_eq!(cols[0]["target"], "key", "{cols:?}");
+        assert_eq!(m.fields["number"].from, "Part Number");
+        // Parents that are numbers keep the number as the key.
+        let t = csv_table("Part Number,Qty,Parent\nA-1,1,\nA-2,2,A-1\n");
+        assert_eq!(
+            propose("x", &t, csv(), &plain(), &Default::default()).0.key,
+            "Part Number"
+        );
+        // The sheet guessed, saved, checked and run: every line placed.
+        let (_d, root) = crate::server::tests::catalogue();
+        guess_csv(&root, LAMP_CSV, Some("lo")).unwrap();
+        let file = root.join("parts.csv").display().to_string();
+        let ask = |r| crate::server::tests::ask(&root, r);
+        ask(crate::proto::Request::ImportCheck {
+            name: "lo".into(),
+            file: file.clone(),
+            limit: None,
+        })
+        .unwrap();
+        let r = ask(crate::proto::Request::ImportRun {
+            name: "lo".into(),
+            file,
+            dry_run: false,
+            prefer: None,
+            limit: None,
+            numbers: Default::default(),
+            expected_revision: None,
+        })
+        .unwrap();
+        assert_eq!(
+            (
+                r["created"]["count"].clone(),
+                r["lines"]["added"]["count"].clone()
+            ),
+            (json!(12), json!(8)),
+            "{r}"
+        );
+    }
+
+    /// #1168: a Numbers export's table title above the column names is
+    /// skipped; --header-row says otherwise; a header of one name is left
+    /// to do.
+    #[test]
+    fn a_title_row_above_the_names_is_skipped() {
+        use crate::testing::{Cell, xlsx};
+        let (_d, root) = crate::server::tests::catalogue();
+        let rows: Vec<Vec<String>> = crate::import::csv::parse(LAMP_CSV, ',')
+            .unwrap()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        let mut sheet: Vec<Vec<Cell>> = vec![
+            std::iter::once(Cell::Inline("Table 1"))
+                .chain(std::iter::repeat_n(Cell::Inline(""), 7))
+                .collect(),
+        ];
+        sheet.extend(rows.iter().map(|r| {
+            r.iter()
+                .map(|c| {
+                    if c.is_empty() {
+                        Cell::Skip
+                    } else {
+                        Cell::Inline(c)
+                    }
+                })
+                .collect()
+        }));
+        let book = root.join("parts.xlsx");
+        std::fs::write(&book, xlsx(&[("Parts", sheet)])).unwrap();
+        let guess = |file: &Path, sheet: Option<&str>, header_row: Option<u64>| {
+            crate::server::tests::ask(
+                &root,
+                crate::proto::Request::ImportGuess {
+                    file: file.display().to_string(),
+                    sheet: sheet.map(str::to_owned),
+                    delimiter: None,
+                    encoding: None,
+                    records: None,
+                    header_row,
+                    save: None,
+                },
+            )
+        };
+        let v = guess(&book, Some("Parts"), None).unwrap();
+        assert_eq!(v["mapping"]["reader"]["header_row"], 2, "{v}");
+        assert_eq!(v["mapping"]["fields"]["number"]["from"], "Part Number");
+        assert_eq!(
+            (v["rows"].clone(), v["todo"].clone()),
+            (json!(12), json!([]))
+        );
+        // Told row 1, it takes row 1, and says the header names one column.
+        let v = guess(&book, Some("Parts"), Some(1)).unwrap();
+        assert_eq!(v["columns"][1]["column"], "#2");
+        let todo = v["todo"].as_array().unwrap();
+        assert_eq!(todo.len(), 1, "{v}");
+        assert!(todo[0].as_str().unwrap().contains("--header-row"), "{v}");
+        // A CSV with a title line too; and a plain one keeps row 1.
+        let titled = root.join("titled.csv");
+        std::fs::write(&titled, format!("Parts list\n{LAMP_CSV}")).unwrap();
+        let v = guess(&titled, None, None).unwrap();
+        assert_eq!(v["mapping"]["reader"]["header_row"], 2, "{v}");
+        let v = guess_csv(&root, LAMP_CSV, None).unwrap();
+        assert!(v["mapping"]["reader"].get("header_row").is_none(), "{v}");
+        // --header-row is for tables, from 1.
+        let j = root.join("x.json");
+        std::fs::write(&j, r#"{"items": [{"id": "1"}]}"#).unwrap();
+        assert_eq!(guess(&j, None, Some(2)).unwrap_err().code, Code::Usage);
+        assert_eq!(guess(&book, None, Some(0)).unwrap_err().code, Code::Usage);
     }
 }

@@ -69,7 +69,8 @@ pub fn locate(session: &mut Session, against: Option<&str>) -> Result<Found> {
         Err(e) => return Err(e),
     };
     let (rev, commit) = match against {
-        Some(r) => (r.to_owned(), crate::reps::commit_hex(repo.gix(), r)?),
+        // As check's own base reads it: a Git revision or a release (#1081).
+        Some(r) => (r.to_owned(), crate::release::commit_of(session, r, None)?),
         None => {
             let config = Config::read_in(&session.snapshot(), NAME)?;
             let Some(branch) = ryupdm::history::branch(repo.gix(), &config.release_branch)? else {

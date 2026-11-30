@@ -54,9 +54,10 @@ fn side(session: &mut Session, rev: Option<&str>) -> Result<Catalogue> {
     match rev {
         None => Ok(session.catalogue().clone()),
         Some(r) => {
+            let commit = crate::release::commit_of(session, r, None)?;
             let (repo, _) = crate::release::history(session)?;
             let files: BTreeMap<String, Vec<u8>> =
-                ryupdm::history::files_for::<Plm>(repo.gix(), r, repo.prefix())?;
+                ryupdm::history::files_for::<Plm>(repo.gix(), &commit, repo.prefix())?;
             Catalogue::load(&files)
         }
     }

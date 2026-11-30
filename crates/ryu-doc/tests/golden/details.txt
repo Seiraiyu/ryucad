@@ -468,10 +468,15 @@ bom_line_twice exit 1 "BOM line twice"
   item str The item whose BOM it is.
   line str The line that names the child.
   child str The item its representation places too.
+  first str Two own lines alike: the earlier line (#1164).
 
 bom_cycle exit 1 "BOM cycle"
   item str The first item of the cycle.
   cycle arr The items of the cycle, in order.
+
+bom_amount_missing exit 1 "BOM amount missing"
+  item str The item counted in a unit that isn't each.
+  unit str The unit the item is counted in.
 
 import_conflict exit 1 "Import conflict"
   item str The item whose field changed on both sides.
@@ -710,3 +715,7 @@ review_self_not_allowed exit 1 "Review self not allowed"
   status num The HTTP status the service answered.
   service_code str The service's own code.
   service any The service's details.
+
+undo_released exit 1 "Undo released"
+  files arr The official release records the entry would change or delete.
+  official arr Each record's path and the commit it became official at.
