@@ -385,6 +385,8 @@ fn every_protocol_method_has_a_command() {
         ("settings.edit", &["settings", "edit"]),
         ("compliance.declare", &["compliance", "declare"]),
         ("compliance.clear", &["compliance", "clear"]),
+        ("cost.set", &["cost", "set"]),
+        ("cost.clear", &["cost", "clear"]),
         ("compliance.show", &["compliance", "show"]),
         ("compliance.list", &["compliance", "list"]),
         ("compliance.diff", &["compliance", "diff"]),

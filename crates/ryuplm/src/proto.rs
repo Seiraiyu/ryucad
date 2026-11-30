@@ -614,6 +614,27 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    #[serde(rename = "cost.set")]
+    CostSet {
+        items: Vec<String>,
+        amount: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        currency: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "cost.clear")]
+    CostClear {
+        items: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "settings.show")]
     SettingsShow {},
     #[serde(rename = "settings.edit")]
@@ -865,6 +886,8 @@ impl Request {
                 | Request::SettingsEdit { .. }
                 | Request::ComplianceDeclare { .. }
                 | Request::ComplianceClear { .. }
+                | Request::CostSet { .. }
+                | Request::CostClear { .. }
                 | Request::ImportGuess { .. }
                 | Request::ImportRun { .. }
                 | Request::ReleasePropose { .. }

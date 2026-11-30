@@ -694,6 +694,30 @@ fn dispatch(
             aml.as_deref(),
             expected_revision.as_deref(),
         )?,
+        Request::CostSet {
+            items,
+            amount,
+            currency,
+            per,
+            as_of,
+            source,
+            expected_revision,
+        } => crate::costing::set(
+            session,
+            &items,
+            &crate::costing::SetCost {
+                amount,
+                currency,
+                per,
+                as_of,
+                source,
+            },
+            expected_revision.as_deref(),
+        )?,
+        Request::CostClear {
+            items,
+            expected_revision,
+        } => crate::costing::clear(session, &items, expected_revision.as_deref())?,
         Request::Check {
             within,
             against,
