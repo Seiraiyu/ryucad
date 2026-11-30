@@ -50,10 +50,11 @@ pub enum Sort {
     Name,
     Class,
     Cost,
+    Compliance,
 }
 
 impl Sort {
-    pub const NAMES: [&'static str; 5] = ["id", "number", "name", "class", "cost"];
+    pub const NAMES: [&'static str; 6] = ["id", "number", "name", "class", "cost", "compliance"];
 
     pub fn parse(s: &str) -> Option<Sort> {
         Some(match s {
@@ -62,6 +63,7 @@ impl Sort {
             "name" => Sort::Name,
             "class" => Sort::Class,
             "cost" => Sort::Cost,
+            "compliance" => Sort::Compliance,
             _ => return None,
         })
     }
@@ -115,13 +117,25 @@ impl Listing {
             self.orders.insert(sort, Arc::clone(&o));
             return o;
         }
+        if sort == Sort::Compliance {
+            // Worst first under the first regulation, then the next
+            // (`Status` is declared worst first); ties in ID order.
+            ix.sort_by(|a, b| {
+                self.rows[*a as usize]
+                    .compliance
+                    .cmp(&self.rows[*b as usize].compliance)
+            });
+            let o = Arc::new(ix);
+            self.orders.insert(sort, Arc::clone(&o));
+            return o;
+        }
         let key = |r: &Row| -> (bool, String, String) {
             let k: Option<&str> = match sort {
                 Sort::Id => Some(""),
                 Sort::Number => Some(&r.number),
                 Sort::Name => r.name.as_deref(),
                 Sort::Class => r.class.as_deref(),
-                Sort::Cost => unreachable!("sorted above"),
+                Sort::Cost | Sort::Compliance => unreachable!("sorted above"),
             };
             match k {
                 Some(s) => (false, s.to_lowercase(), s.to_owned()),
@@ -341,5 +355,47 @@ mod tests {
         assert_eq!(by_name[2], "A-1");
         assert_eq!(Sort::parse("number"), Some(Sort::Number));
         assert_eq!(Sort::parse("nope"), None);
+    }
+
+    #[test]
+    fn rows_sort_by_compliance_worst_first() {
+        use crate::compliance::Status;
+        let row = |id: &str, c: Vec<Status>| Row {
+            id: crate::id::Id::parse(id, "item").unwrap(),
+            number: id.into(),
+            name: None,
+            class: None,
+            unit: "each".into(),
+            make_buy: None,
+            state: "in_work".into(),
+            label: None,
+            errors: 0,
+            warnings: 0,
+            sources: vec![],
+            compliance: c,
+            cost: None,
+            unit_cost: None,
+            hay: String::new(),
+        };
+        let mut l = Listing {
+            key: (0, String::new()),
+            built: 0,
+            rows: vec![
+                row("0000000000001", vec![Status::Compliant, Status::Unknown]),
+                row(
+                    "0000000000002",
+                    vec![Status::NotCompliant, Status::Compliant],
+                ),
+                row(
+                    "0000000000003",
+                    vec![Status::Compliant, Status::NotCompliant],
+                ),
+                row("0000000000004", vec![Status::Unknown, Status::Compliant]),
+            ],
+            orders: BTreeMap::new(),
+        };
+        let order: Vec<u32> = l.order(Sort::Compliance).to_vec();
+        assert_eq!(order, [1, 3, 2, 0]);
+        assert_eq!(Sort::parse("compliance"), Some(Sort::Compliance));
     }
 }

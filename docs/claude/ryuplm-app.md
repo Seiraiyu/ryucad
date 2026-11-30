@@ -32,3 +32,21 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
   - `UPDATE_SNAPSHOTS=1 cargo test -p ryuplm-app --test snapshot`.
   - `RYUPLM_BARS=1 cargo test -p ryuplm-app --release --test frames -- --ignored --nocapture` (hardware adapters).
   - `sh scripts/smoke-ryuplm.sh target/release/ryuplm target/release/ryuplm-app`.
+
+## Compliance and cost in the window (decided in ryuplm 7.C, design 1028)
+
+- **The Items list** gains Compliance and Cost columns, after Class. Each is drawn only when it has something to say, so a catalogue without regulations or costs keeps its list as it was, Findings in view.
+  - The Compliance column appears when the catalogue declares regulations. It holds a mark per regulation in key order, filled in the status's colour (compliant `#2e7d32`, exempt `#00838f`, contains `#ef6c00`, not compliant `#c62828`, not applicable `#757575`, each held to 3:1), or outlined for unknown.
+  - The Cost column shows the recorded unit cost, `≈` when rounded. It is drawn when the catalogue has a currency (`project.info`'s `currency`) or once any row read has a unit cost (`Rows::priced`, kept so the column never comes and goes with a scroll).
+  - A row's hover text holds its statuses and unit cost whole, and its accesskit name reads number, name, statuses and unit cost; the cells clip.
+  - Both sort: `item list --sort compliance` (worst first by regulation, then ID) and `--sort cost`.
+  - The row's accesskit label names the statuses.
+- **The Navigator** lists each regulation's statuses with their counts (`--counts`' `compliance`), each named `<reg> <status> (<n>)` for accesskit, since two regulations can share a status and a count. One filters Items by `compliance: REG:STATUS`, which `view.set`'s list carries (`view::List.compliance`, `view set --compliance`).
+- **The Item tile.**
+  - Compliance is `compliance.show` at the window's day, one block per regulation. A path below the item is shown by where it ends and how many items down (`<id>, 7 levels down`): the whole chain of IDs flooded the tile. Only items count as levels; an AML entry or representation at the end is its item's (`aml:Acme/1, 1 level down`). The section's lines wrap. Unknown children have Show (a `view.show`, as a finding's Show) when their path ends at one of this catalogue's items. Evidence has Open when it is this catalogue's document; the section reads those documents' cards to open them.
+  - `compliance.show` answers at once, with no rollup, when the catalogue declares no regulation: the window asks it whenever an item opens.
+  - Cost is the cost as recorded, its unit cost, and, for an item with lines, the rolled sum labelled recorded material. Nothing priced, here or below, means no Cost section.
+- **The BOM tab** asks `bom.get` with `cost` and `rolled`, for the tab and the Item tile's rolled sum alike (`keys_of("item")` names `bom` too, asked once). It shows Unit cost and Extended columns after the unit (a line's hover text holds both whole), and a sum row per currency named `Sum <currency>`, only when some line is priced, so a catalogue without costs looks as it did.
+- **The day.** The window asks `compliance.show` and `check` with `as_of` today (UTC), and asks again, for tiles drawn, when the day changes. Tests fix it with `Window::set_today`.
+- **Findings** show the new codes unchanged: they name their item, so Show selects it.
+- **Tests.** `core` unit tests (rows, counts, the day, standings, card and BOM costs, colours). `tests/window.rs`: the Compliance navigator's filter, a compliance finding's Show, the BOM's sum row, on `ryuplm::testing::compliance_costs`. `tests/window.rs` also clicks the Item tile's Show and sees an evidence Open enabled once its card is read. `tests/snapshot.rs`: the `compliance-*` pair at 2026-06-15, and every control named on that catalogue too. The snapshots open the window as `person` (`App::open_as`), never the login name of whoever wrote them.

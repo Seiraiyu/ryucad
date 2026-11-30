@@ -53,6 +53,9 @@ fn info(session: &Session) -> Value {
         "root": session.root(),
         "project": c.manifest.project,
         "default_unit": c.manifest.default_unit,
+        // The catalogue's currency (design 1028), or null: the window shows
+        // its Cost column for one.
+        "currency": c.manifest.cost.currency,
         "classes": c.manifest.classes.keys().collect::<Vec<_>>(),
         "items": c.items.len(),
         "documents": c.documents.len(),
@@ -1020,6 +1023,7 @@ pub(crate) mod tests {
         assert_eq!(v["items"], 0);
         assert_eq!(v["revision"].as_str().unwrap().len(), 32);
         assert_eq!(v["default_unit"], "mm");
+        assert_eq!(v["currency"], serde_json::Value::Null, "no currency set");
         assert_eq!(v["schema"], 1);
     }
 

@@ -312,7 +312,10 @@ enum ViewCmd {
         /// An import mapping's name.
         #[arg(long)]
         source: Option<String>,
-        /// id, number, name, class or cost.
+        /// REG or REG:STATUS: items by their effective compliance status.
+        #[arg(long)]
+        compliance: Option<String>,
+        /// id, number, name, class, cost or compliance (worst first).
         #[arg(long)]
         sort: Option<String>,
     },
@@ -800,8 +803,8 @@ enum ItemCmd {
         /// Also count every item by class, state, findings and import.
         #[arg(long)]
         counts: bool,
-        /// id (the default), number, name, class or cost (by currency, then
-        /// unit cost; none last).
+        /// id (the default), number, name, class, cost (by currency, then
+        /// unit cost; none last) or compliance (worst first).
         #[arg(long)]
         sort: Option<String>,
         #[arg(long)]
@@ -2329,6 +2332,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                     state,
                     faults,
                     source,
+                    compliance,
                     sort,
                 }),
             ..
@@ -2339,6 +2343,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 state: state.clone(),
                 faults: faults.clone(),
                 source: source.clone(),
+                compliance: compliance.clone(),
                 sort: sort.clone(),
             };
             let list = (list != ryuplm::view::List::default()).then_some(list);
