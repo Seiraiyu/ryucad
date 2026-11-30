@@ -109,6 +109,9 @@ pub struct Rows {
     want: (usize, usize),
     /// The last read failed: the tile greys what it holds.
     pub error: bool,
+    /// Some row read so far had a unit cost: the list draws its Cost
+    /// column from then on (it never comes and goes with a scroll).
+    pub priced: bool,
     /// When the rows shown last moved (a scroll).
     scrolled: Option<Instant>,
 }
@@ -196,6 +199,7 @@ impl Rows {
             .flatten()
             .filter_map(Row::read)
             .collect();
+        self.priced |= self.rows.iter().any(|r| r.unit_cost.is_some());
         self.held = Some((a.filter.clone(), a.revision.clone()));
     }
 
@@ -357,6 +361,26 @@ mod tests {
                    "source": "erp", "compliance": "rohs:compliant", "sort": "number", "offset": 0, "limit": 230})
         );
         assert!(ryuplm::proto::Request::from_rpc("item.list", Some(p)).is_ok());
+    }
+
+    #[test]
+    fn a_priced_row_keeps_the_cost_column() {
+        let mut r = Rows::default();
+        r.moved("rev-1");
+        r.view(0, 30);
+        let a = r.ask().unwrap();
+        r.answered(&a, &answer(&a, 10));
+        assert!(!r.priced, "nothing priced");
+        r.moved("rev-2");
+        let b = r.ask().unwrap();
+        let mut v = answer(&b, 10);
+        v["items"][3]["unit_cost"] = json!({"amount": "0.125", "currency": "USD"});
+        r.answered(&b, &v);
+        assert!(r.priced);
+        r.moved("rev-3");
+        let c = r.ask().unwrap();
+        r.answered(&c, &answer(&c, 10));
+        assert!(r.priced, "once seen, kept: no column coming and going");
     }
 
     #[test]

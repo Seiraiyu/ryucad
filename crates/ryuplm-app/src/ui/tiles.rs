@@ -365,6 +365,16 @@ fn compliance_label(r: &Row) -> String {
         .join(", ")
 }
 
+/// Whether the Items list draws its Cost column: the catalogue has a
+/// currency, or some row read had a unit cost.
+fn cost_shown(w: &Window) -> bool {
+    w.rows.priced
+        || w.info
+            .value
+            .as_ref()
+            .is_some_and(|v| v["currency"].is_string())
+}
+
 /// The Items list's columns: title, the sort it takes, width.
 const COLUMNS: [(&str, Option<&str>, f32); 9] = [
     ("Number", Some("number"), 130.0),
@@ -378,13 +388,15 @@ const COLUMNS: [(&str, Option<&str>, f32); 9] = [
     ("Findings", None, 70.0),
 ];
 
-/// Where the Compliance column is: beside Class, with Cost, so both show
-/// in the window's default Items tile.
+/// Where the Compliance column is: beside Class, with Cost after it.
 const COMPLIANCE: usize = 3;
+/// Where the Cost column is.
+const COST: usize = 4;
 
-/// A row's columns; `regs`: whether the catalogue declares regulations
-/// (the Compliance column has no width without).
-fn row_cols(r: &Row, regs: bool) -> Vec<(f32, String)> {
+/// A row's columns. `regs`: the catalogue declares regulations; `priced`:
+/// something is priced. Without, the Compliance or Cost column has no
+/// width, so a catalogue without them shows its list as it did.
+fn row_cols(r: &Row, regs: bool, priced: bool) -> Vec<(f32, String)> {
     let findings = match (r.errors, r.warnings) {
         (0, 0) => String::new(),
         (e, 0) => format!("{e} err"),
@@ -397,7 +409,10 @@ fn row_cols(r: &Row, regs: bool) -> Vec<(f32, String)> {
         (COLUMNS[2].2, r.class.clone().unwrap_or_default()),
         // The marks are painted, not written.
         (if regs { COLUMNS[3].2 } else { 0.0 }, String::new()),
-        (COLUMNS[4].2, r.unit_cost.clone().unwrap_or_default()),
+        (
+            if priced { COLUMNS[4].2 } else { 0.0 },
+            r.unit_cost.clone().unwrap_or_default(),
+        ),
         (COLUMNS[5].2, r.state.replace('_', " ")),
         (COLUMNS[6].2, r.unit.clone()),
         (COLUMNS[7].2, r.make_buy.clone().unwrap_or_default()),
@@ -489,11 +504,12 @@ fn items(
     );
     let sort = w.rows.filter.sort.clone();
     let regs = !crate::core::window::regulations(&w.counts).is_empty();
+    let priced = cost_shown(w);
     let mut resort = None;
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         for (k, (title, key, width)) in COLUMNS.into_iter().enumerate() {
-            if k == COMPLIANCE && !regs {
+            if (k == COMPLIANCE && !regs) || (k == COST && !priced) {
                 continue;
             }
             match key {
@@ -559,7 +575,13 @@ fn items(
                     compliance_label(&r)
                 );
                 let selected = w.item.as_deref() == Some(r.id.as_str());
-                let resp = row(ui, &row_cols(&r, regs), label.trim(), selected, m.as_ref());
+                let resp = row(
+                    ui,
+                    &row_cols(&r, regs, priced),
+                    label.trim(),
+                    selected,
+                    m.as_ref(),
+                );
                 if regs {
                     let x0 = resp.rect.left()
                         + 8.0
@@ -1466,14 +1488,13 @@ mod tests {
             ("reach".into(), "unknown".into()),
         ];
         r.unit_cost = Some("0.125 USD".into());
-        let cols = row_cols(&r, true);
+        let cols = row_cols(&r, true, true);
         assert_eq!(cols.len(), COLUMNS.len());
-        assert_eq!(cols[COMPLIANCE + 1].1, "0.125 USD");
-        assert_eq!(
-            row_cols(&r, false)[COMPLIANCE].0,
-            0.0,
-            "no regulations, no width"
-        );
+        assert_eq!(cols[COST].1, "0.125 USD");
+        assert!(cols[COST].0 > 0.0);
+        let bare = row_cols(&r, false, false);
+        assert_eq!(bare[COMPLIANCE].0, 0.0, "no regulations, no width");
+        assert_eq!(bare[COST].0, 0.0, "nothing priced, no width");
         assert_eq!(compliance_label(&r), "rohs compliant, reach unknown");
     }
 
