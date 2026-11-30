@@ -1483,6 +1483,91 @@ fn a_buck_route_and_a_dry_run_are_within_their_bars() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1036's pair bar (ryueda 8.C): on the buck, BOOT and PH paired
+/// at 90 Ω (the only two buck nets that meet at two parts, C7 and U1),
+/// PH out of the `power` class (its 1 mm width would make the pair 1 mm
+/// wide), BOOT's track deleted: `board pair` from C7 to U1 with its delta
+/// through a warm daemon, in 75 ms, worst of five.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_buck_pair_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&[
+        "net",
+        "edit",
+        "buck/boot",
+        "--pair-with",
+        "ph",
+        "--polarity",
+        "p",
+        "--impedance",
+        "90 Ohm",
+    ]);
+    ryueda(&[
+        "net",
+        "edit",
+        "buck/ph",
+        "--impedance",
+        "90 Ohm",
+        "--class",
+        "",
+    ]);
+    ryueda(&["board", "track", "delete", id, "bjp6knfuuh"]);
+    ryueda(&["board", "status", id]);
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&[
+            "board",
+            "pair",
+            id,
+            "boot",
+            "--from",
+            "C7",
+            "--to",
+            "U1",
+            "--through",
+            "14,11.7",
+            "--through",
+            "14,11.1",
+        ]);
+        let e = t.elapsed();
+        worst = worst.max(e);
+        println!("  pair: {e:?}");
+        assert!(v["drc"].get("added").is_some(), "{v}");
+        assert_eq!(v["tracks"].as_array().map(Vec::len), Some(2), "{v}");
+        ryueda(&["undo"]);
+        // The daemon takes an undo's files in on the next request.
+        ryueda(&["board", "status", id]);
+    }
+    println!("buck pair through a warm daemon, worst {worst:?}");
+    assert!(worst < bar(Duration::from_millis(75)), "{worst:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
 /// Design 1036's router bar (ryueda 8.A): `ryu_route::route::route` alone
 /// on `Spec::bar()`'s board, routing a deleted track's connection, in
 /// 20 ms, worst of five.
