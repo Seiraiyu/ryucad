@@ -98,6 +98,7 @@ fn structure_answers_the_same_everywhere() {
             rev: "working",
             commit: None,
             rollup: None,
+            costs: None,
         },
         &mut reps,
         &at,

@@ -36,6 +36,9 @@ pub struct Parts<'a> {
     /// 1028): each line's `compliance` is then its standing, and the
     /// declarations as written are under `declared`.
     pub rollup: Option<&'a crate::rollup::Rollup>,
+    /// When costs are in use (design 1028): each item's `cost` as the
+    /// index gives it, `{recorded?, unit_cost?, rolled?}`.
+    pub costs: Option<&'a BTreeMap<Id, Value>>,
 }
 
 /// How much was written.
@@ -105,6 +108,9 @@ pub fn render(
     if let Some(r) = cat.manifest.compliance.to_json().get("regulations") {
         header["regulations"] = r.clone();
     }
+    if let Some(c) = &cat.manifest.cost.currency {
+        header["currency"] = json!(c);
+    }
     put(out, &header, &mut n)?;
     // Faults by the item they name: counts, and why a link didn't resolve.
     let mut counts: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
@@ -169,6 +175,12 @@ pub fn render(
                 c.insert(k.clone(), x);
             }
             o.insert("compliance".into(), Value::Object(c));
+        }
+        if let Some(cm) = p.costs {
+            o.remove("cost");
+            if let Some(c) = cm.get(id) {
+                o.insert("cost".into(), c.clone());
+            }
         }
         let links: Vec<Value> = item
             .links
@@ -284,6 +296,31 @@ pub fn write(
     if let Some(r) = &rolled {
         faults.extend(crate::rollup::findings(&cat, r));
     }
+    let costs: Option<BTreeMap<Id, Value>> = crate::costing::in_use(&cat).then(|| {
+        let world = crate::rollup::World::load(&cat, &others);
+        let mut walk = crate::costing::Walk::new(&world, true);
+        let mut out = BTreeMap::new();
+        for (id, item) in &cat.items {
+            let mut v = json!({});
+            if let Some(c) = &item.cost {
+                v["recorded"] = c.to_json();
+                if let Some(u) = crate::cost::unit_json(c, &cat) {
+                    v["unit_cost"] = u;
+                }
+            }
+            if !item.bom.is_empty() || !item.links.is_empty() {
+                let key = (cat.manifest.project.clone(), id.clone());
+                let (_, s) = walk.bom(&key, &mut reps, &at);
+                if walk.has_lines(&key) {
+                    v["rolled"] = s.to_json();
+                }
+            }
+            if v.as_object().is_some_and(|o| !o.is_empty()) {
+                out.insert(id.clone(), v);
+            }
+        }
+        out
+    });
     let commit = match &at {
         At::Commit(c) => Some(c.clone()),
         At::Working => None,
@@ -303,6 +340,7 @@ pub fn write(
             rev: rev.unwrap_or("working"),
             commit: commit.as_deref(),
             rollup: rolled.as_ref(),
+            costs: costs.as_ref(),
         },
         &mut reps,
         &at,
@@ -328,6 +366,68 @@ mod tests {
     use crate::proto::Request;
     use crate::server::tests::{ask, catalogue};
     use serde_json::{Value, json};
+
+    #[test]
+    fn index_lines_carry_costs_when_costs_are_in_use() {
+        let (_d, root) = catalogue();
+        for n in ["KIT", "SCREW"] {
+            crate::server::tests::create(&root, n);
+        }
+        ask(
+            &root,
+            Request::BomAdd {
+                item: "KIT".into(),
+                fields: crate::bom::LineFields {
+                    child: Some("SCREW".into()),
+                    quantity: Some("4".into()),
+                    ..Default::default()
+                },
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let outdir = tempfile::tempdir().unwrap();
+        let out = outdir.path().join("plain.jsonl");
+        let index = |out: &std::path::Path| -> Vec<Value> {
+            ask(
+                &root,
+                Request::Index {
+                    out: out.display().to_string(),
+                    rev: None,
+                    within: vec![],
+                },
+            )
+            .unwrap();
+            std::fs::read_to_string(out)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        let plain = index(&out);
+        assert!(
+            plain
+                .iter()
+                .all(|l| l.get("cost").is_none() && l.get("currency").is_none()),
+            "no costs, no fields"
+        );
+        ask(
+            &root,
+            crate::costing::tests::set(&["SCREW"], "12.50", Some("USD"), Some("100")),
+        )
+        .unwrap();
+        let lines = index(&outdir.path().join("priced.jsonl"));
+        let by = |n: &str| lines.iter().find(|l| l["number"] == n).unwrap().clone();
+        assert_eq!(by("SCREW")["cost"]["recorded"]["amount"], "12.50");
+        assert_eq!(
+            by("SCREW")["cost"]["unit_cost"],
+            json!({"amount": "0.125", "currency": "USD"})
+        );
+        assert_eq!(
+            by("KIT")["cost"],
+            json!({"rolled": {"currencies": {"USD": "0.5"}, "no_cost": 0}})
+        );
+    }
 
     #[test]
     fn index_lines_carry_compliance() {
@@ -389,6 +489,7 @@ mod tests {
                 rev: "working",
                 commit: None,
                 rollup: None,
+                costs: None,
             },
             &mut reps,
             &at,
@@ -467,6 +568,7 @@ mod tests {
                 rev: "working",
                 commit: None,
                 rollup: None,
+                costs: None,
             },
             &mut reps,
             &at,
