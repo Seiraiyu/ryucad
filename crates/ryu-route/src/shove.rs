@@ -10,6 +10,7 @@ use ryu_copper::measure::{self, Body, Verdict};
 use ryu_copper::poly::{self, FillRule, Rings};
 
 use crate::hull;
+use crate::leg::{Corners, Posture, leg, nearest_on};
 use crate::walk::{MAX_SPLICES, Refusal, detour};
 use crate::world::Placing;
 
@@ -159,6 +160,67 @@ pub fn track<K: Clone>(
     Ok(out)
 }
 
+/// A via's centre `at` (disc `d`) moved the least off `p`: along the line
+/// from the nearest point of `p`'s segments through `at`, to where its
+/// disc keeps `need` from `p`, checked exactly; `at` itself when clear.
+pub fn via<K: Clone>(key: &K, at: Point, d: Nm, p: &Pusher, need: Nm) -> Result<Point, Refusal<K>> {
+    let disc = |c: Point| Body::stroke(c, c, d);
+    if measure::closer(&disc(at), &p.body, need) == Verdict::No {
+        return Ok(at);
+    }
+    let q = p
+        .segs
+        .iter()
+        .map(|&(a, b)| nearest_on(a, b, at))
+        .min_by_key(|q| {
+            let (dx, dy) = ((q.x - at.x) as i128, (q.y - at.y) as i128);
+            (dx * dx + dy * dy, q.x, q.y)
+        })
+        .expect("a pusher has a segment");
+    if q == at {
+        return Err(Refusal::Crosses { by: key.clone() });
+    }
+    let want = (need + p.half + d / 2 + d % 2 + 1) as f64;
+    let (dx, dy) = ((at.x - q.x) as f64, (at.y - q.y) as f64);
+    let l = ryu_math::sqrt(dx * dx + dy * dy);
+    // Rounded away from `q` on each axis.
+    let away = |v: f64| {
+        if v >= 0.0 {
+            v.ceil() as i64
+        } else {
+            v.floor() as i64
+        }
+    };
+    let step = (dx.signum() as i64, dy.signum() as i64);
+    let mut c = Point::new(q.x + away(dx * want / l), q.y + away(dy * want / l));
+    for _ in 0..4 {
+        if measure::closer(&disc(c), &p.body, need) == Verdict::No {
+            return Ok(c);
+        }
+        c = Point::new(c.x + step.0, c.y + step.1);
+    }
+    Err(Refusal::Blocked { by: key.clone() })
+}
+
+/// A track with an end at `from` following its via to `to`: that end
+/// moved, and its last leg built again (an axis segment and a 45° one).
+pub fn follow(pts: &[Point], from: Point, to: Point) -> Vec<Point> {
+    if pts.first() != Some(&from) {
+        if pts.last() != Some(&from) {
+            return pts.to_vec();
+        }
+        let rev: Vec<Point> = pts.iter().rev().copied().collect();
+        return follow(&rev, from, to).into_iter().rev().collect();
+    }
+    let Some(&next) = pts.get(1) else {
+        return vec![to];
+    };
+    let mut out = leg(to, next, Posture::Straight, Corners::Deg45);
+    out.extend(pts[2..].iter().copied());
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +245,39 @@ mod tests {
                 "{s:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_via_moves_the_least_straight_away_from_the_new_copper() {
+        let p = pusher(P::new(0, 0), P::new(10_000_000, 0), 200_000);
+        let c = via(&3u32, P::new(5_000_000, 200_000), 600_000, &p, 150_000).unwrap();
+        assert_eq!(c.x, 5_000_000);
+        assert!(c.y > 200_000);
+        assert_eq!(
+            measure::closer(&Body::stroke(c, c, 600_000), &p.body, 150_000),
+            Verdict::No
+        );
+        // Within a few nanometres of the least: 100 000 + 150 000 + 300 000.
+        assert!(c.y - 550_000 <= 4, "{c:?}");
+        assert_eq!(
+            via(&3u32, P::new(5_000_000, 0), 600_000, &p, 150_000),
+            Err(Refusal::Crosses { by: 3 })
+        );
+    }
+
+    #[test]
+    fn a_track_follows_its_via_with_its_last_leg_built_again() {
+        let pts = [P::new(0, 0), P::new(4_000_000, 0), P::new(6_000_000, 0)];
+        let got = follow(&pts, P::new(6_000_000, 0), P::new(6_000_000, 1_000_000));
+        assert_eq!(got.first(), Some(&P::new(0, 0)));
+        assert_eq!(got.last(), Some(&P::new(6_000_000, 1_000_000)));
+        assert!(
+            got.windows(2).all(|s| crate::leg::octilinear(s[0], s[1])),
+            "{got:?}"
+        );
+        let rev: Vec<P> = got.iter().rev().copied().collect();
+        let back = follow(&rev, P::new(6_000_000, 1_000_000), P::new(6_000_000, 0));
+        assert_eq!(back.first(), Some(&P::new(6_000_000, 0)));
     }
 
     #[test]

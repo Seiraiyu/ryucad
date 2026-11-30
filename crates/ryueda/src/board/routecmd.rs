@@ -129,7 +129,7 @@ fn anchor(
                 edges
                     .iter()
                     .flat_map(|e| match e {
-                        Edge::Segment(sg) => vec![nearest_on(sg.a, sg.b, q)],
+                        Edge::Segment(sg) => vec![ryu_route::leg::nearest_on(sg.a, sg.b, q)],
                         Edge::Arc(a) => vec![a.start, a.end],
                     })
                     .min_by_key(|p| {
@@ -161,18 +161,6 @@ fn anchor(
         format!("board {board} has no pad, via or track {text}; `ryueda board show {board} --pads` lists its pads"),
     )
     .with("anchor", text))
-}
-
-/// The point of segment `a→b` nearest `q`, rounded.
-fn nearest_on(a: Point, b: Point, q: Point) -> Point {
-    let (dx, dy) = ((b.x - a.x) as i128, (b.y - a.y) as i128);
-    let l2 = dx * dx + dy * dy;
-    if l2 == 0 {
-        return a;
-    }
-    let t = ((q.x - a.x) as i128 * dx + (q.y - a.y) as i128 * dy).clamp(0, l2);
-    let r = |base: i64, d: i128| base + ((d * t + l2 / 2).div_euclid(l2)) as i64;
-    Point::new(r(a.x, dx), r(a.y, dy))
 }
 
 fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
