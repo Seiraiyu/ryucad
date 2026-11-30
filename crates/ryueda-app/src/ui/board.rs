@@ -10,7 +10,7 @@
 //! give each sample on a shared edge to exactly one of them, so the rays
 //! from the anchor leave no seam.
 
-use crate::core::board::{Board, Cut};
+use crate::core::board::{Board, Cut, Layers, Side};
 use eframe::wgpu;
 use ryu_app::canvas::Camera;
 use std::collections::BTreeMap;
@@ -82,23 +82,19 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Every layer of `board`, the far side's first, then the near
-    /// side's, then those of both sides (the drill and the outline last),
-    /// each group in the answer's order.
+    /// Every layer of `board` as [`Layers`]'s All preset composites
+    /// them: by kind in `board render`'s order, the far side's first.
     pub fn ordered(board: &Board, from_below: bool) -> Vec<Shown> {
-        let (far, near) = if from_below {
-            ("top", "bottom")
-        } else {
-            ("bottom", "top")
-        };
-        let rank = |side: &str| match side {
-            s if s == far => 0,
-            s if s == near => 1,
-            _ => 2,
-        };
-        let mut out: Vec<_> = board.layers.iter().collect();
-        out.sort_by_key(|l| rank(&l.side));
-        out.into_iter()
+        let side = if from_below { Side::Bottom } else { Side::Top };
+        Frame::shown(&Layers::default(), board, side)
+    }
+
+    /// The layers `layers` shows of `board` from `side`, first drawn
+    /// first.
+    pub fn shown(layers: &Layers, board: &Board, side: Side) -> Vec<Shown> {
+        layers
+            .visible(board, side)
+            .into_iter()
             .map(|l| (l.name.clone(), l.colour, l.alpha, l.cut))
             .collect()
     }

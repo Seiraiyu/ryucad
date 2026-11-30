@@ -3,7 +3,7 @@
 //! selection and view, and what others show. `pump` takes events, `tick`
 //! sends what is due and reconnects.
 
-use crate::core::board::{Board, Cut, Side as BoardSide};
+use crate::core::board::{Board, Cut, Layers, Side as BoardSide};
 use crate::core::changes::{Changes, Show};
 use crate::core::compare::{Ask, Blink, Side};
 use crate::core::flash::Flash;
@@ -313,6 +313,11 @@ pub struct BoardShown {
     /// frame.
     pub camera: Option<Camera>,
     pub side: BoardSide,
+    /// The layers drawn (a preset, less those hidden).
+    pub layers: Layers,
+    /// Whether the pointer was over the board at the last frame: `B`
+    /// there flips the board's side even while comparing a sheet.
+    pub hovered: bool,
 }
 
 impl Window {
@@ -484,6 +489,27 @@ impl Window {
     pub fn flip(&mut self) {
         self.blink.flip();
         self.blinked();
+    }
+
+    /// "Flip board side": the shown board seen from its other side.
+    pub fn flip_board(&mut self) {
+        if let Some(b) = self.board.as_mut() {
+            b.side = b.side.flipped();
+        }
+    }
+
+    /// `B` flips the board's side over the Board tile, or when no sheet
+    /// is compared; otherwise it flips the compared sides.
+    pub fn flip_key(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .is_some_and(|b| b.hovered || self.blink.of.is_none());
+        if board {
+            self.flip_board();
+        } else {
+            self.flip();
+        }
     }
 
     /// The compare bar's sides.
@@ -1741,6 +1767,23 @@ pub(crate) mod tests {
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn b_flips_the_board_unless_a_compared_sheet_has_it() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let side = |w: &Window| w.board.as_ref().unwrap().side;
+        w.flip_key();
+        assert_eq!(side(&w), BoardSide::Bottom, "nothing compared");
+        w.blink.of = Some("HEAD".into());
+        w.flip_key();
+        assert_eq!(side(&w), BoardSide::Bottom, "a compared sheet takes B");
+        w.board.as_mut().unwrap().hovered = true;
+        w.flip_key();
+        assert_eq!(side(&w), BoardSide::Top, "over the board, B is the board's");
+        w.flip_board();
+        assert_eq!(side(&w), BoardSide::Bottom);
     }
 
     #[test]

@@ -129,7 +129,8 @@ impl App {
             "view.compare_head" => w.set_compare(Some("HEAD".into())),
             "view.compare_with" => self.compare_with = Some(String::new()),
             "view.compare_stop" => w.set_compare(None),
-            "view.blink" => w.flip(),
+            "view.blink" => w.flip_key(),
+            "view.flip_board" => w.flip_board(),
             _ => {}
         }
     }

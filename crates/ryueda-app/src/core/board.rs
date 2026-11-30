@@ -5,7 +5,7 @@
 //! alone keeps the held owner, which must have that hash; one the answer
 //! doesn't name is dropped. Points stay integer nanometres.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -62,6 +62,151 @@ pub enum Side {
     #[default]
     Top,
     Bottom,
+}
+
+impl Side {
+    /// The other side.
+    pub fn flipped(self) -> Side {
+        match self {
+            Side::Top => Side::Bottom,
+            Side::Bottom => Side::Top,
+        }
+    }
+
+    /// `top` or `bottom`, as layers name their side.
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Top => "top",
+            Side::Bottom => "bottom",
+        }
+    }
+}
+
+/// Which layers a preset shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    /// Every layer.
+    #[default]
+    All,
+    /// Every copper layer, the drill and the outline.
+    Copper,
+    /// The side shown's copper, mask and silk, the drill and the outline
+    /// (`board render`'s default layers).
+    Side,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 3] = [Preset::All, Preset::Copper, Preset::Side];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Preset::All => "All",
+            Preset::Copper => "Copper",
+            Preset::Side => "Side",
+        }
+    }
+
+    fn includes(self, l: &Layer, side: Side) -> bool {
+        match self {
+            Preset::All => true,
+            Preset::Copper => {
+                l.name.starts_with("copper.") || l.name == "drill" || l.name == "outline"
+            }
+            Preset::Side => {
+                let s = side.name();
+                ["copper", "mask", "silk"]
+                    .iter()
+                    .any(|k| l.name == format!("{k}.{s}"))
+                    || l.name == "drill"
+                    || l.name == "outline"
+            }
+        }
+    }
+}
+
+/// The layers the Board tile draws: a preset, less the layers hidden,
+/// plus those checked outside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layers {
+    pub preset: Preset,
+    hidden: BTreeSet<String>,
+    added: BTreeSet<String>,
+}
+
+/// `board render`'s order of kinds; a kind it doesn't know draws last.
+const KINDS: [&str; 9] = [
+    "copper",
+    "mask",
+    "paste",
+    "silk",
+    "fab",
+    "courtyard",
+    "keepout",
+    "drill",
+    "outline",
+];
+
+impl Layers {
+    pub fn preset(p: Preset) -> Layers {
+        Layers {
+            preset: p,
+            ..Layers::default()
+        }
+    }
+
+    /// Another preset, without the last one's hidden or added layers.
+    pub fn choose(&mut self, p: Preset) {
+        *self = Layers::preset(p);
+    }
+
+    pub fn hide(&mut self, name: &str) {
+        self.set(name, false);
+    }
+
+    /// Shows or hides one layer, whatever the preset says.
+    pub fn set(&mut self, name: &str, on: bool) {
+        if on {
+            self.hidden.remove(name);
+            self.added.insert(name.to_owned());
+        } else {
+            self.added.remove(name);
+            self.hidden.insert(name.to_owned());
+        }
+    }
+
+    pub fn shows(&self, l: &Layer, side: Side) -> bool {
+        !self.hidden.contains(&l.name)
+            && (self.added.contains(&l.name) || self.preset.includes(l, side))
+    }
+
+    /// The layers to composite, first drawn first: by kind in `board
+    /// render`'s order, and within a kind the side away from the viewer
+    /// first (copper from the far side's layer through the inner ones to
+    /// the near side's), so the side shown is on top.
+    pub fn visible<'a>(&self, b: &'a Board, side: Side) -> Vec<&'a Layer> {
+        let kind = |l: &Layer| {
+            let k = l.name.split(['.', ':']).next().unwrap_or_default();
+            KINDS.iter().position(|x| *x == k).unwrap_or(KINDS.len())
+        };
+        // How deep a layer is, seen from the top.
+        let depth = |l: &Layer| -> i64 {
+            if let Some(i) = b.copper.iter().position(|c| *c == l.name) {
+                return i as i64;
+            }
+            match l.side.as_str() {
+                "top" => 0,
+                "bottom" => i64::MAX / 2,
+                _ => 1,
+            }
+        };
+        let mut out: Vec<&Layer> = b.layers.iter().filter(|l| self.shows(l, side)).collect();
+        // Stable: layers of one kind and depth keep the answer's order.
+        out.sort_by_key(|l| {
+            let d = depth(l);
+            (kind(l), if side == Side::Top { -d } else { d })
+        });
+        out
+    }
 }
 
 /// A board as the window holds it.
@@ -503,5 +648,138 @@ pub(crate) mod tests {
             assert_eq!(covers(x, y) % 2, 0, "outside at ({x}, {y})");
         }
         assert_eq!(cut.range("copper.top", "b:pour/p"), Some(0..tris.len()));
+    }
+
+    /// Four copper layers, both sides' masks and silks, the drill and
+    /// the outline, in `board render`'s order, as an answer lists them.
+    fn four_layer_fixture() -> Board {
+        let names = [
+            ("copper.top", "top"),
+            ("copper.in1", "both"),
+            ("copper.in2", "both"),
+            ("copper.bottom", "bottom"),
+            ("mask.top", "top"),
+            ("mask.bottom", "bottom"),
+            ("silk.top", "top"),
+            ("silk.bottom", "bottom"),
+            ("drill", "both"),
+            ("outline", "both"),
+        ];
+        Board {
+            copper: names[..4].iter().map(|n| n.0.to_string()).collect(),
+            layers: names
+                .iter()
+                .map(|(name, side)| Layer {
+                    name: (*name).into(),
+                    side: (*side).into(),
+                    colour: [1, 2, 3],
+                    alpha: 255,
+                    cut: *name == "drill",
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_side_preset_shows_that_sides_layers_and_the_near_side_draws_last() {
+        let b = four_layer_fixture();
+        let names = |l: &Layers, s| {
+            l.visible(&b, s)
+                .iter()
+                .map(|x| x.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut side = Layers::preset(Preset::Side);
+        assert_eq!(
+            names(&side, Side::Top),
+            ["copper.top", "mask.top", "silk.top", "drill", "outline"]
+        );
+        assert_eq!(
+            names(&side, Side::Bottom),
+            [
+                "copper.bottom",
+                "mask.bottom",
+                "silk.bottom",
+                "drill",
+                "outline"
+            ]
+        );
+        let copper = Layers::preset(Preset::Copper);
+        assert_eq!(
+            names(&copper, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.in1",
+                "copper.top",
+                "drill",
+                "outline"
+            ]
+        );
+        assert_eq!(
+            names(&copper, Side::Bottom),
+            [
+                "copper.top",
+                "copper.in1",
+                "copper.in2",
+                "copper.bottom",
+                "drill",
+                "outline"
+            ]
+        );
+        side.hide("drill");
+        assert!(!names(&side, Side::Top).contains(&"drill".to_string()));
+    }
+
+    #[test]
+    fn all_keeps_render_order_by_kind_far_side_first_and_a_layer_can_come_back() {
+        let b = four_layer_fixture();
+        let names = |l: &Layers, s| {
+            l.visible(&b, s)
+                .iter()
+                .map(|x| x.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let all = Layers::default();
+        assert_eq!(all.preset, Preset::All);
+        assert_eq!(
+            names(&all, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.in1",
+                "copper.top",
+                "mask.bottom",
+                "mask.top",
+                "silk.bottom",
+                "silk.top",
+                "drill",
+                "outline"
+            ]
+        );
+        let mut side = Layers::preset(Preset::Side);
+        let top = b.layers.iter().find(|l| l.name == "mask.top").unwrap();
+        let bottom = b.layers.iter().find(|l| l.name == "silk.bottom").unwrap();
+        assert!(side.shows(top, Side::Top));
+        side.set("mask.top", false);
+        assert!(!side.shows(top, Side::Top));
+        side.set("mask.top", true);
+        side.set("silk.bottom", true);
+        assert!(side.shows(top, Side::Top) && side.shows(bottom, Side::Top));
+        assert_eq!(
+            names(&side, Side::Top),
+            [
+                "copper.top",
+                "mask.top",
+                "silk.bottom",
+                "silk.top",
+                "drill",
+                "outline"
+            ]
+        );
+        // A preset starts afresh.
+        side.choose(Preset::Side);
+        assert!(!side.shows(bottom, Side::Top));
     }
 }

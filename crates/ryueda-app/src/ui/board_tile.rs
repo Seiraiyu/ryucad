@@ -3,7 +3,8 @@
 //! viewport (`ui/view.rs`): registered once as a native texture, updated
 //! after. Without a wgpu state (`--smoke`) it says boards need a GPU.
 
-use crate::core::board::{Board, Side};
+use crate::core::board::{Board, Preset, Side};
+use crate::core::window::BoardShown;
 use crate::core::window::Window;
 use crate::ui::board::{Frame, Gpu};
 use eframe::egui;
@@ -26,7 +27,54 @@ fn fit(b: &Board, px: [f64; 2]) -> Camera {
     c
 }
 
+/// The strip over the board: the side it is seen from, the presets, and
+/// a menu of every layer with its colour.
+fn strip(ui: &mut egui::Ui, b: &mut BoardShown) {
+    ui.horizontal(|ui| {
+        for (side, title) in [(Side::Top, "Top"), (Side::Bottom, "Bottom")] {
+            if ui
+                .selectable_label(b.side == side, title)
+                .on_hover_text(format!("See the board from the {} (B flips)", side.name()))
+                .clicked()
+            {
+                b.side = side;
+            }
+        }
+        ui.separator();
+        for p in Preset::ALL {
+            if ui
+                .selectable_label(b.layers.preset == p, p.title())
+                .clicked()
+            {
+                b.layers.choose(p);
+            }
+        }
+        ui.separator();
+        let Some(scene) = b.scene.as_ref() else {
+            return;
+        };
+        ui.menu_button("Layers", |ui| {
+            for l in &scene.layers {
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    let [r, g, bl] = l.colour;
+                    ui.painter()
+                        .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, bl));
+                    let mut on = b.layers.shows(l, b.side);
+                    if ui.checkbox(&mut on, &l.name).changed() {
+                        b.layers.set(&l.name, on);
+                    }
+                });
+            }
+        });
+    });
+}
+
 pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: &mut Kept) {
+    if let Some(b) = w.board.as_mut() {
+        strip(ui, b);
+    }
     let size = ui.available_size();
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Board"));
@@ -37,6 +85,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         ui.put(rect, egui::Label::new("Open a board from the Navigator"));
         return;
     };
+    b.hovered = r.hovered();
     let mut drawn = false;
     if let (Some(scene), Some(cut)) = (b.scene.as_ref(), b.cut.as_ref()) {
         let mut cam = b.camera.unwrap_or_else(|| fit(scene, px));
@@ -59,7 +108,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             let frame = Frame {
                 cut,
                 background: scene.background,
-                layers: Frame::ordered(scene, mirror),
+                layers: Frame::shown(&b.layers, scene, b.side),
                 camera: cam,
                 screen: px,
                 mirror,
