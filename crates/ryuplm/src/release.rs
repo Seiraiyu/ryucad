@@ -48,6 +48,37 @@ pub fn releases_or_none(session: &mut Session) -> Releases {
     history(session).map(|(_, r)| r).unwrap_or_default()
 }
 
+/// `release_branch_missing` (a warning, source `release`; #1167): the
+/// catalogue has records, but the release branch it names isn't in the
+/// repository, so none can become official. Names the branch checked
+/// out, which `settings edit --release-branch` can make it.
+fn branch_finding(session: &Session, repo: &Repo, releases: &Releases) -> Option<Value> {
+    if releases.branch.is_some() {
+        return None;
+    }
+    let files = session.snapshot();
+    if Records::read_in(&files, NAME).ok()?.entries.is_empty() {
+        return None;
+    }
+    let b = Config::read_in(&files, NAME).ok()?.release_branch;
+    let current = repo.branch().ok().flatten();
+    let hint = match &current {
+        Some(c) if *c != b => {
+            format!("; `ryuplm settings edit --release-branch {c}` makes {c} the release branch")
+        }
+        _ => String::new(),
+    };
+    Some(json!({
+        "code": "release_branch_missing",
+        "severity": "warning",
+        "source": "release",
+        "message": format!(
+            "the release branch {b} isn't in this repository (neither origin/{b} nor {b}), so no record becomes official{hint}"
+        ),
+        "details": {"release_branch": b, "current": current},
+    }))
+}
+
 /// `item` or `document`: what `id` is in the catalogue now.
 fn kind_of(session: &Session, id: &Id) -> &'static str {
     if session.catalogue().documents.contains_key(id) {
@@ -352,9 +383,12 @@ pub fn list(session: &mut Session, item: Option<&str>) -> Result<Value> {
                 .or_else(|e| Id::parse(s, "item").map_err(|_| e))
         })
         .transpose()?;
-    let (has_repo, releases) = match history(session) {
-        Ok((_, r)) => (true, r),
-        Err(e) if e.code == Code::NotAGitRepo => (false, Releases::default()),
+    let (has_repo, releases, missing) = match history(session) {
+        Ok((repo, r)) => {
+            let m = branch_finding(session, &repo, &r);
+            (true, r, m)
+        }
+        Err(e) if e.code == Code::NotAGitRepo => (false, Releases::default(), None),
         Err(e) => return Err(e),
     };
     let files = session.snapshot();
@@ -391,14 +425,19 @@ pub fn list(session: &mut Session, item: Option<&str>) -> Result<Value> {
             v["legacy"] = json!(legacy);
         }
     }
+    if let Some(f) = missing {
+        v["findings"] = json!([f]);
+    }
     Ok(v)
 }
 
 /// ryupdm's release findings (`source: release`).
 pub fn findings(session: &mut Session) -> Result<Vec<Value>> {
     let files = session.snapshot();
+    let mut extra = None;
     let found = match history(session) {
         Ok((repo, releases)) => {
+            extra = branch_finding(session, &repo, &releases);
             let h = ryupdm::check::History {
                 repo: repo.gix(),
                 prefix: repo.prefix(),
@@ -409,14 +448,16 @@ pub fn findings(session: &mut Session) -> Result<Vec<Value>> {
         Err(e) if e.code == Code::NotAGitRepo => ryupdm::check::run_for::<Plm>(&files, None, None)?,
         Err(e) => return Err(e),
     };
-    Ok(found
+    let mut out: Vec<Value> = found
         .iter()
         .map(|f| {
             let mut v = f.to_json();
             v["source"] = json!("release");
             v
         })
-        .collect())
+        .collect();
+    out.extend(extra);
+    Ok(out)
 }
 
 pub fn check(session: &mut Session) -> Result<Value> {
@@ -436,5 +477,10 @@ pub fn check(session: &mut Session) -> Result<Value> {
 
 pub fn sync(session: &mut Session) -> Result<Value> {
     let (repo, releases) = history(session)?;
-    ryupdm::release::sync(repo.gix(), &releases, NAME)
+    let missing = branch_finding(session, &repo, &releases);
+    let mut v = ryupdm::release::sync(repo.gix(), &releases, NAME)?;
+    if let Some(f) = missing {
+        v["findings"] = json!([f]);
+    }
+    Ok(v)
 }

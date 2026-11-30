@@ -662,6 +662,10 @@ enum SettingsCmd {
         /// numbers: on or off.
         #[arg(long, value_parser = on_off)]
         ledger: Option<bool>,
+        /// The branch whose history makes release records official
+        /// (main by default; init takes the branch checked out).
+        #[arg(long, value_name = "BRANCH")]
+        release_branch: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1237,6 +1241,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             declaration,
             remove,
             ledger,
+            release_branch,
             expect,
         }) => {
             let declaration = declaration
@@ -1258,6 +1263,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         declaration,
                         remove: *remove,
                         ledger: *ledger,
+                        release_branch: release_branch.clone(),
                     },
                     expected_revision: exp(expect),
                 },

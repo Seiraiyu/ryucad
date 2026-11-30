@@ -719,3 +719,99 @@ fn diff_lists_documents() {
     assert_eq!(v["documents"]["added"], json!([]));
     assert_eq!(v["changed"], json!([]), "items' keys are items'");
 }
+
+/// #1167: a catalogue made on `master` releases there; a release branch
+/// the repository lacks is a warning from list, sync and both checks; the
+/// settings name another.
+#[test]
+fn the_release_branch_is_the_branch_the_catalogue_was_made_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "master"]);
+    let made = ryuplm::server::init(&root, None).unwrap();
+    assert_eq!(made["release_branch"], "master", "{made}");
+    let id = ask(
+        &root,
+        Request::ItemCreate {
+            fields: serde_json::from_value(json!({"name": "x"})).unwrap(),
+            number: Some("P-1".into()),
+            next: None,
+            expected_revision: None,
+        },
+    )
+    .unwrap()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "an item"]);
+    let propose = Request::ReleasePropose {
+        items: vec![id.clone()],
+        all: false,
+        dry_run: false,
+        note: None,
+        expected_revision: None,
+    };
+    ask(&root, propose).unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "release"]);
+    let listed = ask(
+        &root,
+        Request::ReleaseList {
+            item: Some(id.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            listed["release_branch"].clone(),
+            listed["items"][0]["state"].clone()
+        ),
+        (json!("master"), json!("released")),
+        "{listed}"
+    );
+    assert!(listed.get("findings").is_none(), "{listed}");
+    // The branch renamed away: every release answer says so.
+    git(&root, &["branch", "-m", "master", "trunk"]);
+    for req in [Request::ReleaseList { item: None }, Request::ReleaseSync {}] {
+        let v = ask(&root, req).unwrap();
+        assert_eq!(v["findings"][0]["code"], "release_branch_missing", "{v}");
+        assert_eq!(v["findings"][0]["details"]["current"], "trunk", "{v}");
+    }
+    let c = ask(&root, Request::ReleaseCheck {}).unwrap();
+    assert_eq!(
+        (c["passed"].clone(), c["findings"][0]["code"].clone()),
+        (json!(true), json!("release_branch_missing")),
+        "{c}"
+    );
+    let c = ask(
+        &root,
+        Request::Check {
+            within: vec![],
+            against: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(c["release"][0]["code"], "release_branch_missing", "{c}");
+    // The settings name the branch there is.
+    let set = |b: &str| {
+        ask(
+            &root,
+            Request::SettingsEdit {
+                change: ryuplm::settings::Change {
+                    release_branch: Some(b.into()),
+                    ..Default::default()
+                },
+                expected_revision: None,
+            },
+        )
+    };
+    assert_eq!(set("trunk").unwrap()["ryupdm"]["release_branch"], "trunk");
+    let listed = ask(&root, Request::ReleaseList { item: Some(id) }).unwrap();
+    assert_eq!(listed["items"][0]["state"], "released", "{listed}");
+    assert!(listed.get("findings").is_none(), "{listed}");
+    assert_eq!(
+        set("a..b").unwrap_err().code,
+        ryuplm::error::Code::InvalidParam
+    );
+}
