@@ -116,6 +116,14 @@ pub struct PortAt {
     pub edge: bool,
 }
 
+/// A net's differential partner (design 1036): the other half's flat ID
+/// and which half this is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FlatPair {
+    pub with: String,
+    pub polarity: crate::conn::Polarity,
+}
+
 /// A flattened net.
 #[derive(Clone, Debug, Serialize)]
 pub struct FlatNet {
@@ -128,6 +136,14 @@ pub struct FlatNet {
     /// what a board's rules (design 924) select it by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class: Option<Id>,
+    /// Its differential pair partner (ryueda 8.C), from its block net's
+    /// `pair` intent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pair: Option<FlatPair>,
+    /// Its impedance intent as written (`"90 Ohm"`): single-ended for an
+    /// unpaired net, differential for a pair's half.
+    #[serde(skip)]
+    pub impedance: Option<String>,
     /// Its pins, as `(occurrence index, pin index)`, sorted by reference.
     #[serde(skip)]
     pub members: Vec<(usize, usize)>,
@@ -474,6 +490,8 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
                 name: r.name.clone(),
                 rail: Some(rid.clone()),
                 class: r.class.clone(),
+                pair: None,
+                impedance: r.impedance.clone(),
                 members: Vec::new(),
                 ports: Vec::new(),
                 voltages: r
@@ -495,6 +513,11 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
                     name: format!("{}{}", name_prefix(&occ.path), n.name),
                     rail: None,
                     class: n.class.clone(),
+                    pair: n.pair.as_ref().map(|x| FlatPair {
+                        with: format!("{}{}", prefix(design, &occ.path), x.with),
+                        polarity: x.polarity,
+                    }),
+                    impedance: n.impedance.clone(),
                     members: Vec::new(),
                     ports: Vec::new(),
                     voltages: n
@@ -537,6 +560,8 @@ pub(crate) fn flatten_ungated(p: &Project, design: &Id) -> Result<Netlist> {
                     name: format!("{}{name}", name_prefix(&occ.path)),
                     rail: None,
                     class: None,
+                    pair: None,
+                    impedance: None,
                     members: Vec::new(),
                     ports: Vec::new(),
                     voltages: Vec::new(),
@@ -874,6 +899,36 @@ pub(crate) mod tests {
         assert_eq!(serde_json::to_value(classed[0]).unwrap()["class"], "power");
         let plain = n.nets.iter().find(|x| x.class.is_none()).unwrap();
         assert!(serde_json::to_value(plain).unwrap().get("class").is_none());
+    }
+
+    #[test]
+    fn paired_nets_carry_their_partner_and_target() {
+        let (dir, _) = project(&[]);
+        let board = dir.path().join("board");
+        let net = |name: &str, with: &str, pol: &str| {
+            json!({"kind": "ryueda.net", "format": 1, "name": name, "impedance": "90 Ohm",
+                   "pair": {"with": with, "polarity": pol}})
+        };
+        for (path, v) in [
+            ("blocks/top/nets/dp.json", net("D_P", "dn", "p")),
+            ("blocks/top/nets/dn.json", net("D_N", "dp", "n")),
+        ] {
+            write_atomic(&board.join(path), crate::canonical::to_string(&v)).unwrap();
+        }
+        let p = Project::load(&board).unwrap();
+        let d = one_design(&p, None).unwrap();
+        let n = flatten(&p, &d).unwrap();
+        let dp = n.nets.iter().find(|x| x.name == "D_P").unwrap();
+        let pair = dp.pair.as_ref().unwrap();
+        assert_eq!(pair.polarity, crate::conn::Polarity::P);
+        let dn = n.nets.iter().find(|x| x.name == "D_N").unwrap();
+        assert_eq!(pair.with, dn.id);
+        assert_eq!(dp.impedance.as_deref(), Some("90 Ohm"));
+        let v = serde_json::to_value(dp).unwrap();
+        assert_eq!(v["pair"]["polarity"], "p");
+        assert!(v.get("impedance").is_none(), "{v}");
+        let plain = n.nets.iter().find(|x| x.pair.is_none()).unwrap();
+        assert!(serde_json::to_value(plain).unwrap().get("pair").is_none());
     }
 
     /// [`project`] with manifest properties `props` (plan 2.E's title

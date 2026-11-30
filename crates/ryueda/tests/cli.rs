@@ -6437,6 +6437,31 @@ fn the_buck_is_ready_for_its_board() {
 /// and J4 on an edge, no waiver; every part placed, every net routed,
 /// nothing found, and the package written without `--allow-errors`.
 #[test]
+fn a_pair_intent_reaches_the_netlist() {
+    let p = Pair::buck();
+    p.ok(&[
+        "net",
+        "edit",
+        "buck/boot",
+        "--pair-with",
+        "ph",
+        "--polarity",
+        "p",
+        "--impedance",
+        "90 Ohm",
+    ]);
+    p.ok(&["net", "edit", "buck/ph", "--impedance", "90 Ohm"]);
+    let v = p.ok(&["netlist"]);
+    let nets = v["nets"].as_array().unwrap();
+    let boot = nets.iter().find(|n| n["name"] == "BOOT").unwrap();
+    let ph = nets.iter().find(|n| n["name"] == "PH").unwrap();
+    assert_eq!(boot["pair"]["polarity"], "p", "{boot}");
+    assert_eq!(boot["pair"]["with"], ph["id"], "{boot}");
+    assert_eq!(ph["pair"]["polarity"], "n", "{ph}");
+    assert!(boot.get("impedance").is_none(), "{boot}");
+}
+
+#[test]
 fn the_buck_board_is_four_layers_clean_and_exports() {
     use ryueda::board::file::{Constraint, CopperLayer};
     let p = Pair::buck();
