@@ -102,7 +102,8 @@ pub fn shown_at(reference: &str) -> (Option<String>, Option<&'static str>) {
     match crate::refs::Ref::parse(reference) {
         Some(crate::refs::Ref::Item(i)) => (Some(i.to_string()), None),
         Some(crate::refs::Ref::Line(i, _)) => (Some(i.to_string()), Some("bom")),
-        None => (None, None),
+        // ECOs open in the window in plan 4.D.
+        Some(crate::refs::Ref::Eco(_) | crate::refs::Ref::Affected(..)) | None => (None, None),
     }
 }
 
