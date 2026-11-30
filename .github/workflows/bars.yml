@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   bars:
-    runs-on: ${{ inputs.runner }}
+    runs-on: windows-latest
     timeout-minutes: 120
     env:
       CRATE: ${{ inputs.crate }}
@@ -50,12 +50,18 @@ jobs:
           fi
           rustup toolchain install
       - name: Build
-        run: cargo test -p "$CRATE" --release --test "$TEST" --no-run
+        shell: bash
+        run: cargo test -p ryu-doc --release --test flush_split --no-run && cargo test -p ryuplm --release --test bar --no-run
       - name: Bars
+        shell: bash
+        env:
+          RYU_FLUSH_DIR: ${{ runner.temp }}/flush
         run: |
-          lscpu | grep 'Model name' || true
+          powershell -NoProfile -Command "Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AMServiceEnabled | Format-List; Get-PhysicalDisk | Format-List FriendlyName, MediaType, BusType"
           nproc
           for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime)"
-            env "$BARS=1" cargo test -p "$CRATE" --release --test "$TEST" -- --nocapture --test-threads=1 || echo "== run $k FAILED"
+            echo "== run $k"
+            rm -rf "$RYU_FLUSH_DIR"
+            cargo test -p ryu-doc --release --test flush_split -- --ignored --nocapture
+            cargo test -p ryuplm --release --test bar a_hundred_thousand_row_import -- --nocapture --test-threads=1 || echo "== run $k bar FAILED"
           done
