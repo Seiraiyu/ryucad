@@ -150,6 +150,109 @@ pub fn changes(
     Ok(s.with(schema_1(v, "changes")?, None))
 }
 
+/// The states the service gives change requests (design 1063's States).
+const REQUEST_STATES: [&str; 5] = ["open", "planned", "implemented", "declined", "closed"];
+
+/// `ryuplm review requests` (design 1063): the change requests the
+/// service has indexed for this repository, or with `org` for its
+/// owner's organization, by state and by an item or document they pin.
+/// `item` is an ID or a number of the catalogue at `root`; an ID that
+/// catalogue lacks is still asked about.
+pub fn requests(
+    here: &std::path::Path,
+    root: Option<&std::path::Path>,
+    state: Option<&str>,
+    item: Option<&str>,
+    org: bool,
+) -> Result<Value> {
+    if let Some(st) = state
+        && !REQUEST_STATES.contains(&st)
+    {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("state is one of {}", REQUEST_STATES.join(", ")),
+        )
+        .with("param", "state"));
+    }
+    let item = match item {
+        None => None,
+        Some(i) => {
+            let cat =
+                root.and_then(|r| crate::load::Catalogue::load(&crate::source::Folder(r)).ok());
+            let found = match &cat {
+                Some(c) => c.find(i).or_else(|e| c.find_document(i).map_err(|_| e)),
+                None => Err(Error::new(
+                    Code::ItemNotFound,
+                    format!("no item with ID or number {i:?}"),
+                )
+                .with("item", i)),
+            };
+            Some(found.or_else(|e| crate::id::Id::parse(i, "item").map_err(|_| e))?)
+        }
+    };
+    let s = ryu_review::Session::<crate::Plm>::open(here, &PLM)?;
+    let item = item.map(|i| i.to_string());
+    let query: Vec<String> = [("state", state), ("item", item.as_deref())]
+        .iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{k}={}", ryu_review::escape(v))))
+        .collect();
+    let q = if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", query.join("&"))
+    };
+    let path = if org {
+        let owner = s.slug.split('/').next().unwrap_or_default();
+        format!("/orgs/{owner}/requests{q}")
+    } else {
+        format!("/repos/{}/requests{q}", s.slug)
+    };
+    let v = s.client.get(&path)?;
+    Ok(s.with(schema_1(v, "change requests")?, None))
+}
+
+/// `ryuplm review request <N | #N | owner/repo#N>` (design 1063): one
+/// change request as the service reads it, with `closes` added: how an
+/// ECO of this repository names it (`#N` here, `owner/repo#N`
+/// elsewhere), so `eco create --request` takes the answer as it is.
+pub fn request(here: &std::path::Path, target: &str) -> Result<Value> {
+    let bad = || {
+        Error::new(
+            Code::InvalidParam,
+            format!(
+                "{target:?} is no change request: <number>, #<number> or <owner>/<repo>#<number>"
+            ),
+        )
+        .with("param", "request")
+    };
+    let (repo, n) = match target.rsplit_once('#') {
+        Some((r, n)) => (r, n),
+        None => ("", target),
+    };
+    // The same shape an ECO's `closes` takes.
+    let written = format!("{repo}#{n}");
+    if !crate::eco::issue_ok(&written) {
+        return Err(bad());
+    }
+    let s = ryu_review::Session::<crate::Plm>::open(here, &PLM)?;
+    let here_too = repo.is_empty() || repo.eq_ignore_ascii_case(&s.slug);
+    let slug = if here_too {
+        s.slug.clone()
+    } else {
+        repo.to_owned()
+    };
+    let v = s.client.get(&format!("/repos/{slug}/requests/{n}"))?;
+    let mut v = schema_1(v, "a change request")?;
+    if v["request"].is_object() {
+        v["request"]["closes"] = json!(if here_too {
+            format!("#{n}")
+        } else {
+            format!("{slug}#{n}")
+        });
+    }
+    Ok(s.with(v, None))
+}
+
 /// `ryuplm review approve [<PR>] --self` (design 1027): the proposer's own
 /// approval of the pull request's ECOs, which GitHub won't let them give,
 /// for an organization with `approvals.self`. It names the head this

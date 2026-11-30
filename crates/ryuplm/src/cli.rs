@@ -1415,6 +1415,24 @@ enum ReviewCmd {
         #[arg(long)]
         org: bool,
     },
+    /// The change requests the service has indexed: this repository's,
+    /// or with --org its organization's.
+    Requests {
+        /// open, planned, implemented, declined or closed.
+        #[arg(long)]
+        state: Option<String>,
+        /// Only requests pinning this item or document (an ID or number).
+        #[arg(long)]
+        item: Option<String>,
+        #[arg(long)]
+        org: bool,
+    },
+    /// One change request as the service reads it: its state, parts and
+    /// the ECOs naming it. `eco create --request` takes its answer.
+    Request {
+        /// A number, #N, or owner/repo#N.
+        target: String,
+    },
     /// Approve the pull request's ECOs as their proposer, where the
     /// catalogue's approvals.self allows it. Everyone else approves with
     /// GitHub's own review.
@@ -2691,6 +2709,14 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             priority,
             org,
         }) => ryuplm::review::changes(&here, state.as_deref(), priority.as_deref(), *org),
+        Command::Review(ReviewCmd::Requests { state, item, org }) => ryuplm::review::requests(
+            &here,
+            find_root(&here).ok().as_deref(),
+            state.as_deref(),
+            item.as_deref(),
+            *org,
+        ),
+        Command::Review(ReviewCmd::Request { target }) => ryuplm::review::request(&here, target),
         Command::Review(ReviewCmd::Approve { pr, by_self }) => {
             if !*by_self {
                 return Err(Error::new(
@@ -2731,7 +2757,11 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 },
                 ReviewCmd::Update { pr } => Action::Update { pr: *pr },
                 ReviewCmd::Approvals { pr } => Action::Approvals { pr: *pr },
-                ReviewCmd::Eco { .. } | ReviewCmd::Changes { .. } | ReviewCmd::Approve { .. } => {
+                ReviewCmd::Eco { .. }
+                | ReviewCmd::Changes { .. }
+                | ReviewCmd::Requests { .. }
+                | ReviewCmd::Request { .. }
+                | ReviewCmd::Approve { .. } => {
                     unreachable!("answered above")
                 }
             };
