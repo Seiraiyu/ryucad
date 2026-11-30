@@ -594,29 +594,6 @@ pub(crate) mod tests {
 
     /// A small scene as `ryueda scene` answers it: a resistor with two
     /// pins, a net's wire and label, a region frame in the frames layer.
-    /// #1218: an owner's name is read, and the hover's tooltip says it,
-    /// then its kind; a pin's tooltip is as before; a ghost's and a
-    /// read-only sheet's keep their second line.
-    #[test]
-    fn a_named_owners_tooltip_is_its_name() {
-        let sc = Scene::from_json(&small()).unwrap();
-        assert_eq!(sc.name_of("top/label:sda@1"), Some("SDA"));
-        assert_eq!(sc.name_of("top/r1"), None);
-        assert_eq!(
-            sc.tip("top/label:sda@1", false, false, "HEAD"),
-            "SDA\nlabel"
-        );
-        assert_eq!(sc.tip("top/r1", false, false, "HEAD"), "top/r1");
-        assert_eq!(
-            sc.tip("top/label:sda@1", false, true, "HEAD"),
-            "SDA\nat HEAD, read only"
-        );
-        assert_eq!(
-            sc.tip("top/c3", true, false, "HEAD"),
-            "top/c3\nremoved in working"
-        );
-    }
-
     pub(crate) fn small() -> Value {
         json!({
             "block": "top", "design": "d", "layer": null, "layers": [],
@@ -649,6 +626,29 @@ pub(crate) mod tests {
                 {"ref": "top/region:power", "kind": "region", "net": null, "box": [[-20100000, -10100000], [20100000, 13100000]], "hash": "h-reg"}
             ]
         })
+    }
+
+    /// #1218: an owner's name is read, and the hover's tooltip says it,
+    /// then its kind; a pin's tooltip is as before; a ghost's and a
+    /// read-only sheet's keep their second line.
+    #[test]
+    fn a_named_owners_tooltip_is_its_name() {
+        let sc = Scene::from_json(&small()).unwrap();
+        assert_eq!(sc.name_of("top/label:sda@1"), Some("SDA"));
+        assert_eq!(sc.name_of("top/r1"), None);
+        assert_eq!(
+            sc.tip("top/label:sda@1", false, false, "HEAD"),
+            "SDA\nlabel"
+        );
+        assert_eq!(sc.tip("top/r1", false, false, "HEAD"), "top/r1");
+        assert_eq!(
+            sc.tip("top/label:sda@1", false, true, "HEAD"),
+            "SDA\nat HEAD, read only"
+        );
+        assert_eq!(
+            sc.tip("top/c3", true, false, "HEAD"),
+            "top/c3\nremoved in working"
+        );
     }
 
     /// [`small`] as `scene --compare HEAD` answers it: r1 changed, the
