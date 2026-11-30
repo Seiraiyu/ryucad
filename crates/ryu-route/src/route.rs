@@ -40,11 +40,14 @@ pub struct Ask {
     pub strict: bool,
 }
 
-/// A run of track on one layer.
+/// A run of track on one layer: its steps from `start` as a file stores
+/// them, and the edges they make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub layer: usize,
     pub width: Nm,
+    pub start: Point,
+    pub ops: Vec<crate::corner::Op>,
     pub edges: Vec<Edge>,
 }
 
@@ -151,32 +154,29 @@ pub fn route<K: Clone + Ord>(
             })
         };
         let pts = crate::smooth::smooth(&pts, &kept, clear);
-        let edges = if ask.corners == Corners::Arc {
-            let rounded = crate::corner::rounded(&pts, ask.radius);
+        let straight = crate::corner::lines(&pts);
+        let ops = if ask.corners == Corners::Arc {
+            let rounded = crate::corner::rounded_ops(&pts, ask.radius);
             // A rounded corner must stay clear too; where it doesn't, the
             // run keeps its sharp corners.
-            if edges_clear(&rounded, r.layer, ask.net, w, obstacles, clearances) {
+            let e = crate::corner::edges(pts[0], &rounded);
+            if edges_clear(&e, r.layer, ask.net, w, obstacles, clearances) {
                 rounded
             } else {
-                lines(&pts)
+                straight
             }
         } else {
-            lines(&pts)
+            straight
         };
         runs.push(Run {
             layer: r.layer,
             width: w,
-            edges,
+            start: pts[0],
+            edges: crate::corner::edges(pts[0], &ops),
+            ops,
         });
     }
     Ok(Routed { runs, vias })
-}
-
-fn lines(pts: &[Point]) -> Vec<Edge> {
-    pts.windows(2)
-        .filter(|w| w[0] != w[1])
-        .map(|w| Edge::line(w[0], w[1]))
-        .collect()
 }
 
 /// Whether every edge (arcs judged as their exact strokes) clears the

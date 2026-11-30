@@ -91,8 +91,16 @@ fn run(seed: u64) -> String {
         to: P::new(20_000_000, 0),
         layer: 0,
         steps,
-        corners: if seed % 2 == 0 { Corners::Deg45 } else { Corners::Arc },
-        posture: if seed % 4 < 2 { Posture::Straight } else { Posture::Diagonal },
+        corners: if seed % 2 == 0 {
+            Corners::Deg45
+        } else {
+            Corners::Arc
+        },
+        posture: if seed % 4 < 2 {
+            Posture::Straight
+        } else {
+            Posture::Diagonal
+        },
         radius: 500_000,
         width: vec![200_000],
         via_diameter: 600_000,
@@ -124,7 +132,12 @@ fn run(seed: u64) -> String {
 
 #[test]
 fn routes_are_clear_or_refused_and_alike_on_any_thread_count() {
-    let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
     let one: Vec<String> = pool(1).install(|| (0..64).map(run).collect());
     let eight: Vec<String> = pool(8).install(|| (0..64).map(run).collect());
     assert_eq!(one, eight);

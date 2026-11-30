@@ -30,9 +30,38 @@ fn at(p: Point, u: (f64, f64), d: f64) -> Point {
     Point::new(p.x + round(u.0 * d), p.y + round(u.1 * d))
 }
 
+/// One step of a path as a file stores it: a line to a point, or an arc
+/// through `mid` to `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Line(Point),
+    Arc { mid: Point, to: Point },
+}
+
+/// The edges `ops` make from `start`, as a track's file reads them: an
+/// arc is the one through its three points (`Arc::through`), so what the
+/// router judges is what the file draws.
+pub fn edges(start: Point, ops: &[Op]) -> Vec<Edge> {
+    let mut at = start;
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let e = match *op {
+            Op::Line(to) => Edge::line(at, to),
+            Op::Arc { mid, to } => match Arc::through(at, mid, to) {
+                Some(a) => Edge::Arc(a),
+                None => Edge::line(at, to),
+            },
+        };
+        at = e.end();
+        out.push(e);
+    }
+    out
+}
+
 /// The path through `pts` with each corner replaced by a tangent arc of
-/// radius `r` where both sides have room; sharp elsewhere.
-pub fn rounded(pts: &[Point], r: i64) -> Vec<Edge> {
+/// radius `r` where both sides have room; sharp elsewhere. As steps from
+/// `pts[0]`.
+pub fn rounded_ops(pts: &[Point], r: i64) -> Vec<Op> {
     let n = pts.len();
     let mut out = Vec::new();
     if n < 2 {
@@ -45,7 +74,7 @@ pub fn rounded(pts: &[Point], r: i64) -> Vec<Edge> {
         let c = pts[i];
         if i == n - 1 {
             if from != c {
-                out.push(Edge::line(from, c));
+                out.push(Op::Line(c));
             }
             break;
         }
@@ -68,7 +97,7 @@ pub fn rounded(pts: &[Point], r: i64) -> Vec<Edge> {
         };
         if straight || reverse || t < 1.0 || t > room_in || t > room_out {
             if from != c {
-                out.push(Edge::line(from, c));
+                out.push(Op::Line(c));
             }
             from = c;
             used = 0.0;
@@ -82,16 +111,33 @@ pub fn rounded(pts: &[Point], r: i64) -> Vec<Edge> {
         let half_cos = ryu_math::sqrt((1.0 + cos) / 2.0);
         let m = at(c, (bx / bl, by / bl), r as f64 / half_cos - r as f64);
         if from != p {
-            out.push(Edge::line(from, p));
+            out.push(Op::Line(p));
         }
-        match Arc::through(p, m, q) {
-            Some(a) => out.push(Edge::Arc(a)),
-            None => out.push(Edge::line(p, q)),
+        if Arc::through(p, m, q).is_some() {
+            out.push(Op::Arc { mid: m, to: q });
+        } else {
+            out.push(Op::Line(q));
         }
         from = q;
         used = t;
     }
     out
+}
+
+/// [`rounded_ops`] as edges.
+pub fn rounded(pts: &[Point], r: i64) -> Vec<Edge> {
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    edges(pts[0], &rounded_ops(pts, r))
+}
+
+/// Straight steps through `pts`.
+pub fn lines(pts: &[Point]) -> Vec<Op> {
+    pts.windows(2)
+        .filter(|w| w[0] != w[1])
+        .map(|w| Op::Line(w[1]))
+        .collect()
 }
 
 #[cfg(test)]
