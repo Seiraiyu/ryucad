@@ -435,6 +435,7 @@ class Code(str, Enum):
     ITEM_HISTORY_LABEL_FOREIGN = "item_history_label_foreign"
     PART_NUMBER_TAKEN = "part_number_taken"
     LEDGER_UNAVAILABLE = "ledger_unavailable"
+    UNDO_RELEASED = "undo_released"
 
 
 #: Each code's exit class.
@@ -863,4 +864,5 @@ EXIT: dict[Code, int] = {
     Code.ITEM_HISTORY_LABEL_FOREIGN: 1,
     Code.PART_NUMBER_TAKEN: 1,
     Code.LEDGER_UNAVAILABLE: 4,
+    Code.UNDO_RELEASED: 1,
 }

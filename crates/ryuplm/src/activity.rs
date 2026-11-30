@@ -1,9 +1,9 @@
 //! The activity log and undo: `ryu-session`'s, over ryuplm's files.
 
 use crate::Plm;
-use crate::error::Result;
+use crate::error::{Code, Error, Result};
 use crate::session::Session;
-use ryu_session::activity::Files;
+use ryu_session::activity::{FileChange, Files};
 use ryu_session::live::Live;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -31,6 +31,45 @@ impl ryu_session::activity::Project for Undone<'_> {
 
     fn reload(&mut self) -> Result<()> {
         self.0.reload()
+    }
+
+    /// An official release record is never put back (#1165): it is
+    /// committed on the release branch and tagged, and the commit guard
+    /// refuses to change or delete it, so undo refuses first.
+    fn may_revert(&mut self, files: &[FileChange]) -> Result<()> {
+        let records: Vec<&str> = files
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|p| ryupdm::history::record_at(p).is_some())
+            .collect();
+        if records.is_empty() {
+            return Ok(());
+        }
+        let releases = crate::release::releases_or_none(self.0);
+        let official: Vec<(&str, &str)> = records
+            .into_iter()
+            .filter_map(|p| Some((p, releases.official.get(p)?.commit.as_str())))
+            .collect();
+        if official.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<&str> = official.iter().map(|(p, _)| *p).collect();
+        Err(Error::new(
+            Code::UndoReleased,
+            format!(
+                "nothing was undone: it would change or delete {} official release record(s) ({}); records never change once official: obsolete the release instead (`ryuplm release obsolete <item> <label>`)",
+                paths.len(),
+                paths.join(", ")
+            ),
+        )
+        .with("files", &paths)
+        .with(
+            "official",
+            official
+                .iter()
+                .map(|(p, c)| json!({"path": p, "commit": c}))
+                .collect::<Vec<_>>(),
+        ))
     }
 }
 

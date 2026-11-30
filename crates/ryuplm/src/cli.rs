@@ -177,6 +177,9 @@ enum Command {
         before: Option<u64>,
     },
     Participants,
+    /// Takes back your latest change (or ENTRY, from `history`) through
+    /// the daemon: the files it wrote go back as they were. Never an
+    /// official release record (undo_released): obsolete the release.
     Undo {
         entry: Option<u64>,
     },

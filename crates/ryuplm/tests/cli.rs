@@ -244,6 +244,78 @@ fn writes_are_logged_and_undone_through_the_daemon() {
     assert_eq!((code, &v["error"]["code"]), (1, &json!("no_live_session")));
 }
 
+/// #1165: undo never takes back an official release record (committed on
+/// the release branch, tagged by sync); one deleted by hand fails
+/// `release check` and `check`.
+#[test]
+fn an_official_release_record_is_never_undone() {
+    let p = Pair::project();
+    let root = p.daemon.join("p");
+    git(&root, &["init", "-q", "-b", "main"]);
+    let run = |args: &[&str]| {
+        let (code, v) = p.run_in(&p.daemon, args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    let id = run(&["item", "create", "P-1", "--name", "part"])["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "items"]);
+    // Committed on main, the record is official at once.
+    run(&["release", "propose", "P-1"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "release"]);
+    let synced = run(&["release", "sync"]);
+    assert_eq!(synced["created"].as_array().unwrap().len(), 1, "{synced}");
+    let path = format!("releases/{id}/A.json");
+    let record = root.join(&path);
+    let (code, v) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("undo_released")),
+        "{v}"
+    );
+    assert_eq!(v["error"]["details"]["files"], json!([path]), "{v}");
+    assert!(record.is_file(), "the official record stays");
+    assert_eq!(run(&["item", "show", "P-1"])["state"]["state"], "released");
+    // Deleted by hand, both checks fail.
+    fs::remove_file(&record).unwrap();
+    let (code, v) = p.run_in(&p.daemon, &["release", "check"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("check_failed")),
+        "{v}"
+    );
+    let f = &v["error"]["details"]["findings"][0];
+    assert_eq!(
+        (
+            f["code"].clone(),
+            f["details"]["deleted"].clone(),
+            f["details"]["working"].clone(),
+            f["details"]["path"].clone()
+        ),
+        (
+            json!("release_modified"),
+            json!(true),
+            json!(true),
+            json!(path)
+        ),
+        "{v}"
+    );
+    let (code, v) = p.run_in(&p.daemon, &["check"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("check_failed")),
+        "{v}"
+    );
+    assert_eq!(
+        v["error"]["details"]["report"]["release"][0]["code"], "release_modified",
+        "{v}"
+    );
+}
+
 /// Every protocol method, as `proto.rs` names them.
 fn protocol_methods() -> Vec<String> {
     let src = include_str!("../src/proto.rs");
