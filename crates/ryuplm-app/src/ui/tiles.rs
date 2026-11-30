@@ -14,11 +14,12 @@ use ryu_doc::error::{Code, Error};
 use std::time::Instant;
 
 /// The tabs below Items, in their order.
-pub const BOTTOM: [&str; 8] = [
+pub const BOTTOM: [&str; 9] = [
     "bom",
     "where_used",
     "findings",
     "changes",
+    "ecos",
     "releases",
     "imports",
     "documents",
@@ -29,7 +30,7 @@ fn home(id: &str) -> Home {
     match id {
         "navigator" => Home::Left,
         "items" => Home::Centre,
-        "item" => Home::Right,
+        "item" | "eco" => Home::Right,
         _ => Home::Bottom,
     }
 }
@@ -46,7 +47,7 @@ fn default() -> Node {
                 ),
                 900.0,
             ),
-            (tabs(&["item"]), 340.0),
+            (tabs(&["item", "eco"]), 340.0),
         ],
     )
 }
@@ -93,6 +94,8 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "where_used" => where_used(ui, self.w),
                 "findings" => findings(ui, self.w),
                 "changes" => changes(ui, self.w),
+                "ecos" => ecos_tab(ui, self.w, self.now, self.copy),
+                "eco" => eco(ui, self.w, self.copy),
                 "releases" => releases(ui, self.w, self.copy),
                 "imports" => imports(ui, self.w, self.copy),
                 "documents" => documents(ui, self.w, self.local, self.copy),
@@ -1235,6 +1238,10 @@ fn changes(ui: &mut egui::Ui, w: &mut Window) {
         });
 }
 
+fn ecos_tab(_: &mut egui::Ui, _: &mut Window, _: Instant, _: &mut Option<String>) {}
+
+fn eco(_: &mut egui::Ui, _: &mut Window, _: &mut Option<String>) {}
+
 fn releases(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
     let mut all = w.releases_all;
     if ui.checkbox(&mut all, "Every item").changed() {
@@ -1556,5 +1563,17 @@ mod tests {
         for t in BOTTOM {
             assert!(ryuplm::view::TABS.contains(&t), "{t} is a view's tab");
         }
+    }
+
+    #[test]
+    fn ecos_are_a_bottom_tab_and_the_eco_tile_sits_beside_item() {
+        assert_eq!(
+            BOTTOM.iter().position(|t| *t == "ecos"),
+            Some(4),
+            "after Changes"
+        );
+        assert_eq!(home("eco"), Home::Right);
+        assert_eq!(SPEC.title("ecos"), Some("ECOs"));
+        assert_eq!(SPEC.title("eco"), Some("ECO"));
     }
 }
