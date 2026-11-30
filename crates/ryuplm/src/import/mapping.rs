@@ -12,9 +12,10 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "ryuplm.import";
-/// The newest mapping format: 2 since design 935's tree readers. A
-/// mapping is written as format 2 only when its reader is json or xml.
-pub const FORMAT: u64 = 2;
+/// The newest mapping format: 3 since design 1028's compliance and cost
+/// targets, `split` and `substance` (2 since design 935's tree readers); a
+/// mapping is written at the lowest format that holds what it uses.
+pub const FORMAT: u64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReaderKind {
@@ -74,6 +75,10 @@ pub struct Field {
     pub case: Option<Case>,
     pub unit: Option<String>,
     pub date: Option<Vec<DatePattern>>,
+    /// Design 1028: a separator turning one cell into pieces.
+    pub split: Option<String>,
+    /// How a `substances` piece reads.
+    pub substance: Option<SubstanceForm>,
 }
 
 impl PartialEq for Field {
@@ -86,6 +91,8 @@ impl PartialEq for Field {
             && self.case == o.case
             && self.unit == o.unit
             && self.date == o.date
+            && self.split == o.split
+            && self.substance == o.substance
     }
 }
 
@@ -99,6 +106,8 @@ impl Field {
             case: None,
             unit: None,
             date: None,
+            split: None,
+            substance: None,
         }
     }
 }
@@ -174,6 +183,17 @@ pub fn name_ok(n: &str) -> bool {
 /// `aml.<n>.<part>`.
 pub const PLAIN: [&str; 5] = ["number", "name", "description", "unit", "make_buy"];
 pub const AML_PARTS: [&str; 3] = ["manufacturer", "mpn", "status"];
+/// The parts of a declaration a mapping may set (design 1028): never
+/// evidence or notes, which imports don't carry.
+pub const COMPLIANCE_PARTS: [&str; 5] = ["status", "exemptions", "substances", "as_of", "source"];
+pub const COST_PARTS: [&str; 5] = ["amount", "currency", "per", "as_of", "source"];
+
+/// How a `substances` piece reads: a name, or `name|cas|fraction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubstanceForm {
+    Name,
+    NameCasFraction,
+}
 
 /// What a target is: a plain field, a declared property, or one part of
 /// one AML entry.
@@ -182,6 +202,19 @@ pub enum Target<'a> {
     Plain(&'a str),
     Property(&'a str),
     Aml(usize, &'a str),
+    /// `compliance.<regulation>.<part>`.
+    Compliance(&'a str, &'a str),
+    /// `aml.<n>.compliance.<regulation>.<part>`.
+    AmlCompliance(usize, &'a str, &'a str),
+    /// `cost.<part>`.
+    Cost(&'a str),
+}
+
+/// A declaration's `<regulation>.<part>`: a key's shape and a part
+/// imports carry.
+fn declared(rest: &str) -> Option<(&str, &str)> {
+    let (reg, part) = rest.rsplit_once('.')?;
+    (ryupdm::config::scheme_name(reg) && COMPLIANCE_PARTS.contains(&part)).then_some((reg, part))
 }
 
 pub fn target(t: &str) -> Option<Target<'_>> {
@@ -191,9 +224,20 @@ pub fn target(t: &str) -> Option<Target<'_>> {
     if let Some(p) = t.strip_prefix("properties.") {
         return (!p.is_empty()).then_some(Target::Property(p));
     }
+    if let Some(p) = t.strip_prefix("cost.") {
+        return COST_PARTS.contains(&p).then_some(Target::Cost(p));
+    }
+    if let Some(rest) = t.strip_prefix("compliance.") {
+        let (reg, part) = declared(rest)?;
+        return Some(Target::Compliance(reg, part));
+    }
     let rest = t.strip_prefix("aml.")?;
     let (n, part) = rest.split_once('.')?;
     let n: usize = n.parse().ok().filter(|n: &usize| *n < 10)?;
+    if let Some(c) = part.strip_prefix("compliance.") {
+        let (reg, p) = declared(c)?;
+        return Some(Target::AmlCompliance(n, reg, p));
+    }
     AML_PARTS.contains(&part).then_some(Target::Aml(n, part))
 }
 
@@ -271,6 +315,28 @@ fn field(body: &Value, at: &str) -> Result<Field> {
     if let Some(x) = fo.take_opt("date") {
         field.date = Some(dates(x, &format!("{at}/date"))?);
     }
+    if let Some(x) = fo.take_opt("split") {
+        let s = text(x, &format!("{at}/split"))?;
+        if !(1..=4).contains(&s.chars().count()) {
+            return Err(invalid(
+                &format!("{at}/split"),
+                "a separator, 1 to 4 characters",
+            ));
+        }
+        field.split = Some(s);
+    }
+    if let Some(x) = fo.take_opt("substance") {
+        field.substance = Some(match text(x, &format!("{at}/substance"))?.as_str() {
+            "name" => SubstanceForm::Name,
+            "name|cas|fraction" => SubstanceForm::NameCasFraction,
+            _ => {
+                return Err(invalid(
+                    &format!("{at}/substance"),
+                    "substance is name or name|cas|fraction",
+                ));
+            }
+        });
+    }
     fo.finish()?;
     if field.date.is_some() && field.unit.is_some() {
         return Err(invalid(at, "a field takes date or unit, not both"));
@@ -299,7 +365,25 @@ fn field_json(f: &Field) -> Value {
     if let Some(d) = &f.date {
         o["date"] = d.iter().map(|p| json!(p.text)).collect();
     }
+    if let Some(sp) = &f.split {
+        o["split"] = json!(sp);
+    }
+    if let Some(form) = f.substance {
+        o["substance"] = json!(match form {
+            SubstanceForm::Name => "name",
+            SubstanceForm::NameCasFraction => "name|cas|fraction",
+        });
+    }
     o
+}
+
+/// Whether target `t` with field `f` needs mapping format 3 (design 1028).
+fn needs_3(t: &str, f: &Field) -> bool {
+    matches!(
+        target(t),
+        Some(Target::Compliance(..) | Target::AmlCompliance(..) | Target::Cost(_))
+    ) || f.split.is_some()
+        || f.substance.is_some()
 }
 
 impl Mapping {
@@ -649,6 +733,27 @@ impl Mapping {
             }
             _ => {}
         }
+        for (t, f) in &fields {
+            if f.substance.is_some() && !t.ends_with(".substances") {
+                return Err(invalid(
+                    &format!("/fields/{t}/substance"),
+                    "substance is for a substances target",
+                ));
+            }
+        }
+        let newer = fields.iter().any(|(t, f)| needs_3(t, f))
+            || history.as_ref().is_some_and(|h| {
+                [&h.date, &h.state, &h.change, &h.author]
+                    .into_iter()
+                    .flatten()
+                    .any(|f| f.split.is_some())
+            });
+        if format < 3 && newer {
+            return Err(invalid(
+                "/format",
+                "compliance and cost targets, split and substance need format 3",
+            ));
+        }
         let dated = fields.values().any(|f| f.date.is_some())
             || history.as_ref().is_some_and(|h| {
                 [&h.date, &h.state, &h.change, &h.author]
@@ -702,7 +807,13 @@ impl Mapping {
         if r.lines {
             reader["lines"] = json!(true);
         }
-        let format = if self.needs_format_2() { FORMAT } else { 1 };
+        let format = if self.needs_format_3() {
+            3
+        } else if self.needs_format_2() {
+            2
+        } else {
+            1
+        };
         let mut v = json!({"format": format, "kind": KIND, "reader": reader, "key": self.key});
         if !self.fields.is_empty() {
             let f: Map<String, Value> = self
@@ -784,6 +895,18 @@ impl Mapping {
 
     pub fn to_text(&self) -> String {
         crate::canonical::to_string(&self.to_json())
+    }
+
+    /// Whether this mapping is written at format 3 (design 1028): a
+    /// compliance or cost target, `split` or `substance` anywhere.
+    pub fn needs_format_3(&self) -> bool {
+        self.fields.iter().any(|(t, f)| needs_3(t, f))
+            || self.history.as_ref().is_some_and(|h| {
+                [&h.date, &h.state, &h.change, &h.author]
+                    .into_iter()
+                    .flatten()
+                    .any(|f| f.split.is_some())
+            })
     }
 
     /// Whether this mapping is written as format 2 (design 935): a tree
@@ -880,6 +1003,18 @@ impl Mapping {
                 ));
             }
         }
+        for t in self.fields.keys() {
+            let reg = match target(t) {
+                Some(Target::Compliance(r, _) | Target::AmlCompliance(_, r, _)) => r,
+                _ => continue,
+            };
+            if !manifest.compliance.regulations.contains_key(reg) {
+                out.push(bad(
+                    format!("/fields/{t}"),
+                    format!("regulation {reg:?} isn't declared in ryuplm.json"),
+                ));
+            }
+        }
         if let Numbers::Assign(Some(s)) = &self.numbers
             && !config.schemes.iter().any(|x| &x.name == s)
         {
@@ -960,6 +1095,121 @@ pub(crate) mod tests {
             erp(),
             "still format 1"
         );
+    }
+
+    #[test]
+    fn compliance_and_cost_targets_need_format_3() {
+        let mut v = erp();
+        v["fields"]["compliance.rohs.status"] =
+            json!({"from": "RoHS", "values": {"Yes": "compliant"}});
+        v["fields"]["compliance.rohs.exemptions"] = json!({"from": "Exemptions", "split": ";"});
+        v["fields"]["aml.0.compliance.reach.substances"] =
+            json!({"from": "SVHC", "split": ";", "substance": "name|cas|fraction"});
+        v["fields"]["cost.amount"] = json!({"from": "Price"});
+        assert_eq!(
+            Mapping::from_json("erp", &v).unwrap_err().details["pointer"],
+            "/format"
+        );
+        v["format"] = json!(3);
+        let m = Mapping::from_json("erp", &v).unwrap();
+        assert_eq!(m.to_json(), v);
+        assert_eq!(Mapping::read("erp", m.to_text().as_bytes()).unwrap(), m);
+        assert_eq!(
+            Mapping::from_json("erp", &erp()).unwrap().to_json()["format"],
+            1,
+            "still 1 unused"
+        );
+        // split alone is format 3 too.
+        let mut s = erp();
+        s["format"] = json!(3);
+        s["fields"]["description"]["split"] = json!(" / ");
+        assert_eq!(
+            Mapping::from_json("erp", &s).unwrap().to_json()["format"],
+            3
+        );
+        assert_eq!(
+            target("compliance.rohs.status"),
+            Some(Target::Compliance("rohs", "status"))
+        );
+        assert_eq!(
+            target("aml.2.compliance.reach.as_of"),
+            Some(Target::AmlCompliance(2, "reach", "as_of"))
+        );
+        assert_eq!(target("cost.per"), Some(Target::Cost("per")));
+        for bad in [
+            "compliance.rohs.colour",
+            "compliance.RoHS.status",
+            "compliance.rohs",
+            "cost.price",
+            "aml.0.compliance.rohs",
+            "aml.10.compliance.rohs.status",
+        ] {
+            assert_eq!(target(bad), None, "{bad}");
+        }
+        for (t, field, at) in [
+            (
+                "cost.amount",
+                json!({"from": "Price", "substance": "name"}),
+                "/fields/cost.amount/substance",
+            ),
+            (
+                "compliance.rohs.exemptions",
+                json!({"from": "Ex", "split": ";;;;;"}),
+                "/fields/compliance.rohs.exemptions/split",
+            ),
+            (
+                "compliance.rohs.substances",
+                json!({"from": "S", "substance": "cas"}),
+                "/fields/compliance.rohs.substances/substance",
+            ),
+        ] {
+            let mut b = v.clone();
+            b["fields"][t] = field;
+            assert_eq!(
+                Mapping::from_json("erp", &b).unwrap_err().details["pointer"],
+                at,
+                "{t}"
+            );
+        }
+        // The catalogue must declare the regulation.
+        let mut man = Manifest::new(crate::catalogue::tests::pid(1), crate::units::Unit::Mm);
+        for c in ["fastener", "machined"] {
+            man.classes.insert(c.into(), Default::default());
+        }
+        let config = crate::import::records::tests::config();
+        let pointers: Vec<String> = m
+            .validate(&config, &man)
+            .iter()
+            .filter_map(|e| e.details["pointer"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            pointers.contains(&"/fields/compliance.rohs.status".to_owned()),
+            "{pointers:?}"
+        );
+        assert!(
+            pointers.contains(&"/fields/aml.0.compliance.reach.substances".to_owned()),
+            "{pointers:?}"
+        );
+        man.compliance.regulations.insert(
+            "rohs".into(),
+            crate::regulation::Regulation {
+                title: "RoHS".into(),
+                ..Default::default()
+            },
+        );
+        man.compliance.regulations.insert(
+            "reach".into(),
+            crate::regulation::Regulation {
+                title: "REACH".into(),
+                ..Default::default()
+            },
+        );
+        assert!(m.validate(&config, &man).iter().all(|e| {
+            !e.details["pointer"]
+                .as_str()
+                .unwrap_or("")
+                .contains("compliance")
+        }));
     }
 
     #[test]

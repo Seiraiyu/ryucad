@@ -154,6 +154,7 @@ pub fn map(
                 Some(Target::Aml(n, part)) => {
                     aml.entry(n).or_default().insert(part, v);
                 }
+                Some(Target::Compliance(..) | Target::AmlCompliance(..) | Target::Cost(_)) => {}
                 None => unreachable!("mappings read only known targets"),
             }
         }
@@ -387,7 +388,7 @@ pub fn map(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::import::mapping::Mapping;
     use crate::import::rows::Table;
@@ -401,7 +402,7 @@ mod tests {
         Table::from_raw(raw, 1).unwrap()
     }
 
-    fn config() -> Config {
+    pub(crate) fn config() -> Config {
         Config::from_json_in(
             &json!({"format": 5, "kind": "ryupdm.config", "properties": {"thread": {"type": "string"}, "length": {"type": "quantity", "dim": "length"}}}),
             "ryuplm",
