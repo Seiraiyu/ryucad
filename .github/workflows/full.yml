@@ -708,10 +708,16 @@ jobs:
         name: the Defender scan's tests, Windows PowerShell 5.1
         shell: pwsh
         run: scripts/test-defender-scan.ps1 -Shell powershell
+        env:
+          # The hosted runner's Defender scans (design 1068): its loss must show.
+          RYU_REQUIRE_DEFENDER: "1"
       - if: runner.os == 'Windows'
         name: the Defender scan's tests, PowerShell 7
         shell: pwsh
         run: scripts/test-defender-scan.ps1 -Shell pwsh
+        env:
+          # The hosted runner's Defender scans (design 1068): its loss must show.
+          RYU_REQUIRE_DEFENDER: "1"
       - if: runner.os == 'Windows'
         # Design 1068: main's release binaries, before any tag builds its own.
         name: Defender scan
