@@ -1055,6 +1055,48 @@ impl Pair {
     }
 }
 
+/// A daemon's session watches its project (ryucad 34.B): `daemon status`
+/// says so; a project reading a library from a folder checks every file
+/// while it does, and so does a daemon told not to watch.
+#[test]
+fn a_daemon_watches_its_project() {
+    let watch = |p: &Pair| -> Value {
+        let (code, v) = p.run_in(&p.daemon, "board", &["daemon", "status"]);
+        assert_eq!(code, 0, "{v}");
+        v["result"]["session"]["watch"].clone()
+    };
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.daemon, "board", &["init"]).0, 0);
+    for _ in 0..2 {
+        let (code, v) = p.run_in(&p.daemon, "board", &["info"]);
+        assert_eq!(code, 0, "{v}");
+    }
+    let w = watch(&p);
+    assert_eq!(w["watching"], true, "{w}");
+    assert_eq!(w["full_checks"], 1, "{w}");
+    assert!(w["narrowed_checks"].as_u64().unwrap() >= 1, "{w}");
+
+    // `../passives`: every file, no narrowed check.
+    let p = Pair::projects();
+    let before = watch(&p)["narrowed_checks"].clone();
+    for _ in 0..2 {
+        assert_eq!(p.run_in(&p.daemon, "board", &["info"]).0, 0);
+    }
+    let w = watch(&p);
+    assert_eq!(
+        (&w["watching"], &w["narrowed_checks"]),
+        (&json!(true), &before),
+        "{w}"
+    );
+
+    let p = Pair::with_env(&[("RYUEDA_NO_WATCH", "1")]);
+    assert_eq!(p.run_in(&p.daemon, "board", &["init"]).0, 0);
+    assert_eq!(p.run_in(&p.daemon, "board", &["info"]).0, 0);
+    let w = watch(&p);
+    assert_eq!(w["watching"], false, "{w}");
+    assert_eq!(w["unavailable"], "RYUEDA_NO_WATCH is set", "{w}");
+}
+
 /// A manifest written by hand with an alias named `self` would put the
 /// library project in the project's own library's place, so writes would
 /// land there, outside the activity log: it is refused, and nothing is

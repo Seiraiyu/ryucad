@@ -189,6 +189,7 @@ The design is document 213 in the Coxswain planning project `ryucad-ryukei`; thi
   - It keeps read boards by input hash and step, the eight most recently used (`session::KEPT`), with the shapes built on them.
   - A board is read from the session's own snapshot of its files: `Job::from_archive`, or `Job::from_files` for a folder, named by its ID.
   - `odb::job::folder_files` and `odb::job::stem` are public for import.
+- **File events (ryucad 34.B).** A daemon's session watches its project through ryu-session's `Fresh` (`docs/claude/shared-crates.md`): each request checks the files events name under the manifest, `.gitattributes` and `boards/`, and every file every 60 s. `RYUDFM_NO_WATCH` checks every file on every request; `daemon status` gives `session.watch`. In process (`--no-daemon`, path mode) every request checks every file, as before.
 - **Path mode.** `inspect`, `render` and `check` take a board ID of the project they run in, else a path that exists, read in process with no daemon (`board: null`, and `path` in the answer). Writes refuse a path that isn't a board ID (`invalid_param`).
 - **Inspect.**
   - The summary gives:
