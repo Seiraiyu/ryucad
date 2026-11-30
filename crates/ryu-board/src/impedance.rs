@@ -129,10 +129,12 @@ pub fn wheeler_dw(w: f64, b: f64, t: f64) -> f64 {
 /// `b` apart (b includes t), in `er`: Cohn, "Characteristic Impedance of
 /// the Shielded-Strip Transmission Line", IRE MTT-2, 1954, exact for
 /// zero thickness (Z0 = 30π/√εr · K(k)/K(k′), k = sech(πw/2b)), with the
-/// strip widened by Wheeler's Δw (1978) for its thickness.
+/// strip widened by Wheeler's Δw (1978) for its thickness. Wheeler's
+/// zero-thickness equivalent lies between plates b − t apart, so the
+/// widened strip is evaluated over b − t (equal to b at zero thickness).
 pub fn stripline(w: f64, b: f64, t: f64, er: f64) -> Line {
     let we = w + wheeler_dw(w, b, t);
-    let k = 1.0 / cosh(PI * we / (2.0 * b));
+    let k = 1.0 / cosh(PI * we / (2.0 * (b - t)));
     Line {
         z0: 30.0 * PI / sqrt(er) * kratio(k),
         eeff: er,
@@ -227,13 +229,15 @@ pub fn coupled_microstrip(w: f64, s: f64, h: f64, t: f64, er: f64) -> Coupled {
 /// 1955, exact for zero thickness (Z0e = 30π/√εr · K(k′e)/K(ke) with
 /// ke = tanh(πw/2b)·tanh(π(w+s)/2b), Z0o likewise with
 /// ko = tanh(πw/2b)·coth(π(w+s)/2b)). Thickness widens each strip by
-/// Wheeler's Δw and narrows the gap by as much, the centres kept: an
-/// approximation, stated for t/b ≤ 0.1.
+/// Wheeler's Δw and narrows the gap by as much, the centres kept, over
+/// plates b − t apart as [`stripline`]: an approximation, stated for
+/// t/b ≤ 0.1.
 pub fn coupled_stripline(w: f64, s: f64, b: f64, t: f64, er: f64) -> Coupled {
     let dw = wheeler_dw(w, b, t);
     let (we, se) = (w + dw, s - dw);
-    let a = tanh(PI * we / (2.0 * b));
-    let c = PI * (we + se) / (2.0 * b);
+    let bt = b - t;
+    let a = tanh(PI * we / (2.0 * bt));
+    let c = PI * (we + se) / (2.0 * bt);
     let ke = a * tanh(c);
     let ko = a * coth(c);
     let k = 30.0 * PI / sqrt(er);
@@ -558,6 +562,16 @@ mod tests {
         near(c, 65.2066, 5e-3);
     }
 
+    /// A thick strip against Wheeler's closed form (1978, his eq. (2)-(6),
+    /// stated within 0.5 % for w′/(b − t) < 10): 150 µm in 450 µm with
+    /// 35 µm copper, εr 4.4, is 49.88 Ω by Wheeler (Python, 2026-11-30).
+    #[test]
+    fn a_thick_stripline_agrees_with_wheeler() {
+        near(stripline(150.0, 450.0, 35.0, 4.4).z0, 49.88, 5e-3);
+        near(stripline(100.0, 400.0, 35.0, 4.4).z0, 54.91, 5e-3);
+        near(stripline(300.0, 600.0, 17.0, 4.4).z0, 44.87, 5e-3);
+    }
+
     #[test]
     fn a_centred_offset_stripline_is_the_symmetric_one() {
         let s = stripline(150_000.0, 500_000.0, 15_200.0, 4.4).z0;
@@ -587,6 +601,11 @@ mod tests {
         let s = microstrip(1.0, 1.0, 0.0, 4.4).z0;
         near(c.even, s, 5e-3);
         near(c.odd, s, 5e-3);
+        // With thickness too: far apart, the coupled form is the single one.
+        let thick = coupled_stripline(150.0, 20_000.0, 450.0, 35.0, 4.4);
+        let single = stripline(150.0, 450.0, 35.0, 4.4).z0;
+        near(thick.even, single, 1e-6);
+        near(thick.odd, single, 1e-6);
         let cs = coupled_stripline(1.0, 50.0, 1.0, 0.0, 1.0);
         near(cs.even, 65.39887, 1e-5);
         near(cs.odd, 65.39887, 1e-5);
