@@ -398,6 +398,8 @@ pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Symbol, &id));
     std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    // The watch's reload must see it whatever file events say (#1225).
+    ryu_doc::source::note_written(&path);
     session.reload()?;
     Ok(json!({
         "deleted": at,
@@ -735,6 +737,8 @@ pub fn footprint_delete(
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Footprint, &id));
     std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    // The watch's reload must see it whatever file events say (#1225).
+    ryu_doc::source::note_written(&path);
     session.reload()?;
     Ok(json!({"deleted": at, "revision": session.project().library(SELF)?.revision}))
 }
@@ -1473,6 +1477,8 @@ pub fn libcomp_delete(
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Libcomp, &id));
     std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    // The watch's reload must see it whatever file events say (#1225).
+    ryu_doc::source::note_written(&path);
     session.reload()?;
     Ok(json!({
         "deleted": at,
