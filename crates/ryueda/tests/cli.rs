@@ -5726,6 +5726,27 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     ]);
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
+    // A net picked on the board (Alt): `<board>:net:<name>`, selectable
+    // while something on the board claims the net, kept over a write,
+    // and shown by every owner on it.
+    let (code, v) = run(&["--as", "person", "select", "buck:net:rail:gnd"]);
+    assert_eq!(code, 0, "{v}");
+    let gnd = format!("{}:net:rail:gnd", buck_board::BOARD);
+    assert_eq!(v["result"]["selection"], json!([gnd]), "{v}");
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.8"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(sel["result"]["selection"], json!([gnd]), "{sel}");
+    let (code, net) = run(&["view", "show", &gnd, "--for", &person]);
+    assert_eq!(code, 0, "{net}");
+    let (b, u1) = (&net["result"]["box"], &shown["result"]["box"]);
+    assert!(
+        b[0][0].as_i64() <= u1[0][0].as_i64() && b[1][0].as_i64() >= u1[1][0].as_i64(),
+        "gnd's pours cover U1/1: {b} {u1}"
+    );
+    let (code, v) = run(&["--as", "person", "select", "buck:net:nope"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
     // A sheet shown afterwards clears the board.
     let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
     assert_eq!(code, 0, "{v}");

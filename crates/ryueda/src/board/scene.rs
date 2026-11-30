@@ -145,11 +145,17 @@ pub struct Located {
 /// The owner `reference` names (`<board>:U1/1`), or every owner under it
 /// (`<board>:U1` with no owner of its own is its pads, `<board>:U1/1`'s
 /// are under `<board>:U1/1/`): the box over what they draw and their
-/// side. `None` when nothing it names draws.
+/// side. `<board>:net:<name>` (a net picked on the board) is every owner
+/// claiming that net. `None` when nothing it names draws.
 pub fn locate(owners: &[Owner], reference: &str) -> Option<Located> {
     let under = format!("{reference}/");
     let exact: Vec<&Owner> = owners.iter().filter(|o| o.reference == reference).collect();
-    let found: Vec<&Owner> = if exact.is_empty() {
+    let found: Vec<&Owner> = if let Some(net) = net_of(reference) {
+        owners
+            .iter()
+            .filter(|o| o.net.as_deref() == Some(net))
+            .collect()
+    } else if exact.is_empty() {
         owners
             .iter()
             .filter(|o| o.reference.starts_with(&under))
@@ -176,6 +182,12 @@ pub fn locate(owners: &[Owner], reference: &str) -> Option<Located> {
     }
     let side = if bottom && !top { "bottom" } else { "top" };
     Some(Located { bbox, side })
+}
+
+/// The net `<board>:net:<name>` names, as a net picked on the board is
+/// selected.
+fn net_of(reference: &str) -> Option<&str> {
+    reference.split_once(':')?.1.strip_prefix("net:")
 }
 
 /// One shape an owner draws on a layer.
@@ -1084,6 +1096,21 @@ mod tests {
         assert_eq!(locate(&sc, &format!("{}:Q99", s.id)), None);
         // `R1` doesn't take `R10`'s pads.
         assert_eq!(locate(&sc, &format!("{part}0")), None);
+        // A net is every owner claiming it; one nothing claims, nothing.
+        let net = sc.iter().find_map(|o| o.net.clone()).unwrap();
+        let on: Vec<&Owner> = sc.iter().filter(|o| o.net.as_ref() == Some(&net)).collect();
+        let mut want = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for o in &on {
+            want = [
+                want[0].min(o.bbox[0]),
+                want[1].min(o.bbox[1]),
+                want[2].max(o.bbox[2]),
+                want[3].max(o.bbox[3]),
+            ];
+        }
+        let at = locate(&sc, &format!("{}:net:{net}", s.id)).unwrap();
+        assert_eq!(at.bbox, want);
+        assert_eq!(locate(&sc, &format!("{}:net:nope", s.id)), None);
     }
 
     #[test]

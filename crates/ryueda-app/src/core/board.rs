@@ -889,17 +889,22 @@ pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Optio
     best.map(|(_, _, r)| r.to_string())
 }
 
-/// What Alt picks instead of `reference`: a pad's net, as `net:<name>`
-/// (the reference the netlist and `board show --pads` use); anything else
-/// is itself.
+/// What Alt picks instead of `reference`: a pad's net, as
+/// `<board>:net:<name>` (the name `board show --pads` gives, on the
+/// pad's board, as `selection.set` takes it); anything else is itself.
 pub fn alt_pick(board: &Board, reference: String) -> String {
     match board.owners.get(&reference) {
-        Some(o) if o.kind == "pad" => match &o.net {
-            Some(n) => format!("net:{n}"),
-            None => reference,
+        Some(o) if o.kind == "pad" => match (&o.net, reference.split_once(':')) {
+            (Some(n), Some((b, _))) => format!("{b}:net:{n}"),
+            _ => reference,
         },
         _ => reference,
     }
+}
+
+/// The net a board reference names when it is `<board>:net:<name>`.
+pub fn net_of(reference: &str) -> Option<&str> {
+    reference.split_once(':')?.1.strip_prefix("net:")
 }
 
 #[cfg(test)]
@@ -1423,7 +1428,7 @@ pub(crate) mod tests {
             Some("b:pour/p")
         );
         assert_eq!(pick(&b, &all, [-3_000, -4_000], 4_999), None);
-        assert_eq!(alt_pick(&b, "b:R1/1".into()), "net:gnd");
+        assert_eq!(alt_pick(&b, "b:R1/1".into()), "b:net:gnd");
         assert_eq!(alt_pick(&b, "b:pour/p".into()), "b:pour/p");
     }
 

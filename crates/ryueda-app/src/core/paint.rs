@@ -158,13 +158,21 @@ pub fn marks(
 }
 
 /// The board owners a reference marks: its own owner, and for
-/// `net:<name>` every owner on that net.
+/// `<board>:net:<name>` every owner of that board on that net.
 fn board_owners_of<'a>(board: &'a Board, r: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-    let net = r.strip_prefix("net:");
+    let net = crate::core::board::net_of(r)
+        .zip(r.split_once(':'))
+        .map(|(n, (b, _))| (n, b));
     board
         .owners
         .values()
-        .filter(move |o| o.reference == r || (net.is_some() && o.net.as_deref() == net))
+        .filter(move |o| match net {
+            Some((n, b)) => {
+                o.net.as_deref() == Some(n)
+                    && o.reference.split_once(':').is_some_and(|(ob, _)| ob == b)
+            }
+            None => o.reference == r,
+        })
         .map(|o| o.reference.as_str())
 }
 
@@ -512,7 +520,7 @@ mod tests {
         let net = board_marks(
             &b,
             "me",
-            &["net:gnd".into()],
+            &["b:net:gnd".into()],
             None,
             &Default::default(),
             Instant::now(),
@@ -522,5 +530,15 @@ mod tests {
             "the pour is gnd's"
         );
         assert!(net.iter().any(|(o, _)| o == "b:R1/1"), "so is the pad");
+        // Another board's net marks nothing here.
+        let other = board_marks(
+            &b,
+            "me",
+            &["c:net:gnd".into()],
+            None,
+            &Default::default(),
+            Instant::now(),
+        );
+        assert!(other.is_empty(), "{other:?}");
     }
 }

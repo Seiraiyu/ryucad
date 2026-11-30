@@ -279,6 +279,19 @@ impl Properties {
                     self.row("Islands removed", &p["islands_removed"]);
                 }
             }
+            "net" => {
+                let Some(net) = crate::core::board::net_of(&r) else {
+                    return;
+                };
+                self.rows.push(("Net".into(), net.to_owned()));
+                if let Some(pads) = v["pads"].as_array() {
+                    let n = pads
+                        .iter()
+                        .filter(|p| p["net"].as_str() == Some(net))
+                        .count();
+                    self.rows.push(("Pads".into(), n.to_string()));
+                }
+            }
             _ => {
                 if let Some(n) = owner.and_then(|o| o.net.clone()) {
                     self.rows.push(("Net".into(), n));
@@ -344,6 +357,9 @@ fn exact(n: i64, digits: u32) -> String {
 /// `b:track/t1`, `b:via/v1`, `b:pour/p1#0`, `b:R1/1` (a pad), `b:R1`.
 pub fn board_kind(reference: &str) -> &'static str {
     let rest = reference.split_once(':').map_or(reference, |(_, r)| r);
+    if rest.starts_with("net:") {
+        return "net";
+    }
     for k in ["track", "via", "hole", "pour", "drawing", "keepout"] {
         if rest.starts_with(&format!("{k}/")) {
             return k;
@@ -726,6 +742,26 @@ mod tests {
         assert_eq!(board_kind("b:R1/1"), "pad");
         assert_eq!(board_kind("b:track/t1"), "track");
         assert_eq!(board_kind("b:pour/p1#0"), "pour");
+        assert_eq!(board_kind("b:net:rail:gnd"), "net");
+        assert_eq!(board_kind("b:net:s1/sda"), "net");
+        // A net picked on the board: its name and how many pads it has.
+        let mut p = Properties::new("b:net:rail:gnd");
+        p.board_owner(
+            &json!({"reference": "board/b", "pads": [
+                {"reference": "b:R1/1", "net": "rail:gnd"},
+                {"reference": "b:R1/2", "net": "vin"},
+                {"reference": "b:C1/2", "net": "rail:gnd"}
+            ]}),
+            None,
+            &[],
+        );
+        assert_eq!(
+            p.rows,
+            vec![
+                ("Net".to_string(), "rail:gnd".to_string()),
+                ("Pads".to_string(), "2".to_string())
+            ]
+        );
         let finding = |id: &str, code: &str, refs: &[&str], waived| crate::core::board::Finding {
             id: id.into(),
             code: code.into(),

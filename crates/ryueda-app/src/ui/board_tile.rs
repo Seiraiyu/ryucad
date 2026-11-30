@@ -156,7 +156,10 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                     o.reference,
                     o.net.as_deref().unwrap_or("none")
                 ),
-                None => h.clone(),
+                None => match crate::core::board::net_of(&h) {
+                    Some(n) => format!("net\n{n}"),
+                    None => h.clone(),
+                },
             };
             // At the pointer, as the sheet's: the tile is one widget.
             r.clone().on_hover_ui_at_pointer(|ui| {

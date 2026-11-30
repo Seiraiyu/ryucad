@@ -43,7 +43,12 @@ fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Target> {
         .with("ref", r)
     };
     let opts = BodyOptions::default();
-    if let Some(net) = r.strip_prefix("net:") {
+    // A net by itself (`net:sda`) or on its board (`<board>:net:sda`,
+    // as a pick on the board names it).
+    let net = r
+        .strip_prefix("net:")
+        .or_else(|| r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")));
+    if let Some(net) = net {
         let keys: Vec<Key> = c
             .built
             .layout
@@ -341,5 +346,8 @@ mod tests {
         let c = crate::board::connect::connect("b", &s);
         let v = measure(&c, &s, &rules(), "net:a", "track/t3", None).unwrap();
         assert_eq!(v["closest"]["distance_nm"], 2 * MM - 250 * UM);
+        // As a pick on the board names it.
+        let on = measure(&c, &s, &rules(), "b:net:a", "track/t3", None).unwrap();
+        assert_eq!(on["closest"], v["closest"]);
     }
 }
