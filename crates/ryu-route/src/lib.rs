@@ -8,6 +8,7 @@ pub mod corner;
 pub mod hull;
 pub mod leg;
 pub mod smooth;
+pub mod via;
 pub mod walk;
 pub mod world;
 #[cfg(test)]
