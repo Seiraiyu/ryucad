@@ -546,9 +546,14 @@ fn three_way(
         let (b, n) = (base.get(t), new.get(t));
         let c = current(item, t).map(|c| seen(t, c, b, n));
         let mut settled = settle(b, c.as_ref(), n, prefer);
-        // A source that stops declaring never drops a citation silently.
-        if settled == Settled::Take && prefer.is_none() && n.is_none() && cited(item, t) {
-            settled = Settled::Conflict;
+        // A source that stops declaring never drops a citation silently:
+        // a conflict, unless --prefer says which side wins.
+        if settled == Settled::Take && n.is_none() && cited(item, t) {
+            settled = match prefer {
+                None => Settled::Conflict,
+                Some(Prefer::Catalogue) => Settled::Keep,
+                Some(Prefer::Source) => Settled::Take,
+            };
         }
         let keep = match settled {
             Settled::Take => {
@@ -1588,6 +1593,16 @@ pub(crate) mod tests {
         assert!(
             !forced.items[sid].compliance.contains_key("rohs"),
             "--prefer source clears it"
+        );
+        // --prefer catalogue keeps it, evidence and notes with it, silently
+        // as the catalogue asked.
+        let (_, kept) = planned(&f, &declaring(), gone, Some(Prefer::Catalogue));
+        assert_eq!(kept.report["conflicts"], json!([]));
+        assert!(
+            kept.items
+                .get(sid)
+                .is_none_or(|i| i.compliance["rohs"].notes.as_deref() == Some("checked by QA")),
+            "--prefer catalogue keeps the cited declaration"
         );
     }
 
