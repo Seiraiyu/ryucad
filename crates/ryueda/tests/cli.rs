@@ -6665,9 +6665,11 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
         "--width",
         "0.2mm",
     ]);
-    assert_eq!(c["single"]["model"], "microstrip", "{c}");
-    assert_eq!(c["single"]["impedance_mohm"], 67_941, "{c}");
+    // Coated under jlc-4l's mask (#1246): 65.889 Ω, 67.941 bare.
+    assert_eq!(c["single"]["model"], "coated-microstrip", "{c}");
+    assert_eq!(c["single"]["impedance_mohm"], 65_889, "{c}");
     assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
+    assert_eq!(c["inputs"]["mask"]["thickness_nm"], 25_400, "{c}");
     let c = p.ok(&[
         "board",
         "impedance",

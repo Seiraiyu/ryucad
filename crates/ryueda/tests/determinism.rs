@@ -1326,6 +1326,16 @@ fn impedance_grid(golden: &mut Golden) {
         t: 35_000.0,
         er: 4.4,
     };
+    // An outer layer under jlc-4l's solder mask (ryueda 8.D, #1246).
+    let cms = Geometry::CoatedMicrostrip {
+        h: 210_400.0,
+        t: 35_000.0,
+        er: 4.4,
+        mask: Mask {
+            c: 25_400.0,
+            er: 3.8,
+        },
+    };
     let mut rows = Vec::new();
     for w in [50_000.0, 100_000.0, 200_000.0, 400_000.0, 800_000.0] {
         for (name, g) in [
@@ -1348,6 +1358,7 @@ fn impedance_grid(golden: &mut Golden) {
                     er: 4.517,
                 },
             ),
+            ("cms", cms),
         ] {
             let (m, z) = g.single(w);
             let (dm, dz) = g.diff(w, 150_000.0);
@@ -1361,6 +1372,8 @@ fn impedance_grid(golden: &mut Golden) {
         "w50": format!("{:?}", solve_width(&ms, 50_000, 90_000)),
         "pair90": format!("{:?}", solve_pair_width(&ms, 90_000, 150_000, 90_000)),
         "gap90": format!("{:?}", solve_pair_gap(&ms, 90_000, 200_000, 90_000)),
+        "w50c": format!("{:?}", solve_width(&cms, 50_000, 90_000)),
+        "pair90c": format!("{:?}", solve_pair_width(&cms, 90_000, 150_000, 90_000)),
     });
     golden.json(
         "impedance.grid",
