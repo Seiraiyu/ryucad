@@ -366,6 +366,16 @@ pub struct BoardShown {
     pub hovered: bool,
     /// A box (nm) to frame at the next frame: a finding's Show.
     pub frame: Option<[i64; 4]>,
+    /// A change came while a scene was in flight: asked again when it
+    /// arrives.
+    due: bool,
+    /// The board revision a change note asked the scene for, until its
+    /// answer: the same write's other note (`board.checked` and
+    /// `project.changed` both say it) asks nothing more.
+    noted: Option<String>,
+    /// Whether the scene in flight was asked since a token or by the
+    /// hashes held: if its answer can't be read, it is asked whole.
+    partial: bool,
 }
 
 impl Window {
@@ -794,11 +804,22 @@ impl Window {
     /// as bytes, and only what changed since the scene held: since its
     /// token, or, a scene without one, by the hashes it holds (`have`).
     /// After an answer that couldn't be read, whole.
+    /// One is in flight at a time: asked meanwhile, it is asked again
+    /// when that one's answer arrives.
     fn ask_board(&mut self) {
-        let Some(b) = self.board.as_ref() else {
+        let Some(b) = self.board.as_mut() else {
             return;
         };
         let id = b.id.clone();
+        if self
+            .pending
+            .values()
+            .any(|w| matches!(w, Why::Board(i) if *i == id))
+        {
+            b.due = true;
+            return;
+        }
+        b.due = false;
         let mut p = json!({"board": id, "planes": "binary"});
         if let Some(s) = b.scene.as_ref() {
             match &s.token {
@@ -807,7 +828,21 @@ impl Window {
                 None => {}
             }
         }
+        b.partial = p.get("since").is_some() || p.get("have").is_some();
         self.send(req("board.scene", p), Why::Board(id));
+    }
+
+    /// A note says the shown board moved to `revision`: its scene is
+    /// asked, unless this revision's other note already asked it.
+    fn board_moved_to(&mut self, revision: Option<&str>) {
+        let Some(b) = self.board.as_mut() else {
+            return;
+        };
+        if revision.is_some() && b.noted.as_deref() == revision {
+            return;
+        }
+        b.noted = revision.map(str::to_owned);
+        self.ask_board();
     }
 
     /// The shown board's answer: parsed whole, or merged into the scene
@@ -844,7 +879,16 @@ impl Window {
                     s.token = None;
                 }
                 b.error = Some(e);
+                // Asked whole; a whole answer that failed isn't asked again
+                // until something changes.
+                b.due |= b.partial;
             }
+        }
+        // Notes after this answer are a later write's.
+        b.noted = None;
+        b.partial = false;
+        if b.due {
+            self.ask_board();
         }
     }
 
@@ -1562,6 +1606,15 @@ impl Window {
                 {
                     self.send(req("board.list", json!({})), Why::Boards);
                 }
+                if let Some(id) = self.board.as_ref().map(|b| format!("board/{}", b.id))
+                    && changed
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|k| k.as_str() == Some(id.as_str()))
+                {
+                    self.board_moved_to(params["revisions"][&id].as_str());
+                }
             }
             "participant.changed" => {
                 let me = self.me().to_owned();
@@ -1639,7 +1692,7 @@ impl Window {
                 cut.overlays = crate::core::board::overlays(scene);
             }
         }
-        self.ask_board();
+        self.board_moved_to(params["revision"].as_str());
     }
 
     /// Takes `v`'s sheet and camera, and its board when it shows one:
@@ -2624,5 +2677,134 @@ pub(crate) mod tests {
             "{rows:?}"
         );
         assert!(rows.contains(&("Rule".into(), "preset".into())), "{rows:?}");
+    }
+
+    /// `project.changed` naming board `b` at `revision`.
+    fn board_changed(revision: &str) -> Value {
+        json!({"changed": ["board/b"], "revisions": {"board/b": revision}})
+    }
+
+    /// The board scenes the window sent since the last look.
+    fn scenes_sent(w: &mut Window) -> Vec<Asked> {
+        w.sent_for_test()
+            .into_iter()
+            .filter(|r| r.method == "board.scene")
+            .collect()
+    }
+
+    #[test]
+    fn a_change_to_the_shown_board_asks_since_its_token_and_a_lost_one_asks_whole() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let mut v = scene_with_findings(&[]);
+        v["token"] = json!("t1");
+        w.answer_for_test("board.scene", v);
+        w.sent_for_test();
+        w.note_for_test("project.changed", board_changed("r2"));
+        let r = scenes_sent(&mut w).pop().expect("a board.scene");
+        assert_eq!(
+            r.params,
+            json!({"board": "b", "planes": "binary", "since": "t1"})
+        );
+        // A delta since a token the window doesn't hold: asked whole.
+        w.answer_for_test(
+            "board.scene",
+            json!({"id": "b", "revision": "r2", "token": "t3", "since": "t9", "removed": [], "owners": []}),
+        );
+        let again = scenes_sent(&mut w).pop().expect("asked again");
+        assert_eq!(again.params, json!({"board": "b", "planes": "binary"}));
+        // That whole ask failing too isn't asked again.
+        w.answer_for_test("board.scene", json!({"owners": "not a list"}));
+        assert!(scenes_sent(&mut w).is_empty());
+        w.note_for_test(
+            "project.changed",
+            json!({"changed": ["board/other"], "revisions": {"board/other": "x"}}),
+        );
+        assert!(
+            scenes_sent(&mut w).is_empty(),
+            "another board's change asks no board.scene"
+        );
+    }
+
+    #[test]
+    fn a_change_to_a_scene_without_a_token_asks_with_have_and_a_lost_hash_asks_whole() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&[]));
+        w.sent_for_test();
+        w.note_for_test("project.changed", board_changed("r2"));
+        let r = scenes_sent(&mut w).pop().expect("a board.scene");
+        assert!(r.params.get("since").is_none());
+        assert_eq!(r.params["have"].as_array().unwrap().len(), 2);
+        w.answer_for_test(
+            "board.scene",
+            json!({"id": "b", "revision": "r2", "owners": [{"ref": "b:R1/1", "hash": "unknown"}]}),
+        );
+        let again = scenes_sent(&mut w).pop().expect("asked again");
+        assert!(again.params.get("have").is_none(), "{:?}", again.params);
+        assert!(again.params.get("since").is_none(), "{:?}", again.params);
+    }
+
+    #[test]
+    fn one_board_scene_is_in_flight_and_a_change_meanwhile_asks_after_it() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let mut v = scene_with_findings(&[]);
+        v["token"] = json!("t1");
+        w.answer_for_test("board.scene", v);
+        w.sent_for_test();
+        w.note_for_test("project.changed", board_changed("r2"));
+        assert_eq!(scenes_sent(&mut w).len(), 1);
+        w.note_for_test("project.changed", board_changed("r3"));
+        assert!(scenes_sent(&mut w).is_empty(), "one in flight");
+        let mut v = scene_with_findings(&[]);
+        v["revision"] = json!("r2");
+        v["token"] = json!("t2");
+        w.answer_for_test("board.scene", v);
+        let r = scenes_sent(&mut w);
+        assert_eq!(r.len(), 1, "the change meanwhile asked after the answer");
+        assert_eq!(r[0].params["since"], "t2");
+        let mut v = scene_with_findings(&[]);
+        v["revision"] = json!("r3");
+        v["token"] = json!("t3");
+        w.answer_for_test("board.scene", v);
+        assert!(scenes_sent(&mut w).is_empty(), "nothing more was due");
+    }
+
+    #[test]
+    fn one_write_s_check_and_change_ask_one_board_scene() {
+        let checked = json!({"board": "board/b", "revision": "r2",
+            "delta": {"added": [], "removed": []}, "errors": 0, "warnings": 0, "waived": 0});
+        for checked_first in [true, false] {
+            let mut w = Window::for_test();
+            w.show_board("b");
+            let mut v = scene_with_findings(&[]);
+            v["token"] = json!("t1");
+            w.answer_for_test("board.scene", v);
+            w.sent_for_test();
+            if checked_first {
+                w.note_for_test("board.checked", checked.clone());
+                w.note_for_test("project.changed", board_changed("r2"));
+            } else {
+                w.note_for_test("project.changed", board_changed("r2"));
+                w.note_for_test("board.checked", checked.clone());
+            }
+            assert_eq!(
+                scenes_sent(&mut w).len(),
+                1,
+                "checked first: {checked_first}"
+            );
+            let mut v = scene_with_findings(&[]);
+            v["revision"] = json!("r2");
+            v["token"] = json!("t2");
+            w.answer_for_test("board.scene", v);
+            assert!(
+                scenes_sent(&mut w).is_empty(),
+                "nothing due after it, checked first: {checked_first}"
+            );
+            // A later check of the same revision (a waiver moved) asks.
+            w.note_for_test("board.checked", checked.clone());
+            assert_eq!(scenes_sent(&mut w).len(), 1);
+        }
     }
 }
