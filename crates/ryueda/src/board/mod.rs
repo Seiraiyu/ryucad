@@ -31,6 +31,8 @@ pub mod preset;
 pub mod presetcmd;
 pub mod render;
 pub mod route;
+pub mod routecmd;
+pub mod routeworld;
 pub mod rulecmd;
 pub mod rules;
 pub mod shapes;

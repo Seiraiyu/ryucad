@@ -32,10 +32,24 @@ pub struct Row {
     pub label: Option<String>,
     pub errors: u32,
     pub warnings: u32,
+    /// Effective status per regulation, in key order (design 1028).
+    pub compliance: Vec<(String, String)>,
+    /// The recorded unit cost as shown: `0.125 USD`, `≈` before a rounded
+    /// one.
+    pub unit_cost: Option<String>,
 }
 
 fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
+}
+
+/// `{amount, currency, rounded?}` as a person reads it: `0.125 USD`, or
+/// `≈0.333333333333 EUR` when rounded.
+pub fn unit_cost(u: &Value) -> Option<String> {
+    let amount = u["amount"].as_str()?;
+    let currency = u["currency"].as_str()?;
+    let approx = if u["rounded"] == true { "≈" } else { "" };
+    Some(format!("{approx}{amount} {currency}"))
 }
 
 impl Row {
@@ -51,6 +65,13 @@ impl Row {
             label: text(&v["label"]),
             errors: v["errors"].as_u64().unwrap_or(0) as u32,
             warnings: v["warnings"].as_u64().unwrap_or(0) as u32,
+            compliance: v["compliance"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, s)| Some((k.clone(), s.as_str()?.to_owned())))
+                .collect(),
+            unit_cost: unit_cost(&v["unit_cost"]),
         })
     }
 
@@ -88,6 +109,9 @@ pub struct Rows {
     want: (usize, usize),
     /// The last read failed: the tile greys what it holds.
     pub error: bool,
+    /// Some row read so far had a unit cost: the list draws its Cost
+    /// column from then on (it never comes and goes with a scroll).
+    pub priced: bool,
     /// When the rows shown last moved (a scroll).
     scrolled: Option<Instant>,
 }
@@ -175,6 +199,7 @@ impl Rows {
             .flatten()
             .filter_map(Row::read)
             .collect();
+        self.priced |= self.rows.iter().any(|r| r.unit_cost.is_some());
         self.held = Some((a.filter.clone(), a.revision.clone()));
     }
 
@@ -224,6 +249,7 @@ impl Rows {
             ("state", &a.filter.state),
             ("faults", &a.filter.faults),
             ("source", &a.filter.source),
+            ("compliance", &a.filter.compliance),
             ("sort", &a.filter.sort),
         ] {
             if let Some(v) = v.as_ref().filter(|v| !v.is_empty()) {
@@ -321,6 +347,7 @@ mod tests {
                 faults: Some("errors".into()),
                 sort: Some("number".into()),
                 source: Some("erp".into()),
+                compliance: Some("rohs:compliant".into()),
                 text: None,
             },
             revision: None,
@@ -331,9 +358,52 @@ mod tests {
         assert_eq!(
             p,
             json!({"class": "fastener", "state": "released", "faults": "errors",
-                   "source": "erp", "sort": "number", "offset": 0, "limit": 230})
+                   "source": "erp", "compliance": "rohs:compliant", "sort": "number", "offset": 0, "limit": 230})
         );
         assert!(ryuplm::proto::Request::from_rpc("item.list", Some(p)).is_ok());
+    }
+
+    #[test]
+    fn a_priced_row_keeps_the_cost_column() {
+        let mut r = Rows::default();
+        r.moved("rev-1");
+        r.view(0, 30);
+        let a = r.ask().unwrap();
+        r.answered(&a, &answer(&a, 10));
+        assert!(!r.priced, "nothing priced");
+        r.moved("rev-2");
+        let b = r.ask().unwrap();
+        let mut v = answer(&b, 10);
+        v["items"][3]["unit_cost"] = json!({"amount": "0.125", "currency": "USD"});
+        r.answered(&b, &v);
+        assert!(r.priced);
+        r.moved("rev-3");
+        let c = r.ask().unwrap();
+        r.answered(&c, &answer(&c, 10));
+        assert!(r.priced, "once seen, kept: no column coming and going");
+    }
+
+    #[test]
+    fn a_row_reads_its_compliance_and_unit_cost() {
+        let r = Row::read(
+            &json!({"id": "0000000000001", "number": "A-1", "unit": "each",
+            "state": "in_work", "errors": 0, "warnings": 0,
+            "compliance": {"reach": "unknown", "rohs": "compliant"},
+            "cost": {"amount": "1", "per": "3", "currency": "EUR"},
+            "unit_cost": {"amount": "0.333333333333", "currency": "EUR", "rounded": true}}),
+        )
+        .unwrap();
+        assert_eq!(
+            r.compliance,
+            [
+                ("reach".to_owned(), "unknown".to_owned()),
+                ("rohs".to_owned(), "compliant".to_owned())
+            ]
+        );
+        assert_eq!(r.unit_cost.as_deref(), Some("≈0.333333333333 EUR"));
+        let bare = Row::read(&json!({"id": "0000000000002", "number": "A-2"})).unwrap();
+        assert!(bare.compliance.is_empty());
+        assert_eq!(bare.unit_cost, None);
     }
 
     #[test]

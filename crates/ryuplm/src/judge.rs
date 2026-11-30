@@ -53,6 +53,7 @@ pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
         out.extend(crate::aml::judge(id, &item.aml).into_iter().map(err));
         out.extend(class(cat, id).into_iter().map(err));
         out.extend(crate::compliance::judge_item(cat, id).into_iter().map(err));
+        out.extend(crate::cost::judge_item(cat, id).into_iter().map(err));
     }
     out.extend(crate::links::judge(cat).into_iter().map(err));
     out.extend(crate::bom::judge(cat).into_iter().map(err));

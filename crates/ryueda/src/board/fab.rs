@@ -422,6 +422,29 @@ mod tests {
     }
 
     #[test]
+    fn an_arc_track_is_written_with_g02_or_g03() {
+        let (_d, p0, _) = crate::board::shapes::tests::placed();
+        let net = a_net(&p0);
+        let extra = vec![(
+            "boards/b/tracks/t1.json".to_owned(),
+            format!(
+                r#"{{"format":2,"kind":"ryueda.track","layer":"top","net":"{net}","path":{{"start":[1000000,1000000],"edges":[{{"type":"arc","mid":[2000000,2000000],"to":[3000000,1000000]}}]}},"width_nm":250000}}"#
+            ),
+        )];
+        let (_dir, p, id) = placed_with(&extra);
+        let s = build(&p, &p.boards[&id]).unwrap();
+        let files = layers("b", &s).unwrap();
+        let sw = ryu_gerber::Software {
+            vendor: "v".into(),
+            application: "a".into(),
+            version: "0".into(),
+        };
+        let text = ryu_gerber::gerber::write(&files[0].layer, &sw).unwrap();
+        assert!(text.contains("G02*") || text.contains("G03*"), "{text}");
+        assert!(text.contains("%TA.AperFunction,Conductor*%"), "{text}");
+    }
+
+    #[test]
     fn a_pours_fill_is_conductor_regions_of_its_net_without_holes() {
         let (_d, p0, id) = placed_with(&[]);
         let net = crate::board::shapes::tests::a_net(&p0);

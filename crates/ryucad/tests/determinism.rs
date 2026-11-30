@@ -4107,6 +4107,7 @@ fn pdm_section(golden: &mut Golden) {
             )
         };
         let rules = vec![ryupdm::approvals::Rule {
+            priority: vec![],
             parts: vec!["*".into()],
             count: 1,
             from: vec!["alice".into(), "bob".into()],
@@ -4122,6 +4123,7 @@ fn pdm_section(golden: &mut Golden) {
                 },
                 review: 2154874321,
                 via: vec![],
+                by_self: false,
             }],
             commit: commit.clone(),
             label: "B".into(),
@@ -4138,7 +4140,7 @@ fn pdm_section(golden: &mut Golden) {
                 repo: "acme/widgets".into(),
             }),
             record: format!("{}{}", hex40(&mut g), &hex40(&mut g)[..24]),
-            record_kind: ryupdm::record::Kind::Release,
+            record_kind: ryupdm::attest::RecordKind::Release,
             rules: rules.clone(),
             rules_at: hex40(&mut g),
             signed_at: "2026-11-02T09:20:11Z".into(),
@@ -4158,6 +4160,7 @@ fn pdm_section(golden: &mut Golden) {
             rules_at: &a.rules_at,
             keys: &keys,
             revoked: &Default::default(),
+            allow_self: false,
         };
         let mut u = a.clone();
         u.outcome = Outcome::Unapproved;
@@ -4190,6 +4193,7 @@ fn pdm_teams_section(golden: &mut Golden) {
     use ryupdm::attest::*;
     let mut s = golden.section("pdm_teams");
     let rules = vec![ryupdm::approvals::Rule {
+        priority: vec![],
         parts: vec!["*".into()],
         count: 2,
         from: vec!["@acme/quality".into(), "dave".into()],
@@ -4203,6 +4207,7 @@ fn pdm_teams_section(golden: &mut Golden) {
         },
         review: id * 10,
         via: via.iter().map(|t| (*t).to_owned()).collect(),
+        by_self: false,
     };
     let a = Attestation {
         approvals: vec![
@@ -4224,7 +4229,7 @@ fn pdm_teams_section(golden: &mut Golden) {
             repo: "acme/widgets".into(),
         }),
         record: "3".repeat(64),
-        record_kind: ryupdm::record::Kind::Release,
+        record_kind: ryupdm::attest::RecordKind::Release,
         rules: rules.clone(),
         rules_at: "4".repeat(40),
         signed_at: "2026-11-12T09:20:11Z".into(),
@@ -4249,6 +4254,7 @@ fn pdm_teams_section(golden: &mut Golden) {
                 rules_at: &a.rules_at,
                 keys: &keys,
                 revoked,
+                allow_self: false,
             },
         );
         match &v {
@@ -4263,7 +4269,9 @@ fn pdm_teams_section(golden: &mut Golden) {
     let mut old = a.clone();
     old.signed_at = "2020-01-01T00:00:00Z".into();
     let mut v3 = ryucad::doc::canonical::parse(&a.canonical()).unwrap();
-    v3["format"] = serde_json::json!(3);
+    // A format newer than this build reads (3 is an ECO's since ryuplm
+    // 4.B).
+    v3["format"] = serde_json::json!(4);
     let text3 = ryucad::doc::canonical::to_string(&v3);
     let mut signed3 = DOMAIN.to_vec();
     signed3.extend_from_slice(text3.as_bytes());

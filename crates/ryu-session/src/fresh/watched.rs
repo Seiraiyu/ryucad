@@ -2,7 +2,7 @@
 //! every product's session makes before a request (ryucad 34, design
 //! 1022), lifted from ryucad's and ryueda's sessions.
 
-use super::{Changes, Stamps, Watch, WatchStats};
+use super::{Changes, Files, Stamps, Watch, WatchStats};
 use ryu_doc::error::{Error, Result};
 use ryu_doc::source::relative;
 use std::collections::BTreeSet;
@@ -27,6 +27,12 @@ pub trait Tracked {
     /// [`no_watch_var`].
     const NAME: &'static str;
 
+    /// The files directly in the root that [`Tracked::listed`] reads
+    /// through a link, as `fs::metadata` does (ryuplm's manifest and
+    /// `.gitattributes`, ryudfm's): [`Tracked::listed_at`] gives these
+    /// through theirs. None by default.
+    const ROOT_FILES: &'static [&'static str] = &[];
+
     /// Every tracked file under `root`, with its metadata: what a full
     /// check lists.
     fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>>;
@@ -40,12 +46,22 @@ pub trait Tracked {
     /// drops only a full check sees.
     fn keep(rel: &str) -> bool;
 
-    /// The tracked files at or under `rel`: the file itself when
+    /// The tracked files at or under `rel`: a [`Tracked::ROOT_FILES`]
+    /// file through its link, else the file itself when
     /// [`Tracked::tracks`] takes it, or the files under the folder it
     /// names that `tracks` takes, walking only folders [`Tracked::keep`]
-    /// takes: [`walk_at`]. A product whose listing follows a link (ryuplm's
-    /// root files) says so here.
+    /// takes: [`walk_at`]. A product with a structured walk (ryucad's
+    /// parts) or one that follows links everywhere (ryueda's) gives its
+    /// own.
     fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+        if Self::ROOT_FILES.contains(&rel) {
+            let path = path_of(root, rel);
+            return Ok(fs::metadata(&path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| vec![(path, m)])
+                .unwrap_or_default());
+        }
         walk_at::<Self>(root, rel)
     }
 }
@@ -233,6 +249,35 @@ impl Fresh {
         })
     }
 
+    /// A session over `files` under `root`, which never change on disk (a
+    /// Git revision's), unwatched: [`Stamps::frozen`]'s stamps, nothing
+    /// read. With no files, a session over a folder that holds no project
+    /// yet (ryucad's open of a folder with no manifest).
+    pub fn frozen(root: &Path, files: Files) -> Fresh {
+        Fresh {
+            root: root.to_path_buf(),
+            stamps: Stamps::frozen(root, files),
+            watching: None,
+        }
+    }
+
+    /// The stamps become `files`' bytes, as [`Fresh::frozen`]'s, the watch
+    /// and its counts kept: a session whose writes are captured rather
+    /// than written (ryucad's capture sink).
+    pub fn freeze(&mut self, files: Files) {
+        self.stamps = Stamps::frozen(&self.root, files);
+    }
+
+    /// Checks every file, whatever events said, counting nothing: after a
+    /// product had another tool write its folder (ryucad's `branch.switch`
+    /// through Git) before any event came. Returns what changed, sorted.
+    pub fn check_all<T: Tracked>(&mut self) -> Result<Vec<(String, &'static str)>> {
+        // Every file is read anyway: drop what this process noted.
+        let _ = ryu_doc::source::take_written(std::slice::from_ref(&self.root));
+        let listed = T::listed(&self.root)?;
+        self.stamps.scan(&self.root, listed)
+    }
+
     /// The files as last read.
     pub fn stamps(&self) -> &Stamps {
         &self.stamps
@@ -348,6 +393,30 @@ impl Fresh {
             }
         }
         Ok(changes)
+    }
+
+    /// Takes in the files at `written` (relative, with `/`: files or
+    /// folders) that the session just wrote itself. Watched, only those
+    /// are checked, and anything else that changed meanwhile is named by
+    /// its events at the next [`Fresh::check`]; unwatched, or while
+    /// `outside`, every file is. Counts nothing. Returns what changed,
+    /// sorted (ryueda's `adopt`, moved).
+    pub fn adopt<T: Tracked>(
+        &mut self,
+        written: &[String],
+        outside: bool,
+    ) -> Result<Vec<(String, &'static str)>> {
+        let watched = matches!(&self.watching, Some(Watching { watch: Ok(_), .. }));
+        if outside || !watched {
+            let listed = T::listed(&self.root)?;
+            return self.stamps.scan(&self.root, listed);
+        }
+        let mut files = Vec::new();
+        for w in written {
+            files.extend(T::listed_at(&self.root, w)?);
+        }
+        let under: Vec<PathBuf> = written.iter().map(|w| path_of(&self.root, w)).collect();
+        self.stamps.scan_under(&self.root, files, &under)
     }
 }
 
@@ -467,6 +536,50 @@ mod tests {
         );
     }
 
+    /// The toy, its `m.json` read through a link as its listing reads it
+    /// (Unix only: the test that uses it makes a symlink).
+    #[cfg(unix)]
+    struct Linked;
+
+    #[cfg(unix)]
+    impl Tracked for Linked {
+        const NAME: &'static str = "linked";
+        const ROOT_FILES: &'static [&'static str] = &["m.json"];
+        fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+            Toy::listed(root)
+        }
+        fn tracks(rel: &str) -> bool {
+            Toy::tracks(rel)
+        }
+        fn keep(rel: &str) -> bool {
+            Toy::keep(rel)
+        }
+    }
+
+    /// A root file named in `ROOT_FILES` is given through its link, so the
+    /// listing and `listed_at` agree (#1177's review, for every product).
+    #[cfg(unix)]
+    #[test]
+    fn a_root_file_is_read_through_its_link() {
+        let (d, root, _) = project();
+        fs::remove_file(root.join("m.json")).unwrap();
+        fs::write(d.path().join("elsewhere.json"), "m").unwrap();
+        std::os::unix::fs::symlink(d.path().join("elsewhere.json"), root.join("m.json")).unwrap();
+        assert_eq!(
+            disagreements::<Linked>(&root).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            rels(&root, Linked::listed_at(&root, "m.json").unwrap()),
+            ["m.json"]
+        );
+        // Gone, or a folder: nothing.
+        fs::remove_file(root.join("m.json")).unwrap();
+        assert!(Linked::listed_at(&root, "m.json").unwrap().is_empty());
+        fs::create_dir(root.join("m.json")).unwrap();
+        assert!(Linked::listed_at(&root, "m.json").unwrap().is_empty());
+    }
+
     #[test]
     fn a_listing_that_disagrees_is_named() {
         let (_d, root, _) = project();
@@ -574,6 +687,94 @@ mod tests {
             s["last_full"],
             json!("the time came to check every file"),
             "{s}"
+        );
+    }
+
+    #[test]
+    fn a_frozen_session_holds_its_files_and_reads_none() {
+        use std::sync::Arc;
+        let (_d, root, _) = project();
+        let then: crate::fresh::Files = [("a/x.json".to_owned(), Arc::<[u8]>::from(&b"then"[..]))]
+            .into_iter()
+            .collect();
+        let mut f = Fresh::frozen(&root, then.clone());
+        assert_eq!(*f.stamps().snapshot(), then);
+        assert_eq!(
+            f.stamps().bytes(&root.join("a").join("x.json")),
+            Some(&b"then"[..])
+        );
+        assert!(f.status().is_none());
+        // Frozen again over other bytes: the bytes replaced, the watch kept.
+        f.set_watch::<Toy>(Err("off for the test".into()), crate::fresh::RESCAN);
+        let now: crate::fresh::Files = [("m.json".to_owned(), Arc::<[u8]>::from(&b"now"[..]))]
+            .into_iter()
+            .collect();
+        f.freeze(now.clone());
+        assert_eq!(*f.stamps().snapshot(), now);
+        assert_eq!(
+            f.status().unwrap()["unavailable"],
+            json!("off for the test")
+        );
+    }
+
+    #[test]
+    fn check_all_checks_every_file_whatever_events_said() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Blind>(&root).unwrap();
+        f.watch::<Blind>(&marks, std::time::Duration::from_secs(3600));
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        // Blind's events are all dropped: a narrowed check misses the
+        // write, a forced full one doesn't.
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        assert_eq!(
+            f.check_all::<Blind>().unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        // Counted as neither: only the watch's own checks are.
+        let s = f.status().unwrap();
+        assert_eq!(s["full_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(1), "{s}");
+    }
+
+    #[test]
+    fn adopt_checks_only_what_was_written_when_watched() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        fs::write(root.join("m.json"), "mm").unwrap();
+        assert_eq!(
+            f.adopt::<Toy>(&["a/x.json".to_owned()], false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        // The other write is the next check's, named by its event.
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("m.json".to_owned(), "modified")]
+        );
+        // A folder written: the files under it.
+        fs::write(root.join("a/d/z.json"), "z").unwrap();
+        assert_eq!(
+            f.adopt::<Toy>(&["a/d".to_owned()], false).unwrap(),
+            [("a/d/z.json".to_owned(), "created")]
+        );
+        // While outside: every file.
+        fs::write(root.join("a/d/y.json"), "yy").unwrap();
+        assert_eq!(
+            f.adopt::<Toy>(&[], true).unwrap(),
+            [("a/d/y.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["full_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(1), "{s}");
+        // Unwatched: every file.
+        let mut g = Fresh::open::<Toy>(&root).unwrap();
+        fs::write(root.join("a/x.json"), "xxx").unwrap();
+        assert_eq!(
+            g.adopt::<Toy>(&[], false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
         );
     }
 

@@ -226,7 +226,7 @@ pub fn configure(session: &mut Session, change: Change, expected: Option<&str>) 
         c.approvals = match a {
             Value::Bool(false) => None,
             v => {
-                let a = ryupdm::approvals::Approvals::from_json(v, "/approvals")?;
+                let a = ryupdm::approvals::Approvals::from_json_in(v, "/approvals", NAME)?;
                 // Teams are the repository owner's: refused here where the
                 // clone's origin says who that is, and by the service always.
                 if let Some((owner, _)) = crate::git::Repo::open(session.root())

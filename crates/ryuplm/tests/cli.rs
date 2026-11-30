@@ -385,6 +385,8 @@ fn every_protocol_method_has_a_command() {
         ("settings.edit", &["settings", "edit"]),
         ("compliance.declare", &["compliance", "declare"]),
         ("compliance.clear", &["compliance", "clear"]),
+        ("cost.set", &["cost", "set"]),
+        ("cost.clear", &["cost", "clear"]),
         ("compliance.show", &["compliance", "show"]),
         ("compliance.list", &["compliance", "list"]),
         ("compliance.diff", &["compliance", "diff"]),
@@ -1069,7 +1071,12 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         let app = p.run.with_file_name("fake-app");
         fs::write(
             &app,
-            format!("#!/bin/sh\necho \"$1\" > '{}'\n", said.display()),
+            // Written aside and renamed in, so a reader never sees it empty:
+            // `>` creates the file before echo fills it (#1227).
+            format!(
+                "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+                said.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1080,11 +1087,17 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         let (code, v) = parse(cmd.output().unwrap(), &p.direct);
         assert_eq!((code, &v["result"]["opened"]), (0, &json!("new")), "{v}");
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !said.exists() {
-            assert!(std::time::Instant::now() < end, "the app never ran");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let dir = fs::read_to_string(&said).unwrap();
+        // The shell creates the file before `echo` writes to it: wait for
+        // the whole line, not just the file.
+        let dir = loop {
+            match fs::read_to_string(&said) {
+                Ok(t) if t.ends_with('\n') => break t,
+                _ => {
+                    assert!(std::time::Instant::now() < end, "the app never ran");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        };
         assert_eq!(Path::new(dir.trim()), p.direct.join("p"));
     }
 }
@@ -1213,6 +1226,80 @@ fn compliance_from_the_cli() {
         v["result"]["compliance"]["rohs"]["effective"], "exempt",
         "{v}"
     );
+}
+
+#[test]
+fn costs_from_the_cli() {
+    let p = Pair::project();
+    p.ok(&["item", "create", "KIT-1"]);
+    p.ok(&["item", "create", "SUB-1"]);
+    p.ok(&["item", "create", "SCREW-1"]);
+    p.ok(&["bom", "add", "KIT-1", "SUB-1", "2"]);
+    p.ok(&["bom", "add", "SUB-1", "SCREW-1", "3"]);
+    // No currency anywhere: refused.
+    p.fails(
+        &["cost", "set", "SCREW-1", "--amount", "12.50"],
+        "cost_currency_missing",
+        1,
+    );
+    let s = p.ok(&["settings", "edit", "--currency", "USD"]);
+    assert_eq!(s["catalogue"]["cost"]["currency"], "USD");
+    let v = p.ok(&[
+        "cost",
+        "set",
+        "SCREW-1",
+        "--amount",
+        "12.50",
+        "--per",
+        "100",
+        "--as-of",
+        "2026-11-01",
+        "--source",
+        "Quote Q-2291",
+    ]);
+    assert_eq!(
+        v["items"][0]["unit_cost"],
+        json!({"amount": "0.125", "currency": "USD"})
+    );
+    p.fails(
+        &["cost", "set", "SCREW-1", "--amount", "1,000"],
+        "invalid_param",
+        1,
+    );
+    let shown = p.ok(&["item", "show", "SCREW-1"]);
+    assert_eq!(shown["unit_cost"]["amount"], "0.125");
+    let one = p.ok(&["bom", "show", "KIT-1", "--cost"]);
+    assert_eq!(one["lines"][0]["no_cost"], "unrecorded");
+    let rolled = p.ok(&["bom", "show", "KIT-1", "--rolled"]);
+    assert_eq!(rolled["lines"][0]["extended"], "0.75");
+    assert_eq!(rolled["sum"]["currencies"], json!({"USD": "0.75"}));
+    assert_eq!(rolled["basis"], "recorded material");
+    let list = p.ok(&["item", "list", "--sort", "cost"]);
+    assert_eq!(list["items"][0]["number"], "SCREW-1");
+    // Removing the currency while SCREW-1 relies on it: refused.
+    p.fails(
+        &["settings", "edit", "--currency", "none"],
+        "cost_currency_missing",
+        1,
+    );
+    // Several items, then clear one.
+    let two = p.ok(&[
+        "cost",
+        "set",
+        "KIT-1",
+        "SUB-1",
+        "--amount",
+        "1",
+        "--currency",
+        "EUR",
+    ]);
+    assert_eq!(two["items"].as_array().unwrap().len(), 2);
+    p.ok(&["cost", "clear", "KIT-1"]);
+    // Undo needs the daemon: there only.
+    let (code, v) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = p.run_in(&p.daemon, &["item", "show", "KIT-1"]);
+    assert_eq!(v["result"]["item"]["cost"]["amount"], "1", "{v}");
 }
 
 /// A daemon's session watches its catalogue (ryucad 34.A, #1018): after

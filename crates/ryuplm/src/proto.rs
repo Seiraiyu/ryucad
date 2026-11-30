@@ -98,7 +98,9 @@ pub enum Request {
         /// in the same pass (the window's Navigator).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         counts: bool,
-        /// `id` (the default), `number`, `name` or `class`.
+        /// `id` (the default), `number`, `name`, `class`, `cost` (by
+        /// currency, then unit cost; none last) or `compliance` (worst
+        /// first, by regulation in order).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sort: Option<String>,
         /// Rows skipped before the first returned.
@@ -454,6 +456,14 @@ pub enum Request {
         /// and `pdm.dependents`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         within: Vec<String>,
+        /// Each line's unit and extended cost, and the sum per currency
+        /// (design 1028).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cost: bool,
+        /// Costs rolled: a child with lines and no recorded cost costed by
+        /// its own BOM's sum, at every depth. Implies `cost`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rolled: bool,
     },
     #[serde(rename = "bom.diff")]
     BomDiff {
@@ -465,6 +475,10 @@ pub enum Request {
         to: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         within: Vec<String>,
+        /// Each changed line's extended cost before and after, and each
+        /// item's sum (design 1028).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cost: bool,
     },
     #[serde(rename = "bom.where_used")]
     BomWhereUsed {
@@ -611,6 +625,27 @@ pub enum Request {
         regulation: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         aml: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "cost.set")]
+    CostSet {
+        items: Vec<String>,
+        amount: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        currency: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "cost.clear")]
+    CostClear {
+        items: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -865,6 +900,8 @@ impl Request {
                 | Request::SettingsEdit { .. }
                 | Request::ComplianceDeclare { .. }
                 | Request::ComplianceClear { .. }
+                | Request::CostSet { .. }
+                | Request::CostClear { .. }
                 | Request::ImportGuess { .. }
                 | Request::ImportRun { .. }
                 | Request::ReleasePropose { .. }

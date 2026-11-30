@@ -12,6 +12,7 @@ pub mod index;
 pub mod layout;
 pub mod measure;
 pub mod netlist;
+pub mod overlay;
 pub mod poly;
 pub mod surd;
 pub mod tree;

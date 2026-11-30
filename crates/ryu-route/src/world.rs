@@ -1,0 +1,232 @@
+//! What the router sees (design 1036): items by key, each with its net,
+//! layer, body and whether it may move; and the caller's clearances, as
+//! its DRC resolves them.
+
+use ryu_board::geom::{Edge, Nm, Point};
+use ryu_copper::measure::Body;
+
+/// A stroke of `edges` with a round pen of `w`, as a body.
+pub fn stroke_body(edges: &[Edge], w: Nm) -> Body {
+    let shape = ryu_board::shape::Shape {
+        parts: vec![ryu_board::shape::Part {
+            polarity: ryu_board::model::Polarity::Positive,
+            piece: ryu_board::shape::Piece::Stroke(ryu_board::geom::Stroke {
+                path: edges.to_vec(),
+                pen: ryu_board::geom::Pen::Round(w),
+            }),
+        }],
+        ..ryu_board::shape::Shape::default()
+    };
+    Body::of_shape(&shape, &Default::default())
+}
+
+/// Something a shove may move (design 1036): another net's unlocked
+/// track or via, as one object across its layers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Movable<K> {
+    /// A track: its corner points (an arc corner stands for the corner
+    /// its tangents make) and width; `radius` > 0 rounds every corner
+    /// again when it is drawn.
+    Track {
+        key: K,
+        net: u32,
+        layer: usize,
+        pts: Vec<Point>,
+        width: Nm,
+        radius: Nm,
+    },
+    /// A via: its centre, sizes and span (first and last layer).
+    Via {
+        key: K,
+        net: u32,
+        at: Point,
+        diameter: Nm,
+        drill: Nm,
+        span: (usize, usize),
+    },
+}
+
+impl<K> Movable<K> {
+    pub fn key(&self) -> &K {
+        match self {
+            Movable::Track { key, .. } | Movable::Via { key, .. } => key,
+        }
+    }
+
+    pub fn net(&self) -> u32 {
+        match self {
+            Movable::Track { net, .. } | Movable::Via { net, .. } => *net,
+        }
+    }
+
+    /// Its ends: a track's two, a via's centre.
+    pub fn ends(&self) -> Vec<Point> {
+        match self {
+            Movable::Track { pts, .. } => {
+                vec![pts[0], *pts.last().expect("a track has points")]
+            }
+            Movable::Via { at, .. } => vec![*at],
+        }
+    }
+
+    /// A track's edges as drawn: lines, or arcs at its corners.
+    pub fn edges(&self) -> Vec<Edge> {
+        match self {
+            Movable::Track { pts, radius, .. } if *radius > 0 => {
+                crate::corner::edges(pts[0], &crate::corner::rounded_ops(pts, *radius))
+            }
+            Movable::Track { pts, .. } => crate::corner::edges(pts[0], &crate::corner::lines(pts)),
+            Movable::Via { .. } => Vec::new(),
+        }
+    }
+
+    /// Its body on `layer`, if it is on it.
+    pub fn body(&self, layer: usize) -> Option<Body> {
+        match self {
+            Movable::Track {
+                layer: l, width, ..
+            } => (*l == layer).then(|| stroke_body(&self.edges(), *width)),
+            Movable::Via {
+                at, diameter, span, ..
+            } => (span.0..=span.1)
+                .contains(&layer)
+                .then(|| Body::stroke(*at, *at, *diameter)),
+        }
+    }
+}
+
+/// What is being placed: a track's stroke or a via's disc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placing {
+    Track,
+    Via,
+}
+
+/// What an item keeps out (#1231): copper of every kind, or only tracks
+/// or only vias (a keepout that keeps one but not the other).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Blocks {
+    #[default]
+    All,
+    Tracks,
+    Vias,
+}
+
+impl Blocks {
+    /// Whether it stops copper of kind `what`.
+    pub fn stops(self, what: Placing) -> bool {
+        match self {
+            Blocks::All => true,
+            Blocks::Tracks => what == Placing::Track,
+            Blocks::Vias => what == Placing::Via,
+        }
+    }
+}
+
+/// One piece of the board on one layer.
+#[derive(Clone, Debug)]
+pub struct Item<K> {
+    pub key: K,
+    /// The net it carries, if any (a keepout or the outline has none).
+    pub net: Option<u32>,
+    pub layer: usize,
+    pub body: Body,
+    /// Never moved: pads, holes, keepouts, the outline, locked items, and
+    /// every other-net item in walkaround mode.
+    pub fixed: bool,
+    /// What it keeps out; copper keeps out everything.
+    pub blocks: Blocks,
+}
+
+/// The caller's rules.
+pub trait Clearances<K> {
+    /// What copper of `net` on `layer` must keep from `other`: the pair's
+    /// clearance, a hole's clearance, the edge clearance; 0 for an item
+    /// that must not be touched at all (a keepout).
+    fn need(&self, net: u32, other: &Item<K>, layer: usize) -> Nm;
+    /// The largest `need` any item can ask: how far a query must reach.
+    fn reach(&self) -> Nm;
+}
+
+/// The items near a body: the caller's index, usually through an overlay.
+pub trait Obstacles<K> {
+    /// Items on `layer` within `d` of `body`, sorted by key.
+    fn near(&self, layer: usize, body: &Body, d: Nm) -> Vec<Item<K>>;
+
+    /// The movable object the item `key` belongs to, as it is now; `None`
+    /// for a fixed item. The default: nothing moves.
+    fn movable(&self, _key: &K) -> Option<Movable<K>> {
+        None
+    }
+
+    /// Movable tracks of `net` on a layer of `span` with an end at `at`:
+    /// what follows a via moved from `at`.
+    fn attached(&self, _net: u32, _at: Point, _span: (usize, usize)) -> Vec<Movable<K>> {
+        Vec::new()
+    }
+
+    /// The items `m` has where it is: the world's own keys for them (a
+    /// via's disc and drill on each layer), so a trial can hide the old
+    /// ones and add the new.
+    fn items_of(&self, m: &Movable<K>) -> Vec<Item<K>>
+    where
+        K: Clone,
+    {
+        let layers: Vec<usize> = match m {
+            Movable::Track { layer, .. } => vec![*layer],
+            Movable::Via { span, .. } => (span.0..=span.1).collect(),
+        };
+        layers
+            .into_iter()
+            .filter_map(|l| {
+                Some(Item {
+                    key: m.key().clone(),
+                    net: Some(m.net()),
+                    layer: l,
+                    body: m.body(l)?,
+                    fixed: false,
+                    blocks: Blocks::All,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_movables_items_are_its_bodies_on_its_layers() {
+        struct Empty;
+        impl Obstacles<u32> for Empty {
+            fn near(&self, _: usize, _: &Body, _: Nm) -> Vec<Item<u32>> {
+                Vec::new()
+            }
+        }
+        let v = Movable::Via {
+            key: 7,
+            net: 2,
+            at: Point::new(0, 0),
+            diameter: 600_000,
+            drill: 300_000,
+            span: (0, 3),
+        };
+        let items = Empty.items_of(&v);
+        assert_eq!(
+            items.iter().map(|i| i.layer).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        assert!(items.iter().all(|i| !i.fixed && i.net == Some(2)));
+        let t = Movable::Track {
+            key: 8,
+            net: 2,
+            layer: 1,
+            pts: vec![Point::new(0, 0), Point::new(1_000_000, 0)],
+            width: 200_000,
+            radius: 0,
+        };
+        assert_eq!(Empty.items_of(&t).len(), 1);
+        assert_eq!(t.ends(), [Point::new(0, 0), Point::new(1_000_000, 0)]);
+    }
+}

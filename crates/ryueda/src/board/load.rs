@@ -468,13 +468,11 @@ fn track_faults(t: &Track) -> Vec<Fault> {
     if t.width_nm <= 0 {
         out.push(invalid("a track's width is positive", "/width_nm"));
     }
-    if t.points.iter().any(out_of_range) {
-        out.push(range("/points"));
-    } else if t.points.len() < 2 || t.points.iter().all(|p| *p == t.points[0]) {
-        out.push(invalid(
-            "a track has two or more distinct points",
-            "/points",
-        ));
+    let pointer = if t.path.is_some() { "/path" } else { "/points" };
+    if t.all_points().iter().any(out_of_range) {
+        out.push(range(pointer));
+    } else if let Err((msg, pointer)) = t.edges() {
+        out.push(invalid(msg, pointer));
     }
     out
 }

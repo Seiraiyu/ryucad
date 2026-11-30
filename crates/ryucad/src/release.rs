@@ -1677,6 +1677,7 @@ pub(crate) mod tests {
         let v = crate::doc::canonical::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
         let record = Record::from_json(&v, kind).unwrap();
         let rules = vec![ryupdm::approvals::Rule {
+            priority: vec![],
             parts: vec!["*".into()],
             count: 1,
             from: vec!["alice".into(), "bob".into()],
@@ -1692,6 +1693,7 @@ pub(crate) mod tests {
                     },
                     review: 1,
                     via: vec![],
+                    by_self: false,
                 }]
             } else {
                 vec![]
@@ -1722,7 +1724,7 @@ pub(crate) mod tests {
                 repo: "acme/widgets".into(),
             }),
             record: blake3::hash(&bytes).to_hex().to_string(),
-            record_kind: kind,
+            record_kind: kind.into(),
             rules,
             rules_at: rev(root, &format!("{commit}^")),
             signed_at: "2026-11-02T09:20:11Z".into(),

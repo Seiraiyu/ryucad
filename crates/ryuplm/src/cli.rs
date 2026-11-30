@@ -103,6 +103,10 @@ enum Command {
     /// declares): declare, clear, show, list and diff.
     #[command(subcommand)]
     Compliance(ComplianceCmd),
+    /// Recorded costs: one per item, exact, in a currency, per a number of
+    /// its units.
+    #[command(subcommand)]
+    Cost(CostCmd),
     /// Every finding: file faults, AML, classes, properties, numbers, releases.
     Check {
         /// Also compare numbers with the catalogues under this folder.
@@ -308,7 +312,10 @@ enum ViewCmd {
         /// An import mapping's name.
         #[arg(long)]
         source: Option<String>,
-        /// id, number, name or class.
+        /// REG or REG:STATUS: items by their effective compliance status.
+        #[arg(long)]
+        compliance: Option<String>,
+        /// id, number, name, class, cost or compliance (worst first).
         #[arg(long)]
         sort: Option<String>,
     },
@@ -475,6 +482,13 @@ enum BomCmd {
         rev: Option<String>,
         #[arg(long)]
         depth: Option<usize>,
+        /// Each line's unit and extended cost, and the sum per currency.
+        #[arg(long)]
+        cost: bool,
+        /// Cost a child with lines and no recorded cost by its own BOM's
+        /// sum, at every depth (implies --cost).
+        #[arg(long)]
+        rolled: bool,
         /// Also look for representations under this folder.
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
@@ -487,6 +501,9 @@ enum BomCmd {
         from: Option<String>,
         #[arg(long, value_name = "REV")]
         to: Option<String>,
+        /// Extended costs and sums before and after.
+        #[arg(long)]
+        cost: bool,
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
@@ -786,7 +803,8 @@ enum ItemCmd {
         /// Also count every item by class, state, findings and import.
         #[arg(long)]
         counts: bool,
-        /// id (the default), number, name or class.
+        /// id (the default), number, name, class, cost (by currency, then
+        /// unit cost; none last) or compliance (worst first).
         #[arg(long)]
         sort: Option<String>,
         #[arg(long)]
@@ -1046,6 +1064,15 @@ enum SettingsCmd {
         /// Whether a change to a released part needs an ECO.
         #[arg(long, value_name = "true|false")]
         eco_required: Option<bool>,
+        /// Who must approve releases and ECOs, as ryupdm.json holds it:
+        /// '{"rules":[{"count":1,"from":["alice"],"parts":["*"],"priority":["*"]}],"self":true}'.
+        /// A rule with "priority" judges ECOs of those priorities, one without
+        /// judges releases.
+        #[arg(long, value_name = "JSON", conflicts_with = "no_approvals")]
+        approvals: Option<String>,
+        /// Remove the approval rules.
+        #[arg(long)]
+        no_approvals: bool,
         /// Set or edit (or with --remove remove) a regulation the catalogue
         /// tracks; a new one needs --title.
         #[arg(long)]
@@ -1070,6 +1097,10 @@ enum SettingsCmd {
         /// How early check warns of expiring evidence, 1 to 365 days.
         #[arg(long)]
         compliance_warn_days: Option<u32>,
+        /// The currency costs take when they name none: three capitals, or
+        /// none to remove it.
+        #[arg(long)]
+        currency: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1169,6 +1200,38 @@ enum ComplianceCmd {
 }
 
 #[derive(Subcommand)]
+enum CostCmd {
+    /// Record a cost on each ITEM, replacing what was recorded.
+    Set {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+        /// A non-negative decimal: 12.50, 0.0125.
+        #[arg(long)]
+        amount: String,
+        /// Three capitals: the catalogue's currency when not given.
+        #[arg(long)]
+        currency: Option<String>,
+        /// How many of the item's units the amount buys: 1 when not given.
+        #[arg(long)]
+        per: Option<String>,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
+        /// Where it came from: a quote, a standard cost.
+        #[arg(long)]
+        source: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove each ITEM's recorded cost.
+    Clear {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum ReleaseCmd {
     Propose {
         items: Vec<String>,
@@ -1254,6 +1317,33 @@ enum ReviewCmd {
     /// What the release records the pull request proposes still need,
     /// and what blocks them.
     Approvals { pr: Option<u64> },
+    /// An ECO as the service has it, or a pull request's ECOs: their
+    /// rules, approvals, who is still needed and what blocks them.
+    Eco {
+        /// An ECO of this catalogue (ID or number), or a pull request (the
+        /// branch's own by default).
+        target: Option<String>,
+    },
+    /// The ECOs the service has indexed: this repository's, or with --org
+    /// its organization's.
+    Changes {
+        /// draft, approved, implemented, rejected or cancelled.
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        org: bool,
+    },
+    /// Approve the pull request's ECOs as their proposer, where the
+    /// catalogue's approvals.self allows it. Everyone else approves with
+    /// GitHub's own review.
+    Approve {
+        pr: Option<u64>,
+        /// As the proposer (required: other approvals are GitHub reviews).
+        #[arg(long = "self")]
+        by_self: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1853,6 +1943,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             rev,
             depth,
             within,
+            cost,
+            rolled,
         }) => (
             root()?,
             Request::BomGet {
@@ -1860,6 +1952,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 rev: rev.clone(),
                 depth: *depth,
                 within: absolute(here, within),
+                cost: *cost || *rolled,
+                rolled: *rolled,
             },
         ),
         Command::Bom(BomCmd::Diff {
@@ -1867,6 +1961,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             from,
             to,
             within,
+            cost,
         }) => (
             root()?,
             Request::BomDiff {
@@ -1874,6 +1969,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 from: from.clone(),
                 to: to.clone(),
                 within: absolute(here, within),
+                cost: *cost,
             },
         ),
         Command::Bom(BomCmd::Add {
@@ -1951,6 +2047,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             remove,
             ledger,
             eco_required,
+            approvals,
+            no_approvals,
             regulation,
             title,
             classes,
@@ -1959,12 +2057,21 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             evidence,
             revising,
             compliance_warn_days,
+            currency,
             expect,
         }) => {
             let declaration = declaration
                 .as_deref()
                 .map(ryuplm::canonical::parse)
                 .transpose()?;
+            let approvals = if *no_approvals {
+                Some(Value::Bool(false))
+            } else {
+                approvals
+                    .as_deref()
+                    .map(ryuplm::canonical::parse)
+                    .transpose()?
+            };
             (
                 root()?,
                 Request::SettingsEdit {
@@ -1982,6 +2089,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         remove: *remove,
                         ledger: *ledger,
                         eco_required: *eco_required,
+                        approvals,
                         regulation: regulation.clone(),
                         regulation_title: title.clone(),
                         regulation_classes: classes
@@ -1992,6 +2100,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         regulation_evidence: *evidence,
                         regulation_revising: *revising,
                         compliance_warn_days: *compliance_warn_days,
+                        currency: currency.clone(),
                     },
                     expected_revision: exp(expect),
                 },
@@ -2090,6 +2199,33 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 items: items.clone(),
                 regulation: regulation.clone(),
                 aml: aml.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Cost(CostCmd::Set {
+            items,
+            amount,
+            currency,
+            per,
+            as_of,
+            source,
+            expect,
+        }) => (
+            root()?,
+            Request::CostSet {
+                items: items.clone(),
+                amount: amount.clone(),
+                currency: currency.clone(),
+                per: per.clone(),
+                as_of: as_of.clone(),
+                source: source.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Cost(CostCmd::Clear { items, expect }) => (
+            root()?,
+            Request::CostClear {
+                items: items.clone(),
                 expected_revision: exp(expect),
             },
         ),
@@ -2243,6 +2379,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                     state,
                     faults,
                     source,
+                    compliance,
                     sort,
                 }),
             ..
@@ -2253,6 +2390,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 state: state.clone(),
                 faults: faults.clone(),
                 source: source.clone(),
+                compliance: compliance.clone(),
                 sort: sort.clone(),
             };
             let list = (list != ryuplm::view::List::default()).then_some(list);
@@ -2385,6 +2523,23 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::WhereUsed {
             item, org: true, ..
         } => ryuplm::review::where_used_org(&find_root(&here)?, item),
+        Command::Review(ReviewCmd::Eco { target }) => {
+            ryuplm::review::eco(&here, find_root(&here).ok().as_deref(), target.as_deref())
+        }
+        Command::Review(ReviewCmd::Changes {
+            state,
+            priority,
+            org,
+        }) => ryuplm::review::changes(&here, state.as_deref(), priority.as_deref(), *org),
+        Command::Review(ReviewCmd::Approve { pr, by_self }) => {
+            if !*by_self {
+                return Err(Error::new(
+                    Code::Usage,
+                    "approve takes --self: other people approve with GitHub's own review",
+                ));
+            }
+            ryuplm::review::approve_self(&here, *pr)
+        }
         Command::Review(cmd) => {
             use ryu_review::Action;
             let action = match cmd {
@@ -2416,6 +2571,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 },
                 ReviewCmd::Update { pr } => Action::Update { pr: *pr },
                 ReviewCmd::Approvals { pr } => Action::Approvals { pr: *pr },
+                ReviewCmd::Eco { .. } | ReviewCmd::Changes { .. } | ReviewCmd::Approve { .. } => {
+                    unreachable!("answered above")
+                }
             };
             ryuplm::review::run(&here, action)
         }

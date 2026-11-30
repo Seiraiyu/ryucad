@@ -295,6 +295,9 @@ details! {
         key("text", Str, "The text asked for."),
         key("point", Str, "The point asked for."),
         key("track", Any, "The track asked for."),
+        key("via", Str, "The via asked for."),
+        key("anchor", Str, "The route anchor that named nothing."),
+        key("connection", Str, "The ratsnest connection asked for."),
         key("extends", Str, "The template it extends."),
         key("entry", Any, "The activity entry asked for."),
         key("participant", Str, "The participant asked for."),
@@ -617,6 +620,33 @@ details! {
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
     ],
+    RouteBlocked => [
+        key("by", Str, "What blocked the route, by its board reference."),
+        key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
+        key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
+        key("fix", Str, "What would let the route through."),
+    ],
+    RouteAmbiguous => [
+        key("by", Str, "The obstacle, by its board reference."),
+        key("sides", Arr, "The two equally short ways round it, as point lists."),
+        key("fix", Str, "What settles it."),
+    ],
+    RouteNoRoom => [
+        key("blocked_by", Str, "What blocked the nearest candidate."),
+        key("searched_nm", Num, "How far from the target was searched, in nanometres."),
+    ],
+    RouteCrosses => [
+        key("by", Str, "The track the new copper crosses, by its board reference."),
+        key("fix", Str, "What would resolve it."),
+    ],
+    RouteNetMismatch => [
+        key("anchor", Str, "The anchor."),
+        key("net", Str, "The route's net."),
+        key("anchor_net", Str, "The anchor's net."),
+    ],
+    BoardLayerEmpty => [
+        key("layer", Str, "The empty copper layer."),
+    ],
     PourThermalStarved => [
         key("spokes", Num, "The thermal spokes that reach the pad."),
     ],
@@ -763,6 +793,72 @@ details! {
         key("item", Str, "The item whose declaration it is."),
         key("regulation", Str, "The regulation, which asks for evidence."),
         key("source", Str, "Always `compliance`: the check source."),
+    ],
+    CostCurrencyMissing => [
+        key("item", Str, "The item whose cost names no currency."),
+        key("items", Arr, "Removing the currency: the items relying on it (the first 100)."),
+        key("count", Num, "Removing the currency: how many items rely on it."),
+    ],
+    EcoUnapproved => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The key that signed it."),
+        key("approvers", Arr, "Who approved, by login."),
+        key("missing", Arr, "Each rule not met, with how many more it needed."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationInvalid => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("clause", Str, "Why it doesn't hold."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationMissing => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "The tag looked for."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("fetch", Str, "The command that fetches ryupdm's tags."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationRevoked => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The revoked key."),
+        key("revoked", Str, "The day it was revoked."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationUnknown => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The key that signed it."),
+        key("format", Num, "Its format."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    // The service's self-approval refusals (ryuplm 4.B), mapped by
+    // ryu-review's `refusal`.
+    ReviewEcoNotAuthor => [
+        key("status", Num, "The HTTP status the service answered."),
+        key("service_code", Str, "The service's own code."),
+        key("service", Any, "The service's details."),
+    ],
+    ReviewSelfNotAllowed => [
+        key("status", Num, "The HTTP status the service answered."),
+        key("service_code", Str, "The service's own code."),
+        key("service", Any, "The service's details."),
     ],
 }
 
@@ -1271,6 +1367,14 @@ mod tests {
             Code::ComplianceEvidenceExpired,
             Code::ComplianceEvidenceExpiring,
             Code::ComplianceEvidenceMissing,
+            Code::CostCurrencyMissing,
+            Code::EcoUnapproved,
+            Code::EcoAttestationInvalid,
+            Code::EcoAttestationMissing,
+            Code::EcoAttestationRevoked,
+            Code::EcoAttestationUnknown,
+            Code::ReviewEcoNotAuthor,
+            Code::ReviewSelfNotAllowed,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

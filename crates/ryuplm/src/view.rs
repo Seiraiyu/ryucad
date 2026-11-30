@@ -35,6 +35,10 @@ pub struct List {
     /// An import mapping's name: items it made or updated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// `REG` or `REG:STATUS`: items by effective compliance status
+    /// (design 1028), as `item list --compliance` takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compliance: Option<String>,
     /// `id`, `number`, `name` or `class`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<String>,
@@ -102,7 +106,8 @@ pub fn shown_at(reference: &str) -> (Option<String>, Option<&'static str>) {
     match crate::refs::Ref::parse(reference) {
         Some(crate::refs::Ref::Item(i)) => (Some(i.to_string()), None),
         Some(crate::refs::Ref::Line(i, _)) => (Some(i.to_string()), Some("bom")),
-        None => (None, None),
+        // ECOs open in the window in plan 4.D.
+        Some(crate::refs::Ref::Eco(_) | crate::refs::Ref::Affected(..)) | None => (None, None),
     }
 }
 
@@ -132,6 +137,15 @@ mod tests {
         assert_eq!(p["tab"], "bom");
         assert_eq!(p["list"], json!({"sort": "number"}));
         assert_eq!(p["shown_by"], json!(dana));
+    }
+
+    #[test]
+    fn a_list_filters_by_compliance() {
+        let mut v = View::default();
+        v.list.compliance = Some("rohs:unknown".into());
+        assert_eq!(to_json(&v)["list"], json!({"compliance": "rohs:unknown"}));
+        let back: List = serde_json::from_value(json!({"compliance": "rohs"})).unwrap();
+        assert_eq!(back.compliance.as_deref(), Some("rohs"));
     }
 
     #[test]

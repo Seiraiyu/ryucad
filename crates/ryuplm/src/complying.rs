@@ -366,6 +366,16 @@ pub fn show(
         )
         .with("regulation", k));
     }
+    if cat.manifest.compliance.regulations.is_empty() {
+        // Nothing to roll up: no walk of every item (the window asks this
+        // whenever an item opens, regulations or not).
+        let item = &cat.items[&id];
+        return Ok(
+            json!({"schema": crate::OUTPUT_SCHEMA, "item": id, "number": item.number,
+            "as_of": day.as_str(), "regulations": [], "rev": rev.unwrap_or("working"),
+            "findings": []}),
+        );
+    }
     let mut reps = crate::bom::disk(session, within);
     let others = crate::numbers::others(session.root(), &crate::check::elsewhere(within));
     let world = crate::rollup::World::load(&cat, &others);
@@ -550,7 +560,7 @@ pub fn diff_of(
             if sa == sb {
                 continue;
             }
-            let through: Vec<String> = rb
+            let changed: Vec<crate::rollup::Key> = rb
                 .children_of(&(b.manifest.project.clone(), (*id).clone()))
                 .map(|kids| {
                     kids.iter()
@@ -558,7 +568,7 @@ pub fn diff_of(
                             Child::Item(ck) => {
                                 let was = ia.and_then(|i| ra.of_key(ck).map(|v| v[i].effective));
                                 let now = ib.and_then(|i| rb.of_key(ck).map(|v| v[i].effective));
-                                (was != now).then(|| ck.1.to_string())
+                                (was != now).then(|| ck.clone())
                             }
                             Child::Unknown(_) => None,
                         })
@@ -566,6 +576,18 @@ pub fn diff_of(
                         .collect()
                 })
                 .unwrap_or_default();
+            let through: Vec<String> = changed.iter().map(|ck| ck.1.to_string()).collect();
+            // Each with its number where this catalogue holds it (design
+            // 1028, The service: the PR summary names children by number).
+            let via: Vec<Value> = changed
+                .iter()
+                .map(|ck| {
+                    let number = (ck.0 == b.manifest.project)
+                        .then(|| b.items.get(&ck.1).map(|i| i.number.clone()))
+                        .flatten();
+                    json!({"item": ck.1, "number": number})
+                })
+                .collect();
             let number = b
                 .items
                 .get(*id)
@@ -573,7 +595,7 @@ pub fn diff_of(
                 .map(|i| i.number.clone());
             rows.push((k.clone(), sb, (*id).clone(), json!({
                 "item": id, "number": number, "regulation": k,
-                "from": sa.map(Status::as_str), "to": sb.map(Status::as_str), "through": through,
+                "from": sa.map(Status::as_str), "to": sb.map(Status::as_str), "through": through, "via": via,
             })));
         }
     }
@@ -784,6 +806,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn show_without_regulations_answers_none() {
+        let (_d, root) = catalogue();
+        crate::server::tests::create(&root, "A-1");
+        let v = ask(
+            &root,
+            Request::ComplianceShow {
+                item: "A-1".into(),
+                regulation: None,
+                rev: None,
+                as_of: Some("2026-06-15".into()),
+                within: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(v["regulations"], json!([]));
+        assert_eq!(
+            (v["number"].as_str(), v["as_of"].as_str()),
+            (Some("A-1"), Some("2026-06-15"))
+        );
+        assert_eq!(v["findings"], json!([]));
+    }
+
+    #[test]
     fn show_gives_the_paths_behind_a_status() {
         use crate::bom::tests::{id, line};
         use crate::rollup::tests::{item, world_of};
@@ -868,6 +913,46 @@ pub(crate) mod tests {
         assert_eq!(list(Some("not_compliant"))["total"], 1);
     }
 
+    /// ryuplm 7.D (review of #1232): a child in another catalogue is in
+    /// `via` by its ID, with no number: `diff_of` reads numbers only in
+    /// this catalogue.
+    #[test]
+    fn via_names_another_catalogues_child_without_a_number() {
+        use crate::bom::tests::line;
+        use crate::rollup::tests::{item, world_of};
+        let pid = crate::id::ProjectId::from_bytes([9; 16]);
+        let theirs = |s: Status| {
+            let dir = tempfile::tempdir().unwrap();
+            let (t, _) = world_of(vec![("0000000000007", item("T", Some(s)))]);
+            let tp = crate::testing::write_catalogue_with_project(dir.path(), &t, pid.clone());
+            (dir, tp)
+        };
+        let (da, tp) = theirs(Status::Compliant);
+        let (db, _) = theirs(Status::NotCompliant);
+        let mut kit = item("KIT", None);
+        kit.bom = vec![line(1, &format!("{tp}:0000000000007"), "1")];
+        let (a, _) = world_of(vec![("0000000000001", kit.clone())]);
+        let (b, _) = world_of(vec![("0000000000001", kit)]);
+        let at = crate::reps::At::Working;
+        let ra = crate::rollup::of(
+            &crate::rollup::World::load(&a, &[da.path().to_path_buf()]),
+            &mut crate::reps::Fixed::default(),
+            &at,
+        );
+        let rb = crate::rollup::of(
+            &crate::rollup::World::load(&b, &[db.path().to_path_buf()]),
+            &mut crate::reps::Fixed::default(),
+            &at,
+        );
+        let v = diff_of(&a, &ra, &b, &rb, None);
+        assert_eq!(
+            v["changes"],
+            json!([{"item": "0000000000001", "number": "KIT", "regulation": "rohs",
+                    "from": "compliant", "to": "not_compliant", "through": ["0000000000007"],
+                    "via": [{"item": "0000000000007", "number": null}]}])
+        );
+    }
+
     #[test]
     fn diff_names_status_changes_and_their_children() {
         use crate::bom::tests::{id, line};
@@ -896,8 +981,10 @@ pub(crate) mod tests {
         assert_eq!(
             v["changes"],
             json!([
-                {"item": "0000000000001", "number": "KIT", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": ["0000000000002"]},
-                {"item": "0000000000002", "number": "A", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": []},
+                {"item": "0000000000001", "number": "KIT", "regulation": "rohs", "from": "compliant", "to": "not_compliant",
+                 "through": ["0000000000002"], "via": [{"item": "0000000000002", "number": "A"}]},
+                {"item": "0000000000002", "number": "A", "regulation": "rohs", "from": "compliant", "to": "not_compliant",
+                 "through": [], "via": []},
             ])
         );
         let _ = id;

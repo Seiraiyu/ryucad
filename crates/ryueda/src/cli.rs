@@ -34,6 +34,15 @@ struct Cli {
     /// RYUEDA_PARTICIPANT); `agent` by default.
     #[arg(long = "as", global = true, value_name = "NAME")]
     as_name: Option<String>,
+    /// For a board write: judge and check it without writing it; the
+    /// answer is the write's, with `dry_run: true`, and nothing reaches
+    /// disk, undo or the activity log.
+    #[arg(long = "dry-run", global = true)]
+    dry_run: bool,
+    /// For a board write or `board drc`: counts of findings by code and
+    /// the first five added and removed, not every finding.
+    #[arg(long, global = true)]
+    brief: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -1905,10 +1914,88 @@ enum BoardCmd {
         #[command(flatten)]
         rev: Rev,
     },
-    /// Tracks: add, edit, delete.
+    /// Route a connection by intent (ryueda 8.A): legal or refused.
+    ///
+    /// The frame is the board's (x right, y up, millimetres unless a unit
+    /// is given). The route runs from --from to --to (or both ends of
+    /// --connection, from `board ratsnest`) on --layer, through each
+    /// --through waypoint, changing layer at each --via (X,Y, or near:REF
+    /// for the nearest legal place on the routing grid) onto its
+    /// --to-layer. Legs are an axis segment and a 45° one (--posture says
+    /// which first), or two axis segments (--corners 90), or straight
+    /// (--corners any); --corners arc rounds every corner with --radius
+    /// (three track widths by default). Width and via size come from the
+    /// rules unless given.
+    ///
+    /// --mode shove (the default) pushes other nets' unlocked tracks and
+    /// vias aside on the side they lie on (each written with the route
+    /// and answered in shoved), and goes round pads, drills, keepouts,
+    /// locked copper and the outline's edge; crossing a track is
+    /// route_crosses (change layer). --mode walkaround goes round
+    /// everything on the shorter side, and refuses with route_ambiguous
+    /// when both sides are as short (give a waypoint). --mode strict
+    /// refuses any obstacle. Pours are never
+    /// obstacles: they refill round the new copper. Whatever the router
+    /// builds is then judged by DRC itself, and refused (route_blocked,
+    /// with DRC's findings) if it would add an error. --dry-run answers
+    /// without writing. Waypoints from --through come before vias from
+    /// --via; when their order matters, give --ops with "steps":
+    /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
+    Route {
+        board: String,
+        /// The net: sda, s1/<net>, rail:gnd.
+        #[arg(long)]
+        net: Option<String>,
+        /// A pad (R1/1), a via (via/<id>), a track's end (track/<id>:end) or point (track/<id>@X,Y), or X,Y.
+        #[arg(long, allow_hyphen_values = true)]
+        from: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        to: Option<String>,
+        /// Both ends of an unrouted connection: ratsnest:<net>:<n>, the n-th (from 0) of `board ratsnest --net <net>`.
+        #[arg(long, conflicts_with_all = ["from", "to"])]
+        connection: Option<String>,
+        /// top, in1 … or bottom: where the route starts.
+        #[arg(long)]
+        layer: Option<String>,
+        /// A waypoint, X,Y; repeat for several.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        through: Vec<String>,
+        /// A via: X,Y or near:REF; repeat, each with its --to-layer.
+        #[arg(long, value_name = "AT")]
+        via: Vec<String>,
+        /// The layer each --via goes on to, in order.
+        #[arg(long = "to-layer", value_name = "L")]
+        to_layer: Vec<String>,
+        /// A length; the rules' width when left out.
+        #[arg(long)]
+        width: Option<String>,
+        /// 45 (the default), 90, arc or any.
+        #[arg(long)]
+        corners: Option<String>,
+        /// An arc corner's radius (a length).
+        #[arg(long)]
+        radius: Option<String>,
+        /// straight (the default: along the axis first) or diagonal.
+        #[arg(long)]
+        posture: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 ….
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
+        /// radius?, posture?, mode?, id?}; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Tracks: add, edit, delete, drag.
     #[command(subcommand)]
     Track(TrackCmd),
-    /// Vias: add, delete.
+    /// Vias: add, edit, move, delete.
     #[command(subcommand)]
     Via(ViaCmd),
     /// Unplated holes: add, delete.
@@ -2022,8 +2109,9 @@ enum TrackCmd {
         path: Vec<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{net, layer, width?, path: [[x, y] | "R1/1", ...], id?}]; integers
-        /// are nanometres, strings lengths.
+        /// JSON: [{net, layer, width?, path: [[x, y] | "R1/1", ...] | {start, edges:
+        /// [{type: line, to} | {type: arc, mid, to}]}, id?}]: a path with arcs is
+        /// an object; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
@@ -2042,12 +2130,18 @@ enum TrackCmd {
         width: Option<String>,
         #[arg(long, num_args = 2.., value_name = "P")]
         path: Vec<String>,
-        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...]}, for
-        /// points with a negative coordinate; integers are nanometres, strings
-        /// lengths.
+        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
+        /// edges: [{type: line, to} | {type: arc, mid, to}]}}, for points with a
+        /// negative coordinate or arcs; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path"])]
         ops: Option<String>,
+        /// Lock it: a shove never moves it.
+        #[arg(long, conflicts_with = "unlock")]
+        lock: bool,
+        /// Unlock it.
+        #[arg(long)]
+        unlock: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2056,6 +2150,39 @@ enum TrackCmd {
         board: String,
         #[arg(required = true)]
         tracks: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Move one segment of a track across itself (ryueda 8.B).
+    ///
+    /// Segment --segment K (from 0) moves by --by DX,DY, or so its line
+    /// passes --to X,Y; the part along the segment is dropped. Its
+    /// neighbours rejoin at 45°, and the track's ends stay where they
+    /// are. Other nets' unlocked copper in the way is shoved aside on
+    /// the side it lies on (--mode shove, the default; answered in
+    /// shoved), or refuses (--mode walkaround or strict). A locked track
+    /// is refused (unlock it first). Legal by DRC or refused; --dry-run
+    /// answers without writing.
+    Drag {
+        board: String,
+        track: String,
+        /// Which segment, from 0 (the first by default).
+        #[arg(long)]
+        segment: Option<u64>,
+        /// DX,DY: how far to move it (lengths).
+        #[arg(
+            long,
+            value_name = "DX,DY",
+            allow_hyphen_values = true,
+            conflicts_with = "to"
+        )]
+        by: Option<String>,
+        /// X,Y: a point its line passes through afterwards.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        to: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2088,6 +2215,39 @@ enum ViaCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id"])]
         ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Move a via to --to X,Y (ryueda 8.B).
+    ///
+    /// Each track ending on it follows, its last leg built again (an
+    /// axis segment and a 45° one); other nets' unlocked copper in the
+    /// way is shoved aside (--mode shove, the default; answered in
+    /// shoved), or refuses (--mode walkaround or strict). A locked via,
+    /// or one a locked track ends on, is refused. Legal by DRC or
+    /// refused; --dry-run answers without writing.
+    Move {
+        board: String,
+        via: String,
+        /// X,Y: where it goes (lengths).
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        to: String,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Lock a via against shoves (--lock), or unlock it (--unlock).
+    Edit {
+        board: String,
+        via: String,
+        /// Lock it: a shove never moves it.
+        #[arg(long, conflicts_with = "unlock", required_unless_present = "unlock")]
+        lock: bool,
+        /// Unlock it.
+        #[arg(long)]
+        unlock: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2413,6 +2573,15 @@ fn point_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     }
 }
 
+/// `--lock` and `--unlock` as the request's `lock`.
+fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
+    match (lock, unlock) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
 /// What changes from a track edit's `--ops`: its net, layer, width (a
 /// length, as a string) and path (points as `track add --ops` takes them:
 /// strings are lengths, bare integers nanometres).
@@ -2420,7 +2589,7 @@ type TrackEdit = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<Vec<serde_json::Value>>,
+    Option<serde_json::Value>,
 );
 
 fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
@@ -2443,8 +2612,8 @@ fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
     };
     let path = match o.get("path") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Array(l)) => Some(l.clone()),
-        Some(_) => return Err(bad("path is a list of points")),
+        Some(v @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => Some(v.clone()),
+        Some(_) => return Err(bad("path is a list of points or a {start, edges} path")),
     };
     Ok((text("net")?, text("layer")?, text("width")?, path))
 }
@@ -4483,17 +4652,17 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Design(DesignCmd::List) => Request::DesignList {},
         Command::Preset(PresetCmd::List) => Request::PresetList {},
         Command::Preset(PresetCmd::Show { name }) => Request::PresetShow { name: name.clone() },
-        Command::Preset(PresetCmd::Create { name, from, expect }) => Request::PresetCreate {
+        Command::Preset(PresetCmd::Create { name, from, expect }) => Request::PresetCreate { dry_run: false, brief: false,
             name: name.clone(),
             from: from.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Preset(PresetCmd::Edit { name, set, expect }) => Request::PresetEdit {
+        Command::Preset(PresetCmd::Edit { name, set, expect }) => Request::PresetEdit { dry_run: false, brief: false,
             name: name.clone(),
             set: set.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Preset(PresetCmd::Delete { name, expect }) => Request::PresetDelete {
+        Command::Preset(PresetCmd::Delete { name, expect }) => Request::PresetDelete { dry_run: false, brief: false,
             name: name.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -4506,7 +4675,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             preset,
             id,
             expect,
-        }) => Request::BoardCreate {
+        }) => Request::BoardCreate { dry_run: false, brief: false,
             name: name.clone(),
             design: design.clone(),
             rect: rect.as_deref().map(|r| pair_arg("--rect", r)).transpose()?,
@@ -4527,7 +4696,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers,
             stackup,
             expect,
-        }) => Request::BoardEdit {
+        }) => Request::BoardEdit { dry_run: false, brief: false,
             board: board.clone(),
             name: name.clone(),
             outline: outline
@@ -4545,7 +4714,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Delete { board, expect }) => Request::BoardDelete {
+        Command::Board(BoardCmd::Delete { board, expect }) => Request::BoardDelete { dry_run: false, brief: false,
             board: board.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -4568,7 +4737,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_show,
             ops,
             expect,
-        }) => Request::BoardPlace {
+        }) => Request::BoardPlace { dry_run: false, brief: false,
             board: board.clone(),
             r#ref: r#ref.clone(),
             at: at.as_deref().map(|a| pair_arg("--at", a)).transpose()?,
@@ -4630,7 +4799,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             r#ref,
             expect,
-        }) => Request::BoardUnplace {
+        }) => Request::BoardUnplace { dry_run: false, brief: false,
             board: board.clone(),
             r#ref: r#ref.clone(),
             expected_revision: expect.expect.clone(),
@@ -4649,7 +4818,44 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pours: *pours,
             rev: rev.rev.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
+        Command::Board(BoardCmd::Route {
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, ops, expect,
+        }) => {
+            let ask = match ops {
+                Some(o) => json_arg("--ops", o)?,
+                None => {
+                    if via.len() != to_layer.len() {
+                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
+                    }
+                    let mut steps: Vec<serde_json::Value> = through
+                        .iter()
+                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
+                        .collect::<Result<_>>()?;
+                    for (v, l) in via.iter().zip(to_layer) {
+                        let at = if v.starts_with("near:") { serde_json::json!(v) } else { point_arg("--via", v)? };
+                        steps.push(serde_json::json!({"via": at, "to_layer": l}));
+                    }
+                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+                    let end = |x: &Option<String>| -> Result<serde_json::Value> {
+                        match x {
+                            Some(t) => point_arg("--from", t),
+                            None => Ok(serde_json::Value::Null),
+                        }
+                    };
+                    serde_json::json!({
+                        "net": opt(net), "from": end(from)?, "to": end(to)?, "connection": opt(connection),
+                        "layer": opt(layer), "steps": steps, "width": opt(width), "corners": opt(corners),
+                        "radius": opt(radius), "posture": opt(posture), "mode": opt(mode), "id": opt(id),
+                    })
+                }
+            };
+            Request::BoardRoute { dry_run: false, brief: false,
+                board: board.clone(),
+                ask,
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -4659,35 +4865,53 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, expect })) => match ops {
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
             Some(o) => {
                 let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
-                Request::BoardTrackEdit {
+                Request::BoardTrackEdit { dry_run: false, brief: false,
                     board: board.clone(),
                     track: track.clone(),
                     net,
                     layer,
                     width,
                     path,
+                    lock: lock_arg(*lock, *unlock),
                     expected_revision: expect.expect.clone(),
                 }
             }
-            None => Request::BoardTrackEdit {
+            None => Request::BoardTrackEdit { dry_run: false, brief: false,
                 board: board.clone(),
                 track: track.clone(),
                 net: net.clone(),
                 layer: layer.clone(),
                 width: width.clone(),
-                path: if path.is_empty() { None } else { Some(path_arg(path)?) },
+                path: if path.is_empty() { None } else { Some(serde_json::Value::Array(path_arg(path)?)) },
+                lock: lock_arg(*lock, *unlock),
                 expected_revision: expect.expect.clone(),
             },
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Delete { board, tracks, expect })) => Request::BoardTrackDelete {
+        Command::Board(BoardCmd::Track(TrackCmd::Drag { board, track, segment, by, to, mode, expect })) => Request::BoardTrackDrag { dry_run: false, brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({
+                "track": track,
+                "segment": segment,
+                "by": by.as_deref().map(|b| point_arg("--by", b)).transpose()?,
+                "to": to.as_deref().map(|t| point_arg("--to", t)).transpose()?,
+                "mode": mode,
+            }),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Via(ViaCmd::Move { board, via, to, mode, expect })) => Request::BoardViaMove { dry_run: false, brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({"via": via, "to": point_arg("--to", to)?, "mode": mode}),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Track(TrackCmd::Delete { board, tracks, expect })) => Request::BoardTrackDelete { dry_run: false, brief: false,
             board: board.clone(),
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, ops, expect })) => Request::BoardViaAdd {
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, ops, expect })) => Request::BoardViaAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
@@ -4699,12 +4923,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Delete { board, vias, expect })) => Request::BoardViaDelete {
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, expect })) => Request::BoardViaEdit { dry_run: false, brief: false,
+            board: board.clone(),
+            via: via.clone(),
+            lock: lock_arg(*lock, *unlock),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Via(ViaCmd::Delete { board, vias, expect })) => Request::BoardViaDelete { dry_run: false, brief: false,
             board: board.clone(),
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd {
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false,
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
@@ -4712,12 +4942,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Delete { board, holes, expect })) => Request::BoardHoleDelete {
+        Command::Board(BoardCmd::Hole(HoleCmd::Delete { board, holes, expect })) => Request::BoardHoleDelete { dry_run: false, brief: false,
             board: board.clone(),
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Drc { board, codes }) => Request::BoardDrc {
+        Command::Board(BoardCmd::Drc { board, codes }) => Request::BoardDrc { brief: false,
             board: board.clone(),
             codes: codes.clone(),
         },
@@ -4746,7 +4976,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rotation,
             id,
             expect,
-        })) => Request::BoardTextAdd {
+        })) => Request::BoardTextAdd { dry_run: false, brief: false,
             board: board.clone(),
             layer: layer.clone(),
             at: pair_arg("--at", at)?,
@@ -4758,7 +4988,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Drawing(DrawingCmd::Add { board, ops, expect })) => {
-            Request::BoardDrawingAdd {
+            Request::BoardDrawingAdd { dry_run: false, brief: false,
                 board: board.clone(),
                 ops: json_arg("--ops", ops)?,
                 expected_revision: expect.expect.clone(),
@@ -4769,7 +4999,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             drawing,
             ops,
             expect,
-        })) => Request::BoardDrawingEdit {
+        })) => Request::BoardDrawingEdit { dry_run: false, brief: false,
             board: board.clone(),
             drawing: drawing.clone(),
             ops: json_arg("--ops", ops)?,
@@ -4779,7 +5009,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             drawings,
             expect,
-        })) => Request::BoardDrawingDelete {
+        })) => Request::BoardDrawingDelete { dry_run: false, brief: false,
             board: board.clone(),
             drawings: drawings.clone(),
             expected_revision: expect.expect.clone(),
@@ -4793,7 +5023,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             ops,
             expect,
-        })) => Request::BoardKeepoutAdd {
+        })) => Request::BoardKeepoutAdd { dry_run: false, brief: false,
             board: board.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
@@ -4811,7 +5041,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers,
             keeps,
             expect,
-        })) => Request::BoardKeepoutEdit {
+        })) => Request::BoardKeepoutEdit { dry_run: false, brief: false,
             board: board.clone(),
             keepout: keepout.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
@@ -4824,7 +5054,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             keepouts,
             expect,
-        })) => Request::BoardKeepoutDelete {
+        })) => Request::BoardKeepoutDelete { dry_run: false, brief: false,
             board: board.clone(),
             keepouts: keepouts.clone(),
             expected_revision: expect.expect.clone(),
@@ -4846,7 +5076,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             ops,
             expect,
-        })) => Request::BoardPourAdd {
+        })) => Request::BoardPourAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -4880,7 +5110,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thermal_spoke,
             islands,
             expect,
-        })) => Request::BoardPourEdit {
+        })) => Request::BoardPourEdit { dry_run: false, brief: false,
             board: board.clone(),
             pour: pour.clone(),
             layer: layer.clone(),
@@ -4901,7 +5131,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             pours,
             expect,
-        })) => Request::BoardPourDelete {
+        })) => Request::BoardPourDelete { dry_run: false, brief: false,
             board: board.clone(),
             pours: pours.clone(),
             expected_revision: expect.expect.clone(),
@@ -4916,7 +5146,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rotate,
             about,
             expect,
-        })) => Request::BoardGroupMove {
+        })) => Request::BoardGroupMove { dry_run: false, brief: false,
             board: board.clone(),
             group: group.clone(),
             by: by.as_deref().map(|a| pair_arg("--by", a)).transpose()?,
@@ -4928,7 +5158,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             group,
             expect,
-        })) => Request::BoardGroupFlip {
+        })) => Request::BoardGroupFlip { dry_run: false, brief: false,
             board: board.clone(),
             group: group.clone(),
             expected_revision: expect.expect.clone(),
@@ -4939,7 +5169,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reason,
             remove,
             expect,
-        }) => Request::BoardWaive {
+        }) => Request::BoardWaive { dry_run: false, brief: false,
             board: board.clone(),
             finding: finding.clone(),
             reason: reason.clone(),
@@ -4957,7 +5187,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class,
             set,
             expect,
-        })) => Request::BoardRulesSet {
+        })) => Request::BoardRulesSet { dry_run: false, brief: false,
             board: board.clone(),
             class: class.clone(),
             set: set.clone(),
@@ -4968,7 +5198,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class,
             keys,
             expect,
-        })) => Request::BoardRulesUnset {
+        })) => Request::BoardRulesUnset { dry_run: false, brief: false,
             board: board.clone(),
             class: class.clone(),
             keys: keys.clone(),
@@ -5189,6 +5419,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         }
         cmd => {
             let mut req = request(cmd, &here)?.expect("every other command is a request");
+            req.set_preview(cli.dry_run, cli.brief)?;
             if let Request::RequestCancel { name, .. } = &mut req {
                 *name = participant(cli);
             }

@@ -1075,6 +1075,99 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
     assert_eq!(t0["conflicts"]["/width_nm"]["kind"], "value", "{t0}");
 }
 
+/// A shove's files merge as track edits do (ryueda 8.B): a route that
+/// shoved `pushme` merges cleanly with an edit of another track, and
+/// conflicts at `pushme`'s points with a branch that moved them too.
+#[test]
+fn a_route_that_shoved_merges_with_other_edits_and_conflicts_at_the_shoved_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let ok = |args: &[&str]| -> Value {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+        v
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = ok(&["board", "show", "main", "--pads"])["result"]["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()["net"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (v33, other) = (net_of("main:R1/2"), net_of("main:R2/1"));
+    ok(&[
+        "board", "track", "add", "main", "--net", &other, "--layer", "top", "--path", "2,5",
+        "28,5", "--id", "pushme",
+    ]);
+    ok(&[
+        "board", "track", "add", "main", "--net", &other, "--layer", "top", "--path", "2,16",
+        "28,16", "--id", "far",
+    ]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "board"]);
+    git(&top, &["branch", "far"]);
+    git(&top, &["branch", "near"]);
+    let v = ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--from",
+        "R1/2",
+        "--to",
+        "R2/2",
+        "--layer",
+        "top",
+        "--through",
+        "8,5.3",
+        "--through",
+        "16,5.3",
+    ]);
+    assert_eq!(
+        v["result"]["shoved"][0]["reference"], "main:track/pushme",
+        "{v}"
+    );
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "route"]);
+    git(&top, &["branch", "routed"]);
+    // Another track edited on `far`: merges cleanly.
+    git(&top, &["checkout", "-q", "far"]);
+    ok(&["board", "track", "edit", "main", "far", "--width", "0.3"]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "far"]);
+    git(&top, &["checkout", "-q", "main"]);
+    let (merged, out) = git_try(&top, &[], &["merge", "-q", "far"]);
+    assert!(merged, "a shove and another track's edit merge: {out}");
+    // The shoved track's points moved on `near` too: one conflict there.
+    git(&top, &["checkout", "-q", "near"]);
+    ok(&[
+        "board", "track", "edit", "main", "pushme", "--path", "2,4.5", "28,4.5",
+    ]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "near"]);
+    git(&top, &["checkout", "-q", "routed"]);
+    let (merged, _) = git_try(&top, &[], &["merge", "-q", "near"]);
+    assert!(!merged, "the shoved track moved both ways conflicts");
+    let t: Value = serde_json::from_str(
+        &std::fs::read_to_string(board.join("boards/main/tracks/pushme.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(t["conflicts"]["/points"]["kind"], "value", "{t}");
+}
+
 /// A stackup on one branch and routes on both merge (ryueda 7.A); two
 /// stackups conflict as one value, never an interleaving of their layers.
 #[test]
@@ -1152,6 +1245,58 @@ fn stackups_and_inner_routes_merge() {
     let c = b["conflicts"].as_object().unwrap();
     assert_eq!(c.keys().collect::<Vec<_>>(), ["/stackup"], "{b}");
     assert_eq!(c["/stackup"]["kind"], "value", "{b}");
+}
+
+/// Two edits of one track's path conflict whole (ryueda 8.A): the path is
+/// one value, never an interleaving of its edges.
+#[test]
+fn two_edits_of_one_tracks_path_conflict_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let ok = |args: &[&str]| -> Value {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+        v
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = ok(&["board", "show", "main", "--pads"])["result"]["pads"].clone();
+    let net = pads[0]["net"].as_str().unwrap().to_owned();
+    let tracks = board.join("boards/main/tracks");
+    std::fs::create_dir_all(&tracks).unwrap();
+    let write = |mid_y: i64| {
+        let t = serde_json::json!({"format": 2, "kind": "ryueda.track", "layer": "top",
+            "net": net, "width_nm": 250_000,
+            "path": {"start": [1_000_000, 1_000_000], "edges": [
+                {"type": "line", "to": [3_000_000, 1_000_000]},
+                {"type": "arc", "mid": [4_000_000, mid_y], "to": [5_000_000, 1_000_000]}]}});
+        std::fs::write(
+            tracks.join("t1.json"),
+            format!("{}\n", serde_json::to_string(&t).unwrap()),
+        )
+        .unwrap();
+    };
+    write(2_000_000);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "arc"]);
+    git(&top, &["branch", "theirs"]);
+    write(3_000_000);
+    git(&top, &["commit", "-qam", "ours"]);
+    git(&top, &["checkout", "-q", "theirs"]);
+    write(500_000);
+    git(&top, &["commit", "-qam", "theirs"]);
+    git(&top, &["checkout", "-q", "main"]);
+    let (merged, _) = git_try(&top, &[], &["merge", "-q", "--no-edit", "theirs"]);
+    assert!(!merged, "two paths conflict");
+    let t: Value =
+        serde_json::from_str(&std::fs::read_to_string(tracks.join("t1.json")).unwrap()).unwrap();
+    let c = t["conflicts"].as_object().unwrap();
+    assert_eq!(c.keys().collect::<Vec<_>>(), ["/path"], "{t}");
 }
 
 /// Rules from two branches (ryueda 7.B): different classes and waivers

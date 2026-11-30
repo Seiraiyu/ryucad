@@ -158,6 +158,13 @@ pub fn report(
         }
         crate::coverage::Found::None(_) => {}
     }
+    // ECO attestations (plan 4.B): nothing is read without an implemented
+    // ECO under rules. Outside Git there is no history to judge.
+    match crate::eco_approvals::findings(session) {
+        Ok(f) => faults.extend(f),
+        Err(e) if e.code == Code::NotAGitRepo => {}
+        Err(e) => return Err(e),
+    }
     let release = crate::release::findings(session)?;
     let errors = faults.iter().filter(|f| f.is_error()).count()
         + release.iter().filter(|f| f["severity"] == "error").count();
@@ -200,7 +207,7 @@ pub fn report(
                 "rev": rev,
                 "commit": commit,
                 "items": crate::diff::diff(session, Some(rev), None)?,
-                "bom": crate::bom_diff::diff(session, None, Some(rev), None, within)?,
+                "bom": crate::bom_diff::diff(session, None, Some(rev), None, within, false)?,
             }),
         };
     }

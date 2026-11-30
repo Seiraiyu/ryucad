@@ -92,6 +92,9 @@ pub fn textconv(
                         lines.push(format!("approvals.keys.{id} = {line}"));
                     }
                 }
+                if let Some(s) = a.remove("self") {
+                    lines.push(format!("approvals.self = {}", scalar(&s)));
+                }
                 // Anything else a newer file holds, field by field.
                 if !a.is_empty() {
                     flatten("approvals", &Value::Object(a), lines);
@@ -202,6 +205,36 @@ mod tests {
         assert!(!lock_atom("/projects/0123/labels"));
         assert!(!lock_atom("/projects/0123/labels/bolt~1A/commit"));
         assert!(!lock_atom("/dependencies/lib"));
+    }
+
+    #[test]
+    fn eco_rules_and_self_read_as_lines() {
+        use serde_json::json;
+        let flat = |path: &str, v: &Value, out: &mut Vec<String>| out.push(format!("{path} = {v}"));
+        let mut rest: Map<String, Value> = json!({
+            "approvals": {"self": true, "rules": [
+                {"count": 1, "from": ["alice", "bob"], "parts": ["*"]},
+                {"count": 2, "from": ["@acme/quality"], "parts": ["*"], "priority": ["critical"]}]}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let (mut lines, mut last) = (Vec::new(), Vec::new());
+        assert!(textconv(
+            crate::config::KIND,
+            &mut rest,
+            &mut lines,
+            &mut last,
+            &flat
+        ));
+        assert_eq!(
+            lines,
+            [
+                "approvals.rules.0 = 1 of alice, bob for *",
+                "approvals.rules.1 = 2 of @acme/quality for critical ECOs of *",
+                "approvals.self = true",
+            ]
+        );
     }
 
     #[test]

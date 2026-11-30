@@ -10,9 +10,10 @@ use serde_json::{Map, Value};
 /// `number`); so are a document's `file` and `pin`: a name, size and hash
 /// belong together (Decision 11); and each compliance declaration, an
 /// item's own or an AML entry's (design 1028): a status, its exemptions
-/// and its evidence belong together.
+/// and its evidence belong together; and a cost (design 1028): an amount,
+/// its currency and per belong together.
 fn atom(at: &str) -> bool {
-    if matches!(at, "/previous_numbers" | "/file" | "/pin") {
+    if matches!(at, "/previous_numbers" | "/file" | "/pin" | "/cost") {
         return true;
     }
     let parts: Vec<&str> = at.split('/').collect();
@@ -315,6 +316,23 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_cost_merges_whole() {
+        let base = json!({"format": 2, "kind": "ryuplm.item", "number": "A-1",
+            "cost": {"amount": "1", "currency": "USD"}});
+        let mut ours = base.clone();
+        ours["cost"]["amount"] = json!("2");
+        let mut theirs = base.clone();
+        theirs["cost"]["currency"] = json!("EUR");
+        let m = merge(Some(&base), &ours, &theirs);
+        let at: Vec<&str> = m.conflicts.keys().map(String::as_str).collect();
+        assert_eq!(at, ["/cost"]);
+        // One side alone re-prices: clean.
+        let m = merge(Some(&base), &ours, &base);
+        assert!(m.conflicts.is_empty());
+        assert_eq!(m.value["cost"]["amount"], "2");
+    }
 
     #[test]
     fn documents_merge_as_a_set_and_files_whole() {

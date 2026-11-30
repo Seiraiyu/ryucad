@@ -560,6 +560,7 @@ fn attested_with(
     assert!(out.status.success(), "no {rel} at {commit}");
     let bytes = out.stdout;
     let rules = vec![ryupdm::approvals::Rule {
+        priority: vec![],
         parts: vec!["*".into()],
         count: 1,
         from: vec!["alice".into()],
@@ -576,6 +577,7 @@ fn attested_with(
                 },
                 review: 1,
                 via: vec![],
+                by_self: false,
             }]
         } else {
             vec![]
@@ -602,7 +604,7 @@ fn attested_with(
             repo: "acme/widgets".into(),
         }),
         record: blake3::hash(&bytes).to_hex().to_string(),
-        record_kind: kind,
+        record_kind: kind.into(),
         rules,
         rules_at: git(dir, &["rev-parse", &format!("{commit}^")]),
         signed_at: "2026-11-02T09:20:11Z".into(),

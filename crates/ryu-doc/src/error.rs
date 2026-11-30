@@ -1198,6 +1198,25 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a pad a pour reaches by fewer than
     /// two thermal spokes (`details.spokes`).
     PourThermalStarved,
+    /// `board route` (ryueda 8.A) found no legal path: an obstacle it
+    /// can't go round (`details.by`), or DRC's own findings against the
+    /// would-be route (`details.findings`).
+    RouteBlocked,
+    /// `board route` met an obstacle whose two sides are equally short
+    /// (`details.by`, `details.sides`): the caller gives a waypoint.
+    RouteAmbiguous,
+    /// `board route` found no via place on the routing grid within its
+    /// search (`details.blocked_by`, `details.searched_nm`).
+    RouteNoRoom,
+    /// A route's anchor is copper of another net (`details.anchor`).
+    RouteNetMismatch,
+    /// A route, drag or via move (ryueda 8.B) crosses a track it would
+    /// have to shove (`details.by`): there is no side to push it to, and
+    /// only another layer or a via resolves it.
+    RouteCrosses,
+    /// ryueda DRC finding (a warning): a copper layer of the stackup with
+    /// nothing on it (`details.layer`).
+    BoardLayerEmpty,
     /// Footprint lint (ryueda 7.F, a warning): two pads of different
     /// numbers whose copper touches on a layer both are on.
     FootprintPadsOverlap,
@@ -1362,6 +1381,32 @@ pub enum Code {
     /// ryuplm check finding (a warning): the regulation asks for evidence
     /// and the declaration names none.
     ComplianceEvidenceMissing,
+    /// A recorded cost names no currency and the catalogue's ryuplm.json
+    /// gives none (ryuplm 7.B, design 1028); or removing the catalogue's
+    /// currency while costs rely on it (`details.items`).
+    CostCurrencyMissing,
+    /// ryuplm check finding (ryuplm 4.B): an implemented ECO whose
+    /// attestation verifies and says it became official without the
+    /// approvals its rules need.
+    EcoUnapproved,
+    /// ryuplm check finding: an implemented ECO's tag doesn't verify or
+    /// doesn't match what this clone reads; `details.clause` says why.
+    EcoAttestationInvalid,
+    /// ryuplm check finding (a warning): an implemented ECO under rules
+    /// with no tag here: not fetched, or not signed yet.
+    EcoAttestationMissing,
+    /// ryuplm check finding (a warning): the ECO's attestation is signed
+    /// by a revoked key.
+    EcoAttestationRevoked,
+    /// ryuplm check finding (a warning): the ECO's attestation is a format
+    /// newer than this build reads.
+    EcoAttestationUnknown,
+    /// The review service refused a self-approval: only the pull
+    /// request's author approves as proposer.
+    ReviewEcoNotAuthor,
+    /// The review service refused a self-approval: `approvals.self` is off
+    /// at the base.
+    ReviewSelfNotAllowed,
 }
 
 impl Code {
@@ -1769,6 +1814,12 @@ impl Code {
         Code::BoardContourInvalid,
         Code::PourEmpty,
         Code::PourThermalStarved,
+        Code::RouteBlocked,
+        Code::RouteAmbiguous,
+        Code::RouteNoRoom,
+        Code::RouteNetMismatch,
+        Code::RouteCrosses,
+        Code::BoardLayerEmpty,
         Code::FootprintPadsOverlap,
         Code::FootprintPadNumberRepeated,
         Code::FootprintCourtyardOpen,
@@ -1820,6 +1871,14 @@ impl Code {
         Code::ComplianceEvidenceExpired,
         Code::ComplianceEvidenceExpiring,
         Code::ComplianceEvidenceMissing,
+        Code::CostCurrencyMissing,
+        Code::EcoUnapproved,
+        Code::EcoAttestationInvalid,
+        Code::EcoAttestationMissing,
+        Code::EcoAttestationRevoked,
+        Code::EcoAttestationUnknown,
+        Code::ReviewEcoNotAuthor,
+        Code::ReviewSelfNotAllowed,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -1977,6 +2036,24 @@ mod tests {
     }
 
     #[test]
+    fn eco_approval_codes() {
+        for (c, s) in [
+            (Code::EcoUnapproved, "eco_unapproved"),
+            (Code::EcoAttestationInvalid, "eco_attestation_invalid"),
+            (Code::EcoAttestationMissing, "eco_attestation_missing"),
+            (Code::EcoAttestationRevoked, "eco_attestation_revoked"),
+            (Code::EcoAttestationUnknown, "eco_attestation_unknown"),
+            (Code::ReviewEcoNotAuthor, "review_eco_not_author"),
+            (Code::ReviewSelfNotAllowed, "review_self_not_allowed"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
     fn compliance_codes() {
         for (c, s) in [
             (
@@ -2007,6 +2084,15 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
+    }
+
+    #[test]
+    fn cost_codes() {
+        let c = Code::CostCurrencyMissing;
+        assert_eq!(json!(c), json!("cost_currency_missing"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "in ALL");
+        assert!(c.keys().is_some(), "declares its details");
     }
 
     #[test]
@@ -2141,6 +2227,28 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         }
+    }
+
+    #[test]
+    fn route_codes() {
+        for (c, s) in [
+            (Code::RouteBlocked, "route_blocked"),
+            (Code::RouteAmbiguous, "route_ambiguous"),
+            (Code::RouteNoRoom, "route_no_room"),
+            (Code::RouteNetMismatch, "route_net_mismatch"),
+            (Code::RouteCrosses, "route_crosses"),
+            (Code::BoardLayerEmpty, "board_layer_empty"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let keys = Code::RouteBlocked.keys().unwrap();
+        assert!(
+            keys.iter().any(|k| k.name == "chain"),
+            "route_blocked names its chain"
+        );
     }
 
     #[test]

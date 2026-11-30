@@ -42,20 +42,248 @@ use std::time::{Duration, Instant};
 /// 2026-11-28: the scale board's four and `Spec::bar()`'s track write): with `RYUEDA_BARS=1` a miss is printed with the issues
 /// that track it, not failed; loose, it is asserted ten times over as
 /// every bar is.
-fn accepted(got: Duration, want: Duration, issues: &str) {
-    if std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1") && got >= want {
-        println!("  unmet, accepted in ryueda 7.E: {got:?} against {want:?} ({issues})");
+///
+/// It returns the line to print, if any, and panics on a miss of the
+/// loose bar.
+fn accepted_of(got: Duration, want: Duration, issues: &str, strict: bool) -> Option<String> {
+    if strict && got >= want {
+        Some(format!(
+            "  unmet, accepted in ryueda 7.E: {got:?} against {want:?} ({issues})"
+        ))
     } else {
-        assert!(got < bar(want), "{got:?}");
+        assert!(got < bar_of(want, strict), "{got:?}");
+        None
+    }
+}
+
+/// [`accepted_of`] on this machine's strictness, its line printed: main's
+/// route bar (ryueda 8.B) calls it so (release 10 forward).
+fn accepted(got: Duration, want: Duration, issues: &str) {
+    if let Some(line) = accepted_of(got, want, issues, strict()) {
+        println!("{line}");
     }
 }
 
 fn bar(d: Duration) -> Duration {
-    if std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1") {
-        d
+    bar_of(d, strict())
+}
+
+/// Whether this machine is set aside for measuring (`RYUEDA_BARS=1`).
+fn strict() -> bool {
+    std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1")
+}
+
+/// The round a bar over several rounds is judged on: the worst, on a
+/// machine set aside for measuring; else the median (#1200). On a shared
+/// runner one round can wait on the machine rather than on ryueda: on
+/// v0.10.0-pre.1's windows-latest one `refresh.scan` of an unchanged
+/// project took about 500 ms, where a green run's 24 took 81 ms in all.
+fn judged(rounds: &[Duration], strict: bool) -> Duration {
+    let mut r = rounds.to_vec();
+    r.sort();
+    if strict {
+        r[r.len() - 1]
     } else {
-        d * 10
+        r[r.len() / 2]
     }
+}
+
+/// A bar the owner accepted as unmet that a shared runner can't measure
+/// either (#1200, #1191): a fill parallel over its tiles, whose time
+/// follows the machine's cores (the scale board's in1 plane took 5.9 s
+/// on a 4-core windows-latest). With `RYUEDA_BARS=1` it is [`accepted_of`];
+/// else it is printed, not asserted.
+fn recorded(got: Duration, want: Duration, issues: &str) {
+    if let Some(line) = recorded_of(got, want, issues, strict()) {
+        println!("{line}");
+    }
+}
+
+/// [`recorded`] on a given strictness: the line it prints, if any.
+fn recorded_of(got: Duration, want: Duration, issues: &str, strict: bool) -> Option<String> {
+    if strict {
+        accepted_of(got, want, issues, true)
+    } else if got >= bar_of(want, false) {
+        Some(format!(
+            "  recorded, not asserted off a quiet machine: {got:?} against {:?} ({issues})",
+            bar_of(want, false)
+        ))
+    } else {
+        None
+    }
+}
+
+/// [`recorded`] over several rounds: the scale board's warm writes, whose
+/// pour or plane refill is parallel over tiles and so follows the
+/// runner's cores (#1200: the top track write's median was 3.91 s on a
+/// 4-core windows-latest, 729 ms on cox-worker-3's 18). The worst round
+/// is judged with `RYUEDA_BARS=1`, as [`accepted_over`] does; loose, the
+/// median, printed rather than asserted.
+fn recorded_over(rounds: &[Duration], want: Duration, issues: &str) {
+    if let Some(line) = recorded_over_of(rounds, want, issues, strict()) {
+        println!("{line}");
+    }
+}
+
+/// [`recorded_over`] on a given strictness: the line it prints, if any.
+fn recorded_over_of(
+    rounds: &[Duration],
+    want: Duration,
+    issues: &str,
+    strict: bool,
+) -> Option<String> {
+    recorded_of(judged(rounds, strict), want, issues, strict)
+}
+
+// v0.10.0-pre.1's scale board cold check on ubuntu-latest: 41.03 s
+// against the loose 30 s (run 46289638145).
+const PRE1_COLD: Duration = Duration::from_millis(41_030);
+
+#[test]
+fn a_loose_recorded_cold_check_is_printed_not_failed() {
+    let line = recorded_of(PRE1_COLD, Duration::from_secs(3), "#1112", false);
+    assert!(line.unwrap().contains("recorded, not asserted"));
+    assert_eq!(
+        recorded_of(
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            "#1112",
+            false
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_strict_recorded_cold_check_is_accepted_as_before() {
+    let ms = Duration::from_millis;
+    let want = Duration::from_secs(3);
+    let line = recorded_of(PRE1_COLD, want, "#1112", true);
+    assert_eq!(line, accepted_of(PRE1_COLD, want, "#1112", true));
+    assert!(line.unwrap().contains("unmet, accepted"));
+    assert_eq!(recorded_of(ms(2_500), want, "#1112", true), None);
+}
+
+#[test]
+#[should_panic]
+fn a_loose_accepted_cold_check_still_fails_where_recorded_does_not() {
+    accepted_of(PRE1_COLD, Duration::from_secs(3), "#1112", false);
+}
+
+/// Whether an [`accepted_of`] bar over several rounds fails the test: never
+/// with `RYUEDA_BARS=1` (a miss of the worst round is printed); loose,
+/// when the median round is at or over ten times the bar (#1191, #1200).
+fn misses(rounds: &[Duration], want: Duration, strict: bool) -> bool {
+    !strict && judged(rounds, false) >= bar_of(want, false)
+}
+
+fn bar_of(d: Duration, strict: bool) -> Duration {
+    if strict { d } else { d * 10 }
+}
+
+/// [`accepted_of`] over several rounds: the worst judged with
+/// `RYUEDA_BARS=1`, the median loose ([`judged`], #1191).
+fn accepted_over(rounds: &[Duration], want: Duration, issues: &str) {
+    let got = judged(rounds, strict());
+    if strict() && got >= want {
+        println!("  unmet, accepted in ryueda 7.E: {got:?} against {want:?} ({issues})");
+    } else {
+        assert!(!misses(rounds, want, strict()), "{rounds:?}");
+    }
+}
+
+#[test]
+fn the_strict_bar_judges_the_worst_round() {
+    let ms = Duration::from_millis;
+    let rounds = [ms(120), ms(540), ms(48), ms(84), ms(46)];
+    assert_eq!(judged(&rounds, true), ms(540));
+}
+
+#[test]
+fn the_loose_bar_judges_the_median_round() {
+    // v0.10.0-pre.1's rounds on windows-latest (#1200): one stalled scan.
+    let ms = Duration::from_millis;
+    let rounds = [ms(120), ms(540), ms(48), ms(84), ms(46)];
+    assert_eq!(judged(&rounds, false), ms(84));
+}
+
+#[test]
+fn a_loose_accepted_bar_over_rounds_passes_one_stalled_round() {
+    // The generated board's track write (#1191): 7.G's dry run on
+    // windows-latest had a worst of 433.6 ms against the loose 250 ms.
+    let ms = Duration::from_millis;
+    let rounds = [ms(61), ms(434), ms(58), ms(66), ms(59)];
+    assert!(!misses(&rounds, ms(25), false));
+}
+
+#[test]
+fn a_loose_accepted_bar_over_rounds_fails_when_most_rounds_are_slow() {
+    let ms = Duration::from_millis;
+    let rounds = [ms(61), ms(434), ms(258), ms(266), ms(259)];
+    assert!(misses(&rounds, ms(25), false));
+}
+
+#[test]
+fn a_loose_scale_board_write_passes_one_stalled_round() {
+    // The scale board's top track write (150 ms) and part move (250 ms):
+    // one CLI start waiting on a shared runner doesn't fail them loose.
+    let ms = Duration::from_millis;
+    let rounds = [ms(140), ms(1900), ms(150), ms(145), ms(160)];
+    assert!(!misses(&rounds, ms(150), false));
+    assert!(!misses(&rounds, ms(250), false));
+    assert!(misses(&[ms(1600); 5], ms(150), false));
+}
+
+// The burn-down dry run's scale board top track write on windows-latest
+// (run 46311589913, #1200): its pour refilled in parallel over tiles, so
+// it follows the runner's cores (729 ms on cox-worker-3's 18).
+const DRY_RUN_TOP_TRACK: [Duration; 5] = [
+    Duration::from_millis(3_450),
+    Duration::from_millis(3_910),
+    Duration::from_millis(4_380),
+    Duration::from_millis(3_620),
+    Duration::from_millis(4_100),
+];
+
+#[test]
+fn a_loose_recorded_scale_board_write_is_printed_not_failed() {
+    let ms = Duration::from_millis;
+    let rounds = DRY_RUN_TOP_TRACK;
+    assert_eq!(judged(&rounds, false), ms(3_910));
+    // On the median, as accepted_over would have judged it: a miss.
+    assert!(misses(&rounds, ms(150), false));
+    let line = recorded_over_of(&rounds, ms(150), "#1200", false).unwrap();
+    assert!(line.contains("recorded, not asserted"), "{line}");
+    assert!(line.contains("3.91s"), "{line}");
+    assert!(line.contains("1.5s"), "{line}");
+    // Under the loose bar it prints nothing.
+    assert_eq!(
+        recorded_over_of(&[ms(700); 5], ms(150), "#1200", false),
+        None
+    );
+}
+
+#[test]
+fn a_strict_recorded_scale_board_write_is_accepted_on_its_worst() {
+    let ms = Duration::from_millis;
+    let rounds = DRY_RUN_TOP_TRACK;
+    let line = recorded_over_of(&rounds, ms(150), "#1200", true);
+    assert_eq!(line, accepted_of(ms(4_380), ms(150), "#1200", true));
+    assert!(line.unwrap().contains("unmet, accepted"));
+    assert_eq!(
+        recorded_over_of(&[ms(100); 5], ms(150), "#1200", true),
+        None
+    );
+}
+
+#[test]
+fn a_strict_accepted_bar_over_rounds_reports_its_worst_and_never_fails() {
+    // With RYUEDA_BARS=1 an accepted miss is printed (the worst round),
+    // not failed.
+    let ms = Duration::from_millis;
+    let rounds = [ms(30), ms(39), ms(31)];
+    assert!(!misses(&rounds, ms(25), true));
+    assert_eq!(judged(&rounds, true), ms(39));
 }
 
 #[test]
@@ -114,6 +342,7 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
     // the project (a CLI process and its connection, no work), the write
     // and the read; then what the daemon itself spent on each.
     let mut rounds = Vec::new();
+    let mut each = Vec::new();
     for i in 0..5 {
         let t = Instant::now();
         ryueda(&["daemon", "status"]);
@@ -124,6 +353,7 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
         ryueda(&["net", "show", "top/l1"]);
         let both = start.elapsed();
         worst = worst.max(both);
+        each.push(both);
         rounds.push(format!(
             "{:.1}/{:.1}/{:.1}",
             bare.as_secs_f64() * 1e3,
@@ -143,7 +373,10 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
             t["publish_ms"].as_f64().unwrap_or(0.0)
         )
     };
-    println!("a write and the next read through a warm daemon: {worst:?} at worst of five");
+    let median = judged(&each, false);
+    println!(
+        "a write and the next read through a warm daemon: {worst:?} at worst of five, {median:?} the median"
+    );
     let sync = &spent["result"]["timings"]["syncer"];
     println!(
         "  rounds (bare CLI/write/read, ms): {}; daemon: {}; {}; {}; {}; {}; {}; {}; files read {}; syncer: {} batches, {} files, {:.1} ms, longest batch {:.1} ms, longest file {:.1} ms",
@@ -169,7 +402,9 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
         .env("RYUEDA_RUNTIME_DIR", &run)
         .args(["daemon", "stop"])
         .output();
-    assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    // The worst of five with RYUEDA_BARS=1; loose, the median (#1200).
+    let got = judged(&each, strict());
+    assert!(got < bar(Duration::from_millis(50)), "{got:?}");
 }
 
 /// Design 348's bar for plan 2.F: annotating a design of 10,000
@@ -836,8 +1071,16 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         c.shapes.pads.len(),
         c.shapes.tracks.len()
     );
-    assert!(
-        c.findings.is_empty(),
+    // Spec::bar()'s copper is all on the top: its one finding is the
+    // empty bottom layer (ryueda 8.A's board_layer_empty, a warning).
+    let found: Vec<(ryueda::error::Code, &str)> = c
+        .findings
+        .iter()
+        .map(|f| (f.code, f.refs[0].as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [(ryueda::error::Code::BoardLayerEmpty, "main:layer/bottom")],
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );
@@ -866,6 +1109,7 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         .unwrap()
         .to_owned();
     let mut worst = Duration::ZERO;
+    let mut each = Vec::new();
     for i in 0..5 {
         let y = format!("{}", 1 + i);
         let t = Instant::now();
@@ -887,12 +1131,19 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         let took = t.elapsed();
         assert_eq!(v["drc"]["errors"], 0, "{v}");
         worst = worst.max(took);
+        each.push(took);
     }
-    println!("a track write with its delta through a warm daemon: worst {worst:?}");
+    println!(
+        "a track write with its delta through a warm daemon: worst {worst:?}, median {:?}, rounds {each:?}",
+        judged(&each, false)
+    );
     // Design 924 (ryueda 7.E): 25 ms, edited in place (design 732's was
     // 250). Unmet and accepted in 7.E (38.8 ms on a quiet box): the same
-    // per-write floors as the scale board's.
-    accepted(worst, Duration::from_millis(25), "#1126 to #1130");
+    // per-write floors as the scale board's. The worst of five with
+    // RYUEDA_BARS=1; loose, the median, since one CLI start on a shared
+    // runner can wait on the machine (#1191: 433.6 ms at worst on
+    // windows-latest).
+    accepted_over(&each, Duration::from_millis(25), "#1126 to #1130");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -902,8 +1153,11 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
 /// daemon, a track on the top pour (refilled) with its delta in 150 ms,
 /// and a part on the `in1` plane's net moved in 250 ms; the `in1` plane
 /// filled alone in 500 ms. The owner accepted all four as unmet in 7.E
-/// ([`accepted`]): the booleans are #1112, the per-write floors #1126 to
-/// #1130.
+/// ([`accepted_of`]): the booleans are #1112, the per-write floors #1126 to
+/// #1130. Every one follows the runner's cores (each fill is parallel
+/// over tiles), so off a quiet machine they are only recorded (#1200):
+/// the cold check and the plane alone by [`recorded`], the two warm
+/// writes on their median by [`recorded_over`].
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -928,7 +1182,10 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         c.shapes.tracks.len(),
         c.shapes.pours.len()
     );
-    accepted(cold, Duration::from_secs(3), "#1112");
+    // Loaded, shaped, filled, connected and checked in parallel, so its
+    // time follows the runner's cores like the plane's: 41.0 s on
+    // v0.10.0-pre.1's 4-core ubuntu-latest, 24.6 s on windows-latest.
+    recorded(cold, Duration::from_secs(3), "#1112, #1200");
     // The in1 plane alone, on shapes already built.
     let rules = ryueda::board::rules::of(&p, &p.boards[&id]).unwrap();
     let file = p.boards[&id].board.item.as_ref().unwrap();
@@ -946,7 +1203,7 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         "scale board: the in1 plane, {} regions, filled in {plane:?}",
         f[0].regions.len()
     );
-    accepted(plane, Duration::from_millis(500), "#1112");
+    recorded(plane, Duration::from_millis(500), "#1112, #1200");
     // Through a warm daemon.
     let run = dir.path().join("run");
     let ryueda = warm(&board, &run, dir.path());
@@ -966,6 +1223,7 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
     let mm = |v: i64| format!("{}", v as f64 / 1e6);
     let mut worst = Duration::ZERO;
+    let mut each = Vec::new();
     for i in 0..5 {
         let dy = (i + 1) * 100_000;
         let t = Instant::now();
@@ -984,10 +1242,21 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
             "--id",
             &format!("x{i}"),
         ]);
-        worst = worst.max(t.elapsed());
+        let took = t.elapsed();
+        worst = worst.max(took);
+        each.push(took);
     }
-    println!("scale board: a top track write, its pour refilled, with its delta: worst {worst:?}");
-    accepted(worst, Duration::from_millis(150), "#1126 to #1130, #1112");
+    println!(
+        "scale board: a top track write, its pour refilled, with its delta: worst {worst:?}, median {:?}, rounds {each:?}",
+        judged(&each, false)
+    );
+    // The worst of five with RYUEDA_BARS=1; loose, the median, recorded
+    // only: the pour's refill follows the runner's cores (#1200).
+    recorded_over(
+        &each,
+        Duration::from_millis(150),
+        "#1126 to #1130, #1112, #1200",
+    );
     // Part 4, on the in1 plane's net, moved a little.
     let occ4 = spec.occurrence(4);
     let refdes = ryueda(&["board", "show", "main"])["occurrences"]
@@ -1000,6 +1269,7 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     let at = pad(&occ4, "1")["at"].clone();
     let (px, py) = (at[0].as_i64().unwrap() + 500_000, at[1].as_i64().unwrap());
     let mut worst = Duration::ZERO;
+    let mut each = Vec::new();
     for i in 0..5 {
         let t = Instant::now();
         ryueda(&[
@@ -1010,10 +1280,66 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
             "--at",
             &format!("{},{}", mm(px), mm(py + (i % 2) * 50_000)),
         ]);
-        worst = worst.max(t.elapsed());
+        let took = t.elapsed();
+        worst = worst.max(took);
+        each.push(took);
     }
-    println!("scale board: a part on the in1 plane's net moved: worst {worst:?}");
-    accepted(worst, Duration::from_millis(250), "#1126 to #1130, #1112");
+    println!(
+        "scale board: a part on the in1 plane's net moved: worst {worst:?}, median {:?}, rounds {each:?}",
+        judged(&each, false)
+    );
+    // The worst of five with RYUEDA_BARS=1; loose, the median, recorded
+    // only: the in1 plane's refill follows the runner's cores (#1200).
+    recorded_over(
+        &each,
+        Duration::from_millis(250),
+        "#1126 to #1130, #1112, #1200",
+    );
+    // A route with its delta (design 1036, ryueda 8.B): one generated
+    // track deleted and its connection routed in shove mode, within 7.E's
+    // accepted write time plus 100 ms.
+    let mut names: Vec<_> = std::fs::read_dir(board.join("boards/main/tracks"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('x'))
+        .collect();
+    names.sort();
+    // The first track from the middle on whose deletion opens its net
+    // (some nets are joined by a plane as well).
+    let mut tnet = String::new();
+    for gone in names[names.len() / 2..].iter().take(40) {
+        let t: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(gone).unwrap()).unwrap();
+        let net = t["net"].as_str().unwrap().to_owned();
+        let tid = gone.file_stem().unwrap().to_string_lossy().into_owned();
+        ryueda(&["board", "track", "delete", "main", &tid]);
+        let open = ryueda(&["board", "ratsnest", "main", "--net", &net]);
+        if open["connections"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty())
+        {
+            tnet = net;
+            break;
+        }
+        ryueda(&["undo"]);
+        ryueda(&["board", "status", "main"]);
+    }
+    assert!(!tnet.is_empty(), "a deleted track opens its net");
+    let conn = format!("ratsnest:{tnet}:0");
+    let t = Instant::now();
+    ryueda(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &tnet,
+        "--connection",
+        &conn,
+    ]);
+    let routed = t.elapsed();
+    println!("scale board: a route with its delta: {routed:?}");
+    accepted(routed, Duration::from_millis(920), "#1126 to #1130, #1112");
     ryueda(&["daemon", "stop"]);
 }
 
@@ -1229,17 +1555,21 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
         );
         time("undo", &["undo"]);
     }
-    // Accepted by the owner, 2026-11-29: timed, not asserted.
+    // Asserted since ryueda 8.B (#1189): pours fill in waves, and the
+    // state before a rebuild is kept for its undo.
     for i in 0..3 {
         let x = x0 + 4.0 + i as f64 * 0.5;
         let clearance = format!("clearance=0.{}mm", 25 + i);
         time(
-            "rule changed (accepted)",
+            "rule changed",
             &["board", "rules", "set", id, "--class", "power", &clearance],
         );
         time("undo", &["undo"]);
+        // The daemon takes an undo's files in on the next request: a read
+        // settles it, so the timed write starts warm.
+        ryueda(&["board", "status", id]);
         time(
-            "first write after its undo (accepted)",
+            "first write after its undo",
             &[
                 "board",
                 "track",
@@ -1259,9 +1589,278 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     }
     println!("buck writes with their deltas through a warm daemon, worst: {worst:#?}");
     for (what, w) in &worst {
-        if !what.ends_with("(accepted)") {
-            assert!(*w < bar(Duration::from_millis(50)), "{what}: {w:?}");
-        }
+        assert!(*w < bar(Duration::from_millis(50)), "{what}: {w:?}");
     }
     ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1036's bars (ryueda 8.A) on the buck through a warm daemon: a
+/// `board route` of one leg (R8/2 to R7/1, its track deleted) in
+/// walkaround, with its DRC delta, in 50 ms; and a dry run of a track
+/// write within 1.2 times the real write by their medians of five (or within 3 ms). The times
+/// include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_buck_route_and_a_dry_run_are_within_their_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    ryueda(&["board", "status", id]);
+    let mut route = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&[
+            "board",
+            "route",
+            id,
+            "--net",
+            "n_r7_1",
+            "--connection",
+            "ratsnest:n_r7_1:0",
+            "--mode",
+            "walkaround",
+        ]);
+        let e = t.elapsed();
+        route = route.max(e);
+        println!("  route: {e:?}");
+        assert!(v["drc"].get("added").is_some(), "{v}");
+        ryueda(&["undo"]);
+        // The daemon takes an undo's files in on the next request: a
+        // read settles it, so each timed request starts warm.
+        ryueda(&["board", "status", id]);
+    }
+    let (mut reals, mut drys) = (Vec::new(), Vec::new());
+    for i in 0..5 {
+        let x = 4.0 + i as f64 * 0.5;
+        let path = [format!("{x},2.2"), format!("{x},2.6")];
+        let add = |extra: Option<&str>| {
+            let mut args = vec![
+                "board", "track", "add", id, "--net", "rail:gnd", "--layer", "top", "--path",
+                &path[0], &path[1], "--id", "dz",
+            ];
+            args.extend(extra);
+            let t = Instant::now();
+            let v = ryueda(&args);
+            (t.elapsed(), v)
+        };
+        let (d, v) = add(Some("--dry-run"));
+        assert_eq!(v["dry_run"], true, "{v}");
+        drys.push(d);
+        let (e, _) = add(None);
+        reals.push(e);
+        ryueda(&["undo"]);
+        // The daemon takes an undo's files in on the next request: a
+        // read settles it, so each timed request starts warm.
+        ryueda(&["board", "status", id]);
+        println!("  dry {d:?}, real {e:?}");
+    }
+    // Design 1036's shove bar (ryueda 8.B): another net's track (`bs`,
+    // net ss) laid 1.4 mm below R8/R7, and the connection routed down
+    // and across 0.2 mm above it, which pushes `bs` aside, with its
+    // delta, in 50 ms.
+    ryueda(&[
+        "board", "track", "add", id, "--net", "ss", "--layer", "top", "--path", "18,3.4", "24,3.4",
+        "--id", "bs",
+    ]);
+    ryueda(&["board", "status", id]);
+    let mut shove = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&[
+            "board",
+            "route",
+            id,
+            "--net",
+            "n_r7_1",
+            "--from",
+            "R8/2",
+            "--to",
+            "R7/1",
+            "--layer",
+            "top",
+            "--through",
+            "20.225,3.6",
+            "--through",
+            "21.575,3.6",
+        ]);
+        let e = t.elapsed();
+        shove = shove.max(e);
+        let n = v["shoved"].as_array().map_or(0, Vec::len);
+        assert!((1..=8).contains(&n), "a shove of 1 to 8 items: {v}");
+        println!("  route with a shove of {n}: {e:?}");
+        ryueda(&["undo"]);
+        ryueda(&["board", "status", id]);
+    }
+    // A drag and a via move, timed (design 1036 sets them no bar).
+    let mut drag = Duration::ZERO;
+    let mut moved = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        ryueda(&["board", "track", "drag", id, "bs", "--by", "0,-0.2"]);
+        drag = drag.max(t.elapsed());
+        ryueda(&["undo"]);
+        ryueda(&["board", "status", id]);
+        let t = Instant::now();
+        ryueda(&["board", "via", "move", id, "2gpn6wvatz", "--to", "4.3,2.5"]);
+        moved = moved.max(t.elapsed());
+        ryueda(&["undo"]);
+        ryueda(&["board", "status", id]);
+    }
+    println!(
+        "buck route through a warm daemon, worst {route:?}; with a shove {shove:?}; a drag {drag:?}, a via move {moved:?}"
+    );
+    assert!(shove < bar(Duration::from_millis(50)), "{shove:?}");
+    assert!(route < bar(Duration::from_millis(50)), "{route:?}");
+    // The dry run against the write, by their medians (ryueda 8.B): at
+    // about 15 ms one slow run in five moved the worst-of-five ratio past
+    // 1.2 while the two take the same work. A difference under 3 ms (the
+    // CLI's start varies by that much) passes whatever the ratio.
+    let ratio = if std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1") {
+        1.2
+    } else {
+        12.0
+    };
+    let median = |v: &mut Vec<Duration>| {
+        v.sort();
+        v[v.len() / 2]
+    };
+    let (dry_m, real_m) = (median(&mut drys), median(&mut reals));
+    println!("track write median {real_m:?}, its dry run's {dry_m:?}");
+    assert!(
+        dry_m.as_secs_f64() <= real_m.as_secs_f64() * ratio
+            || dry_m.saturating_sub(real_m) < Duration::from_millis(3),
+        "dry {dry_m:?} against real {real_m:?}"
+    );
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1036's router bar (ryueda 8.A): `ryu_route::route::route` alone
+/// on `Spec::bar()`'s board, routing a deleted track's connection, in
+/// 20 ms, worst of five.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_router_alone_is_within_its_bar() {
+    use ryu_board::geom::Point;
+    use ryu_route::route::Ask;
+    use ryueda::board::routecmd::{DETOUR_FACTOR, ROUTING_GRID_NM, VIA_SEARCH_NM};
+    let spec = board_gen::Spec::bar();
+    let dir = tempfile::tempdir().unwrap();
+    board_gen::write(dir.path(), &spec);
+    let tracks = dir.path().join("boards/main/tracks");
+    let mut names: Vec<_> = std::fs::read_dir(&tracks)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    let gone = &names[names.len() / 2];
+    let t: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(gone).unwrap()).unwrap();
+    std::fs::remove_file(gone).unwrap();
+    let pts = t["points"].as_array().unwrap();
+    let at = |v: &serde_json::Value| Point::new(v[0].as_i64().unwrap(), v[1].as_i64().unwrap());
+    let (from, to) = (at(&pts[0]), at(pts.last().unwrap()));
+    let layer = if t["layer"] == "top" {
+        0
+    } else {
+        spec.layers - 1
+    };
+    let p = ryueda::project::Project::load(dir.path()).unwrap();
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let check = ryueda::board::drc::check(&p, &p.boards[&id]).unwrap();
+    let world = ryueda::board::routeworld::RouteWorld::new(&check);
+    let net = world.net_or_new(t["net"].as_str().unwrap());
+    let ask = Ask {
+        net,
+        from,
+        to,
+        layer,
+        steps: Vec::new(),
+        corners: ryu_route::leg::Corners::Deg45,
+        posture: ryu_route::leg::Posture::Straight,
+        radius: 3 * spec.width,
+        width: vec![spec.width; spec.layers],
+        via_diameter: spec.via.1,
+        grid: ROUTING_GRID_NM,
+        via_search: VIA_SEARCH_NM,
+        detour_factor: DETOUR_FACTOR,
+        mode: ryu_route::route::Mode::Walkaround,
+        caps: ryu_route::shove::Caps::DEFAULT,
+    };
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let r = ryu_route::route::route(&ask, &world, &world);
+        worst = worst.max(t.elapsed());
+        assert!(r.is_ok(), "the deleted track's connection routes");
+    }
+    println!("the router alone on Spec::bar()'s board: worst {worst:?}");
+    assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
+    // The shove alone (ryueda 8.B): the middle track's first segment
+    // dragged 0.2 mm towards its neighbours, and whatever it then comes
+    // too near pushed aside, in 20 ms.
+    use ryu_route::world::{Movable, Obstacles};
+    let world = ryueda::board::routeworld::RouteWorld::new(&check).shoving(true);
+    let mid = &names[names.len() / 2 + 1];
+    let tid = mid.file_stem().unwrap().to_string_lossy().into_owned();
+    let key = ryueda::board::routeworld::RouteKey::Copper(ryueda::board::layout::Key::Track(tid));
+    let was = world.movable(&key).expect("a generated track moves");
+    let Movable::Track { pts, .. } = &was else {
+        unreachable!()
+    };
+    let by = if pts[1].y == pts[0].y {
+        (0, 200_000)
+    } else {
+        (200_000, 0)
+    };
+    let now = {
+        let mut n = was.clone();
+        if let Movable::Track { pts, .. } = &mut n {
+            *pts = ryu_route::drag::drag(pts, 0, by).unwrap();
+        }
+        n
+    };
+    let mut worst = Duration::ZERO;
+    let mut pushed = 0;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let mut trial = ryu_route::trial::Trial::new(&world);
+        trial.moveto(&was, now.clone());
+        let r = ryu_route::shove::shove(
+            ryu_route::shove::pushers_of(&now),
+            &mut trial,
+            &world,
+            ryu_route::shove::Caps::DEFAULT,
+        );
+        worst = worst.max(t.elapsed());
+        pushed = trial.moved_count();
+        println!("  shove: {:?}", r.as_ref().map(|_| pushed));
+    }
+    println!("the shove alone on Spec::bar()'s board, {pushed} moved: worst {worst:?}");
+    assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
 }

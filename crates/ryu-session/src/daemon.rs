@@ -355,7 +355,10 @@ fn status<P: Serve>(state: &State<P>, timings: bool) -> Value {
 /// name and status (what another worktree's Branches tab shows).
 fn participants<P: Serve>(live: &Live<P>) -> Value {
     live.participants()
-        .map(|p| json!({"id": p.id, "kind": p.kind, "name": p.name, "status": p.status}))
+        .map(|p| {
+            json!({"id": p.id, "kind": p.kind, "name": p.name, "status": p.status,
+                   "watching": live.hub.topics_of(&p.id)})
+        })
         .collect()
 }
 
@@ -1117,8 +1120,13 @@ mod tests {
         let id = live.agent("bot");
         assert_eq!(
             participants(&live),
-            json!([{"id": id, "kind": "agent", "name": "bot", "status": null}])
+            json!([{"id": id, "kind": "agent", "name": "bot", "status": null, "watching": []}])
         );
+        // Subscribed, it says to what; closed, nothing again.
+        let sub = live.hub.subscribe(&id, &[crate::testing::Topic::Activity]);
+        assert_eq!(participants(&live)[0]["watching"], json!(["activity"]));
+        sub.close();
+        assert_eq!(participants(&live)[0]["watching"], json!([]));
     }
 
     /// Each request's wait for the lock and time holding it are summed

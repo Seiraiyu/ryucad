@@ -3137,6 +3137,7 @@ fn approvals_from_the_cli() {
             },
             review: 1,
             via: vec![],
+            by_self: false,
         }],
         commit: official.clone(),
         label: "A".into(),
@@ -3153,8 +3154,9 @@ fn approvals_from_the_cli() {
             repo: "acme/widgets".into(),
         }),
         record: blake3::hash(&bytes).to_hex().to_string(),
-        record_kind: ryupdm::record::Kind::Release,
+        record_kind: ryupdm::attest::RecordKind::Release,
         rules: vec![ryupdm::approvals::Rule {
+            priority: vec![],
             parts: vec!["*".into()],
             count: 1,
             from: vec!["alice".into()],

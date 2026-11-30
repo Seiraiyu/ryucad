@@ -83,17 +83,31 @@ pub fn handle_safely(
     root: &Path,
     req: Request,
 ) -> Result<Answer> {
-    guarded(slot, root, |s| answer(s, live, me, req))
+    // A daemon's session lives on: file events narrow its checks.
+    let watch = live.is_some();
+    guarded(slot, root, watch, |s| answer(s, live, me, req))
 }
 
 fn guarded<T>(
     slot: &mut Option<Session>,
     root: &Path,
+    watch: bool,
     f: impl FnOnce(&mut Session) -> Result<T>,
 ) -> Result<T> {
     let session = match slot {
         Some(s) => s,
-        None => slot.insert(Session::open(root)?),
+        None => {
+            let mut s = Session::open(root)?;
+            // Its markers beside the daemon's log, as ryuplm's and ryueda's
+            // (ryucad 34.B).
+            if watch {
+                let markers = ryu_session::endpoint::Endpoint::<Dfm>::for_project(root)?
+                    .log
+                    .with_extension("watch");
+                s = s.with_watch(&markers);
+            }
+            slot.insert(s)
+        }
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(session))) {
         Ok(r) => r,
@@ -324,7 +338,7 @@ pub fn publish(live: &mut Live<Dfm>, session: &Session) {
 /// Brings the session and what subscribers know up to date with the
 /// files: before a subscription, and while anyone watches.
 pub fn settle(slot: &mut Option<Session>, live: &mut Live<Dfm>, root: &Path) {
-    let _ = guarded(slot, root, |s| {
+    let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
         let external = s.refresh_changes()?;
         if !external.is_empty() {

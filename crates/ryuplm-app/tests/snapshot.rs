@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{catalogue, daemon, gpu, one_at_a_time};
+use common::{catalogue, daemon, gpu, one_at_a_time, priced};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -16,13 +16,15 @@ const H: f32 = 800.0;
 const CHANNEL: u8 = 24;
 const SHARE: f64 = 0.01;
 
-/// The seeded catalogue drawn with its first item open, idle, flashes off.
-fn loaded(root: &Path, dark: bool) -> Harness<'static, App> {
+/// The seeded catalogue drawn with its first item open, idle, flashes off;
+/// evidence judged at `day` when given.
+fn loaded(root: &Path, dark: bool, day: Option<&str>) -> Harness<'static, App> {
     let root = root.to_owned();
     let mut h = Harness::builder()
         .with_size(egui::vec2(W, H))
         .wgpu()
-        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()));
+        // Pinned: never the login name of whoever wrote the PNGs.
+        .build_eframe(move |cc| App::open_as(&cc.egui_ctx, &root, daemon(), "person"));
     h.ctx.set_theme(if dark {
         egui::Theme::Dark
     } else {
@@ -30,6 +32,10 @@ fn loaded(root: &Path, dark: bool) -> Harness<'static, App> {
     });
     let end = Instant::now() + Duration::from_secs(30);
     let mut opened = false;
+    h.step();
+    if let Some(d) = day {
+        h.state_mut().opened_mut().unwrap().set_today(d);
+    }
     loop {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
@@ -39,7 +45,13 @@ fn loaded(root: &Path, dark: bool) -> Harness<'static, App> {
             opened = true;
         }
         let w = h.state().opened().unwrap();
-        if opened && w.card.value.is_some() && w.bom.value.is_some() && w.idle() {
+        let regs = !ryuplm_app::core::window::regulations(&w.counts).is_empty();
+        if opened
+            && w.card.value.is_some()
+            && w.bom.value.is_some()
+            && (!regs || w.compliance.value.is_some())
+            && w.idle()
+        {
             break;
         }
         assert!(Instant::now() < end, "the window never settled");
@@ -110,7 +122,21 @@ fn the_window_looks_as_it_did_in_both_themes() {
     }
     let root = catalogue("snapshot", 300);
     for (dark, name) in [(false, "window-light"), (true, "window-dark")] {
-        let mut h = loaded(&root, dark);
+        let mut h = loaded(&root, dark, None);
+        let img = h.render().unwrap();
+        looks_as_it_did(&img, name);
+    }
+}
+
+#[test]
+fn the_window_with_compliance_and_costs_looks_as_it_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("snapshot-compliance", 60);
+    for (dark, name) in [(false, "compliance-light"), (true, "compliance-dark")] {
+        let mut h = loaded(&root, dark, Some("2026-06-15"));
         let img = h.render().unwrap();
         looks_as_it_did(&img, name);
     }
@@ -123,7 +149,7 @@ fn every_control_is_named() {
         return;
     }
     let root = catalogue("names", 300);
-    let h = loaded(&root, false);
+    let h = loaded(&root, false, None);
     for label in [
         "Navigator",
         "Items",
@@ -147,11 +173,17 @@ fn every_control_is_named() {
             "nothing named {label}"
         );
     }
-    let unnamed = h
-        .query_all_by(|n| {
-            n.role() == egui::accesskit::Role::Button
-                && n.label().is_none_or(|l| l.trim().is_empty())
-        })
-        .count();
-    assert_eq!(unnamed, 0, "unnamed buttons");
+    assert_eq!(unnamed(&h), 0, "unnamed buttons");
+    // And with compliance and costs: the Navigator's statuses, Show and
+    // Open in the Item tile.
+    let root = priced("names-compliance", 60);
+    let h = loaded(&root, false, Some("2026-06-15"));
+    assert_eq!(unnamed(&h), 0, "unnamed buttons with compliance");
+}
+
+fn unnamed(h: &Harness<'static, App>) -> usize {
+    h.query_all_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().is_none_or(|l| l.trim().is_empty())
+    })
+    .count()
 }
