@@ -6712,7 +6712,10 @@ fn a_net_is_tuned_to_its_target_and_refused_when_it_cant_be() {
         "board", "tune", id, "n_r7_1", "--track", "rt-0", "--target", &target,
     ]);
     let got = v["length_nm"].as_i64().unwrap();
-    assert!((got - before - 400_000).abs() <= 2, "{v}");
+    assert!(
+        (got - before - 400_000).abs() <= ryu_route::meander::LANDING_NM,
+        "{v}"
+    );
     assert!(v["meanders"].as_i64().unwrap() >= 1, "{v}");
     assert_eq!(length(&p), got);
     // Already there: refused, nothing moves.
@@ -6782,7 +6785,7 @@ fn a_pairs_skew_is_tuned_away_from_its_partner() {
     assert_eq!(t["net"], "ph", "the shorter half: {t}");
     let (b1, p1) = (len(&p, "boot"), len(&p, "ph"));
     assert!(
-        (b1 - b0 - 500_000).abs() <= 2,
+        (b1 - b0 - 500_000).abs() <= ryu_route::meander::LANDING_NM,
         "boot untouched by the skew tune: {b0} -> {b1}"
     );
     assert!(p1 > p0, "{p0} -> {p1}");

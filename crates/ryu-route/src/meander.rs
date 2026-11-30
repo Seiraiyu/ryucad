@@ -1,7 +1,8 @@
 //! Meanders (design 1036, ryueda 8.C): one straight segment replaced by
 //! trombones of a given amplitude and spacing, fitted from its start:
 //! whole bumps first, then the last bump's amplitude found by bisection
-//! on the measured length, so the result lands within 2 nm of the target.
+//! on the measured length and the nearest of its neighbours taken, so the
+//! result lands within [`LANDING_NM`] of the target.
 //! Corners as the caller's route had them: square, cut at 45°, or arcs.
 //! Tuning never shoves: the caller says what is legal in free space.
 
@@ -10,6 +11,12 @@ use ryu_board::geom::{Edge, Nm, Point};
 use crate::leg::Corners;
 
 /// Which side of the segment the bumps stand on, looking along it.
+/// How close a fit lands to its target. Every point is rounded to the
+/// nanometre, so a bump's length moves in steps of a few nanometres as
+/// its amplitude does (up to 7 nm per nanometre of amplitude on the
+/// fuzzer's off-axis segments); the nearest is at most half a step away.
+pub const LANDING_NM: i64 = 10;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -198,13 +205,17 @@ pub fn fit(t: &Tune, legal: impl Fn(&[Point]) -> bool) -> Result<Fitted, Unfit> 
                     lo = m;
                 }
             }
-            set(&mut amps, lo);
-            let dl = (added(t, &build(t, &amps)) - t.extra).abs();
-            set(&mut amps, hi);
-            let dh = (added(t, &build(t, &amps)) - t.extra).abs();
-            if dl < dh {
-                set(&mut amps, lo);
+            // The nearest of the amplitudes round the bisection's: the
+            // length moves in rounded steps, not smoothly.
+            let mut best = (i64::MAX, hi);
+            for a in (lo - 8).max(0)..=(hi + 8).min(t.amplitude) {
+                set(&mut amps, a);
+                let d = (added(t, &build(t, &amps)) - t.extra).abs();
+                if d < best.0 {
+                    best = (d, a);
+                }
             }
+            set(&mut amps, best.1);
             if *amps.last().expect("a bump") == 0 {
                 amps.pop();
             }
@@ -245,7 +256,7 @@ mod tests {
                 let t = ask(extra, Side::Left, corners);
                 let f = fit(&t, |_| true).unwrap();
                 assert!(
-                    (got(&t, &f) - extra).abs() <= 2,
+                    (got(&t, &f) - extra).abs() <= LANDING_NM,
                     "{corners:?} {extra}: added {}",
                     got(&t, &f)
                 );
@@ -261,7 +272,11 @@ mod tests {
         let mut t = ask(2_500_000, Side::Right, Corners::Deg45);
         t.b = P::new(7_071_068, 7_071_068);
         let f = fit(&t, |_| true).unwrap();
-        assert!((got(&t, &f) - t.extra).abs() <= 2, "{}", got(&t, &f));
+        assert!(
+            (got(&t, &f) - t.extra).abs() <= LANDING_NM,
+            "{}",
+            got(&t, &f)
+        );
     }
 
     /// The fuzzer's crash-5c0f3093 (ryueda 8.C): arcs on a low bump of an
@@ -287,7 +302,34 @@ mod tests {
             last = now;
         }
         let f = fit(&t, |_| true).unwrap();
-        assert!((got(&t, &f) - t.extra).abs() <= 2, "added {}", got(&t, &f));
+        assert!(
+            (got(&t, &f) - t.extra).abs() <= LANDING_NM,
+            "added {}",
+            got(&t, &f)
+        );
+    }
+
+    /// The fuzzer's crash-6fdd886c: 45° cuts on a low last bump of an
+    /// off-axis segment, a small extra.
+    #[test]
+    fn a_small_extra_with_cut_corners_lands() {
+        let t = Tune {
+            a: P::new(1_600_000, 3_200_000),
+            b: P::new(14_400_000, 9_600_000),
+            width: 143_000,
+            amplitude: 740_000,
+            spacing: 460_000,
+            side: Side::Right,
+            extra: 50_000,
+            corners: Corners::Deg45,
+            radius: 100_000,
+        };
+        let f = fit(&t, |_| true).unwrap();
+        assert!(
+            (got(&t, &f) - t.extra).abs() <= LANDING_NM,
+            "added {}",
+            got(&t, &f)
+        );
     }
 
     #[test]

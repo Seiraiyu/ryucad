@@ -331,11 +331,14 @@ fn tune_segment(session: &mut Session, id: &Id, before: Before, job: Job) -> Res
         ));
     };
     let extra = job.target - job.now;
-    if extra <= 0 {
+    if extra <= ryu_route::meander::LANDING_NM {
         return Err(invalid(
             format!(
-                "net {} is {} nm, already at or past {} nm: tuning only adds length",
-                job.net, job.now, job.target
+                "net {} is {} nm, already within {} nm of {} nm or past it: tuning only adds length",
+                job.net,
+                job.now,
+                ryu_route::meander::LANDING_NM,
+                job.target
             ),
             "target",
         ));
