@@ -47,23 +47,26 @@ fn change(a: &Catalogue, x: &Joined, b: &Catalogue, y: &Joined) -> Option<Value>
     Some(row)
 }
 
+/// A row and its line's key.
+type Keyed = (String, Value);
+
 /// Lines `x` (of `a`) against `y` (of `b`), each list in key order:
-/// `(added, removed, changed)`.
+/// `(added, removed, changed)`, each row with its line's key.
 fn lines_diff(
     a: &Catalogue,
     x: &[Joined],
     b: &Catalogue,
     y: &[Joined],
-) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+) -> (Vec<Keyed>, Vec<Keyed>, Vec<Keyed>) {
     let xs: BTreeMap<String, &Joined> = x.iter().map(|j| (j.key(), j)).collect();
     let ys: BTreeMap<String, &Joined> = y.iter().map(|j| (j.key(), j)).collect();
     let keys: BTreeSet<&String> = xs.keys().chain(ys.keys()).collect();
     let (mut added, mut removed, mut changed) = (Vec::new(), Vec::new(), Vec::new());
     for k in keys {
         match (xs.get(k), ys.get(k)) {
-            (Some(p), Some(q)) => changed.extend(change(a, p, b, q)),
-            (Some(p), None) => removed.push(line_json(a, p)),
-            (None, Some(q)) => added.push(line_json(b, q)),
+            (Some(p), Some(q)) => changed.extend(change(a, p, b, q).map(|v| (k.clone(), v))),
+            (Some(p), None) => removed.push((k.clone(), line_json(a, p))),
+            (None, Some(q)) => added.push((k.clone(), line_json(b, q))),
             (None, None) => {}
         }
     }
@@ -84,6 +87,25 @@ pub fn between(
     only: Option<&Id>,
     reps: &mut dyn Reps,
 ) -> Value {
+    between_with(a, at_a, b, at_b, only, reps, None)
+}
+
+/// [`between`], and with `costs` (a walk over each side's world) each
+/// line's extended cost: a line whose extended cost changed is changed,
+/// added and removed lines carry `extended`, every item listed carries
+/// `sum: {from, to}`, and an item whose sum alone changed is listed with
+/// no lines.
+#[allow(clippy::too_many_arguments)]
+pub fn between_with(
+    a: &Catalogue,
+    at_a: &At,
+    b: &Catalogue,
+    at_b: &At,
+    only: Option<&Id>,
+    reps: &mut dyn Reps,
+    mut costs: Option<(&mut crate::costing::Walk, &mut crate::costing::Walk)>,
+) -> Value {
+    use crate::costing::{LineCost, Sum, Walk};
     let (la, lb) = (crate::links::linked(a), crate::links::linked(b));
     let ids: BTreeSet<&Id> = a
         .items
@@ -91,6 +113,21 @@ pub fn between(
         .chain(b.items.keys())
         .filter(|i| only.is_none_or(|o| *i == o))
         .collect();
+    // One side's line costs by line key, and its sum.
+    fn side(
+        w: &mut Walk,
+        cat: &Catalogue,
+        id: &Id,
+        lines: &[Joined],
+        at: &At,
+        reps: &mut dyn Reps,
+    ) -> (BTreeMap<String, LineCost>, Sum) {
+        if !cat.items.contains_key(id) {
+            return (BTreeMap::new(), Sum::default());
+        }
+        let (lc, s) = w.bom(&(cat.manifest.project.clone(), id.clone()), reps, at);
+        (lines.iter().map(Joined::key).zip(lc).collect(), s)
+    }
     let mut items = Vec::new();
     let (mut na, mut nr, mut nc) = (0, 0, 0);
     for id in ids {
@@ -102,8 +139,39 @@ pub fn between(
             true => of(b, &lb, id, reps, at_b).0,
             false => Vec::new(),
         };
-        let (added, removed, changed) = lines_diff(a, &x, b, &y);
-        if added.is_empty() && removed.is_empty() && changed.is_empty() {
+        let (mut added, mut removed, changed) = lines_diff(a, &x, b, &y);
+        let mut changed: BTreeMap<String, Value> = changed.into_iter().collect();
+        let mut sums = None;
+        if let Some((wa, wb)) = costs.as_mut() {
+            let (ca, sa) = side(wa, a, id, &x, at_a, reps);
+            let (cb, sb) = side(wb, b, id, &y, at_b, reps);
+            for (k, v) in added.iter_mut() {
+                if let Some(c) = cb.get(k) {
+                    v["extended"] = c.extended_json();
+                }
+            }
+            for (k, v) in removed.iter_mut() {
+                if let Some(c) = ca.get(k) {
+                    v["extended"] = c.extended_json();
+                }
+            }
+            // Lines on both sides: changed fields, a changed extended
+            // cost, or both.
+            let ys: BTreeMap<String, &Joined> = y.iter().map(|j| (j.key(), j)).collect();
+            for (k, cx) in &ca {
+                let Some(cy) = cb.get(k) else { continue };
+                let (ex, ey) = (cx.extended_json(), cy.extended_json());
+                if ex != ey {
+                    changed
+                        .entry(k.clone())
+                        .or_insert_with(|| line_json(b, ys[k]))["extended"] =
+                        json!({"from": ex, "to": ey});
+                }
+            }
+            sums = Some((sa, sb));
+        }
+        let quiet = added.is_empty() && removed.is_empty() && changed.is_empty();
+        if quiet && sums.as_ref().is_none_or(|(sa, sb)| sa == sb) {
             continue;
         }
         na += added.len();
@@ -114,10 +182,16 @@ pub fn between(
             .get(id)
             .or_else(|| a.items.get(id))
             .map(|i| i.number.clone());
-        items.push(json!({
+        let rows = |v: Vec<Keyed>| v.into_iter().map(|(_, r)| r).collect::<Vec<_>>();
+        let mut item = json!({
             "item": id, "number": number,
-            "added": added, "removed": removed, "changed": changed,
-        }));
+            "added": rows(added), "removed": rows(removed),
+            "changed": changed.into_values().collect::<Vec<_>>(),
+        });
+        if let Some((sa, sb)) = &sums {
+            item["sum"] = json!({"from": sa.to_json(), "to": sb.to_json()});
+        }
+        items.push(item);
     }
     json!({
         "schema": SCHEMA,
@@ -178,13 +252,39 @@ pub fn diff(
     from: Option<&str>,
     to: Option<&str>,
     within: &[String],
+    cost: bool,
 ) -> Result<Value> {
     let from = from.unwrap_or("HEAD");
     let (a, at_a) = crate::bom::at_rev(session, Some(from))?;
     let (b, at_b) = crate::bom::at_rev(session, to)?;
     let only = item.map(|i| b.find(i).or_else(|_| a.find(i))).transpose()?;
     let mut reps = crate::bom::disk(session, within);
-    let mut v = between(&a, &at_a, &b, &at_b, only.as_ref(), &mut reps);
+    let others = if cost {
+        crate::numbers::others(session.root(), &crate::check::elsewhere(within))
+    } else {
+        Vec::new()
+    };
+    let (wa, wb) = (
+        crate::rollup::World::load(&a, &others),
+        crate::rollup::World::load(&b, &others),
+    );
+    let (mut ka, mut kb) = (
+        crate::costing::Walk::new(&wa, false),
+        crate::costing::Walk::new(&wb, false),
+    );
+    let mut v = between_with(
+        &a,
+        &at_a,
+        &b,
+        &at_b,
+        only.as_ref(),
+        &mut reps,
+        cost.then_some((&mut ka, &mut kb)),
+    );
+    if cost {
+        v["basis"] = json!(crate::costing::BASIS);
+    }
+
     v["from"] = json!(from);
     v["to"] = json!(to.unwrap_or("working"));
     Ok(v)
@@ -195,6 +295,74 @@ mod tests {
     use super::*;
     use crate::bom::tests::{id, line, pcba, rep};
     use crate::catalogue::tests::pid;
+
+    #[test]
+    fn a_cost_diff_shows_extended_costs_and_sums_even_for_a_price_change() {
+        let a = crate::costing::tests::kit();
+        let mut b = a.clone();
+        // SCREW re-priced, no line changed.
+        b.items
+            .get_mut(&id("0000000000002"))
+            .unwrap()
+            .cost
+            .as_mut()
+            .unwrap()
+            .amount = "25".into();
+        let (wa, wb) = (
+            crate::rollup::World::alone(&a),
+            crate::rollup::World::alone(&b),
+        );
+        let mut reps = Fixed::default();
+        let d = between_with(
+            &a,
+            &At::Working,
+            &b,
+            &At::Working,
+            None,
+            &mut reps,
+            Some((
+                &mut crate::costing::Walk::new(&wa, false),
+                &mut crate::costing::Walk::new(&wb, false),
+            )),
+        );
+        assert_eq!(
+            d["summary"],
+            serde_json::json!({"added": 0, "removed": 0, "changed": 2})
+        );
+        let kit = d["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["number"] == "KIT")
+            .unwrap();
+        assert_eq!(
+            kit["changed"][0]["extended"],
+            serde_json::json!({"from": {"USD": "0.5"}, "to": {"USD": "1"}})
+        );
+        assert_eq!(
+            kit["sum"]["from"]["currencies"],
+            serde_json::json!({"USD": "0.5"})
+        );
+        assert_eq!(
+            kit["sum"]["to"]["currencies"],
+            serde_json::json!({"USD": "1"})
+        );
+        let sub = d["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["number"] == "SUB")
+            .unwrap();
+        assert_eq!(
+            sub["changed"][0]["extended"]["to"],
+            serde_json::json!({"USD": "0.75"})
+        );
+        // Without cost, the same two catalogues differ in nothing.
+        assert_eq!(
+            between(&a, &At::Working, &b, &At::Working, None, &mut reps)["items"],
+            serde_json::json!([])
+        );
+    }
 
     #[test]
     fn a_diff_keys_own_lines_by_id_and_read_lines_by_key() {

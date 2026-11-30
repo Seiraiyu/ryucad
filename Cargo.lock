@@ -5246,6 +5246,7 @@ dependencies = [
  "gix",
  "libc",
  "mimalloc",
+ "num-bigint",
  "regex-lite",
  "roxmltree 0.21.2",
  "ryu-doc",

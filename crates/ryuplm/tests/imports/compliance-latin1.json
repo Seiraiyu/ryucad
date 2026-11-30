@@ -1,0 +1,41 @@
+{
+  "class": "machined",
+  "fields": {
+    "compliance.rohs.exemptions": {
+      "from": "Ausnahmen",
+      "split": ";"
+    },
+    "compliance.rohs.status": {
+      "from": "RoHS",
+      "values": {
+        "Ausnahme": "exempt",
+        "Ja": "compliant"
+      }
+    },
+    "cost.amount": {
+      "from": "Stückpreis"
+    },
+    "cost.currency": {
+      "from": "Währung"
+    },
+    "cost.per": {
+      "from": "Preiseinheit"
+    },
+    "name": {
+      "from": "Benennung"
+    },
+    "number": {
+      "from": "Teilenummer"
+    }
+  },
+  "format": 3,
+  "key": "Teilenummer",
+  "kind": "ryuplm.import",
+  "numbers": "keep",
+  "reader": {
+    "delimiter": ";",
+    "encoding": "latin1",
+    "file": "compliance-latin1*.csv",
+    "type": "csv"
+  }
+}
