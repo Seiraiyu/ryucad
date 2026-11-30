@@ -351,14 +351,22 @@ pub fn route(
     }
     let layer = match field(ask, "layer").and_then(Value::as_str) {
         Some(l) => named_layer(l, n, "layer")?.index(n).expect("a named layer"),
+        // The start's one layer; or, when it is on several, the first
+        // its end is on too.
         None => match from.layers.as_slice() {
             [one] => *one,
-            _ => {
-                return Err(invalid(
-                    "give --layer: the route's start is on more than one layer, or none",
-                    "layer",
-                ));
-            }
+            many => match many
+                .iter()
+                .find(|l| to.layers.is_empty() || to.layers.contains(l))
+            {
+                Some(l) if !many.is_empty() => *l,
+                _ => {
+                    return Err(invalid(
+                        "give --layer: the route's start is on no copper layer, or on none its end is on",
+                        "layer",
+                    ));
+                }
+            },
         },
     };
     // The steps.
@@ -580,6 +588,10 @@ pub fn route(
     }
     let _ = spans;
     let what = format!("board {id} route {net}");
+    // Nothing may hold the board's check when a write updates it: the
+    // kept copper is edited in place only when it is the sole holder,
+    // and a held one costs a rebuild (every pour refilled).
+    drop(check);
     // The certificate: the would-be write judged by DRC itself.
     let was_dry = session.is_dry();
     if !was_dry {
