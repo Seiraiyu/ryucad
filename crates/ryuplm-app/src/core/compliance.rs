@@ -10,7 +10,8 @@ fn text(v: &Value) -> Option<String> {
 }
 
 /// A path below the item, as a person reads it: where it ends, and how
-/// deep when below a child.
+/// many items down. Only items count as levels: an AML entry or a
+/// representation at the end is its item's, not a level of its own.
 fn path(v: &Value) -> String {
     let p: Vec<&str> = v
         .as_array()
@@ -18,12 +19,23 @@ fn path(v: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    match p.as_slice() {
-        [] => "this item".to_owned(),
-        [one] => (*one).to_owned(),
-        // The whole chain floods the tile: where it ends, and how deep.
-        [.., last] => format!("{last}, {} levels down", p.len()),
+    let Some(last) = p.last() else {
+        return "this item".to_owned();
+    };
+    let levels = p.iter().filter(|s| item_step(s)).count();
+    // The whole chain floods the tile: where it ends, and how deep.
+    match levels {
+        0 => (*last).to_owned(),
+        1 if item_step(last) => (*last).to_owned(),
+        1 => format!("{last}, 1 level down"),
+        n => format!("{last}, {n} levels down"),
     }
+}
+
+/// Whether a path's step is an item: this catalogue's ID, or another
+/// catalogue's `<catalogue>:<ID>`.
+fn item_step(s: &str) -> bool {
+    item_id(s) || s.rsplit_once(':').is_some_and(|(_, id)| item_id(id))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,7 +204,21 @@ mod tests {
         assert_eq!(r.substances[0].0, "Lead, 7439-92-1, 0.0012");
         assert_eq!(r.unknown[0].item.as_deref(), Some("item/0000000000003"));
         assert_eq!(r.unknown[1].item, None, "an AML entry, not an item");
-        assert_eq!(r.unknown[1].path, "aml:Acme/1, 2 levels down");
+        assert_eq!(
+            r.unknown[1].path, "aml:Acme/1, 1 level down",
+            "the child's AML"
+        );
+        let deep = json!([
+            "0000000000002",
+            "0123456789abcdef0123456789abcdef:0000000000003",
+            "ryucad"
+        ]);
+        assert_eq!(path(&deep), "ryucad, 2 levels down");
+        assert_eq!(path(&json!(["ryucad"])), "ryucad", "this item's own");
+        assert_eq!(
+            path(&json!(["0000000000002", "0000000000003"])),
+            "0000000000003, 2 levels down"
+        );
         assert_eq!(r.substances[0].1, "0000000000002");
         assert_eq!(r.exemptions[0].1, "this item");
         assert_eq!(r.evidence[0].document.as_deref(), Some("0000000000009"));
