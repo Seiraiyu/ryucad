@@ -1,8 +1,9 @@
 //! A world from bytes (movable tracks and vias, fixed pads) and a route
-//! in a mode from bytes, or a drag of one track, or a move of one via:
-//! a typed refusal or a result whose new copper is clear of every fixed
-//! item by its clearance, exactly, and never a panic (design 1036,
-//! ryueda 8.B).
+//! in a mode from bytes, or a drag of one track, or a move of one via, or
+//! (ryueda 8.C) a differential pair or meanders on a segment: a typed
+//! refusal or a result whose new copper is clear of every fixed item by
+//! its clearance (a pair's halves of each other by their gap), meanders
+//! landing on their target, exactly, and never a panic (design 1036).
 
 #![no_main]
 
@@ -10,7 +11,11 @@ use libfuzzer_sys::fuzz_target;
 use ryu_board::geom::{Nm, Point as P};
 use ryu_copper::measure::{self, Body, Verdict};
 use ryu_route::leg::{Corners, Posture};
-use ryu_route::route::{Ask, Mode, route};
+use ryu_board::geom::Edge;
+use ryu_route::length;
+use ryu_route::meander::{Side, Tune, fit};
+use ryu_route::pair::{PairAsk, route_pair};
+use ryu_route::route::{Ask, Mode, Step, route};
 use ryu_route::shove::{Caps, move_with, pushers_of, shove};
 use ryu_route::trial::Trial;
 use ryu_route::world::*;
@@ -117,7 +122,11 @@ fuzz_target!(|data: &[u8]| {
         })
         .collect();
     let w = W { movable, pads };
-    match b.next() % 3 {
+    // 250 and up are 8.C's pair and tune (so 8.B's seeds keep their
+    // branches); below, 8.B's three by the byte's remainder.
+    let pick = b.next();
+    let branch = if pick >= 253 { 4 } else if pick >= 250 { 3 } else { pick % 3 };
+    match branch {
         0 => {
             let ask = Ask {
                 net: 1,
@@ -164,6 +173,70 @@ fuzz_target!(|data: &[u8]| {
                 let mut t = Trial::new(&w);
                 t.moveto(&m, now.clone());
                 let _ = shove(pushers_of(&now), &mut t, &F, Caps::DEFAULT);
+            }
+        }
+        3 => {
+            let (wd, g) = (100_000 + b.next() * 1_000, 100_000 + b.next() * 1_000);
+            let half = (wd + g) / 2;
+            let (x0, y0, x1, y1) = (b.coord(), b.coord(), b.coord(), b.coord());
+            let mut steps = Vec::new();
+            for _ in 0..(b.next() % 3) {
+                steps.push(Step::Through {
+                    at: P::new(b.coord(), b.coord()),
+                    posture: None,
+                });
+            }
+            let ask = PairAsk {
+                nets: [1, 40],
+                from: [P::new(x0, y0 + half), P::new(x0, y0 - half)],
+                to: [P::new(x1, y1 + half), P::new(x1, y1 - half)],
+                layer: 0,
+                steps,
+                corners: [Corners::Deg45, Corners::Arc][(b.next() % 2) as usize],
+                posture: Posture::Straight,
+                radius: 3 * (wd + g),
+                width: vec![wd; 2],
+                gap: vec![g; 2],
+                via_diameter: 600_000,
+                via_pitch: 600_000 + g,
+                detour_factor: 3,
+                mode: [Mode::Shove, Mode::Walkaround, Mode::Strict][(b.next() % 3) as usize],
+                caps: Caps::DEFAULT,
+            };
+            if let Ok(r) = route_pair(&ask, &w, &F) {
+                // Each half clear of every fixed item by its clearance.
+                for run in r.halves.iter().flatten() {
+                    let body = stroke_body(&run.edges, run.width);
+                    for p in &w.pads {
+                        if p.layer == run.layer {
+                            assert_eq!(measure::closer(&body, &p.body, 150_000), Verdict::No);
+                        }
+                    }
+                }
+            }
+        }
+        4 => {
+            let t = Tune {
+                a: P::new(b.coord(), b.coord()),
+                b: P::new(b.coord(), b.coord()),
+                width: 100_000 + b.next() * 1_000,
+                amplitude: 100_000 + b.next() * 10_000,
+                spacing: 300_000 + b.next() * 5_000,
+                side: [Side::Left, Side::Right, Side::Both][(b.next() % 3) as usize],
+                extra: b.next() * 50_000,
+                corners: [Corners::Deg90, Corners::Deg45, Corners::Arc][(b.next() % 3) as usize],
+                radius: 100_000,
+            };
+            if t.a != t.b
+                && t.extra > 0
+                && let Ok(f) = fit(&t, |_| true)
+            {
+                let added = length::edges(&f.edges) - length::edges(&[Edge::line(t.a, t.b)]);
+                assert!(
+                    (added - t.extra).abs() <= ryu_route::meander::LANDING_NM,
+                    "{added} against {}",
+                    t.extra
+                );
             }
         }
         _ => {
