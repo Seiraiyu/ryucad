@@ -205,12 +205,25 @@ pub fn propose(
             });
         }
     }
-    let key = given
+    let mut key = given
         .get("key")
         .or_else(|| given.get("number"))
         .or_else(|| given.get("aml.0.mpn"))
         .cloned()
         .unwrap_or_else(|| table.columns.first().cloned().unwrap_or_default());
+    // A BOM's parents name rows by the key: when the key's values don't
+    // hold every parent, the column whose do is the key (#1163; an ERP's
+    // `Item No` beside its part number).
+    if let Some(i) = given
+        .get("bom.parent")
+        .and_then(|p| referred(table, p, &key))
+    {
+        key = table.columns[i].clone();
+        if verdicts[i].get("target").is_none() {
+            verdicts[i]["target"] = json!("key");
+            verdicts[i]["why"] = json!("the values its parent column names");
+        }
+    }
     let mut fields = BTreeMap::new();
     for (t, c) in &given {
         if t == "key" || t.starts_with("bom.") {
@@ -251,6 +264,29 @@ pub fn propose(
         numbers,
     };
     (m, verdicts)
+}
+
+/// The column a BOM's parent column refers to, when it isn't `key`: the
+/// first other column whose values are filled, distinct, and hold every
+/// parent. `None` with no parents, when `key` holds them, or when no
+/// column does.
+fn referred(table: &Table, parent: &str, key: &str) -> Option<usize> {
+    let p = table.column(parent)?;
+    let col = |i: usize| -> Vec<&str> { table.rows.iter().map(|r| r.cells[i].trim()).collect() };
+    let parents: BTreeSet<&str> = col(p).into_iter().filter(|v| !v.is_empty()).collect();
+    if parents.is_empty() {
+        return None;
+    }
+    if let Some(k) = table.column(key)
+        && parents.is_subset(&col(k).into_iter().collect())
+    {
+        return None;
+    }
+    (0..table.columns.len()).filter(|&i| i != p).find(|&i| {
+        let vs = col(i);
+        let set: BTreeSet<&str> = vs.iter().copied().collect();
+        set.len() == vs.len() && !set.contains("") && parents.is_subset(&set)
+    })
 }
 
 /// A make/buy column's values, trimmed and non-empty, as `todo` and the
@@ -809,5 +845,48 @@ pub(crate) mod tests {
         );
         // Before Task 6's check plans placement, check passes here.
         assert!(e.is_ok(), "{e:?}");
+    }
+
+    /// #1163: a BOM's key is the column its parent column names, when the
+    /// number isn't it.
+    #[test]
+    fn the_key_is_the_column_the_parents_name() {
+        let t = csv_table(LAMP_CSV);
+        let (m, cols) = propose("x", &t, csv(), &plain());
+        assert_eq!(m.key, "Item No");
+        assert_eq!(cols[0]["target"], "key", "{cols:?}");
+        assert_eq!(m.fields["number"].from, "Part Number");
+        // Parents that are numbers keep the number as the key.
+        let t = csv_table("Part Number,Qty,Parent\nA-1,1,\nA-2,2,A-1\n");
+        assert_eq!(propose("x", &t, csv(), &plain()).0.key, "Part Number");
+        // The sheet guessed, saved, checked and run: every line placed.
+        let (_d, root) = crate::server::tests::catalogue();
+        guess_csv(&root, LAMP_CSV, Some("lo")).unwrap();
+        let file = root.join("parts.csv").display().to_string();
+        let ask = |r| crate::server::tests::ask(&root, r);
+        ask(crate::proto::Request::ImportCheck {
+            name: "lo".into(),
+            file: file.clone(),
+            limit: None,
+        })
+        .unwrap();
+        let r = ask(crate::proto::Request::ImportRun {
+            name: "lo".into(),
+            file,
+            dry_run: false,
+            prefer: None,
+            limit: None,
+            numbers: Default::default(),
+            expected_revision: None,
+        })
+        .unwrap();
+        assert_eq!(
+            (
+                r["created"]["count"].clone(),
+                r["lines"]["added"]["count"].clone()
+            ),
+            (json!(12), json!(8)),
+            "{r}"
+        );
     }
 }
