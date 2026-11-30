@@ -144,7 +144,7 @@ impl BoardShapes {
             net: net.into(),
             layer,
             width_nm: width,
-            shape: shapes::track_shape(&t),
+            shape: shapes::track_shape(&t).expect("a test track has edges"),
         });
         self
     }
