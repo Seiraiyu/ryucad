@@ -243,7 +243,9 @@ fn state_in(h: &crate::eco_history::History, e: &Eco, id: &Id) -> Value {
         return json!({"state": r.status.as_str()});
     }
     match h.arrived.get(id) {
-        Some(a) => json!({"state": "implemented", "commit": a.commit, "releases": a.releases}),
+        Some(a) => {
+            json!({"state": "implemented", "commit": a.commit, "date": a.date, "releases": a.releases})
+        }
         None => json!({"state": "open"}),
     }
 }
@@ -265,7 +267,7 @@ pub(crate) fn shown(session: &mut Session, id: &Id) -> Value {
         "path": crate::ids::eco_path(id),
         "revision": session.eco_revision(id),
         "state": st["state"],
-        "implemented": st.get("commit").map(|_| json!({"commit": st["commit"], "releases": st["releases"]})),
+        "implemented": st.get("commit").map(|_| json!({"commit": st["commit"], "date": st["date"], "releases": st["releases"]})),
     })
 }
 
@@ -379,20 +381,17 @@ pub fn show(session: &mut Session, eco: &str) -> Result<Value> {
         })
         .collect();
     v["affected"] = json!(entries);
-    let faults: Vec<Value> = crate::judge::all(
-        &session.snapshot(),
-        session.catalogue(),
-        &Default::default(),
-    )
-    .into_iter()
-    .filter(|f| f.error.details["eco"] == json!(id))
-    .map(|f| f.to_json())
-    .collect();
+    let faults: Vec<Value> =
+        crate::judge::all(&session.files(), session.catalogue(), &Default::default())
+            .into_iter()
+            .filter(|f| f.error.details["eco"] == json!(id))
+            .map(|f| f.to_json())
+            .collect();
     v["faults"] = json!(faults);
     let judged = crate::eco_approvals::implemented(session)?;
     let tip = tip_approvals(session);
     let st = json!({"state": v["state"].clone()});
-    let files = session.snapshot();
+    let files = session.files();
     if let Some(a) = approval_of(
         &judged,
         tip.as_ref(),
@@ -414,6 +413,12 @@ fn tip_approvals(session: &mut Session) -> Option<ryupdm::approvals::Approvals> 
         .and_then(|(_, r)| r.tip_approvals)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Open ECOs' files read for their approval, for the cost tests.
+    pub(crate) static OPEN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// An ECO's `approval` (plan 4.B): its attestation's when it is
 /// implemented under rules, the tip's rules when it is open and some
 /// apply, else none.
@@ -431,8 +436,12 @@ fn approval_of(
     if state["state"] != "open" {
         return None;
     }
+    // No ECO rule at the tip: nothing to require, nothing read (#1222).
+    let tip = tip.filter(|a| a.rules.iter().any(ryupdm::approvals::Rule::is_eco))?;
+    #[cfg(test)]
+    OPEN_READS.with(|r| r.set(r.get() + 1));
     let bytes = files.read(&crate::ids::eco_path(id)).ok().flatten()?;
-    crate::eco_approvals::required_for(tip, e, &bytes)
+    crate::eco_approvals::required_for(Some(tip), e, &bytes)
 }
 
 /// How `eco.list` asks.
@@ -461,7 +470,7 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
     let history = crate::eco_history::history(session)?;
     let judged = crate::eco_approvals::implemented(session)?;
     let tip = tip_approvals(session);
-    let files = session.snapshot();
+    let files = session.files();
     let ecos = &session.catalogue().ecos;
     let mut ids: Vec<&Id> = ecos.keys().collect();
     ids.sort_by(|a, b| (&ecos[*a].number, a).cmp(&(&ecos[*b].number, b)));
@@ -1025,6 +1034,33 @@ pub(crate) mod tests {
             crate::items::create(&mut s, Default::default(), Some(n.into()), None, None).unwrap();
         }
         (d, s)
+    }
+
+    #[test]
+    fn open_ecos_without_eco_rules_read_nothing() {
+        let (_d, mut s) = session();
+        create(
+            &mut s,
+            New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        OPEN_READS.with(|r| r.set(0));
+        let l = list(&mut s, &ListAsk::default()).unwrap();
+        assert_eq!(l["count"], 1);
+        assert!(l["ecos"][0].get("approval").is_none());
+        let id = l["ecos"][0]["id"].as_str().unwrap().to_owned();
+        assert!(show(&mut s, &id).unwrap().get("approval").is_none());
+        assert_eq!(
+            OPEN_READS.with(|r| r.get()),
+            0,
+            "no ECO rule at the tip: no ECO file read (#1222)"
+        );
     }
 
     #[test]

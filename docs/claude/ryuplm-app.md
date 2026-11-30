@@ -50,3 +50,21 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
 - **The day.** The window asks `compliance.show` and `check` with `as_of` today (UTC), and asks again, for tiles drawn, when the day changes. Tests fix it with `Window::set_today`.
 - **Findings** show the new codes unchanged: they name their item, so Show selects it.
 - **Tests.** `core` unit tests (rows, counts, the day, standings, card and BOM costs, colours). `tests/window.rs`: the Compliance navigator's filter, a compliance finding's Show, the BOM's sum row, on `ryuplm::testing::compliance_costs`. `tests/window.rs` also clicks the Item tile's Show and sees an evidence Open enabled once its card is read. `tests/snapshot.rs`: the `compliance-*` pair at 2026-06-15, and every control named on that catalogue too. The snapshots open the window as `person` (`App::open_as`), never the login name of whoever wrote them.
+
+## ECOs in the window (decided in ryuplm 4.D, design 1027)
+
+- **Two tiles.** The existing Changes tab is the working diff, which agents name as the view tab `changes`. So ECOs have an **ECOs** tab at the bottom (`ecos`, a view tab, after Changes) and an **ECO** tile on the right, tabbed beside Item. Opening an ECO brings the ECO tile forward (`Window::eco_front`); a saved layout without it gets it beside Item. The View menu toggles both (`view.tile_ecos`, `view.tile_eco`).
+- **Readers.** `ecos` (`eco.list`, read by the Navigator and the tab), `coverage` (`eco.check`), `eco_card` (`eco.show`), `impact` (`eco.impact`), `history` (`item.history`, the Item tile). The ECO tile's answers are dropped when they are about an ECO no longer open, as the item's are.
+- **The Navigator** counts Open, Implemented and Resolved (rejected and cancelled) ECOs, each named `<Group> ECOs (<n>)`, and only when there is an ECO. Choosing one filters the ECOs tab and brings it forward.
+- **The ECOs tab** sorts client-side by number, priority (critical first) and state. Its Type and Approval columns are drawn only when some ECO has a type or an approval. Its rows clip and so carry the title and approval in hover text and accesskit names. Empty, it shows `eco create` and, with something uncovered, `eco affect … --uncovered`, each with Copy.
+- **The ECO tile** shows:
+  - the fields;
+  - affected parts with dispositions, effectivity, row overrides and notes, and `Show <number name>` for this catalogue's items;
+  - coverage (what it covers, its `eco.check` findings);
+  - where used, with `Show <parent>` when the parent is in this catalogue;
+  - supporting documents with `Open <number> (supporting)`, enabled once their cards are read;
+  - what it closes, its approval and where it arrived.
+  Each section is drawn only when it has something.
+- **History** in the Item tile: `item.history`'s implemented ECOs newest first, with the day they arrived (ryuplm's `Arrival.date`) and the item's own labels made official, then the open ones, each with `Show <ECO number>`.
+- **Live targets.** `eco/<id>` and `eco/<id>/affected/<part>` select, highlight and show. A show opens the ECO at the ECOs tab (`View.eco`), and the window sends and adopts `eco` as it does `item`. ECO rows are marked like item rows (`marks::mark_eco`). A finding with `details.eco` shows the ECO or its entry; `eco_uncovered` shows its item.
+- **Tests.** `core` unit tests (`ecos`: rows, groups, sorts, the card, coverage, impact, history; `lists`: ECO findings; `window`: readers; `marks`: ECO rows). `tests/window.rs`: the ECOs tab and the Navigator's filter, a row picked and read by an agent, an affected item's and a parent's Show, an agent's show of an ECO adopted, an uncovered change's Show and the item's History with its Show, an ECO finding's Show, a supporting document opened. `tests/snapshot.rs`: the `ecos-*` pair, and every control named on `ryuplm::testing::ecos`. Every earlier pair moved by the right tile's ECO tab title. The tests' process clears `USER`, `USERNAME` and `LOGNAME`, so no login name reaches a daemon.

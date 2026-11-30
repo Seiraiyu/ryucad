@@ -743,7 +743,8 @@ pub enum Request {
         participant: Option<String>,
     },
     /// The caller's selection: `refs` (`item/<id or number>`,
-    /// `item/<id>/line/<line>`, `import/<name>`) replace it, or with
+    /// `item/<id>/line/<line>`, `eco/<id or number>`,
+    /// `eco/<eco>/affected/<part>`, `import/<name>`) replace it, or with
     /// `mode` are added or taken out; none clears it. Needs the daemon.
     #[serde(rename = "selection.set")]
     SelectionSet {
@@ -785,12 +786,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         participant: Option<String>,
     },
-    /// The caller's window's view, whole: the open item (ID or number),
-    /// its tab and the list's filter. Needs the daemon.
+    /// The caller's window's view, whole: the open item and ECO (ID or
+    /// number), its tab and the list's filter. Needs the daemon.
     #[serde(rename = "view.set")]
     ViewSet {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<String>,
+        /// The open ECO, by ID or number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        eco: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -798,7 +802,7 @@ pub enum Request {
     },
     /// Shows a reference to `participant`, else to every person attached:
     /// an item opens, a line opens its item at the BOM, an import opens
-    /// the Imports tab, and their selection becomes it. Needs the daemon.
+    /// the Imports tab, an ECO opens at the ECOs tab, and their selection becomes it. Needs the daemon.
     #[serde(rename = "view.show")]
     ViewShow {
         #[serde(rename = "ref")]
@@ -1108,6 +1112,7 @@ mod tests {
             },
             Request::ViewSet {
                 item: Some("A-1".into()),
+                eco: None,
                 tab: Some("bom".into()),
                 list: Some(crate::view::List {
                     text: Some("bolt".into()),

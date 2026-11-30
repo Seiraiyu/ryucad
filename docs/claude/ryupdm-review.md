@@ -186,3 +186,26 @@ The design is document 936 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Stage 1 takes over** `Product::Plm`, the pinned ryuplm, the item index replacing `catalogue::held` for binding, and the binary's report beside the ledger section in `ryuplm / check`.
 - **Testing.** Unit tests of templates, holders, sequences (64 concurrent `next` calls give no number twice), reservations, expiry at read, binding per catalogue, claims and requeue, over Postgres; the API's `numbers_handed_out_and_reserved` and `who_holds_a_number_and_the_live_reservations`; `tests/ledger_worker.rs` end to end (a push binds, a PR taking a bound number fails `ryuplm / check`, renumbered it passes, a later bind fails it again).
 - **Bars** (`tests/ledger_bars.rs`, cox-worker-1): binding a 100,000-item catalogue read from Git 4.3 s (bar 10 s), a PR's 1,000 claims judged 83 ms (bar 1 s); `next` of 100,000 numbers 3.7 s, a **miss** against the 2 s bar on that 2012 Xeon with Postgres in Docker at default settings, most of it the 100,000-row insert's foreign-key trigger and indexes. The coxswain kept the 2 s bar and recorded the miss.
+
+## ECOs on pull requests and Changes (decided in ryuplm 4.C, design 1027)
+
+ryupdm-service's #77 (plan 1056). It ships dark: it does nothing until `RYUPLM_VERSION` names a ryuplm with `eco` (service-release 9).
+
+- **`ryuplm / check`** gains an ECO section: each controlled change and the ECO covering it, from `ryuplm eco check --against <base>`, with `eco impact` for the PR's ECOs. Nothing is judged again in the service.
+- **`ryuplm / eco`** is a check run of its own (question 1365), so a team can require it apart from `ryuplm / release`. It judges each open ECO the PR adds by the rules ryuplm reads at the release branch's tip (ryupdm's `judge_eco_with`). Approvals are bound to the ECO file's bytes. It requests reviews from the logins and teams the rules name, and offers **Approve as proposer** when `approvals.self` is on.
+- **Self-approval.** Either the check run's button (`eco_self_approve`) or `POST /api/v1/repos/{o}/{r}/pulls/{n}/self-approval` with the author's token. It refuses `eco_not_author` (403), and `head_moved`, `self_not_allowed` and `pending` (409). The attestation records the approval as `self: true`, with the self-approval row's ID as its `review` (Q1436).
+- **Signed ECO tags.** At each ECO's arrival on the release branch, the tags job signs a format 3 attestation into `ryupdm/<folder><ECO ID>/eco/attestation`. The arrival is read from `ryuplm eco show`, never recomputed, and the PR's reviews are judged as they stood at the merge (`Worker::brought`, shared with release attestations).
+  - A push without a PR signs `unapproved` and is audited `eco_bypassed`.
+  - So is a push that `eco.required` would refuse because no ECO covers it; it is shown as a banner on the repository's Changes page.
+- **The ledger** binds ECO numbers as it binds items', so `ECO-{seq:5}` from the ledger is unique across the organization.
+- **The ECO index** (migration `0021_ecos`: `eco`, `eco_part`, `eco_self_approval`, `eco_bypass`) is filled from release-branch tips and open PRs. A PR closed unmerged marks its ECOs `rejected` or `cancelled`. The index is rebuilt from the repositories and GitHub and is never authoritative.
+- **Pages.**
+  - The Changes section; `/{owner}/changes` and `/{owner}/{repo}/changes`, showing days rather than "ago", so snapshots stay stable. A repository named `changes` keeps its page at `/{owner}/changes/`.
+  - Each ECO's own page.
+  - The PR page's Change tab.
+  - Changes on item and document pages.
+  - Threads pinned to `eco/<id>` and `eco/<id>/affected/<part>`.
+- **API.** `GET /orgs/{org}/changes`, `/repos/{o}/{r}/changes[/{eco}]` and `/repos/{o}/{r}/pulls/{n}/ecos`, described in `openapi.json`. Clients: `ryuplm review changes|eco|approve --self` (ryuplm 4.B).
+- **Audit.** `eco_review_counted`, `eco_rules_met`, `eco_self_approved`, `eco_attestation_signed`, `eco_bypassed`, `eco_rejected`, `eco_cancelled`.
+- **ryupdm.json read as ryuplm.** A catalogue's settings are read as ryuplm reads them: read as ryucad, one ECO rule would break `ryuplm / release`.
+- **Tests.** Unit and Postgres tests, page snapshots, and the strict ECO bars: a Changes page in 44 ms, a search in 60 ms, an ECO page in 4 ms and an item page in 9 ms, against a 300 ms bar. The worker tests (`tests/plm_ecos.rs`) run on CI's `ryuplm_commit` leg. The live `eco` e2e stage waits for a deployed service whose ryuplm has ECOs.

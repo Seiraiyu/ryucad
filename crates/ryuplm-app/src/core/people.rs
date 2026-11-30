@@ -8,10 +8,12 @@ use serde_json::Value;
 pub use ryu_app::people::Highlight;
 
 /// Where a participant's window looks (`view.set`, `view.show`), read
-/// from their JSON: `item`, `tab`, `list` and `shown_by`.
+/// from their JSON: `item`, `eco`, `tab`, `list` and `shown_by`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ItemView {
     pub item: Option<String>,
+    /// The open ECO's ID.
+    pub eco: Option<String>,
     pub tab: Option<String>,
     pub list: List,
     pub shown_by: Option<String>,
@@ -25,6 +27,7 @@ impl ryu_app::people::View for ItemView {
     fn from_json(v: &Value) -> Self {
         ItemView {
             item: text(&v["item"]),
+            eco: text(&v["eco"]),
             tab: text(&v["tab"]),
             list: serde_json::from_value(v["list"].clone()).unwrap_or_default(),
             shown_by: text(&v["shown_by"]),
@@ -49,7 +52,7 @@ mod tests {
         let mut p = People::default();
         p.reset(&json!([
             {"id": "p-1", "kind": "human", "name": "Dana", "selection": ["item/k3v9q2m8x4c1p"],
-             "highlights": [], "item": "k3v9q2m8x4c1p", "tab": "bom",
+             "highlights": [], "item": "k3v9q2m8x4c1p", "eco": "e000000000001", "tab": "bom",
              "list": {"text": "bolt", "sort": "number"}, "shown_by": "p-2"},
             {"id": "p-2", "kind": "agent", "name": "agent", "selection": [], "highlights": [],
              "item": null, "tab": null, "list": {}, "shown_by": null},
@@ -59,6 +62,8 @@ mod tests {
         assert_eq!(dana.tab.as_deref(), Some("bom"));
         assert_eq!(dana.list.text.as_deref(), Some("bolt"));
         assert_eq!(dana.shown_by.as_deref(), Some("p-2"));
+        assert_eq!(dana.eco.as_deref(), Some("e000000000001"));
+        assert_eq!(p.get("p-2").unwrap().eco, None);
         use ryu_app::people::View;
         assert!(dana.view.followable() && !p.get("p-2").unwrap().view.followable());
     }
