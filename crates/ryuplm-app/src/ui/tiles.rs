@@ -234,8 +234,11 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
     egui::ScrollArea::vertical()
         .id_salt("navigator")
         .show(ui, |ui| {
-            let all =
-                f.class.is_none() && f.state.is_none() && f.faults.is_none() && f.source.is_none();
+            let all = f.class.is_none()
+                && f.state.is_none()
+                && f.faults.is_none()
+                && f.source.is_none()
+                && f.compliance.is_none();
             if ui
                 .selectable_label(all, format!("All items ({})", count(w, "count:all")))
                 .clicked()
@@ -285,23 +288,130 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
                 let t = format!("{} ({} items)", i.name, i.items);
                 pick(ui, on, t, &|g| g.source = (!on).then(|| i.name.clone()));
             }
+            let regs = crate::core::window::regulations(&w.counts);
+            if !regs.is_empty() {
+                ui.strong("Compliance");
+            }
+            for reg in regs {
+                ui.label(&reg);
+                for (status, n) in crate::core::window::statuses(&w.counts, &reg) {
+                    let key = format!("{reg}:{status}");
+                    let on = f.compliance.as_deref() == Some(key.as_str());
+                    let t = format!("{} ({n})", status.replace('_', " "));
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        paint_status(ui, rect, &status);
+                        let r = ui.selectable_label(on, t);
+                        // Named with its regulation: two regulations can
+                        // share a status and a count.
+                        let name = format!("{reg} {} ({n})", status.replace('_', " "));
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, on, &name)
+                        });
+                        if r.clicked() {
+                            let mut g = f.clone();
+                            g.compliance = (!on).then(|| key.clone());
+                            chosen = Some(g);
+                        }
+                    });
+                }
+            }
         });
     if let Some(g) = chosen {
         w.set_filter(g);
     }
 }
 
-const COLUMNS: [(&str, Option<&str>, f32); 7] = [
+/// A compliance status's colour (design 1028), held to 3:1 on `bg`;
+/// `None` for `unknown`, which is drawn outlined.
+pub fn status_colour(status: &str, bg: Color32) -> Option<Color32> {
+    let c = match status {
+        "compliant" => 0x2e7d32,
+        "exempt" => 0x00838f,
+        "contains" => 0xef6c00,
+        "not_compliant" => 0xc62828,
+        "not_applicable" => 0x757575,
+        _ => return None,
+    };
+    Some(ryu_app::style::held(
+        ryu_app::style::rgb(c),
+        bg,
+        ryu_app::style::ON_BACKGROUND,
+    ))
+}
+
+/// A status's mark at `rect`: filled in its colour, or outlined in the
+/// text colour for `unknown`.
+fn paint_status(ui: &egui::Ui, rect: egui::Rect, status: &str) {
+    let bg = ui.visuals().panel_fill;
+    match status_colour(status, bg) {
+        Some(c) => ui.painter().rect_filled(rect, 2.0, c),
+        None => ui.painter().rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.5, ui.visuals().text_color()),
+            egui::StrokeKind::Inside,
+        ),
+    };
+}
+
+/// A row's accesskit name: number, name, statuses and unit cost, those
+/// it has.
+fn row_label(r: &Row) -> String {
+    [
+        r.number.clone(),
+        r.name.clone().unwrap_or_default(),
+        compliance_label(r),
+        r.unit_cost.clone().unwrap_or_default(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// A row's statuses as words, for accesskit and hover.
+fn compliance_label(r: &Row) -> String {
+    r.compliance
+        .iter()
+        .map(|(k, s)| format!("{k} {}", s.replace('_', " ")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether the Items list draws its Cost column: the catalogue has a
+/// currency, or some row read had a unit cost.
+fn cost_shown(w: &Window) -> bool {
+    w.rows.priced
+        || w.info
+            .value
+            .as_ref()
+            .is_some_and(|v| v["currency"].is_string())
+}
+
+/// The Items list's columns: title, the sort it takes, width.
+const COLUMNS: [(&str, Option<&str>, f32); 9] = [
     ("Number", Some("number"), 130.0),
     ("Name", Some("name"), 170.0),
     ("Class", Some("class"), 100.0),
+    ("Compliance", Some("compliance"), 90.0),
+    ("Cost", Some("cost"), 120.0),
     ("State", None, 90.0),
     ("Unit", None, 50.0),
     ("Make or buy", None, 90.0),
     ("Findings", None, 70.0),
 ];
 
-fn row_cols(r: &Row) -> Vec<(f32, String)> {
+/// Where the Compliance column is: beside Class, with Cost after it.
+const COMPLIANCE: usize = 3;
+/// Where the Cost column is.
+const COST: usize = 4;
+
+/// A row's columns. `regs`: the catalogue declares regulations; `priced`:
+/// something is priced. Without, the Compliance or Cost column has no
+/// width, so a catalogue without them shows its list as it did.
+fn row_cols(r: &Row, regs: bool, priced: bool) -> Vec<(f32, String)> {
     let findings = match (r.errors, r.warnings) {
         (0, 0) => String::new(),
         (e, 0) => format!("{e} err"),
@@ -312,10 +422,16 @@ fn row_cols(r: &Row) -> Vec<(f32, String)> {
         (COLUMNS[0].2, r.number.clone()),
         (COLUMNS[1].2, r.name.clone().unwrap_or_default()),
         (COLUMNS[2].2, r.class.clone().unwrap_or_default()),
-        (COLUMNS[3].2, r.state.replace('_', " ")),
-        (COLUMNS[4].2, r.unit.clone()),
-        (COLUMNS[5].2, r.make_buy.clone().unwrap_or_default()),
-        (COLUMNS[6].2, findings),
+        // The marks are painted, not written.
+        (if regs { COLUMNS[3].2 } else { 0.0 }, String::new()),
+        (
+            if priced { COLUMNS[4].2 } else { 0.0 },
+            r.unit_cost.clone().unwrap_or_default(),
+        ),
+        (COLUMNS[5].2, r.state.replace('_', " ")),
+        (COLUMNS[6].2, r.unit.clone()),
+        (COLUMNS[7].2, r.make_buy.clone().unwrap_or_default()),
+        (COLUMNS[8].2, findings),
     ]
 }
 
@@ -402,10 +518,15 @@ fn items(
             .as_ref(),
     );
     let sort = w.rows.filter.sort.clone();
+    let regs = !crate::core::window::regulations(&w.counts).is_empty();
+    let priced = cost_shown(w);
     let mut resort = None;
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        for (title, key, width) in COLUMNS {
+        for (k, (title, key, width)) in COLUMNS.into_iter().enumerate() {
+            if (k == COMPLIANCE && !regs) || (k == COST && !priced) {
+                continue;
+            }
             match key {
                 Some(k) => {
                     let on = sort.as_deref() == Some(k);
@@ -462,9 +583,42 @@ fn items(
                     continue;
                 };
                 let m = mark_item(&r.id, &marking(w, now, bg));
-                let label = format!("{} {}", r.number, r.name.clone().unwrap_or_default());
+                let label = row_label(&r);
                 let selected = w.item.as_deref() == Some(r.id.as_str());
-                let resp = row(ui, &row_cols(&r), label.trim(), selected, m.as_ref());
+                let resp = row(
+                    ui,
+                    &row_cols(&r, regs, priced),
+                    &label,
+                    selected,
+                    m.as_ref(),
+                );
+                // A cost or statuses the cells clip, whole.
+                let more = [
+                    compliance_label(&r),
+                    r.unit_cost.clone().unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+                let resp = if more.is_empty() {
+                    resp
+                } else {
+                    resp.on_hover_text(more)
+                };
+                if regs {
+                    let x0 = resp.rect.left()
+                        + 8.0
+                        + COLUMNS[..COMPLIANCE].iter().map(|c| c.2).sum::<f32>()
+                        + 4.0;
+                    for (k, (_, s)) in r.compliance.iter().enumerate() {
+                        let at = egui::Rect::from_min_size(
+                            egui::pos2(x0 + 14.0 * k as f32, resp.rect.center().y - 5.0),
+                            egui::vec2(10.0, 10.0),
+                        );
+                        paint_status(ui, at, s);
+                    }
+                }
                 if resp.clicked() {
                     let add = ui.input(|i| i.modifiers.command);
                     acts.push(Act::Pick(r.reference(), add));
@@ -544,6 +698,8 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             let star = if a.preferred { "preferred · " } else { "" };
             ui.label(format!("{} {} ({star}{})", a.manufacturer, a.mpn, a.status));
         }
+        compliance_section(ui, w);
+        cost_section(ui, w, &c);
         ui.strong("Representations");
         if c.links.is_empty() {
             ui.weak("Not linked to a ryucad part or a ryueda design");
@@ -602,8 +758,163 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
     }
 }
 
-fn line_cols(l: &BomLine, depth: usize) -> Vec<(f32, String)> {
-    vec![
+/// The open item's standing under each regulation (design 1028): the
+/// effective status with its mark, own, supplied and rolled, what is
+/// behind them, unknown children with Show, evidence with Open.
+fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
+    if let Some(e) = &w.compliance.error {
+        ui.colored_label(ui.visuals().error_fg_color, &e.message);
+    }
+    let Some(s) = w.compliance.value.clone() else {
+        return;
+    };
+    if s.regs.is_empty() {
+        return;
+    }
+    // Evidence this catalogue holds: its cards, read once, say how to open it.
+    for d in s
+        .regs
+        .iter()
+        .flat_map(|r| &r.evidence)
+        .filter_map(|e| e.document.as_deref())
+    {
+        w.doc_card(d);
+    }
+    ui.strong(format!("Compliance (as of {})", w.today.day));
+    let mut show = None;
+    let mut open_doc = None;
+    for r in &s.regs {
+        ui.push_id(&r.key, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                paint_status(ui, rect, &r.effective);
+                ui.label(format!(
+                    "{} ({}): {}",
+                    r.key,
+                    r.title,
+                    r.effective.replace('_', " ")
+                ));
+            });
+            if !r.in_scope {
+                ui.weak("Not in scope");
+                return;
+            }
+            let says = |x: &Option<String>| x.as_deref().unwrap_or("none").replace('_', " ");
+            ui.label(format!(
+                "Own {} · supplied {} · rolled {}",
+                says(&r.own),
+                says(&r.supplied),
+                says(&r.rolled)
+            ));
+            for (e, path) in &r.exemptions {
+                ui.label(format!("Exemption {e}, from {path}"));
+            }
+            for (sub, path) in &r.substances {
+                ui.label(format!("Substance {sub}, from {path}"));
+            }
+            for (k, u) in r.unknown.iter().enumerate() {
+                ui.push_id(k, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let b = ui.add_enabled(u.item.is_some(), egui::Button::new("Show").small());
+                        b.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                u.item.is_some(),
+                                format!("Show {}", u.path),
+                            )
+                        });
+                        if b.clicked() {
+                            show = u.item.clone();
+                        }
+                        ui.label(format!("Unknown: {} ({})", u.path, u.why));
+                    });
+                });
+            }
+            for (k, e) in r.evidence.iter().enumerate() {
+                ui.push_id(("evidence", k), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let can = e
+                            .document
+                            .as_ref()
+                            .and_then(|d| w.doc_cards.get(d))
+                            .is_some_and(|g| g.value.is_some());
+                        let b = ui.add_enabled(can, egui::Button::new("Open").small());
+                        b.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                can,
+                                format!("Open {}", e.text),
+                            )
+                        });
+                        if b.clicked() {
+                            open_doc = e.document.clone();
+                        }
+                        ui.label(format!("Evidence {}", e.text));
+                    });
+                });
+            }
+        });
+    }
+    if let Some(r) = show {
+        w.go_to(&r);
+    }
+    if let Some(d) = open_doc {
+        w.open_document(&d);
+    }
+}
+
+/// The open item's cost (design 1028): as recorded, its unit cost, and
+/// for an item with lines its BOM's rolled sum, recorded material only.
+fn cost_section(ui: &mut egui::Ui, w: &Window, c: &crate::core::lists::Card) {
+    let rolled = w
+        .bom_sum
+        .clone()
+        .filter(|_| w.bom.value.as_ref().is_some_and(|l| !l.is_empty()));
+    // Nothing priced, here or below: no section (a catalogue without costs
+    // looks as it did).
+    if c.cost.is_none() && !rolled.as_ref().is_some_and(|s| s.priced()) {
+        return;
+    }
+    ui.strong("Cost");
+    match (&c.cost, &c.unit_cost) {
+        (Some(line), Some(u)) => {
+            ui.label(format!("Recorded {line}"));
+            ui.label(format!("Unit cost {u}"));
+        }
+        (Some(line), None) => {
+            ui.label(format!("Recorded {line}"));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "No currency: `ryuplm check` says why",
+            );
+        }
+        (None, _) => {
+            ui.weak("No recorded cost");
+        }
+    }
+    if let Some(s) = rolled {
+        let approx = if s.rounded { "≈" } else { "" };
+        let sums: Vec<String> = s
+            .currencies
+            .iter()
+            .map(|(cur, x)| format!("{approx}{x} {cur}"))
+            .collect();
+        let sums = if sums.is_empty() {
+            "nothing priced".to_owned()
+        } else {
+            sums.join(", ")
+        };
+        ui.label(format!("Rolled, recorded material: {sums}"));
+        if s.no_cost > 0 {
+            ui.weak(format!("{} line(s) without a cost", s.no_cost));
+        }
+    }
+}
+
+/// A BOM line's columns; `priced`: the Unit cost and Extended columns too.
+fn line_cols(l: &BomLine, depth: usize, priced: bool) -> Vec<(f32, String)> {
+    let mut cols = vec![
         (230.0, format!("{}{}", "   ".repeat(depth), l.title())),
         (60.0, l.quantity.clone()),
         (50.0, l.unit.clone().unwrap_or_default()),
@@ -611,7 +922,13 @@ fn line_cols(l: &BomLine, depth: usize) -> Vec<(f32, String)> {
         (120.0, l.refdes.clone().unwrap_or_default()),
         (70.0, l.from.clone()),
         (140.0, l.problem.clone().unwrap_or_default()),
-    ]
+    ];
+    if priced {
+        // After the unit, where the default BOM tab shows them.
+        cols.insert(3, (110.0, l.extended.clone()));
+        cols.insert(3, (140.0, l.unit_cost.clone()));
+    }
+    cols
 }
 
 /// One BOM line and, opened, its child's own lines. `above` holds the
@@ -626,6 +943,7 @@ fn line_row(
     above: &mut Vec<String>,
     l: &BomLine,
     depth: usize,
+    priced: bool,
     now: Instant,
     copy: &mut Option<String>,
     acts: &mut Vec<Act>,
@@ -674,7 +992,23 @@ fn line_row(
             }
         }
         let selected = reference.as_ref().is_some_and(|r| w.selection.contains(r));
-        let resp = row(ui, &line_cols(l, depth), &l.title(), selected, m.as_ref());
+        let resp = row(
+            ui,
+            &line_cols(l, depth, priced),
+            &l.title(),
+            selected,
+            m.as_ref(),
+        );
+        // Costs the cells clip (a rolled child's in each currency), whole.
+        let resp = if priced && !l.unit_cost.is_empty() {
+            let mut t = format!("Unit cost {}", l.unit_cost);
+            if !l.extended.is_empty() {
+                t.push_str(&format!("\nExtended {}", l.extended));
+            }
+            resp.on_hover_text(t)
+        } else {
+            resp
+        };
         if resp.clicked()
             && let Some(r) = &reference
         {
@@ -706,7 +1040,7 @@ fn line_row(
         above.push(id.clone());
         for (k, c) in g.value.iter().flatten().enumerate() {
             ui.push_id(k, |ui| {
-                line_row(ui, w, above, c, depth + 1, now, copy, acts)
+                line_row(ui, w, above, c, depth + 1, priced, now, copy, acts)
             });
         }
         above.pop();
@@ -742,13 +1076,35 @@ fn bom(
         }
         return;
     }
+    // The cost columns only once something is priced: a catalogue without
+    // costs shows its BOM as it did.
+    let priced = lines.iter().any(|l| l.priced) || w.bom_sum.as_ref().is_some_and(|s| s.priced());
     let mut acts = Vec::new();
     egui::ScrollArea::vertical().id_salt("bom").show(ui, |ui| {
         for (k, l) in lines.iter().enumerate() {
             let mut above = vec![parent.clone()];
             ui.push_id(k, |ui| {
-                line_row(ui, w, &mut above, l, 0, now, copy, &mut acts)
+                line_row(ui, w, &mut above, l, 0, priced, now, copy, &mut acts)
             });
+        }
+        if priced && let Some(s) = &w.bom_sum {
+            ui.separator();
+            let approx = if s.rounded { "≈" } else { "" };
+            for (cur, x) in &s.currencies {
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    let r = ui.strong(format!("Sum {cur} {approx}{x}"));
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Sum {cur}"))
+                    });
+                });
+            }
+            if s.no_cost > 0 {
+                ui.weak(format!(
+                    "{} line(s) without a cost (recorded material only)",
+                    s.no_cost
+                ));
+            }
         }
     });
     apply(w, Some(local), acts);
@@ -1124,6 +1480,62 @@ fn documents(ui: &mut egui::Ui, w: &mut Window, local: &mut Local, copy: &mut Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bom_columns_gain_costs_only_when_priced() {
+        let v = serde_json::json!({"lines": [{"from": "own", "line": "0000000000001", "item": "0000000000002",
+            "number": "SCREW", "quantity": "4", "unit_cost": "0.125", "extended": "0.5", "currency": "USD"}]});
+        let l = &crate::core::lists::bom(&v)[0];
+        assert_eq!(line_cols(l, 0, false).len(), 7);
+        let priced = line_cols(l, 0, true);
+        assert_eq!(priced.len(), 9);
+        assert_eq!(
+            (priced[3].1.as_str(), priced[4].1.as_str()),
+            ("0.125 USD", "0.5 USD")
+        );
+    }
+
+    #[test]
+    fn statuses_have_colours_held_to_the_background_and_rows_say_them() {
+        for bg in [Color32::WHITE, Color32::from_gray(27)] {
+            for s in [
+                "compliant",
+                "exempt",
+                "contains",
+                "not_compliant",
+                "not_applicable",
+            ] {
+                let c = status_colour(s, bg).unwrap();
+                assert!(
+                    ryu_app::style::contrast(c, bg) >= 3.0 - 1e-6,
+                    "{s} on {bg:?}"
+                );
+            }
+            assert_eq!(status_colour("unknown", bg), None, "unknown is outlined");
+        }
+        let mut r = crate::core::rows::Row::read(
+            &serde_json::json!({"id": "0000000000001", "number": "A-1"}),
+        )
+        .unwrap();
+        r.compliance = vec![
+            ("rohs".into(), "compliant".into()),
+            ("reach".into(), "unknown".into()),
+        ];
+        r.unit_cost = Some("0.125 USD".into());
+        let cols = row_cols(&r, true, true);
+        assert_eq!(cols.len(), COLUMNS.len());
+        assert_eq!(cols[COST].1, "0.125 USD");
+        assert!(cols[COST].0 > 0.0);
+        let bare = row_cols(&r, false, false);
+        assert_eq!(bare[COMPLIANCE].0, 0.0, "no regulations, no width");
+        assert_eq!(bare[COST].0, 0.0, "nothing priced, no width");
+        assert_eq!(compliance_label(&r), "rohs compliant, reach unknown");
+        assert_eq!(
+            row_label(&r),
+            "A-1 rohs compliant, reach unknown 0.125 USD",
+            "accesskit reads the clipped cells whole"
+        );
+    }
 
     #[test]
     fn the_default_layout_has_every_tile_once_round_its_items() {
