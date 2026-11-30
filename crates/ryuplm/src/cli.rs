@@ -480,6 +480,13 @@ enum BomCmd {
         #[arg(long)]
         depth: Option<usize>,
         /// Also look for representations under this folder.
+        /// Each line's unit and extended cost, and the sum per currency.
+        #[arg(long)]
+        cost: bool,
+        /// Cost a child with lines and no recorded cost by its own BOM's
+        /// sum, at every depth (implies --cost).
+        #[arg(long)]
+        rolled: bool,
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
@@ -1894,6 +1901,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             rev,
             depth,
             within,
+            cost,
+            rolled,
         }) => (
             root()?,
             Request::BomGet {
@@ -1901,6 +1910,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 rev: rev.clone(),
                 depth: *depth,
                 within: absolute(here, within),
+                cost: *cost || *rolled,
+                rolled: *rolled,
             },
         ),
         Command::Bom(BomCmd::Diff {

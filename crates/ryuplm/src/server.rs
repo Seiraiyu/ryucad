@@ -525,7 +525,17 @@ fn dispatch(
             rev,
             depth,
             within,
-        } => crate::bom::show(session, &item, rev.as_deref(), depth, &within)?,
+            cost,
+            rolled,
+        } => crate::bom::show(
+            session,
+            &item,
+            rev.as_deref(),
+            depth,
+            &within,
+            cost || rolled,
+            rolled,
+        )?,
         Request::BomDiff {
             item,
             from,

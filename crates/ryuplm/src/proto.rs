@@ -455,6 +455,14 @@ pub enum Request {
         /// and `pdm.dependents`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         within: Vec<String>,
+        /// Each line's unit and extended cost, and the sum per currency
+        /// (design 1028).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cost: bool,
+        /// Costs rolled: a child with lines and no recorded cost costed by
+        /// its own BOM's sum, at every depth. Implies `cost`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rolled: bool,
     },
     #[serde(rename = "bom.diff")]
     BomDiff {

@@ -411,6 +411,8 @@ fn bom(root: &Path, item: &str) -> Value {
             rev: None,
             depth: None,
             within: vec![],
+            cost: false,
+            rolled: false,
         },
     )
     .unwrap()

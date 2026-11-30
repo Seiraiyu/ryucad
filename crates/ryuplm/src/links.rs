@@ -462,6 +462,8 @@ mod tests {
                 rev: None,
                 depth: None,
                 within: vec![],
+                cost: false,
+                rolled: false,
             },
         )
         .unwrap();
