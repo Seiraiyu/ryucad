@@ -62,13 +62,13 @@ pub fn properties(item: &Item) -> Properties {
 }
 
 /// The content an item's release names: its file without provenance,
-/// unmapped fields, old numbers or compliance (design 1028), then, when it
+/// unmapped fields, old numbers, cost or compliance (design 1028), then, when it
 /// declares under `revising` regulations, those declarations as one more
 /// piece. An item that declares nothing hashes as before.
 pub fn content_in(item: &Item, revising: &std::collections::BTreeSet<String>) -> String {
     let mut v = item.to_json();
     let o = v.as_object_mut().expect("an object");
-    for k in ["source", "extra", "previous_numbers", "format"] {
+    for k in ["source", "extra", "previous_numbers", "format", "cost"] {
         o.remove(k);
     }
     let mut kept = serde_json::Map::new();
@@ -335,6 +335,15 @@ pub(crate) mod tests {
         assert_ne!(with, plain);
         declared.aml[0]["compliance"]["reach"]["status"] = serde_json::json!("not_compliant");
         assert_eq!(content_in(&declared, &rohs), with, "reach doesn't revise");
+    }
+
+    #[test]
+    fn cost_never_revises_an_item() {
+        let item = Item::new("A-1");
+        let mut priced = item.clone();
+        priced.cost =
+            Some(crate::cost::Cost::from_json(&crate::cost::tests::quoted(), "/cost").unwrap());
+        assert_eq!(content_of(&priced), content_of(&item));
     }
 
     #[test]
