@@ -133,6 +133,9 @@ fn write_all(root: &std::path::Path, writes: &Writes, bytes: &Bytes) -> Result<(
         }
     } else {
         crate::source::defer_syncs();
+        if std::env::var_os("RYU_HOLD").is_some() {
+            ryu_doc::source::hold_syncs(true);
+        }
         let threads = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .min(8);
@@ -161,6 +164,7 @@ fn write_all(root: &std::path::Path, writes: &Writes, bytes: &Bytes) -> Result<(
         // nothing to write: on a network disk 100,000 fsyncs took half a
         // minute even on sixteen threads.
         eprintln!("#1192 write_all/threads done");
+        ryu_doc::source::hold_syncs(false);
         let __f = std::time::Instant::now();
         sync_filesystem(root);
         crate::source::flush_syncs();

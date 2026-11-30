@@ -231,6 +231,17 @@ struct Syncer {
 struct SyncState {
     queue: BTreeSet<PathBuf>,
     busy: bool,
+    held: bool,
+}
+
+/// SCRATCH #1192: while held, queued syncs wait (the writers aren't slowed
+/// by flushes beside them); released, they run.
+pub fn hold_syncs(held: bool) {
+    if let Some(s) = SYNCER.get() {
+        let mut st = s.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.held = held;
+        s.work.notify_one();
+    }
 }
 
 static SYNCER: OnceLock<&'static Syncer> = OnceLock::new();
@@ -323,7 +334,7 @@ impl Syncer {
         loop {
             let batch = {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                while st.queue.is_empty() {
+                while st.queue.is_empty() || st.held {
                     st.busy = false;
                     self.idle.notify_all();
                     st = self.work.wait(st).unwrap_or_else(|p| p.into_inner());
