@@ -1308,3 +1308,111 @@ fn shoves_drags_and_via_moves_add_no_drc_error() {
     assert_eq!(boards, 16);
     assert!(wrote >= 8, "{wrote} written, {refused} refused");
 }
+
+/// Pours in waves equal the sequential fill (ryueda 8.B, #1189): on 16
+/// seeded multilayer boards, the board's pours filled in waves on one
+/// thread and on eight give the polygons, regions, places, islands and
+/// thermals of the fill in order, and an error bound no larger.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards filled")]
+fn parallel_pours_equal_sequential() {
+    use ryueda::board::pour::{PourInfo, fill_all, fill_in_order};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let mut filled = 0;
+    for seed in 0..16u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        // Pours of the board's nets: seeded rectangles at seeded
+        // priorities on the top and bottom, some meeting, some apart,
+        // and a plane on the bottom.
+        let tracks = d.path().join("boards/main/tracks");
+        let mut nets: Vec<String> = std::fs::read_dir(&tracks)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let v: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+                v["net"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        nets.sort();
+        nets.dedup();
+        let pours_dir = d.path().join("boards/main/pours");
+        std::fs::create_dir_all(&pours_dir).unwrap();
+        let mut r = seed ^ 0x706f_7572;
+        let write = |name: &str, mut v: serde_json::Value| {
+            v["format"] = serde_json::json!(ryueda::conn::format_of("ryueda.pour", &v));
+            v["kind"] = serde_json::json!("ryueda.pour");
+            std::fs::write(
+                pours_dir.join(format!("{name}.json")),
+                ryueda::canonical::to_string(&v),
+            )
+            .unwrap();
+        };
+        for k in 0..5 {
+            let net = &nets[(board_gen::next(&mut r) % nets.len() as u64) as usize];
+            let (x, y) = (
+                (board_gen::next(&mut r) % 30) as i64 * 1_000_000,
+                (board_gen::next(&mut r) % 20) as i64 * 1_000_000,
+            );
+            let (w, h) = (6_000_000, 5_000_000);
+            write(
+                &format!("p{k}"),
+                serde_json::json!({
+                    "net": net,
+                    "layer": if k % 2 == 0 { "top" } else { "bottom" },
+                    "priority": (board_gen::next(&mut r) % 3) as i64,
+                    "contour": {"start": [x, y], "edges": [
+                        {"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]},
+                        {"type": "line", "to": [x, y + h]}, {"type": "line", "to": [x, y]}]},
+                }),
+            );
+        }
+        write(
+            "plane",
+            serde_json::json!({"net": nets[0], "layer": "bottom", "whole": true}),
+        );
+        let p = ryueda::project::Project::load(d.path()).unwrap();
+        let c = drc::check(&p, &p.boards[&id]).unwrap();
+        let pours: Vec<_> = p.boards[&id]
+            .pours
+            .iter()
+            .filter(|(_, l)| l.faults.is_empty())
+            .filter_map(|(k, l)| Some((k.clone(), l.item.as_ref().ok()?.clone())))
+            .collect();
+        filled += pours.len();
+        let order = fill_in_order(&pours, &c.shapes, &c.rules, &c.preset, &[]);
+        for threads in [1, 8] {
+            let got: Vec<PourInfo> = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| fill_all(&pours, &c.shapes, &c.rules, &c.preset, &[]));
+            assert_eq!(got.len(), order.len(), "seed {seed}");
+            for (g, w) in got.iter().zip(&order) {
+                assert_eq!(
+                    (
+                        &g.id,
+                        &g.polygons.polygons,
+                        &g.regions,
+                        &g.places,
+                        &g.thermals
+                    ),
+                    (
+                        &w.id,
+                        &w.polygons.polygons,
+                        &w.regions,
+                        &w.places,
+                        &w.thermals
+                    ),
+                    "seed {seed}, {threads} threads"
+                );
+                assert_eq!(g.islands_removed, w.islands_removed);
+                assert!(g.polygons.bound <= w.polygons.bound);
+            }
+        }
+    }
+    println!("{filled} pours over 16 boards");
+    assert!(filled > 0);
+}
