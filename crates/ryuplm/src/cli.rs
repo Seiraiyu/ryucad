@@ -47,6 +47,28 @@ struct Expect {
     expect: Option<String>,
 }
 
+/// The text of `file` (from `here`), or of standard input for none or
+/// `-`. Text that isn't UTF-8 is `invalid_param`.
+fn read_input(here: &Path, file: Option<&Path>) -> Result<String> {
+    use std::io::Read;
+    let bytes = match file.filter(|f| *f != Path::new("-")) {
+        Some(f) => {
+            let at = here.join(f);
+            std::fs::read(&at).map_err(|e| Error::io(&at, &e))?
+        }
+        None => {
+            let mut b = Vec::new();
+            std::io::stdin()
+                .read_to_end(&mut b)
+                .map_err(|e| Error::io(Path::new("-"), &e))?;
+            b
+        }
+    };
+    String::from_utf8(bytes).map_err(|_| {
+        Error::new(Code::InvalidParam, "the input isn't UTF-8 text").with("param", "input")
+    })
+}
+
 /// The catalogue at or above `start` (`ryuplm.json`), or
 /// `project_not_found`.
 pub fn find_root(start: &Path) -> Result<PathBuf> {
@@ -97,6 +119,10 @@ enum Command {
     /// pull request (design 1027).
     #[command(subcommand)]
     Eco(EcoCmd),
+    /// Change requests: GitHub issues with the change-request label
+    /// (design 1063). The form, a body written, and one read.
+    #[command(subcommand)]
+    Request(RequestCmd),
     #[command(subcommand)]
     Settings(SettingsCmd),
     /// Compliance declarations (RoHS, REACH, any regulation the catalogue
@@ -556,6 +582,52 @@ enum BomCmd {
         line: String,
         #[command(flatten)]
         expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum RequestCmd {
+    /// The GitHub issue form for change requests: printed, or with
+    /// --write put at the repository's .github/ISSUE_TEMPLATE/change-request.yml.
+    Template {
+        #[arg(long)]
+        write: bool,
+        /// Replace a different file already there.
+        #[arg(long, requires = "write")]
+        force: bool,
+    },
+    /// A change request's body as the form writes it, for
+    /// `gh issue create --label change-request --body-file FILE`.
+    Write {
+        /// An item or document, by ID or number.
+        #[arg(long = "item", value_name = "PART", required = true)]
+        items: Vec<String>,
+        /// defect, customer, supplier, regulation, cost, improvement or other.
+        #[arg(long)]
+        reason: Option<String>,
+        /// low, medium, high or critical.
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long, conflicts_with = "description_file")]
+        description: Option<String>,
+        #[arg(long, value_name = "FILE")]
+        description_file: Option<PathBuf>,
+        /// Also write the body to FILE.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// A change request read: gh's issue JSON
+    /// (gh issue view N --json number,title,body,labels,state,url), or
+    /// with --body a bare body; from FILE, or standard input. In a
+    /// catalogue its references are resolved; outside one, listed.
+    Read {
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        body: bool,
+        /// Other catalogues' folders, looked in after this one.
+        #[arg(long = "in", value_name = "DIR")]
+        within: Vec<PathBuf>,
     },
 }
 
@@ -2419,6 +2491,37 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 participant: participant.clone(),
             },
         ),
+        Command::Request(RequestCmd::Write {
+            items,
+            reason,
+            priority,
+            description,
+            description_file,
+            ..
+        }) => (
+            root()?,
+            Request::ChangeRequestWrite {
+                parts: items.clone(),
+                reason: reason.clone(),
+                priority: priority.clone(),
+                description: match description_file {
+                    Some(f) => Some(read_input(here, Some(f))?),
+                    None => description.clone(),
+                },
+            },
+        ),
+        // Outside a catalogue it is read in process (`run`).
+        Command::Request(RequestCmd::Read { file, body, within }) => (
+            root()?,
+            Request::ChangeRequestRead {
+                input: read_input(here, file.as_deref())?,
+                bare: *body,
+                within: within
+                    .iter()
+                    .map(|d| here.join(d).to_string_lossy().into_owned())
+                    .collect(),
+            },
+        ),
         Command::Cancel { token } => (
             root()?,
             Request::RequestCancel {
@@ -2438,6 +2541,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         | Command::Merge(_)
         | Command::Review(_)
         | Command::Number(_)
+        | Command::Request(RequestCmd::Template { .. })
         | Command::Document(DocumentCmd::Upload { .. })
         | Command::Document(DocumentCmd::Sync { .. })
         | Command::WhereUsed { org: true, .. } => return Ok(None),
@@ -2500,6 +2604,42 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             "schema": ryuplm::OUTPUT_SCHEMA,
             "lines": ryuplm::drivers::LINES,
         })),
+        Command::Request(RequestCmd::Template { write, force }) => {
+            let mut v = json!({
+                "schema": ryuplm::OUTPUT_SCHEMA,
+                "path": ryuplm::request::TEMPLATE,
+                "label": ryuplm::request::LABEL,
+                "text": ryuplm::request::template(),
+            });
+            if *write {
+                let here = here.canonicalize().map_err(|e| Error::io(&here, &e))?;
+                v["written"] = json!(ryuplm::request::write_template(&here, *force)?);
+            }
+            Ok(v)
+        }
+        // With no catalogue a request is still read, its references as
+        // written: how the hosted service reads a body, and probes for this.
+        Command::Request(RequestCmd::Read { file, body, within }) if find_root(&here).is_err() => {
+            let mut rest = Vec::new();
+            for d in within {
+                rest.push(ryuplm::load::Catalogue::load(&ryuplm::source::Folder(
+                    &here.join(d),
+                ))?);
+            }
+            let rest: Vec<&ryuplm::load::Catalogue> = rest.iter().collect();
+            ryuplm::request::read(&read_input(&here, file.as_deref())?, *body, &[], &rest)
+        }
+        Command::Request(RequestCmd::Write { out: Some(f), .. }) => {
+            let Some((root, req)) = request(&cli.command, &here)? else {
+                return Err(Error::new(Code::Internal, "request write is a request"));
+            };
+            let mut sent = Vec::new();
+            let v = send(cli, &root, req, &mut sent)?;
+            warnings.extend(sent);
+            let at = here.join(f);
+            ryuplm::source::write_atomic(&at, v["body"].as_str().unwrap_or_default())?;
+            Ok(v)
+        }
         Command::Git(GitCmd::Textconv { .. } | GitCmd::MergeDriver { .. })
         | Command::Merge(MergeCmd::Status { hook: true }) => unreachable!("answered in main"),
         Command::Merge(MergeCmd::Status { hook: false }) => {

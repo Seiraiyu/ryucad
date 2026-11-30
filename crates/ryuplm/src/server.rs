@@ -411,6 +411,23 @@ fn dispatch(
             no_dependents,
         } => crate::ecos::impact(session, &eco, &within, no_dependents)?,
         Request::ItemHistory { item } => crate::items::history(session, &item)?,
+        Request::ChangeRequestRead {
+            input,
+            bare,
+            within,
+        } => crate::request::answer(session, &input, bare, &within)?,
+        Request::ChangeRequestWrite {
+            parts,
+            reason,
+            priority,
+            description,
+        } => crate::request::write(
+            session.catalogue(),
+            &parts,
+            reason.as_deref(),
+            priority.as_deref(),
+            description.as_deref(),
+        )?,
         Request::DocumentShow { document } => crate::documents::show(session, &document)?,
         Request::DocumentList {
             doc_type,

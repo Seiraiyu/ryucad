@@ -1323,3 +1323,168 @@ fn a_daemon_watches_its_catalogue() {
     assert_eq!(w["watching"], true, "{v}");
     assert_eq!(w["full_checks"], 1, "{v}");
 }
+
+#[test]
+fn request_template_prints_and_writes_the_form() {
+    let p = Pair::project();
+    let v = p.ok(&["request", "template"]);
+    assert_eq!(v["path"], ".github/ISSUE_TEMPLATE/change-request.yml");
+    assert_eq!(v["label"], "change-request");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("name: Change request\n")
+    );
+    assert!(v.get("written").is_none());
+
+    // The catalogue sits in <top>/p: the form goes at the repository's root.
+    let top = &p.direct;
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(top)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let write = |more: &[&str]| {
+        let mut args = vec!["request", "template", "--write"];
+        args.extend_from_slice(more);
+        p.run_in(top, &args)
+    };
+    let (code, v) = write(&[]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(true)), "{v}");
+    let at = top.join(".github/ISSUE_TEMPLATE/change-request.yml");
+    assert_eq!(
+        fs::read_to_string(&at).unwrap(),
+        v["result"]["text"].as_str().unwrap()
+    );
+    // Again: nothing to write.
+    let (code, v) = write(&[]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(false)), "{v}");
+    // A different file is kept, unless forced.
+    fs::write(&at, "name: Ours\n").unwrap();
+    let (code, v) = write(&[]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("request_template_differs")),
+        "{v}"
+    );
+    assert_eq!(fs::read_to_string(&at).unwrap(), "name: Ours\n");
+    let (code, v) = write(&["--force"]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(true)), "{v}");
+    // The same text with CRLF line ends is the same form.
+    let crlf = fs::read_to_string(&at).unwrap().replace('\n', "\r\n");
+    fs::write(&at, crlf).unwrap();
+    let (code, v) = write(&[]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(false)), "{v}");
+}
+
+/// Runs `args` in `dir`, a folder with no catalogue, with `stdin`.
+fn outside(dir: &Path, args: &[&str], stdin: &str) -> Value {
+    let out = ryuplm(&dir.join("run"))
+        .current_dir(dir)
+        .env("RYUPLM_NO_DAEMON", "1")
+        .args(args)
+        .write_stdin(stdin)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn request_template_needs_no_catalogue_but_a_repository_to_write() {
+    let dir = tempfile::tempdir().unwrap();
+    // Not below this checkout's own repository: /tmp may be, on a worker.
+    if dir.path().ancestors().any(|d| d.join(".git").exists()) {
+        return;
+    }
+    let v = outside(dir.path(), &["request", "template"], "");
+    assert_eq!(v["ok"], true, "{v}");
+    let v = outside(dir.path(), &["request", "template", "--write"], "");
+    assert_eq!(v["error"]["code"], "not_a_git_repo", "{v}");
+}
+
+#[test]
+fn requests_are_written_and_read_from_the_cli() {
+    let p = Pair::project();
+    p.ok(&["item", "create", "A-1", "--name", "Bracket"]);
+    p.ok(&["item", "create", "A-2"]);
+    let w = p.ok(&[
+        "request",
+        "write",
+        "--item",
+        "A-1",
+        "--item",
+        "A-2",
+        "--reason",
+        "defect",
+        "--priority",
+        "high",
+        "--description",
+        "It cracks.",
+    ]);
+    assert_eq!(w["label"], "change-request");
+    let body = w["body"].as_str().unwrap().to_owned();
+    assert!(body.starts_with("### Items\n\nA-1\nA-2\n"), "{body}");
+    p.fails(&["request", "write", "--item", "NOPE"], "item_not_found", 1);
+
+    // --out writes the body as a file, the same in both.
+    for top in [&p.direct, &p.daemon] {
+        let (code, v) = p.run_in(
+            top,
+            &["request", "write", "--item", "A-1", "--out", "body.md"],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(
+            fs::read_to_string(top.join("p/body.md")).unwrap(),
+            v["result"]["body"].as_str().unwrap()
+        );
+        fs::remove_file(top.join("p/body.md")).unwrap();
+        fs::write(
+            top.join("issue.json"),
+            json!({"number": 7, "title": "Cracks", "body": body,
+                   "labels": [{"name": "change-request"}]})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(top.join("bare.md"), &body).unwrap();
+    }
+    let r = p.ok(&["request", "read", "../issue.json"]);
+    assert_eq!(
+        (&r["closes"], &r["labelled"], &r["priority"], &r["reason"]),
+        (&json!("#7"), &json!(true), &json!("high"), &json!("defect"))
+    );
+    assert_eq!(
+        (&r["parts"][0]["number"], &r["parts"][0]["name"]),
+        (&json!("A-1"), &json!("Bracket"))
+    );
+    let r = p.ok(&["request", "read", "../bare.md", "--body"]);
+    assert_eq!(r["parts"].as_array().unwrap().len(), 2);
+    assert_eq!(r["description"], "It cracks.");
+    p.fails(&["request", "read", "../bare.md"], "invalid_param", 1);
+}
+
+#[test]
+fn request_read_outside_a_catalogue_reads_without_resolving() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = outside(
+        dir.path(),
+        &["request", "read", "--body"],
+        "### Items\n\nA-1\n\n### Priority\n\nLow\n",
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["result"]["parts"], json!([{"as_written": "A-1"}]));
+    assert_eq!(v["result"]["priority"], "low");
+    // An empty body answers: the service's probe.
+    let v = outside(dir.path(), &["request", "read", "--body"], "");
+    assert_eq!(v["result"]["parts"], json!([]), "{v}");
+    // --in must name a catalogue.
+    let v = outside(
+        dir.path(),
+        &["request", "read", "--body", "--in", "nowhere"],
+        "",
+    );
+    assert_eq!(v["error"]["code"], "project_not_found", "{v}");
+}

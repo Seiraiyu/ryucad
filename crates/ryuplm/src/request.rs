@@ -609,6 +609,63 @@ pub fn write(
     Ok(json!({"schema": crate::OUTPUT_SCHEMA, "label": LABEL, "body": body}))
 }
 
+/// Puts the form at the root of the repository holding `here` (the
+/// nearest folder above with a `.git`). `false` when the same text is
+/// already there; `request_template_differs` when another file is,
+/// unless `force`.
+pub fn write_template(here: &std::path::Path, force: bool) -> Result<bool> {
+    let top = here
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .ok_or_else(|| {
+            Error::new(
+                Code::NotAGitRepo,
+                format!(
+                    "{} is in no Git repository: the form goes at a repository's root",
+                    here.display()
+                ),
+            )
+            .with("path", here)
+        })?;
+    let at = top.join(TEMPLATE);
+    let text = template();
+    match std::fs::read_to_string(&at) {
+        // A checkout may have given it CRLF line ends.
+        Ok(old) if old.replace("\r\n", "\n") == text => return Ok(false),
+        Ok(_) if !force => {
+            return Err(Error::new(
+                Code::RequestTemplateDiffers,
+                format!("{TEMPLATE} is there and differs; --force replaces it"),
+            )
+            .with("path", TEMPLATE));
+        }
+        _ => {}
+    }
+    if let Some(dir) = at.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+    }
+    crate::source::write_atomic(&at, text)?;
+    Ok(true)
+}
+
+/// `change_request.read` in a session: this catalogue first, then the
+/// catalogues `within` names (folders holding `ryuplm.json`, relative
+/// ones from the catalogue's root).
+pub fn answer(
+    session: &mut crate::session::Session,
+    input: &str,
+    bare: bool,
+    within: &[String],
+) -> Result<Value> {
+    let mut rest: Vec<Catalogue> = Vec::new();
+    for dir in within {
+        let at = session.root().join(dir);
+        rest.push(Catalogue::load(&crate::source::Folder(&at))?);
+    }
+    let rest: Vec<&Catalogue> = rest.iter().collect();
+    read(input, bare, &[session.catalogue()], &rest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
