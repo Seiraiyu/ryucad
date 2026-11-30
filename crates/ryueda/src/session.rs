@@ -64,6 +64,11 @@ pub struct Session {
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// Each board's state before its last write, where keeping it cost
+    /// nothing (a rebuild's old state, a certified route's originals), by
+    /// the key it was built for (ryueda 8.B, #1189): an undo back to it
+    /// is a swap, not a rebuild.
+    pub(crate) befores: Vec<(crate::id::Id, String, crate::board::live::Live)>,
     /// A dry run in progress (ryueda 8.A): `Some(None)` before its commit,
     /// `Some(Some(_))` after, holding what [`Session::end_dry`] restores.
     dry: Option<Option<Dry>>,
@@ -283,6 +288,7 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            befores: Vec::new(),
             dry: None,
             brief: false,
             netlists: Vec::new(),
@@ -319,20 +325,40 @@ impl Session {
         board: &crate::id::Id,
     ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
         let key = self.board_key(board)?;
-        let p = &self.project;
-        let b = &p.boards[board];
         if let Some(i) = self.lives.iter().position(|(id, _, _)| id == board) {
             // Taken out first: an update that fails leaves no state kept.
             let mut hit = self.lives.remove(i);
+            let mut kept = None;
             if hit.1 != key {
-                let _s = crate::profile::stage("live_update");
-                hit.2.update(p, b)?;
-                hit.1 = key;
+                if let Some(j) = self
+                    .befores
+                    .iter()
+                    .position(|(i, k, _)| i == board && *k == key)
+                {
+                    // An undo back to the state before: taken back, and
+                    // the state it leaves kept in its place, for a redo.
+                    let _s = crate::profile::stage("live_swap");
+                    let back = self.befores.remove(j);
+                    kept = Some(std::mem::replace(&mut hit, back));
+                } else {
+                    let _s = crate::profile::stage("live_update");
+                    let p = &self.project;
+                    let b = &p.boards[board];
+                    let old_key = hit.1.clone();
+                    let (_, old) = hit.2.update_keeping(p, b)?;
+                    hit.1 = key;
+                    kept = old.map(|l| (board.clone(), old_key, l));
+                }
             }
             let c = hit.2.check().clone();
             self.lives.insert(0, hit);
+            if let Some(k) = kept {
+                self.keep_before(k);
+            }
             return Ok(c);
         }
+        let p = &self.project;
+        let b = &p.boards[board];
         let _s = crate::profile::stage("live_build");
         let live = crate::board::live::Live::build(p, b)?;
         let c = live.check().clone();
@@ -562,8 +588,30 @@ impl Session {
     /// when no dry write was previewed.
     pub(crate) fn keep_dry(&mut self) -> Option<Vec<(String, Option<String>)>> {
         match self.dry.take() {
-            Some(Some(d)) => Some(d.writes),
+            Some(Some(d)) => {
+                // What the dry run put aside is the state before the
+                // write: kept for an undo (ryueda 8.B).
+                for entry in d.lives {
+                    self.keep_before(entry);
+                }
+                Some(d.writes)
+            }
             _ => None,
+        }
+    }
+
+    /// Keeps `entry` as its board's state before, if it and the board's
+    /// state now fit [`LIVE_KEEP_BYTES`] together; a board keeps one.
+    fn keep_before(&mut self, entry: (crate::id::Id, String, crate::board::live::Live)) {
+        self.befores.retain(|(i, _, _)| i != &entry.0);
+        let now = self
+            .lives
+            .iter()
+            .find(|(i, _, _)| i == &entry.0)
+            .map_or(0, |(_, _, l)| l.weight());
+        if now + entry.2.weight() <= LIVE_KEEP_BYTES {
+            self.befores.insert(0, entry);
+            self.befores.truncate(BOARDS);
         }
     }
 
@@ -679,6 +727,10 @@ impl Session {
         self.fresh.stamps().snapshot()
     }
 }
+
+/// The most bytes a board's state and its kept state before may hold
+/// together (design 1036's `live_keep_bytes`; a constant in 8.B).
+pub const LIVE_KEEP_BYTES: usize = 256 << 20;
 
 /// What a dry run put aside: the project before it and each touched
 /// board's kept state.
@@ -812,6 +864,48 @@ mod tests {
         assert!(
             !std::sync::Arc::ptr_eq(&a, &c),
             "built again after the board moved"
+        );
+    }
+
+    #[test]
+    fn an_undo_back_to_the_state_before_a_rebuild_takes_it_back() {
+        let (dir, p) = crate::netlist::tests::project(&[]);
+        let design = crate::netlist::one_design(&p, None).unwrap().to_string();
+        let root = dir.path().join("board");
+        let mut s = Session::open(&root).unwrap();
+        crate::board::cmd::create(
+            &mut s,
+            "B",
+            &design,
+            Some(&["30".into(), "20".into()]),
+            None,
+            None,
+            None,
+            Some("b"),
+            None,
+        )
+        .unwrap();
+        let id = crate::id::Id::parse("b", "board").unwrap();
+        let first = std::sync::Arc::as_ptr(&s.board_check(&id).unwrap());
+        let file = root.join("boards/b/board.json");
+        let original = std::fs::read(&file).unwrap();
+        // The board file changed: a rebuild, and the state before kept.
+        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None).unwrap();
+        let changed = std::sync::Arc::as_ptr(&s.board_check(&id).unwrap());
+        assert_ne!(first, changed);
+        assert_eq!(s.befores.len(), 1);
+        let edited = std::fs::read(&file).unwrap();
+        // Undone (the file put back): the very state before, no rebuild.
+        std::fs::write(&file, &original).unwrap();
+        s.reload().unwrap();
+        let back = std::sync::Arc::as_ptr(&s.board_check(&id).unwrap());
+        assert_eq!(first, back, "taken back, not rebuilt");
+        // And redone: the changed state comes back the same way.
+        std::fs::write(&file, &edited).unwrap();
+        s.reload().unwrap();
+        assert_eq!(
+            changed,
+            std::sync::Arc::as_ptr(&s.board_check(&id).unwrap())
         );
     }
 

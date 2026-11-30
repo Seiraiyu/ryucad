@@ -108,6 +108,9 @@ board.pour.ratsnest 9b8a04d3c766d4db798532d76f59bc0c
 board.pour.show 68e2bd99bbc15cc9f10f2b6fae8aca3f
 board.route.arcs bfedae31c16a5e1dcac9c1bcc0ee81ef
 board.route.copper-top.gbr 6b3b637fbab53a40d7c5bc294fce3dd9
+board.route.drag be2902b83f59d407c3a7cad9692f570c
+board.route.shove e2a99c67f4416e9d275cdcc46da572fe
+board.route.via-move 1ca27c84213b6d6eb6ff4015e80a983b
 board.route.vias 2e639cf69a85f233afa18a4df98bdb65
 board.route.walkaround 09c9b426340ace463e39f3224ae40057
 board.rules.drc f86f3312712ee621d0aa037a171cf6fa

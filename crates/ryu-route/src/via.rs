@@ -51,6 +51,7 @@ pub fn place_via<K: Clone>(
                 .near(layer, &disc, clearances.reach())
                 .into_iter()
                 .filter(|i| i.net != Some(net))
+                .filter(|i| i.blocks.stops(crate::world::Placing::Via))
                 .find(|i| {
                     measure::closer(&disc, &i.body, clearances.need(net, i, layer)) != Verdict::No
                 })
@@ -73,6 +74,26 @@ mod tests {
     use super::*;
     use crate::testing::{Flat, Pads, pad};
     use ryu_board::geom::Point as P;
+
+    #[test]
+    fn a_keepout_of_tracks_alone_lets_a_via_in() {
+        let mut k = pad(1, 0, 0);
+        k.net = None;
+        k.blocks = crate::world::Blocks::Tracks;
+        let w = Pads(vec![k]);
+        let p = place_via(
+            P::new(0, 0),
+            50_000,
+            2_000_000,
+            600_000,
+            &[0],
+            1,
+            &w,
+            &Flat(0),
+        )
+        .unwrap();
+        assert_eq!(p, P::new(0, 0));
+    }
 
     #[test]
     fn a_via_lands_on_the_nearest_clear_grid_point() {

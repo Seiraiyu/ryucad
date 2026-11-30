@@ -898,6 +898,36 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
     },
+    /// A track's segment dragged across itself, with shove (ryueda 8.B):
+    /// `ask` is `{track, segment?, by? | to?, mode?}`.
+    #[serde(rename = "board.track.drag")]
+    BoardTrackDrag {
+        board: String,
+        ask: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+    },
+    /// A via moved, its tracks following, with shove (ryueda 8.B): `ask`
+    /// is `{via, to, mode?}`.
+    #[serde(rename = "board.via.move")]
+    BoardViaMove {
+        board: String,
+        ask: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+    },
     #[serde(rename = "board.track.add")]
     BoardTrackAdd {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -2228,6 +2258,8 @@ impl Request {
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
             | Request::BoardRoute { dry_run, brief, .. }
+            | Request::BoardTrackDrag { dry_run, brief, .. }
+            | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -2272,6 +2304,8 @@ impl Request {
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
             | Request::BoardRoute { dry_run, brief, .. }
+            | Request::BoardTrackDrag { dry_run, brief, .. }
+            | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -2371,6 +2405,8 @@ impl Request {
                 | Request::BoardPlace { .. }
                 | Request::BoardUnplace { .. }
                 | Request::BoardRoute { .. }
+                | Request::BoardTrackDrag { .. }
+                | Request::BoardViaMove { .. }
                 | Request::BoardTrackAdd { .. }
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }

@@ -905,6 +905,8 @@ fn every_protocol_method_has_a_command() {
         ("board.track.add", &["board", "track", "add"]),
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
+        ("board.track.drag", &["board", "track", "drag"]),
+        ("board.via.move", &["board", "via", "move"]),
         ("board.via.add", &["board", "via", "add"]),
         ("board.via.edit", &["board", "via", "edit"]),
         ("board.via.delete", &["board", "via", "delete"]),
@@ -5391,6 +5393,338 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
     assert!(!p.direct.join("board/boards/main").exists());
 }
 
+/// `board route` (ryueda 8.B) shoves another net's track by default: it
+/// answers what it pushed, undoes in one step, treats a locked track as
+/// fixed, and refuses to cross one.
+#[test]
+fn board_route_shoves_another_nets_track() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()["net"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (v33, other) = (net_of("main:R1/2"), net_of("main:R2/1"));
+    // Another net's track along y = 5, longer than the route at both
+    // ends, so walkaround can't pass it.
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &other, "--layer", "top", "--path", "2,5",
+        "28,5", "--id", "pushme",
+    ]);
+    let route = |extra: &[&str]| {
+        let mut a = vec![
+            "board",
+            "route",
+            "main",
+            "--net",
+            &v33,
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--through",
+            "8,5.3",
+            "--through",
+            "16,5.3",
+        ];
+        a.extend_from_slice(extra);
+        a.iter().map(|x| x.to_string()).collect::<Vec<String>>()
+    };
+    fn args(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+    let walk = route(&["--mode", "walkaround"]);
+    let e = p.fails(&args(&walk), "route_blocked", 1);
+    assert_eq!(e["details"]["by"], "main:track/pushme", "{e}");
+    let rel = "boards/main/tracks/pushme.json";
+    let original = fs::read_to_string(p.daemon.join("board").join(rel)).unwrap();
+    let shove = route(&[]);
+    let v = p.ok(&args(&shove));
+    let shoved = v["shoved"]
+        .as_array()
+        .expect("the answer names what it shoved");
+    assert_eq!(shoved.len(), 1, "{v}");
+    assert_eq!(shoved[0]["reference"], "main:track/pushme");
+    assert_ne!(shoved[0]["was"], shoved[0]["now"]);
+    let added_errors = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+        .count();
+    assert_eq!(added_errors, 0, "{v}");
+    // One undo (the daemon's) puts the route and the shove back; the
+    // in-process side is put back by hand to stay in step.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(
+        fs::read_to_string(p.daemon.join("board").join(rel)).unwrap(),
+        original
+    );
+    for t in v["tracks"].as_array().unwrap() {
+        let (code, d) = p.run_in(
+            &p.direct,
+            "board",
+            &[
+                "board",
+                "track",
+                "delete",
+                "main",
+                t["id"].as_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0, "{d}");
+    }
+    p.write(&format!("board/{rel}"), &original);
+    // A locked track is a fixed obstacle.
+    p.ok(&["board", "track", "edit", "main", "pushme", "--lock"]);
+    let e = p.fails(&args(&shove), "route_blocked", 1);
+    assert_eq!(e["details"]["by"], "main:track/pushme", "{e}");
+    // Crossing it has no side.
+    p.ok(&["board", "track", "edit", "main", "pushme", "--unlock"]);
+    let e = p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "11,2", "--layer",
+            "top",
+        ],
+        "route_crosses",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:track/pushme", "{e}");
+}
+
+/// `board track drag` and `board via move` (ryueda 8.B): a drag shoves
+/// another net's track (or refuses in strict mode), a via moves with its
+/// track following, a dry run answers as the write, a locked via stays.
+#[test]
+fn board_track_drag_and_via_move_shove() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()["net"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (a, b) = (net_of("main:R1/2"), net_of("main:R2/1"));
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &a, "--layer", "top", "--path", "6,5", "24,5",
+        "--id", "d1",
+    ]);
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &b, "--layer", "top", "--path", "2,4.2",
+        "28,4.2", "--id", "d2",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &a, "--at", "24,5", "--id", "dv",
+    ]);
+    let e = p.fails(
+        &[
+            "board",
+            "track",
+            "drag",
+            "main",
+            "d1",
+            "--segment",
+            "0",
+            "--by",
+            "0,-0.5",
+            "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:track/d2", "{e}");
+    let v = p.ok(&["board", "track", "drag", "main", "d1", "--by", "0,-0.5"]);
+    assert_eq!(v["track"]["reference"], "main:track/d1", "{v}");
+    assert_eq!(v["shoved"][0]["reference"], "main:track/d2", "{v}");
+    let errors = |v: &Value| {
+        v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+            .count()
+    };
+    assert_eq!(errors(&v), 0, "{v}");
+    let mv = ["board", "via", "move", "main", "dv", "--to", "24.4,5"];
+    let mut dry_args = mv.to_vec();
+    dry_args.push("--dry-run");
+    let mut dry = p.ok(&dry_args);
+    assert_eq!(dry["dry_run"], true);
+    let mut real = p.ok(&mv);
+    assert_eq!(real["via"]["reference"], "main:via/dv", "{real}");
+    assert!(
+        real["shoved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["reference"] == "main:track/d1"),
+        "d1 follows its via: {real}"
+    );
+    assert_eq!(errors(&real), 0, "{real}");
+    for x in [&mut dry, &mut real] {
+        let o = x.as_object_mut().unwrap();
+        o.remove("dry_run");
+        o.remove("revision");
+    }
+    assert_eq!(dry, real, "a dry run answers what the write answers");
+    p.ok(&["board", "via", "edit", "main", "dv", "--lock"]);
+    p.fails(
+        &["board", "via", "move", "main", "dv", "--to", "24,5"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// Every refusal of `board track drag` and `board via move` (review of
+/// 8.B), each with its code and the parameter or object it names.
+#[test]
+fn board_track_drag_and_via_move_refusals() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let a = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &a, "--layer", "top", "--path", "2,3", "8,3",
+        "--id", "t1",
+    ]);
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &a, "--layer", "top", "--path", "20,3", "24,3",
+        "--id", "tl",
+    ]);
+    p.ok(&["board", "track", "edit", "main", "tl", "--lock"]);
+    // A track whose arc turns three quarters: no tangent corner stands
+    // for it.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--ops",
+        &format!(
+            r#"[{{"net":"{a}","layer":"top","id":"ta","path":{{"start":["6mm","15mm"],"edges":[{{"type":"arc","mid":["4mm","15mm"],"to":["5mm","14mm"]}}]}}}}]"#
+        ),
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &a, "--at", "24,3", "--id", "vl",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &a, "--at", "8,3", "--id", "v1",
+    ]);
+    let param = |args: &[&str], code: &str, param: &str| {
+        let e = p.fails(args, code, 1);
+        assert_eq!(e["details"]["param"], param, "{args:?}: {e}");
+        e
+    };
+    let e = param(
+        &["board", "track", "drag", "main", "tl", "--by", "0,0.5"],
+        "invalid_param",
+        "track",
+    );
+    assert!(e["message"].as_str().unwrap().contains("--unlock"), "{e}");
+    param(
+        &["board", "track", "drag", "main", "ta", "--by", "0,0.5"],
+        "invalid_param",
+        "track",
+    );
+    param(
+        &[
+            "board",
+            "track",
+            "drag",
+            "main",
+            "t1",
+            "--segment",
+            "1",
+            "--by",
+            "0,0.5",
+        ],
+        "invalid_param",
+        "segment",
+    );
+    param(
+        &["board", "track", "drag", "main", "t1"],
+        "invalid_param",
+        "by",
+    );
+    // Along its own segment: nothing moves.
+    param(
+        &["board", "track", "drag", "main", "t1", "--by", "1,0"],
+        "invalid_param",
+        "by",
+    );
+    let e = p.fails(
+        &["board", "track", "drag", "main", "nope", "--by", "0,0.5"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["track"], "nope", "{e}");
+    let e = p.fails(
+        &["board", "via", "move", "main", "nope", "--to", "1,1"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["via"], "nope", "{e}");
+    // A locked track ends on vl: the via is held.
+    let e = param(
+        &["board", "via", "move", "main", "vl", "--to", "24,4"],
+        "invalid_param",
+        "via",
+    );
+    assert!(e["message"].as_str().unwrap().contains("locked"), "{e}");
+    param(
+        &["board", "via", "move", "main", "v1", "--to", "8,3"],
+        "invalid_param",
+        "to",
+    );
+    // Both --by and --to, and a move without --to: refused by the
+    // command line itself (exit 2, before any request).
+    for args in [
+        &[
+            "board", "track", "drag", "main", "t1", "--by", "0,1", "--to", "1,1",
+        ][..],
+        &["board", "via", "move", "main", "v1"][..],
+    ] {
+        let out = p.command_in(&p.direct, "board", args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
 /// `board route` (ryueda 8.A): walks round another net's pad, writes
 /// what DRC accepts, refuses what it can't make legal, and closes the
 /// ratsnest's connection.
@@ -5438,7 +5772,7 @@ fn board_route_from_the_cli() {
     p.fails(
         &[
             "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "R2/2", "--mode",
-            "shove",
+            "bogus",
         ],
         "invalid_param",
         1,

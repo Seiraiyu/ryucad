@@ -132,6 +132,68 @@ pub fn rounded(pts: &[Point], r: i64) -> Vec<Edge> {
     edges(pts[0], &rounded_ops(pts, r))
 }
 
+/// The corner an arc's tangents make at its ends, rounded half up; `None`
+/// for an arc of half a turn or more (its tangents never meet ahead).
+pub fn tangent_corner(a: &Arc) -> Option<Point> {
+    if a.sweep().abs() >= core::f64::consts::PI {
+        return None;
+    }
+    let (s, e, c) = (a.start, a.end, a.centre);
+    // Tangents: perpendicular to the radius at each end. Solve
+    // s + t·u = e + k·v exactly: t = (w × v) / (u × v), w = e − s.
+    let u = ((c.y - s.y) as i128, (s.x - c.x) as i128);
+    let v = ((c.y - e.y) as i128, (e.x - c.x) as i128);
+    let den = u.0 * v.1 - u.1 * v.0;
+    if den == 0 {
+        return None;
+    }
+    let w = ((e.x - s.x) as i128, (e.y - s.y) as i128);
+    let tn = w.0 * v.1 - w.1 * v.0;
+    let (tn, den) = if den < 0 { (-tn, -den) } else { (tn, den) };
+    let r = |base: i64, d: i128| base + (d * tn * 2 + den).div_euclid(2 * den) as i64;
+    Some(Point::new(r(s.x, u.0), r(s.y, u.1)))
+}
+
+/// A path's corner points and the radius that rounds them again
+/// (ryueda 8.B's shove): lines give their points, a tangent arc the
+/// corner its tangents make in place of its two tangent points, and the
+/// radius is the largest arc's (0 without arcs). `None` when an arc isn't
+/// a corner of less than half a turn.
+pub fn unround(edges: &[Edge]) -> Option<(Vec<Point>, i64)> {
+    let mut pts = vec![edges.first()?.start()];
+    let mut r = 0;
+    // The end of the arc before, standing for nothing once a line goes on
+    // from it (it lies on the line to the next corner).
+    let mut after_arc: Option<Point> = None;
+    for e in edges {
+        match e {
+            Edge::Segment(s) => {
+                after_arc = None;
+                pts.push(s.b);
+            }
+            Edge::Arc(a) => {
+                if let Some(q) = after_arc.take() {
+                    // Two arcs in a row: the first's end is a real point.
+                    pts.push(q);
+                }
+                // The line before ended where the arc starts: its corner
+                // stands for both.
+                if pts.len() > 1 && pts.last() == Some(&a.start) {
+                    pts.pop();
+                }
+                pts.push(tangent_corner(a)?);
+                after_arc = Some(a.end);
+                r = r.max(ryu_math::sqrt(a.radius2() as f64) as i64);
+            }
+        }
+    }
+    if let Some(q) = after_arc {
+        pts.push(q);
+    }
+    pts.dedup();
+    Some((pts, r))
+}
+
 /// Straight steps through `pts`.
 pub fn lines(pts: &[Point]) -> Vec<Op> {
     pts.windows(2)
@@ -144,6 +206,31 @@ pub fn lines(pts: &[Point]) -> Vec<Op> {
 mod tests {
     use super::*;
     use ryu_board::geom::{Edge, Point as P};
+
+    #[test]
+    fn rounded_corners_unround_to_their_corners() {
+        let pts = [
+            P::new(0, 0),
+            P::new(5_000_000, 0),
+            P::new(8_000_000, 3_000_000),
+            P::new(8_000_000, 9_000_000),
+        ];
+        let e = edges(pts[0], &rounded_ops(&pts, 1_000_000));
+        assert!(e.iter().any(|x| matches!(x, Edge::Arc(_))), "{e:?}");
+        let (back, r) = unround(&e).unwrap();
+        assert_eq!(back.len(), 4, "{back:?}");
+        for (a, b) in back.iter().zip(&pts) {
+            assert!(
+                (a.x - b.x).abs() <= 2 && (a.y - b.y).abs() <= 2,
+                "{a:?} {b:?}"
+            );
+        }
+        // The arc's centre is the one through three rounded points: its
+        // radius is within a few nanometres of the one asked.
+        assert!((r - 1_000_000).abs() <= 10, "{r}");
+        let straight = edges(pts[0], &lines(&pts));
+        assert_eq!(unround(&straight), Some((pts.to_vec(), 0)));
+    }
 
     #[test]
     fn a_right_angle_becomes_a_quarter_arc_tangent_to_both_sides() {
