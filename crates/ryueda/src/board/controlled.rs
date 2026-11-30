@@ -69,6 +69,10 @@ fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons) -> Polygons {
     merge_layer(&parts, &[])
 }
 
+/// A segment judged: its model, its impedance in milliohms, and whether
+/// its geometry is in the model's range.
+pub type Judged = (z::Model, i64, bool);
+
 /// Each segment of a controlled track: its index, and its model and
 /// impedance in milliohms with whether its geometry is in the model's
 /// range, or `None` where it isn't judged (a pair half's fan-out).
@@ -79,7 +83,7 @@ pub fn segments(
     t: &TrackInfo,
     partner: &[&TrackInfo],
     n: usize,
-) -> Vec<(usize, Option<(z::Model, i64, bool)>)> {
+) -> Vec<(usize, Option<Judged>)> {
     let w = t.width_nm as f64;
     let l = t.layer.index(n).unwrap_or(0);
     edges(t)
@@ -272,14 +276,16 @@ mod tests {
     }
 
     fn layout(items: Vec<(usize, Shape)>) -> Layout<Key> {
-        let mut l = Layout::default();
-        l.layers = (0..4)
-            .map(|i| Layer {
-                name: crate::board::stackup::names(4)[i].clone(),
-                side: Side::Top,
-                copper: true,
-            })
-            .collect();
+        let mut l = Layout {
+            layers: (0..4)
+                .map(|i| Layer {
+                    name: crate::board::stackup::names(4)[i].clone(),
+                    side: Side::Top,
+                    copper: true,
+                })
+                .collect(),
+            ..Layout::default()
+        };
         for (k, (layer, shape)) in items.into_iter().enumerate() {
             l.items.insert(
                 Key::Track(format!("plane{k}")),

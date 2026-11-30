@@ -260,6 +260,9 @@ pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
     }
 }
 
+/// Steps, each via's span, and the layer the last leg is on.
+pub(crate) type Steps = (Vec<Step>, Vec<(usize, usize)>, usize);
+
 /// The steps of a route's or pair's `ask` from `layer`: waypoints and
 /// vias (a span the preset can't make refused at once), each via's span,
 /// and the layer the last leg is on.
@@ -270,7 +273,7 @@ pub(crate) fn steps_of(
     check: &super::drc::BoardCheck,
     n: usize,
     layer: usize,
-) -> Result<(Vec<Step>, Vec<(usize, usize)>, usize)> {
+) -> Result<Steps> {
     let mut steps = Vec::new();
     let mut spans = Vec::new();
     let mut cur = layer;
@@ -323,7 +326,7 @@ pub(crate) fn steps_of(
                 ));
             }
             let (at, near) = match v.as_str().and_then(|t| t.strip_prefix("near:")) {
-                Some(r) => (anchor(&json!(r), unit, &board_s, &check, n)?.at, true),
+                Some(r) => (anchor(&json!(r), unit, board_s, check, n)?.at, true),
                 None => (pt(coord::point(v, unit)?), false),
             };
             spans.push((lo, hi));
