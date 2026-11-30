@@ -103,6 +103,10 @@ enum Command {
     /// declares): declare, clear, show, list and diff.
     #[command(subcommand)]
     Compliance(ComplianceCmd),
+    /// Recorded costs: one per item, exact, in a currency, per a number of
+    /// its units.
+    #[command(subcommand)]
+    Cost(CostCmd),
     /// Every finding: file faults, AML, classes, properties, numbers, releases.
     Check {
         /// Also compare numbers with the catalogues under this folder.
@@ -308,7 +312,7 @@ enum ViewCmd {
         /// An import mapping's name.
         #[arg(long)]
         source: Option<String>,
-        /// id, number, name or class.
+        /// id, number, name, class or cost.
         #[arg(long)]
         sort: Option<String>,
     },
@@ -475,6 +479,13 @@ enum BomCmd {
         rev: Option<String>,
         #[arg(long)]
         depth: Option<usize>,
+        /// Each line's unit and extended cost, and the sum per currency.
+        #[arg(long)]
+        cost: bool,
+        /// Cost a child with lines and no recorded cost by its own BOM's
+        /// sum, at every depth (implies --cost).
+        #[arg(long)]
+        rolled: bool,
         /// Also look for representations under this folder.
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
@@ -487,6 +498,9 @@ enum BomCmd {
         from: Option<String>,
         #[arg(long, value_name = "REV")]
         to: Option<String>,
+        /// Extended costs and sums before and after.
+        #[arg(long)]
+        cost: bool,
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
@@ -786,7 +800,8 @@ enum ItemCmd {
         /// Also count every item by class, state, findings and import.
         #[arg(long)]
         counts: bool,
-        /// id (the default), number, name or class.
+        /// id (the default), number, name, class or cost (by currency, then
+        /// unit cost; none last).
         #[arg(long)]
         sort: Option<String>,
         #[arg(long)]
@@ -1079,6 +1094,10 @@ enum SettingsCmd {
         /// How early check warns of expiring evidence, 1 to 365 days.
         #[arg(long)]
         compliance_warn_days: Option<u32>,
+        /// The currency costs take when they name none: three capitals, or
+        /// none to remove it.
+        #[arg(long)]
+        currency: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1172,6 +1191,38 @@ enum ComplianceCmd {
         regulation: String,
         #[arg(long)]
         aml: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum CostCmd {
+    /// Record a cost on each ITEM, replacing what was recorded.
+    Set {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+        /// A non-negative decimal: 12.50, 0.0125.
+        #[arg(long)]
+        amount: String,
+        /// Three capitals: the catalogue's currency when not given.
+        #[arg(long)]
+        currency: Option<String>,
+        /// How many of the item's units the amount buys: 1 when not given.
+        #[arg(long)]
+        per: Option<String>,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
+        /// Where it came from: a quote, a standard cost.
+        #[arg(long)]
+        source: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove each ITEM's recorded cost.
+    Clear {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1889,6 +1940,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             rev,
             depth,
             within,
+            cost,
+            rolled,
         }) => (
             root()?,
             Request::BomGet {
@@ -1896,6 +1949,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 rev: rev.clone(),
                 depth: *depth,
                 within: absolute(here, within),
+                cost: *cost || *rolled,
+                rolled: *rolled,
             },
         ),
         Command::Bom(BomCmd::Diff {
@@ -1903,6 +1958,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             from,
             to,
             within,
+            cost,
         }) => (
             root()?,
             Request::BomDiff {
@@ -1910,6 +1966,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 from: from.clone(),
                 to: to.clone(),
                 within: absolute(here, within),
+                cost: *cost,
             },
         ),
         Command::Bom(BomCmd::Add {
@@ -1997,6 +2054,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             evidence,
             revising,
             compliance_warn_days,
+            currency,
             expect,
         }) => {
             let declaration = declaration
@@ -2039,6 +2097,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         regulation_evidence: *evidence,
                         regulation_revising: *revising,
                         compliance_warn_days: *compliance_warn_days,
+                        currency: currency.clone(),
                     },
                     expected_revision: exp(expect),
                 },
@@ -2137,6 +2196,33 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 items: items.clone(),
                 regulation: regulation.clone(),
                 aml: aml.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Cost(CostCmd::Set {
+            items,
+            amount,
+            currency,
+            per,
+            as_of,
+            source,
+            expect,
+        }) => (
+            root()?,
+            Request::CostSet {
+                items: items.clone(),
+                amount: amount.clone(),
+                currency: currency.clone(),
+                per: per.clone(),
+                as_of: as_of.clone(),
+                source: source.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Cost(CostCmd::Clear { items, expect }) => (
+            root()?,
+            Request::CostClear {
+                items: items.clone(),
                 expected_revision: exp(expect),
             },
         ),

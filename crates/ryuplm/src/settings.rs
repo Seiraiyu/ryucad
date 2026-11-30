@@ -69,6 +69,10 @@ pub struct Change {
     /// How early check warns of expiring evidence: 1 to 365 days.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compliance_warn_days: Option<u32>,
+    /// The catalogue's currency (design 1028): three capitals, or
+    /// `none` to remove it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     /// Remove the named class, scheme or property instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remove: bool,
@@ -106,6 +110,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         change.document_storage.is_some(),
         change.regulation.is_some(),
         change.compliance_warn_days.is_some(),
+        change.currency.is_some(),
     ]
     .iter()
     .filter(|b| **b)
@@ -113,7 +118,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     if picked != 1 {
         return Err(Error::new(
             Code::Usage,
-            "change one of --class, --scheme, --property, --ledger, --eco-required, --approvals, --document-storage, --regulation or --compliance-warn-days at a time",
+            "change one of --class, --scheme, --property, --ledger, --eco-required, --approvals, --document-storage, --regulation, --compliance-warn-days or --currency at a time",
         ));
     }
     let mut manifest = session.catalogue().manifest.clone();
@@ -307,6 +312,35 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         }
         manifest.compliance.warn_days = Some(w);
     }
+    if let Some(c) = &change.currency {
+        if c == "none" {
+            let users: Vec<&crate::id::Id> = session
+                .catalogue()
+                .items
+                .iter()
+                .filter(|(_, i)| i.cost.as_ref().is_some_and(|c| c.currency.is_none()))
+                .map(|(id, _)| id)
+                .collect();
+            if !users.is_empty() {
+                return Err(Error::new(
+                          Code::CostCurrencyMissing,
+                          format!(
+                              "{} item(s) record a cost in the catalogue's currency; give each its own --currency first",
+                              users.len()
+                          ),
+                      )
+                      .with("count", users.len())
+                      .with("items", users.iter().take(100).collect::<Vec<_>>()));
+            }
+            manifest.cost.currency = None;
+        } else {
+            if !crate::cost::currency_ok(c) {
+                return Err(bad("--currency is three capital letters, as EUR, or none"));
+            }
+            manifest.cost.currency = Some(c.clone());
+        }
+    }
+
     // The settings must read back as written.
     let config_text = crate::canonical::to_string(&config.to_json());
     Config::from_json_in(&config.to_json(), crate::catalogue::NAME)?;
@@ -428,6 +462,58 @@ mod tests {
         )
         .unwrap();
         assert!(v["ryupdm"].get("eco").is_none());
+    }
+
+    #[test]
+    fn the_currency_is_set_and_removed_unless_costs_rely_on_it() {
+        let (_d, root) = catalogue();
+        let set = |c: &str| {
+            ask_edit(
+                &root,
+                super::Change {
+                    currency: Some(c.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        let v = set("EUR").unwrap();
+        assert_eq!(v["catalogue"]["cost"], json!({"currency": "EUR"}));
+        assert_eq!(v["catalogue"]["format"], 2);
+        assert_eq!(set("euro").unwrap_err().code, Code::InvalidParam);
+        crate::server::tests::create(&root, "A-1");
+        ask(
+            &root,
+            Request::CostSet {
+                items: vec!["A-1".into()],
+                amount: "2".into(),
+                currency: None,
+                per: None,
+                as_of: None,
+                source: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let e = set("none").unwrap_err();
+        assert_eq!(
+            (e.code, e.details["count"].clone()),
+            (Code::CostCurrencyMissing, json!(1))
+        );
+        ask(
+            &root,
+            Request::CostSet {
+                items: vec!["A-1".into()],
+                amount: "2".into(),
+                currency: Some("USD".into()),
+                per: None,
+                as_of: None,
+                source: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let v = set("none").unwrap();
+        assert_eq!(v["catalogue"].get("cost"), None);
     }
 
     #[test]

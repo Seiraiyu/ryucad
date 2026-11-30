@@ -59,6 +59,12 @@ The design is document 734 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Fixtures** (`tests/imports/`, written by `tests/imports.rs` with `UPDATE_FIXTURES=1`, byte-exact, `-text` in Git): an Altium-shaped and a KiCad-shaped BOM, an indented BOM, an item master workbook (a sheet chosen past a notes sheet, legacy numbers in three schemes, its structure by a parent column) and a Latin-1 spreadsheet, each with its mapping; made-up parts, nothing from a customer or vendor. ryupdm has no mass dimension, so the master's weight is declared a number. Each imports, and imports again writing nothing.
 - **Golden and fuzz.** `imports_answer_the_same_everywhere` hashes `testing::import_source` (400 rows, a third adopted, then a second source with changed descriptions and quantities, rows gone and rows new) through `records::map` and `run::plan` twice, in `tests/golden/imports.txt`. The `plm` fuzz target's modes 6 to 9 read mappings (canonical round trip), CSV and XLSX on any bytes, and plan a small source through the seeded import.
 - **Codes.** New: `import_conflict` and `import_missing` (warnings in a run's report) and `import_mapping_invalid` (an error).
+- **Compliance and cost targets** (ryuplm 7.B, design 1028).
+  - Targets are `compliance.<reg>.<part>`, `aml.<n>.compliance.<reg>.<part>` and `cost.<part>`. A row's parts form one value (`compliance.<reg>`, `cost`, or inside the AML entry) that must read on its own. Otherwise the row is refused at the failing part's column.
+  - `split` (1 to 4 characters) runs after `trim` and `regex`, with each piece trimmed and empty pieces dropped. On a list part the pieces are the list; on any other target several pieces are a refusal. `substance: "name|cas|fraction"` says how a substance piece reads.
+  - The three-way rule compares the catalogue's value as the import sees it: only mapped parts, never evidence or notes. Taking the source's value keeps the catalogue's other parts.
+  - A source that stops declaring clears the declaration, unless the catalogue's cites evidence or carries notes. Then it is an `import_conflict`; `--prefer source` clears it and `--prefer catalogue` keeps it.
+  - `import guess` spells declared regulations' keys and titles, and generic cost words.
 
 ## Imports II: JSON and XML (decided in ryuplm 8.A, design 935)
 
@@ -218,6 +224,25 @@ The design is document 1028 in the Coxswain planning project `ryucad-ryukei`; th
   - `tests/release.rs`'s readiness and `compliance diff` scenarios.
   - The `plm` fuzz target's modes 18 and 19 (`mode % 20`; 16 and 17 are ECOs').
 - **Bars** (`tests/bar.rs`'s `compliance_of_a_hundred_thousand_items`, `RYUPLM_BARS=1` strict): `check` of 100,000 items with two regulations in 1.5 s, a warm `compliance list` in 100 ms, `compliance diff` of 1,000 changed leaves against `HEAD` in 2 s. The bar measures a watched session, as a daemon's is (ryucad 34.A, #1018), and asserts it was watched. Measured on bc2 (Linux, 18 cores, load about 2), release build, after merging #1177, six runs (three strict, three loose), 2026-11-29: check 1.40 to 1.42 s, warm list 20 to 21 ms, diff 1.85 to 1.86 s, all passing strict. Before the merge, on an unwatched session, the same box took 1.58 s, 220 ms and 2.03 s: the per-request stat of 100,000 files was most of the list. In the walk, nodes are indexed once and keyed by `u32`, and items without links read their own lines directly rather than through `bom::of`: 262 to 232 ms at 100,000 items.
+
+## Cost (decided in ryuplm 7.B, design 1028)
+
+- **The field.** An item records one cost: `{amount, currency?, per?, as_of?, source?}`. `amount` and `per` are decimals as written, at most 30 digits, never floats. The currency is three capitals; absent, it is `ryuplm.json`'s `cost.currency`. A cost with neither is `cost_currency_missing`, an error a write refuses. `settings edit --currency none` is refused while a cost relies on the catalogue's currency.
+- **Formats.** Item format 2 now also means a cost, and manifest format 2 a currency; both are written only when used. Mapping format 3 means a compliance or cost target, `split` or `substance`.
+- **Exact decimals** (`decimal::Dec`): base-10⁹ limbs and a scale, so there is no overflow and no float. `amount ÷ per` is exact when it ends; the division runs on until it does, or rounds half-even to 12 places and says `rounded: true`. Extended cost is `(quantity × amount) ÷ per`. Answers print without trailing zeros or an exponent. `tests/decimal_props.rs` checks it against `num-bigint`.
+- **Never revises.** `cost` is left out of the content hash. It merges whole (`/cost` is an atom), and textconv gives it one line.
+- **BOMs** (`costing::Walk`, over 7.A's `World`).
+  - `bom show --cost` (`bom.get`'s `cost`) gives each line `unit_cost`, `extended` and `currency`, or `no_cost` with why: `unrecorded`, `unit`, `unlinked`, `unresolved`, `unreadable`, or `cycle`.
+  - Each BOM shown gives `sum` (`currencies`, `no_cost`, `rounded?`), each line with `children` gives `children_sum`, and every cost answer says `basis: "recorded material"`.
+  - `--rolled` costs a child with lines and no recorded cost by its own BOM's sum, at every depth, with its `no_cost` carried up as `no_cost_below`. A recorded cost stops the roll.
+  - A rolled child in several currencies answers `costs: [{currency, unit_cost, extended}]`. Nothing is converted.
+  - The walk is iterative and memoized. `tests/cost_props.rs` checks it against a naive recursive sum.
+- **Elsewhere.**
+  - `item show` gives `unit_cost`; `item list` rows give `cost` and `unit_cost`.
+  - `--sort cost` sorts by currency, then unit cost, with no cost last. It uses the recorded cost only, never a rolled one.
+  - `bom diff --cost`: a line whose extended cost changed is changed, and every item listed gains `sum: {from, to}`. An item whose sum alone changed is listed with no lines, so a price change shows its effect. ECO coverage is unchanged.
+  - `index`, only when costs are in use: the header's `currency`, and each line's `cost: {recorded?, unit_cost?, rolled?}`.
+- **Bars.** `bom show --cost --rolled` of `testing::cost_tree` (10,010 lines, ten levels) warm in 200 ms, on a watched session; it took 9 to 12 ms on bc2 (load above 2, so loose runs).
 
 ## Releases (decided in ryuplm 0.A)
 

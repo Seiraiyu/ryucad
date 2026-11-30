@@ -229,6 +229,11 @@ pub fn current(item: &Item, t: &str) -> Option<Value> {
         "make_buy" => s(&item.make_buy),
         "class" => s(&item.class),
         "aml" => (!item.aml.is_empty()).then(|| Value::Array(item.aml.clone())),
+        "cost" => item.cost.as_deref().map(crate::cost::Cost::to_json),
+        _ if t.starts_with("compliance.") => item
+            .compliance
+            .get(&t["compliance.".len()..])
+            .map(crate::compliance::Declaration::to_json),
         _ => t
             .strip_prefix("properties.")
             .and_then(|p| item.properties.get(p).cloned()),
@@ -266,6 +271,187 @@ pub fn set(item: &mut Item, t: &str, v: Option<&Value>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The regulations any AML entry of `x` declares.
+fn aml_regs(x: Option<&Value>) -> BTreeSet<String> {
+    x.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("compliance")?.as_object())
+        .flat_map(|o| o.keys().cloned())
+        .collect()
+}
+
+/// The catalogue's value `c` of target `t` as the import sees it
+/// (Decision 17): a declaration or cost restricted to the parts the
+/// base or the source names; AML entries' declarations without
+/// evidence and notes, under the regulations the base or the source
+/// declares. Anything else as it is.
+fn seen(t: &str, c: Value, b: Option<&Value>, n: Option<&Value>) -> Value {
+    let parts = |x: Option<&Value>| -> BTreeSet<String> {
+        x.and_then(Value::as_object)
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    if t == "cost" || t.starts_with("compliance.") {
+        let keep: BTreeSet<String> = parts(b).into_iter().chain(parts(n)).collect();
+        return match c {
+            Value::Object(o) => {
+                Value::Object(o.into_iter().filter(|(k, _)| keep.contains(k)).collect())
+            }
+            other => other,
+        };
+    }
+    if t != "aml" {
+        return c;
+    }
+    let regs: BTreeSet<String> = aml_regs(b).into_iter().chain(aml_regs(n)).collect();
+    let Value::Array(list) = c else { return c };
+    Value::Array(
+        list.into_iter()
+            .map(|mut e| {
+                if let Some(o) = e.as_object_mut()
+                    && let Some(Value::Object(dc)) = o.remove("compliance")
+                {
+                    let kept: Map<String, Value> = dc
+                        .into_iter()
+                        .filter(|(r, _)| regs.contains(r))
+                        .map(|(r, mut d)| {
+                            if let Some(x) = d.as_object_mut() {
+                                x.remove("evidence");
+                                x.remove("notes");
+                            }
+                            (r, d)
+                        })
+                        .collect();
+                    if !kept.is_empty() {
+                        o.insert("compliance".into(), Value::Object(kept));
+                    }
+                }
+                e
+            })
+            .collect(),
+    )
+}
+
+/// Whether the item's declaration under `compliance.<reg>` cites
+/// evidence or carries notes: what an import never carries.
+fn cited(item: &Item, t: &str) -> bool {
+    t.strip_prefix("compliance.")
+        .and_then(|r| item.compliance.get(r))
+        .is_some_and(|d| !d.evidence.is_empty() || d.notes.is_some())
+}
+
+/// Takes the source's `n` for a declaration or cost: the parts the base
+/// or the source names replaced, every other part kept. A status that
+/// isn't `exempt` drops exemptions, one that isn't `contains` drops
+/// substances; no status (or no amount) clears it.
+fn set_partial(item: &mut Item, t: &str, b: Option<&Value>, n: Option<&Value>) -> Result<()> {
+    let names = |x: Option<&Value>| -> Vec<String> {
+        x.and_then(Value::as_object)
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let mut o = current(item, t)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    for k in names(b).into_iter().chain(names(n)) {
+        o.remove(&k);
+    }
+    if let Some(Value::Object(m)) = n {
+        for (k, x) in m {
+            o.insert(k.clone(), x.clone());
+        }
+    }
+    if t == "cost" {
+        item.cost = match o.contains_key("amount") {
+            true => Some(Box::new(crate::cost::Cost::from_json(
+                &Value::Object(o),
+                "/cost",
+            )?)),
+            false => None,
+        };
+        return Ok(());
+    }
+    let reg = &t["compliance.".len()..];
+    match o.get("status").and_then(Value::as_str).map(str::to_owned) {
+        None => {
+            item.compliance.remove(reg);
+        }
+        Some(s) => {
+            if s != "exempt" {
+                o.remove("exemptions");
+            }
+            if s != "contains" {
+                o.remove("substances");
+            }
+            let d = crate::compliance::Declaration::from_json(
+                &Value::Object(o),
+                &format!("/compliance/{reg}"),
+            )?;
+            item.compliance.insert(reg.to_owned(), d);
+        }
+    }
+    Ok(())
+}
+
+/// Takes the source's AML list `n`, carrying from the catalogue's
+/// entries (by manufacturer and MPN) each declaration's evidence and
+/// notes, and whole declarations under regulations neither the base nor
+/// the source declares.
+fn set_aml(item: &mut Item, b: Option<&Value>, n: Option<&Value>) {
+    let regs: BTreeSet<String> = aml_regs(b).into_iter().chain(aml_regs(n)).collect();
+    let old = std::mem::take(&mut item.aml);
+    let key = |e: &Value| (e["manufacturer"].clone(), e["mpn"].clone());
+    let mut list: Vec<Value> = n.and_then(Value::as_array).cloned().unwrap_or_default();
+    for e in list.iter_mut() {
+        let Some(was) = old.iter().find(|o| key(o) == key(e)) else {
+            continue;
+        };
+        let Some(Value::Object(wc)) = was.get("compliance") else {
+            continue;
+        };
+        let Some(o) = e.as_object_mut() else { continue };
+        let mut dc = o
+            .remove("compliance")
+            .and_then(|c| c.as_object().cloned())
+            .unwrap_or_default();
+        for (r, wd) in wc {
+            match dc.get_mut(r) {
+                Some(Value::Object(nd)) => {
+                    for k in ["evidence", "notes"] {
+                        if let Some(x) = wd.get(k) {
+                            nd.insert(k.to_owned(), x.clone());
+                        }
+                    }
+                }
+                Some(_) => {}
+                None if !regs.contains(r) => {
+                    dc.insert(r.clone(), wd.clone());
+                }
+                None => {}
+            }
+        }
+        if !dc.is_empty() {
+            o.insert("compliance".into(), Value::Object(dc));
+        }
+    }
+    item.aml = list;
+}
+
+/// Sets target `t` to the source's `n`, its base `b`: declarations and
+/// costs part by part, the AML list with what the catalogue added kept,
+/// anything else as [`set`].
+fn put(item: &mut Item, t: &str, b: Option<&Value>, n: Option<&Value>) -> Result<()> {
+    if t == "cost" || t.starts_with("compliance.") {
+        set_partial(item, t, b, n)
+    } else if t == "aml" {
+        set_aml(item, b, n);
+        Ok(())
+    } else {
+        set(item, t, n)
+    }
 }
 
 /// Where a BOM row puts its child: (parent, child key, find number).
@@ -361,11 +547,21 @@ fn three_way(
     let mut changed = Vec::new();
     for t in targets {
         let (b, n) = (base.get(t), new.get(t));
-        let c = current(item, t);
-        let keep = match settle(b, c.as_ref(), n, prefer) {
+        let c = current(item, t).map(|c| seen(t, c, b, n));
+        let mut settled = settle(b, c.as_ref(), n, prefer);
+        // A source that stops declaring never drops a citation silently:
+        // a conflict, unless --prefer says which side wins.
+        if settled == Settled::Take && n.is_none() && cited(item, t) {
+            settled = match prefer {
+                None => Settled::Conflict,
+                Some(Prefer::Catalogue) => Settled::Keep,
+                Some(Prefer::Source) => Settled::Take,
+            };
+        }
+        let keep = match settled {
             Settled::Take => {
                 if c.as_ref() != n {
-                    set(item, t, n)?;
+                    put(item, t, b, n)?;
                     changed.push(t.clone());
                 }
                 n
@@ -376,6 +572,7 @@ fn three_way(
                 b
             }
         };
+
         if let Some(x) = keep {
             stored.insert(t.clone(), x.clone());
         }
@@ -595,7 +792,7 @@ pub fn plan_with(
                 };
                 let mut item = Item::new(&n);
                 for (k, v) in &r.values {
-                    set(&mut item, k, Some(v))?;
+                    put(&mut item, k, None, Some(v))?;
                 }
                 let id = crate::ids::random(|s| taken.contains(s))?;
                 taken.insert(id.as_str().to_owned());
@@ -1291,6 +1488,125 @@ pub(crate) mod tests {
         .unwrap();
         let e = ask(false).unwrap_err();
         assert_eq!(e.code, Code::PartNumberDuplicate);
+    }
+
+    fn declaring() -> Mapping {
+        Mapping::from_json(
+            "erp",
+            &json!({"format": 3, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "ID",
+          "fields": {"number": {"from": "PN"},
+              "compliance.rohs.status": {"from": "RoHS"},
+              "compliance.rohs.exemptions": {"from": "Ex", "split": ";"},
+              "aml.0.manufacturer": {"from": "Mfr"}, "aml.0.mpn": {"from": "MPN"},
+              "aml.0.compliance.rohs.status": {"from": "Mfr RoHS"},
+              "cost.amount": {"from": "Price"}, "cost.currency": {"from": "Cur"}},
+          "class": [{"class": "machined"}]}),
+        )
+        .unwrap()
+    }
+
+    /// `files(&[])` declaring `rohs`.
+    fn regulated() -> BTreeMap<String, Vec<u8>> {
+        let mut f = files(&[]);
+        let mut m = crate::catalogue::Manifest::read(&f[crate::catalogue::MANIFEST]).unwrap();
+        m.compliance.regulations.insert(
+            "rohs".into(),
+            crate::regulation::Regulation {
+                title: "RoHS".into(),
+                ..Default::default()
+            },
+        );
+        f.insert(
+            crate::catalogue::MANIFEST.to_owned(),
+            m.to_text().into_bytes(),
+        );
+        f
+    }
+
+    const DECL: &str = "ID,PN,RoHS,Ex,Mfr,MPN,Mfr RoHS,Price,Cur\n1,100-0001,exempt,7(a),Acme,A1,compliant,2.50,USD\n";
+
+    #[test]
+    fn declarations_and_costs_import_and_keep_what_the_mapping_doesnt_map() {
+        let mut f = regulated();
+        let (cat, first) = planned(&f, &declaring(), DECL, None);
+        let _ = cat;
+        apply(&mut f, &first);
+        let cat = Catalogue::load(&f).unwrap();
+        let (sid, s) = cat.items.iter().next().unwrap();
+        assert_eq!(s.compliance["rohs"].exemptions, ["7(a)"]);
+        assert_eq!(s.aml[0]["compliance"]["rohs"]["status"], "compliant");
+        assert_eq!(s.cost.as_ref().unwrap().amount, "2.50");
+        // The catalogue adds notes and a source the mapping doesn't map, to
+        // the item's declaration, its AML entry's, and its cost.
+        let mut s = s.clone();
+        s.compliance.get_mut("rohs").unwrap().notes = Some("checked by QA".into());
+        s.aml[0]["compliance"]["rohs"]["notes"] = json!("supplier CoC on file");
+        s.cost.as_mut().unwrap().source = Some("Quote Q-1".into());
+        f.insert(crate::ids::item_path(sid), s.to_text().into_bytes());
+        // Unchanged source: nothing.
+        let (_, again) = planned(&f, &declaring(), DECL, None);
+        assert_eq!(
+            (again.report["unchanged"].clone(), again.items.len()),
+            (json!(1), 0)
+        );
+        // The source changes status, AML status and price: taken, and
+        // the catalogue's own parts kept.
+        let csv2 = "ID,PN,RoHS,Ex,Mfr,MPN,Mfr RoHS,Price,Cur\n1,100-0001,compliant,,Acme,A1,not_applicable,3,USD\n";
+        let (_, out) = planned(&f, &declaring(), csv2, None);
+        assert_eq!(out.report["conflicts"], json!([]), "{}", out.report);
+        let s2 = &out.items[sid];
+        let d = &s2.compliance["rohs"];
+        assert_eq!(
+            (d.status, d.exemptions.len(), d.notes.as_deref()),
+            (
+                crate::compliance::Status::Compliant,
+                0,
+                Some("checked by QA")
+            )
+        );
+        assert_eq!(s2.aml[0]["compliance"]["rohs"]["status"], "not_applicable");
+        assert_eq!(
+            s2.aml[0]["compliance"]["rohs"]["notes"],
+            "supplier CoC on file"
+        );
+        assert_eq!(s2.cost.as_ref().unwrap().amount, "3");
+        assert_eq!(
+            s2.cost.as_ref().unwrap().source.as_deref(),
+            Some("Quote Q-1")
+        );
+    }
+
+    #[test]
+    fn a_source_that_stops_declaring_never_drops_a_citation_silently() {
+        let mut f = regulated();
+        let (_, first) = planned(&f, &declaring(), DECL, None);
+        apply(&mut f, &first);
+        let cat = Catalogue::load(&f).unwrap();
+        let (sid, s) = cat.items.iter().next().unwrap();
+        let mut s = s.clone();
+        s.compliance.get_mut("rohs").unwrap().notes = Some("checked by QA".into());
+        f.insert(crate::ids::item_path(sid), s.to_text().into_bytes());
+        let gone =
+            "ID,PN,RoHS,Ex,Mfr,MPN,Mfr RoHS,Price,Cur\n1,100-0001,,,Acme,A1,compliant,2.50,USD\n";
+        let (_, out) = planned(&f, &declaring(), gone, None);
+        let c = out.report["conflicts"].as_array().unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["details"]["field"], "compliance.rohs");
+        let (_, forced) = planned(&f, &declaring(), gone, Some(Prefer::Source));
+        assert!(
+            !forced.items[sid].compliance.contains_key("rohs"),
+            "--prefer source clears it"
+        );
+        // --prefer catalogue keeps it, evidence and notes with it, silently
+        // as the catalogue asked.
+        let (_, kept) = planned(&f, &declaring(), gone, Some(Prefer::Catalogue));
+        assert_eq!(kept.report["conflicts"], json!([]));
+        assert!(
+            kept.items
+                .get(sid)
+                .is_none_or(|i| i.compliance["rohs"].notes.as_deref() == Some("checked by QA")),
+            "--prefer catalogue keeps the cited declaration"
+        );
     }
 
     #[test]

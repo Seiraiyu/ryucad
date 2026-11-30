@@ -30,6 +30,19 @@ const SPELLINGS: &[(&str, &[&str])] = &[
     ("description", &["description", "desc", "longdescription"]),
     ("unit", &["unit", "uom", "unitofmeasure"]),
     ("make_buy", &["makebuy", "makeorbuy", "procurement"]),
+    (
+        "cost.amount",
+        &[
+            "cost",
+            "unitcost",
+            "price",
+            "unitprice",
+            "standardcost",
+            "stdcost",
+        ],
+    ),
+    ("cost.currency", &["currency", "curr", "currencycode"]),
+    ("cost.per", &["per", "priceunit", "priceper", "costper"]),
     ("bom.quantity", &["quantity", "qty", "count"]),
     ("bom.level", &["level", "lvl", "bomlevel"]),
     (
@@ -95,7 +108,12 @@ fn spells(n: &str, s: &str, exact: bool) -> bool {
 
 /// The column's role and AML group: a name with a trailing number
 /// (`Manufacturer 2`) is that group, 1-based in the name.
-fn role(column: &str, config: &Config, exact: bool) -> Option<(String, usize)> {
+fn role(
+    column: &str,
+    config: &Config,
+    regs: &BTreeMap<String, crate::regulation::Regulation>,
+    exact: bool,
+) -> Option<(String, usize)> {
     let n = norm(column);
     let digits = n.len() - n.trim_end_matches(|c: char| c.is_ascii_digit()).len();
     let (base, group) = match n[n.len() - digits..].parse::<usize>() {
@@ -113,6 +131,20 @@ fn role(column: &str, config: &Config, exact: bool) -> Option<(String, usize)> {
                 (*r).to_owned(),
                 if r.starts_with("aml.") { group } else { 0 },
             ));
+        }
+    }
+    // A declared regulation by its key or title, `status` or not after
+    // it (design 1028).
+    let bare = n
+        .strip_suffix("status")
+        .filter(|b| !b.is_empty())
+        .unwrap_or(&n);
+    for (key, r) in regs {
+        if [norm(key), norm(&r.title)]
+            .iter()
+            .any(|s| spells(&n, s, exact) || spells(bare, s, exact))
+        {
+            return Some((format!("compliance.{key}.status"), 0));
         }
     }
     for (p, _) in config.decls() {
@@ -156,6 +188,7 @@ pub fn propose(
     table: &Table,
     reader: Reader,
     config: &Config,
+    regs: &BTreeMap<String, crate::regulation::Regulation>,
 ) -> (Mapping, Vec<Value>) {
     let kind = reader.kind;
     let mut given: BTreeMap<String, String> = BTreeMap::new();
@@ -167,7 +200,7 @@ pub fn propose(
             }
             let found = if kind.tree() {
                 let (n, g) = leaf(c, kind);
-                role(&n, config, exact).map(|(r, g0)| {
+                role(&n, config, regs, exact).map(|(r, g0)| {
                     let g = if r.starts_with("aml.") {
                         g.unwrap_or(g0)
                     } else {
@@ -176,7 +209,7 @@ pub fn propose(
                     (r, g)
                 })
             } else {
-                role(c, config, exact)
+                role(c, config, regs, exact)
             };
             let Some((r, g)) = found.filter(|(_, g)| *g < 10) else {
                 continue;
@@ -347,7 +380,13 @@ pub fn answer(
     let table = super::read_table(&bytes, &reader).map_err(Error::from)?;
     let config = Config::read_in(&session.snapshot(), crate::catalogue::NAME)?;
     let name = save.clone().unwrap_or_else(|| "proposed".to_owned());
-    let (m, columns) = propose(&name, &table, reader, &config);
+    let (m, columns) = propose(
+        &name,
+        &table,
+        reader,
+        &config,
+        &session.catalogue().manifest.compliance.regulations.clone(),
+    );
     let sample: Vec<Value> = table
         .rows
         .iter()
@@ -442,7 +481,7 @@ mod tests {
             "Finish",
             "Colour",
         ]);
-        let (m, cols) = propose("x", &t, csv(), &config);
+        let (m, cols) = propose("x", &t, csv(), &config, &Default::default());
         assert_eq!(m.key, "Item ID");
         let targets: Vec<Option<&str>> = cols.iter().map(|c| c["target"].as_str()).collect();
         assert_eq!(
@@ -474,6 +513,63 @@ mod tests {
     }
 
     #[test]
+    fn regulations_and_costs_are_guessed_by_spelling() {
+        let t = Table::from_raw(
+          crate::import::csv::parse(
+              "Part Number,RoHS,REACH status,EU RoHS,Unit Cost,Currency,Price Unit,Colour\nA-1,Yes,Yes,Yes,1.50,USD,100,red\n",
+              ',',
+          )
+          .unwrap(),
+          1,
+      )
+      .unwrap();
+        let config =
+            Config::from_json_in(&json!({"format": 5, "kind": "ryupdm.config"}), "ryuplm").unwrap();
+        let regs: std::collections::BTreeMap<String, crate::regulation::Regulation> = [
+            (
+                "rohs".to_owned(),
+                crate::regulation::Regulation {
+                    title: "EU RoHS".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "reach".to_owned(),
+                crate::regulation::Regulation {
+                    title: "EU REACH".into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into();
+        let (m, cols) = propose("x", &t, csv(), &config, &regs);
+        let target = |c: &str| cols.iter().find(|v| v["column"] == c).unwrap()["target"].clone();
+        assert_eq!(target("RoHS"), "compliance.rohs.status");
+        assert_eq!(target("REACH status"), "compliance.reach.status");
+        assert_eq!(target("Unit Cost"), "cost.amount");
+        assert_eq!(target("Currency"), "cost.currency");
+        assert_eq!(target("Price Unit"), "cost.per");
+        assert_eq!(target("Colour"), serde_json::Value::Null);
+        // EU RoHS is the same target, already given: a verdict, not a target.
+        assert!(
+            cols.iter().find(|v| v["column"] == "EU RoHS").unwrap()["why"]
+                .as_str()
+                .unwrap()
+                .contains("already given")
+        );
+        assert_eq!(m.to_json()["format"], 3, "the guess uses format 3 targets");
+        // Without regulations, no compliance target.
+        let (_, cols) = propose("x", &t, csv(), &config, &Default::default());
+        assert_eq!(
+            cols.iter()
+                .find(|v| v["column"] == "RoHS")
+                .unwrap()
+                .get("target"),
+            None
+        );
+    }
+
+    #[test]
     fn without_a_number_column_numbers_are_assigned() {
         let config =
             Config::from_json_in(&json!({"format": 5, "kind": "ryupdm.config"}), "ryuplm").unwrap();
@@ -487,6 +583,7 @@ mod tests {
             ]),
             csv(),
             &config,
+            &Default::default(),
         );
         assert_eq!(m.numbers, Numbers::Assign(None));
         assert_eq!(m.key, "Manufacturer Part Number 1");
@@ -528,7 +625,7 @@ mod tests {
         r.delimiter = None;
         r.records = Some("/items".into());
         r.children = Some("/parts".into());
-        let (m, cols) = propose("t", &t, r, &config);
+        let (m, cols) = propose("t", &t, r, &config, &Default::default());
         let targets: Vec<Option<&str>> = cols.iter().map(|c| c["target"].as_str()).collect();
         assert_eq!(
             targets,

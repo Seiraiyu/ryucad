@@ -764,6 +764,11 @@ details! {
         key("regulation", Str, "The regulation, which asks for evidence."),
         key("source", Str, "Always `compliance`: the check source."),
     ],
+    CostCurrencyMissing => [
+        key("item", Str, "The item whose cost names no currency."),
+        key("items", Arr, "Removing the currency: the items relying on it (the first 100)."),
+        key("count", Num, "Removing the currency: how many items rely on it."),
+    ],
     EcoUnapproved => [
         key("eco", Str, "The ECO, by ID."),
         key("number", Str, "Its number."),
@@ -1332,6 +1337,7 @@ mod tests {
             Code::ComplianceEvidenceExpired,
             Code::ComplianceEvidenceExpiring,
             Code::ComplianceEvidenceMissing,
+            Code::CostCurrencyMissing,
             Code::EcoUnapproved,
             Code::EcoAttestationInvalid,
             Code::EcoAttestationMissing,

@@ -603,12 +603,23 @@ fn tree(
     depth: usize,
     path: &mut Vec<Id>,
     faults: &mut Vec<Fault>,
-) -> Vec<Value> {
+    costs: &mut Option<crate::costing::Walk>,
+) -> (Vec<Value>, Option<crate::costing::Sum>) {
     let (lines, f) = of(cat, linked, id, reps, at);
     faults.extend(f);
+    let priced = costs
+        .as_mut()
+        .map(|w| w.bom(&(cat.manifest.project.clone(), id.clone()), reps, at));
     let mut out = Vec::new();
-    for j in &lines {
+    for (i, j) in lines.iter().enumerate() {
         let mut v = line_json(cat, j);
+        // The walk reads the same lines in the same order, then one
+        // `unreadable` per unreadable link, which no line shows.
+        if let Some((lc, _)) = &priced
+            && let Some(c) = lc.get(i)
+        {
+            c.put(&mut v);
+        }
         let deeper = j
             .item
             .as_ref()
@@ -619,29 +630,44 @@ fn tree(
             && let Some(c) = deeper
         {
             path.push(c.clone());
-            v["children"] = json!(tree(cat, linked, &c, reps, at, depth - 1, path, faults));
+            let (kids, sum) = tree(cat, linked, &c, reps, at, depth - 1, path, faults, costs);
+            v["children"] = json!(kids);
+            if let Some(s) = sum {
+                v["children_sum"] = s.to_json();
+            }
             path.pop();
         }
         out.push(v);
     }
-    out
+    (out, priced.map(|(_, s)| s))
 }
 
 /// `bom.get`: `{schema, item, number, rev, lines, findings}`, the item's
-/// BOM at `rev` (working by default) to `depth` levels (1 by default).
+/// BOM at `rev` (working by default) to `depth` levels (1 by default);
+/// with `cost`, each line's cost and `sum`, `basis` and `rolled` (design
+/// 1028).
 pub fn show(
     session: &mut Session,
     item: &str,
     rev: Option<&str>,
     depth: Option<usize>,
     within: &[String],
+    cost: bool,
+    rolled: bool,
 ) -> Result<Value> {
     let (cat, at) = at_rev(session, rev)?;
     let id = cat.find(item)?;
     let mut reps = disk(session, within);
     let linked = crate::links::linked(&cat);
+    let others = if cost {
+        crate::numbers::others(session.root(), &crate::check::elsewhere(within))
+    } else {
+        Vec::new()
+    };
+    let world = crate::rollup::World::load(&cat, &others);
+    let mut walk = cost.then(|| crate::costing::Walk::new(&world, rolled));
     let mut faults = Vec::new();
-    let lines = tree(
+    let (lines, sum) = tree(
         &cat,
         &linked,
         &id,
@@ -650,15 +676,22 @@ pub fn show(
         depth.unwrap_or(1).max(1),
         &mut vec![id.clone()],
         &mut faults,
+        &mut walk,
     );
-    Ok(json!({
+    let mut v = json!({
         "schema": SCHEMA,
         "item": id,
         "number": cat.items[&id].number,
         "rev": rev.unwrap_or("working"),
         "lines": lines,
         "findings": crate::fault::list(&faults),
-    }))
+    });
+    if let Some(s) = sum {
+        v["sum"] = s.to_json();
+        v["basis"] = json!(crate::costing::BASIS);
+        v["rolled"] = json!(rolled);
+    }
+    Ok(v)
 }
 
 /// Every linked item's joined findings ([`of`]), then each cycle that
@@ -780,6 +813,83 @@ pub(crate) mod tests {
             refdes: None,
             notes: None,
         }
+    }
+
+    #[test]
+    fn a_bom_shows_its_costs_and_sums() {
+        use crate::proto::Request;
+        use crate::server::tests::{ask, catalogue, create};
+        let (_d, root) = catalogue();
+        for n in ["KIT", "SUB", "SCREW", "NUT"] {
+            create(&root, n);
+        }
+        let add = |p: &str, c: &str, q: &str| {
+            ask(
+                &root,
+                Request::BomAdd {
+                    item: p.into(),
+                    fields: LineFields {
+                        child: Some(c.into()),
+                        quantity: Some(q.into()),
+                        ..Default::default()
+                    },
+                    expected_revision: None,
+                },
+            )
+            .unwrap()
+        };
+        add("KIT", "SUB", "2");
+        add("KIT", "NUT", "1");
+        add("SUB", "SCREW", "3");
+        ask(
+            &root,
+            crate::costing::tests::set(&["SCREW"], "12.50", Some("USD"), Some("100")),
+        )
+        .unwrap();
+        let get = |cost: bool, rolled: bool, depth: Option<usize>| {
+            ask(
+                &root,
+                Request::BomGet {
+                    item: "KIT".into(),
+                    rev: None,
+                    depth,
+                    within: vec![],
+                    cost,
+                    rolled,
+                },
+            )
+            .unwrap()
+        };
+        let plain = get(false, false, None);
+        assert_eq!(plain.get("sum"), None, "no cost asked, none given");
+        assert_eq!(plain["lines"][0].get("no_cost"), None);
+        let one = get(true, false, None);
+        assert_eq!(one["lines"][0]["no_cost"], "unrecorded");
+        assert_eq!(one["sum"], json!({"currencies": {}, "no_cost": 2}));
+        assert_eq!(
+            (one["basis"].clone(), one["rolled"].clone()),
+            (json!("recorded material"), json!(false))
+        );
+        let rolled = get(false, true, Some(2));
+        let sub = &rolled["lines"][0];
+        assert_eq!(
+            (
+                sub["unit_cost"].clone(),
+                sub["extended"].clone(),
+                sub["currency"].clone()
+            ),
+            (json!("0.375"), json!("0.75"), json!("USD"))
+        );
+        assert_eq!(sub["rolled"], true);
+        assert_eq!(
+            sub["children_sum"],
+            json!({"currencies": {"USD": "0.375"}, "no_cost": 0})
+        );
+        assert_eq!(sub["children"][0]["extended"], "0.375");
+        assert_eq!(
+            rolled["sum"],
+            json!({"currencies": {"USD": "0.75"}, "no_cost": 1})
+        );
     }
 
     #[test]
@@ -1142,6 +1252,8 @@ pub(crate) mod tests {
                     rev: None,
                     depth,
                     within: vec![],
+                    cost: false,
+                    rolled: false,
                 },
             )
             .unwrap()

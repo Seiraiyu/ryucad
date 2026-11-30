@@ -1362,6 +1362,10 @@ pub enum Code {
     /// ryuplm check finding (a warning): the regulation asks for evidence
     /// and the declaration names none.
     ComplianceEvidenceMissing,
+    /// A recorded cost names no currency and the catalogue's ryuplm.json
+    /// gives none (ryuplm 7.B, design 1028); or removing the catalogue's
+    /// currency while costs rely on it (`details.items`).
+    CostCurrencyMissing,
     /// ryuplm check finding (ryuplm 4.B): an implemented ECO whose
     /// attestation verifies and says it became official without the
     /// approvals its rules need.
@@ -1842,6 +1846,7 @@ impl Code {
         Code::ComplianceEvidenceExpired,
         Code::ComplianceEvidenceExpiring,
         Code::ComplianceEvidenceMissing,
+        Code::CostCurrencyMissing,
         Code::EcoUnapproved,
         Code::EcoAttestationInvalid,
         Code::EcoAttestationMissing,
@@ -2054,6 +2059,15 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
+    }
+
+    #[test]
+    fn cost_codes() {
+        let c = Code::CostCurrencyMissing;
+        assert_eq!(json!(c), json!("cost_currency_missing"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "in ALL");
+        assert!(c.keys().is_some(), "declares its details");
     }
 
     #[test]

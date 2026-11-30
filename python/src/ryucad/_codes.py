@@ -461,6 +461,7 @@ class Code(str, Enum):
     COMPLIANCE_EVIDENCE_EXPIRED = "compliance_evidence_expired"
     COMPLIANCE_EVIDENCE_EXPIRING = "compliance_evidence_expiring"
     COMPLIANCE_EVIDENCE_MISSING = "compliance_evidence_missing"
+    COST_CURRENCY_MISSING = "cost_currency_missing"
     ECO_UNAPPROVED = "eco_unapproved"
     ECO_ATTESTATION_INVALID = "eco_attestation_invalid"
     ECO_ATTESTATION_MISSING = "eco_attestation_missing"
@@ -922,6 +923,7 @@ EXIT: dict[Code, int] = {
     Code.COMPLIANCE_EVIDENCE_EXPIRED: 1,
     Code.COMPLIANCE_EVIDENCE_EXPIRING: 1,
     Code.COMPLIANCE_EVIDENCE_MISSING: 1,
+    Code.COST_CURRENCY_MISSING: 1,
     Code.ECO_UNAPPROVED: 1,
     Code.ECO_ATTESTATION_INVALID: 1,
     Code.ECO_ATTESTATION_MISSING: 1,
