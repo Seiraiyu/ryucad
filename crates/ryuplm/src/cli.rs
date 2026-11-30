@@ -274,26 +274,37 @@ struct FieldArgs {
     /// JSON is a string, so --property "amount=600 mm" works. `amount` is
     /// ryupdm's: how much of the item's unit one use takes (600 mm, 0.5 kg),
     /// a string, which an item counted in anything but each needs to be
-    /// released.
+    /// released. NAME=@FILE reads the value from FILE and NAME=- from stdin,
+    /// so no shell's quoting matters (Windows PowerShell 5.1 drops inner
+    /// quotes); a string that starts with @ is written as JSON.
     #[arg(long = "property", value_name = "NAME=JSON")]
     properties: Vec<String>,
     /// The whole AML, replacing the item's: a JSON array of sources such as
     /// `[{"manufacturer": "Acme", "mpn": "X-1", "status": "active",
     /// "preferred": true}]`. status is active, nrnd, obsolete or unknown;
     /// at most one source is "preferred": true, the others its alternates.
-    /// --unset aml clears it.
+    /// --unset aml clears it. @FILE reads it from FILE and - from stdin.
     #[arg(long)]
     aml: Option<String>,
 }
 
 impl FieldArgs {
-    fn fields(&self) -> Result<ryuplm::items::Fields> {
+    fn fields(&self, here: &Path) -> Result<ryuplm::items::Fields> {
+        let mut stdin = false;
         let mut props = std::collections::BTreeMap::new();
         for p in &self.properties {
             let (k, v) = p.split_once('=').ok_or_else(|| {
                 Error::new(Code::Usage, format!("--property {p:?}: use NAME=JSON"))
             })?;
-            let v = ryuplm::canonical::parse(v)
+            let read = v == "-" || v.starts_with('@');
+            let v = json_text("--property", v, here, &mut stdin)?;
+            // A file's last line ending isn't part of a string value.
+            let v = if read {
+                v.trim_end_matches(['\r', '\n']).to_owned()
+            } else {
+                v
+            };
+            let v = ryuplm::canonical::parse(&v)
                 .or_else(|_| Ok::<_, Error>(serde_json::Value::from(v)))?;
             props.insert(k.to_owned(), v);
         }
@@ -301,7 +312,8 @@ impl FieldArgs {
             .aml
             .as_deref()
             .map(|a| -> Result<Vec<serde_json::Value>> {
-                serde_json::from_str(a)
+                let a = json_text("--aml", a, here, &mut stdin)?;
+                serde_json::from_str(&a)
                     .map_err(|e| Error::new(Code::InvalidJson, format!("--aml: {e}")))
             })
             .transpose()?;
@@ -837,7 +849,10 @@ enum SettingsCmd {
         /// amount) are already there and can't be.
         #[arg(long)]
         property: Option<String>,
-        /// The property's declaration, as JSON.
+        /// The property's declaration, as JSON: {"type": "string"}, or text,
+        /// integer, number, boolean, {"type": "enum", "values": [...]},
+        /// {"type": "quantity", "dim": "length"}, with "required": true to
+        /// need it for a release. @FILE reads it from FILE and - from stdin.
         #[arg(long)]
         declaration: Option<String>,
         /// Remove the --class, --scheme or --property named.
@@ -1041,7 +1056,7 @@ enum ConfigCmd {
         key: String,
         /// JSON, or else a string: 250, '["../boards"]',
         /// https://review.example.com. pdm.dependents' folders are made
-        /// absolute from here.
+        /// absolute from here. @FILE reads it from FILE and - from stdin.
         value: String,
     },
 }
@@ -1060,6 +1075,34 @@ fn absolute(here: &Path, dirs: &[String]) -> Vec<String> {
 fn abs_file(here: &Path, file: &Path) -> String {
     let p = here.join(file);
     p.canonicalize().unwrap_or(p).display().to_string()
+}
+
+/// A JSON-valued flag's text (#1193): `@FILE` reads FILE, from where the
+/// CLI runs; `-` reads stdin, for one flag a command; anything else is the
+/// text itself. A file or stdin is decoded as the import reader decodes
+/// text: a byte order mark's encoding (UTF-16 as Windows PowerShell 5.1's
+/// `>` writes it), else UTF-8, else Windows-1252.
+fn json_text(flag: &str, given: &str, here: &Path, stdin: &mut bool) -> Result<String> {
+    let bytes = if given == "-" {
+        if std::mem::replace(stdin, true) {
+            return Err(Error::new(
+                Code::Usage,
+                format!("{flag} -: only one flag of a command can read stdin"),
+            ));
+        }
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut b)
+            .map_err(|e| Error::io(Path::new("-"), &e))?;
+        b
+    } else if let Some(file) = given.strip_prefix('@') {
+        let p = here.join(file);
+        std::fs::read(&p).map_err(|e| Error::io(&p, &e))?
+    } else {
+        return Ok(given.to_owned());
+    };
+    use ryuplm::import::text;
+    text::decode(&bytes, text::sniff(&bytes))
+        .map_err(|r| Error::new(Code::InvalidJson, format!("{flag} {given}: {}", r.message)))
 }
 
 fn on_off(s: &str) -> core::result::Result<bool, String> {
@@ -1272,7 +1315,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         }) => (
             root()?,
             Request::ItemCreate {
-                fields: fields.fields()?,
+                fields: fields.fields(here)?,
                 number: number.clone(),
                 next: next.clone(),
                 expected_revision: exp(expect),
@@ -1314,7 +1357,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             root()?,
             Request::ItemEdit {
                 item: item.clone(),
-                fields: fields.fields()?,
+                fields: fields.fields(here)?,
                 unset: unset.clone(),
                 expected_revision: exp(expect),
             },
@@ -1506,9 +1549,12 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             release_branch,
             expect,
         }) => {
+            let mut stdin = false;
             let declaration = declaration
                 .as_deref()
-                .map(ryuplm::canonical::parse)
+                .map(|d| -> Result<Value> {
+                    ryuplm::canonical::parse(&json_text("--declaration", d, here, &mut stdin)?)
+                })
                 .transpose()?;
             (
                 root()?,
@@ -1666,8 +1712,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         // daemon or the log, and no catalogue needed.
         Command::Config(ConfigCmd::Get { key }) => ryuplm::preferences::get(key.as_deref()),
         Command::Config(ConfigCmd::Set { key, value }) => {
+            let value = json_text("value", value, &here, &mut false)?;
             let mut v: Value =
-                serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone()));
+                serde_json::from_str(&value).unwrap_or_else(|_| Value::String(value.clone()));
             // Folders the daemon reads, absolute: it runs elsewhere.
             if key == "pdm.dependents"
                 && let Some(dirs) = v.as_array().and_then(|a| {

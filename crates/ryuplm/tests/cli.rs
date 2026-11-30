@@ -287,6 +287,109 @@ fn check_warns_of_an_amount_a_release_needs() {
     assert_eq!(p.ok(&["check"])["warnings"], 0);
 }
 
+/// #1193: JSON-valued flags read @FILE (relative to where ryuplm runs)
+/// and stdin (`-`), so no shell's quoting matters. A file in UTF-8 with its BOM,
+/// or in UTF-16LE (what Windows PowerShell 5.1's `>` writes), reads the
+/// same.
+#[test]
+fn json_flags_take_a_file_or_stdin() {
+    let p = Pair::project();
+    let utf16 = |s: &str| -> Vec<u8> {
+        let mut b = vec![0xFF, 0xFE];
+        for u in s.encode_utf16() {
+            b.extend(u.to_le_bytes());
+        }
+        b
+    };
+    let aml = r#"[{"manufacturer": "Mean Well", "mpn": "LRS-50-24", "status": "active", "preferred": true}]"#;
+    for top in [&p.direct, &p.daemon] {
+        fs::write(
+            top.join("aml.json"),
+            [&[0xEF, 0xBB, 0xBF][..], aml.as_bytes()].concat(),
+        )
+        .unwrap();
+        fs::write(top.join("decl.json"), utf16(r#"{"type": "string"}"#)).unwrap();
+        fs::write(top.join("finish.json"), "\"anodized black\"\n").unwrap();
+    }
+    p.ok(&[
+        "settings",
+        "edit",
+        "--property",
+        "finish",
+        "--declaration",
+        "@../decl.json",
+    ]);
+    let made = p.ok(&[
+        "item",
+        "create",
+        "Q-1",
+        "--aml",
+        "@../aml.json",
+        "--property",
+        "finish=@../finish.json",
+    ]);
+    assert_eq!(
+        made["item"]["aml"][0]["manufacturer"], "Mean Well",
+        "{made}"
+    );
+    assert_eq!(
+        made["item"]["properties"]["finish"], "anodized black",
+        "{made}"
+    );
+    // From stdin, in process and through the daemon alike.
+    let piped = |top: &Path, args: &[&str], input: &str| {
+        let mut cmd = ryuplm(&p.run);
+        cmd.current_dir(top.join("p"))
+            .args(args)
+            .write_stdin(input.to_owned());
+        if top == p.direct {
+            cmd.env("RYUPLM_NO_DAEMON", "1");
+        }
+        parse(cmd.output().unwrap(), top)
+    };
+    let one = r#"[{"manufacturer": "Diodes Incorporated", "mpn": "BAT54", "status": "nrnd"}]"#;
+    let edit = ["item", "edit", "Q-1", "--aml", "-"];
+    let a = piped(&p.direct, &edit, one);
+    assert_eq!(a, piped(&p.daemon, &edit, one));
+    assert_eq!(
+        (a.0, &a.1["result"]["item"]["aml"][0]["manufacturer"]),
+        (0, &json!("Diodes Incorporated")),
+        "{}",
+        a.1
+    );
+    // One flag a command reads stdin.
+    let two = piped(
+        &p.direct,
+        &[
+            "item",
+            "edit",
+            "Q-1",
+            "--aml",
+            "-",
+            "--property",
+            "finish=-",
+        ],
+        one,
+    );
+    assert_eq!(
+        (two.0, &two.1["error"]["code"]),
+        (2, &json!("usage")),
+        "{}",
+        two.1
+    );
+    // A file that isn't there names itself.
+    let e = p.fails(&["item", "edit", "Q-1", "--aml", "@../nope.json"], "io", 4);
+    assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+    // The help says so.
+    for (args, flag) in [
+        (&["item", "create"][..], "--aml"),
+        (&["settings", "edit"][..], "--declaration"),
+    ] {
+        let h = help(args);
+        assert!(h.contains("@FILE") && h.contains("stdin"), "{flag}: {h}");
+    }
+}
+
 /// #1165: undo never takes back an official release record (committed on
 /// the release branch, tagged by sync); one deleted by hand fails
 /// `release check` and `check`.
