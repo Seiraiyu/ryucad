@@ -11,6 +11,7 @@ pub mod leg;
 pub mod length;
 pub mod meander;
 pub mod offset;
+pub mod pair;
 pub mod route;
 pub mod shove;
 pub mod smooth;

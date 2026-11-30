@@ -29,6 +29,15 @@ pub enum Refusal<K> {
     Pushed { by: K, chain: Vec<K> },
     /// The new copper crosses `by`: no side to push it to.
     Crosses { by: K },
+    /// A pair's pads are crossed at the far end (ryueda 8.C); `at` is
+    /// where one half can change layer.
+    Crossed { at: Point },
+    /// The topology doesn't settle a pair's sides (its pads lie in line
+    /// with its first or last leg, or a via is asked `near`).
+    Unsettled { at: Point },
+    /// A pair's inside half can't turn: a segment too short for the
+    /// offset (`at`: the corner).
+    NoTurn { at: Point },
 }
 
 /// The most hulls one path may splice in.

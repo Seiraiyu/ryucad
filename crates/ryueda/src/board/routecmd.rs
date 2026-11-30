@@ -228,6 +228,35 @@ fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
             "fix",
             "change layer before it with a via step (--via X,Y --to-layer L)",
         ),
+        Refusal::Crossed { at } => Error::new(
+            Code::PairCrossed,
+            "the pair's pads are crossed at the far end: one half must change layer to swap sides",
+        )
+        .with("at", [at.x, at.y])
+        .with(
+            "fix",
+            "route the swap by hand: board route one half with a via near at onto another layer and back, then board pair the rest",
+        ),
+        Refusal::Unsettled { at } => Error::new(
+            Code::RouteAmbiguous,
+            "the pair's sides aren't settled: its pads lie in line with its first or last leg, or a via was asked near a reference",
+        )
+        .with("by", "")
+        .with("at", [at.x, at.y])
+        .with(
+            "fix",
+            "give a waypoint (--through) that turns the pair off the line of its pads; give pair vias as X,Y",
+        ),
+        Refusal::NoTurn { at } => Error::new(
+            Code::RouteBlocked,
+            "the pair's inside half has no room to turn here",
+        )
+        .with("by", "")
+        .with("at", [at.x, at.y])
+        .with(
+            "fix",
+            "move the waypoint so each leg is longer than the pair is wide",
+        ),
     }
 }
 
