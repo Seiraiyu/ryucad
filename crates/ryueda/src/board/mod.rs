@@ -25,6 +25,7 @@ pub mod opening;
 pub mod outline;
 pub mod pad;
 pub mod paircmd;
+pub mod pairs;
 pub mod place;
 pub mod pour;
 pub mod pourcmd;

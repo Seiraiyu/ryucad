@@ -1485,7 +1485,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 17] = [
+const RULES: [Rule; 18] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -1503,6 +1503,7 @@ const RULES: [Rule; 17] = [
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::pour::findings(c.shapes, c.board),
     |c| empty_layers(c.conn, c.board, c.incomplete),
+    |c| super::pairs::judge(c.shapes, c.board, c.rules),
 ];
 
 /// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with
