@@ -1377,6 +1377,77 @@ fn rules_from_two_branches_merge_by_value() {
     );
 }
 
+/// 8.C's rules merge by their atoms: a class's `pair`, `length` and
+/// `tune` are each one value, and so is each layer of its `layers`; two
+/// branches editing different atoms merge, two editing one conflict at it.
+#[test]
+fn pair_length_and_layer_rules_merge_by_their_atoms() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let ok = |args: &[&str]| -> Value {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+        v
+    };
+    let rules = || -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(board.join("boards/main/rules.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let set = |args: &[&str]| {
+        let mut a = vec!["board", "rules", "set", "main", "--class", "hs"];
+        a.extend(args);
+        ok(&a);
+    };
+    let commit = |m: &str| {
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", m]);
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["class", "add", "HS", "--id", "hs"]);
+    set(&[
+        "pair.gap=0.15mm",
+        "length.max=50mm",
+        "layer.top.track_width=0.3mm",
+    ]);
+    commit("rules");
+    git(&top, &["branch", "theirs"]);
+    // Different atoms: the pair on ours, the length and the bottom layer
+    // on theirs.
+    set(&["pair.skew_max=0.05mm"]);
+    commit("ours");
+    git(&top, &["checkout", "-q", "theirs"]);
+    set(&["length.match=1mm", "layer.bottom.track_width=0.3mm"]);
+    commit("theirs");
+    git(&top, &["checkout", "-q", "main"]);
+    let (merged, err) = git_try(&top, &[], &["merge", "-q", "--no-edit", "theirs"]);
+    assert!(merged, "{err}");
+    let r = rules();
+    let hs = &r["classes"]["hs"];
+    assert_eq!(hs["pair"]["skew_max_nm"], 50_000, "{r}");
+    assert_eq!(hs["length"]["match_nm"], 1_000_000, "{r}");
+    assert_eq!(hs["layers"]["bottom"]["track_width_nm"], 300_000, "{r}");
+    // One atom, two edits: the pair's gap and its uncoupled length.
+    git(&top, &["branch", "-f", "theirs"]);
+    set(&["pair.gap=0.2mm"]);
+    commit("ours 2");
+    git(&top, &["checkout", "-q", "theirs"]);
+    set(&["pair.uncoupled_max=2mm"]);
+    commit("theirs 2");
+    git(&top, &["checkout", "-q", "main"]);
+    let (merged, _) = git_try(&top, &[], &["merge", "-q", "--no-edit", "theirs"]);
+    assert!(!merged);
+    let r = rules();
+    let c = r["conflicts"].as_object().unwrap();
+    assert_eq!(c.keys().collect::<Vec<_>>(), ["/classes/hs/pair"], "{r}");
+}
+
 /// A project preset edited two ways in different fields merges clean
 /// (ryueda 7.B).
 #[test]
