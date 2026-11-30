@@ -5,6 +5,7 @@
 //! knows no product, only `ryu-board`'s geometry and `ryu-copper`'s bodies.
 
 pub mod corner;
+pub mod drag;
 pub mod hull;
 pub mod leg;
 pub mod route;
