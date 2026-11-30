@@ -28,7 +28,7 @@ pub fn history(session: &mut Session) -> Result<(Repo, Releases)> {
     {
         return Ok((repo, r.clone()));
     }
-    let releases = Releases::read(repo.gix(), repo.prefix(), &config)?;
+    let releases = Releases::read_in(repo.gix(), repo.prefix(), &config, NAME)?;
     session.pdm = Some((key, releases.clone()));
     Ok((repo, releases))
 }
@@ -39,7 +39,7 @@ pub fn history(session: &mut Session) -> Result<(Repo, Releases)> {
 pub fn history_in(root: &std::path::Path, files: &Files) -> Result<(Repo, Releases)> {
     let repo: Repo = ryu_git::repo::repo(root)?;
     let config = Config::read_in(files, NAME)?;
-    let releases = Releases::read(repo.gix(), repo.prefix(), &config)?;
+    let releases = Releases::read_in(repo.gix(), repo.prefix(), &config, NAME)?;
     Ok((repo, releases))
 }
 

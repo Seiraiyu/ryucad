@@ -58,6 +58,10 @@ pub fn team_org(s: &str) -> Option<&str> {
     (login_ok(org) && slug_ok).then_some(org)
 }
 
+/// The ECO priorities a rule's `priority` names (ryuplm's `eco::Priority`,
+/// design 1027), or `*` alone for all of them.
+pub const PRIORITIES: [&str; 4] = ["low", "medium", "high", "critical"];
+
 /// Whether `s` is a pattern of part IDs: what an ID holds, with `*` and
 /// `?`, 1 to 63 characters.
 pub fn glob_ok(s: &str) -> bool {
@@ -100,9 +104,23 @@ pub struct Rule {
     pub parts: Vec<String>,
     pub count: u64,
     pub from: Vec<String>,
+    /// ECO priorities it applies to (`["*"]` for all), as written. Empty:
+    /// a release rule. A rule with a priority never applies to a release,
+    /// and one without never to an ECO (design 1027).
+    pub priority: Vec<String>,
 }
 
 impl Rule {
+    /// Whether it judges ECOs rather than releases.
+    pub fn is_eco(&self) -> bool {
+        !self.priority.is_empty()
+    }
+
+    /// Whether it applies to an ECO of `priority`.
+    pub fn takes(&self, priority: &str) -> bool {
+        self.priority.iter().any(|p| p == "*" || p == priority)
+    }
+
     /// Whether the rule applies to `part`.
     pub fn applies(&self, part: &Id) -> bool {
         self.parts.iter().any(|p| glob(p, part.as_str()))
@@ -123,17 +141,26 @@ impl Rule {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"count": self.count, "from": self.from, "parts": self.parts})
+        let mut v = json!({"count": self.count, "from": self.from, "parts": self.parts});
+        if self.is_eco() {
+            v["priority"] = json!(self.priority);
+        }
+        v
     }
 
-    /// As people read it: `2 of dave, erin, frank for motor-*, gearbox`.
+    /// As people read it: `2 of dave, erin, frank for motor-*, gearbox`,
+    /// and for an ECO rule `2 of @acme/quality for critical ECOs of *`.
     pub fn text(&self) -> String {
-        format!(
-            "{} of {} for {}",
-            self.count,
-            self.from.join(", "),
-            self.parts.join(", ")
-        )
+        let (who, parts) = (self.from.join(", "), self.parts.join(", "));
+        match self.priority.as_slice() {
+            [] => format!("{} of {who} for {parts}", self.count),
+            [p] if p == "*" => format!("{} of {who} for ECOs of {parts}", self.count),
+            ps => format!(
+                "{} of {who} for {} ECOs of {parts}",
+                self.count,
+                ps.join(", ")
+            ),
+        }
     }
 
     /// Reads the rule at `at` (`/approvals/rules/<i>`).
@@ -199,8 +226,42 @@ impl Rule {
                     format!("count must be a whole number from 1 to {most}"),
                 )
             })?;
+        let mut priority: Vec<String> = Vec::new();
+        if let Some(p) = o.take_opt("priority") {
+            let here = format!("{at}/priority");
+            let list = p.as_array().filter(|l| !l.is_empty()).ok_or_else(|| {
+                fault(
+                    &here,
+                    "priority must be a non-empty array: ECO priorities, or [\"*\"]",
+                )
+            })?;
+            for (i, x) in list.iter().enumerate() {
+                let at_i = format!("{here}/{i}");
+                let s = x
+                    .as_str()
+                    .filter(|s| *s == "*" || PRIORITIES.contains(s))
+                    .ok_or_else(|| {
+                        fault(
+                            &at_i,
+                            format!("a priority is one of {}, or *", PRIORITIES.join(", ")),
+                        )
+                    })?;
+                if priority.iter().any(|q| q == s) {
+                    return Err(fault(&at_i, format!("{s} is named twice")));
+                }
+                priority.push(s.to_owned());
+            }
+            if priority.len() > 1 && priority.iter().any(|p| p == "*") {
+                return Err(fault(&here, "* stands alone: it is every priority"));
+            }
+        }
         o.finish().map_err(recode)?;
-        Ok(Rule { parts, count, from })
+        Ok(Rule {
+            parts,
+            count,
+            from,
+            priority,
+        })
     }
 }
 
@@ -229,14 +290,30 @@ pub struct Approvals {
     /// attestation they signed verifies as revoked, whatever it says.
     pub revoked: BTreeMap<String, String>,
     pub rules: Vec<Rule>,
+    /// `approvals.self` (format 8, design 1027): the proposer's own
+    /// approval counts towards ECO rules that admit them. ECOs only;
+    /// releases never count the proposer.
+    pub self_approval: bool,
 }
 
 impl Approvals {
-    /// The rules that apply to `part`, in order.
+    /// The rules that apply to a release of `part`, in order: those
+    /// without a `priority` (design 1027).
     pub fn applicable(&self, part: &Id) -> Vec<Rule> {
         self.rules
             .iter()
-            .filter(|r| r.applies(part))
+            .filter(|r| !r.is_eco() && r.applies(part))
+            .cloned()
+            .collect()
+    }
+
+    /// The rules that apply to an ECO of `priority` affecting `parts`
+    /// (design 1027): those whose `priority` takes it and whose `parts`
+    /// match one of them, in order.
+    pub fn for_eco(&self, priority: &str, parts: &[Id]) -> Vec<Rule> {
+        self.rules
+            .iter()
+            .filter(|r| r.takes(priority) && parts.iter().any(|p| r.applies(p)))
             .cloned()
             .collect()
     }
@@ -259,6 +336,34 @@ impl Approvals {
                     .next()
                     .map(|id| format!("{at}/keys/{id}"))
             })
+    }
+
+    /// Where in `approvals` something only ryuplm reads first appears (a
+    /// rule's `priority`, or `self`), as a JSON pointer under `at`: it
+    /// needs format 8 and ryuplm's product.
+    pub fn eco_at(&self, at: &str) -> Option<String> {
+        if self.self_approval {
+            return Some(format!("{at}/self"));
+        }
+        self.rules
+            .iter()
+            .position(Rule::is_eco)
+            .map(|i| format!("{at}/rules/{i}/priority"))
+    }
+
+    /// [`Approvals::from_json`] for `product`: ECO rules and `self` are a
+    /// ryuplm catalogue's, `invalid_document` at their pointer elsewhere.
+    pub fn from_json_in(v: &Value, at: &str, product: &str) -> Result<Approvals> {
+        let a = Approvals::from_json(v, at)?;
+        if product != "ryuplm"
+            && let Some(p) = a.eco_at(at)
+        {
+            return Err(ryu_doc::files::invalid(
+                &p,
+                "ECO approval rules and approvals.self are a ryuplm catalogue's",
+            ));
+        }
+        Ok(a)
     }
 
     /// `approval_rule_invalid` for the first team whose organization isn't
@@ -296,6 +401,9 @@ impl Approvals {
                     })
                     .collect(),
             );
+        }
+        if self.self_approval {
+            v["self"] = json!(true);
         }
         v
     }
@@ -383,11 +491,18 @@ impl Approvals {
                 }
             }
         }
+        let mut self_approval = false;
+        if let Some(s) = o.take_opt("self") {
+            self_approval = s
+                .as_bool()
+                .ok_or_else(|| fault(&format!("{at}/self"), "self must be true or false"))?;
+        }
         o.finish().map_err(recode)?;
         Ok(Approvals {
             keys,
             revoked,
             rules,
+            self_approval,
         })
     }
 }
@@ -487,6 +602,8 @@ pub struct Judgement {
     /// Teams a rule names that couldn't be read, sorted: their members
     /// counted for nothing.
     pub unreadable: Vec<String>,
+    /// The proposer's own approval counted (an ECO under `approvals.self`).
+    pub by_self: bool,
 }
 
 /// [`judge_with`] knowing no team.
@@ -506,9 +623,33 @@ pub fn judge_with(
     proposer: &str,
     teams: &dyn Teams,
 ) -> Judgement {
+    judging(rules, reviews, Some(proposer), teams)
+}
+
+/// Judges an ECO's `reviews` against `rules`, as [`judge_with`] does,
+/// except that with `allow_self` (`approvals.self` at the base) the
+/// proposer's own approval counts where a rule admits them, and
+/// `by_self` says it did (design 1027). The service passes a proposer's
+/// self-approval as a review of theirs; GitHub's own reviews never hold
+/// one.
+pub fn judge_eco_with(
+    rules: &[Rule],
+    reviews: &[Review],
+    proposer: &str,
+    allow_self: bool,
+    teams: &dyn Teams,
+) -> Judgement {
+    let mut j = judging(rules, reviews, (!allow_self).then_some(proposer), teams);
+    j.by_self = allow_self && j.counted.iter().any(|l| l.eq_ignore_ascii_case(proposer));
+    j
+}
+
+/// [`judge_with`]'s judgement, the reviews of `skip` (the proposer) left
+/// out when given.
+fn judging(rules: &[Rule], reviews: &[Review], skip: Option<&str>, teams: &dyn Teams) -> Judgement {
     let mut last: BTreeMap<String, &Review> = BTreeMap::new();
     for r in reviews {
-        if !r.login.eq_ignore_ascii_case(proposer) {
+        if !skip.is_some_and(|p| r.login.eq_ignore_ascii_case(p)) {
             last.insert(r.login.to_ascii_lowercase(), r);
         }
     }
@@ -601,6 +742,119 @@ mod tests {
 
     fn part(s: &str) -> Id {
         Id::parse(s, "part").unwrap()
+    }
+
+    #[test]
+    fn a_rule_with_priority_is_an_ecos() {
+        let v = json!({"count": 2, "from": ["@acme/quality"], "parts": ["*"],
+                       "priority": ["critical"]});
+        let r = Rule::from_json(&v, "/approvals/rules/0").unwrap();
+        assert_eq!(r.priority, ["critical"]);
+        assert!(r.is_eco());
+        assert_eq!(r.to_json(), v);
+        assert_eq!(r.text(), "2 of @acme/quality for critical ECOs of *");
+        let any = json!({"count": 1, "from": ["alice"], "parts": ["*"], "priority": ["*"]});
+        let any = Rule::from_json(&any, "/r").unwrap();
+        assert_eq!(any.text(), "1 of alice for ECOs of *");
+        let two = json!({"count": 1, "from": ["alice"], "parts": ["*"], "priority": ["high", "critical"]});
+        assert_eq!(
+            Rule::from_json(&two, "/r").unwrap().text(),
+            "1 of alice for high, critical ECOs of *"
+        );
+        // A release rule writes no priority.
+        let plain = json!({"count": 1, "from": ["alice"], "parts": ["*"]});
+        let p = Rule::from_json(&plain, "/r").unwrap();
+        assert!(!p.is_eco() && p.priority.is_empty());
+        assert_eq!(p.to_json(), plain);
+        for (bad, pointer) in [
+            (json!([]), "/r/priority"),
+            (json!("critical"), "/r/priority"),
+            (json!(["urgent"]), "/r/priority/0"),
+            (json!(["high", "high"]), "/r/priority/1"),
+            (json!(["*", "high"]), "/r/priority"),
+        ] {
+            let mut v = plain.clone();
+            v["priority"] = bad.clone();
+            let e = Rule::from_json(&v, "/r").unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::ApprovalRuleInvalid, Some(pointer)),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn releases_and_ecos_each_take_their_own_rules() {
+        let a = Approvals::from_json(
+            &json!({"rules": [
+                {"count": 1, "from": ["alice"], "parts": ["*"]},
+                {"count": 2, "from": ["@acme/quality"], "parts": ["*"], "priority": ["critical"]},
+                {"count": 1, "from": ["bob"], "parts": ["motor-*"], "priority": ["*"]}
+            ]}),
+            "/approvals",
+        )
+        .unwrap();
+        // Releases: the rule without priority, whatever the part.
+        let rel = a.applicable(&part("motor-1"));
+        assert_eq!(rel.len(), 1);
+        assert_eq!(rel[0].from, ["alice"]);
+        // ECOs: by priority, and by any affected part.
+        let crit = a.for_eco("critical", &[part("bracket"), part("motor-1")]);
+        assert_eq!(crit.len(), 2);
+        assert_eq!(crit[0].from, ["@acme/quality"]);
+        assert_eq!(a.for_eco("low", &[part("motor-1")]).len(), 1);
+        assert!(a.for_eco("low", &[part("bracket")]).is_empty());
+        assert!(
+            a.for_eco("critical", &[]).is_empty(),
+            "an ECO affecting nothing"
+        );
+    }
+
+    #[test]
+    fn approvals_for_another_product_refuse_what_only_ryuplm_reads() {
+        let v = json!({"rules": [{"count": 1, "from": ["a"], "parts": ["*"], "priority": ["*"]}]});
+        assert!(Approvals::from_json_in(&v, "/approvals", "ryuplm").is_ok());
+        let e = Approvals::from_json_in(&v, "/approvals", "ryucad").unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::InvalidDocument, Some("/approvals/rules/0/priority"))
+        );
+        let plain = json!({"rules": [{"count": 1, "from": ["a"], "parts": ["*"]}]});
+        assert!(Approvals::from_json_in(&plain, "/approvals", "ryucad").is_ok());
+    }
+
+    #[test]
+    fn an_ecos_proposer_counts_only_under_self() {
+        let rules = vec![Rule {
+            parts: vec!["*".into()],
+            count: 1,
+            from: vec!["dana".into()],
+            priority: vec!["*".into()],
+        }];
+        let mine = [approve("Dana")];
+        // Without self, the proposer never counts.
+        let j = judge_eco_with(&rules, &mine, "dana", false, &NoTeams);
+        assert!(!j.met && !j.by_self && j.counted.is_empty());
+        // With it, their own approval counts where a rule admits them.
+        let j = judge_eco_with(&rules, &mine, "dana", true, &NoTeams);
+        assert!(j.met && j.by_self, "{j:?}");
+        assert_eq!(j.counted, ["Dana"]);
+        // A rule not naming them still needs someone else.
+        let others = vec![Rule {
+            from: vec!["erin".into()],
+            ..rules[0].clone()
+        }];
+        let j = judge_eco_with(&others, &mine, "dana", true, &NoTeams);
+        assert!(!j.met && !j.by_self);
+        // Someone else's approval is no self-approval.
+        let j = judge_eco_with(&others, &[approve("erin")], "dana", true, &NoTeams);
+        assert!(j.met && !j.by_self);
+        // Releases are judged as ever.
+        assert_eq!(
+            judge(&rules, &mine, "dana"),
+            judge_eco_with(&rules, &mine, "dana", false, &NoTeams)
+        );
     }
 
     #[test]
@@ -835,11 +1089,13 @@ mod tests {
     fn rules() -> Vec<Rule> {
         vec![
             Rule {
+                priority: vec![],
                 parts: vec!["*".into()],
                 count: 1,
                 from: vec!["alice".into(), "bob".into(), "carol".into()],
             },
             Rule {
+                priority: vec![],
                 parts: vec!["motor-*".into()],
                 count: 2,
                 from: vec!["dave".into(), "erin".into(), "alice".into()],
@@ -960,6 +1216,7 @@ mod tests {
     #[test]
     fn a_team_admits_its_members() {
         let rule = |count, from: &[&str]| Rule {
+            priority: vec![],
             parts: vec!["*".into()],
             count,
             from: from.iter().map(|s| (*s).to_owned()).collect(),
