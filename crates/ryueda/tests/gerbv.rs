@@ -407,8 +407,11 @@ fn check_package(root: &Path, board: &str, out: &Path) {
     let p = ryueda::project::Project::load(root).unwrap();
     let id = ryueda::id::Id::parse(board, "board").unwrap();
     let s = ryueda::board::shapes::build(&p, &p.boards[&id]).unwrap();
+    // Files are named for the board's name, made safe (#1169).
+    let name = &ryueda::board::cmd::board_of(&p.boards[&id]).unwrap().name;
+    let stem = ryueda::board::file_stem(name, &id, &ryueda::board::other_stems(&p, &id));
     for lf in ryueda::board::fab::layers(board, &s).unwrap() {
-        let file = out.join(format!("{board}-{}.{}", lf.function, lf.ext));
+        let file = out.join(format!("{stem}-{}.{}", lf.function, lf.ext));
         let shapes: Vec<&Shape> = lf.layer.items.iter().map(|i| &i.shape).collect();
         check(&file, &shapes, out);
     }
@@ -418,7 +421,7 @@ fn check_package(root: &Path, board: &str, out: &Path) {
         }
         let owned: Vec<Shape> = d.holes.iter().map(|h| hole_shape(&h.drill)).collect();
         let shapes: Vec<&Shape> = owned.iter().collect();
-        check(&out.join(format!("{board}-{function}.drl")), &shapes, out);
+        check(&out.join(format!("{stem}-{function}.drl")), &shapes, out);
     }
 }
 
@@ -706,7 +709,7 @@ fn gerbv_reads_the_bucks_package() {
     ryueda(&root, &["board", "export", id, "--out", "fab"]);
     let fab = root.join("fab");
     for f in ["copper-in1.g2", "copper-in2.g3"] {
-        assert!(fab.join(format!("{id}-{f}")).is_file(), "{f}");
+        assert!(fab.join(format!("buck-{f}")).is_file(), "{f}");
     }
     check_package(&root, id, &fab);
 }

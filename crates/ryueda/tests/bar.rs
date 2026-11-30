@@ -844,7 +844,7 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
     assert!(cold < bar(Duration::from_secs(1)), "{cold:?}");
     // Design 732: the export in 1 s.
     let t = Instant::now();
-    let files = ryueda::board::export::fabrication("main", &c.shapes, "bar").unwrap();
+    let files = ryueda::board::export::fabrication("main", "main", &c.shapes, "bar").unwrap();
     let made = t.elapsed();
     println!(
         "generated board: {} fabrication files, {} bytes, made in {made:?}",

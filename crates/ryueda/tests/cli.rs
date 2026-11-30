@@ -5749,8 +5749,22 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
             serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(m["allow_errors"], false, "{m}");
         assert_eq!(m["left_out"], json!([]), "{m}");
-        for f in ["copper-in1.g2", "copper-in2.g3"] {
-            assert!(dir.join(format!("{id}-{f}")).is_file(), "{f}");
+        // Files are named for the board, not its ID (#1169).
+        let names: Vec<&str> = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| n.starts_with("buck-")), "{names:?}");
+        for f in [
+            "copper-top.gtl",
+            "pth.drl",
+            "bom.csv",
+            "copper-in1.g2",
+            "copper-in2.g3",
+        ] {
+            assert!(dir.join(format!("buck-{f}")).is_file(), "{f}");
         }
     }
 }
@@ -6055,14 +6069,8 @@ fn a_four_layer_board_exports_layer_by_layer() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert!(
-        names.contains(&format!("{id}-copper-in1.g2").as_str()),
-        "{names:?}"
-    );
-    assert!(
-        names.contains(&format!("{id}-copper-in2.g3").as_str()),
-        "{names:?}"
-    );
+    assert!(names.contains(&"breakout-copper-in1.g2"), "{names:?}");
+    assert!(names.contains(&"breakout-copper-in2.g3"), "{names:?}");
     assert!(names.len() >= 16, "{names:?}");
     for top in [&p.direct, &p.daemon] {
         let m: Value = serde_json::from_str(
@@ -6144,7 +6152,7 @@ fn parts_on_the_bottom_from_the_cli() {
         "{pad}"
     );
     p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
-    let text = fs::read_to_string(p.direct.join(format!("board/fabb/{id}-pos.csv"))).unwrap();
+    let text = fs::read_to_string(p.direct.join("board/fabb/breakout-pos.csv")).unwrap();
     let line = text
         .lines()
         .find(|l| l.starts_with(&format!("{r},")))
