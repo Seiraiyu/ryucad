@@ -124,6 +124,270 @@ pub fn group_counts(rows: &[EcoRow]) -> Vec<(&'static str, &'static str, usize)>
         .collect()
 }
 
+/// A disposition in words: `stock use as is · wip rework · field scrap`.
+fn disposition(v: &Value) -> Option<String> {
+    v.is_object().then(|| {
+        ["stock", "wip", "field"]
+            .iter()
+            .map(|k| format!("{k} {}", v[*k].as_str().unwrap_or("?").replace('_', " ")))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    })
+}
+
+/// An effectivity in words: `immediate`, `from 2026-12-01`, `serial
+/// SN1`, `lot L1`.
+fn effectivity(v: &Value) -> Option<String> {
+    let (k, x) = v.as_object()?.iter().next()?;
+    Some(match k.as_str() {
+        "immediate" => "immediate".to_owned(),
+        "date" => format!("from {}", crate::core::lists::shown(x)),
+        k => format!("{k} {}", crate::core::lists::shown(x)),
+    })
+}
+
+/// A row override: the row's key and its disposition in words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowOverride {
+    pub row: String,
+    pub disposition: String,
+    pub effectivity: Option<String>,
+}
+
+/// One of an ECO's affected parts, as `eco.show` names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub part: String,
+    pub document: bool,
+    pub number: Option<String>,
+    pub name: Option<String>,
+    /// The catalogue lacks it.
+    pub missing: bool,
+    pub disposition: Option<String>,
+    pub effectivity: Option<String>,
+    pub rows: Vec<RowOverride>,
+    pub notes: Option<String>,
+}
+
+impl Entry {
+    fn read(v: &Value) -> Option<Entry> {
+        let (part, document) = match (text(&v["item"]), text(&v["document"])) {
+            (Some(i), _) => (i, false),
+            (None, Some(d)) => (d, true),
+            _ => return None,
+        };
+        Some(Entry {
+            part,
+            document,
+            number: text(&v["number"]),
+            name: text(&v["name"]),
+            missing: v["missing"] == true,
+            disposition: disposition(&v["disposition"]),
+            effectivity: effectivity(&v["effectivity"]),
+            rows: v["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| RowOverride {
+                    row: text(&r["row"]).unwrap_or_default(),
+                    disposition: disposition(&r["disposition"]).unwrap_or_default(),
+                    effectivity: effectivity(&r["effectivity"]),
+                })
+                .collect(),
+            notes: text(&v["notes"]),
+        })
+    }
+
+    /// What its Show selects: an item this catalogue has. A document has
+    /// no tile of its own.
+    pub fn reference(&self) -> Option<String> {
+        (!self.document && !self.missing).then(|| format!("item/{}", self.part))
+    }
+
+    /// Its number and name, or its ID when the catalogue lacks it.
+    pub fn title(&self) -> String {
+        match (&self.number, &self.name) {
+            (Some(n), Some(m)) => format!("{n} {m}"),
+            (Some(n), None) => n.clone(),
+            _ => format!("{} (missing)", self.part),
+        }
+    }
+
+    /// The lines under its title: disposition, effectivity, each row
+    /// override, notes.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        out.extend(self.disposition.clone());
+        out.extend(self.effectivity.as_ref().map(|e| format!("effective {e}")));
+        for r in &self.rows {
+            let mut l = format!("row {}: {}", r.row, r.disposition);
+            if let Some(e) = &r.effectivity {
+                l.push_str(&format!(", effective {e}"));
+            }
+            out.push(l);
+        }
+        out.extend(self.notes.clone());
+        out
+    }
+}
+
+/// A release or obsolete record an implemented ECO made official.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub part: String,
+    pub label: String,
+    pub obsolete: bool,
+}
+
+fn made(v: &Value) -> Vec<Made> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some(Made {
+                part: text(&r["part"])?,
+                label: text(&r["label"])?,
+                obsolete: r["kind"] == "obsolete",
+            })
+        })
+        .collect()
+}
+
+/// Where an implemented ECO arrived.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Implemented {
+    pub commit: String,
+    pub date: Option<String>,
+    pub releases: Vec<Made>,
+}
+
+impl Implemented {
+    /// `at 0123456789ab on 2026-01-01`.
+    pub fn text(&self) -> String {
+        let short = &self.commit[..self.commit.len().min(12)];
+        match &self.date {
+            Some(d) => format!("at {short} on {d}"),
+            None => format!("at {short}"),
+        }
+    }
+}
+
+/// An ECO's approval: its status in words, its rules and who approved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Approval {
+    pub status: String,
+    /// `1 of alice, @acme/quality for high ECOs of *`.
+    pub rules: Vec<String>,
+    /// `alice via @acme/quality`, `bob (self)`.
+    pub approvers: Vec<String>,
+}
+
+impl Approval {
+    fn read(v: &Value) -> Option<Approval> {
+        let strings = |x: &Value| ryu_app::people::strings(x).join(", ");
+        Some(Approval {
+            status: approval_word(v)?,
+            rules: v["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    format!(
+                        "{} of {} for {} ECOs of {}",
+                        r["count"].as_u64().unwrap_or(1),
+                        strings(&r["from"]),
+                        strings(&r["priority"]),
+                        strings(&r["parts"])
+                    )
+                })
+                .collect(),
+            approvers: v["approvers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let login = a["login"].as_str().unwrap_or("?");
+                    match (a["via"].as_str(), a["self"] == true) {
+                        (_, true) => format!("{login} (self)"),
+                        (Some(via), false) => format!("{login} via {via}"),
+                        (None, false) => login.to_owned(),
+                    }
+                })
+                .collect(),
+        })
+    }
+}
+
+/// `eco.show`'s answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub id: String,
+    pub number: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub priority: String,
+    pub change_type: Option<String>,
+    /// `defect: Cracks`.
+    pub reason: Option<String>,
+    pub state: String,
+    /// `cancelled: Not needed`.
+    pub resolution: Option<String>,
+    pub affected: Vec<Entry>,
+    /// Supporting documents' IDs.
+    pub documents: Vec<String>,
+    pub closes: Vec<String>,
+    pub implemented: Option<Implemented>,
+    pub approval: Option<Approval>,
+    pub faults: Vec<crate::core::lists::Finding>,
+}
+
+impl Card {
+    pub fn read(v: &Value) -> Option<Card> {
+        let e = &v["eco"];
+        let joined = |x: &Value, a: &str, b: &str| {
+            text(&x[a]).map(|k| match text(&x[b]) {
+                Some(t) => format!("{k}: {t}"),
+                None => k,
+            })
+        };
+        Some(Card {
+            id: text(&e["id"])?,
+            number: text(&e["number"])?,
+            title: text(&e["title"]).unwrap_or_default(),
+            description: text(&e["description"]),
+            priority: text(&e["priority"]).unwrap_or_default(),
+            change_type: text(&e["change_type"]),
+            reason: joined(&e["reason"], "category", "text"),
+            state: text(&v["state"]).unwrap_or_default(),
+            resolution: joined(&e["resolution"], "status", "text"),
+            affected: v["affected"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Entry::read)
+                .collect(),
+            documents: ryu_app::people::strings(&e["documents"]),
+            closes: ryu_app::people::strings(&e["closes"]),
+            implemented: v["implemented"].is_object().then(|| Implemented {
+                commit: text(&v["implemented"]["commit"]).unwrap_or_default(),
+                date: text(&v["implemented"]["date"]),
+                releases: made(&v["implemented"]["releases"]),
+            }),
+            approval: Approval::read(&v["approval"]),
+            faults: v["faults"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(crate::core::lists::Finding::read)
+                .collect(),
+        })
+    }
+
+    pub fn reference(&self) -> String {
+        format!("eco/{}", self.id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,5 +463,79 @@ mod tests {
             approval_word(&json!({"status": "unapproved"})).as_deref(),
             Some("unapproved")
         );
+    }
+    #[test]
+    fn an_eco_s_card_reads_every_section() {
+        let v = json!({"schema": 1, "path": "changes/e000000000001.json", "revision": "r",
+            "state": "implemented",
+            "implemented": {"commit": "0123456789abcdef0123", "date": "2026-01-01",
+                "releases": [{"part": "0000000000001", "label": "B", "kind": "release"},
+                             {"part": "0000000000002", "label": "A", "kind": "obsolete"}]},
+            "eco": {"id": "e000000000001", "number": "ECO-00001", "title": "Thicker bracket",
+                "description": "3 mm", "priority": "high", "change_type": "corrective",
+                "reason": {"category": "defect", "text": "Cracks"},
+                "documents": ["d000000000001"], "closes": ["#12"]},
+            "affected": [
+                {"item": "0000000000001", "number": "BRK-1", "name": "Bracket",
+                 "disposition": {"stock": "use_as_is", "wip": "rework", "field": "scrap"},
+                 "effectivity": {"date": "2026-12-01"},
+                 "rows": [{"row": "own:8x2m4c1pk3v9q", "disposition": {"stock": "scrap", "wip": "scrap", "field": "use_as_is"}}],
+                 "notes": "Old stock scrapped"},
+                {"document": "d000000000002", "number": "DOC-1", "name": "Drawing"},
+                {"item": "0000000000009", "missing": true},
+            ],
+            "faults": [{"severity": "warning", "code": "eco_row_unknown", "message": "m",
+                        "details": {"eco": "e000000000001", "item": "0000000000001"}}],
+            "approval": {"status": "approved", "rules_at": "c",
+                "rules": [{"parts": ["*"], "count": 1, "from": ["alice"], "priority": ["high"]}],
+                "approvers": [{"login": "alice", "id": 1, "at": "t", "via": "@acme/quality"},
+                              {"login": "bob", "id": 2, "at": "t", "self": true}]}});
+        let c = Card::read(&v).unwrap();
+        assert_eq!(
+            (c.number.as_str(), c.state.as_str()),
+            ("ECO-00001", "implemented")
+        );
+        assert_eq!(c.reason.as_deref(), Some("defect: Cracks"));
+        assert_eq!(c.change_type.as_deref(), Some("corrective"));
+        assert_eq!(c.documents, ["d000000000001"]);
+        assert_eq!(c.closes, ["#12"]);
+        let e = &c.affected[0];
+        assert_eq!(e.title(), "BRK-1 Bracket");
+        assert_eq!(e.reference().as_deref(), Some("item/0000000000001"));
+        assert_eq!(
+            e.lines(),
+            [
+                "stock use as is · wip rework · field scrap",
+                "effective from 2026-12-01",
+                "row own:8x2m4c1pk3v9q: stock scrap · wip scrap · field use as is",
+                "Old stock scrapped",
+            ]
+        );
+        assert_eq!(c.affected[1].reference(), None, "a document has no Show");
+        assert!(c.affected[1].document);
+        assert_eq!(c.affected[2].title(), "0000000000009 (missing)");
+        assert_eq!(c.affected[2].reference(), None);
+        let i = c.implemented.as_ref().unwrap();
+        assert_eq!(i.text(), "at 0123456789ab on 2026-01-01");
+        assert_eq!(i.releases.len(), 2);
+        let a = c.approval.as_ref().unwrap();
+        assert_eq!(a.status, "approved");
+        assert_eq!(a.rules, ["1 of alice for high ECOs of *"]);
+        assert_eq!(a.approvers, ["alice via @acme/quality", "bob (self)"]);
+        assert_eq!(c.faults[0].code, "eco_row_unknown");
+        assert_eq!(c.reference(), "eco/e000000000001");
+    }
+
+    #[test]
+    fn an_open_eco_s_card_says_it_needs_approval() {
+        let v = json!({"state": "open",
+            "eco": {"id": "e000000000002", "number": "ECO-00002", "title": "T", "priority": "low",
+                    "resolution": {"status": "cancelled", "text": "Not needed"}},
+            "affected": [], "faults": [],
+            "approval": {"required": true, "rules": [], "record": "r", "self": true}});
+        let c = Card::read(&v).unwrap();
+        assert_eq!(c.resolution.as_deref(), Some("cancelled: Not needed"));
+        assert_eq!(c.approval.as_ref().unwrap().status, "needs approval");
+        assert!(c.implemented.is_none() && c.affected.is_empty());
     }
 }
