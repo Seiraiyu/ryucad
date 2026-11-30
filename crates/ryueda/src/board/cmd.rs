@@ -304,6 +304,14 @@ pub(crate) fn counts(f: &[super::drc::Finding]) -> Value {
 /// with `check_failed`, the answer in its details, when one is an error.
 pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
+    let c = session.board_check(&id)?;
+    drc_of(&session.project().boards[&id], &c, codes)
+}
+
+/// `board drc`'s answer for `b` (in the working files or a revision's
+/// project), from its check `c`.
+pub fn drc_of(b: &BoardFiles, c: &super::drc::BoardCheck, codes: &[String]) -> Result<Value> {
+    let id = &b.id;
     let wanted: Vec<Code> = codes
         .iter()
         .map(|c| {
@@ -313,7 +321,6 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
             })
         })
         .collect::<Result<_>>()?;
-    let c = session.board_check(&id)?;
     let findings: Vec<&super::drc::Finding> = c
         .findings
         .iter()
@@ -323,7 +330,7 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
     let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     let mut v = json!({
         "board": format!("board/{id}"),
-        "revision": session.project().boards[&id].revision,
+        "revision": b.revision,
         "rules": c.preset.rules_json(),
         "findings": owned,
         "counts": counts(&owned),
@@ -342,11 +349,11 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
     }
     // ryueda 7.A's rules, shown for boards with a stackup of their own:
     // added to `rules` they would move every stage 5 answer.
-    if board_of(&session.project().boards[&id]).is_ok_and(|f| f.stackup.is_some()) {
+    if board_of(b).is_ok_and(|f| f.stackup.is_some()) {
         v["layer_rules"] = c.preset.layer_rules_json();
     }
     // ryueda 7.B: the board's own rules, resolved, when it has them.
-    if session.project().boards[&id].rules.is_some() {
+    if b.rules.is_some() {
         v["board_rules"] = c.rules.to_json();
     }
     if errors > 0 {
@@ -1019,25 +1026,54 @@ pub(crate) fn svg_param(format: &str) -> Result<bool> {
     }
 }
 
+/// What `board render` is asked to draw, apart from the board.
+pub struct RenderAsk<'a> {
+    pub layers: &'a [String],
+    pub side: Option<&'a str>,
+    pub net: Option<&'a str>,
+    pub window: Option<&'a [String; 4]>,
+    pub size: Option<u32>,
+    pub format: &'a str,
+    pub marks: Marks,
+}
+
 /// `board render`: the board's shapes (kept by the session) drawn.
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     session: &mut Session,
     board: &str,
-    layers: &[String],
-    side: Option<&str>,
-    net: Option<&str>,
-    window: Option<&[String; 4]>,
-    size: Option<u32>,
-    format: &str,
-    marks: Marks,
+    ask: &RenderAsk,
 ) -> Result<ryu_session::rpc::Answer> {
-    let p = session.project();
+    let id = find(session.project(), board)?.id.clone();
+    let shapes = session.board_shapes(&id)?;
+    let check = if ask.marks.ratsnest || ask.marks.findings {
+        Some(session.board_check(&id)?)
+    } else {
+        None
+    };
+    render_of(
+        session.project(),
+        &session.project().boards[&id],
+        &shapes,
+        check.as_deref(),
+        ask,
+    )
+}
+
+/// `board render`'s picture of `b`, a board of `p` (the working files or
+/// a revision's), from its shapes; `check` is needed only for marks.
+pub fn render_of(
+    p: &Project,
+    b: &BoardFiles,
+    shapes: &super::shapes::BoardShapes,
+    check: Option<&super::drc::BoardCheck>,
+    ask: &RenderAsk,
+) -> Result<ryu_session::rpc::Answer> {
     let unit = p.manifest.default_unit;
-    let id = find(p, board)?.id.clone();
-    let bottom = side_param(side)?;
-    let svg = svg_param(format)?;
-    let window = match window {
+    let id = &b.id;
+    let marks = ask.marks;
+    let bottom = side_param(ask.side)?;
+    let svg = svg_param(ask.format)?;
+    let window = match ask.window {
         None => None,
         Some(w) => {
             let v: Vec<i64> = w
@@ -1057,44 +1093,43 @@ pub fn render(
             ))
         }
     };
-    let shapes = session.board_shapes(&id)?;
-    let (lines, points) = if marks.ratsnest || marks.findings {
-        let c = session.board_check(&id)?;
-        let lines: Vec<(Point, Point)> = if marks.ratsnest {
-            c.conn
-                .report
-                .opens
-                .iter()
-                .flat_map(|o| super::connect::connections(&c.conn, o))
-                .map(|x| (x.distance.a, x.distance.b))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let points: Vec<Point> = if marks.findings {
-            c.findings
-                .iter()
-                .filter_map(|f| place_of(&shapes, &f.refs))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        (lines, points)
-    } else {
-        (Vec::new(), Vec::new())
+    let (lines, points) = match check {
+        Some(c) if marks.ratsnest || marks.findings => {
+            let lines: Vec<(Point, Point)> = if marks.ratsnest {
+                c.conn
+                    .report
+                    .opens
+                    .iter()
+                    .flat_map(|o| super::connect::connections(&c.conn, o))
+                    .map(|x| (x.distance.a, x.distance.b))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let points: Vec<Point> = if marks.findings {
+                c.findings
+                    .iter()
+                    .filter_map(|f| place_of(shapes, &f.refs))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (lines, points)
+        }
+        _ => (Vec::new(), Vec::new()),
     };
     let ask = super::render::Ask {
-        layers,
+        layers: ask.layers,
         bottom,
-        net,
+        net: ask.net,
         window,
-        size: size.unwrap_or(super::render::DEFAULT_SIZE),
+        size: ask.size.unwrap_or(super::render::DEFAULT_SIZE),
         svg,
         ratsnest: &lines,
         findings: &points,
     };
-    let (mut v, mime, bytes) = super::render::render(id.as_str(), &shapes, &ask)?;
+    let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;
     v["notices"] = fault::list(&shapes.notices);
-    v["revision"] = json!(session.project().boards[&id].revision);
+    v["revision"] = json!(b.revision);
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
 }

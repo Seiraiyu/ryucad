@@ -815,6 +815,8 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     /// A board as the window draws it (design 1035): each owner's
     /// polygons by layer, the ratsnest and findings. Owners whose hash is
@@ -951,6 +953,8 @@ pub enum Request {
         /// Only findings of these codes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         codes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     #[serde(rename = "board.rules.show")]
     BoardRulesShow { board: String },
@@ -1990,6 +1994,8 @@ impl Request {
             | Request::BoardList { rev }
             | Request::BoardShow { rev, .. }
             | Request::BoardScene { rev, .. }
+            | Request::BoardDrc { rev, .. }
+            | Request::BoardRender { rev, .. }
             | Request::SymbolShow { rev, .. }
             | Request::LibcompShow { rev, .. }
             | Request::LibCheck { rev, .. }

@@ -383,16 +383,19 @@ fn working(
             format,
             ratsnest,
             findings,
+            ..
         } => crate::board::cmd::render(
             session,
             &board,
-            &layers,
-            side.as_deref(),
-            net.as_deref(),
-            window.as_ref(),
-            size,
-            &format,
-            crate::board::cmd::Marks { ratsnest, findings },
+            &crate::board::cmd::RenderAsk {
+                layers: &layers,
+                side: side.as_deref(),
+                net: net.as_deref(),
+                window: window.as_ref(),
+                size,
+                format: &format,
+                marks: crate::board::cmd::Marks { ratsnest, findings },
+            },
         ),
         Request::Render {
             design,
@@ -669,6 +672,41 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 &crate::board::scene::Ask { layers, have },
                 b.revision.clone(),
             )))
+        }
+        Request::BoardDrc { board, codes, .. } => {
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            crate::board::cmd::drc_of(b, &c, &codes).map(Answer::json)
+        }
+        Request::BoardRender {
+            board,
+            layers,
+            side,
+            net,
+            window,
+            size,
+            format,
+            ratsnest,
+            findings,
+            ..
+        } => {
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            crate::board::cmd::render_of(
+                p,
+                b,
+                &c.shapes,
+                Some(&c),
+                &crate::board::cmd::RenderAsk {
+                    layers: &layers,
+                    side: side.as_deref(),
+                    net: net.as_deref(),
+                    window: window.as_ref(),
+                    size,
+                    format: &format,
+                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                },
+            )
         }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(p, &libcomp).map(Answer::json),
@@ -1531,7 +1569,7 @@ fn dispatch(
         } => {
             crate::board::route::hole_delete(session, &board, &holes, expected_revision.as_deref())
         }
-        Request::BoardDrc { board, codes } => crate::board::cmd::drc(session, &board, &codes),
+        Request::BoardDrc { board, codes, .. } => crate::board::cmd::drc(session, &board, &codes),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
         Request::BoardRulesSet {

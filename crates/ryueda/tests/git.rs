@@ -1346,3 +1346,77 @@ fn constraints_and_groups_merge_by_value() {
         "{v}"
     );
 }
+
+/// `board drc`, `board render` and `board scene` read a board as a
+/// revision has it (ryueda 14.A), both ways.
+#[test]
+fn a_boards_drc_render_and_scene_read_at_a_revision() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        // The work tree's board gains a part HEAD doesn't have.
+        ok(&["board", "place", "main", "C1", "--at", "20,10"]);
+        // Every unplaced part is an error: both fail, each with its report,
+        // and HEAD's names C1 where the work tree's doesn't.
+        let report = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 1, "{args:?}: {v}");
+            assert_eq!(v["error"]["code"], "check_failed", "{v}");
+            let mut r = v["error"]["details"]["report"].clone();
+            r["commit"] = v["error"]["details"]["commit"].clone();
+            r
+        };
+        let then = report(&["board", "drc", "main", "--rev", "HEAD"]);
+        let now = report(&["board", "drc", "main"]);
+        assert_eq!(then["commit"].as_str().unwrap().len(), 40, "{then}");
+        assert!(now["commit"].is_null());
+        assert_eq!(then["counts"]["board_unplaced"], 7, "{then}");
+        assert_eq!(now["counts"]["board_unplaced"], 6, "{now}");
+        assert_ne!(then["findings"], now["findings"]);
+        // A passing DRC at the revision answers with its commit.
+        let clear = ok(&[
+            "board",
+            "drc",
+            "main",
+            "--rev",
+            "HEAD",
+            "--code",
+            "drc_clearance",
+        ]);
+        assert_eq!(clear["errors"], 0);
+        assert_eq!(clear["commit"], then["commit"]);
+        let png = ok(&[
+            "board", "render", "main", "--rev", "HEAD", "--out", "then.png",
+        ]);
+        assert_eq!(png["commit"], then["commit"]);
+        let bytes = std::fs::read(board.join("then.png")).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
+        let sc = ok(&["board", "scene", "main", "--rev", "HEAD"]);
+        assert_eq!(sc["commit"], then["commit"]);
+        let (code, refused) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--rev", "nope"],
+        );
+        assert_eq!(code, 1);
+        assert_eq!(refused["error"]["code"], "rev_not_found");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}

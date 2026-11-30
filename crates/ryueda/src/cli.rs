@@ -1862,6 +1862,8 @@ enum BoardCmd {
         /// Mark each finding's place.
         #[arg(long)]
         findings: bool,
+        #[command(flatten)]
+        rev: Rev,
     },
     /// Remove a part's placement.
     Unplace {
@@ -1920,6 +1922,8 @@ enum BoardCmd {
         /// Only findings of this code; repeat for more.
         #[arg(long = "code")]
         codes: Vec<String>,
+        #[command(flatten)]
+        rev: Rev,
     },
     /// The board's rules: defaults and per net class over its preset's floor.
     #[command(subcommand)]
@@ -4521,7 +4525,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             ratsnest,
             findings,
+            rev,
         }) => Request::BoardRender {
+            rev: rev.rev.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
             board: board.clone(),
@@ -4636,9 +4642,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Drc { board, codes }) => Request::BoardDrc {
+        Command::Board(BoardCmd::Drc { board, codes, rev }) => Request::BoardDrc {
             board: board.clone(),
             codes: codes.clone(),
+            rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Scene {
             board,
