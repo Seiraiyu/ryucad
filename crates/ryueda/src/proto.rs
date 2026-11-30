@@ -816,6 +816,21 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
     },
+    /// A board as the window draws it (design 1035): each owner's
+    /// polygons by layer, the ratsnest and findings. Owners whose hash is
+    /// in `have` are sent without their polygons.
+    #[serde(rename = "board.scene")]
+    BoardScene {
+        board: String,
+        /// Only these layers; every layer by default.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        /// Owner hashes the caller already holds.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        have: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     #[serde(rename = "board.list")]
     BoardList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1974,6 +1989,7 @@ impl Request {
             | Request::NetShow { rev, .. }
             | Request::BoardList { rev }
             | Request::BoardShow { rev, .. }
+            | Request::BoardScene { rev, .. }
             | Request::SymbolShow { rev, .. }
             | Request::LibcompShow { rev, .. }
             | Request::LibCheck { rev, .. }

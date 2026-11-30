@@ -1888,6 +1888,20 @@ enum BoardCmd {
         #[command(flatten)]
         rev: Rev,
     },
+    /// A board's layers as polygons by owner, as ryueda-app draws them,
+    /// with the ratsnest and findings.
+    Scene {
+        board: String,
+        /// Only these layers (`copper.top`, `mask.bottom`); every layer by
+        /// default.
+        #[arg(long = "layer")]
+        layers: Vec<String>,
+        /// Owner hashes already held: those owners come without polygons.
+        #[arg(long = "have")]
+        have: Vec<String>,
+        #[command(flatten)]
+        rev: Rev,
+    },
     /// Tracks: add, edit, delete.
     #[command(subcommand)]
     Track(TrackCmd),
@@ -4625,6 +4639,17 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Drc { board, codes }) => Request::BoardDrc {
             board: board.clone(),
             codes: codes.clone(),
+        },
+        Command::Board(BoardCmd::Scene {
+            board,
+            layers,
+            have,
+            rev,
+        }) => Request::BoardScene {
+            board: board.clone(),
+            layers: layers.clone(),
+            have: have.clone(),
+            rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Ratsnest {
             board,

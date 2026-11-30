@@ -917,6 +917,7 @@ fn every_protocol_method_has_a_command() {
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
         ("board.ratsnest", &["board", "ratsnest"]),
+        ("board.scene", &["board", "scene"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
         ("board.text.add", &["board", "text", "add"]),
@@ -5646,6 +5647,45 @@ fn the_buck_is_ready_for_its_board() {
     p.ok(&["board", "delete", "b"]);
 }
 
+/// The buck's board as ryueda-app draws it, alike in process and through
+/// the daemon: its four copper layers, and owners sent without polygons
+/// once their hashes are held.
+#[test]
+fn the_buck_boards_scene_both_ways() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let sc = p.ok(&["board", "scene", "buck"]);
+    assert_eq!(sc["name"], "buck", "{sc}");
+    assert_eq!(sc["copper"].as_array().unwrap().len(), 4, "{sc}");
+    let owners = sc["owners"].as_array().unwrap();
+    assert!(!owners.is_empty());
+    assert!(owners.iter().all(|o| o.get("layers").is_some()));
+    let mut args = vec!["board".to_string(), "scene".into(), "buck".into()];
+    for o in owners {
+        args.push("--have".into());
+        args.push(o["hash"].as_str().unwrap().to_owned());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let lean = p.ok(&args);
+    let lean_owners = lean["owners"].as_array().unwrap();
+    assert_eq!(lean_owners.len(), owners.len());
+    assert!(
+        lean_owners.iter().all(|o| o.get("layers").is_none()),
+        "{lean}"
+    );
+    let top = p.ok(&["board", "scene", "buck", "--layer", "copper.top"]);
+    assert!(
+        top["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["name"] == "copper.top"),
+        "{top}"
+    );
+}
 /// The buck's board as agent round 7.G laid it out
 /// (`support/buck_board.rs`), replayed both ways: four layers on
 /// `jlc-4l`, a GND plane on `in1`, pours of +5V, PH and +3V3 on an outer

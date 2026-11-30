@@ -653,6 +653,23 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         Request::BoardShow {
             board, pads, pours, ..
         } => crate::board::cmd::show(p, &board, pads, pours).map(Answer::json),
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            ..
+        } => {
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
+            Ok(Answer::json(crate::board::scene::assemble(
+                &b.id,
+                &c,
+                &owners,
+                &crate::board::scene::Ask { layers, have },
+                b.revision.clone(),
+            )))
+        }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(p, &libcomp).map(Answer::json),
         Request::LibCheck {
@@ -1545,6 +1562,17 @@ fn dispatch(
         ),
         Request::BoardRulesExplain { board, refs } => {
             crate::board::rulecmd::explain(session, &board, &refs)
+        }
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::answer(session, &id, &crate::board::scene::Ask { layers, have })
         }
         Request::BoardRatsnest {
             board,
