@@ -639,6 +639,7 @@ fn the_mac_launcher_asks_for_a_folder_when_given_none() {
 }
 
 /// The publish job's `pre="--prerelease"` line of a workflow, as written.
+#[cfg(unix)]
 fn prerelease_line(workflow: &str) -> String {
     let lines: Vec<&str> = workflow
         .lines()
