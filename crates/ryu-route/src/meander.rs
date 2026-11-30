@@ -1,0 +1,292 @@
+//! Meanders (design 1036, ryueda 8.C): one straight segment replaced by
+//! trombones of a given amplitude and spacing, fitted from its start:
+//! whole bumps first, then the last bump's amplitude found by bisection
+//! on the measured length, so the result lands within 2 nm of the target.
+//! Corners as the caller's route had them: square, cut at 45°, or arcs.
+//! Tuning never shoves: the caller says what is legal in free space.
+
+use ryu_board::geom::{Edge, Nm, Point};
+
+use crate::leg::Corners;
+
+/// Which side of the segment the bumps stand on, looking along it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    /// Alternately left and right, the first left.
+    Both,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tune {
+    /// The segment, from `a` to `b`.
+    pub a: Point,
+    pub b: Point,
+    pub width: Nm,
+    pub amplitude: Nm,
+    /// Between a bump's two legs, and between bumps.
+    pub spacing: Nm,
+    pub side: Side,
+    /// The length to add.
+    pub extra: i64,
+    pub corners: Corners,
+    pub radius: Nm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fitted {
+    pub pts: Vec<Point>,
+    pub ops: Vec<crate::corner::Op>,
+    pub edges: Vec<Edge>,
+    pub bumps: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    /// Bump `at` isn't legal; the bumps before it add `available`.
+    NoRoom { at: usize, available: i64 },
+    /// Every bump that fits adds only `reached`.
+    Short { reached: i64 },
+}
+
+fn round(v: f64) -> i64 {
+    if v < 0.0 {
+        -((-v + 0.5) as i64)
+    } else {
+        (v + 0.5) as i64
+    }
+}
+
+fn unit(a: Point, b: Point) -> (f64, f64) {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let l = ryu_math::sqrt(dx * dx + dy * dy);
+    (dx / l, dy / l)
+}
+
+/// The segment's points with bumps of `amps` (one amplitude each), as
+/// square corners.
+fn square(t: &Tune, amps: &[Nm]) -> Vec<Point> {
+    let (ux, uy) = unit(t.a, t.b);
+    let s = t.spacing as f64;
+    let at = |along: f64, out: f64| {
+        Point::new(
+            t.a.x + round(ux * along - uy * out),
+            t.a.y + round(uy * along + ux * out),
+        )
+    };
+    let mut pts = vec![t.a];
+    for (k, &amp) in amps.iter().enumerate() {
+        let sign = match t.side {
+            Side::Left => 1.0,
+            Side::Right => -1.0,
+            Side::Both => {
+                if k % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+        };
+        let x0 = s / 2.0 + 2.0 * s * k as f64;
+        let h = sign * amp as f64;
+        pts.extend([at(x0, 0.0), at(x0, h), at(x0 + s, h), at(x0 + s, 0.0)]);
+    }
+    pts.push(t.b);
+    pts.dedup();
+    pts
+}
+
+/// The points cornered as asked: 45° cuts of a quarter of the bump's
+/// shorter side, or tangent arcs of `radius` (at most half the spacing
+/// and half the amplitude), or square. Each corner's cut or radius is
+/// also at most half of each leg it joins, so a lower last bump changes
+/// only its own corners and the length grows with its amplitude.
+fn cornered(t: &Tune, pts: &[Point]) -> (Vec<Point>, Vec<crate::corner::Op>) {
+    let len = |a: Point, b: Point| {
+        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        ryu_math::sqrt(dx * dx + dy * dy)
+    };
+    let room = |i: usize| len(pts[i - 1], pts[i]).min(len(pts[i], pts[i + 1])) / 2.0;
+    match t.corners {
+        Corners::Arc => {
+            let r = t.radius.min(t.spacing / 2).min(t.amplitude / 2).max(1);
+            let ops = crate::corner::rounded_ops_by(pts, |i| {
+                if i == 0 || i + 1 >= pts.len() {
+                    r
+                } else {
+                    r.min(room(i) as i64).max(1)
+                }
+            });
+            (pts.to_vec(), ops)
+        }
+        Corners::Deg45 => {
+            let c = (t.spacing.min(t.amplitude) / 4).max(1) as f64;
+            let mut out = vec![pts[0]];
+            for i in 1..pts.len() - 1 {
+                let (p, q, r) = (pts[i - 1], pts[i], pts[i + 1]);
+                let ci = c.min(room(i));
+                let toward = |to: Point| {
+                    let u = unit(q, to);
+                    Point::new(q.x + round(u.0 * ci), q.y + round(u.1 * ci))
+                };
+                out.push(toward(p));
+                out.push(toward(r));
+            }
+            out.push(*pts.last().expect("points"));
+            out.dedup();
+            let ops = crate::corner::lines(&out);
+            (out, ops)
+        }
+        _ => (pts.to_vec(), crate::corner::lines(pts)),
+    }
+}
+
+fn build(t: &Tune, amps: &[Nm]) -> Fitted {
+    let sq = square(t, amps);
+    let (pts, ops) = cornered(t, &sq);
+    let edges = crate::corner::edges(pts[0], &ops);
+    Fitted {
+        pts,
+        ops,
+        edges,
+        bumps: amps.len(),
+    }
+}
+
+fn added(t: &Tune, f: &Fitted) -> i64 {
+    crate::length::edges(&f.edges) - crate::length::edges(&[Edge::line(t.a, t.b)])
+}
+
+/// The meanders that add `t.extra`, each bump judged by `legal` (given
+/// the whole new path so far) before the next is tried.
+pub fn fit(t: &Tune, legal: impl Fn(&[Point]) -> bool) -> Result<Fitted, Unfit> {
+    let (dx, dy) = ((t.b.x - t.a.x) as f64, (t.b.y - t.a.y) as f64);
+    let l = ryu_math::sqrt(dx * dx + dy * dy);
+    let s = t.spacing as f64;
+    let max = if l > s {
+        ((l - s) / (2.0 * s)) as usize
+    } else {
+        0
+    };
+    let mut amps: Vec<Nm> = Vec::new();
+    let mut have = 0;
+    for k in 0..max {
+        amps.push(t.amplitude);
+        let f = build(t, &amps);
+        if !legal(&f.pts) {
+            return Err(Unfit::NoRoom {
+                at: k,
+                available: have,
+            });
+        }
+        let now = added(t, &f);
+        if now >= t.extra {
+            // Too far: the last bump's amplitude by bisection (a taller
+            // bump is never shorter, so this settles in a few dozen steps).
+            let set = |amps: &mut Vec<Nm>, a: Nm| *amps.last_mut().expect("a bump") = a;
+            let (mut lo, mut hi) = (0, t.amplitude);
+            while hi - lo > 1 {
+                let m = (lo + hi) / 2;
+                set(&mut amps, m);
+                if added(t, &build(t, &amps)) >= t.extra {
+                    hi = m;
+                } else {
+                    lo = m;
+                }
+            }
+            set(&mut amps, lo);
+            let dl = (added(t, &build(t, &amps)) - t.extra).abs();
+            set(&mut amps, hi);
+            let dh = (added(t, &build(t, &amps)) - t.extra).abs();
+            if dl < dh {
+                set(&mut amps, lo);
+            }
+            if *amps.last().expect("a bump") == 0 {
+                amps.pop();
+            }
+            return Ok(build(t, &amps));
+        }
+        have = now;
+    }
+    Err(Unfit::Short { reached: have })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ryu_board::geom::Point as P;
+
+    fn ask(extra: i64, side: Side, corners: Corners) -> Tune {
+        Tune {
+            a: P::new(0, 0),
+            b: P::new(10_000_000, 0),
+            width: 200_000,
+            amplitude: 600_000,
+            spacing: 400_000,
+            side,
+            extra,
+            corners,
+            radius: 100_000,
+        }
+    }
+
+    fn got(t: &Tune, f: &Fitted) -> i64 {
+        added(t, f)
+    }
+
+    #[test]
+    fn whole_meanders_then_a_shorter_last_land_on_the_target() {
+        for corners in [Corners::Deg90, Corners::Deg45, Corners::Arc] {
+            for extra in [1_200_000, 2_000_000, 3_333_333] {
+                let t = ask(extra, Side::Left, corners);
+                let f = fit(&t, |_| true).unwrap();
+                assert!(
+                    (got(&t, &f) - extra).abs() <= 2,
+                    "{corners:?} {extra}: added {}",
+                    got(&t, &f)
+                );
+                assert_eq!(f.pts[0], t.a);
+                assert_eq!(*f.pts.last().unwrap(), t.b);
+                assert!(f.pts.iter().all(|p| p.y >= 0), "left only");
+            }
+        }
+    }
+
+    #[test]
+    fn a_diagonal_segment_lands_too() {
+        let mut t = ask(2_500_000, Side::Right, Corners::Deg45);
+        t.b = P::new(7_071_068, 7_071_068);
+        let f = fit(&t, |_| true).unwrap();
+        assert!((got(&t, &f) - t.extra).abs() <= 2, "{}", got(&t, &f));
+    }
+
+    #[test]
+    fn both_sides_alternate() {
+        let f = fit(&ask(2_400_000, Side::Both, Corners::Deg90), |_| true).unwrap();
+        assert!(f.pts.iter().any(|p| p.y > 0) && f.pts.iter().any(|p| p.y < 0));
+    }
+
+    #[test]
+    fn a_target_past_the_segment_is_short() {
+        // 10 mm holds 12 whole bumps of 1.2 mm: 14.4 mm at most.
+        match fit(&ask(20_000_000, Side::Left, Corners::Deg90), |_| true) {
+            Err(Unfit::Short { reached }) => assert_eq!(reached, 14_400_000),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_blocked_bump_stops_the_fit_with_what_came_before() {
+        // A bump past x = 3 mm is illegal (points off the line, y > 0).
+        let r = fit(&ask(5_000_000, Side::Left, Corners::Deg90), |pts| {
+            pts.iter().all(|p| p.y == 0 || p.x <= 3_000_000)
+        });
+        match r {
+            Err(Unfit::NoRoom { at, available }) => {
+                assert_eq!((at, available), (4, 4 * 1_200_000))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

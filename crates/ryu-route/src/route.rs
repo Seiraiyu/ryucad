@@ -257,7 +257,7 @@ fn runs<K: Clone + Ord>(
 
 /// Whether every edge (arcs judged as their exact strokes) clears the
 /// other nets.
-fn edges_clear<K: Clone>(
+pub fn edges_clear<K: Clone>(
     edges: &[Edge],
     layer: usize,
     net: u32,
