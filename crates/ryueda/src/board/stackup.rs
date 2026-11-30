@@ -161,13 +161,27 @@ pub struct NoData {
 /// 8.C): an outer layer is microstrip over its neighbouring copper across
 /// the one dielectric between them; an inner layer is stripline between
 /// its two neighbours, its εr the thickness-weighted mean of the two
-/// dielectrics (an approximation, stated). Thicknesses in nanometres.
+/// dielectrics (an approximation, stated). Outer layers are coated
+/// microstrip under `mask` when the preset has one (#1246). Thicknesses in nanometres.
 /// The stackup must be valid ([`judge`]) and hold `layer`.
 pub fn line(
     s: &Stackup,
     layer: usize,
+    mask: Option<super::preset::SolderMask>,
 ) -> std::result::Result<ryu_board::impedance::Geometry, NoData> {
-    use ryu_board::impedance::Geometry;
+    use ryu_board::impedance::{Geometry, Mask};
+    let outer = |h: f64, t: f64, er: f64| match mask {
+        Some(m) => Geometry::CoatedMicrostrip {
+            h,
+            t,
+            er,
+            mask: Mask {
+                c: m.thickness_nm as f64,
+                er: m.er_ppm as f64 / 1_000_000.0,
+            },
+        },
+        None => Geometry::Microstrip { h, t, er },
+    };
     let copper: Vec<usize> = s
         .layers
         .iter()
@@ -192,10 +206,10 @@ pub fn line(
     };
     if layer == 0 {
         let (h, er) = di(at + 1)?;
-        Ok(Geometry::Microstrip { h, t, er })
+        Ok(outer(h, t, er))
     } else if layer + 1 == copper.len() {
         let (h, er) = di(at - 1)?;
-        Ok(Geometry::Microstrip { h, t, er })
+        Ok(outer(h, t, er))
     } else {
         let (h1, e1) = di(at - 1)?;
         let (h2, e2) = di(at + 1)?;
@@ -228,6 +242,29 @@ mod tests {
         }
     }
 
+    /// With the preset's mask an outer layer is coated (#1246); inner
+    /// layers are as before, and a preset without a mask leaves the
+    /// outer layers bare.
+    #[test]
+    fn jlc_4ls_outer_layers_are_coated() {
+        use ryu_board::impedance::{Geometry, Mask};
+        let s = crate::board::preset::jlc_4l_stackup();
+        let mask = crate::board::preset::JLC_4L.solder_mask;
+        let coated = Geometry::CoatedMicrostrip {
+            h: 210_400.0,
+            t: 35_000.0,
+            er: 4.4,
+            mask: Mask {
+                c: 25_400.0,
+                er: 3.8,
+            },
+        };
+        assert_eq!(line(&s, 0, mask), Ok(coated));
+        assert_eq!(line(&s, 3, mask), Ok(coated));
+        assert_eq!(line(&s, 1, mask), line(&s, 1, None));
+        assert!(matches!(line(&s, 0, None), Ok(Geometry::Microstrip { .. })));
+    }
+
     #[test]
     fn each_layer_of_jlc_4l_has_its_line() {
         use ryu_board::impedance::Geometry;
@@ -237,13 +274,13 @@ mod tests {
             t: 35_000.0,
             er: 4.4,
         };
-        assert_eq!(line(&s, 0), Ok(top));
-        assert_eq!(line(&s, 3), Ok(top));
+        assert_eq!(line(&s, 0, None), Ok(top));
+        assert_eq!(line(&s, 3, None), Ok(top));
         // in1: 7628 above (0.2104 mm, 4.4), the core below (1.065 mm,
         // 4.6); εr weighted by thickness.
         let er = (210_400.0 * 4.4 + 1_065_000.0 * 4.6) / (210_400.0 + 1_065_000.0);
         assert_eq!(
-            line(&s, 1),
+            line(&s, 1, None),
             Ok(Geometry::Stripline {
                 h1: 210_400.0,
                 h2: 1_065_000.0,
@@ -252,7 +289,7 @@ mod tests {
             })
         );
         // jlc-2l's FR-4 has no εr: no data, naming the entry.
-        assert_eq!(line(&JLC_2L.stackup(), 0), Err(NoData { entry: 1 }));
+        assert_eq!(line(&JLC_2L.stackup(), 0, None), Err(NoData { entry: 1 }));
     }
 
     #[test]

@@ -608,7 +608,7 @@ impl Rules {
             return self;
         }
         self.lines = (0..s.copper())
-            .map(|l| super::stackup::line(s, l))
+            .map(|l| super::stackup::line(s, l, self.preset.solder_mask))
             .collect();
         let nets: Vec<(String, i64)> = self
             .target_of
@@ -1340,8 +1340,9 @@ mod tests {
     fn a_controlled_nets_width_is_solved_per_layer() {
         let r = controlled().with_stackup(&stack());
         let top = r.track_width_on(Some("sig"), 0);
-        assert_eq!(top.value, 372_000);
-        assert_eq!(top.source, "impedance:microstrip");
+        // Coated (#1246): 358,928 nm by the formula (Python, 2026-11-30).
+        assert_eq!(top.value, 359_000);
+        assert_eq!(top.source, "impedance:coated-microstrip");
         assert_eq!(
             r.track_width_on(Some("sig"), 1).source,
             "impedance:offset-stripline"
@@ -1361,7 +1362,7 @@ mod tests {
         // floor and 108.1 Ω at 150 µm.
         let p = r.pair_on("dp", 0);
         assert_eq!(p.width.value, 200_000);
-        assert_eq!(p.gap.source, "impedance:coupled-microstrip");
+        assert_eq!(p.gap.source, "impedance:coupled-coated-microstrip");
         assert!((90_000..150_000).contains(&p.gap.value), "{p:?}");
         assert!(p.judged_gap);
         // 90 Ω at 0.2 mm would need a gap under the floor: unreachable,
@@ -1376,7 +1377,8 @@ mod tests {
         let p = low.pair_on("dp", 0);
         assert_eq!(p.gap.value, 90_000);
         assert!(!p.judged_gap);
-        // A gap rule: the width solved at it (311 µm at 150 µm).
+        // A gap rule: the width solved at it (294 µm at 150 µm coated,
+        // #1246; 311 µm bare).
         let mut r2 = controlled();
         r2.target_of.insert("dp".into(), 90_000);
         r2.file.defaults.pair = Some(PairRule {
@@ -1388,7 +1390,7 @@ mod tests {
         assert_eq!((p.gap.value, p.gap.source.as_str()), (150_000, "board"));
         assert_eq!(
             (p.width.value, p.width.source.as_str()),
-            (311_000, "impedance:coupled-microstrip")
+            (294_000, "impedance:coupled-coated-microstrip")
         );
         assert_eq!(p.via_pitch.value, 600_000 + 150_000);
         assert!(p.uncoupled_max.is_none() && p.skew_max.is_none());
@@ -1416,7 +1418,8 @@ mod tests {
                 source: "class:rf".into()
             }
         );
-        assert_eq!(r.track_width_on(Some("sig"), 3).value, 372_000);
+        // Coated (#1246).
+        assert_eq!(r.track_width_on(Some("sig"), 3).value, 359_000);
     }
 
     #[test]

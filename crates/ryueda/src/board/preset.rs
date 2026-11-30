@@ -41,6 +41,16 @@ pub struct AssemblyForm {
     pub bottom: Cow<'static, str>,
 }
 
+/// A fabricator's solder mask over the outer layers (ryueda 8.D, #1246):
+/// its thickness over the bare dielectric beside a track and its εr in
+/// millionths, which make an outer layer's line a coated microstrip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SolderMask {
+    pub thickness_nm: i64,
+    pub er_ppm: i64,
+}
+
 /// A preset's numbers, in nanometres.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +110,10 @@ pub struct Preset {
     /// two-layer one of [`Preset::stackup`] when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stackup: Option<super::stackup::Stackup>,
+    /// The solder mask the impedance models put over the outer layers;
+    /// none leaves them bare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solder_mask: Option<SolderMask>,
     /// The assembly service's file form, if the fabricator has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<AssemblyForm>,
@@ -323,6 +337,7 @@ pub const JLC_2L: Preset = Preset {
     inner_via_hole_clearance_nm: None,
     inner_pth_hole_clearance_nm: None,
     stackup: None,
+    solder_mask: None,
     assembly: Some(JLC_ASSEMBLY),
 };
 
@@ -352,6 +367,12 @@ pub const JLC_2L: Preset = Preset {
 /// - Blind and buried vias are HDI's
 ///   (https://jlcpcb.com/pcb-fabrication/hdi-pcb, "4–24 layers"): this
 ///   standard process makes none.
+///
+/// The solder mask is JLC's impedance calculator's
+/// (https://jlcpcb.com/pcb-impedance-calculator, read 2026-11-30, #1246):
+/// for JLC04161H-7628's outer layers its request names model
+/// `W2_CoatedMicrostrip1B` with "C1" 1 mil over the dielectric, "C2" 0.6
+/// mil over the trace and "CEr" 3.8. The model takes C1.
 ///
 /// The stackup is [`jlc_4l_stackup`]. ryueda's defaults (a 0.2 mm track, a
 /// 0.30 mm drill in a 0.60 mm via) are its own and meet every rule above.
@@ -383,6 +404,10 @@ pub const JLC_4L: Preset = Preset {
     inner_via_hole_clearance_nm: Some(200_000),
     inner_pth_hole_clearance_nm: Some(300_000),
     stackup: None,
+    solder_mask: Some(SolderMask {
+        thickness_nm: 25_400,
+        er_ppm: 3_800_000,
+    }),
     assembly: Some(JLC_ASSEMBLY),
 };
 
@@ -540,6 +565,21 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// JLC's calculator's mask (#1246): 1 mil over the dielectric at εr
+    /// 3.8; jlc-2l has none, and neither preset's document of rules moves.
+    #[test]
+    fn jlc_4l_has_its_calculators_solder_mask() {
+        assert_eq!(
+            JLC_4L.solder_mask,
+            Some(SolderMask {
+                thickness_nm: 25_400,
+                er_ppm: 3_800_000
+            })
+        );
+        assert_eq!(JLC_2L.solder_mask, None);
+        assert!(JLC_4L.rules_json().get("solder_mask").is_none());
+    }
 
     #[test]
     fn a_built_in_reads_back_from_its_document() {

@@ -31,7 +31,7 @@ fn model_json(m: z::Model, mut v: Value) -> Value {
     v
 }
 
-const NOTE: &str = "uncoated, static and lossless: solder mask isn't modelled";
+const NOTE: &str = "static and lossless; an outer layer is under the preset's solder mask when it gives one (a plane over the dielectric), else bare";
 
 fn invalid(msg: &str, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.to_owned()).with("param", param)
@@ -41,6 +41,7 @@ fn invalid(msg: &str, param: &str) -> Error {
 pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Value> {
     let id = super::cmd::find(session.project(), board)?.id.clone();
     let check = session.board_check(&id)?;
+    let mask = check.rules.preset.solder_mask;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let file = super::cmd::board_of(&p.boards[&id])?;
@@ -56,7 +57,7 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
             .expect("a named layer"))
     };
     let geometry = |l: usize| -> Result<z::Geometry> {
-        super::stackup::line(&stackup, l).map_err(|e| {
+        super::stackup::line(&stackup, l, mask).map_err(|e| {
             Error::new(
                 Code::ImpedanceNoData,
                 format!(
@@ -113,7 +114,7 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
     for l in (0..n).filter(|l| only.is_none_or(|o| o == *l)) {
         let lname = super::file::CopperLayer::at(l, n).short();
         let mut row = json!({"layer": lname});
-        match super::stackup::line(&stackup, l) {
+        match super::stackup::line(&stackup, l, mask) {
             Ok(g) => {
                 row["inputs"] = line_json(&g);
                 if let Some(x) = rules.solved.get(&(net.clone(), l)) {

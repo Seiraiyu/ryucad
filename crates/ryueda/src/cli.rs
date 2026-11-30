@@ -2165,10 +2165,10 @@ enum BoardCmd {
     /// target with their sources, the impedance of each routed segment (a
     /// pair's half where it runs coupled), and its impedance findings.
     /// With --calc --layer L --width W [--gap G]: the line alone, for
-    /// choosing a class's numbers. Values are the uncoated, static,
-    /// lossless line's (solder mask isn't modelled), by closed-form models
-    /// cited in the answer with their ranges and accuracy (about 1 % to
-    /// 3 %).
+    /// choosing a class's numbers. Values are the static, lossless
+    /// line's, an outer layer under the preset's solder mask (jlc-4l's: 1
+    /// mil, εr 3.8), by closed-form models cited in the answer with their
+    /// ranges and accuracy (about 1 % to 3 %).
     Impedance {
         board: String,
         #[arg(long, conflicts_with = "calc")]

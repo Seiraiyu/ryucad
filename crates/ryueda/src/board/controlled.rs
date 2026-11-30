@@ -342,7 +342,7 @@ pub(crate) mod tests {
     fn a_track_at_its_solved_width_is_on_target() {
         let f = judge_tracks(
             controlled(),
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![plane()],
         );
         assert!(f.is_empty(), "{f:?}");
@@ -350,7 +350,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_narrow_track_is_off_target() {
-        // 200 µm on top: 67.9 Ω against 50 ± 10 %.
+        // 200 µm on top, coated (#1246): 65.9 Ω against 50 ± 10 %.
         let f = judge_tracks(
             controlled(),
             vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 200_000)],
@@ -358,16 +358,16 @@ pub(crate) mod tests {
         );
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].code, Code::DrcImpedance);
-        assert_eq!(f[0].details["impedance_mohm"], 67_941);
+        assert_eq!(f[0].details["impedance_mohm"], 65_889);
         assert_eq!(f[0].details["high"], true);
-        assert_eq!(f[0].details["model"], "microstrip");
+        assert_eq!(f[0].details["model"], "coated-microstrip");
     }
 
     #[test]
     fn a_track_with_no_plane_under_it_has_a_void() {
         let f = judge_tracks(
             controlled(),
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![],
         );
         assert_eq!(f.len(), 1, "{f:?}");
@@ -377,7 +377,7 @@ pub(crate) mod tests {
         let short = (1, rect(-1_000_000, -1_000_000, 4_000_000, 1_000_000));
         let f = judge_tracks(
             controlled(),
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![short],
         );
         assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
@@ -388,7 +388,7 @@ pub(crate) mod tests {
         let r = controlled_on(&crate::board::preset::JLC_2L.stackup());
         let f = judge_tracks(
             r,
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![],
         );
         assert_eq!(f.len(), 1, "{f:?}");
