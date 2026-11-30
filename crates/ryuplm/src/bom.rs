@@ -575,8 +575,15 @@ pub fn at_rev(session: &mut Session, rev: Option<&str>) -> Result<(Catalogue, At
         Some(r) => {
             let (repo, _) = crate::release::history(session)?;
             let commit = crate::reps::commit_hex(repo.gix(), r)?;
-            let files =
-                ryupdm::history::files_for::<crate::Plm>(repo.gix(), &commit, repo.prefix())?;
+            // The working files the commit holds unchanged are taken from
+            // the session, not read from Git again (#1220).
+            let working = session.files();
+            let files = ryupdm::history::files_for_known::<crate::Plm>(
+                repo.gix(),
+                &commit,
+                repo.prefix(),
+                &working,
+            )?;
             Ok((Catalogue::load(&files)?, At::Commit(commit)))
         }
     }

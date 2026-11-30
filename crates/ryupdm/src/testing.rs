@@ -364,6 +364,17 @@ mod tests {
             keys(crate::history::part_files_for::<Toy>(&git, &c, "t/", &id("a")).unwrap()),
             ["properties/a.json", "things/a.json", "toy.json"]
         );
+        // Known bytes are taken where they are the commit's blob, and
+        // never otherwise: the answer is files_for's (#1220).
+        let all = crate::history::files_for::<Toy>(&git, &c, "t/").unwrap();
+        let mut known: BTreeMap<String, std::sync::Arc<[u8]>> = BTreeMap::new();
+        known.insert("things/a.json".into(), b"{}".as_slice().into());
+        known.insert("things/b.json".into(), b"{\"edited\":1}".as_slice().into());
+        known.insert("things/new.json".into(), b"{}".as_slice().into());
+        assert_eq!(
+            crate::history::files_for_known::<Toy>(&git, &c, "t/", &known).unwrap(),
+            all
+        );
     }
 
     #[test]
