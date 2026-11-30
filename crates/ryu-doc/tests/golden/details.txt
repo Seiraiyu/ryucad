@@ -812,3 +812,5 @@ review_self_not_allowed exit 1 "Review self not allowed"
 undo_released exit 1 "Undo released"
   files arr The official release records the entry would change or delete.
   official arr Each record's path and the commit it became official at.
+
+request_template_differs exit 1 "Request template differs"

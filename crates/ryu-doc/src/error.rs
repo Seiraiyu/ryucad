@@ -1455,6 +1455,9 @@ pub enum Code {
     /// so obsolete the release instead. `details.files` names them and
     /// `details.official` the commit each became official at.
     UndoReleased,
+    /// `ryuplm request template --write` found a different file at
+    /// `.github/ISSUE_TEMPLATE/change-request.yml`; `--force` replaces it.
+    RequestTemplateDiffers,
 }
 
 impl Code {
@@ -1942,6 +1945,7 @@ impl Code {
         Code::ReviewEcoNotAuthor,
         Code::ReviewSelfNotAllowed,
         Code::UndoReleased,
+        Code::RequestTemplateDiffers,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2070,7 +2074,7 @@ mod tests {
     fn undo_codes() {
         assert_eq!(json!(Code::UndoReleased), json!("undo_released"));
         assert_eq!(Code::UndoReleased.exit_code(), 1);
-        assert_eq!(Code::ALL.last(), Some(&Code::UndoReleased));
+        assert!(Code::ALL.contains(&Code::UndoReleased));
     }
 
     #[test]
@@ -2121,6 +2125,15 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
+    }
+
+    #[test]
+    fn request_codes() {
+        let c = Code::RequestTemplateDiffers;
+        assert_eq!(json!(c), json!("request_template_differs"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
     }
 
     #[test]

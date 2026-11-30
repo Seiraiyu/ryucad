@@ -269,6 +269,7 @@ mod tests {
                 },
                 number: Some("ECO-00001".into()),
                 next: None,
+                request: None,
                 expected_revision: None,
             },
         )

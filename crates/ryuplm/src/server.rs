@@ -315,8 +315,16 @@ fn dispatch(
             fields,
             number,
             next,
+            request,
             expected_revision,
-        } => crate::ecos::create(session, fields, number, next, expected_revision.as_deref())?,
+        } => crate::ecos::create_from(
+            session,
+            fields,
+            number,
+            next,
+            request.as_ref(),
+            expected_revision.as_deref(),
+        )?,
         Request::EcoEdit {
             eco,
             fields,
@@ -426,6 +434,23 @@ fn dispatch(
             no_dependents,
         } => crate::ecos::impact(session, &eco, &within, no_dependents)?,
         Request::ItemHistory { item } => crate::items::history(session, &item)?,
+        Request::ChangeRequestRead {
+            input,
+            bare,
+            within,
+        } => crate::request::answer(session, &input, bare, &within)?,
+        Request::ChangeRequestWrite {
+            parts,
+            reason,
+            priority,
+            description,
+        } => crate::request::write(
+            session.catalogue(),
+            &parts,
+            reason.as_deref(),
+            priority.as_deref(),
+            description.as_deref(),
+        )?,
         Request::DocumentShow { document } => crate::documents::show(session, &document)?,
         Request::DocumentList {
             doc_type,
@@ -1194,6 +1219,7 @@ pub(crate) mod tests {
                 },
                 number: Some("ECO-00001".into()),
                 next: None,
+                request: None,
                 expected_revision: None,
             },
         )

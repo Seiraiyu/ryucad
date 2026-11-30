@@ -954,6 +954,9 @@ details! {
         key("files", Arr, "The official release records the entry would change or delete."),
         key("official", Arr, "Each record's path and the commit it became official at."),
     ],
+    // ryuplm's change requests (design 1063).
+    // `path` (a common key) names the form's file.
+    RequestTemplateDiffers => [],
 }
 
 /// Words written their own way in titles.
@@ -1469,6 +1472,7 @@ mod tests {
             Code::EcoAttestationUnknown,
             Code::ReviewEcoNotAuthor,
             Code::ReviewSelfNotAllowed,
+            Code::RequestTemplateDiffers,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }
