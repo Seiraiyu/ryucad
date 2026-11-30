@@ -355,7 +355,7 @@ pub fn show(
     day: &crate::day::Day,
     within: &[String],
 ) -> Result<Value> {
-    let (cat, at) = crate::bom::at_rev(session, rev)?;
+    let (cat, at) = crate::bom::at_rev(session, rev, Some(item))?;
     let id = cat.find(item)?;
     if let Some(k) = regulation
         && !cat.manifest.compliance.regulations.contains_key(k)
@@ -619,8 +619,8 @@ pub fn diff(
     regulation: Option<&str>,
     within: &[String],
 ) -> Result<Value> {
-    let (a, at_a) = crate::bom::at_rev(session, Some(from.unwrap_or("HEAD")))?;
-    let (b, at_b) = crate::bom::at_rev(session, to)?;
+    let (a, at_a) = crate::bom::at_rev(session, Some(from.unwrap_or("HEAD")), None)?;
+    let (b, at_b) = crate::bom::at_rev(session, to, None)?;
     let others = crate::numbers::others(session.root(), &crate::check::elsewhere(within));
     let mut reps = crate::bom::disk(session, within);
     let ra = crate::rollup::of(&crate::rollup::World::load(&a, &others), &mut reps, &at_a);

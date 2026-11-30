@@ -255,8 +255,8 @@ pub fn diff(
     cost: bool,
 ) -> Result<Value> {
     let from = from.unwrap_or("HEAD");
-    let (a, at_a) = crate::bom::at_rev(session, Some(from))?;
-    let (b, at_b) = crate::bom::at_rev(session, to)?;
+    let (a, at_a) = crate::bom::at_rev(session, Some(from), item)?;
+    let (b, at_b) = crate::bom::at_rev(session, to, item)?;
     let only = item.map(|i| b.find(i).or_else(|_| a.find(i))).transpose()?;
     let mut reps = crate::bom::disk(session, within);
     let others = if cost {

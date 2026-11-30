@@ -39,10 +39,13 @@ struct Cli {
     command: Command,
 }
 
-/// The revision a write is guarded by: refused with `conflict` when the
-/// files have moved on since it was read.
+// The revision a write is guarded by. Not a doc comment: clap would make
+// it the summary of every command without one (#1166).
 #[derive(Args)]
 struct Expect {
+    /// Refuse with `conflict` unless what the command changes is still at this
+    /// revision: the item's or document's (`item show`'s `revision`), else the
+    /// catalogue's (`info`'s).
     #[arg(long = "expect", value_name = "REV")]
     expect: Option<String>,
 }
@@ -82,11 +85,15 @@ enum Command {
     },
     /// Make this folder a catalogue.
     Init {
+        /// The length unit of bare numbers in quantity properties: m, cm, mm,
+        /// um, in or ft (mm by default).
         #[arg(long, value_parser = unit)]
         unit: Option<Unit>,
     },
     /// The catalogue: its project ID, classes, item count and revision.
     Info,
+    /// Items: create, show, list, edit, renumber, delete, and link to their
+    /// ryucad or ryueda representations.
     #[command(subcommand)]
     Item(ItemCmd),
     /// Controlled documents (specifications, datasheets, drawing PDFs,
@@ -97,6 +104,8 @@ enum Command {
     /// pull request (design 1027).
     #[command(subcommand)]
     Eco(EcoCmd),
+    /// The catalogue's settings: classes (ryuplm.json), numbering schemes,
+    /// declared properties and the ledger (ryupdm.json).
     #[command(subcommand)]
     Settings(SettingsCmd),
     /// Compliance declarations (RoHS, REACH, any regulation the catalogue
@@ -113,21 +122,38 @@ enum Command {
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
         /// Compare with this Git revision: faults say whether they are
-        /// new since then, and the report lists what changed.
+        /// new since then, and the report lists what changed. Or
+        /// label:<item>/<L>.
         #[arg(long, value_name = "REV")]
         against: Option<String>,
         /// The day evidence is judged at: today (UTC) by default.
         #[arg(long, value_name = "YYYY-MM-DD")]
         as_of: Option<String>,
     },
+    /// Releases of items and documents. `propose` writes a release record
+    /// (releases/<id>/<label>.json) for each item named, or every item in work
+    /// or modified with --all; it never takes an item's BOM children, so name
+    /// them too. A proposal becomes official when a commit holding it reaches
+    /// the release branch (ryupdm.json's release_branch, origin's when there is
+    /// one); `sync` then makes its ryupdm/…/<label> tag, and `check` says what
+    /// is missing.
     #[command(subcommand)]
     Release(ReleaseCmd),
     /// An item's BOM: its own lines plus its representations' (show),
     /// its own lines edited (add, edit, remove), and what changed (diff).
     #[command(subcommand)]
     Bom(BomCmd),
-    /// Items from other systems' files (CSV, XLSX), through a committed
-    /// mapping (imports/<name>.json) the user or agent writes.
+    /// Items from other systems' files (CSV, XLSX, JSON, JSON Lines, XML),
+    /// through a committed mapping (imports/<name>.json) the user or agent
+    /// writes, or `import guess --save` proposes.
+    ///
+    /// A mapping names its `key` column, its `fields` by target (number,
+    /// name, description, unit, make_buy, properties.<name>,
+    /// aml.<0-9>.manufacturer|mpn|status), and its items' `class`: one
+    /// class, or a list of rules such as `[{"when": {"Category": "Screws"},
+    /// "class": "fastener"}, {"class": "machined"}]`, where the first rule
+    /// whose columns all hold their values (trimmed) wins and a rule with no
+    /// "when" always does. `bom` and `numbers` are optional.
     #[command(subcommand)]
     Import(ImportCmd),
     /// The organization's ledger of part numbers (design 936), for a
@@ -138,6 +164,7 @@ enum Command {
     /// Every item whose own lines or representations' lines use ITEM:
     /// here, in other catalogues' checkouts, and in their releases.
     WhereUsed {
+        /// The item: its ID or number.
         item: String,
         /// Search the catalogues under this folder (else pdm.dependents).
         #[arg(long = "in", value_name = "DIR")]
@@ -157,7 +184,7 @@ enum Command {
     /// ryucad or ryueda project its links name, each other catalogue its
     /// lines name, and the folder each was found in.
     Reps {
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<item>/<L> for an item's release: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
         /// Also look under this folder.
@@ -168,9 +195,10 @@ enum Command {
     /// per item (fields, links, joined BOM lines, state, labels, faults
     /// counted), then the faults that name no item.
     Index {
+        /// The file to write.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<item>/<L> for an item's release: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
         /// Also look for representations under this folder.
@@ -179,20 +207,27 @@ enum Command {
     },
     /// Items added, removed and changed between two revisions.
     Diff {
+        /// HEAD, or a Git revision, or label:<item>/<L>.
         from: Option<String>,
+        /// The working files, or as FROM.
         to: Option<String>,
     },
     /// Whether references (item/<id>, item/<id>/line/<line>) still stand
     /// at a revision: here, removed from their item, or gone.
     Resolve {
+        /// References: item/<id> or item/<id>/line/<line>.
         #[arg(value_name = "REF", required = true)]
         refs: Vec<String>,
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<item>/<L> for an item's release: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
     },
+    /// ryuplm in Git: `git install` registers its merge driver, textconv and
+    /// hook; `git attributes` gives the .gitattributes lines; Git itself calls
+    /// the rest.
     #[command(subcommand)]
     Git(GitCmd),
+    /// A merge in progress: what it left unresolved in the catalogue's files.
     #[command(subcommand)]
     Merge(MergeCmd),
     /// The hosted service for this clone's GitHub pull requests: status,
@@ -200,28 +235,45 @@ enum Command {
     /// (RYUPLM_REVIEW_TOKEN, GH_TOKEN or gh).
     #[command(subcommand)]
     Review(ReviewCmd),
+    /// The daemon's activity log, oldest first: every change it made or saw
+    /// (empty without a daemon).
     History {
+        /// How many entries: the latest N, listed oldest first (50 by default).
         #[arg(long)]
         limit: Option<usize>,
+        /// Only entries before this one (an entry's `seq`): the page before the
+        /// one shown.
         #[arg(long)]
         before: Option<u64>,
     },
+    /// Who is attached to the catalogue's daemon.
     Participants,
+    /// Takes back your latest change (or ENTRY, from `history`) through
+    /// the daemon: the files it wrote go back as they were. Never an
+    /// official release record (undo_released): obsolete the release.
     Undo {
+        /// The entry's `seq`, from `history`.
         entry: Option<u64>,
     },
+    /// Redo your latest undo, or the entry given (through the daemon).
     Redo {
+        /// The entry's `seq`, from `history`.
         entry: Option<u64>,
     },
     /// Select references (item/<id or number>, item/<id>/line/<line>,
     /// eco/<id or number>, eco/<eco>/affected/<part>, import/<name>), replacing your selection, or with --add or
     /// --remove changing it; --clear empties it. Through the daemon.
     Select {
+        /// References: item/<id or number>, item/<id>/line/<line> or
+        /// import/<name>.
         refs: Vec<String>,
+        /// Add them to your selection.
         #[arg(long, conflicts_with_all = ["remove", "clear"])]
         add: bool,
+        /// Take them out of your selection.
         #[arg(long, conflicts_with = "clear")]
         remove: bool,
+        /// Empty your selection.
         #[arg(long)]
         clear: bool,
     },
@@ -237,11 +289,17 @@ enum Command {
     /// --label; --clear takes yours away (only --style's, if given).
     /// Through the daemon.
     Highlight {
+        /// References: item/<id or number>, item/<id>/line/<line> or
+        /// import/<name>.
         refs: Vec<String>,
+        /// pending, changed or note (the default).
         #[arg(long)]
         style: Option<String>,
+        /// A label shown with it; it replaces your highlight of the same
+        /// style and label.
         #[arg(long)]
         label: Option<String>,
+        /// Take your highlights away (only --style's, if given).
         #[arg(long, conflicts_with = "label")]
         clear: bool,
     },
@@ -249,7 +307,9 @@ enum Command {
     /// strip, with --ref for what you are working on; "" clears it.
     /// Through the daemon.
     Status {
+        /// One line, at most 200 characters; "" clears it.
         text: String,
+        /// A reference you are working on (repeat for several).
         #[arg(long = "ref", value_name = "REF")]
         refs: Vec<String>,
     },
@@ -267,6 +327,8 @@ enum Command {
     /// the Imports tab, an ECO (eco/<id or number>) the ECOs tab, and it
     /// is selected. Through the daemon.
     Show {
+        /// The reference: item/<id or number>, item/<id>/line/<line> or
+        /// import/<name>.
         #[arg(value_name = "REF")]
         reference: String,
         /// A participant's ID (`participants` lists them).
@@ -275,18 +337,29 @@ enum Command {
     },
     /// Cancel a running long request by its token (through the daemon).
     Cancel {
+        /// The token the long request was given.
         token: String,
     },
+    /// Wait for the daemon's notifications and print them.
     Watch {
+        /// project, participants or activity; all when none.
         #[arg(long = "topic")]
         topics: Vec<String>,
+        /// How many notifications to wait for.
         #[arg(long, default_value_t = 1)]
         count: usize,
+        /// Seconds to wait.
         #[arg(long, default_value_t = 30)]
         timeout: u64,
     },
+    /// The catalogue's daemon: run, status, stop (the CLI starts one itself).
     #[command(subcommand)]
     Daemon(DaemonCmd),
+    /// This machine's preferences (preferences.json in the config folder;
+    /// RYUPLM_CONFIG_DIR moves it): daemon.poll_ms, pdm.dependents,
+    /// review.url, and the window's ui.* keys and app.window.
+    #[command(subcommand)]
+    Config(ConfigCmd),
 }
 
 #[derive(Subcommand)]
@@ -304,10 +377,13 @@ enum ViewCmd {
         /// documents or activity.
         #[arg(long)]
         tab: Option<String>,
+        /// Found in the number, a previous number, the name or description.
         #[arg(long)]
         text: Option<String>,
+        /// Items of this class.
         #[arg(long)]
         class: Option<String>,
+        /// in_work, released, modified or obsolete.
         #[arg(long)]
         state: Option<String>,
         /// errors or warnings.
@@ -335,13 +411,16 @@ fn style(s: &str) -> Result<ryu_session::live::Style> {
     })
 }
 
-/// What `item create` and `item edit` set.
+// What `item create` and `item edit` set. Not a doc comment (see Expect).
 #[derive(Args, Default)]
 struct FieldArgs {
+    /// The item's name.
     #[arg(long)]
     name: Option<String>,
+    /// The item's description.
     #[arg(long)]
     description: Option<String>,
+    /// A class ryuplm.json declares (`settings edit --class` adds one).
     #[arg(long)]
     class: Option<String>,
     /// each, m, m2, m3, kg or l.
@@ -350,22 +429,41 @@ struct FieldArgs {
     /// make or buy.
     #[arg(long)]
     make_buy: Option<String>,
-    /// A declared property: NAME=JSON (NAME=null removes it).
+    /// A property: NAME=JSON (NAME=null removes it); a value that isn't
+    /// JSON is a string, so --property "amount=600 mm" works. `amount` is
+    /// ryupdm's: how much of the item's unit one use takes (600 mm, 0.5 kg),
+    /// a string, which an item counted in anything but each needs to be
+    /// released. NAME=@FILE reads the value from FILE and NAME=- from stdin,
+    /// so no shell's quoting matters (Windows PowerShell 5.1 drops inner
+    /// quotes); a string that starts with @ is written as JSON.
     #[arg(long = "property", value_name = "NAME=JSON")]
     properties: Vec<String>,
-    /// The whole AML, as JSON.
+    /// The whole AML, replacing the item's: a JSON array of sources such as
+    /// `[{"manufacturer": "Acme", "mpn": "X-1", "status": "active",
+    /// "preferred": true}]`. status is active, nrnd, obsolete or unknown;
+    /// at most one source is "preferred": true, the others its alternates.
+    /// --unset aml clears it. @FILE reads it from FILE and - from stdin.
     #[arg(long)]
     aml: Option<String>,
 }
 
 impl FieldArgs {
-    fn fields(&self) -> Result<ryuplm::items::Fields> {
+    fn fields(&self, here: &Path) -> Result<ryuplm::items::Fields> {
+        let mut stdin = false;
         let mut props = std::collections::BTreeMap::new();
         for p in &self.properties {
             let (k, v) = p.split_once('=').ok_or_else(|| {
                 Error::new(Code::Usage, format!("--property {p:?}: use NAME=JSON"))
             })?;
-            let v = ryuplm::canonical::parse(v)
+            let read = v == "-" || v.starts_with('@');
+            let v = json_text("--property", v, here, &mut stdin)?;
+            // A file's last line ending isn't part of a string value.
+            let v = if read {
+                v.trim_end_matches(['\r', '\n']).to_owned()
+            } else {
+                v
+            };
+            let v = ryuplm::canonical::parse(&v)
                 .or_else(|_| Ok::<_, Error>(serde_json::Value::from(v)))?;
             props.insert(k.to_owned(), v);
         }
@@ -373,7 +471,8 @@ impl FieldArgs {
             .aml
             .as_deref()
             .map(|a| -> Result<Vec<serde_json::Value>> {
-                serde_json::from_str(a)
+                let a = json_text("--aml", a, here, &mut stdin)?;
+                serde_json::from_str(&a)
                     .map_err(|e| Error::new(Code::InvalidJson, format!("--aml: {e}")))
             })
             .transpose()?;
@@ -393,7 +492,9 @@ impl FieldArgs {
 enum ImportCmd {
     /// Propose a mapping for FILE from its header and first rows.
     Guess {
+        /// The source file: CSV, XLSX, JSON, JSON Lines or XML.
         file: PathBuf,
+        /// XLSX: the sheet to read (the first by default).
         #[arg(long)]
         sheet: Option<String>,
         /// One character, or `tab`.
@@ -407,6 +508,11 @@ enum ImportCmd {
         /// instead of the proposed one.
         #[arg(long)]
         records: Option<String>,
+        /// CSV and XLSX: the row the column names are on (from 1), when
+        /// rows above them are a title; guessed when not given. Saved as
+        /// the mapping's reader.header_row.
+        #[arg(long, value_name = "ROW")]
+        header_row: Option<u64>,
         /// Save the proposal as imports/NAME.json.
         #[arg(long, value_name = "NAME")]
         save: Option<String>,
@@ -414,21 +520,30 @@ enum ImportCmd {
     /// What mapping NAME reads from FILE, row by row; every refusal at its
     /// row and column. Writes nothing.
     Check {
+        /// The mapping: imports/<NAME>.json.
         name: String,
+        /// The source file the mapping reads.
         file: PathBuf,
+        /// The most rows each list in the answer shows (100 by default); counts
+        /// are never cut.
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Import FILE through mapping NAME: new keys become items, changed
     /// rows are settled field by field, nothing is ever deleted.
     Run {
+        /// The mapping: imports/<NAME>.json.
         name: String,
+        /// The source file the mapping reads.
         file: PathBuf,
+        /// Answer the same report and write nothing.
         #[arg(long)]
         dry_run: bool,
         /// Settle conflicts: source or catalogue.
         #[arg(long)]
         prefer: Option<String>,
+        /// The most rows each list in the answer shows (100 by default); counts
+        /// are never cut.
         #[arg(long)]
         limit: Option<usize>,
         #[command(flatten)]
@@ -443,9 +558,12 @@ enum NumberCmd {
     /// Reserve the next COUNT numbers of SCHEME (or of the one that
     /// applies) without creating items.
     Next {
+        /// The numbering scheme (the one that applies when left out).
         scheme: Option<String>,
+        /// Take the scheme of this class.
         #[arg(long)]
         class: Option<String>,
+        /// How many numbers, 1 to 100,000.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=100_000))]
         count: u64,
         /// Days each stays reserved, 1 to 365 (30 by default).
@@ -454,13 +572,18 @@ enum NumberCmd {
     },
     /// Reserve numbers typed by hand to this catalogue, all or none.
     Reserve {
+        /// The numbers, as they will be written.
         #[arg(required = true)]
         numbers: Vec<String>,
+        /// Days each stays reserved, 1 to 365 (30 by default).
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=365))]
         days: Option<u64>,
     },
     /// Who holds NUMBER in the organization.
-    Who { number: String },
+    Who {
+        /// The part number.
+        number: String,
+    },
     /// This catalogue's live reservations, 1,000 a page.
     List {
         /// Only the ones you reserved.
@@ -480,10 +603,12 @@ enum BomCmd {
     /// The item's BOM: own lines, then its representations' lines, each
     /// child resolved to an item; --depth follows child items deeper.
     Show {
+        /// The item: its ID or number.
         item: String,
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<L> for the item's release L: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
+        /// Levels of this catalogue's child items to follow (1 by default).
         #[arg(long)]
         depth: Option<usize>,
         /// Each line's unit and extended cost, and the sum per currency.
@@ -500,30 +625,43 @@ enum BomCmd {
     /// What changed in BOMs between two revisions: HEAD and the working
     /// files by default; every item, or ITEM's.
     Diff {
+        /// Only this item's BOM.
         item: Option<String>,
+        /// A Git revision, or label:<L> (the item's release L;
+        /// label:<item>/<L> without ITEM).
         #[arg(long, value_name = "REV")]
         from: Option<String>,
+        /// A Git revision, or label:<L> (the item's release L;
+        /// label:<item>/<L> without ITEM).
         #[arg(long, value_name = "REV")]
         to: Option<String>,
         /// Extended costs and sums before and after.
         #[arg(long)]
         cost: bool,
+        /// Also look for representations under this folder.
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
     /// A new own line: CHILD (an ID, a number, or <catalogue>:<ID>) and
     /// its QUANTITY in the child's unit.
     Add {
+        /// The item: its ID or number.
         item: String,
+        /// The child: an item's ID or number, or <catalogue project ID>:<item
+        /// ID>.
         child: String,
+        /// How many, in the line's unit: a positive decimal such as 4 or 0.5.
         quantity: String,
+        /// The quantity's unit: each, m, m2, m3, kg or l.
         #[arg(long)]
         unit: Option<String>,
         /// The find number a balloon cites.
         #[arg(long)]
         find: Option<String>,
+        /// Reference designators, as written (R1, R2).
         #[arg(long)]
         refdes: Option<String>,
+        /// Free text on the line.
         #[arg(long)]
         notes: Option<String>,
         #[command(flatten)]
@@ -531,20 +669,30 @@ enum BomCmd {
     },
     /// Change an own line; --unset clears unit, find, refdes or notes.
     Edit {
+        /// The item: its ID or number.
         item: String,
+        /// The line's ID: `bom show`'s `line`, not its find number.
         line: String,
+        /// A new child: an item's ID or number, or <catalogue project ID>:<item
+        /// ID>.
         #[arg(long)]
         child: Option<String>,
+        /// A new quantity: a positive decimal.
         #[arg(long)]
         quantity: Option<String>,
+        /// The quantity's unit: each, m, m2, m3, kg or l.
         #[arg(long)]
         unit: Option<String>,
+        /// The find number a balloon cites.
         #[arg(long)]
         find: Option<String>,
+        /// Reference designators, as written (R1, R2).
         #[arg(long)]
         refdes: Option<String>,
+        /// Free text on the line.
         #[arg(long)]
         notes: Option<String>,
+        /// Clear unit, find, refdes or notes (repeat for several).
         #[arg(long)]
         unset: Vec<String>,
         #[command(flatten)]
@@ -552,7 +700,9 @@ enum BomCmd {
     },
     /// Take an own line off the item.
     Remove {
+        /// The item: its ID or number.
         item: String,
+        /// The line's ID: `bom show`'s `line`, not its find number.
         line: String,
         #[command(flatten)]
         expect: Expect,
@@ -561,8 +711,10 @@ enum BomCmd {
 
 #[derive(clap::Args, Clone, Debug, Default)]
 struct EcoArgs {
+    /// The ECO's title, 1 to 200 characters (a new ECO needs one).
     #[arg(long)]
     title: Option<String>,
+    /// The ECO's description.
     #[arg(long)]
     description: Option<String>,
     /// low, medium, high or critical.
@@ -574,6 +726,8 @@ struct EcoArgs {
     /// defect, customer, supplier, regulation, cost, improvement or other.
     #[arg(long)]
     reason_category: Option<String>,
+    /// Why, in free text, under --reason-category (else the reason's
+    /// category so far, or other).
     #[arg(long)]
     reason: Option<String>,
 }
@@ -605,6 +759,7 @@ struct DispArgs {
     /// immediate, date:YYYY-MM-DD, serial:<text> or lot:<text>.
     #[arg(long)]
     effectivity: Option<String>,
+    /// Free text on each part's entry (`eco row` ignores it).
     #[arg(long)]
     notes: Option<String>,
 }
@@ -625,8 +780,11 @@ impl DispArgs {
 enum EcoCmd {
     /// A new ECO, numbered --number N or --next [SCHEME].
     Create {
+        /// The ECO's number (or --next).
         #[arg(long)]
         number: Option<String>,
+        /// Take the next number of SCHEME (or of the ECO scheme there is, else
+        /// the built-in one).
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         next: Option<String>,
         #[command(flatten)]
@@ -636,6 +794,7 @@ enum EcoCmd {
     },
     /// Change its title, description, priority, type or reason (--unset clears one).
     Edit {
+        /// The ECO: its ID or number.
         eco: String,
         #[command(flatten)]
         fields: EcoArgs,
@@ -648,8 +807,12 @@ enum EcoCmd {
     /// Items or documents the ECO affects, or --uncovered: every one the
     /// change leaves uncovered.
     Affect {
+        /// The ECO: its ID or number.
         eco: String,
+        /// Items or documents: IDs or numbers. An item's first entry needs
+        /// --stock, --wip, --field and --effectivity.
         parts: Vec<String>,
+        /// Every part the change leaves uncovered, instead of PARTS.
         #[arg(long, conflicts_with = "parts")]
         uncovered: bool,
         /// With --uncovered: the base (as check --against takes it).
@@ -662,9 +825,13 @@ enum EcoCmd {
     },
     /// One BOM row's own disposition (the key `eco check` shows).
     Row {
+        /// The ECO: its ID or number.
         eco: String,
+        /// The item: its ID or number, already among those the ECO affects.
         item: String,
+        /// The row's key in the item's BOM, as `eco check` shows it.
         row: String,
+        /// Remove the row's override instead.
         #[arg(long)]
         remove: bool,
         #[command(flatten)]
@@ -674,7 +841,9 @@ enum EcoCmd {
     },
     /// Drop parts from what it affects.
     Unaffect {
+        /// The ECO: its ID or number.
         eco: String,
+        /// Items or documents: IDs or numbers (a deleted one by its ID).
         #[arg(required = true)]
         parts: Vec<String>,
         #[command(flatten)]
@@ -682,7 +851,9 @@ enum EcoCmd {
     },
     /// Attach supporting documents.
     Attach {
+        /// The ECO: its ID or number.
         eco: String,
+        /// The documents: IDs or numbers.
         #[arg(required = true)]
         documents: Vec<String>,
         #[command(flatten)]
@@ -690,7 +861,9 @@ enum EcoCmd {
     },
     /// Drop supporting documents.
     Detach {
+        /// The ECO: its ID or number.
         eco: String,
+        /// The documents: IDs or numbers.
         #[arg(required = true)]
         documents: Vec<String>,
         #[command(flatten)]
@@ -698,9 +871,12 @@ enum EcoCmd {
     },
     /// Change requests it closes: #12 or owner/repo#12.
     Closes {
+        /// The ECO: its ID or number.
         eco: String,
+        /// Issues: #<number> or <owner>/<repo>#<number>.
         #[arg(required = true)]
         issues: Vec<String>,
+        /// Take them off instead.
         #[arg(long)]
         remove: bool,
         #[command(flatten)]
@@ -708,13 +884,18 @@ enum EcoCmd {
     },
     /// Record it as rejected or cancelled (or --clear).
     Resolve {
+        /// The ECO: its ID or number.
         eco: String,
+        /// Record it as rejected.
         #[arg(long, conflicts_with_all = ["cancelled", "clear"])]
         rejected: bool,
+        /// Record it as cancelled.
         #[arg(long, conflicts_with = "clear")]
         cancelled: bool,
+        /// Remove its resolution.
         #[arg(long)]
         clear: bool,
+        /// Why: needed with --rejected or --cancelled.
         #[arg(long)]
         text: Option<String>,
         #[command(flatten)]
@@ -722,6 +903,7 @@ enum EcoCmd {
     },
     /// Delete an ECO not yet implemented.
     Remove {
+        /// The ECO: its ID or number.
         eco: String,
         #[command(flatten)]
         expect: Expect,
@@ -731,6 +913,7 @@ enum EcoCmd {
         /// open, implemented, rejected or cancelled.
         #[arg(long)]
         state: Option<String>,
+        /// low, medium, high or critical.
         #[arg(long)]
         priority: Option<String>,
         /// Only ECOs listing this item or document.
@@ -738,20 +921,28 @@ enum EcoCmd {
         item: Option<String>,
     },
     /// One ECO, its state and where it was implemented.
-    Show { eco: String },
+    Show {
+        /// The ECO: its ID or number.
+        eco: String,
+    },
     /// Coverage of the change from the base: --against REV, else the
     /// merge-base with the release branch.
     Check {
+        /// The base: a Git revision, or label:<item>/<L>.
         #[arg(long)]
         against: Option<String>,
+        /// Also look for representations under this folder.
         #[arg(long = "in")]
         within: Vec<String>,
     },
     /// Where what it affects is used.
     Impact {
+        /// The ECO: its ID or number.
         eco: String,
+        /// Also search the catalogues under this folder (else pdm.dependents).
         #[arg(long = "in")]
         within: Vec<String>,
+        /// Don't search the pdm.dependents folders.
         #[arg(long)]
         no_dependents: bool,
     },
@@ -762,10 +953,12 @@ enum ItemCmd {
     /// The ECOs that changed an item, in the order they were implemented,
     /// and those open on it.
     History {
+        /// The item: its ID or number.
         item: String,
     },
     /// A new item, with a number or the next of a scheme.
     Create {
+        /// The item's part number (or --next).
         number: Option<String>,
         /// Take the next number of SCHEME (or of the one that applies): from
         /// the organization's ledger when the catalogue's is on.
@@ -776,14 +969,19 @@ enum ItemCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// One item, by ID, number or previous number: its fields, state and
+    /// faults.
     Show {
+        /// The item: its ID, number or a previous number.
         item: String,
     },
     /// Items, a window at a time: --offset and --limit cut the rows from
     /// the matches, whose number is the answer's `total`.
     List {
+        /// Items with this number, current or previous.
         #[arg(long)]
         number: Option<String>,
+        /// Items of this class.
         #[arg(long)]
         class: Option<String>,
         /// Found in the number, a previous number, the name or description.
@@ -811,15 +1009,21 @@ enum ItemCmd {
         /// unit cost; none last) or compliance (worst first).
         #[arg(long)]
         sort: Option<String>,
+        /// Skip this many matches (0 by default).
         #[arg(long)]
         offset: Option<usize>,
+        /// Show at most this many (all by default).
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Change an item's fields, properties or AML; --unset clears a field.
     Edit {
+        /// The item: its ID or number.
         item: String,
         #[command(flatten)]
         fields: FieldArgs,
+        /// Clear name, description, class, unit, make_buy or aml (repeat for
+        /// several).
         #[arg(long)]
         unset: Vec<String>,
         #[command(flatten)]
@@ -827,14 +1031,19 @@ enum ItemCmd {
     },
     /// A new number; the old one is kept in previous_numbers.
     Renumber {
+        /// The item: its ID or number.
         item: String,
+        /// The new number (or --next).
         number: Option<String>,
+        /// Take the next number of SCHEME (or of the one that applies).
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         next: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
+    /// Delete an item; refused while a BOM line names it.
     Delete {
+        /// The item: its ID or number.
         item: String,
         #[command(flatten)]
         expect: Expect,
@@ -842,16 +1051,23 @@ enum ItemCmd {
     /// Link the item to its ryucad or ryueda representation (one per
     /// product): PROJECT is a project ID or the project's folder.
     Link {
+        /// The item: its ID or number.
         item: String,
+        /// ryucad or ryueda.
         product: String,
+        /// The representation's project ID, or its folder.
         project: String,
+        /// The representation: a ryucad part's ID, or a ryueda design's or
+        /// library component's.
         part: String,
         #[command(flatten)]
         expect: Expect,
     },
     /// Remove the item's link of PRODUCT.
     Unlink {
+        /// The item: its ID or number.
         item: String,
+        /// ryucad or ryueda.
         product: String,
         #[command(flatten)]
         expect: Expect,
@@ -860,11 +1076,13 @@ enum ItemCmd {
 
 #[derive(Args)]
 struct DocArgs {
+    /// The document's title.
     #[arg(long)]
     title: Option<String>,
     /// specification, datasheet, drawing, certificate, procedure or other.
     #[arg(long = "type")]
     doc_type: Option<String>,
+    /// The document's description.
     #[arg(long)]
     description: Option<String>,
     /// The first day it is valid, YYYY-MM-DD.
@@ -893,6 +1111,7 @@ enum DocumentCmd {
     /// A new document: FILE's bytes in Git beside its record, or on the
     /// service (--storage service), or a Google Drive file's (--drive).
     Add {
+        /// The file whose bytes the document holds (or --drive).
         #[arg(required_unless_present = "drive")]
         file: Option<PathBuf>,
         /// A Google Drive file the organization's connection can read,
@@ -903,6 +1122,7 @@ enum DocumentCmd {
         /// absent.
         #[arg(long)]
         storage: Option<String>,
+        /// The document's number (or --next).
         #[arg(long)]
         number: Option<String>,
         /// Take the next number of SCHEME (or of the document scheme there is).
@@ -916,17 +1136,23 @@ enum DocumentCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// One document's record, by ID or number.
     Show {
+        /// The document: its ID or number.
         document: String,
     },
+    /// Documents, by type, number or text.
     List {
+        /// Only documents of this type.
         #[arg(long = "type")]
         doc_type: Option<String>,
+        /// Only documents with this number.
         #[arg(long)]
         number: Option<String>,
         /// Number, title or description containing TEXT (any case).
         #[arg(long)]
         text: Option<String>,
+        /// Show at most this many.
         #[arg(long)]
         limit: Option<usize>,
         /// A Git revision of the catalogue: the working files by default.
@@ -935,17 +1161,23 @@ enum DocumentCmd {
     },
     /// Change the title, type or description; --unset description clears it.
     Edit {
+        /// The document: its ID or number.
         document: String,
         #[command(flatten)]
         fields: DocArgs,
+        /// Clear description.
         #[arg(long)]
         unset: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
+    /// A new number for the document.
     Renumber {
+        /// The document: its ID or number.
         document: String,
+        /// The new number (or --next).
         number: Option<String>,
+        /// Take the next number of SCHEME (or of the document scheme there is).
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         next: Option<String>,
         #[command(flatten)]
@@ -953,8 +1185,11 @@ enum DocumentCmd {
     },
     /// New bytes for the document, from FILE.
     Replace {
+        /// The document: its ID or number.
         document: String,
+        /// The file of the new bytes.
         file: PathBuf,
+        /// The media type, else the one FILE's extension gives.
         #[arg(long)]
         media_type: Option<String>,
         #[command(flatten)]
@@ -962,6 +1197,7 @@ enum DocumentCmd {
     },
     /// Pin each document's Drive file again and take a newer revision.
     Sync {
+        /// The documents: IDs or numbers (or --all).
         documents: Vec<String>,
         /// Every document with a Drive pin.
         #[arg(long)]
@@ -973,10 +1209,13 @@ enum DocumentCmd {
     /// Upload service-stored documents' bytes the service lacks, from
     /// this machine's cache (all of them when none are named).
     Upload {
+        /// The documents: IDs or numbers (every service-stored one when none
+        /// are named).
         documents: Vec<String>,
     },
     /// Move the document's bytes between Git and the service.
     Move {
+        /// The document: its ID or number.
         document: String,
         /// git or service.
         #[arg(long)]
@@ -986,7 +1225,9 @@ enum DocumentCmd {
     },
     /// Remove a document with no releases; --detach takes it off its items too.
     Remove {
+        /// The document: its ID or number.
         document: String,
+        /// Take it off the items that name it too.
         #[arg(long)]
         detach: bool,
         #[command(flatten)]
@@ -994,23 +1235,30 @@ enum DocumentCmd {
     },
     /// Write the document's bytes to --out, checked against its record.
     Get {
+        /// The document: its ID or number.
         document: String,
         /// A Git revision, or label:<L> for an official release.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
+        /// The file to write.
         #[arg(long)]
         out: PathBuf,
     },
     /// Name DOCUMENT (this catalogue's, or <project>:<id>) on each ITEM.
     Attach {
+        /// The document: this catalogue's ID or number, or <project>:<id>.
         document: String,
+        /// The items: IDs or numbers.
         #[arg(required = true)]
         items: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
+    /// Take DOCUMENT off each ITEM.
     Detach {
+        /// The document: this catalogue's ID or number, or <project>:<id>.
         document: String,
+        /// The items: IDs or numbers.
         #[arg(required = true)]
         items: Vec<String>,
         #[command(flatten)]
@@ -1019,31 +1267,46 @@ enum DocumentCmd {
     /// Every item naming DOCUMENT: here, in other catalogues' checkouts,
     /// and in their releases.
     WhereUsed {
+        /// The document: its ID or number.
         document: String,
+        /// Also search the catalogues under this folder (else pdm.dependents).
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
+        /// Don't search the pdm.dependents folders.
         #[arg(long)]
         no_dependents: bool,
+        /// Working files only: no releases.
         #[arg(long)]
         working: bool,
     },
 }
 
-/// Parsed once per run: the size of a variant doesn't matter.
+// Parsed once per run: the size of a variant doesn't matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum SettingsCmd {
+    /// The classes, numbering schemes, declared properties and ledger setting.
     Show,
     /// Set or remove one class, numbering scheme or declared property.
     Edit {
+        /// A class to add or change (with --class-properties), or to --remove.
         #[arg(long)]
         class: Option<String>,
+        /// With --class: the declared properties its items may take,
+        /// comma-separated (left out: every one).
         #[arg(long, value_delimiter = ',')]
         class_properties: Option<Vec<String>>,
+        /// A numbering scheme to add or change (with --pattern,
+        /// --next-template, --scheme-class, --scheme-kind), or to --remove.
         #[arg(long)]
         scheme: Option<String>,
+        /// With --scheme: a regular expression the whole number must match,
+        /// such as MECH-\d{5} (a regex, not a glob: LAMP-M-* means LAMP- then
+        /// any number of M then -).
         #[arg(long)]
         pattern: Option<String>,
+        /// With --scheme: the class whose items it numbers (every item's when
+        /// left out).
         #[arg(long)]
         scheme_class: Option<String>,
         /// With --scheme: what it numbers, item (the default), document or eco.
@@ -1052,19 +1315,33 @@ enum SettingsCmd {
         /// New documents' storage: git (the default) or service.
         #[arg(long)]
         document_storage: Option<String>,
+        /// With --scheme: the number `item create --next` makes: literal text
+        /// with one {seq:N}, the next sequence zero-padded to N digits (1 to
+        /// 12), such as MECH-{seq:5}.
         #[arg(long)]
         next_template: Option<String>,
+        /// A property to declare (with --declaration) or to --remove; ryupdm's
+        /// core properties (number, name, description, material, uom, make_buy,
+        /// amount) are already there and can't be.
         #[arg(long)]
         property: Option<String>,
-        /// The property's declaration, as JSON.
+        /// The property's declaration, as JSON: {"type": "string"}, or text,
+        /// integer, number, boolean, {"type": "enum", "values": [...]},
+        /// {"type": "quantity", "dim": "length"}, with "required": true to
+        /// need it for a release. @FILE reads it from FILE and - from stdin.
         #[arg(long)]
         declaration: Option<String>,
+        /// Remove the --class, --scheme or --property named.
         #[arg(long)]
         remove: bool,
         /// The organization's ledger hands out and holds this catalogue's
         /// numbers: on or off.
         #[arg(long, value_parser = on_off)]
         ledger: Option<bool>,
+        /// The branch whose history makes release records official
+        /// (main by default; init takes the branch checked out).
+        #[arg(long, value_name = "BRANCH")]
+        release_branch: Option<String>,
         /// Whether a change to a released part needs an ECO.
         #[arg(long, value_name = "true|false")]
         eco_required: Option<bool>,
@@ -1081,6 +1358,7 @@ enum SettingsCmd {
         /// tracks; a new one needs --title.
         #[arg(long)]
         regulation: Option<String>,
+        /// With --regulation: its title.
         #[arg(long, requires = "regulation")]
         title: Option<String>,
         /// The classes in scope; empty for every item.
@@ -1118,10 +1396,12 @@ enum ComplianceCmd {
         /// One or more items, then the regulation: `declare A-1 A-2 rohs`.
         #[arg(required = true, num_args = 1..)]
         items: Vec<String>,
+        /// The regulation's key, as ryuplm.json declares it (rohs).
         regulation: String,
         /// compliant, exempt, contains, not_compliant or not_applicable.
         #[arg(long)]
         status: String,
+        /// An exemption claimed, with --status exempt (repeat for several).
         #[arg(long = "exemption")]
         exemptions: Vec<String>,
         /// NAME[,CAS[,FRACTION]]
@@ -1130,12 +1410,17 @@ enum ComplianceCmd {
         /// A document by number or ID, or <project>:<id>.
         #[arg(long = "evidence")]
         evidence: Vec<String>,
+        /// The day the declaration speaks for, YYYY-MM-DD.
         #[arg(long)]
         as_of: Option<String>,
+        /// Where it came from: a supplier's certificate, a test report.
         #[arg(long)]
         source: Option<String>,
+        /// Free text on the declaration.
         #[arg(long)]
         notes: Option<String>,
+        /// Declare on each item's AML entry MANUFACTURER:MPN instead of the
+        /// item itself.
         #[arg(long)]
         aml: Option<String>,
         #[command(flatten)]
@@ -1144,7 +1429,9 @@ enum ComplianceCmd {
     /// ITEM's standing under each regulation (or one), with the paths
     /// behind it, its AML's declarations and its evidence.
     Show {
+        /// The item: its ID or number.
         item: String,
+        /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
         /// A Git revision of the catalogue: the working files by default.
@@ -1153,11 +1440,13 @@ enum ComplianceCmd {
         /// The day evidence is judged at: today (UTC) by default.
         #[arg(long, value_name = "YYYY-MM-DD")]
         as_of: Option<String>,
+        /// Also look for representations and catalogues under this folder.
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
     /// Items by their effective status under each regulation (or one).
     List {
+        /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
         /// compliant, exempt, contains, not_compliant, not_applicable or unknown.
@@ -1172,30 +1461,41 @@ enum ComplianceCmd {
         /// Roll up afresh, not the session's kept rollup.
         #[arg(long)]
         fresh: bool,
+        /// The day evidence is judged at: today (UTC) by default.
         #[arg(long, value_name = "YYYY-MM-DD")]
         as_of: Option<String>,
+        /// The most items listed (1,000 by default); counts are never cut.
         #[arg(long)]
         limit: Option<usize>,
+        /// Also look for representations and catalogues under this folder.
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
     /// Items whose effective status changed between two revisions (HEAD
     /// and the working files by default).
     Diff {
+        /// A Git revision, or label:<item>/<L>: HEAD by default.
         #[arg(long, value_name = "REV")]
         from: Option<String>,
+        /// A Git revision, or label:<item>/<L>: the working files by default.
         #[arg(long, value_name = "REV")]
         to: Option<String>,
+        /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
+        /// Also look for representations and catalogues under this folder.
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
     /// Remove REGULATION's declaration from each ITEM (or its AML entry).
     Clear {
+        /// One or more items, then the regulation: `clear A-1 A-2 rohs`.
         #[arg(required = true, num_args = 1..)]
         items: Vec<String>,
+        /// The regulation's key, as ryuplm.json declares it (rohs).
         regulation: String,
+        /// Clear each item's AML entry MANUFACTURER:MPN instead of the item
+        /// itself.
         #[arg(long)]
         aml: Option<String>,
         #[command(flatten)]
@@ -1207,6 +1507,7 @@ enum ComplianceCmd {
 enum CostCmd {
     /// Record a cost on each ITEM, replacing what was recorded.
     Set {
+        /// The items: IDs or numbers.
         #[arg(required = true, num_args = 1..)]
         items: Vec<String>,
         /// A non-negative decimal: 12.50, 0.0125.
@@ -1218,6 +1519,7 @@ enum CostCmd {
         /// How many of the item's units the amount buys: 1 when not given.
         #[arg(long)]
         per: Option<String>,
+        /// The day the cost speaks for, YYYY-MM-DD.
         #[arg(long, value_name = "YYYY-MM-DD")]
         as_of: Option<String>,
         /// Where it came from: a quote, a standard cost.
@@ -1228,6 +1530,7 @@ enum CostCmd {
     },
     /// Remove each ITEM's recorded cost.
     Clear {
+        /// The items: IDs or numbers.
         #[arg(required = true, num_args = 1..)]
         items: Vec<String>,
         #[command(flatten)]
@@ -1237,29 +1540,50 @@ enum CostCmd {
 
 #[derive(Subcommand)]
 enum ReleaseCmd {
+    /// Propose releases: a release record at the next label for each item
+    /// or document named (or --all) that is ready; commit it to the release
+    /// branch to make it official.
     Propose {
+        /// Items or documents: IDs or numbers. An item's BOM children aren't
+        /// taken with it: name them too, or use --all.
         items: Vec<String>,
+        /// Every item and document in work or modified.
         #[arg(long)]
         all: bool,
+        /// Answer the labels and the problems that would refuse them; write
+        /// nothing.
         #[arg(long)]
         dry_run: bool,
+        /// A note kept in the record.
         #[arg(long)]
         note: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
+    /// Make an item's latest official release obsolete (a record beside
+    /// it).
     Obsolete {
+        /// The item: its ID or number.
         item: String,
+        /// The release to make obsolete: the item's latest official label.
         label: String,
+        /// A note kept in the record.
         #[arg(long)]
         note: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
+    /// Release records with their states: every item's and document's, or
+    /// ITEM's.
     List {
+        /// Only this item's or document's.
         item: Option<String>,
     },
+    /// Release findings: records that don't read, proposals gone stale,
+    /// official releases changed, tags missing or moved (`sync` makes them).
     Check,
+    /// Make or move the ryupdm/…/<label> tag of every official release (local
+    /// tags; nothing is pushed).
     Sync,
 }
 
@@ -1267,6 +1591,7 @@ enum ReleaseCmd {
 enum GitCmd {
     /// Register ryuplm's merge driver, textconv and hook with Git.
     Install {
+        /// Register in your global Git config, not this repository's.
         #[arg(long)]
         global: bool,
     },
@@ -1275,12 +1600,19 @@ enum GitCmd {
     /// hosted service).
     Attributes,
     /// Git's textconv: a file's lines (stdout, not JSON).
-    Textconv { path: PathBuf },
+    Textconv {
+        /// The file Git hands over.
+        path: PathBuf,
+    },
     /// Git's merge driver: %O %A %B %P.
     MergeDriver {
+        /// %O: the common ancestor's version.
         base: PathBuf,
+        /// %A: ours, written over with the result.
         ours: PathBuf,
+        /// %B: theirs.
         theirs: PathBuf,
+        /// %P: the file's path in the repository.
         path: Option<String>,
     },
 }
@@ -1289,19 +1621,27 @@ enum GitCmd {
 enum ReviewCmd {
     /// The pull request's checks and threads (the branch's own pull
     /// request unless named).
-    Status { pr: Option<u64> },
+    Status {
+        /// The pull request's number (the branch's own when left out).
+        pr: Option<u64>,
+    },
     /// Its comment threads; --open for those not resolved.
     Threads {
+        /// The pull request's number (the branch's own when left out).
         pr: Option<u64>,
+        /// Only threads not resolved.
         #[arg(long)]
         open: bool,
     },
     /// Start a thread pinned to a reference (item/<id>, or
     /// item/<id>/line/<line>).
     Comment {
+        /// item/<id> or item/<id>/line/<line>.
         #[arg(value_name = "REF")]
         reference: String,
+        /// The comment.
         text: String,
+        /// The pull request's number (the branch's own when left out).
         #[arg(long)]
         pr: Option<u64>,
         /// The commit the reference was read at (the pull request's head
@@ -1310,17 +1650,34 @@ enum ReviewCmd {
         commit: Option<String>,
     },
     /// Reply in a thread.
-    Reply { thread: String, text: String },
+    Reply {
+        /// The thread's ID, from `review threads`.
+        thread: String,
+        /// The reply.
+        text: String,
+    },
     /// Resolve a thread.
-    Resolve { thread: String },
+    Resolve {
+        /// The thread's ID, from `review threads`.
+        thread: String,
+    },
     /// Reopen a thread.
-    Reopen { thread: String },
+    Reopen {
+        /// The thread's ID, from `review threads`.
+        thread: String,
+    },
     /// Merge the base into the pull request's head with ryuplm's driver
     /// (Merge in), when GitHub's line merge conflicts and ryuplm's doesn't.
-    Update { pr: Option<u64> },
+    Update {
+        /// The pull request's number (the branch's own when left out).
+        pr: Option<u64>,
+    },
     /// What the release records the pull request proposes still need,
     /// and what blocks them.
-    Approvals { pr: Option<u64> },
+    Approvals {
+        /// The pull request's number (the branch's own when left out).
+        pr: Option<u64>,
+    },
     /// An ECO as the service has it, or a pull request's ECOs: their
     /// rules, approvals, who is still needed and what blocks them.
     Eco {
@@ -1334,8 +1691,10 @@ enum ReviewCmd {
         /// draft, approved, implemented, rejected or cancelled.
         #[arg(long)]
         state: Option<String>,
+        /// low, medium, high or critical.
         #[arg(long)]
         priority: Option<String>,
+        /// The whole organization's, not just this repository's.
         #[arg(long)]
         org: bool,
     },
@@ -1343,6 +1702,7 @@ enum ReviewCmd {
     /// catalogue's approvals.self allows it. Everyone else approves with
     /// GitHub's own review.
     Approve {
+        /// The pull request's number (the branch's own when left out).
         pr: Option<u64>,
         /// As the proposer (required: other approvals are GitHub reviews).
         #[arg(long = "self")]
@@ -1354,6 +1714,8 @@ enum ReviewCmd {
 enum MergeCmd {
     /// What a merge in progress left unresolved; `--hook` for Git's hook.
     Status {
+        /// As Git's hook: exit 1 and say what to settle on stderr, instead of
+        /// JSON.
         #[arg(long)]
         hook: bool,
     },
@@ -1367,11 +1729,34 @@ enum DaemonCmd {
         #[arg(long)]
         idle_timeout: Option<u64>,
     },
+    /// Whether the catalogue's daemon runs, and what it serves.
     Status,
+    /// Stop the catalogue's daemon.
     Stop {
         /// Every ryuplm daemon of this user.
         #[arg(long)]
         all: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// A preference's value, or every one's.
+    Get {
+        /// The preference: daemon.poll_ms, pdm.dependents, review.url, or a
+        /// window's (ui.theme and the rest `config get` lists).
+        key: Option<String>,
+    },
+    /// Set a preference; set to its default, it is removed. A daemon reads
+    /// daemon.poll_ms when it starts.
+    Set {
+        /// The preference: daemon.poll_ms, pdm.dependents, review.url, or a
+        /// window's (ui.theme and the rest `config get` lists).
+        key: String,
+        /// JSON, or else a string: 250, '["../boards"]',
+        /// https://review.example.com. pdm.dependents' folders are made
+        /// absolute from here. @FILE reads it from FILE and - from stdin.
+        value: String,
     },
 }
 
@@ -1398,6 +1783,34 @@ fn today_or(asked: &Option<String>) -> String {
         .unwrap_or_else(|| ryuplm::day::today().as_str().to_owned())
 }
 
+/// A JSON-valued flag's text (#1193): `@FILE` reads FILE, from where the
+/// CLI runs; `-` reads stdin, for one flag a command; anything else is the
+/// text itself. A file or stdin is decoded as the import reader decodes
+/// text: a byte order mark's encoding (UTF-16 as Windows PowerShell 5.1's
+/// `>` writes it), else UTF-8, else Windows-1252.
+fn json_text(flag: &str, given: &str, here: &Path, stdin: &mut bool) -> Result<String> {
+    let bytes = if given == "-" {
+        if std::mem::replace(stdin, true) {
+            return Err(Error::new(
+                Code::Usage,
+                format!("{flag} -: only one flag of a command can read stdin"),
+            ));
+        }
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut b)
+            .map_err(|e| Error::io(Path::new("-"), &e))?;
+        b
+    } else if let Some(file) = given.strip_prefix('@') {
+        let p = here.join(file);
+        std::fs::read(&p).map_err(|e| Error::io(&p, &e))?
+    } else {
+        return Ok(given.to_owned());
+    };
+    use ryuplm::import::text;
+    text::decode(&bytes, text::sniff(&bytes))
+        .map_err(|r| Error::new(Code::InvalidJson, format!("{flag} {given}: {}", r.message)))
+}
+
 fn on_off(s: &str) -> core::result::Result<bool, String> {
     match s {
         "on" | "true" => Ok(true),
@@ -1421,6 +1834,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         }) => (
             root()?,
@@ -1430,6 +1844,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 delimiter: delimiter.clone(),
                 encoding: encoding.clone(),
                 records: records.clone(),
+                header_row: *header_row,
                 save: save.clone(),
             },
         ),
@@ -1806,7 +2221,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         }) => (
             root()?,
             Request::ItemCreate {
-                fields: fields.fields()?,
+                fields: fields.fields(here)?,
                 number: number.clone(),
                 next: next.clone(),
                 expected_revision: exp(expect),
@@ -1854,7 +2269,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             root()?,
             Request::ItemEdit {
                 item: item.clone(),
-                fields: fields.fields()?,
+                fields: fields.fields(here)?,
                 unset: unset.clone(),
                 expected_revision: exp(expect),
             },
@@ -2062,11 +2477,15 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             revising,
             compliance_warn_days,
             currency,
+            release_branch,
             expect,
         }) => {
+            let mut stdin = false;
             let declaration = declaration
                 .as_deref()
-                .map(ryuplm::canonical::parse)
+                .map(|d| -> Result<Value> {
+                    ryuplm::canonical::parse(&json_text("--declaration", d, here, &mut stdin)?)
+                })
                 .transpose()?;
             let approvals = if *no_approvals {
                 Some(Value::Bool(false))
@@ -2105,6 +2524,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         regulation_revising: *revising,
                         compliance_warn_days: *compliance_warn_days,
                         currency: currency.clone(),
+                        release_branch: release_branch.clone(),
                     },
                     expected_revision: exp(expect),
                 },
@@ -2426,14 +2846,15 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 name: None,
             },
         ),
-        // Version, Init, Watch, Daemon, Git, Merge, Review, Number and
-        // where-used --org are not requests.
+        // Version, Init, Watch, Daemon, Config, Git, Merge, Review, Number
+        // and where-used --org are not requests.
         Command::Version
         | Command::Open { .. }
         | Command::Errors { .. }
         | Command::Init { .. }
         | Command::Watch { .. }
         | Command::Daemon(_)
+        | Command::Config(_)
         | Command::Git(_)
         | Command::Merge(_)
         | Command::Review(_)
@@ -2500,6 +2921,25 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             "schema": ryuplm::OUTPUT_SCHEMA,
             "lines": ryuplm::drivers::LINES,
         })),
+        // This machine's preferences file, under its lock: never through a
+        // daemon or the log, and no catalogue needed.
+        Command::Config(ConfigCmd::Get { key }) => ryuplm::preferences::get(key.as_deref()),
+        Command::Config(ConfigCmd::Set { key, value }) => {
+            let value = json_text("value", value, &here, &mut false)?;
+            let mut v: Value =
+                serde_json::from_str(&value).unwrap_or_else(|_| Value::String(value.clone()));
+            // Folders the daemon reads, absolute: it runs elsewhere.
+            if key == "pdm.dependents"
+                && let Some(dirs) = v.as_array().and_then(|a| {
+                    a.iter()
+                        .map(|d| d.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                })
+            {
+                v = json!(absolute(&here, &dirs));
+            }
+            ryuplm::preferences::set(key, v)
+        }
         Command::Git(GitCmd::Textconv { .. } | GitCmd::MergeDriver { .. })
         | Command::Merge(MergeCmd::Status { hook: true }) => unreachable!("answered in main"),
         Command::Merge(MergeCmd::Status { hook: false }) => {
@@ -2907,4 +3347,107 @@ fn finish(outcome: Result<Value>, warnings: Vec<String>, pretty: bool) -> ExitCo
         s.expect("JSON values always serialize")
     );
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// `ryuplm` and every command under it, depth first, by path.
+    fn commands() -> Vec<(String, clap::Command)> {
+        fn walk(c: &clap::Command, path: String, out: &mut Vec<(String, clap::Command)>) {
+            out.push((path.clone(), c.clone()));
+            for s in c.get_subcommands() {
+                walk(s, format!("{path} {}", s.get_name()), out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&Cli::command(), "ryuplm".to_owned(), &mut out);
+        out
+    }
+
+    /// The summary `ryuplm … --help` gives the command at `path`.
+    fn about(path: &str) -> String {
+        commands()
+            .into_iter()
+            .find(|(p, _)| p == path)
+            .unwrap_or_else(|| panic!("no command {path}"))
+            .1
+            .get_about()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_cli_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    /// #1080: an agent told only `ryuplm --help` finds every command, and
+    /// each command's help says what every argument is.
+    #[test]
+    fn every_command_and_argument_says_what_it_is() {
+        let mut bare = Vec::new();
+        for (path, c) in commands() {
+            if c.get_about()
+                .is_none_or(|a| a.to_string().trim().is_empty())
+            {
+                bare.push(path.clone());
+            }
+            for a in c.get_arguments().filter(|a| !a.is_hide_set()) {
+                if a.get_help().is_none_or(|h| h.to_string().trim().is_empty()) {
+                    bare.push(format!("{path} <{}>", a.get_id()));
+                }
+            }
+        }
+        assert!(bare.is_empty(), "no help: {bare:#?}");
+    }
+
+    /// #1080: no code comment as a summary, and import names every format.
+    #[test]
+    fn summaries_say_what_the_command_does() {
+        let settings = about("ryuplm settings");
+        assert!(!settings.contains("Parsed once"), "{settings}");
+        assert!(settings.contains("numbering schemes"), "{settings}");
+        let import = about("ryuplm import");
+        for f in ["CSV", "XLSX", "JSON", "JSON Lines", "XML"] {
+            assert!(import.contains(f), "{f}: {import}");
+        }
+    }
+
+    /// #1166: a flattened group's doc comment becomes the summary of any
+    /// command without its own (`item edit` read "The revision a write is
+    /// guarded by…"), so the groups have none, and each command its own.
+    #[test]
+    fn no_command_borrows_a_groups_summary() {
+        for (name, g) in [
+            (
+                "Expect",
+                <Expect as clap::Args>::augment_args(clap::Command::new("g")),
+            ),
+            (
+                "FieldArgs",
+                <FieldArgs as clap::Args>::augment_args(clap::Command::new("g")),
+            ),
+            (
+                "DocArgs",
+                <DocArgs as clap::Args>::augment_args(clap::Command::new("g")),
+            ),
+        ] {
+            assert!(g.get_about().is_none(), "{name}: {:?}", g.get_about());
+        }
+        for (path, words) in [
+            ("ryuplm item edit", "Change"),
+            ("ryuplm item delete", "Delete"),
+            ("ryuplm release propose", "Propose"),
+            ("ryuplm release obsolete", "obsolete"),
+        ] {
+            let a = about(path);
+            assert!(
+                a.contains(words) && !a.contains("guarded by"),
+                "{path}: {a}"
+            );
+        }
+    }
 }
