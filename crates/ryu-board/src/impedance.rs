@@ -92,6 +92,66 @@ pub fn microstrip(w: f64, h: f64, t: f64, er: f64) -> Line {
     }
 }
 
+/// K(k)/K(k′), the ratio of complete elliptic integrals of the first
+/// kind with k′ = √(1 − k²): Hilberg, "From Approximations to Exact
+/// Relations for Characteristic Impedances", IEEE MTT-17, 1969
+/// (relative error under 8·10⁻⁶). `1 − √k′` is formed without
+/// cancellation for small k.
+pub fn kratio(k: f64) -> f64 {
+    let kp = sqrt((1.0 - k) * (1.0 + k));
+    if k <= core::f64::consts::FRAC_1_SQRT_2 {
+        let skp = sqrt(kp);
+        let one_minus = (k * k / (1.0 + kp)) / (1.0 + skp);
+        PI / ln(2.0 * (1.0 + skp) / one_minus)
+    } else {
+        let sk = sqrt(k);
+        let one_minus = (kp * kp / (1.0 + k)) / (1.0 + sk);
+        ln(2.0 * (1.0 + sk) / one_minus) / PI
+    }
+}
+
+/// Wheeler, "Transmission-Line Properties of a Strip Line Between
+/// Parallel Planes", IEEE MTT-26, 1978, eq. (5)-(6): how much wider a
+/// strip of thickness `t` acts than a zero-thickness one, between plates
+/// `b` apart. Stated for t/b ≤ 0.25.
+pub fn wheeler_dw(w: f64, b: f64, t: f64) -> f64 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let x = t / b;
+    let m = 6.0 / (3.0 + 2.0 * x / (1.0 - x));
+    let p = x / (2.0 - x);
+    let q = 0.0796 * x / (w / b + 1.1 * x);
+    (b - t) * (x / PI) * (1.0 - 0.5 * ln(p * p + pow(q, m)))
+}
+
+/// A stripline of width `w`, copper `t` thick, centred between planes
+/// `b` apart (b includes t), in `er`: Cohn, "Characteristic Impedance of
+/// the Shielded-Strip Transmission Line", IRE MTT-2, 1954, exact for
+/// zero thickness (Z0 = 30π/√εr · K(k)/K(k′), k = sech(πw/2b)), with the
+/// strip widened by Wheeler's Δw (1978) for its thickness.
+pub fn stripline(w: f64, b: f64, t: f64, er: f64) -> Line {
+    let we = w + wheeler_dw(w, b, t);
+    let k = 1.0 / cosh(PI * we / (2.0 * b));
+    Line {
+        z0: 30.0 * PI / sqrt(er) * kratio(k),
+        eeff: er,
+    }
+}
+
+/// An offset stripline: `h1` of dielectric below the strip and `h2`
+/// above. Wadell, Transmission Line Design Handbook (Artech House,
+/// 1991), §3.6: the parallel combination of the two symmetric striplines
+/// whose planes are 2·h1 + t and 2·h2 + t apart.
+pub fn offset_stripline(w: f64, h1: f64, h2: f64, t: f64, er: f64) -> Line {
+    let a = stripline(w, 2.0 * h1 + t, t, er).z0;
+    let b = stripline(w, 2.0 * h2 + t, t, er).z0;
+    Line {
+        z0: 2.0 * a * b / (a + b),
+        eeff: er,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +200,41 @@ mod tests {
         let thin = microstrip(200_000.0, 210_400.0, 0.0, 4.4).z0;
         let thick = microstrip(200_000.0, 210_400.0, 35_000.0, 4.4).z0;
         assert!(thick < thin, "{thick} < {thin}");
+    }
+
+    /// Pozar (4th ed.), Example 3.5: a 50 Ω stripline with b = 0.32 cm
+    /// and εr = 2.20 has W = 0.266 cm.
+    #[test]
+    fn pozars_fifty_ohm_stripline() {
+        near(stripline(0.266, 0.32, 0.0, 2.20).z0, 50.0, 5e-3);
+    }
+
+    /// Hilberg's ratio against the complete elliptic integrals at k = 0.5
+    /// (K = 1.685750354812596, K' = K(√0.75) = 2.156515647499643,
+    /// Abramowitz and Stegun table 17.1); and K(k)/K(k') · K(k')/K(k) = 1.
+    #[test]
+    fn hilbergs_ratio() {
+        near(kratio(0.5), 1.685_750_354_812_596 / 2.156_515_647_499_643, 1e-5);
+        near(kratio(0.9) * kratio(sqrt(1.0 - 0.81)), 1.0, 1e-5);
+    }
+
+    /// Cohn's exact zero-thickness form at w/b = 1 in air, and Wheeler's
+    /// closed form (1978) for it, 65.2066 Ω: within 0.5 %.
+    #[test]
+    fn cohn_and_wheeler_agree() {
+        let c = stripline(1.0, 1.0, 0.0, 1.0).z0;
+        near(c, 65.39887, 1e-5);
+        near(c, 65.2066, 5e-3);
+    }
+
+    #[test]
+    fn a_centred_offset_stripline_is_the_symmetric_one() {
+        let s = stripline(150_000.0, 500_000.0, 15_200.0, 4.4).z0;
+        let h = (500_000.0 - 15_200.0) / 2.0;
+        let o = offset_stripline(150_000.0, h, h, 15_200.0, 4.4).z0;
+        near(o, s, 1e-12);
+        let nearer = offset_stripline(150_000.0, h / 2.0, h, 15_200.0, 4.4).z0;
+        assert!(nearer < s, "nearer one plane is lower: {nearer} < {s}");
     }
 
 }
