@@ -7,6 +7,7 @@
 //! crate depends on no kernel and no product.
 
 pub mod geom;
+pub mod impedance;
 pub mod model;
 pub mod render;
 pub mod shape;
