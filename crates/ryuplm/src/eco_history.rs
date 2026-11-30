@@ -17,6 +17,9 @@ pub struct Arrival {
     pub commit: String,
     /// Its place on the chain: 0 is the tip, larger is older.
     pub position: usize,
+    /// The arrival commit's committer day, UTC (`YYYY-MM-DD`): what an
+    /// item's History shows.
+    pub date: String,
     /// Release and obsolete records that became official in that commit:
     /// `[{part, label, kind}]`.
     pub releases: Vec<Value>,
@@ -101,6 +104,7 @@ pub fn read(
             Arrival {
                 commit: at.0.to_string(),
                 position: at.1,
+                date: String::new(),
                 releases: Vec::new(),
             },
         );
@@ -158,6 +162,26 @@ pub fn read(
             .get(a.commit.as_str())
             .cloned()
             .unwrap_or_default();
+    }
+    // Each arrival's day, one commit read per arrival commit.
+    let mut days: BTreeMap<String, String> = BTreeMap::new();
+    for a in h.arrived.values_mut() {
+        if let Some(d) = days.get(&a.commit) {
+            a.date = d.clone();
+            continue;
+        }
+        let oid = gix::ObjectId::from_hex(a.commit.as_bytes()).map_err(git_error)?;
+        let secs = g
+            .find_commit(oid)
+            .map_err(git_error)?
+            .time()
+            .map_err(git_error)?
+            .seconds;
+        let d = crate::day::Day::from_unix_days(secs.div_euclid(86_400))
+            .as_str()
+            .to_owned();
+        days.insert(a.commit.clone(), d.clone());
+        a.date = d;
     }
     Ok(h)
 }
@@ -379,6 +403,22 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
+        // It lists an item, so the item's history names it.
+        crate::items::create(&mut s, Default::default(), Some("A-1".into()), None, None).unwrap();
+        crate::ecos::affect(
+            &mut s,
+            &id,
+            &["A-1".into()],
+            &crate::ecos::Dispositions {
+                stock: Some("use_as_is".into()),
+                wip: Some("rework".into()),
+                field: Some("use_as_is".into()),
+                effectivity: Some("immediate".into()),
+                notes: None,
+            },
+            None,
+        )
+        .unwrap();
         let id = Id::parse(&id, "eco").unwrap();
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-q", "-m", "an ECO"]);
@@ -402,6 +442,25 @@ mod tests {
             "the merge commit, on main's first-parent chain"
         );
         assert_eq!(a.position, 0);
+        // Its day is its arrival commit's committer day, UTC.
+        let secs: i64 = String::from_utf8(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["show", "-s", "--format=%ct", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+        assert_eq!(
+            a.date,
+            crate::day::Day::from_unix_days(secs.div_euclid(86_400)).as_str()
+        );
+        let h = crate::items::history(&mut s, "A-1").unwrap();
+        assert_eq!(h["implemented"][0]["date"], a.date.as_str());
         // Later commits don't move it.
         std::fs::write(root.join("x.txt"), "x").unwrap();
         git(&root, &["add", "-A"]);
@@ -467,6 +526,7 @@ mod tests {
             Arrival {
                 commit: "e".repeat(40),
                 position: 1,
+                date: String::new(),
                 releases: vec![],
             },
         );

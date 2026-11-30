@@ -243,7 +243,9 @@ fn state_in(h: &crate::eco_history::History, e: &Eco, id: &Id) -> Value {
         return json!({"state": r.status.as_str()});
     }
     match h.arrived.get(id) {
-        Some(a) => json!({"state": "implemented", "commit": a.commit, "releases": a.releases}),
+        Some(a) => {
+            json!({"state": "implemented", "commit": a.commit, "date": a.date, "releases": a.releases})
+        }
         None => json!({"state": "open"}),
     }
 }
@@ -265,7 +267,7 @@ pub(crate) fn shown(session: &mut Session, id: &Id) -> Value {
         "path": crate::ids::eco_path(id),
         "revision": session.eco_revision(id),
         "state": st["state"],
-        "implemented": st.get("commit").map(|_| json!({"commit": st["commit"], "releases": st["releases"]})),
+        "implemented": st.get("commit").map(|_| json!({"commit": st["commit"], "date": st["date"], "releases": st["releases"]})),
     })
 }
 
