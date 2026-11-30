@@ -12,7 +12,7 @@ use crate::core::link::{Daemon, Event, Link, Wake};
 use crate::core::lists::{self, Entry, Findings, Instruction, Properties, Subject};
 use crate::core::merge::{Batch, Merge, Revisions};
 use crate::core::nav::Navigator;
-use crate::core::people::{People, SheetView};
+use crate::core::people::{BoardView, People, SheetView};
 use crate::core::product::Eda;
 use crate::core::scene::{P, Scene};
 use ryu_app::canvas::Camera;
@@ -137,15 +137,51 @@ impl Sent {
         me: &str,
         follow_shows: bool,
     ) -> bool {
-        if now.block.is_none() || now.sheet.is_none() || before == Some(now) {
+        let shows = now.board.is_some() || (now.block.is_some() && now.sheet.is_some());
+        if !shows || before == Some(now) {
             return false;
         }
         if now.shown_by.as_deref() == Some(me) {
-            let place =
-                |v: &SheetView| (v.block.clone(), v.sheet.clone(), v.layer.clone(), v.camera);
-            return !self.views.iter().any(|s| place(s) == place(now));
+            let here = Place::of(now);
+            return !self.views.iter().any(|s| Place::of(s) == here);
         }
         follow_shows
+    }
+}
+
+/// Where a view looks, as [`Sent::adopts`] compares an echo with what
+/// the window sent: a sheet, or a board (whose sheet the session keeps
+/// but doesn't show).
+#[derive(Debug, PartialEq)]
+enum Place<'a> {
+    Sheet {
+        block: &'a Option<String>,
+        sheet: &'a Option<String>,
+        layer: &'a Option<String>,
+        camera: Option<([i64; 2], i64)>,
+    },
+    Board {
+        id: &'a str,
+        side: BoardSide,
+        camera: Option<([i64; 2], i64)>,
+    },
+}
+
+impl Place<'_> {
+    fn of(v: &SheetView) -> Place<'_> {
+        match &v.board {
+            Some(b) => Place::Board {
+                id: &b.id,
+                side: b.side,
+                camera: b.camera,
+            },
+            None => Place::Sheet {
+                block: &v.block,
+                sheet: &v.sheet,
+                layer: &v.layer,
+                camera: v.camera,
+            },
+        }
     }
 }
 
@@ -293,6 +329,9 @@ pub struct Window {
     /// A board was opened: the app opens the Board tile
     /// ([`Window::take_open_board`]).
     open_board: bool,
+    /// The Board tile is the centre's active tab: the view sent is the
+    /// board's ([`Window::board_active`]).
+    board_active: bool,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -401,6 +440,7 @@ impl Window {
             frame_refs: Vec::new(),
             board: None,
             open_board: false,
+            board_active: false,
             #[cfg(test)]
             test: None,
         }
@@ -495,7 +535,23 @@ impl Window {
     pub fn flip_board(&mut self) {
         if let Some(b) = self.board.as_mut() {
             b.side = b.side.flipped();
+            self.view.due();
         }
+    }
+
+    /// Whether the Board tile is the centre's active tab, as the app
+    /// finds it each frame: the view sent with `view.set` is then the
+    /// board's, else the sheet's (which clears the session's board).
+    pub fn board_active(&mut self, on: bool) {
+        if self.board_active != on {
+            self.board_active = on;
+            self.view.due();
+        }
+    }
+
+    /// The view the Board tile changed (its side or layers): it is sent.
+    pub fn board_view_changed(&mut self) {
+        self.view.due();
     }
 
     /// `B` flips the board's side over the Board tile, or when no sheet
@@ -900,6 +956,16 @@ impl Window {
     pub fn moved(&mut self, cam: Camera) {
         if self.camera != Some(cam) {
             self.camera = Some(cam);
+            self.view.due();
+        }
+    }
+
+    /// The Board tile moved its camera.
+    pub fn board_moved(&mut self, cam: Camera) {
+        if let Some(b) = self.board.as_mut()
+            && b.camera != Some(cam)
+        {
+            b.camera = Some(cam);
             self.view.due();
         }
     }
@@ -1440,9 +1506,24 @@ impl Window {
         }
     }
 
-    /// Takes `v`'s sheet and camera; `frame` frames its camera's box as
-    /// the show framed it.
+    /// Takes `v`'s sheet and camera, and its board when it shows one:
+    /// that board, side and camera, the Board tile opened.
     fn adopt(&mut self, v: &SheetView) {
+        if let Some(b) = &v.board {
+            if self.board.as_ref().is_none_or(|s| s.id != b.id) {
+                self.show_board(&b.id);
+            }
+            if let Some(s) = self.board.as_mut() {
+                s.side = b.side;
+                if let Some(c) = b.camera {
+                    s.camera = Some(from_nm(c));
+                }
+            }
+            self.open_board = true;
+            self.board_active = true;
+        } else if v.block.is_some() {
+            self.board_active = false;
+        }
         if v.block.is_none() {
             return;
         }
@@ -1501,21 +1582,30 @@ impl Window {
         if self.view.ready(now) && self.following.is_none() {
             let v = self.view_now();
             let mut p = json!({});
-            for (k, x) in [
-                ("design", &v.design),
-                ("block", &v.block),
-                ("sheet", &v.sheet),
-                ("layer", &v.layer),
-            ] {
-                if let Some(x) = x {
-                    p[k] = json!(x);
+            if let Some(b) = &v.board {
+                p["board"] = json!({"id": b.id, "side": b.side.name(), "layers": b.layers});
+                if let Some((centre, zoom)) = b.camera {
+                    p["board"]["camera"] = json!({"centre_nm": centre, "zoom_nm_per_pt": zoom});
                 }
+                self.sent.set(v);
+                self.send(req("view.set", p), Why::Quiet);
+            } else {
+                for (k, x) in [
+                    ("design", &v.design),
+                    ("block", &v.block),
+                    ("sheet", &v.sheet),
+                    ("layer", &v.layer),
+                ] {
+                    if let Some(x) = x {
+                        p[k] = json!(x);
+                    }
+                }
+                if let Some(c) = &self.camera {
+                    p["camera"] = to_nm(c);
+                }
+                self.sent.set(v);
+                self.send(req("view.set", p), Why::Quiet);
             }
-            if let Some(c) = &self.camera {
-                p["camera"] = to_nm(c);
-            }
-            self.sent.set(v);
-            self.send(req("view.set", p), Why::Quiet);
         }
         let flash = self.flash.due().then_some(Duration::from_millis(33));
         let compare = self.blink.of.as_ref().map(|_| COMPARE_EVERY);
@@ -1533,23 +1623,43 @@ impl Window {
     }
 
     fn view_now(&self) -> SheetView {
+        let nm = |c: &Camera| {
+            let v = to_nm(c);
+            (
+                [
+                    v["centre_nm"][0].as_i64().unwrap_or(0),
+                    v["centre_nm"][1].as_i64().unwrap_or(0),
+                ],
+                v["zoom_nm_per_pt"].as_i64().unwrap_or(1),
+            )
+        };
+        let board = self
+            .board
+            .as_ref()
+            .filter(|_| self.board_active)
+            .map(|b| BoardView {
+                id: b.id.clone(),
+                side: b.side,
+                layers: match &b.scene {
+                    Some(sc) if !b.layers.is_preset() => b
+                        .layers
+                        .visible(sc, b.side)
+                        .into_iter()
+                        .map(|l| l.name.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                camera: b.camera.as_ref().map(nm),
+            });
         SheetView {
             design: self.shown.design.clone(),
             block: self.shown.block.clone(),
             sheet: self.shown.sheet.clone(),
             layer: self.shown.layer.clone(),
-            camera: self.camera.as_ref().map(|c| {
-                let v = to_nm(c);
-                (
-                    [
-                        v["centre_nm"][0].as_i64().unwrap_or(0),
-                        v["centre_nm"][1].as_i64().unwrap_or(0),
-                    ],
-                    v["zoom_nm_per_pt"].as_i64().unwrap_or(1),
-                )
-            }),
+            camera: self.camera.as_ref().map(nm),
             shown_by: Some(self.me().to_owned()),
             compare: self.blink.of.clone(),
+            board,
         }
     }
 
@@ -1685,13 +1795,20 @@ pub(crate) mod tests {
         /// A window on a detached link (no daemon), as the human `me`,
         /// having asked everything a window asks when it opens.
         pub fn for_test() -> Window {
-            let (link, jobs, aside) = Link::detached("me");
+            Window::for_test_as("me")
+        }
+
+        /// [`Window::for_test`] as the participant `me`, showing others'
+        /// shows (`ui.follow_shows` on, whatever the prefs file says).
+        pub fn for_test_as(me: &str) -> Window {
+            let (link, jobs, aside) = Link::detached(me);
             let daemon = Daemon {
                 exe: PathBuf::new(),
                 version: <ryueda::Eda as ryu_session::Serve>::version(),
             };
             let wake: Wake = std::sync::Arc::new(|| {});
-            let mut w = Window::with_link(Path::new("."), &daemon, "me", wake, false, link);
+            let mut w = Window::with_link(Path::new("."), &daemon, me, wake, false, link);
+            w.follow_shows = true;
             w.test = Some(Line {
                 queues: [jobs, aside],
                 all: Vec::new(),
@@ -1726,6 +1843,27 @@ pub(crate) mod tests {
                 .unwrap_or_else(|| panic!("the window has no {method} waiting"));
             let why = self.pending.remove(&ticket).expect("pending");
             self.answered(why, Ok(v));
+        }
+
+        /// The daemon's notification `method` with `params`.
+        pub fn note_for_test(&mut self, method: &str, params: Value) {
+            self.noted(method, &params);
+        }
+
+        /// The Board tile moved its camera to `centre` (nm) at `zoom`
+        /// nm a point.
+        pub fn board_moved_for_test(&mut self, centre: [i64; 2], zoom: i64) {
+            self.board_moved(from_nm((centre, zoom)));
+        }
+
+        /// Ticks as a frame would, well after the last, and says what
+        /// that sent.
+        pub fn tick_for_test(&mut self) -> Vec<Asked> {
+            self.sent_for_test();
+            self.view.reset();
+            self.select.reset();
+            self.tick(Instant::now());
+            self.sent_for_test()
         }
 
         /// Answers the newest unanswered `board.scene` with `v` and the
@@ -2108,5 +2246,104 @@ pub(crate) mod tests {
             w.sent_for_test().last().unwrap().params,
             json!({"board": "b", "planes": "binary"})
         );
+    }
+
+    /// A `participant.changed` for the human `id`, whose view is `view`.
+    fn participant(id: &str, view: Value) -> Value {
+        let mut p =
+            json!({"id": id, "kind": "human", "name": id, "selection": [], "highlights": []});
+        for (k, v) in view.as_object().into_iter().flatten() {
+            p[k] = v.clone();
+        }
+        json!({"participant": p})
+    }
+
+    #[test]
+    fn a_shown_board_is_adopted_and_an_echo_of_its_own_isnt() {
+        let mut w = Window::for_test_as("me");
+        w.note_for_test(
+            "participant.changed",
+            participant(
+                "me",
+                json!({"board": {"id": "b", "side": "top",
+                "camera": {"centre_nm": [1, 2], "zoom_nm_per_pt": 50_000}}, "shown_by": "agent"}),
+            ),
+        );
+        assert_eq!(w.board.as_ref().unwrap().id, "b");
+        assert!(w.take_open_board());
+        // The window pans, sends its view, and hears it back: not adopted again.
+        w.board_moved_for_test([5, 5], 60_000);
+        let sent = w.tick_for_test();
+        assert!(
+            sent.iter()
+                .any(|r| r.method == "view.set" && r.params["board"]["id"] == "b")
+        );
+        w.note_for_test(
+            "participant.changed",
+            participant(
+                "me",
+                json!({"board": {"id": "b", "side": "top",
+                "camera": {"centre_nm": [5, 5], "zoom_nm_per_pt": 60_000}}, "shown_by": "me"}),
+            ),
+        );
+        assert!(!w.take_open_board(), "its own echo");
+    }
+
+    #[test]
+    fn following_adopts_the_board_and_the_sheet_sends_clear_it() {
+        let mut w = Window::for_test_as("me");
+        w.follow_shows = false;
+        let agent = json!({"block": "top", "sheet": "s1", "board": {"id": "b", "side": "bottom",
+            "camera": {"centre_nm": [7, 8], "zoom_nm_per_pt": 40_000}}, "shown_by": "agent"});
+        let mut a = participant("agent", agent);
+        a["participant"]["kind"] = json!("agent");
+        w.note_for_test("participant.changed", a);
+        assert!(w.board.is_none(), "not followed, not shown to me");
+        w.follow(Some("agent".into()));
+        let b = w.board.as_ref().unwrap();
+        assert_eq!((b.id.as_str(), b.side), ("b", BoardSide::Bottom));
+        assert_eq!(b.camera, Some(from_nm(([7, 8], 40_000))));
+        assert!(w.take_open_board());
+        assert_eq!(w.shown.sheet.as_deref(), Some("s1"));
+        // Unfollowed, the person picks the Sheet tab: the sheet goes,
+        // which clears the session's board.
+        w.follow(None);
+        w.board_active(false);
+        let sent = w.tick_for_test();
+        let set = sent.iter().find(|r| r.method == "view.set").unwrap();
+        assert!(set.params.get("board").is_none() && set.params["sheet"] == "s1");
+        // And the Board tab again: the board goes.
+        w.board_active(true);
+        let sent = w.tick_for_test();
+        let set = sent.iter().find(|r| r.method == "view.set").unwrap();
+        assert_eq!(set.params["board"]["side"], "bottom");
+        assert_eq!(
+            set.params["board"]["camera"],
+            json!({"centre_nm": [7, 8], "zoom_nm_per_pt": 40_000})
+        );
+        assert!(
+            Request::from_rpc("view.set", Some(set.params.clone())).is_ok(),
+            "{}",
+            set.params
+        );
+    }
+
+    #[test]
+    fn a_board_place_s_echo_is_never_adopted_but_another_side_is() {
+        let board = |side, by: &str| SheetView {
+            board: Some(crate::core::people::BoardView {
+                id: "b".into(),
+                side,
+                camera: Some(([0, 0], 100)),
+                ..Default::default()
+            }),
+            shown_by: Some(by.into()),
+            ..Default::default()
+        };
+        let mut sent = Sent::default();
+        sent.set(board(BoardSide::Top, "me"));
+        assert!(!sent.adopts(None, &board(BoardSide::Top, "me"), "me", true));
+        assert!(sent.adopts(None, &board(BoardSide::Bottom, "me"), "me", false));
+        assert!(sent.adopts(None, &board(BoardSide::Top, "agent"), "me", true));
     }
 }

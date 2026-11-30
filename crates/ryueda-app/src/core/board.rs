@@ -158,6 +158,11 @@ impl Layers {
         }
     }
 
+    /// Whether these are the preset's layers, none hidden or added.
+    pub fn is_preset(&self) -> bool {
+        self.hidden.is_empty() && self.added.is_empty()
+    }
+
     /// Another preset, without the last one's hidden or added layers.
     pub fn choose(&mut self, p: Preset) {
         *self = Layers::preset(p);

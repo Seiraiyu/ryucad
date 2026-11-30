@@ -455,7 +455,13 @@ impl App {
         let focused = ctx.input(|i| i.focused);
         let regained = focused && !self.focused;
         self.focused = focused;
+        // The Board tile is the centre's active tab when it shows and the
+        // Sheet doesn't: the view sent is then the board's.
+        let active = self.tree.active_tiles();
+        let shows = |id| shell::find(&self.tree, id).is_some_and(|t| active.contains(&t));
+        let board_active = shows("board") && !shows("canvas");
         if let Some(w) = self.opened_mut() {
+            w.board_active(board_active);
             if regained {
                 w.focused();
             }

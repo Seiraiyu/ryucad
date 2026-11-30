@@ -73,6 +73,14 @@ fn strip(ui: &mut egui::Ui, b: &mut BoardShown) {
 }
 
 pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: &mut Kept) {
+    // What `view.set` sends of the board: sent again when this frame
+    // moves it.
+    let view = |w: &Window| {
+        w.board
+            .as_ref()
+            .map(|b| (b.id.clone(), b.side, b.layers.clone(), b.camera))
+    };
+    let before = view(w);
     if let Some(b) = w.board.as_mut() {
         strip(ui, b);
     }
@@ -193,6 +201,9 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     }
     if let Some((reference, add)) = clicked {
         w.pick(reference, add);
+    }
+    if view(w) != before {
+        w.board_view_changed();
     }
     let Some(b) = w.board.as_ref() else {
         return;
