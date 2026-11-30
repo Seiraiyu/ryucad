@@ -127,6 +127,7 @@ footprint.authored.lint 446e3b6f00ce554fa35726df0575181f
 footprint.authored.svg 48f29687e0c495373c0597dc2d1bf2c9
 generated.erc 78239ee711bef7fca90a828cc74caab3
 generated.netlist 5320f73be71d1afe60130384cd00fcea
+impedance.grid c2a6124cf497a1a0f2d50c7054615d3a
 kicad.library 9acdf4c928678cfba0ea7435e1848d06
 merge.breakout.clashes 62c1ecb50166ce5cebf422481a3c91b0
 merge.breakout.clashes.files 41151161eead7118410be1521513b6e2

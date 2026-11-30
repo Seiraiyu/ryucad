@@ -679,4 +679,23 @@ mod tests {
         assert_eq!(mohm(50.0004), 50_000);
         assert_eq!(mohm(50.0006), 50_001);
     }
+
+    /// JLC's impedance calculator for JLC04161H-7628's outer layer, read
+    /// by the coxswain from <URL> on <DATE>: <QUOTE>. Within 3 % (design
+    /// 1036).
+    #[test]
+    #[ignore = "waits for the coxswain's JLC figure"]
+    fn jlcs_calculator_agrees_within_three_percent() {
+        let jlc_ohms: f64 = f64::NAN; // <the figure>
+        let (_, z) = Geometry::Microstrip {
+            h: 210_400.0,
+            t: 35_000.0,
+            er: 4.4,
+        }
+        .single(200_000.0);
+        assert!(
+            (z - jlc_ohms).abs() <= jlc_ohms * 0.03,
+            "{z} against JLC's {jlc_ohms}"
+        );
+    }
 }

@@ -1140,6 +1140,57 @@ fn routes(golden: &mut Golden, at: &Path) {
         .insert("board.route.copper-top.gbr".into(), gerber);
 }
 
+/// `ryu_board::impedance` on a fixed grid of inputs, bit for bit (design
+/// 1036, ryueda 8.C).
+fn impedance_grid(golden: &mut Golden) {
+    use ryu_board::impedance::*;
+    let ms = Geometry::Microstrip {
+        h: 210_400.0,
+        t: 35_000.0,
+        er: 4.4,
+    };
+    let mut rows = Vec::new();
+    for w in [50_000.0, 100_000.0, 200_000.0, 400_000.0, 800_000.0] {
+        for (name, g) in [
+            ("ms", ms),
+            (
+                "sl",
+                Geometry::Stripline {
+                    h1: 210_400.0,
+                    h2: 210_400.0,
+                    t: 15_200.0,
+                    er: 4.4,
+                },
+            ),
+            (
+                "osl",
+                Geometry::Stripline {
+                    h1: 210_400.0,
+                    h2: 1_065_000.0,
+                    t: 15_200.0,
+                    er: 4.517,
+                },
+            ),
+        ] {
+            let (m, z) = g.single(w);
+            let (dm, dz) = g.diff(w, 150_000.0);
+            rows.push(serde_json::json!({
+                "g": name, "w": w, "model": m.name(), "z": format!("{:016x}", z.to_bits()),
+                "diff_model": dm.name(), "diff": format!("{:016x}", dz.to_bits()),
+            }));
+        }
+    }
+    let solved = serde_json::json!({
+        "w50": format!("{:?}", solve_width(&ms, 50_000, 90_000)),
+        "pair90": format!("{:?}", solve_pair_width(&ms, 90_000, 150_000, 90_000)),
+        "gap90": format!("{:?}", solve_pair_gap(&ms, 90_000, 200_000, 90_000)),
+    });
+    golden.json(
+        "impedance.grid",
+        &serde_json::json!({"rows": rows, "solved": solved}),
+    );
+}
+
 /// What makes the breakout's board four layers: the stackup, and a track
 /// on `in1` between two of its ground vias.
 const FOUR: &[&[&str]] = &[
@@ -1442,6 +1493,7 @@ fn netlists_and_erc_are_bit_exact() {
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
     routes(&mut golden, &dir.path().join("routes"));
+    impedance_grid(&mut golden);
     footprint_section(&mut golden, &dir.path().join("footprints"));
     golden.finish();
 }
