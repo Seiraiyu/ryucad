@@ -32,8 +32,11 @@ permissions:
 
 jobs:
   bars:
-    runs-on: ${{ inputs.runner }}
+    runs-on: windows-latest
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     env:
       CRATE: ${{ inputs.crate }}
       TEST: ${{ inputs.test }}
@@ -50,12 +53,13 @@ jobs:
           fi
           rustup toolchain install
       - name: Build
-        run: cargo test -p "$CRATE" --release --test "$TEST" --no-run
+        run: cargo test -p ryuplm --release --test bar --no-run && cargo test -p ryu-doc --no-run
+      - name: ryu-doc
+        run: cargo test -p ryu-doc
       - name: Bars
         run: |
-          lscpu | grep 'Model name' || true
-          nproc
+          powershell -NoProfile -Command "Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, OnAccessProtectionEnabled | Format-List"
           for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime)"
-            env "$BARS=1" cargo test -p "$CRATE" --release --test "$TEST" -- --nocapture --test-threads=1 || echo "== run $k FAILED"
+            echo "== run $k"
+            cargo test -p ryuplm --release --test bar -- --nocapture --test-threads=1 2>&1 | grep -E 'bar |over|test result|FAILED' || echo "== run $k FAILED"
           done
