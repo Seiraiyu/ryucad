@@ -95,7 +95,7 @@ fn world(seed: u64) -> W {
     let pads = (0..3)
         .map(|k| {
             let x = (r() % 16_000_000) as i64 + 2_000_000;
-            let y = if r() % 2 == 0 { 4_500_000 } else { -4_500_000 };
+            let y = if r().is_multiple_of(2) { 4_500_000 } else { -4_500_000 };
             Item {
                 key: 100 + k,
                 net: Some(20),
