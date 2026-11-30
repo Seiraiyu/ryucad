@@ -33,6 +33,11 @@ pub struct Row {
     /// Its effective status under each regulation, in the catalogue's
     /// order (design 1028).
     pub compliance: Vec<crate::compliance::Status>,
+    /// The cost as written, when recorded (design 1028).
+    pub cost: Option<serde_json::Value>,
+    /// Its unit cost: currency, amount ÷ per, and whether that rounded;
+    /// `None` without a cost or a currency.
+    pub unit_cost: Option<(String, crate::decimal::Dec, bool)>,
     /// What `--text` searches, lower-cased: the number, previous numbers,
     /// name and description, each on its own line.
     pub hay: String,
@@ -44,10 +49,11 @@ pub enum Sort {
     Number,
     Name,
     Class,
+    Cost,
 }
 
 impl Sort {
-    pub const NAMES: [&'static str; 4] = ["id", "number", "name", "class"];
+    pub const NAMES: [&'static str; 5] = ["id", "number", "name", "class", "cost"];
 
     pub fn parse(s: &str) -> Option<Sort> {
         Some(match s {
@@ -55,6 +61,7 @@ impl Sort {
             "number" => Sort::Number,
             "name" => Sort::Name,
             "class" => Sort::Class,
+            "cost" => Sort::Cost,
             _ => return None,
         })
     }
@@ -90,12 +97,31 @@ impl Listing {
             return Arc::clone(o);
         }
         let mut ix: Vec<u32> = (0..self.rows.len() as u32).collect();
+        if sort == Sort::Cost {
+            // By currency, then unit cost; items without one last; ties
+            // in ID order (the sort is stable over rows in ID order).
+            ix.sort_by(|a, b| {
+                match (
+                    &self.rows[*a as usize].unit_cost,
+                    &self.rows[*b as usize].unit_cost,
+                ) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (Some((c1, d1, _)), Some((c2, d2, _))) => c1.cmp(c2).then_with(|| d1.cmp(d2)),
+                }
+            });
+            let o = Arc::new(ix);
+            self.orders.insert(sort, Arc::clone(&o));
+            return o;
+        }
         let key = |r: &Row| -> (bool, String, String) {
             let k: Option<&str> = match sort {
                 Sort::Id => Some(""),
                 Sort::Number => Some(&r.number),
                 Sort::Name => r.name.as_deref(),
                 Sort::Class => r.class.as_deref(),
+                Sort::Cost => unreachable!("sorted above"),
             };
             match k {
                 Some(s) => (false, s.to_lowercase(), s.to_owned()),
@@ -181,6 +207,12 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
                             .collect()
                     })
                     .unwrap_or_default(),
+                cost: i.cost.as_ref().map(crate::cost::Cost::to_json),
+                unit_cost: i.cost.as_ref().and_then(|c| {
+                    let cur = c.currency_in(session.catalogue())?.to_owned();
+                    let (u, r) = c.unit();
+                    Some((cur, u, r))
+                }),
                 hay,
             }
         })

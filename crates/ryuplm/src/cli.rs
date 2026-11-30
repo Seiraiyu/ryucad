@@ -312,7 +312,7 @@ enum ViewCmd {
         /// An import mapping's name.
         #[arg(long)]
         source: Option<String>,
-        /// id, number, name or class.
+        /// id, number, name, class or cost.
         #[arg(long)]
         sort: Option<String>,
     },
@@ -790,7 +790,8 @@ enum ItemCmd {
         /// Also count every item by class, state, findings and import.
         #[arg(long)]
         counts: bool,
-        /// id (the default), number, name or class.
+        /// id (the default), number, name, class or cost (by currency, then
+        /// unit cost; none last).
         #[arg(long)]
         sort: Option<String>,
         #[arg(long)]

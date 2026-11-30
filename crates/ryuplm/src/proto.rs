@@ -98,7 +98,8 @@ pub enum Request {
         /// in the same pass (the window's Navigator).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         counts: bool,
-        /// `id` (the default), `number`, `name` or `class`.
+        /// `id` (the default), `number`, `name`, `class` or `cost` (by
+        /// currency, then unit cost; none last).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sort: Option<String>,
         /// Rows skipped before the first returned.
