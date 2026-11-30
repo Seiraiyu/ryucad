@@ -580,3 +580,62 @@ eco_implemented_changed exit 1 "ECO implemented changed"
   eco str The ECO at fault.
   tip str The release branch's tip, which holds it.
   deleted bool Whether it was deleted rather than changed.
+
+eco_unapproved exit 1 "ECO unapproved"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  key str The key that signed it.
+  approvers arr Who approved, by login.
+  missing arr Each rule not met, with how many more it needed.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_invalid exit 1 "ECO attestation invalid"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  clause str Why it doesn't hold.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_missing exit 1 "ECO attestation missing"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str The tag looked for.
+  official str The commit at which it arrived on the release branch.
+  fetch str The command that fetches ryupdm's tags.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_revoked exit 1 "ECO attestation revoked"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  key str The revoked key.
+  revoked str The day it was revoked.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_unknown exit 1 "ECO attestation unknown"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  key str The key that signed it.
+  format num Its format.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+review_eco_not_author exit 1 "Review ECO not author"
+  status num The HTTP status the service answered.
+  service_code str The service's own code.
+  service any The service's details.
+
+review_self_not_allowed exit 1 "Review self not allowed"
+  status num The HTTP status the service answered.
+  service_code str The service's own code.
+  service any The service's details.
