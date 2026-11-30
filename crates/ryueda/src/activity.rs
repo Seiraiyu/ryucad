@@ -43,9 +43,14 @@ impl ryu_session::activity::Project for Undone<'_> {
 }
 
 /// Deletes the file at `path`, and the folders under `root` that leaves
-/// empty: undoing a block's creation takes its folder too.
+/// empty: undoing a block's creation takes its folder too. The removal is
+/// noted for the daemon's watch, which must see its own deletes whatever
+/// file events say: FSEvents can hand the watch's marker over before a
+/// file's event (#263), and undo's reload then missed the file it just
+/// removed (#1225).
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
     std::fs::remove_file(path).map_err(|e| crate::error::Error::io(path, &e))?;
+    ryu_doc::source::note_written(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
@@ -76,6 +81,21 @@ pub fn undo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daemon's watch takes its own deletes from the notes, not from
+    /// file events that may come after its marker's (#1225).
+    #[test]
+    fn removing_a_file_notes_it_for_the_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let comp = root.join("releases/r1/A.json");
+        std::fs::create_dir_all(comp.parent().unwrap()).unwrap();
+        std::fs::write(&comp, "{}").unwrap();
+        ryu_doc::source::note_writes();
+        remove_file(&root, &comp).unwrap();
+        let noted = ryu_doc::source::take_written(std::slice::from_ref(&root));
+        assert!(noted.contains(&comp), "{noted:?}");
+    }
 
     #[test]
     fn removing_a_file_takes_the_folders_it_empties() {

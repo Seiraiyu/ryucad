@@ -946,7 +946,12 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         let app = p.run.with_file_name("fake-app");
         fs::write(
             &app,
-            format!("#!/bin/sh\necho \"$1\" > '{}'\n", said.display()),
+            // Written aside and renamed in, so a reader never sees it empty:
+            // `>` creates the file before echo fills it (#1227).
+            format!(
+                "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+                said.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
