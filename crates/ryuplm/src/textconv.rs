@@ -21,6 +21,13 @@ pub fn textconv(bytes: &[u8]) -> Vec<u8> {
     if kind == crate::item::KIND {
         keyed(&mut v);
         revision_lines(&mut v);
+        // A cost is one line (design 1028).
+        if let Some(c) = v
+            .get("cost")
+            .and_then(|c| crate::cost::Cost::from_json(c, "/cost").ok())
+        {
+            v["cost"] = Value::String(c.line());
+        }
     } else if kind == crate::eco::KIND {
         eco_keyed(&mut v);
     }
@@ -246,6 +253,19 @@ fn flatten(at: &str, v: &Value, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn a_cost_is_one_line() {
+        let v = json!({"format": 2, "kind": "ryuplm.item", "number": "A-1",
+            "cost": crate::cost::tests::quoted()});
+        let out =
+            String::from_utf8(super::textconv(crate::canonical::to_string(&v).as_bytes())).unwrap();
+        assert!(
+            out.contains("cost = 12.50 USD per 100 (2026-11-01, Quote Q-2291)\n"),
+            "{out}"
+        );
+        assert!(!out.contains("cost.amount"), "{out}");
+    }
 
     #[test]
     fn a_declaration_has_a_line_per_field() {

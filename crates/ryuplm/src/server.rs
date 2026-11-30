@@ -53,6 +53,9 @@ fn info(session: &Session) -> Value {
         "root": session.root(),
         "project": c.manifest.project,
         "default_unit": c.manifest.default_unit,
+        // The catalogue's currency (design 1028), or null: the window shows
+        // its Cost column for one.
+        "currency": c.manifest.cost.currency,
         "classes": c.manifest.classes.keys().collect::<Vec<_>>(),
         "items": c.items.len(),
         "documents": c.documents.len(),
@@ -525,18 +528,30 @@ fn dispatch(
             rev,
             depth,
             within,
-        } => crate::bom::show(session, &item, rev.as_deref(), depth, &within)?,
+            cost,
+            rolled,
+        } => crate::bom::show(
+            session,
+            &item,
+            rev.as_deref(),
+            depth,
+            &within,
+            cost || rolled,
+            rolled,
+        )?,
         Request::BomDiff {
             item,
             from,
             to,
             within,
+            cost,
         } => crate::bom_diff::diff(
             session,
             item.as_deref(),
             from.as_deref(),
             to.as_deref(),
             &within,
+            cost,
         )?,
         Request::BomWhereUsed {
             item,
@@ -694,6 +709,30 @@ fn dispatch(
             aml.as_deref(),
             expected_revision.as_deref(),
         )?,
+        Request::CostSet {
+            items,
+            amount,
+            currency,
+            per,
+            as_of,
+            source,
+            expected_revision,
+        } => crate::costing::set(
+            session,
+            &items,
+            &crate::costing::SetCost {
+                amount,
+                currency,
+                per,
+                as_of,
+                source,
+            },
+            expected_revision.as_deref(),
+        )?,
+        Request::CostClear {
+            items,
+            expected_revision,
+        } => crate::costing::clear(session, &items, expected_revision.as_deref())?,
         Request::Check {
             within,
             against,
@@ -984,6 +1023,7 @@ pub(crate) mod tests {
         assert_eq!(v["items"], 0);
         assert_eq!(v["revision"].as_str().unwrap().len(), 32);
         assert_eq!(v["default_unit"], "mm");
+        assert_eq!(v["currency"], serde_json::Value::Null, "no currency set");
         assert_eq!(v["schema"], 1);
     }
 

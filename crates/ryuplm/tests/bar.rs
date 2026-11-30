@@ -1206,3 +1206,66 @@ fn compliance_of_a_hundred_thousand_items() {
         "the bar measures a watched session: {w}"
     );
 }
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: the bars time a release build"
+)]
+fn a_rolled_bom_of_ten_thousand_lines() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("tree");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    ryuplm::server::init(&root, None).unwrap();
+    let init = ryuplm::catalogue::Manifest::read(&std::fs::read(root.join("ryuplm.json")).unwrap())
+        .unwrap();
+    for (p, b) in ryuplm::testing::cost_tree("bar") {
+        let b = if p == ryuplm::catalogue::MANIFEST {
+            let mut m = ryuplm::catalogue::Manifest::read(&b).unwrap();
+            m.project = init.project.clone();
+            m.to_text().into_bytes()
+        } else {
+            b
+        };
+        let at = root.join(&p);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, b).unwrap();
+    }
+    // A daemon's session: watched, as the daemon's are (ryucad 34.A).
+    let marks = tempfile::tempdir().unwrap();
+    let mut slot = Some(
+        ryuplm::session::Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m")),
+    );
+    let ask_tree = || Request::BomGet {
+        item: "T-0".into(),
+        rev: None,
+        depth: None,
+        within: vec![],
+        cost: true,
+        rolled: true,
+    };
+    let cold = ask(&mut slot, &root, ask_tree());
+    assert_eq!(cold["rolled"], true);
+    assert_eq!(
+        cold["sum"]["currencies"].as_object().unwrap().len(),
+        2,
+        "{}",
+        cold["sum"]
+    );
+    let t = Instant::now();
+    let warm = ask(&mut slot, &root, ask_tree());
+    within(
+        "bom show --cost --rolled of 10,010 lines over ten levels, warm",
+        t.elapsed(),
+        Duration::from_millis(200),
+    );
+    assert_eq!(warm["sum"], cold["sum"]);
+    let w = slot.as_ref().unwrap().watch_status().unwrap();
+    assert_eq!(
+        w["watching"], true,
+        "the bar measures a watched session: {w}"
+    );
+}

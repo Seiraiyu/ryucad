@@ -123,6 +123,12 @@ pub fn catalogue(name: &str, n: usize) -> PathBuf {
     write(name, ryuplm::testing::catalogue("app", n))
 }
 
+/// `ryuplm::testing::compliance_costs`' `n` items as a committed
+/// catalogue: regulations, declarations, certificates and costs.
+pub fn priced(name: &str, n: usize) -> PathBuf {
+    write(name, ryuplm::testing::compliance_costs("app", n).0)
+}
+
 fn newest(dir: &Path) -> SystemTime {
     let mut t = SystemTime::UNIX_EPOCH;
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {

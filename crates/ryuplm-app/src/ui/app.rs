@@ -45,8 +45,15 @@ pub fn tile_of(command: &str) -> Option<&'static str> {
 }
 
 impl App {
-    /// The window on the catalogue in or above `dir`.
+    /// The window on the catalogue in or above `dir`, as the person at
+    /// the keyboard ([`whoami`]).
     pub fn open(ctx: &egui::Context, dir: &Path, daemon: &Daemon) -> App {
+        App::open_as(ctx, dir, daemon, &whoami())
+    }
+
+    /// [`App::open`] as the human `name`: the snapshots pin it, so no
+    /// login name is drawn into them.
+    pub fn open_as(ctx: &egui::Context, dir: &Path, daemon: &Daemon, name: &str) -> App {
         ryu_app::fonts::install(ctx);
         let look = (prefs::look(), prefs::contrast());
         style::apply(ctx, look.0, look.1);
@@ -57,11 +64,10 @@ impl App {
         });
         let c = ctx.clone();
         let wake = Arc::new(move || c.request_repaint());
-        let screen =
-            match find_root(dir).and_then(|root| Window::open(&root, daemon, &whoami(), wake)) {
-                Ok(w) => Screen::Opened(Box::new(w)),
-                Err(e) => Screen::Failed(e),
-            };
+        let screen = match find_root(dir).and_then(|root| Window::open(&root, daemon, name, wake)) {
+            Ok(w) => Screen::Opened(Box::new(w)),
+            Err(e) => Screen::Failed(e),
+        };
         let read = SPEC.read(&prefs::get("ui.layout"));
         App {
             screen,

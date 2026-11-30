@@ -466,6 +466,7 @@ class Code(str, Enum):
     COMPLIANCE_EVIDENCE_EXPIRED = "compliance_evidence_expired"
     COMPLIANCE_EVIDENCE_EXPIRING = "compliance_evidence_expiring"
     COMPLIANCE_EVIDENCE_MISSING = "compliance_evidence_missing"
+    COST_CURRENCY_MISSING = "cost_currency_missing"
 
 
 #: Each code's exit class.
@@ -925,4 +926,5 @@ EXIT: dict[Code, int] = {
     Code.COMPLIANCE_EVIDENCE_EXPIRED: 1,
     Code.COMPLIANCE_EVIDENCE_EXPIRING: 1,
     Code.COMPLIANCE_EVIDENCE_MISSING: 1,
+    Code.COST_CURRENCY_MISSING: 1,
 }

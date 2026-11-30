@@ -14,7 +14,9 @@
 //! that reads writes canonically and reads back, and a clean merge of
 //! three readable ECOs reads; a seeded compliance catalogue with any
 //! item is judged and rolled up, and a declaration or day that reads
-//! reads back.
+//! reads back; a cost or currency that reads reads back; decimals
+//! multiply, add and divide as num-bigint's integers do; and a seeded
+//! cost catalogue with any item is costed, rolled.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -23,7 +25,7 @@ use std::collections::BTreeMap;
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, rest)) = data.split_first() else { return };
     let id = ryuplm::id::Id::parse("k3v9q2m8x4c1p", "item").unwrap();
-    match mode % 20 {
+    match mode % 23 {
         0 => {
             if let Ok(item) = ryuplm::item::Item::read(&id, rest) {
                 let text = item.to_text();
@@ -249,7 +251,7 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
         }
-        _ => {
+        19 => {
             // A declaration and a day from any bytes: one that reads writes
             // back the same.
             if let Ok(v) = std::str::from_utf8(rest).map(ryuplm::canonical::parse) {
@@ -265,5 +267,68 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(ryuplm::day::Day::from_unix_days(d.unix_days()), d);
             }
         }
+        20 => {
+            // A cost and a manifest's cost settings from any bytes: one that
+            // reads writes back the same.
+            if let Ok(v) = std::str::from_utf8(rest).map(ryuplm::canonical::parse)
+                && let Ok(v) = v
+            {
+                if let Ok(c) = ryuplm::cost::Cost::from_json(&v, "/cost") {
+                    assert_eq!(ryuplm::cost::Cost::from_json(&c.to_json(), "/cost").unwrap(), c);
+                    let _ = c.unit();
+                    let _ = c.line();
+                }
+                if let Ok(s) = ryuplm::cost::Settings::from_json(&v) {
+                    assert_eq!(ryuplm::cost::Settings::from_json(&s.to_json()).unwrap(), s);
+                }
+            }
+        }
+        21 => {
+            // Two decimals from the bytes, split at the first 0xff: their
+            // product and sum against num-bigint's integers, digit for
+            // digit; a quotient that says it is exact is.
+            use num_bigint::BigUint;
+            let Some(at) = rest.iter().position(|b| *b == 0xff) else { return };
+            let (Ok(a), Ok(b)) = (std::str::from_utf8(&rest[..at]), std::str::from_utf8(&rest[at + 1..])) else { return };
+            let (Some(da), Some(db)) = (ryuplm::decimal::Dec::parse(a), ryuplm::decimal::Dec::parse(b)) else { return };
+            let int = |s: &str| -> (BigUint, u32) {
+                let (i, f) = s.split_once('.').unwrap_or((s, ""));
+                (format!("{i}{f}").parse().unwrap(), f.len() as u32)
+            };
+            let ten = |k: u32| BigUint::from(10u32).pow(k);
+            // `n / 10^scale` printed as `Dec` prints it.
+            let shown = |n: &BigUint, scale: u32| -> String {
+                let d = n.to_string();
+                let s = scale as usize;
+                let d = if d.len() <= s { format!("{}{d}", "0".repeat(s + 1 - d.len())) } else { d };
+                let (i, f) = d.split_at(d.len() - s);
+                let f = f.trim_end_matches('0');
+                if f.is_empty() { i.to_owned() } else { format!("{i}.{f}") }
+            };
+            let ((ia, sa), (ib, sb)) = (int(a), int(b));
+            assert_eq!(da.mul(&db).to_string(), shown(&(&ia * &ib), sa + sb), "{a} × {b}");
+            let s = sa.max(sb);
+            assert_eq!(da.add(&db).to_string(), shown(&(&ia * ten(s - sa) + &ib * ten(s - sb)), s), "{a} + {b}");
+            if let Some((q, rounded)) = da.div_round(&db, ryuplm::decimal::PLACES)
+                && !rounded
+            {
+                assert_eq!(q.mul(&db), da, "{a} ÷ {b} is exact");
+            }
+        }
+        22 => {
+            // A seeded cost catalogue with these bytes as one item: judged
+            // and costed, rolled, without panicking.
+            let (mut f, mut reps) = ryuplm::testing::costs("fuzz", 24);
+            f.insert(ryuplm::ids::item_path(&id), rest.to_vec());
+            if let Ok(c) = ryuplm::load::Catalogue::load(&f) {
+                let _ = ryuplm::judge::all(&f, &c, &Default::default());
+                let w = ryuplm::rollup::World::alone(&c);
+                let mut walk = ryuplm::costing::Walk::new(&w, true);
+                for k in c.items.keys() {
+                    let _ = walk.bom(&(c.manifest.project.clone(), k.clone()), &mut reps, &ryuplm::reps::At::Working);
+                }
+            }
+        }
+        _ => unreachable!("mode % 23"),
     }
 });

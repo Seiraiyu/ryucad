@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{agent, catalogue, cli, daemon, gpu, one_at_a_time};
+use common::{agent, catalogue, cli, daemon, gpu, one_at_a_time, priced};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -554,4 +554,252 @@ fn a_bom_that_loops_opens_without_end() {
     }
     let c_title = bom(&h).unwrap()[0].title();
     assert!(h.query_by_label(&format!("Lines of {c_title}")).is_none());
+}
+
+#[test]
+fn the_compliance_navigator_filters_items() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("navigator-compliance", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    h.state_mut().opened_mut().unwrap().set_today("2026-06-15");
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| !ryuplm_app::core::window::regulations(&w.counts).is_empty())
+    });
+    h.step();
+    let n = {
+        let w = h.state().opened().unwrap();
+        ryuplm_app::core::window::statuses(&w.counts, "rohs")
+            .into_iter()
+            .find(|(s, _)| s == "unknown")
+            .expect("the seed leaves some rohs unknown")
+            .1
+    };
+    h.get_by_label(&format!("rohs unknown ({n})")).click();
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| {
+            w.rows.filter.compliance.as_deref() == Some("rohs:unknown")
+                && w.rows.current()
+                && w.rows.total == Some(n)
+        })
+    });
+    // The list's filter reached the daemon's view, as every filter does.
+    let me = h.state().opened().unwrap().me().to_owned();
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.step();
+        let p = agent(&root, "participant.list", json!({}));
+        if p["participants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["id"] == me.as_str() && p["list"]["compliance"] == "rohs:unknown")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the view never carried the filter: {p}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_compliance_finding_s_show_selects_its_item() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("finding-compliance", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    h.state_mut().opened_mut().unwrap().set_today("2026-06-15");
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "findings");
+    let ours = |f: &ryuplm_app::core::lists::Finding| {
+        f.code.starts_with("compliance_") && f.reference().is_some()
+    };
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.findings.value.as_ref())
+            .is_some_and(|f| f.iter().any(ours))
+    });
+    h.step();
+    let findings = h.state().opened().unwrap().findings.value.clone().unwrap();
+    // Every finding has its Show, enabled or not: the k-th is this one's.
+    let k = findings.iter().position(ours).unwrap();
+    let want = findings[k].reference().unwrap();
+    // Far down the list (the seed's other findings sort first): scrolled
+    // to, then clicked.
+    h.query_all_by_label("Show").nth(k).unwrap().scroll_to_me();
+    for _ in 0..4 {
+        h.step();
+    }
+    h.query_all_by_label("Show").nth(k).unwrap().click();
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| w.selection == [want.clone()])
+    });
+}
+
+#[test]
+fn the_bom_tab_sums_its_costs() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("bom-costs", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "bom");
+    // An item whose BOM is priced, as an agent finds it.
+    let rows = agent(&root, "item.list", json!({"limit": 200}));
+    let parent = rows["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .find(|id| {
+            agent(
+                &root,
+                "bom.get",
+                json!({"item": id, "cost": true, "rolled": true}),
+            )["sum"]["currencies"]
+                .as_object()
+                .is_some_and(|c| !c.is_empty())
+        })
+        .expect("some item's BOM is priced");
+    h.state_mut().opened_mut().unwrap().open_item(Some(parent));
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.bom_sum.as_ref())
+            .is_some_and(|s| s.priced())
+    });
+    h.step();
+    h.step();
+    let cur = h
+        .state()
+        .opened()
+        .unwrap()
+        .bom_sum
+        .as_ref()
+        .unwrap()
+        .currencies[0]
+        .0
+        .clone();
+    h.get_by_label(&format!("Sum {cur}"));
+}
+
+/// The first item of `root` whose `compliance.show` at 2026-06-15 has a
+/// regulation for which `pick` finds something: `(id, found)`.
+fn standing_with(
+    root: &Path,
+    pick: impl Fn(&serde_json::Value) -> Option<String>,
+) -> (String, String) {
+    let rows = agent(root, "item.list", json!({"limit": 200}));
+    rows["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .find_map(|id| {
+            let v = agent(
+                root,
+                "compliance.show",
+                json!({"item": id, "as_of": "2026-06-15"}),
+            );
+            v["regulations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find_map(&pick)
+                .map(|f| (id.clone(), f))
+        })
+        .expect("the seed has one")
+}
+
+#[test]
+fn the_item_tile_s_show_selects_an_unknown_child_and_open_waits_for_the_card() {
+    use egui_kittest::kittest::NodeT;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("item-compliance", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    h.state_mut().opened_mut().unwrap().set_today("2026-06-15");
+    // An unknown child one level down that is one of this catalogue's
+    // items, under a regulation in scope (an out-of-scope block draws no
+    // Show).
+    let (parent, child) = standing_with(&root, |r| {
+        if r["in_scope"] != true {
+            return None;
+        }
+        r["unknown"]
+            .as_array()?
+            .iter()
+            .find_map(|u| match u["path"].as_array()?.as_slice() {
+                [one] => one.as_str().filter(|s| s.len() == 13).map(str::to_owned),
+                _ => None,
+            })
+    });
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .open_item(Some(parent.clone()));
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.compliance.value.as_ref())
+            .is_some_and(|s| !s.regs.is_empty())
+    });
+    h.step();
+    let show = format!("Show {child}");
+    h.get_by_label(&show).scroll_to_me();
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label(&show).click();
+    let want = format!("item/{child}");
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| w.selection == [want.clone()])
+    });
+
+    // Evidence this catalogue holds: Open is enabled once its card is read.
+    let (holder, doc) = standing_with(&root, |r| {
+        if r["in_scope"] != true {
+            return None;
+        }
+        r["evidence"].as_array()?.iter().find_map(|e| {
+            e["document"]
+                .as_str()
+                .filter(|d| !d.contains(':'))
+                .map(str::to_owned)
+        })
+    });
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .open_item(Some(holder.clone()));
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| {
+            w.item.as_deref() == Some(holder.as_str())
+                && w.doc_cards.get(&doc).is_some_and(|g| g.value.is_some())
+        })
+    });
+    h.step();
+    h.step();
+    let open = h
+        .query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Open CERT-")))
+        .next()
+        .expect("an evidence Open");
+    assert!(
+        !open.accesskit_node().is_disabled(),
+        "its card is read: Open is enabled"
+    );
 }

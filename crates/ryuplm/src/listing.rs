@@ -33,6 +33,11 @@ pub struct Row {
     /// Its effective status under each regulation, in the catalogue's
     /// order (design 1028).
     pub compliance: Vec<crate::compliance::Status>,
+    /// The cost as written, when recorded (design 1028).
+    pub cost: Option<serde_json::Value>,
+    /// Its unit cost: currency, amount ÷ per, and whether that rounded;
+    /// `None` without a cost or a currency.
+    pub unit_cost: Option<(String, crate::decimal::Dec, bool)>,
     /// What `--text` searches, lower-cased: the number, previous numbers,
     /// name and description, each on its own line.
     pub hay: String,
@@ -44,10 +49,12 @@ pub enum Sort {
     Number,
     Name,
     Class,
+    Cost,
+    Compliance,
 }
 
 impl Sort {
-    pub const NAMES: [&'static str; 4] = ["id", "number", "name", "class"];
+    pub const NAMES: [&'static str; 6] = ["id", "number", "name", "class", "cost", "compliance"];
 
     pub fn parse(s: &str) -> Option<Sort> {
         Some(match s {
@@ -55,6 +62,8 @@ impl Sort {
             "number" => Sort::Number,
             "name" => Sort::Name,
             "class" => Sort::Class,
+            "cost" => Sort::Cost,
+            "compliance" => Sort::Compliance,
             _ => return None,
         })
     }
@@ -90,12 +99,43 @@ impl Listing {
             return Arc::clone(o);
         }
         let mut ix: Vec<u32> = (0..self.rows.len() as u32).collect();
+        if sort == Sort::Cost {
+            // By currency, then unit cost; items without one last; ties
+            // in ID order (the sort is stable over rows in ID order).
+            ix.sort_by(|a, b| {
+                match (
+                    &self.rows[*a as usize].unit_cost,
+                    &self.rows[*b as usize].unit_cost,
+                ) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (Some((c1, d1, _)), Some((c2, d2, _))) => c1.cmp(c2).then_with(|| d1.cmp(d2)),
+                }
+            });
+            let o = Arc::new(ix);
+            self.orders.insert(sort, Arc::clone(&o));
+            return o;
+        }
+        if sort == Sort::Compliance {
+            // Worst first under the first regulation, then the next
+            // (`Status` is declared worst first); ties in ID order.
+            ix.sort_by(|a, b| {
+                self.rows[*a as usize]
+                    .compliance
+                    .cmp(&self.rows[*b as usize].compliance)
+            });
+            let o = Arc::new(ix);
+            self.orders.insert(sort, Arc::clone(&o));
+            return o;
+        }
         let key = |r: &Row| -> (bool, String, String) {
             let k: Option<&str> = match sort {
                 Sort::Id => Some(""),
                 Sort::Number => Some(&r.number),
                 Sort::Name => r.name.as_deref(),
                 Sort::Class => r.class.as_deref(),
+                Sort::Cost | Sort::Compliance => unreachable!("sorted above"),
             };
             match k {
                 Some(s) => (false, s.to_lowercase(), s.to_owned()),
@@ -181,6 +221,12 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
                             .collect()
                     })
                     .unwrap_or_default(),
+                cost: i.cost.as_deref().map(crate::cost::Cost::to_json),
+                unit_cost: i.cost.as_ref().and_then(|c| {
+                    let cur = c.currency_in(session.catalogue())?.to_owned();
+                    let (u, r) = c.unit();
+                    Some((cur, u, r))
+                }),
                 hay,
             }
         })
@@ -309,5 +355,47 @@ mod tests {
         assert_eq!(by_name[2], "A-1");
         assert_eq!(Sort::parse("number"), Some(Sort::Number));
         assert_eq!(Sort::parse("nope"), None);
+    }
+
+    #[test]
+    fn rows_sort_by_compliance_worst_first() {
+        use crate::compliance::Status;
+        let row = |id: &str, c: Vec<Status>| Row {
+            id: crate::id::Id::parse(id, "item").unwrap(),
+            number: id.into(),
+            name: None,
+            class: None,
+            unit: "each".into(),
+            make_buy: None,
+            state: "in_work".into(),
+            label: None,
+            errors: 0,
+            warnings: 0,
+            sources: vec![],
+            compliance: c,
+            cost: None,
+            unit_cost: None,
+            hay: String::new(),
+        };
+        let mut l = Listing {
+            key: (0, String::new()),
+            built: 0,
+            rows: vec![
+                row("0000000000001", vec![Status::Compliant, Status::Unknown]),
+                row(
+                    "0000000000002",
+                    vec![Status::NotCompliant, Status::Compliant],
+                ),
+                row(
+                    "0000000000003",
+                    vec![Status::Compliant, Status::NotCompliant],
+                ),
+                row("0000000000004", vec![Status::Unknown, Status::Compliant]),
+            ],
+            orders: BTreeMap::new(),
+        };
+        let order: Vec<u32> = l.order(Sort::Compliance).to_vec();
+        assert_eq!(order, [1, 3, 2, 0]);
+        assert_eq!(Sort::parse("compliance"), Some(Sort::Compliance));
     }
 }

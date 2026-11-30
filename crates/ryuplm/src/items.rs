@@ -180,6 +180,16 @@ pub fn show(session: &mut Session, item: &str) -> Result<Value> {
         }
         v["compliance"] = Value::Object(c);
     }
+    {
+        let cat = session.catalogue();
+        if let Some(u) = cat.items[&id]
+            .cost
+            .as_ref()
+            .and_then(|c| crate::cost::unit_json(c, cat))
+        {
+            v["unit_cost"] = u;
+        }
+    }
     let legacy = crate::import::history::legacy(&session.catalogue().items[&id]);
     if !legacy.is_empty() {
         v["legacy"] = json!(legacy);
@@ -387,6 +397,15 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
                     .collect::<serde_json::Map<_, _>>()
                     .into();
             }
+            if let Some(c) = &r.cost {
+                v["cost"] = c.clone();
+            }
+            if let Some((cur, u, rounded)) = &r.unit_cost {
+                v["unit_cost"] = json!({"amount": u.to_string(), "currency": cur});
+                if *rounded {
+                    v["unit_cost"]["rounded"] = json!(true);
+                }
+            }
             rows.push(v);
         }
         total += 1;
@@ -519,7 +538,7 @@ pub fn delete(session: &mut Session, item: &str, expected: Option<&str>) -> Resu
 #[cfg(test)]
 mod tests {
     use crate::proto::Request;
-    use crate::server::tests::{ask, catalogue};
+    use crate::server::tests::{ask, catalogue, create};
     use serde_json::json;
 
     #[test]
@@ -573,6 +592,71 @@ mod tests {
 
     fn fields(v: serde_json::Value) -> super::Fields {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn an_item_shows_its_unit_cost() {
+        let (_d, root) = catalogue();
+        create(&root, "A-1");
+        ask(
+            &root,
+            crate::costing::tests::set(&["A-1"], "1", Some("EUR"), Some("3")),
+        )
+        .unwrap();
+        let v = ask(&root, Request::ItemShow { item: "A-1".into() }).unwrap();
+        assert_eq!(
+            v["item"]["cost"],
+            json!({"amount": "1", "currency": "EUR", "per": "3"})
+        );
+        assert_eq!(
+            v["unit_cost"],
+            json!({"amount": "0.333333333333", "currency": "EUR", "rounded": true})
+        );
+        create(&root, "A-2");
+        let v = ask(&root, Request::ItemShow { item: "A-2".into() }).unwrap();
+        assert_eq!(v.get("unit_cost"), None, "nothing recorded, nothing shown");
+    }
+
+    #[test]
+    fn items_list_their_costs_and_sort_by_them() {
+        let (_d, root) = catalogue();
+        for n in ["A-1", "A-2", "A-3", "A-4"] {
+            create(&root, n);
+        }
+        ask(
+            &root,
+            crate::costing::tests::set(&["A-1"], "5", Some("USD"), None),
+        )
+        .unwrap();
+        ask(
+            &root,
+            crate::costing::tests::set(&["A-2"], "100", Some("USD"), Some("100")),
+        )
+        .unwrap();
+        ask(
+            &root,
+            crate::costing::tests::set(&["A-3"], "0.5", Some("EUR"), None),
+        )
+        .unwrap();
+        let v = list(&root, json!({"sort": "cost"}));
+        let numbers: Vec<&str> = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["number"].as_str().unwrap())
+            .collect();
+        // EUR before USD; within USD 1 (100 per 100) before 5; none last.
+        assert_eq!(numbers, ["A-3", "A-2", "A-1", "A-4"]);
+        assert_eq!(
+            v["items"][1]["unit_cost"],
+            json!({"amount": "1", "currency": "USD"})
+        );
+        assert_eq!(
+            v["items"][1]["cost"],
+            json!({"amount": "100", "currency": "USD", "per": "100"})
+        );
+        assert_eq!(v["items"][3].get("cost"), None);
+        assert_eq!(v["items"][3].get("unit_cost"), None);
     }
 
     fn list(root: &std::path::Path, ask_: serde_json::Value) -> serde_json::Value {
