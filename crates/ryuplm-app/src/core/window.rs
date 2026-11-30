@@ -131,6 +131,12 @@ pub fn counts_from(v: &Value) -> BTreeMap<String, usize> {
     out
 }
 
+/// `bom.get`'s params for item `id`: costs rolled (design 1028), which the
+/// BOM tab's columns and the Item tile's rolled sum read.
+pub fn bom_params(id: &str) -> Value {
+    json!({"item": id, "cost": true, "rolled": true})
+}
+
 /// `compliance.show`'s params for item `id` at `day`.
 pub fn compliance_params(id: &str, day: &str) -> Value {
     json!({"item": id, "as_of": day})
@@ -263,6 +269,8 @@ pub struct Window {
     settings: Option<Value>,
     reps: Option<Value>,
     pub bom: Got<Vec<BomLine>>,
+    /// The open item's BOM's sum, rolled (`bom.get`'s `sum`).
+    pub bom_sum: Option<lists::CostSum>,
     /// Child items' own BOMs, opened a level at a time.
     pub children: BTreeMap<String, Got<Vec<BomLine>>>,
     pub used: Got<Vec<Used>>,
@@ -347,6 +355,7 @@ impl Window {
             settings: None,
             reps: None,
             bom: Got::default(),
+            bom_sum: None,
             children: BTreeMap::new(),
             used: Got::default(),
             findings: Got::default(),
@@ -515,7 +524,10 @@ impl Window {
             "bom_diff" => (req("bom.diff", json!({})), None),
             "activity" => (req("activity.log", json!({"limit": ACTIVITY})), None),
             "card" => of("item.show", item()?),
-            "bom" => of("bom.get", item()?),
+            "bom" => {
+                let id = item()?;
+                (req("bom.get", bom_params(&id)), Some(id))
+            }
             "used" => of("bom.where_used", item()?),
             "compliance" => {
                 let id = item()?;
@@ -545,7 +557,7 @@ impl Window {
             }
             k if k.starts_with("child:") => {
                 let id = k["child:".len()..].to_owned();
-                (req("bom.get", json!({"item": id})), Some(id))
+                (req("bom.get", bom_params(&id)), Some(id))
             }
             "counts" => (req("item.list", json!({"limit": 0, "counts": true})), None),
             _ => return None,
@@ -569,6 +581,7 @@ impl Window {
         self.card.clear();
         self.compliance.clear();
         self.bom.clear();
+        self.bom_sum = None;
         self.used.clear();
         self.children.clear();
         self.doc_cards.clear();
@@ -880,7 +893,10 @@ impl Window {
                     self.reps = Some(v);
                 }
             }
-            "bom" => self.bom.set(a.map(|v| lists::bom(&v))),
+            "bom" => {
+                self.bom_sum = a.as_ref().ok().and_then(lists::cost_sum);
+                self.bom.set(a.map(|v| lists::bom(&v)));
+            }
             "used" => self.used.set(a.map(|v| lists::where_used(&v))),
             "compliance" => self
                 .compliance
@@ -1232,7 +1248,11 @@ mod tests {
             ("item.show", json!({"item": "k3v9q2m8x4c1p"})),
             ("settings.show", json!({})),
             ("reps.list", json!({})),
-            ("bom.get", json!({"item": "k3v9q2m8x4c1p"})),
+            ("bom.get", bom_params("k3v9q2m8x4c1p")),
+            (
+                "compliance.show",
+                compliance_params("k3v9q2m8x4c1p", "2026-06-15"),
+            ),
             ("bom.where_used", json!({"item": "k3v9q2m8x4c1p"})),
             ("check", json!({"as_of": "2026-06-15"})),
             ("diff", json!({})),
@@ -1318,6 +1338,15 @@ mod tests {
             compliance_params("k3v9q2m8x4c1p", "2026-06-15"),
             json!({"item": "k3v9q2m8x4c1p", "as_of": "2026-06-15"})
         );
+    }
+
+    #[test]
+    fn boms_are_asked_with_rolled_costs() {
+        assert_eq!(
+            bom_params("k3v9q2m8x4c1p"),
+            json!({"item": "k3v9q2m8x4c1p", "cost": true, "rolled": true})
+        );
+        assert!(Request::from_rpc("bom.get", Some(bom_params("k3v9q2m8x4c1p"))).is_ok());
     }
 
     #[test]
