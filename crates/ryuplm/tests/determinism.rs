@@ -99,6 +99,7 @@ fn structure_answers_the_same_everywhere() {
             commit: None,
             rollup: None,
             costs: None,
+            line_costs: None,
         },
         &mut reps,
         &at,

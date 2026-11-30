@@ -39,6 +39,9 @@ pub struct Parts<'a> {
     /// When costs are in use (design 1028): each item's `cost` as the
     /// index gives it, `{recorded?, unit_cost?, rolled?}`.
     pub costs: Option<&'a BTreeMap<Id, Value>>,
+    /// When costs are in use: each item's lines' costs, in the order of
+    /// its joined lines (`costing::LineCost::put`'s fields).
+    pub line_costs: Option<&'a BTreeMap<Id, Vec<Value>>>,
 }
 
 /// How much was written.
@@ -107,6 +110,7 @@ pub fn render(
     // byte for byte as before.
     if let Some(r) = cat.manifest.compliance.to_json().get("regulations") {
         header["regulations"] = r.clone();
+        header["warn_days"] = json!(cat.manifest.compliance.warn_days());
     }
     if let Some(c) = &cat.manifest.cost.currency {
         header["currency"] = json!(c);
@@ -172,6 +176,18 @@ pub fn render(
                 if let Some(v) = s.rolled {
                     x["rolled"] = json!(v.as_str());
                 }
+                // Why it is unknown, at most `rollup::CAUSES`, then how
+                // many more (ryuplm 7.D: the hosted item page links them).
+                if !s.causes.is_empty() {
+                    x["causes"] = s
+                        .causes
+                        .iter()
+                        .map(|c| json!({"child": c.child, "why": c.why.as_str()}))
+                        .collect();
+                    if s.more > 0 {
+                        x["more"] = json!(s.more);
+                    }
+                }
                 c.insert(k.clone(), x);
             }
             o.insert("compliance".into(), Value::Object(c));
@@ -199,10 +215,19 @@ pub fn render(
             .collect();
         o.insert("links".into(), json!(links));
         let (joined, _) = crate::bom::of(cat, &linked, id, reps, at);
+        let priced = p.line_costs.and_then(|m| m.get(id));
         let lines: Vec<Value> = joined
             .iter()
-            .map(|j| {
+            .enumerate()
+            .map(|(n, j)| {
                 let mut x = crate::bom::line_json(cat, j);
+                // The walk reads the same lines in the same order
+                // (`bom::tree`), so the n-th cost is this line's.
+                if let Some(c) = priced.and_then(|v| v.get(n)).and_then(Value::as_object) {
+                    for (k, v) in c {
+                        x[k.as_str()] = v.clone();
+                    }
+                }
                 if let Some(r) = &j.item {
                     x["child"] = json!(format!(
                         "{}:{}",
@@ -296,10 +321,12 @@ pub fn write(
     if let Some(r) = &rolled {
         faults.extend(crate::rollup::findings(&cat, r));
     }
-    let costs: Option<BTreeMap<Id, Value>> = crate::costing::in_use(&cat).then(|| {
+    type Costs = (BTreeMap<Id, Value>, BTreeMap<Id, Vec<Value>>);
+    let costs: Option<Costs> = crate::costing::in_use(&cat).then(|| {
         let world = crate::rollup::World::load(&cat, &others);
         let mut walk = crate::costing::Walk::new(&world, true);
         let mut out = BTreeMap::new();
+        let mut lines_out = BTreeMap::new();
         for (id, item) in &cat.items {
             let mut v = json!({});
             if let Some(c) = &item.cost {
@@ -310,16 +337,26 @@ pub fn write(
             }
             if !item.bom.is_empty() || !item.links.is_empty() {
                 let key = (cat.manifest.project.clone(), id.clone());
-                let (_, s) = walk.bom(&key, &mut reps, &at);
+                let (lc, s) = walk.bom(&key, &mut reps, &at);
                 if walk.has_lines(&key) {
                     v["rolled"] = s.to_json();
+                    lines_out.insert(
+                        id.clone(),
+                        lc.iter()
+                            .map(|c| {
+                                let mut x = json!({});
+                                c.put(&mut x);
+                                x
+                            })
+                            .collect(),
+                    );
                 }
             }
             if v.as_object().is_some_and(|o| !o.is_empty()) {
                 out.insert(id.clone(), v);
             }
         }
-        out
+        (out, lines_out)
     });
     let commit = match &at {
         At::Commit(c) => Some(c.clone()),
@@ -340,7 +377,8 @@ pub fn write(
             rev: rev.unwrap_or("working"),
             commit: commit.as_deref(),
             rollup: rolled.as_ref(),
-            costs: costs.as_ref(),
+            costs: costs.as_ref().map(|c| &c.0),
+            line_costs: costs.as_ref().map(|c| &c.1),
         },
         &mut reps,
         &at,
@@ -411,6 +449,13 @@ mod tests {
                 .all(|l| l.get("cost").is_none() && l.get("currency").is_none()),
             "no costs, no fields"
         );
+        assert!(
+            plain
+                .iter()
+                .flat_map(|l| l["lines"].as_array().into_iter().flatten())
+                .all(|b| b.get("no_cost").is_none() && b.get("unit_cost").is_none()),
+            "no costs, no line costs"
+        );
         ask(
             &root,
             crate::costing::tests::set(&["SCREW"], "12.50", Some("USD"), Some("100")),
@@ -426,6 +471,16 @@ mod tests {
         assert_eq!(
             by("KIT")["cost"],
             json!({"rolled": {"currencies": {"USD": "0.5"}, "no_cost": 0}})
+        );
+        // Each line's cost, as `bom show --cost --rolled` gives it.
+        let kit_line = &by("KIT")["lines"][0];
+        assert_eq!(
+            (
+                kit_line["unit_cost"].clone(),
+                kit_line["extended"].clone(),
+                kit_line["currency"].clone()
+            ),
+            (json!("0.125"), json!("0.5"), json!("USD"))
         );
     }
 
@@ -472,6 +527,52 @@ mod tests {
     }
 
     #[test]
+    fn index_lines_say_why_a_status_is_unknown() {
+        let (_d, root) = crate::complying::tests::declared();
+        crate::server::tests::create(&root, "KIT");
+        ask(
+            &root,
+            Request::BomAdd {
+                item: "KIT".into(),
+                fields: crate::bom::LineFields {
+                    child: Some("A-1".into()),
+                    quantity: Some("1".into()),
+                    ..Default::default()
+                },
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        let out = d2.path().join("i.jsonl");
+        ask(
+            &root,
+            Request::Index {
+                out: out.display().to_string(),
+                rev: None,
+                within: vec![],
+            },
+        )
+        .unwrap();
+        let lines: Vec<Value> = std::fs::read_to_string(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["warn_days"], 30, "the default window");
+        let kit = lines.iter().find(|l| l["number"] == "KIT").unwrap();
+        let a1 = lines.iter().find(|l| l["number"] == "A-1").unwrap();
+        // A-1 declares nothing: unknown, and KIT through it.
+        assert_eq!(kit["compliance"]["rohs"]["effective"], "unknown");
+        assert_eq!(
+            kit["compliance"]["rohs"]["causes"],
+            json!([{"child": a1["id"], "why": "undeclared"}])
+        );
+        assert_eq!(kit["compliance"]["rohs"]["unknown"], 1);
+        assert!(kit["compliance"]["rohs"].get("more").is_none());
+    }
+
+    #[test]
     fn the_seeded_structure_is_one_line_an_item() {
         let (files, mut reps) = crate::testing::structure("index", 40);
         let cat = Catalogue::load(&files).unwrap();
@@ -490,6 +591,7 @@ mod tests {
                 commit: None,
                 rollup: None,
                 costs: None,
+                line_costs: None,
             },
             &mut reps,
             &at,
@@ -569,6 +671,7 @@ mod tests {
                 commit: None,
                 rollup: None,
                 costs: None,
+                line_costs: None,
             },
             &mut reps,
             &at,

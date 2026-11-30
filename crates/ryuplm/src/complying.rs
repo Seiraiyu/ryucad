@@ -560,7 +560,7 @@ pub fn diff_of(
             if sa == sb {
                 continue;
             }
-            let through: Vec<String> = rb
+            let changed: Vec<crate::rollup::Key> = rb
                 .children_of(&(b.manifest.project.clone(), (*id).clone()))
                 .map(|kids| {
                     kids.iter()
@@ -568,7 +568,7 @@ pub fn diff_of(
                             Child::Item(ck) => {
                                 let was = ia.and_then(|i| ra.of_key(ck).map(|v| v[i].effective));
                                 let now = ib.and_then(|i| rb.of_key(ck).map(|v| v[i].effective));
-                                (was != now).then(|| ck.1.to_string())
+                                (was != now).then(|| ck.clone())
                             }
                             Child::Unknown(_) => None,
                         })
@@ -576,6 +576,18 @@ pub fn diff_of(
                         .collect()
                 })
                 .unwrap_or_default();
+            let through: Vec<String> = changed.iter().map(|ck| ck.1.to_string()).collect();
+            // Each with its number where this catalogue holds it (design
+            // 1028, The service: the PR summary names children by number).
+            let via: Vec<Value> = changed
+                .iter()
+                .map(|ck| {
+                    let number = (ck.0 == b.manifest.project)
+                        .then(|| b.items.get(&ck.1).map(|i| i.number.clone()))
+                        .flatten();
+                    json!({"item": ck.1, "number": number})
+                })
+                .collect();
             let number = b
                 .items
                 .get(*id)
@@ -583,7 +595,7 @@ pub fn diff_of(
                 .map(|i| i.number.clone());
             rows.push((k.clone(), sb, (*id).clone(), json!({
                 "item": id, "number": number, "regulation": k,
-                "from": sa.map(Status::as_str), "to": sb.map(Status::as_str), "through": through,
+                "from": sa.map(Status::as_str), "to": sb.map(Status::as_str), "through": through, "via": via,
             })));
         }
     }
@@ -929,8 +941,10 @@ pub(crate) mod tests {
         assert_eq!(
             v["changes"],
             json!([
-                {"item": "0000000000001", "number": "KIT", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": ["0000000000002"]},
-                {"item": "0000000000002", "number": "A", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": []},
+                {"item": "0000000000001", "number": "KIT", "regulation": "rohs", "from": "compliant", "to": "not_compliant",
+                 "through": ["0000000000002"], "via": [{"item": "0000000000002", "number": "A"}]},
+                {"item": "0000000000002", "number": "A", "regulation": "rohs", "from": "compliant", "to": "not_compliant",
+                 "through": [], "via": []},
             ])
         );
         let _ = id;
