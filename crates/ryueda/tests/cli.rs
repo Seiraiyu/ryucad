@@ -6683,6 +6683,77 @@ const BUCK_PAIR: &[&str] = &[
     "14,11.1",
 ];
 
+/// `--id P` names a route's tracks P-0, P-1 … and its vias P-v0 … in the
+/// answer's order with no gaps, so a fixture can pin what a route without
+/// `--id` was answered (ryueda 8.D). A via on the start pad leaves the
+/// first run empty.
+#[test]
+fn routed_ids_are_numbered_without_gaps() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let pads = p.ok(&["board", "show", id, "--pads"]);
+    let centre = |pad: &str| {
+        let at = pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{id}:{pad}"))
+            .map(|x| x["at"].clone())
+            .unwrap_or_else(|| panic!("{pad}: {pads}"));
+        let mm = |v: &Value| v.as_i64().unwrap() as f64 / 1e6;
+        format!("{},{}", mm(&at[0]), mm(&at[1]))
+    };
+    // Down to the bottom on R8/2 and up again on R7/1: the first and last
+    // runs are empty.
+    let (down, up) = (centre("R8/2"), centre("R7/1"));
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "R7/1",
+        "--layer",
+        "top",
+        "--via",
+        &down,
+        "--to-layer",
+        "bottom",
+        "--via",
+        &up,
+        "--to-layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rq",
+    ]);
+    let tracks: Vec<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    let want: Vec<String> = (0..tracks.len()).map(|k| format!("rq-{k}")).collect();
+    assert_eq!(tracks, want, "{v}");
+    let vias: Vec<&str> = v["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    let want: Vec<String> = (0..vias.len()).map(|k| format!("rq-v{k}")).collect();
+    assert_eq!(vias, want, "{v}");
+}
+
 #[test]
 fn a_pair_is_routed_coupled_with_its_fan_outs() {
     let p = Pair::buck_paired();

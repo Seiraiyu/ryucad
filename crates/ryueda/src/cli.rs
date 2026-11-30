@@ -1981,7 +1981,7 @@ enum BoardCmd {
         /// shove (the default), walkaround or strict.
         #[arg(long)]
         mode: Option<String>,
-        /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 ….
+        /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
         /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
@@ -2046,7 +2046,7 @@ enum BoardCmd {
         /// shove (the default), walkaround or strict.
         #[arg(long)]
         mode: Option<String>,
-        /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 ….
+        /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
         /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};

@@ -215,10 +215,8 @@ pub fn pair(
     for (h, runs) in routed.halves.iter().enumerate() {
         let tag = if h == 0 { "p" } else { "n" };
         let mut per_layer = serde_json::Map::new();
-        for (k, run) in runs.iter().enumerate() {
-            if run.ops.is_empty() {
-                continue;
-            }
+        // Written runs numbered without gaps (ryueda 8.D).
+        for (k, run) in runs.iter().filter(|r| !r.ops.is_empty()).enumerate() {
             let asked = prefix.map(|x| format!("{x}-{tag}{k}"));
             let tid = new_id(asked.as_deref(), "track", |s| {
                 taken_t.contains(s) || made_t.contains(s)

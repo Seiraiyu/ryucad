@@ -578,10 +578,9 @@ pub fn route(
     let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
     let mut lengths = serde_json::Map::new();
     let mut made_t: BTreeSet<String> = BTreeSet::new();
-    for (k, run) in routed.runs.iter().enumerate() {
-        if run.ops.is_empty() {
-            continue;
-        }
+    // Written runs numbered without gaps (ryueda 8.D): `<id>-0`, `-1` … in
+    // the answer's order, so a fixture can pin a route's answer.
+    for (k, run) in routed.runs.iter().filter(|r| !r.ops.is_empty()).enumerate() {
         let asked = prefix.map(|p| format!("{p}-{k}"));
         let tid = new_id(asked.as_deref(), "track", |s| {
             taken_t.contains(s) || made_t.contains(s)
