@@ -1428,7 +1428,198 @@ fn ecos_tab(ui: &mut egui::Ui, w: &mut Window, now: Instant, copy: &mut Option<S
     }
 }
 
-fn eco(_: &mut egui::Ui, _: &mut Window, _: &mut Option<String>) {}
+/// A small Show, named for accesskit (`name`), disabled when there is
+/// nothing to show: whether it was clicked.
+fn named_show(ui: &mut egui::Ui, enabled: bool, name: &str) -> bool {
+    let b = ui.add_enabled(enabled, egui::Button::new("Show").small());
+    let name = name.to_owned();
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    b.clicked()
+}
+
+/// The open ECO (design 1027, The window): its fields, the parts it
+/// affects with Show, what it covers, where they are used with Show, its
+/// supporting documents with Open, what it closes, its approval and
+/// where it arrived. A section is drawn only when it has something.
+fn eco(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
+    failed(ui, w.eco_card.error.as_ref());
+    let Some(c) = w.eco_card.value.clone() else {
+        ui.weak(if w.eco.is_none() {
+            "Choose an ECO in ECOs, or an agent shows you one."
+        } else {
+            "Reading…"
+        });
+        return;
+    };
+    // Supporting documents' cards, read once, say how to open them.
+    for d in &c.documents {
+        w.doc_card(d);
+    }
+    ui.heading(format!("{} {}", c.number, c.title));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(&c.state);
+        ui.label(format!("{} priority", c.priority));
+        if let Some(t) = &c.change_type {
+            ui.label(t.replace('_', " "));
+        }
+        let cmd = format!("ryuplm eco show {}", c.number);
+        if ui
+            .small_button("Copy command")
+            .on_hover_text(cmd.clone())
+            .clicked()
+        {
+            *copy = Some(cmd);
+        }
+        if ui.small_button("Copy reference").clicked() {
+            *copy = Some(c.reference());
+        }
+    });
+    let own = w
+        .info
+        .value
+        .as_ref()
+        .and_then(|v| v["project"].as_str().map(str::to_owned));
+    let mut show = None;
+    let mut open_doc = None;
+    egui::ScrollArea::vertical().id_salt("eco").show(ui, |ui| {
+        if let Some(d) = &c.description {
+            ui.label(d);
+        }
+        if let Some(r) = &c.reason {
+            ui.label(format!("Reason: {r}"));
+        }
+        if let Some(r) = &c.resolution {
+            ui.label(format!("Resolved: {r}"));
+        }
+        ui.strong("Affected");
+        if c.affected.is_empty() {
+            ui.weak("Nothing yet");
+        }
+        for (k, e) in c.affected.iter().enumerate() {
+            ui.push_id(("affected", k), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let r = e.reference();
+                    if named_show(ui, r.is_some(), &format!("Show {}", e.title())) {
+                        show = r;
+                    }
+                    ui.label(e.title());
+                    if e.document {
+                        ui.weak("document");
+                    }
+                });
+                for l in e.lines() {
+                    ui.weak(l);
+                }
+            });
+        }
+        if let Some(cov) = w.coverage.value.as_ref() {
+            let covers: Vec<_> = cov.covered_by(&c.id).collect();
+            let faults: Vec<_> = cov.faults_of(&c.id).collect();
+            if !covers.is_empty() || !faults.is_empty() {
+                ui.strong("Coverage");
+                for x in covers {
+                    ui.label(format!("Covers {} ({})", x.number, x.changes.join(", ")));
+                }
+                for f in faults {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("{} {}: {}", f.severity, f.code, f.message),
+                    );
+                }
+            }
+        }
+        if let Some(imp) = w.impact.value.as_ref()
+            && imp.iter().any(|i| !i.parents.is_empty())
+        {
+            ui.strong("Where used");
+            for (k, i) in imp.iter().enumerate() {
+                for (j, u) in i.parents.iter().enumerate() {
+                    ui.push_id(("used", k, j), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let here = own.as_deref() == Some(u.catalogue.as_str());
+                            if named_show(ui, here, &format!("Show {}", u.number)) {
+                                show = Some(u.reference());
+                            }
+                            ui.label(format!(
+                                "{} uses {} ({})",
+                                u.number,
+                                i.number,
+                                u.release.as_deref().map_or_else(
+                                    || "working".to_owned(),
+                                    |l| format!("released {l}")
+                                )
+                            ));
+                            if !here {
+                                ui.weak(u.folder.as_deref().unwrap_or(&u.catalogue));
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        if !c.documents.is_empty() {
+            ui.strong("Supporting documents");
+            for (k, d) in c.documents.iter().enumerate() {
+                ui.push_id(("doc", k), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let card = w.doc_cards.get(d).and_then(|g| g.value.clone());
+                        let can = card.is_some() && !w.opening();
+                        let number = card.as_ref().map_or(d.clone(), |c| c.number.clone());
+                        let b = ui.add_enabled(can, egui::Button::new("Open").small());
+                        let name = format!("Open {number} (supporting)");
+                        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, &name));
+                        if b.clicked() {
+                            open_doc = Some(d.clone());
+                        }
+                        match &card {
+                            Some(c) => ui.label(format!("{} {}", c.number, c.title)),
+                            None => ui.weak(d),
+                        };
+                    });
+                });
+            }
+        }
+        if !c.closes.is_empty() {
+            ui.strong("Closes");
+            ui.label(c.closes.join(", "));
+        }
+        if let Some(a) = &c.approval {
+            ui.strong("Approval");
+            ui.label(&a.status);
+            for r in &a.rules {
+                ui.weak(r);
+            }
+            for p in &a.approvers {
+                ui.label(p);
+            }
+        }
+        if let Some(i) = &c.implemented {
+            ui.strong("Implemented");
+            ui.label(i.text());
+            for m in &i.releases {
+                let who = c
+                    .affected
+                    .iter()
+                    .find(|e| e.part == m.part)
+                    .map_or(m.part.clone(), |e| e.title());
+                let kind = if m.obsolete { "obsolete" } else { "released" };
+                ui.weak(format!("{who} {kind} {}", m.label));
+            }
+        }
+        if !c.faults.is_empty() {
+            ui.strong("Findings");
+            for f in &c.faults {
+                ui.label(format!("{} {}: {}", f.severity, f.code, f.message));
+            }
+        }
+    });
+    if let Some(r) = show {
+        w.go_to(&r);
+    }
+    if let Some(d) = open_doc {
+        w.open_document(&d);
+    }
+}
 
 fn releases(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
     let mut all = w.releases_all;
