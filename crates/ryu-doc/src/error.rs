@@ -1112,6 +1112,9 @@ pub enum Code {
     BoardOutOfRange,
     /// A designator two occurrences of the board's design share.
     BoardRefAmbiguous,
+    /// A board reference (`<board>:U1/1`) that names nothing the board
+    /// draws.
+    BoardReferenceNotFound,
     /// A placed footprint the board can't build yet (an `edge` graphic, a
     /// pad on `copper.inner`).
     BoardFootprintUnsupported,
@@ -1737,6 +1740,7 @@ impl Code {
         Code::BoardOutlineInvalid,
         Code::BoardOutOfRange,
         Code::BoardRefAmbiguous,
+        Code::BoardReferenceNotFound,
         Code::BoardFootprintUnsupported,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
@@ -1917,6 +1921,7 @@ mod tests {
             (Code::BoardOutlineInvalid, "board_outline_invalid"),
             (Code::BoardOutOfRange, "board_out_of_range"),
             (Code::BoardRefAmbiguous, "board_ref_ambiguous"),
+            (Code::BoardReferenceNotFound, "board_reference_not_found"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",

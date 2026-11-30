@@ -131,6 +131,53 @@ pub fn kind_of(reference: &str) -> &'static str {
     }
 }
 
+/// Where a board reference is: the box over what it draws and the side
+/// it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Located {
+    /// `[x0, y0, x1, y1]`, nanometres.
+    pub bbox: [i64; 4],
+    /// `top` or `bottom`: `bottom` when what it draws is on bottom layers
+    /// and no top one.
+    pub side: &'static str,
+}
+
+/// The owner `reference` names (`<board>:U1/1`), or every owner under it
+/// (`<board>:U1` with no owner of its own is its pads, `<board>:U1/1`'s
+/// are under `<board>:U1/1/`): the box over what they draw and their
+/// side. `None` when nothing it names draws.
+pub fn locate(owners: &[Owner], reference: &str) -> Option<Located> {
+    let under = format!("{reference}/");
+    let exact: Vec<&Owner> = owners.iter().filter(|o| o.reference == reference).collect();
+    let found: Vec<&Owner> = if exact.is_empty() {
+        owners
+            .iter()
+            .filter(|o| o.reference.starts_with(&under))
+            .collect()
+    } else {
+        exact
+    };
+    let mut bbox = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    let (mut top, mut bottom) = (false, false);
+    for o in &found {
+        bbox = [
+            bbox[0].min(o.bbox[0]),
+            bbox[1].min(o.bbox[1]),
+            bbox[2].max(o.bbox[2]),
+            bbox[3].max(o.bbox[3]),
+        ];
+        for l in o.layers.keys() {
+            top |= l.ends_with(".top");
+            bottom |= l.ends_with(".bottom");
+        }
+    }
+    if bbox[0] > bbox[2] || bbox[1] > bbox[3] {
+        return None;
+    }
+    let side = if bottom && !top { "bottom" } else { "top" };
+    Some(Located { bbox, side })
+}
+
 /// One shape an owner draws on a layer.
 struct Put<'a> {
     owner: Cow<'a, str>,
@@ -1003,6 +1050,38 @@ mod tests {
         let h = |v: &[Owner], k| v.iter().find(|o| o.kind == k).unwrap().hash.clone();
         assert_ne!(h(&a, "via"), h(&c, "via"));
         assert_eq!(h(&a, "outline"), h(&c, "outline"));
+    }
+
+    #[test]
+    fn a_reference_is_located_by_its_owner_or_those_under_it() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let s = crate::board::shapes::build(&p, &p.boards[&id]).unwrap();
+        let sc = owners(&s, &mut Flattened::default());
+        let pad = sc.iter().find(|o| o.kind == "pad").unwrap();
+        let at = locate(&sc, &pad.reference).unwrap();
+        assert_eq!((at.bbox, at.side), (pad.bbox, "top"));
+        // A part that draws is its own box; one that doesn't, its pads'.
+        let (part, _) = pad.reference.rsplit_once('/').unwrap();
+        let own = sc.iter().find(|o| o.reference == part).unwrap();
+        assert_eq!(locate(&sc, part).unwrap().bbox, own.bbox);
+        let pads_only: Vec<Owner> = sc.iter().filter(|o| o.reference != part).cloned().collect();
+        let pads = locate(&pads_only, part).unwrap();
+        let mut want = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for o in pads_only
+            .iter()
+            .filter(|o| o.reference.starts_with(&format!("{part}/")))
+        {
+            want = [
+                want[0].min(o.bbox[0]),
+                want[1].min(o.bbox[1]),
+                want[2].max(o.bbox[2]),
+                want[3].max(o.bbox[3]),
+            ];
+        }
+        assert_eq!(pads.bbox, want);
+        assert_eq!(locate(&sc, &format!("{}:Q99", s.id)), None);
+        // `R1` doesn't take `R10`'s pads.
+        assert_eq!(locate(&sc, &format!("{part}0")), None);
     }
 
     #[test]

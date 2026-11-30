@@ -3379,6 +3379,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             block: block.clone(),
             sheet: sheet.clone(),
             layer: layer.clone(),
+            board: None,
             camera: match (centre, zoom) {
                 (Some(c), Some(z)) => Some(ryueda::view::Camera {
                     centre_nm: point_nm(c)?,

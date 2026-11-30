@@ -1907,7 +1907,9 @@ pub enum Request {
     },
     /// The caller's window's view as it navigates: a block (a design's
     /// root unless named), its sheet (the first unless named), the layer
-    /// and the camera. Needs the daemon.
+    /// and the camera; or, with `board`, the board shown (its sheet kept).
+    /// Sheet params without `board` stop showing a board. Needs the
+    /// daemon.
     #[serde(rename = "view.set")]
     ViewSet {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1920,10 +1922,15 @@ pub enum Request {
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<crate::view::Camera>,
+        /// The board shown, by ID or name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<crate::view::BoardView>,
     },
     /// Shows a reference to `participant`, else to every person attached:
     /// their views move to its sheet and frame it, and their selection
-    /// becomes it. Needs the daemon.
+    /// becomes it. A board reference (`<board>:U1/1`, the board by ID or
+    /// name) moves them to the board instead, framing what it names.
+    /// Needs the daemon.
     #[serde(rename = "view.show")]
     ViewShow {
         #[serde(rename = "ref")]

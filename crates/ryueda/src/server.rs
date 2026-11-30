@@ -2348,8 +2348,34 @@ fn dispatch(
             sheet,
             layer,
             camera,
+            board,
         } => {
             let live = live.ok_or_else(|| live::no_live_session("view.set"))?;
+            if let Some(b) = board {
+                if design.is_some()
+                    || block.is_some()
+                    || sheet.is_some()
+                    || layer.is_some()
+                    || camera.is_some()
+                {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        "a board is shown with its own camera: give board alone, or the sheet's params",
+                    )
+                    .with("param", "board"));
+                }
+                b.check()?;
+                let found = crate::board::cmd::find(session.project(), &b.id)?;
+                let shown = crate::view::BoardView {
+                    id: found.id.to_string(),
+                    ..b
+                };
+                let id = live.caller(me);
+                let v = &mut live.get_mut(&id)?.view;
+                v.board = Some(shown);
+                v.shown_by = Some(id.clone());
+                return Ok(json!({"participant": id, "view": crate::view::to_json(v)}));
+            }
             if let Some(c) = &camera {
                 c.check()?;
             }
@@ -2384,6 +2410,7 @@ fn dispatch(
             v.sheet = Some(shown.sheet);
             v.layer = shown.layer;
             v.camera = camera;
+            v.board = None;
             v.shown_by = Some(id.clone());
             Ok(json!({"participant": id, "view": crate::view::to_json(v)}))
         }
@@ -2392,13 +2419,16 @@ fn dispatch(
             participant,
         } => {
             let live = live.ok_or_else(|| live::no_live_session("view.show"))?;
-            let p = session.project();
-            let r = crate::refs::resolve(p, &reference)?;
             let by = live.caller(me);
             let who: Vec<String> = match &participant {
                 Some(id) => vec![live.get(id)?.id.clone()],
                 None => live.humans().map(|h| h.id.clone()).collect(),
             };
+            if let Some((board, reference)) = board_reference(session.project(), &reference)? {
+                return show_on_board(session, live, &board, &reference, &who, &by);
+            }
+            let p = session.project();
+            let r = crate::refs::resolve(p, &reference)?;
             // Where it is for no one in particular: the answer's, and a
             // refusal before anyone's view moves if it is drawn nowhere.
             let at = crate::scene::locate(p, &r, &reference, &crate::view::View::default())?;
@@ -2439,6 +2469,7 @@ fn dispatch(
                 v.sheet = Some(f.shown.sheet);
                 v.layer = f.shown.layer;
                 v.camera = Some(f.camera);
+                v.board = None;
                 v.shown_by = Some(by.clone());
             }
             Ok(json!({
@@ -2462,6 +2493,66 @@ fn dispatch(
             "only a running daemon answers daemon requests",
         )),
     }
+}
+
+/// `reference` as a board reference (`<board>:U1/1`, the board by ID or
+/// by name), with the board's ID before the colon; `None` when what is
+/// before the colon names no board (a sheet's reference). Design and
+/// board IDs share the project's ID space, so a prefix is at most one.
+fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
+    let Some((prefix, rest)) = reference.split_once(':') else {
+        return Ok(None);
+    };
+    match crate::board::cmd::find(p, prefix) {
+        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
+        Err(e) if e.code == Code::BoardNotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `view.show` of a board reference: each of `who` shows the board on
+/// the side the reference is on, framing it, and selects it.
+fn show_on_board(
+    session: &mut Session,
+    live: &mut Live<Eda>,
+    board: &Id,
+    reference: &str,
+    who: &[String],
+    by: &str,
+) -> Result<Value> {
+    let owners = session.board_scene_owners(board)?;
+    let Some(at) = crate::board::scene::locate(&owners, reference) else {
+        return Err(Error::new(
+            Code::BoardReferenceNotFound,
+            format!(
+                "nothing on the board answers to {reference}; `ryueda board scene` lists its owners"
+            ),
+        )
+        .with("board", board.to_string())
+        .with("reference", reference));
+    };
+    let [x0, y0, x1, y1] = at.bbox;
+    let camera = crate::view::Camera::framing(ryusch::geom::Rect::new([x0, y0], [x1, y1]));
+    let shown = crate::view::BoardView {
+        id: board.to_string(),
+        side: at.side.to_owned(),
+        layers: Vec::new(),
+        camera: Some(camera),
+    };
+    for id in who {
+        live.select(id, vec![reference.to_owned()], SelectMode::Replace)?;
+        let v = &mut live.get_mut(id)?.view;
+        v.board = Some(shown.clone());
+        v.shown_by = Some(by.to_owned());
+    }
+    Ok(json!({
+        "ref": reference,
+        "shown": who,
+        "board": board.to_string(),
+        "side": at.side,
+        "box": [[x0, y0], [x1, y1]],
+        "camera": camera,
+    }))
 }
 
 /// The name of the participant asking: through the daemon, the attached

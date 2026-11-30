@@ -5647,6 +5647,72 @@ fn the_buck_is_ready_for_its_board() {
     p.ok(&["board", "delete", "b"]);
 }
 
+/// `view.show` of a board reference moves a person's window to the board
+/// (design 1035): the side the pad is on, a camera framing it, the pad
+/// selected. A sheet shown afterwards stops showing the board.
+#[test]
+fn an_agent_shows_a_person_a_pad_on_the_board() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    // A second participant, looking at a sheet.
+    let (code, v) = run(&["--as", "person", "view", "set", "--design", "supply"]);
+    assert_eq!(code, 0, "{v}");
+    let person = v["result"]["participant"].as_str().unwrap().to_owned();
+    let view = || run(&["view", "--of", &person]).1["result"]["view"].clone();
+    assert!(view()["board"].is_null());
+    // By the board's name; the view and selection name it by ID.
+    let (code, shown) = run(&["view", "show", "buck:U1/1", "--for", &person]);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown["result"]["shown"], json!([person]));
+    let v = view();
+    assert_eq!(v["board"]["id"], buck_board::BOARD, "{v}");
+    assert_eq!(v["board"]["side"], "top");
+    assert!(v["board"]["camera"]["zoom_nm_per_pt"].as_i64().unwrap() > 0);
+    // The sheet stays, for when the board is left.
+    assert_eq!(v["design"], "supply", "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(
+        sel["result"]["selection"],
+        json!([format!("{}:U1/1", buck_board::BOARD)])
+    );
+    // A part: its own box, or its pads'.
+    let (code, part) = run(&[
+        "view",
+        "show",
+        &format!("{}:U1", buck_board::BOARD),
+        "--for",
+        &person,
+    ]);
+    assert_eq!(code, 0, "{part}");
+    let pad = &shown["result"]["box"];
+    let whole = &part["result"]["box"];
+    assert!(whole[0][0].as_i64() <= pad[0][0].as_i64(), "{whole} {pad}");
+    assert!(whole[1][0].as_i64() >= pad[1][0].as_i64(), "{whole} {pad}");
+    let (code, gone) = run(&[
+        "view",
+        "show",
+        &format!("{}:Q99", buck_board::BOARD),
+        "--for",
+        &person,
+    ]);
+    assert_eq!(code, 1, "{gone}");
+    assert_eq!(gone["error"]["code"], "board_reference_not_found");
+    assert_eq!(gone["error"]["details"]["board"], buck_board::BOARD);
+    // A prefix that is no board is a sheet reference.
+    assert_eq!(
+        run(&["view", "show", "nope:U1"]).1["error"]["code"],
+        "ref_unresolved"
+    );
+    // A sheet shown afterwards clears the board.
+    let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
+    assert_eq!(code, 0, "{v}");
+    assert!(view()["board"].is_null());
+}
+
 /// The buck's board as ryueda-app draws it, alike in process and through
 /// the daemon: its four copper layers, and owners sent without polygons
 /// once their hashes are held.
