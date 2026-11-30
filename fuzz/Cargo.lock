@@ -2632,6 +2632,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "lz4_flex",
+ "num-bigint",
  "rayon",
  "roxmltree 0.20.0",
  "ryu-board",
