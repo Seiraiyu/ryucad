@@ -315,7 +315,7 @@ impl Cut {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -408,6 +408,51 @@ mod tests {
             bbox: [0; 4],
             hash: "h".into(),
             layers: Arc::new([(layer.to_string(), polys)].into()),
+        }
+    }
+
+    /// A 10 mm square with a 4 mm hole in its middle, the same on
+    /// `copper.top` (orange) and `copper.bottom` (blue), on `board
+    /// render`'s background: the GPU pass's fixture.
+    pub(crate) fn square_with_hole_on_two_layers() -> Board {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        let mut hole = sq(4_000_000, 6_000_000);
+        hole.reverse();
+        let ring = vec![vec![sq(0, 10_000_000), hole]];
+        let o = Owner {
+            reference: "b:pour/p".into(),
+            kind: "pour".into(),
+            net: Some("gnd".into()),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            hash: "h".into(),
+            layers: Arc::new(
+                [
+                    ("copper.top".to_string(), ring.clone()),
+                    ("copper.bottom".to_string(), ring),
+                ]
+                .into(),
+            ),
+        };
+        let layer = |name: &str, side: &str, colour, alpha| Layer {
+            name: name.into(),
+            side: side.into(),
+            colour,
+            alpha,
+            cut: false,
+        };
+        Board {
+            id: "b".into(),
+            name: "b".into(),
+            revision: "r1".into(),
+            background: [16, 20, 24],
+            copper: vec!["copper.top".into(), "copper.bottom".into()],
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            layers: vec![
+                layer("copper.top", "top", [200, 130, 50], 230),
+                layer("copper.bottom", "bottom", [70, 130, 210], 230),
+            ],
+            owners: [(o.reference.clone(), o)].into(),
+            ..Default::default()
         }
     }
 

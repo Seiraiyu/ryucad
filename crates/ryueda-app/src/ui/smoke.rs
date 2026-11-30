@@ -32,6 +32,13 @@ pub fn headless() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     Some((adapter, device, queue))
 }
 
+/// Lavapipe segfaults with draws in parallel (#230): one at a time. The
+/// unit tests' and the window tests' lock (`tests/common` re-exports it).
+pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn run(dir: &Path) -> Result<Value> {
     run_with(dir, &find_ryueda()?)
 }

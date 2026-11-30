@@ -297,10 +297,7 @@ pub fn gpu() -> bool {
 }
 
 /// Lavapipe segfaults with draws in parallel (#230): one at a time.
-pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
-}
+pub use ryueda_app::ui::smoke::one_at_a_time;
 
 /// Ours: R5 (r8) on the rails and C98 on SCL.
 pub const OURS: &[&[&str]] = &[
