@@ -126,6 +126,12 @@ fn write_all(root: &std::path::Path, writes: &Writes, bytes: &Bytes) -> Result<(
         }
     } else {
         crate::source::defer_syncs();
+        // The batch's syncs wait for its writes: flushed beside them, on
+        // NTFS they stalled every create and rename (#1192: a 100,000-row
+        // first import took 270 s on windows-latest, 90 s held). All are
+        // still done before this returns (flush_syncs below), and a panic
+        // ends the hold as it unwinds.
+        let batch = crate::source::hold_syncs();
         let threads = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .min(8);
@@ -150,6 +156,7 @@ fn write_all(root: &std::path::Path, writes: &Writes, bytes: &Bytes) -> Result<(
                 .map(|h| h.join().expect("a writer thread doesn't panic"))
                 .collect()
         });
+        drop(batch);
         // One sync of the whole file system, then the queued syncs find
         // nothing to write: on a network disk 100,000 fsyncs took half a
         // minute even on sixteen threads.
