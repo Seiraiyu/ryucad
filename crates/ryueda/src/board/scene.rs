@@ -430,11 +430,13 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
             shape: Cow::Borrowed(&k.shape),
         });
     }
+    // The outline's boundary, as `board render` draws it: its region
+    // filled would cover every layer under it.
     out.push(Put {
         owner: Cow::Owned(format!("{}:outline", s.id)),
         net: None,
         layer: Cow::Borrowed("outline"),
-        shape: Cow::Borrowed(&s.outline),
+        shape: Cow::Owned(super::render::outline_drawn(s)),
     });
     out
 }

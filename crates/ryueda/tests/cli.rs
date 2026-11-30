@@ -5707,6 +5707,25 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
         run(&["view", "show", "nope:U1"]).1["error"]["code"],
         "ref_unresolved"
     );
+    // A person's pick on the board: selected by the board's ID, kept
+    // over a write that leaves it drawn; a reference the board doesn't
+    // draw is refused.
+    let (code, v) = run(&["--as", "person", "select", "buck:U1/1"]);
+    assert_eq!(code, 0, "{v}");
+    let pad = format!("{}:U1/1", buck_board::BOARD);
+    assert_eq!(v["result"]["selection"], json!([pad]), "{v}");
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.7"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(sel["result"]["selection"], json!([pad]), "{sel}");
+    let (code, v) = run(&[
+        "--as",
+        "person",
+        "select",
+        &format!("{}:Q99", buck_board::BOARD),
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
     // A sheet shown afterwards clears the board.
     let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
     assert_eq!(code, 0, "{v}");

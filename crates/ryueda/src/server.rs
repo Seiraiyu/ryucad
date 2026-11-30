@@ -253,7 +253,10 @@ pub fn answer(
             // What a change from outside took away leaves every
             // selection, highlight and status before the request reads
             // them (plan 3.B).
-            l.prune(|r| crate::refs::resolve(session.project(), r).is_ok());
+            {
+                let mut kept = Kept::default();
+                l.prune(|r| kept.names(session, r));
+            }
         }
         if let Some(me) = me {
             l.touch(me);
@@ -323,7 +326,10 @@ pub fn answer(
         // References a write took away drop out of every selection,
         // highlight and status (plan 3.B).
         if writes {
-            l.prune(|r| crate::refs::resolve(session.project(), r).is_ok());
+            {
+                let mut kept = Kept::default();
+                l.prune(|r| kept.names(session, r));
+            }
         }
         let _s = crate::profile::stage("publish");
         l.announce(&before);
@@ -2318,9 +2324,11 @@ fn dispatch(
         Request::SelectionSet { refs, mode } => {
             let live = live.ok_or_else(|| live::no_live_session("selection.set"))?;
             // What is taken out may be gone already.
-            if mode != SelectMode::Remove {
-                crate::refs::resolve_all(session.project(), &refs)?;
-            }
+            let refs = if mode == SelectMode::Remove {
+                refs
+            } else {
+                selectable(session, &refs)?
+            };
             let id = live.caller(me);
             let selection = live.select(&id, refs, mode)?.to_vec();
             Ok(json!({"participant": id, "selection": selection}))
@@ -2517,6 +2525,59 @@ fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>>
         Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
         Err(e) if e.code == Code::BoardNotFound => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// `refs` as a selection holds them: a sheet's reference resolved, a
+/// board's (design 1035) naming something the board draws, by its
+/// board's ID.
+fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        match board_reference(session.project(), r)? {
+            Some((board, r)) => {
+                let owners = session.board_scene_owners(&board)?;
+                if crate::board::scene::locate(&owners, &r).is_none() {
+                    return Err(Error::new(
+                        Code::BoardReferenceNotFound,
+                        format!(
+                            "nothing on the board answers to {r}; `ryueda board scene` lists its owners"
+                        ),
+                    )
+                    .with("board", board.to_string())
+                    .with("reference", r));
+                }
+                out.push(r);
+            }
+            None => {
+                crate::refs::resolve(session.project(), r)?;
+                out.push(r.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Which references a write left naming something, for pruning
+/// selections: a sheet's that resolve, and a board's whose board still
+/// draws it, each board's owners asked once.
+#[derive(Default)]
+struct Kept {
+    owners: BTreeMap<String, Option<Vec<crate::board::scene::Owner>>>,
+}
+
+impl Kept {
+    fn names(&mut self, session: &mut Session, r: &str) -> bool {
+        match board_reference(session.project(), r) {
+            Ok(Some((board, r))) => self
+                .owners
+                .entry(board.to_string())
+                .or_insert_with(|| session.board_scene_owners(&board).ok())
+                .as_deref()
+                .is_some_and(|o| crate::board::scene::locate(o, &r).is_some()),
+            Ok(None) => crate::refs::resolve(session.project(), r).is_ok(),
+            Err(_) => false,
+        }
     }
 }
 
@@ -2943,7 +3004,8 @@ pub fn settle(slot: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {
         let external = s.refresh_changes()?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
-            live.prune(|r| crate::refs::resolve(s.project(), r).is_ok());
+            let mut kept = Kept::default();
+            live.prune(|r| kept.names(s, r));
         }
         live.announce(&before);
         publish(live, s);
