@@ -498,6 +498,9 @@ enum BomCmd {
         from: Option<String>,
         #[arg(long, value_name = "REV")]
         to: Option<String>,
+        /// Extended costs and sums before and after.
+        #[arg(long)]
+        cost: bool,
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
@@ -1919,6 +1922,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             from,
             to,
             within,
+            cost,
         }) => (
             root()?,
             Request::BomDiff {
@@ -1926,6 +1930,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 from: from.clone(),
                 to: to.clone(),
                 within: absolute(here, within),
+                cost: *cost,
             },
         ),
         Command::Bom(BomCmd::Add {

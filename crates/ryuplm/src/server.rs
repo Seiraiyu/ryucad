@@ -541,12 +541,14 @@ fn dispatch(
             from,
             to,
             within,
+            cost,
         } => crate::bom_diff::diff(
             session,
             item.as_deref(),
             from.as_deref(),
             to.as_deref(),
             &within,
+            cost,
         )?,
         Request::BomWhereUsed {
             item,

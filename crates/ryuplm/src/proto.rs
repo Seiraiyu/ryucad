@@ -474,6 +474,10 @@ pub enum Request {
         to: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         within: Vec<String>,
+        /// Each changed line's extended cost before and after, and each
+        /// item's sum (design 1028).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cost: bool,
     },
     #[serde(rename = "bom.where_used")]
     BomWhereUsed {

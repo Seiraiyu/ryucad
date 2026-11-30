@@ -200,7 +200,7 @@ pub fn report(
                 "rev": rev,
                 "commit": commit,
                 "items": crate::diff::diff(session, Some(rev), None)?,
-                "bom": crate::bom_diff::diff(session, None, Some(rev), None, within)?,
+                "bom": crate::bom_diff::diff(session, None, Some(rev), None, within, false)?,
             }),
         };
     }
