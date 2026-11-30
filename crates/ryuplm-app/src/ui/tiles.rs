@@ -853,8 +853,9 @@ fn cost_section(ui: &mut egui::Ui, w: &Window, c: &crate::core::lists::Card) {
     }
 }
 
-fn line_cols(l: &BomLine, depth: usize) -> Vec<(f32, String)> {
-    vec![
+/// A BOM line's columns; `priced`: the Unit cost and Extended columns too.
+fn line_cols(l: &BomLine, depth: usize, priced: bool) -> Vec<(f32, String)> {
+    let mut cols = vec![
         (230.0, format!("{}{}", "   ".repeat(depth), l.title())),
         (60.0, l.quantity.clone()),
         (50.0, l.unit.clone().unwrap_or_default()),
@@ -862,7 +863,12 @@ fn line_cols(l: &BomLine, depth: usize) -> Vec<(f32, String)> {
         (120.0, l.refdes.clone().unwrap_or_default()),
         (70.0, l.from.clone()),
         (140.0, l.problem.clone().unwrap_or_default()),
-    ]
+    ];
+    if priced {
+        cols.push((140.0, l.unit_cost.clone()));
+        cols.push((110.0, l.extended.clone()));
+    }
+    cols
 }
 
 /// One BOM line and, opened, its child's own lines. `above` holds the
@@ -877,6 +883,7 @@ fn line_row(
     above: &mut Vec<String>,
     l: &BomLine,
     depth: usize,
+    priced: bool,
     now: Instant,
     copy: &mut Option<String>,
     acts: &mut Vec<Act>,
@@ -925,7 +932,13 @@ fn line_row(
             }
         }
         let selected = reference.as_ref().is_some_and(|r| w.selection.contains(r));
-        let resp = row(ui, &line_cols(l, depth), &l.title(), selected, m.as_ref());
+        let resp = row(
+            ui,
+            &line_cols(l, depth, priced),
+            &l.title(),
+            selected,
+            m.as_ref(),
+        );
         if resp.clicked()
             && let Some(r) = &reference
         {
@@ -957,7 +970,7 @@ fn line_row(
         above.push(id.clone());
         for (k, c) in g.value.iter().flatten().enumerate() {
             ui.push_id(k, |ui| {
-                line_row(ui, w, above, c, depth + 1, now, copy, acts)
+                line_row(ui, w, above, c, depth + 1, priced, now, copy, acts)
             });
         }
         above.pop();
@@ -993,13 +1006,35 @@ fn bom(
         }
         return;
     }
+    // The cost columns only once something is priced: a catalogue without
+    // costs shows its BOM as it did.
+    let priced = lines.iter().any(|l| l.priced) || w.bom_sum.as_ref().is_some_and(|s| s.priced());
     let mut acts = Vec::new();
     egui::ScrollArea::vertical().id_salt("bom").show(ui, |ui| {
         for (k, l) in lines.iter().enumerate() {
             let mut above = vec![parent.clone()];
             ui.push_id(k, |ui| {
-                line_row(ui, w, &mut above, l, 0, now, copy, &mut acts)
+                line_row(ui, w, &mut above, l, 0, priced, now, copy, &mut acts)
             });
+        }
+        if priced && let Some(s) = &w.bom_sum {
+            ui.separator();
+            let approx = if s.rounded { "≈" } else { "" };
+            for (cur, x) in &s.currencies {
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    let r = ui.strong(format!("Sum {cur} {approx}{x}"));
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Sum {cur}"))
+                    });
+                });
+            }
+            if s.no_cost > 0 {
+                ui.weak(format!(
+                    "{} line(s) without a cost (recorded material only)",
+                    s.no_cost
+                ));
+            }
         }
     });
     apply(w, Some(local), acts);
@@ -1375,6 +1410,20 @@ fn documents(ui: &mut egui::Ui, w: &mut Window, local: &mut Local, copy: &mut Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bom_columns_gain_costs_only_when_priced() {
+        let v = serde_json::json!({"lines": [{"from": "own", "line": "0000000000001", "item": "0000000000002",
+            "number": "SCREW", "quantity": "4", "unit_cost": "0.125", "extended": "0.5", "currency": "USD"}]});
+        let l = &crate::core::lists::bom(&v)[0];
+        assert_eq!(line_cols(l, 0, false).len(), 7);
+        let priced = line_cols(l, 0, true);
+        assert_eq!(priced.len(), 9);
+        assert_eq!(
+            (priced[7].1.as_str(), priced[8].1.as_str()),
+            ("0.125 USD", "0.5 USD")
+        );
+    }
 
     #[test]
     fn statuses_have_colours_held_to_the_background_and_rows_say_them() {
