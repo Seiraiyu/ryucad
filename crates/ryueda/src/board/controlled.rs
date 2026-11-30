@@ -26,7 +26,9 @@ use crate::fault::Severity;
 /// dielectric's thickness to each.
 fn references(g: &z::Geometry, l: usize, n: usize) -> Vec<(usize, f64)> {
     match *g {
-        z::Geometry::Microstrip { h, .. } => vec![(if l == 0 { 1 } else { n - 2 }, h)],
+        z::Geometry::Microstrip { h, .. } | z::Geometry::CoatedMicrostrip { h, .. } => {
+            vec![(if l == 0 { 1 } else { n - 2 }, h)]
+        }
         z::Geometry::Stripline { h1, h2, .. } => vec![(l - 1, h1), (l + 1, h2)],
     }
 }

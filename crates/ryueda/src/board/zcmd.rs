@@ -14,6 +14,9 @@ fn line_json(g: &z::Geometry) -> Value {
         z::Geometry::Microstrip { h, t, er } => {
             json!({"h_nm": h as i64, "t_nm": t as i64, "er": er})
         }
+        z::Geometry::CoatedMicrostrip { h, t, er, mask } => {
+            json!({"h_nm": h as i64, "t_nm": t as i64, "er": er, "mask": {"thickness_nm": mask.c as i64, "er": mask.er}})
+        }
         z::Geometry::Stripline { h1, h2, t, er } => {
             json!({"h1_nm": h1 as i64, "h2_nm": h2 as i64, "t_nm": t as i64, "er": er})
         }
