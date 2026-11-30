@@ -356,6 +356,21 @@ fn paint_status(ui: &egui::Ui, rect: egui::Rect, status: &str) {
     };
 }
 
+/// A row's accesskit name: number, name, statuses and unit cost, those
+/// it has.
+fn row_label(r: &Row) -> String {
+    [
+        r.number.clone(),
+        r.name.clone().unwrap_or_default(),
+        compliance_label(r),
+        r.unit_cost.clone().unwrap_or_default(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
 /// A row's statuses as words, for accesskit and hover.
 fn compliance_label(r: &Row) -> String {
     r.compliance
@@ -568,20 +583,29 @@ fn items(
                     continue;
                 };
                 let m = mark_item(&r.id, &marking(w, now, bg));
-                let label = format!(
-                    "{} {} {}",
-                    r.number,
-                    r.name.clone().unwrap_or_default(),
-                    compliance_label(&r)
-                );
+                let label = row_label(&r);
                 let selected = w.item.as_deref() == Some(r.id.as_str());
                 let resp = row(
                     ui,
                     &row_cols(&r, regs, priced),
-                    label.trim(),
+                    &label,
                     selected,
                     m.as_ref(),
                 );
+                // A cost or statuses the cells clip, whole.
+                let more = [
+                    compliance_label(&r),
+                    r.unit_cost.clone().unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+                let resp = if more.is_empty() {
+                    resp
+                } else {
+                    resp.on_hover_text(more)
+                };
                 if regs {
                     let x0 = resp.rect.left()
                         + 8.0
@@ -761,7 +785,7 @@ fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
     let mut open_doc = None;
     for r in &s.regs {
         ui.push_id(&r.key, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 paint_status(ui, rect, &r.effective);
@@ -791,7 +815,7 @@ fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
             }
             for (k, u) in r.unknown.iter().enumerate() {
                 ui.push_id(k, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let b = ui.add_enabled(u.item.is_some(), egui::Button::new("Show").small());
                         b.widget_info(|| {
                             egui::WidgetInfo::labeled(
@@ -809,7 +833,7 @@ fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
             }
             for (k, e) in r.evidence.iter().enumerate() {
                 ui.push_id(("evidence", k), |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let can = e
                             .document
                             .as_ref()
@@ -975,6 +999,16 @@ fn line_row(
             selected,
             m.as_ref(),
         );
+        // Costs the cells clip (a rolled child's in each currency), whole.
+        let resp = if priced && !l.unit_cost.is_empty() {
+            let mut t = format!("Unit cost {}", l.unit_cost);
+            if !l.extended.is_empty() {
+                t.push_str(&format!("\nExtended {}", l.extended));
+            }
+            resp.on_hover_text(t)
+        } else {
+            resp
+        };
         if resp.clicked()
             && let Some(r) = &reference
         {
@@ -1496,6 +1530,11 @@ mod tests {
         assert_eq!(bare[COMPLIANCE].0, 0.0, "no regulations, no width");
         assert_eq!(bare[COST].0, 0.0, "nothing priced, no width");
         assert_eq!(compliance_label(&r), "rohs compliant, reach unknown");
+        assert_eq!(
+            row_label(&r),
+            "A-1 rohs compliant, reach unknown 0.125 USD",
+            "accesskit reads the clipped cells whole"
+        );
     }
 
     #[test]
