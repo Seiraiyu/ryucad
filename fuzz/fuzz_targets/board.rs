@@ -304,7 +304,7 @@ fuzz_target!(|data: &[u8]| {
                 Ok(c) => {
                     // The package's fabrication files: a result or a
                     // typed refusal, never ryueda's own bug.
-                    let fab = match ryueda::board::export::fabrication(board.id.as_str(), &c.shapes, "fuzz") {
+                    let fab = match ryueda::board::export::fabrication(board.id.as_str(), board.id.as_str(), &c.shapes, "fuzz") {
                         Ok(files) => files.into_iter().map(|f| f.name + &f.text).collect::<String>(),
                         Err(e) => {
                             ryueda::error::details::check(&e);
@@ -343,7 +343,13 @@ fuzz_target!(|data: &[u8]| {
                             }
                         })
                     });
-                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal))
+                    // The board's scene: every owner and its hash, the
+                    // same on one thread and eight (14.A).
+                    let scene = ryueda::board::scene::owners(&c.shapes, &mut Default::default())
+                        .into_iter()
+                        .map(|o| format!("{} {}\n", o.reference, o.hash))
+                        .collect::<String>();
+                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal, scene))
                 }
                 Err(e) => Err(e.code),
             })
