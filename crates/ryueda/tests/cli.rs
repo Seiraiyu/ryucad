@@ -7072,6 +7072,49 @@ fn board_rules_from_the_cli() {
         "invalid_param",
         1,
     );
+    // 8.C's keys: a pair's, a class's length and meanders, per-layer
+    // widths and the impedance tolerance; unset takes each back off.
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "pair.gap=0.15mm",
+        "length.max=50mm",
+        "tune.amplitude=0.6mm",
+        "layer.top.track_width=0.3mm",
+        "layer.top.pair.gap=0.14mm",
+        "impedance_tolerance=5%",
+    ]);
+    let c = &s["file"]["classes"]["power"];
+    assert_eq!(c["pair"]["gap_nm"], 150_000, "{s}");
+    assert_eq!(c["length"]["max_nm"], 50_000_000, "{s}");
+    assert_eq!(c["tune"]["amplitude_nm"], 600_000, "{s}");
+    assert_eq!(c["layers"]["top"]["track_width_nm"], 300_000, "{s}");
+    assert_eq!(c["layers"]["top"]["pair"]["gap_nm"], 140_000, "{s}");
+    assert_eq!(c["impedance_tolerance_ppm"], 50_000, "{s}");
+    p.fails(
+        &["board", "rules", "set", id, "length.max=50mm"],
+        "invalid_document",
+        1,
+    );
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "unset",
+        id,
+        "--class",
+        "power",
+        "pair.gap",
+        "length.max",
+        "tune.amplitude",
+        "layer.top.track_width",
+        "layer.top.pair.gap",
+        "impedance_tolerance",
+    ]);
+    assert!(s["file"]["classes"]["power"].is_null(), "{s}");
     p.ok(&[
         "board",
         "rules",

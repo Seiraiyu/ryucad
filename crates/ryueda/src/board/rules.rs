@@ -34,6 +34,68 @@ pub struct PourRule {
     pub thermal_spoke_nm: Option<i64>,
 }
 
+/// A differential pair's rules (design 1036, ryueda 8.C).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncoupled_max_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skew_max_nm: Option<i64>,
+    /// Two vias' centres apart across the pair (default: the via's
+    /// diameter plus the gap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_pitch_nm: Option<i64>,
+}
+
+/// A class's length rules (design 1036): per class only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LengthRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nm: Option<i64>,
+    /// Every net of the class within this of the class's longest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_nm: Option<i64>,
+}
+
+/// Meanders' shape (design 1036; default three and two track widths).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuneRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amplitude_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing_nm: Option<i64>,
+}
+
+/// A pair's width and gap on one layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPair {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_nm: Option<i64>,
+}
+
+/// A class's widths on one layer, set by hand: they win over solved ones
+/// and are still judged against the target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_width_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<LayerPair>,
+}
+
 /// One layer of rules: the board's defaults, or a class's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +120,21 @@ pub struct RuleSet {
     /// Board-wide only (read by 7.C's legaliser).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_grid_nm: Option<i64>,
+    /// A pair's gap, width, uncoupled length, skew and via pitch (8.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<PairRule>,
+    /// Per class only (8.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<LengthRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tune: Option<TuneRule>,
+    /// Per class only: widths by layer name (`top`, `in1`, `bottom`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layers: BTreeMap<String, LayerRule>,
+    /// How far off its target a controlled track may be, millionths
+    /// (default 100,000: 10 %).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impedance_tolerance_ppm: Option<i64>,
 }
 
 impl RuleSet {
@@ -180,6 +257,7 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
         pf("thermal_gap_nm", r.thermal_gap_nm, p.clearance_nm);
         pf("thermal_spoke_nm", r.thermal_spoke_nm, p.track_width_min_nm);
     }
+    judge_8c(s, p, at, class, out);
     if class {
         for (field, set) in [
             ("courtyard_clearance_nm", s.courtyard_clearance_nm.is_some()),
@@ -196,6 +274,149 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
             }
         }
     }
+}
+
+/// The faults of 8.C's fields (pairs, lengths, meanders, per-layer
+/// widths, the impedance tolerance) in one rule set.
+fn judge_8c(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault>) {
+    let name = &*p.name;
+    let invalid = |pointer: String, msg: &str| {
+        Fault::error(Code::InvalidDocument, msg.to_owned()).with("pointer", pointer)
+    };
+    if let Some(r) = s.pair {
+        if let Some(g) = r.gap_nm
+            && g < p.clearance_nm
+        {
+            out.push(below(
+                format!("{at}/pair/gap_nm"),
+                "a pair's gap",
+                g,
+                p.clearance_nm,
+                name,
+            ));
+        }
+        if let Some(w) = r.width_nm
+            && w < p.track_width_min_nm
+        {
+            out.push(below(
+                format!("{at}/pair/width_nm"),
+                "a pair's width",
+                w,
+                p.track_width_min_nm,
+                name,
+            ));
+        }
+        for (field, v) in [
+            ("uncoupled_max_nm", r.uncoupled_max_nm),
+            ("skew_max_nm", r.skew_max_nm),
+        ] {
+            if let Some(v) = v
+                && v < 0
+            {
+                out.push(below(format!("{at}/pair/{field}"), field, v, 0, name));
+            }
+        }
+        let pitch = p.via_diameter_min_nm + p.clearance_nm;
+        if let Some(v) = r.via_pitch_nm
+            && v < pitch
+        {
+            out.push(below(
+                format!("{at}/pair/via_pitch_nm"),
+                "a pair's via pitch",
+                v,
+                pitch,
+                name,
+            ));
+        }
+    }
+    if let Some(l) = s.length {
+        if !class {
+            out.push(invalid(
+                format!("{at}/length"),
+                "length rules are a class's: one length for every net means nothing",
+            ));
+        } else if l.min_nm.is_some_and(|v| v < 0)
+            || l.max_nm.is_some_and(|v| v <= 0)
+            || l.match_nm.is_some_and(|v| v < 0)
+            || matches!((l.min_nm, l.max_nm), (Some(a), Some(b)) if a > b)
+        {
+            out.push(invalid(
+                format!("{at}/length"),
+                "a length rule needs 0 <= min <= max, max > 0 and match >= 0",
+            ));
+        }
+    }
+    if let Some(t) = s.tune {
+        for (field, v) in [
+            ("amplitude_nm", t.amplitude_nm),
+            ("spacing_nm", t.spacing_nm),
+        ] {
+            if v.is_some_and(|v| v <= 0) {
+                out.push(invalid(
+                    format!("{at}/tune/{field}"),
+                    "a meander's amplitude and spacing are positive",
+                ));
+            }
+        }
+    }
+    if !s.layers.is_empty() && !class {
+        out.push(invalid(
+            format!("{at}/layers"),
+            "per-layer widths are a class's",
+        ));
+    } else {
+        for (layer, r) in &s.layers {
+            if !layer_name_ok(layer) {
+                out.push(invalid(
+                    format!("{at}/layers/{layer}"),
+                    "a layer is top, in1 … or bottom",
+                ));
+                continue;
+            }
+            if let Some(w) = r.track_width_nm
+                && w < p.track_width_min_nm
+            {
+                out.push(below(
+                    format!("{at}/layers/{layer}/track_width_nm"),
+                    "a track's width",
+                    w,
+                    p.track_width_min_nm,
+                    name,
+                ));
+            }
+            if let Some(LayerPair {
+                gap_nm: Some(g), ..
+            }) = r.pair
+                && g < p.clearance_nm
+            {
+                out.push(below(
+                    format!("{at}/layers/{layer}/pair/gap_nm"),
+                    "a pair's gap",
+                    g,
+                    p.clearance_nm,
+                    name,
+                ));
+            }
+        }
+    }
+    if let Some(t) = s.impedance_tolerance_ppm
+        && !(1..=1_000_000).contains(&t)
+    {
+        out.push(invalid(
+            format!("{at}/impedance_tolerance_ppm"),
+            "a tolerance is 1 to 1,000,000 ppm",
+        ));
+    }
+}
+
+/// Whether `l` names a copper layer by position: `top`, `inN` (N ≥ 1)
+/// or `bottom`.
+pub fn layer_name_ok(l: &str) -> bool {
+    l == "top"
+        || l == "bottom"
+        || l.strip_prefix("in")
+            .and_then(|k| k.parse::<usize>().ok())
+            .is_some_and(|k| k >= 1)
 }
 
 /// What is wrong with a rules file against its board's preset and its
@@ -708,6 +929,57 @@ mod tests {
     use super::*;
     use crate::board::preset::JLC_2L;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn stage_8c_rules_read_write_and_judge() {
+        use crate::board::preset::JLC_4L;
+        let f: RulesFile = serde_json::from_value(serde_json::json!({
+            "defaults": {"pair": {"gap_nm": 150000, "skew_max_nm": 100000}, "impedance_tolerance_ppm": 50000},
+            "classes": {"usb": {
+                "pair": {"width_nm": 200000, "uncoupled_max_nm": 2000000, "via_pitch_nm": 900000},
+                "length": {"max_nm": 50000000, "match_nm": 1000000},
+                "tune": {"amplitude_nm": 600000, "spacing_nm": 400000},
+                "layers": {"top": {"track_width_nm": 300000, "pair": {"gap_nm": 140000}}}
+            }}
+        }))
+        .unwrap();
+        let back: RulesFile = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back, f);
+        let usb: BTreeSet<Id> = [Id::parse("usb", "t").unwrap()].into();
+        assert!(
+            judge(&f, &JLC_4L, &usb).is_empty(),
+            "{:?}",
+            judge(&f, &JLC_4L, &usb)
+        );
+        let bad: RulesFile = serde_json::from_value(serde_json::json!({
+            "defaults": {"length": {"max_nm": 1}, "layers": {"top": {"track_width_nm": 200000}}},
+            "classes": {"usb": {
+                "pair": {"gap_nm": 1000},
+                "length": {"min_nm": 5, "max_nm": 4},
+                "tune": {"amplitude_nm": 0},
+                "layers": {"middle": {"track_width_nm": 200000}},
+                "impedance_tolerance_ppm": 0
+            }}
+        }))
+        .unwrap();
+        let mut pointers: Vec<String> = judge(&bad, &JLC_4L, &usb)
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        pointers.sort();
+        assert_eq!(
+            pointers,
+            [
+                "/classes/usb/impedance_tolerance_ppm",
+                "/classes/usb/layers/middle",
+                "/classes/usb/length",
+                "/classes/usb/pair/gap_nm",
+                "/classes/usb/tune/amplitude_nm",
+                "/defaults/layers",
+                "/defaults/length",
+            ]
+        );
+    }
 
     fn classes() -> BTreeSet<Id> {
         [Id::parse("power", "class").unwrap()].into_iter().collect()
