@@ -16,6 +16,10 @@ mod buck_board;
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/rp2040.rs"]
+mod rp2040;
+#[path = "support/rp2040_parts.rs"]
+mod rp2040_parts;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -2232,6 +2236,21 @@ impl Pair {
             p.write(&format!("board/{path}"), &text);
         }
         for args in breakout::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The RP2040 (`support/rp2040.rs`) made ready for a board
+    /// (`support/rp2040_parts.rs`): footprints, the USB pairs at 90 Ω and
+    /// the qspi class.
+    fn rp2040() -> Pair {
+        let p = Pair::projects();
+        for (path, text) in rp2040_parts::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in rp2040::script().into_iter().chain(rp2040_parts::script()) {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             p.ok(&args);
         }
@@ -6507,6 +6526,54 @@ fn the_breakout_board_is_clean_and_exports() {
 /// The buck made ready for its board (ryueda 7.G): every part has a
 /// footprint whose pads all have a pin, every pad has a net, the lint
 /// finds no unmapped pad, and +5V, +3V3, GND and PH are in `power`.
+/// The RP2040 made ready for its board (ryueda 8.D): every pad of every
+/// part has a net or is mechanical, the library lint finds no unmapped
+/// pad or pin, the four USB nets are paired at 90 Ω, and the six QSPI
+/// nets are in `qspi`.
+#[test]
+fn the_rp2040_is_ready_for_its_board() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    // Pads are listed once placed: here every occurrence has its
+    // footprint.
+    let s = p.ok(&["board", "show", "b"]);
+    let occ = s["occurrences"].as_array().unwrap();
+    assert_eq!(occ.len(), 53, "{s}");
+    assert!(occ.iter().all(|o| o["footprint"].is_string()), "{s}");
+    let check = p.ok(&["lib", "check"]).to_string();
+    for code in [
+        "footprint_pad_unmapped",
+        "footprint_pin_unmapped",
+        "libcomp_no_footprint",
+    ] {
+        assert!(!check.contains(code), "{code}: {check}");
+    }
+    let netlist = p.ok(&["netlist", "pico"]).to_string();
+    assert_eq!(
+        netlist.matches("\"class\":\"qspi\"").count(),
+        6,
+        "{netlist}"
+    );
+    assert_eq!(
+        netlist.matches("\"polarity\":\"p\"").count(),
+        2,
+        "{netlist}"
+    );
+    assert_eq!(
+        netlist.matches("\"polarity\":\"n\"").count(),
+        2,
+        "{netlist}"
+    );
+    for net in ["usb_dp", "usb_dm", "n_r5_2", "n_r6_2"] {
+        let z = p.ok(&["board", "impedance", "b", "--net", net]);
+        assert_eq!(z["target_mohm"], 90_000, "{net}: {z}");
+    }
+    p.ok(&["board", "delete", "b"]);
+}
+
 #[test]
 fn the_buck_is_ready_for_its_board() {
     let p = Pair::buck();

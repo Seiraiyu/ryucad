@@ -17,6 +17,11 @@ Third-party material kept under its own licence:
   crates/ryukei/tests/data/nist_*.body; boards in crates/ryudfm/tests/corpus and
   schematic references in crates/ryueda/tests/schematic_corpus, each
   under the licence its manifest and LICENSE file name.
+- Footprints transcribed from KiCad 9.0.9's footprint library (CC-BY-SA
+  4.0 with the KiCad library exception) into test files:
+  crates/ryueda/tests/support/buck_parts.rs and
+  crates/ryueda/tests/support/rp2040_parts.rs, each footprint naming its
+  library and file. No KiCad file is committed.
 - Code adapted from other projects says so where it appears, with its
   licence and copyright (for example egui_tiles, MIT OR Apache-2.0, in
   crates/ryucad-app/src/ui/shell.rs).
