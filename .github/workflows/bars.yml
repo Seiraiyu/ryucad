@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   bars:
-    runs-on: ${{ inputs.runner }}
+    runs-on: windows-latest
     timeout-minutes: 120
     env:
       CRATE: ${{ inputs.crate }}
@@ -50,12 +50,20 @@ jobs:
           fi
           rustup toolchain install
       - name: Build
-        run: cargo test -p "$CRATE" --release --test "$TEST" --no-run
-      - name: Bars
+        shell: bash
+        run: cargo build --release -p ryuplm
+      - name: PSScriptAnalyzer
+        shell: pwsh
         run: |
-          lscpu | grep 'Model name' || true
-          nproc
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime)"
-            env "$BARS=1" cargo test -p "$CRATE" --release --test "$TEST" -- --nocapture --test-threads=1 || echo "== run $k FAILED"
-          done
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Install-Module PSScriptAnalyzer -Force -Scope CurrentUser }
+          $findings = 'install-ryuplm.ps1', 'scripts/test-install-ryuplm.ps1' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error }
+          $findings
+          if ($findings) { throw 'PSScriptAnalyzer findings' }
+      - name: ryuplm's, Windows PowerShell 5.1
+        if: always()
+        shell: pwsh
+        run: scripts/test-install-ryuplm.ps1 -Shell powershell
+      - name: ryuplm's, PowerShell 7
+        if: always()
+        shell: pwsh
+        run: scripts/test-install-ryuplm.ps1 -Shell pwsh
