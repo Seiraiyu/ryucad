@@ -260,6 +260,225 @@ pub fn offset_coupled_stripline(w: f64, s: f64, h1: f64, h2: f64, t: f64, er: f6
     }
 }
 
+/// A line's model, named in rules' sources (`impedance:<name>`) and
+/// findings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Model {
+    Microstrip,
+    CoupledMicrostrip,
+    Stripline,
+    OffsetStripline,
+    CoupledStripline,
+    OffsetCoupledStripline,
+}
+
+impl Model {
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::Microstrip => "microstrip",
+            Model::CoupledMicrostrip => "coupled-microstrip",
+            Model::Stripline => "stripline",
+            Model::OffsetStripline => "offset-stripline",
+            Model::CoupledStripline => "coupled-stripline",
+            Model::OffsetCoupledStripline => "offset-coupled-stripline",
+        }
+    }
+
+    /// The papers it is written from.
+    pub fn citation(self) -> &'static str {
+        match self {
+            Model::Microstrip => "Hammerstad and Jensen (1980), thickness after Wheeler",
+            Model::CoupledMicrostrip => "Kirschning and Jansen (1984), static",
+            Model::Stripline => "Cohn (1954), thickness after Wheeler (1978)",
+            Model::OffsetStripline => "Wadell (1991) over Cohn (1954)",
+            Model::CoupledStripline => "Cohn (1955), thickness after Wheeler (1978)",
+            Model::OffsetCoupledStripline => "Wadell's combination over Cohn (1955)",
+        }
+    }
+
+    /// The range it is stated for, as text.
+    pub fn range(self) -> &'static str {
+        match self {
+            Model::Microstrip => "0.1 <= w/h <= 20, t/h <= 0.2, 1 <= er <= 128",
+            Model::CoupledMicrostrip => {
+                "0.1 <= w/h <= 10, 0.1 <= s/h <= 10, t/h <= 0.2, 1 <= er <= 18"
+            }
+            Model::Stripline | Model::OffsetStripline => "0.1 <= w/(b-t) <= 10, t/b <= 0.25",
+            Model::CoupledStripline | Model::OffsetCoupledStripline => {
+                "0.1 <= w/(b-t) <= 10, 0.05 <= s/b <= 5, t/b <= 0.1"
+            }
+        }
+    }
+
+    /// Its stated accuracy over that range.
+    pub fn accuracy(self) -> &'static str {
+        match self {
+            Model::Microstrip => "about 1 %",
+            Model::CoupledMicrostrip => "about 1 % (static), 2 % with thickness",
+            Model::Stripline => "under 1 %",
+            Model::OffsetStripline | Model::CoupledStripline => "about 2 %",
+            Model::OffsetCoupledStripline => "about 3 %",
+        }
+    }
+}
+
+/// What a track on a layer is, from the stackup: over one reference, or
+/// between two (`h1` of dielectric on one side of the strip, `h2` on the
+/// other).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Geometry {
+    Microstrip { h: f64, t: f64, er: f64 },
+    Stripline { h1: f64, h2: f64, t: f64, er: f64 },
+}
+
+impl Geometry {
+    /// A single line of width `w`: its model and impedance.
+    pub fn single(&self, w: f64) -> (Model, f64) {
+        match *self {
+            Geometry::Microstrip { h, t, er } => (Model::Microstrip, microstrip(w, h, t, er).z0),
+            Geometry::Stripline { h1, h2, t, er } if h1 == h2 => {
+                (Model::Stripline, stripline(w, h1 + h2 + t, t, er).z0)
+            }
+            Geometry::Stripline { h1, h2, t, er } => (
+                Model::OffsetStripline,
+                offset_stripline(w, h1, h2, t, er).z0,
+            ),
+        }
+    }
+
+    /// A pair of width `w`, `s` apart: its model and differential
+    /// impedance.
+    pub fn diff(&self, w: f64, s: f64) -> (Model, f64) {
+        match *self {
+            Geometry::Microstrip { h, t, er } => (
+                Model::CoupledMicrostrip,
+                coupled_microstrip(w, s, h, t, er).diff(),
+            ),
+            Geometry::Stripline { h1, h2, t, er } if h1 == h2 => (
+                Model::CoupledStripline,
+                coupled_stripline(w, s, h1 + h2 + t, t, er).diff(),
+            ),
+            Geometry::Stripline { h1, h2, t, er } => (
+                Model::OffsetCoupledStripline,
+                offset_coupled_stripline(w, s, h1, h2, t, er).diff(),
+            ),
+        }
+    }
+
+    /// Whether `w` (and the gap `s` for a pair) lie in the model's range.
+    pub fn in_range(&self, w: f64, s: Option<f64>) -> bool {
+        match *self {
+            Geometry::Microstrip { h, t, er } => {
+                let (u, th) = (w / h, t / h);
+                match s {
+                    None => (0.1..=20.0).contains(&u) && th <= 0.2 && (1.0..=128.0).contains(&er),
+                    Some(s) => {
+                        (0.1..=10.0).contains(&u)
+                            && (0.1..=10.0).contains(&(s / h))
+                            && th <= 0.2
+                            && (1.0..=18.0).contains(&er)
+                    }
+                }
+            }
+            Geometry::Stripline { h1, h2, t, .. } => {
+                // The nearer plane's symmetric line bounds both forms.
+                let b = 2.0 * h1.min(h2) + t;
+                let r = w / (b - t);
+                let single = (0.1..=10.0).contains(&r) && t / b <= 0.25;
+                match s {
+                    None => single,
+                    Some(s) => single && (0.05..=5.0).contains(&(s / b)) && t / b <= 0.1,
+                }
+            }
+        }
+    }
+}
+
+/// Impedance rounded once, to the milliohm (design 1036: every rule is
+/// judged against the rounded value).
+pub fn mohm(z: f64) -> i64 {
+    (z * 1000.0 + 0.5) as i64
+}
+
+/// Solved widths and gaps are rounded to this, 1 µm (question 1446: the
+/// 50 µm routing grid moves a pair's impedance by up to about 7 %).
+pub const SOLVE_GRID_NM: i64 = 1_000;
+/// Bisection steps: fixed, so a solve does the same work everywhere.
+pub const SOLVE_STEPS: usize = 64;
+/// The widest strip and gap a solve looks at: 10 mm.
+pub const SOLVE_MAX_NM: i64 = 10_000_000;
+
+/// A solve's answer: the value (nanometres, on the solve grid), or the
+/// closest end's impedance when no value in [floor, max] meets the
+/// target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Solve {
+    Found(i64),
+    Unreachable { at: i64, closest_mohm: i64 },
+}
+
+/// The `x` in [`floor`, [`SOLVE_MAX_NM`]] where `f(x)` meets `target`
+/// (milliohms), by bisection in [`SOLVE_STEPS`] steps; `falling` when `f`
+/// falls as `x` grows (a width), else rises (a gap).
+fn solve(f: impl Fn(f64) -> f64, target_mohm: i64, floor: i64, falling: bool) -> Solve {
+    let target = target_mohm as f64 / 1000.0;
+    let (lo, hi) = (floor as f64, SOLVE_MAX_NM as f64);
+    let (at_lo, at_hi) = (f(lo), f(hi));
+    let reachable = if falling {
+        at_hi <= target && target <= at_lo
+    } else {
+        at_lo <= target && target <= at_hi
+    };
+    if !reachable {
+        // Past the floor's end, the floor is the closest a rule allows;
+        // past the far end, the far end is.
+        let floor_side = if falling {
+            target > at_lo
+        } else {
+            target < at_lo
+        };
+        let (at, z) = if floor_side {
+            (floor, at_lo)
+        } else {
+            (SOLVE_MAX_NM, at_hi)
+        };
+        return Solve::Unreachable {
+            at,
+            closest_mohm: mohm(z),
+        };
+    }
+    let (mut a, mut b) = (lo, hi);
+    for _ in 0..SOLVE_STEPS {
+        let m = (a + b) / 2.0;
+        let above = f(m) > target;
+        if above == falling {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    let x = (a + b) / 2.0;
+    let g = SOLVE_GRID_NM as f64;
+    let snapped = ((x / g) + 0.5) as i64 * SOLVE_GRID_NM;
+    Solve::Found(snapped.max(floor))
+}
+
+/// The single line's width for `target_mohm`, no narrower than `floor`.
+pub fn solve_width(g: &Geometry, target_mohm: i64, floor: i64) -> Solve {
+    solve(|w| g.single(w).1, target_mohm, floor, true)
+}
+
+/// A pair's width at gap `s` for a differential `target_mohm`.
+pub fn solve_pair_width(g: &Geometry, target_mohm: i64, s: i64, floor: i64) -> Solve {
+    solve(|w| g.diff(w, s as f64).1, target_mohm, floor, true)
+}
+
+/// A pair's gap at width `w` for a differential `target_mohm`, no
+/// narrower than `floor` (the clearance).
+pub fn solve_pair_gap(g: &Geometry, target_mohm: i64, w: i64, floor: i64) -> Solve {
+    solve(|s| g.diff(w as f64, s).1, target_mohm, floor, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,7 +541,11 @@ mod tests {
     /// Abramowitz and Stegun table 17.1); and K(k)/K(k') · K(k')/K(k) = 1.
     #[test]
     fn hilbergs_ratio() {
-        near(kratio(0.5), 1.685_750_354_812_596 / 2.156_515_647_499_643, 1e-5);
+        near(
+            kratio(0.5),
+            1.685_750_354_812_596 / 2.156_515_647_499_643,
+            1e-5,
+        );
         near(kratio(0.9) * kratio(sqrt(1.0 - 0.81)), 1.0, 1e-5);
     }
 
@@ -381,5 +604,79 @@ mod tests {
         let a = coupled_microstrip(150_000.0, 100_000.0, 210_400.0, 35_000.0, 4.4).diff();
         let b = coupled_microstrip(150_000.0, 200_000.0, 210_400.0, 35_000.0, 4.4).diff();
         assert!(b > a, "{b} > {a}");
+    }
+
+    fn top() -> Geometry {
+        Geometry::Microstrip {
+            h: 210_400.0,
+            t: 35_000.0,
+            er: 4.4,
+        }
+    }
+
+    #[test]
+    fn a_fifty_ohm_width_on_jlc_4ls_top() {
+        // 372,118 nm by the formula (Python, 2026-11-30); the solve grid
+        // is 1 µm.
+        match solve_width(&top(), 50_000, 90_000) {
+            Solve::Found(w) => {
+                assert_eq!(w, 372_000);
+                let (_, z) = top().single(w as f64);
+                assert!((z - 50.0).abs() < 0.05, "{z}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_ninety_ohm_pair_width_at_a_set_gap() {
+        // 311,034 nm at a 150 µm gap by the formula.
+        match solve_pair_width(&top(), 90_000, 150_000, 90_000) {
+            Solve::Found(w) => assert_eq!(w, 311_000),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_target_past_the_floor_is_unreachable() {
+        // 200 Ω would need a strip narrower than the 90 µm floor.
+        match solve_width(&top(), 200_000, 90_000) {
+            Solve::Unreachable { at, closest_mohm } => {
+                assert_eq!(at, 90_000);
+                assert_eq!(closest_mohm, mohm(top().single(90_000.0).1));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ranges_are_the_papers() {
+        assert!(top().in_range(200_000.0, None));
+        assert!(!top().in_range(20_000.0, None), "w/h under 0.1");
+        assert!(!top().in_range(200_000.0, Some(10_000.0)), "g under 0.1");
+        let s = Geometry::Stripline {
+            h1: 210_400.0,
+            h2: 210_400.0,
+            t: 15_200.0,
+            er: 4.4,
+        };
+        assert_eq!(s.single(150_000.0).0, Model::Stripline);
+        let o = Geometry::Stripline {
+            h1: 210_400.0,
+            h2: 1_065_000.0,
+            t: 15_200.0,
+            er: 4.5,
+        };
+        assert_eq!(o.single(150_000.0).0, Model::OffsetStripline);
+        assert_eq!(
+            o.diff(150_000.0, 150_000.0).0,
+            Model::OffsetCoupledStripline
+        );
+    }
+
+    #[test]
+    fn milliohms_round_once() {
+        assert_eq!(mohm(50.0004), 50_000);
+        assert_eq!(mohm(50.0006), 50_001);
     }
 }
