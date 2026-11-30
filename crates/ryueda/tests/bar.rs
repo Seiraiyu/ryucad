@@ -116,9 +116,10 @@ fn recorded_of(got: Duration, want: Duration, issues: &str, strict: bool) -> Opt
 /// [`recorded`] over several rounds: the scale board's warm writes, whose
 /// pour or plane refill is parallel over tiles and so follows the
 /// runner's cores (#1200: the top track write's median was 3.91 s on a
-/// 4-core windows-latest, 729 ms on cox-worker-3's 18). The worst round
-/// is judged with `RYUEDA_BARS=1`, as [`accepted_over`] does; loose, the
-/// median, printed rather than asserted.
+/// 4-core windows-latest, 729 ms on cox-worker-3's 18), and the generated
+/// board's track write (question 1428, design 1050). The worst round is
+/// judged with `RYUEDA_BARS=1`; loose, the median, printed rather than
+/// asserted.
 fn recorded_over(rounds: &[Duration], want: Duration, issues: &str) {
     if let Some(line) = recorded_over_of(rounds, want, issues, strict()) {
         println!("{line}");
@@ -170,26 +171,17 @@ fn a_loose_accepted_cold_check_still_fails_where_recorded_does_not() {
     accepted_of(PRE1_COLD, Duration::from_secs(3), "#1112", false);
 }
 
-/// Whether an [`accepted_of`] bar over several rounds fails the test: never
-/// with `RYUEDA_BARS=1` (a miss of the worst round is printed); loose,
-/// when the median round is at or over ten times the bar (#1191, #1200).
+/// Whether an [`accepted_of`] bar over several rounds would fail asserted
+/// loose: never with `RYUEDA_BARS=1` (a miss of the worst round is
+/// printed); loose, when the median round is at or over ten times the bar
+/// (#1191, #1200). What `accepted_over` judged before question 1428 made
+/// every accepted bar over rounds [`recorded_over`].
 fn misses(rounds: &[Duration], want: Duration, strict: bool) -> bool {
     !strict && judged(rounds, false) >= bar_of(want, false)
 }
 
 fn bar_of(d: Duration, strict: bool) -> Duration {
     if strict { d } else { d * 10 }
-}
-
-/// [`accepted_of`] over several rounds: the worst judged with
-/// `RYUEDA_BARS=1`, the median loose ([`judged`], #1191).
-fn accepted_over(rounds: &[Duration], want: Duration, issues: &str) {
-    let got = judged(rounds, strict());
-    if strict() && got >= want {
-        println!("  unmet, accepted in ryueda 7.E: {got:?} against {want:?} ({issues})");
-    } else {
-        assert!(!misses(rounds, want, strict()), "{rounds:?}");
-    }
 }
 
 #[test]
@@ -205,6 +197,27 @@ fn the_loose_bar_judges_the_median_round() {
     let ms = Duration::from_millis;
     let rounds = [ms(120), ms(540), ms(48), ms(84), ms(46)];
     assert_eq!(judged(&rounds, false), ms(84));
+}
+
+/// Question 1428 (design 1050): the generated board's track write, a bar
+/// the owner accepted as unmet in 7.E, asserts its time only with
+/// RYUEDA_BARS=1. #1191's windows-latest rounds missed the loose 250 ms
+/// on their median; off a quiet machine they are printed, not failed.
+#[test]
+fn the_generated_boards_track_write_is_recorded_off_a_quiet_machine() {
+    let ms = Duration::from_millis;
+    let rounds = [ms(240), ms(255), ms(259), ms(260), ms(434)];
+    let want = ms(25);
+    // Asserted loose, as before question 1428, a shared runner failed.
+    assert!(misses(&rounds, want, false));
+    // Recorded, it prints instead, and judges the worst round when strict.
+    let line = recorded_over_of(&rounds, want, "#1126 to #1130", false).unwrap();
+    assert!(line.contains("recorded, not asserted"), "{line}");
+    assert!(
+        recorded_over_of(&rounds, want, "#1126 to #1130", true)
+            .unwrap()
+            .contains("unmet, accepted")
+    );
 }
 
 #[test]
@@ -1140,10 +1153,10 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
     // Design 924 (ryueda 7.E): 25 ms, edited in place (design 732's was
     // 250). Unmet and accepted in 7.E (38.8 ms on a quiet box): the same
     // per-write floors as the scale board's. The worst of five with
-    // RYUEDA_BARS=1; loose, the median, since one CLI start on a shared
-    // runner can wait on the machine (#1191: 433.6 ms at worst on
-    // windows-latest).
-    accepted_over(&each, Duration::from_millis(25), "#1126 to #1130");
+    // RYUEDA_BARS=1. Off a quiet machine it is recorded, not asserted,
+    // like the scale board's in1 plane (question 1428, design 1050): on
+    // windows-latest its median missed even the loose 250 ms (#1191).
+    recorded_over(&each, Duration::from_millis(25), "#1126 to #1130");
     ryueda(&["daemon", "stop"]);
 }
 
