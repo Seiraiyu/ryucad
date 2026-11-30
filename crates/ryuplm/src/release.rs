@@ -485,7 +485,7 @@ pub fn list(session: &mut Session, item: Option<&str>) -> Result<Value> {
 
 /// ryupdm's release findings (`source: release`).
 pub fn findings(session: &mut Session) -> Result<Vec<Value>> {
-    let files = session.snapshot();
+    let files = session.files();
     let mut extra = None;
     let found = match history(session) {
         Ok((repo, releases)) => {
@@ -495,9 +495,11 @@ pub fn findings(session: &mut Session) -> Result<Vec<Value>> {
                 prefix: repo.prefix(),
                 releases: &releases,
             };
-            ryupdm::check::run_for::<Plm>(&files, Some(h), None)?
+            ryupdm::check::run_for::<Plm>(&*files, Some(h), None)?
         }
-        Err(e) if e.code == Code::NotAGitRepo => ryupdm::check::run_for::<Plm>(&files, None, None)?,
+        Err(e) if e.code == Code::NotAGitRepo => {
+            ryupdm::check::run_for::<Plm>(&*files, None, None)?
+        }
         Err(e) => return Err(e),
     };
     let mut out: Vec<Value> = found

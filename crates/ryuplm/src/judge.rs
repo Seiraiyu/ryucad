@@ -6,6 +6,7 @@
 use crate::error::{Code, Error};
 use crate::fault::{Fault, Severity};
 use crate::id::Id;
+use crate::item::Item;
 use crate::load::Catalogue;
 use crate::source::Source;
 use ryupdm::config::Config;
@@ -30,6 +31,45 @@ fn warn(e: Error) -> Fault {
     Fault::of(Severity::Warning, e)
 }
 
+/// Items judged at or above this many go out on threads, as
+/// `load::parse_all` parses them.
+const PARALLEL_FROM: usize = 256;
+
+/// `f` of each item in ID order, the results gathered in that order: on
+/// up to eight threads once there are many (#1158). The same faults in
+/// the same order as one loop gives.
+pub(crate) fn per_item<T: Send>(
+    cat: &Catalogue,
+    f: impl Fn(&Id, &Item) -> Vec<T> + Sync,
+) -> Vec<T> {
+    let items: Vec<(&Id, &Item)> = cat.items.iter().collect();
+    if items.len() < PARALLEL_FROM {
+        return items.into_iter().flat_map(|(id, i)| f(id, i)).collect();
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    let per = items.len().div_ceil(threads);
+    let f = &f;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = items
+            .chunks(per)
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .flat_map(|&(id, i)| f(id, i))
+                        .collect::<Vec<T>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("a judging thread doesn't panic"))
+            .collect()
+    })
+}
+
 /// The settings, or the fault that they don't read.
 pub fn config(src: &dyn Source) -> Result<Config, Fault> {
     Config::read_in(src, crate::catalogue::NAME).map_err(err)
@@ -49,11 +89,15 @@ pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
             .into_iter()
             .map(err),
     );
-    for (id, item) in &cat.items {
-        out.extend(crate::aml::judge(id, &item.aml).into_iter().map(err));
-        out.extend(class(cat, id).into_iter().map(err));
-        out.extend(amount(cat, id).into_iter().map(warn));
-    }
+    out.extend(per_item(cat, |id, item| {
+        let mut v: Vec<Fault> = crate::aml::judge(id, &item.aml)
+            .into_iter()
+            .map(err)
+            .collect();
+        v.extend(class(cat, id).into_iter().map(err));
+        v.extend(amount(cat, id).into_iter().map(warn));
+        v
+    }));
     out.extend(crate::links::judge(cat).into_iter().map(err));
     out.extend(crate::bom::judge(cat).into_iter().map(err));
     out.extend(crate::documents::judge(src, cat));
@@ -107,8 +151,8 @@ fn amount(cat: &Catalogue, id: &Id) -> Option<Error> {
 /// naming its item. Duplicate numbers are [`numbers`]'.
 fn properties(src: &dyn Source, cat: &Catalogue, config: &Config) -> Vec<Error> {
     let unit = cat.manifest.default_unit;
-    let mut out = Vec::new();
-    for (id, item) in &cat.items {
+    let out = per_item(cat, |id, item| {
+        let mut out = Vec::new();
         let props = crate::pdm::properties(item);
         for mut e in ryupdm::props::check(config, unit, id, &props) {
             // ryupdm names the property by its pointer in a properties
@@ -143,7 +187,8 @@ fn properties(src: &dyn Source, cat: &Catalogue, config: &Config) -> Vec<Error> 
                 }
             }
         }
-    }
+        out
+    });
     let _ = src;
     out
 }
@@ -296,5 +341,28 @@ pub(crate) mod tests {
                 ("property_unknown".into(), "error", "0000000000004".into()),
             ]
         );
+    }
+
+    /// #1158: judging per item on threads keeps ID order, the order one loop
+    /// gives, across the threads' chunks.
+    #[test]
+    fn items_judged_on_threads_come_back_in_id_order() {
+        let owned: Vec<(String, String)> = (1..=1000)
+            .map(|k| (format!("{k:013}"), format!("N-{}", k % 7)))
+            .collect();
+        let items: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(i, n)| (i.as_str(), n.as_str()))
+            .collect();
+        let f = crate::load::tests::files(&items);
+        let cat = crate::load::Catalogue::load(&f).unwrap();
+        let got = per_item(&cat, |id, item| vec![(id.clone(), item.number.clone())]);
+        let want: Vec<_> = cat
+            .items
+            .iter()
+            .map(|(id, i)| (id.clone(), i.number.clone()))
+            .collect();
+        assert_eq!(got.len(), 1000);
+        assert_eq!(got, want);
     }
 }

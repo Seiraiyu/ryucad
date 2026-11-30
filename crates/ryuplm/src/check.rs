@@ -84,7 +84,10 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
         elsewhere: elsewhere(within),
         here: Some(session.root().to_path_buf()),
     };
-    let mut faults = crate::judge::all(&session.snapshot(), session.catalogue(), &cx);
+    // The shared files, not a copy: 100,000 paths copied and dropped
+    // were a few percent of check (#1158).
+    let files = session.files();
+    let mut faults = crate::judge::all(&*files, session.catalogue(), &cx);
     let mut reps = crate::bom::disk(session, within);
     let index = reps.index.clone();
     let others = crate::numbers::others(session.root(), &cx.elsewhere);
