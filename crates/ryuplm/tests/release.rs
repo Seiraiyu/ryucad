@@ -400,6 +400,7 @@ fn a_first_release_continues_a_carried_legacy_label() {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     ) {
         Ok(v) => v,
@@ -458,6 +459,7 @@ fn a_check_against_a_base_marks_what_is_new() {
             Request::Check {
                 within: vec![],
                 against: against.map(str::to_owned),
+                as_of: None,
             },
         )
     };
@@ -722,4 +724,147 @@ fn diff_lists_documents() {
     );
     assert_eq!(v["documents"]["added"], json!([]));
     assert_eq!(v["changed"], json!([]), "items' keys are items'");
+}
+
+#[test]
+fn a_required_regulation_needs_a_known_status_to_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    ryuplm::server::init(&root, None).unwrap();
+    ask(&root, Request::SettingsEdit {
+        change: serde_json::from_value(json!({"regulation": "rohs", "regulation_title": "EU RoHS", "regulation_required": true})).unwrap(),
+        expected_revision: None,
+    }).unwrap();
+    for n in ["A-1", "A-2"] {
+        ask(
+            &root,
+            Request::ItemCreate {
+                fields: Default::default(),
+                number: Some(n.into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    }
+    ask(
+        &root,
+        Request::ComplianceDeclare {
+            items: vec!["A-2".into()],
+            regulation: "rohs".into(),
+            declaration: ryuplm::complying::Declare {
+                status: "not_compliant".into(),
+                ..Default::default()
+            },
+            aml: None,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "x"]);
+    git(&root, &["checkout", "-q", "-b", "rel"]);
+    let v = ask(
+        &root,
+        Request::ReleasePropose {
+            items: vec!["A-1".into(), "A-2".into()],
+            all: false,
+            dry_run: true,
+            note: None,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    let rows = v["items"].as_array().unwrap();
+    let not_ready: Vec<&Value> = rows.iter().filter(|x| x["ready"] == false).collect();
+    assert_eq!(not_ready.len(), 1, "{v}");
+    assert_eq!(not_ready[0]["problems"][0]["code"], "compliance_undeclared");
+    assert_eq!(not_ready[0]["problems"][0]["severity"], "error");
+    assert!(
+        rows.iter().any(|x| x["ready"] == true),
+        "not_compliant may release: {v}"
+    );
+}
+
+#[test]
+fn a_compliance_diff_names_what_a_commit_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    ryuplm::server::init(&root, None).unwrap();
+    ask(
+        &root,
+        Request::SettingsEdit {
+            change: serde_json::from_value(
+                json!({"regulation": "rohs", "regulation_title": "EU RoHS"}),
+            )
+            .unwrap(),
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    for n in ["KIT-1", "LEAF-1"] {
+        ask(
+            &root,
+            Request::ItemCreate {
+                fields: Default::default(),
+                number: Some(n.into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    }
+    ask(
+        &root,
+        Request::BomAdd {
+            item: "KIT-1".into(),
+            fields: serde_json::from_value(json!({"child": "LEAF-1", "quantity": "1"})).unwrap(),
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    let declare = |s: &str| {
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["LEAF-1".into()],
+                regulation: "rohs".into(),
+                declaration: ryuplm::complying::Declare {
+                    status: s.into(),
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap()
+    };
+    declare("compliant");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "x"]);
+    declare("not_compliant");
+    let v = ask(
+        &root,
+        Request::ComplianceDiff {
+            from: None,
+            to: None,
+            regulation: None,
+            within: vec![],
+        },
+    )
+    .unwrap();
+    let kit = v["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["number"] == "KIT-1")
+        .unwrap();
+    assert_eq!(
+        (kit["from"].clone(), kit["to"].clone()),
+        (json!("compliant"), json!("not_compliant")),
+        "{v}"
+    );
+    assert_eq!(kit["through"].as_array().unwrap().len(), 1);
 }

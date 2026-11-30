@@ -55,6 +55,8 @@ pub struct Entry {
     pub mpn: String,
     pub status: Status,
     pub preferred: bool,
+    /// Its own declarations by regulation (design 1028).
+    pub compliance: std::collections::BTreeMap<String, crate::compliance::Declaration>,
 }
 
 impl Entry {
@@ -62,6 +64,9 @@ impl Entry {
         let mut v = json!({"manufacturer": self.manufacturer, "mpn": self.mpn, "status": self.status.as_str()});
         if self.preferred {
             v["preferred"] = json!(true);
+        }
+        if !self.compliance.is_empty() {
+            v["compliance"] = crate::compliance::map_json(&self.compliance);
         }
         v
     }
@@ -73,6 +78,7 @@ impl Entry {
             mpn: r.mpn.clone(),
             status: Status::from_lifecycle(r.lifecycle),
             preferred: false,
+            compliance: Default::default(),
         }
     }
 
@@ -105,12 +111,17 @@ impl Entry {
                 .as_bool()
                 .ok_or_else(|| invalid(&format!("{at}/preferred"), "preferred is true or false"))?,
         };
+        let compliance = match o.take_opt("compliance") {
+            None => Default::default(),
+            Some(c) => crate::compliance::read_map(&c, &format!("{at}/compliance"))?,
+        };
         o.finish()?;
         Ok(Entry {
             manufacturer,
             mpn,
             status,
             preferred,
+            compliance,
         })
     }
 }
@@ -217,6 +228,7 @@ mod tests {
             json!({"manufacturer": "C", "mpn": "2", "status": "active", "preferred": true}),
             json!({"manufacturer": "", "mpn": "3", "status": "active"}),
             json!({"manufacturer": "D", "mpn": "4", "status": "active", "x": 1}),
+            json!({"manufacturer": "E", "mpn": "5", "status": "active", "compliance": {"rohs": {"status": "exempt"}}}),
         ];
         let at: Vec<String> = judge(&id(), &bad)
             .iter()
@@ -229,7 +241,8 @@ mod tests {
                 "/aml/2/status",
                 "/aml/3/preferred",
                 "/aml/4/manufacturer",
-                "/aml/5/x"
+                "/aml/5/x",
+                "/aml/6/compliance/rohs/exemptions"
             ]
         );
     }

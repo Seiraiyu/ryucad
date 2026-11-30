@@ -32,6 +32,10 @@ pub struct Parts<'a> {
     /// The revision as asked (`working` for the working files).
     pub rev: &'a str,
     pub commit: Option<&'a str>,
+    /// The rollup, when the catalogue declares regulations (design
+    /// 1028): each line's `compliance` is then its standing, and the
+    /// declarations as written are under `declared`.
+    pub rollup: Option<&'a crate::rollup::Rollup>,
 }
 
 /// How much was written.
@@ -86,20 +90,22 @@ pub fn render(
             )
         })
         .collect();
-    put(
-        out,
-        &json!({
-            "schema": crate::OUTPUT_SCHEMA,
-            "kind": KIND,
-            "project": cat.manifest.project,
-            "rev": p.rev,
-            "commit": p.commit,
-            "items": cat.items.len(),
-            "classes": classes,
-            "schemes": config.iter().flat_map(|c| c.schemes.iter()).map(|s| s.to_json()).collect::<Vec<_>>(),
-        }),
-        &mut n,
-    )?;
+    let mut header = json!({
+        "schema": crate::OUTPUT_SCHEMA,
+        "kind": KIND,
+        "project": cat.manifest.project,
+        "rev": p.rev,
+        "commit": p.commit,
+        "items": cat.items.len(),
+        "classes": classes,
+        "schemes": config.iter().flat_map(|c| c.schemes.iter()).map(|s| s.to_json()).collect::<Vec<_>>(),
+    });
+    // Only when regulations are declared, so an index without them is
+    // byte for byte as before.
+    if let Some(r) = cat.manifest.compliance.to_json().get("regulations") {
+        header["regulations"] = r.clone();
+    }
+    put(out, &header, &mut n)?;
     // Faults by the item they name: counts, and why a link didn't resolve.
     let mut counts: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
     let mut unresolved: BTreeMap<(&str, &str), &str> = BTreeMap::new();
@@ -142,6 +148,28 @@ pub fn render(
             o.remove(k);
         }
         o.insert("id".into(), json!(id));
+        if let Some(r) = p.rollup {
+            if let Some(d) = o.remove("compliance") {
+                o.insert("declared".into(), d);
+            }
+            let mut c = serde_json::Map::new();
+            for (i, k) in r.regulations.iter().enumerate() {
+                let s = r.standing(id, i);
+                let mut x =
+                    json!({"effective": s.effective.as_str(), "unknown": s.causes.len() + s.more});
+                if let Some(v) = s.own {
+                    x["own"] = json!(v.as_str());
+                }
+                if let Some(v) = s.supplied {
+                    x["supplied"] = json!(v.as_str());
+                }
+                if let Some(v) = s.rolled {
+                    x["rolled"] = json!(v.as_str());
+                }
+                c.insert(k.clone(), x);
+            }
+            o.insert("compliance".into(), Value::Object(c));
+        }
         let links: Vec<Value> = item
             .links
             .iter()
@@ -249,6 +277,13 @@ pub fn write(
     let index = reps.index.clone();
     let others = crate::numbers::others(session.root(), &cx.elsewhere);
     faults.extend(crate::bom::findings(&cat, &index, &mut reps, &others, &at));
+    let rolled = (!cat.manifest.compliance.regulations.is_empty()).then(|| {
+        let world = crate::rollup::World::load(&cat, &others);
+        crate::rollup::of(&world, &mut reps, &at)
+    });
+    if let Some(r) = &rolled {
+        faults.extend(crate::rollup::findings(&cat, r));
+    }
     let commit = match &at {
         At::Commit(c) => Some(c.clone()),
         At::Working => None,
@@ -267,6 +302,7 @@ pub fn write(
             faults: &faults,
             rev: rev.unwrap_or("working"),
             commit: commit.as_deref(),
+            rollup: rolled.as_ref(),
         },
         &mut reps,
         &at,
@@ -294,6 +330,48 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn index_lines_carry_compliance() {
+        let (_d, root) = crate::complying::tests::declared();
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["A-1".into()],
+                regulation: "rohs".into(),
+                declaration: crate::complying::Declare {
+                    status: "exempt".into(),
+                    exemptions: vec!["7(a)".into()],
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let (d2, _) = (tempfile::tempdir().unwrap(), ());
+        let out = d2.path().join("i.jsonl");
+        ask(
+            &root,
+            Request::Index {
+                out: out.display().to_string(),
+                rev: None,
+                within: vec![],
+            },
+        )
+        .unwrap();
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["regulations"]["rohs"]["required"], true);
+        let a1 = lines.iter().find(|l| l["number"] == "A-1").unwrap();
+        assert_eq!(
+            a1["compliance"]["rohs"],
+            json!({"effective": "exempt", "own": "exempt", "unknown": 0})
+        );
+    }
+
+    #[test]
     fn the_seeded_structure_is_one_line_an_item() {
         let (files, mut reps) = crate::testing::structure("index", 40);
         let cat = Catalogue::load(&files).unwrap();
@@ -310,6 +388,7 @@ mod tests {
                 faults: &faults,
                 rev: "working",
                 commit: None,
+                rollup: None,
             },
             &mut reps,
             &at,
@@ -387,6 +466,7 @@ mod tests {
                 faults: &faults,
                 rev: "working",
                 commit: None,
+                rollup: None,
             },
             &mut reps,
             &at,

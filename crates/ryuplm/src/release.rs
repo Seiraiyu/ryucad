@@ -73,7 +73,13 @@ fn check_expected(session: &Session, expected: Option<&str>) -> Result<()> {
 /// required property an item lacks, then each of an item's documents with
 /// no release of its current content that isn't in `proposing`, the
 /// documents of the same proposal already found ready (design 937).
-pub fn problems(session: &Session, config: &Config, id: &Id, proposing: &[Id]) -> Vec<Value> {
+pub fn problems(
+    session: &Session,
+    config: &Config,
+    id: &Id,
+    proposing: &[Id],
+    rolled: Option<&crate::rollup::Rollup>,
+) -> Vec<Value> {
     let files = session.snapshot();
     let mut out: Vec<Value> = crate::judge::all(&files, session.catalogue(), &Default::default())
         .into_iter()
@@ -101,6 +107,25 @@ pub fn problems(session: &Session, config: &Config, id: &Id, proposing: &[Id]) -
         );
         v["severity"] = json!("error");
         out.push(v);
+    }
+    // Under a required regulation, an item in scope needs a known status
+    // (design 1028); not_compliant may release.
+    if let Some(r) = rolled {
+        for (i, k) in r.regulations.iter().enumerate() {
+            let required = session
+                .catalogue()
+                .manifest
+                .compliance
+                .regulations
+                .get(k)
+                .is_some_and(|x| x.required);
+            let s = r.standing(id, i);
+            if required && s.effective == crate::compliance::Status::Unknown {
+                let mut v = json!(crate::rollup::undeclared(id, k, s));
+                v["severity"] = json!("error");
+                out.push(v);
+            }
+        }
     }
     // An item is never released against a draft document (design 937):
     // each of its own documents needs a release record of its current
@@ -199,9 +224,25 @@ pub fn propose(
         .iter()
         .partition(|id| session.catalogue().documents.contains_key(*id));
     let mut ready_docs: Vec<Id> = Vec::new();
+    let rolled = session
+        .catalogue()
+        .manifest
+        .compliance
+        .regulations
+        .values()
+        .any(|r| r.required)
+        .then(|| {
+            let others = crate::numbers::others(session.root(), &crate::check::elsewhere(&[]));
+            let world = crate::rollup::World::load(session.catalogue(), &others);
+            crate::rollup::of(
+                &world,
+                &mut crate::bom::disk(session, &[]),
+                &crate::reps::At::Working,
+            )
+        });
     for id in docs.into_iter().chain(items) {
         let next = ryupdm::release::next_for::<Plm>(&files, &config, &records, &releases, id);
-        let p = problems(session, &config, id, &ready_docs);
+        let p = problems(session, &config, id, &ready_docs, rolled.as_ref());
         let outcome = match next {
             Err(e) => Err(e),
             Ok(_) if !p.is_empty() => Err(not_ready(id, p)),

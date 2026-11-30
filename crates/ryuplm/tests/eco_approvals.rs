@@ -42,6 +42,7 @@ fn check(root: &Path) -> Value {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     ) {
         Ok(v) => v,
@@ -359,6 +360,17 @@ fn unapproved_forged_and_moved_tags_are_findings() {
     // Moved: the tag at the commit before.
     tag(&root, &id, &at, &format!("{commit}~1"));
     assert_eq!(approval(&root, &id)["clause"], "commit");
+    // Lightweight, at the right commit: said so, not as another commit.
+    git(
+        &root,
+        &[
+            "tag",
+            "-f",
+            &format!("ryupdm/{id}/eco/attestation"),
+            &commit,
+        ],
+    );
+    assert_eq!(approval(&root, &id)["clause"], "lightweight");
 }
 
 #[test]

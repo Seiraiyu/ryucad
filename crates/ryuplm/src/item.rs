@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryuplm.item";
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 /// Units of measure: ryupdm's, so an item's `unit` is its `uom`.
 pub const UNITS: [&str; 6] = ryupdm::config::UOMS;
 
@@ -76,6 +76,8 @@ pub struct Item {
     pub properties: BTreeMap<String, Value>,
     /// Entries as written; [`crate::aml`] judges them.
     pub aml: Vec<Value>,
+    /// Compliance declarations by regulation key (design 1028).
+    pub compliance: BTreeMap<String, crate::compliance::Declaration>,
     pub links: Vec<Link>,
     pub bom: Vec<Line>,
     /// Documents named, sorted and without repeats (design 937).
@@ -142,8 +144,17 @@ impl Item {
         self.unit.as_deref().unwrap_or("each")
     }
 
+    /// The format this item is written at: 2 when it declares compliance,
+    /// itself or on an AML entry (design 1028), else 1, byte for byte as
+    /// before.
+    pub fn format(&self) -> u64 {
+        let declares =
+            !self.compliance.is_empty() || self.aml.iter().any(|a| a.get("compliance").is_some());
+        if declares { 2 } else { 1 }
+    }
+
     pub fn to_json(&self) -> Value {
-        let mut v = json!({"format": FORMAT, "kind": KIND, "number": self.number});
+        let mut v = json!({"format": self.format(), "kind": KIND, "number": self.number});
         let o = v.as_object_mut().expect("an object");
         let mut put = |k: &str, x: Value| {
             o.insert(k.to_owned(), x);
@@ -167,6 +178,9 @@ impl Item {
         }
         if !self.aml.is_empty() {
             put("aml", Value::Array(self.aml.clone()));
+        }
+        if !self.compliance.is_empty() {
+            put("compliance", crate::compliance::map_json(&self.compliance));
         }
         if !self.links.is_empty() {
             put(
@@ -270,6 +284,9 @@ impl Item {
                 .as_array()
                 .cloned()
                 .ok_or_else(|| invalid("/aml", "aml must be a list"))?;
+        }
+        if let Some(c) = o.take_opt("compliance") {
+            item.compliance = crate::compliance::read_map(&c, "/compliance")?;
         }
         if let Some(l) = o.take_opt("links") {
             let list = l
@@ -409,6 +426,31 @@ pub(crate) mod tests {
             "source": {"erp": {"key": "42", "digest": "ab"}},
             "extra": {"erp": {"Old Column": "x"}}
         })
+    }
+
+    #[test]
+    fn declarations_need_format_2() {
+        let id = Id::parse("k3v9q2m8x4c1p", "item").unwrap();
+        let mut v = full();
+        v["format"] = json!(2);
+        v["compliance"] = json!({"rohs": crate::compliance::tests::exempt()});
+        let item = Item::from_json(&v).unwrap();
+        assert_eq!(item.compliance["rohs"].exemptions, ["7(a)"]);
+        assert_eq!(item.to_json(), v);
+        assert_eq!(Item::read(&id, item.to_text().as_bytes()).unwrap(), item);
+        // On an AML entry alone, format 2 too.
+        let mut a = Item::new("A-1");
+        a.aml.push(
+            json!({"manufacturer": "Acme", "mpn": "1", "status": "active",
+                          "compliance": {"rohs": {"status": "compliant"}}}),
+        );
+        assert_eq!(a.to_json()["format"], 2);
+        assert_eq!(Item::new("A-2").to_json()["format"], 1);
+        v["compliance"]["rohs"]["status"] = json!("maybe");
+        assert_eq!(
+            Item::from_json(&v).unwrap_err().details["pointer"],
+            "/compliance/rohs/status"
+        );
     }
 
     #[test]

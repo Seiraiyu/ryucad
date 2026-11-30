@@ -676,6 +676,292 @@ pub fn documents(seed: &str, n: usize, m: usize) -> BTreeMap<String, Vec<u8>> {
     f
 }
 
+/// A catalogue judging evidence (design 1028): `rohs` asks for it; two
+/// certificates with their bytes, `00000000000a1` valid until 2026-06-30
+/// and `00000000000a2` until 2027-06-30; item `…1` declares rohs on the
+/// first, `…2` on both, `…3` with none. Answers the files and the two IDs.
+pub fn evidence_files() -> (BTreeMap<String, Vec<u8>>, crate::id::Id, crate::id::Id) {
+    use crate::compliance::{Declaration, Status};
+    use crate::document::{DocRef, Document, File};
+    use crate::id::Id;
+    let mut f = BTreeMap::new();
+    let mut m = Manifest::new(ProjectId::from_bytes([7; 16]), Unit::Mm);
+    m.compliance.regulations.insert(
+        "rohs".into(),
+        crate::regulation::Regulation {
+            title: "EU RoHS".into(),
+            evidence: true,
+            ..Default::default()
+        },
+    );
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let mut docs = Vec::new();
+    for (k, until) in [
+        ("00000000000a1", "2026-06-30"),
+        ("00000000000a2", "2027-06-30"),
+    ] {
+        let id = Id::parse(k, "document").expect("an ID");
+        let bytes = format!("%PDF cert {k}").into_bytes();
+        let mut d = Document::new(
+            &format!("CERT-{k}"),
+            "RoHS certificate",
+            File::of("cert.pdf", &bytes, None).expect("a file"),
+        );
+        d.doc_type = "certificate".into();
+        d.valid_until = crate::day::Day::parse(until);
+        f.insert(crate::ids::document_path(&id), d.to_text().into_bytes());
+        f.insert(crate::ids::bytes_path(&id, "cert.pdf"), bytes);
+        docs.push(id);
+    }
+    for (k, evidence) in [(1, vec![0]), (2, vec![0, 1]), (3, vec![])] {
+        let id = Id::parse(&format!("000000000000{k}"), "item").expect("an ID");
+        let mut item = Item::new(&format!("A-{k}"));
+        let mut d = Declaration::new(Status::Compliant);
+        for e in evidence {
+            d.evidence.push(DocRef {
+                catalogue: None,
+                document: docs[e].clone(),
+            });
+        }
+        item.compliance.insert("rohs".into(), d);
+        f.insert(crate::ids::item_path(&id), item.to_text().into_bytes());
+    }
+    (f, docs[0].clone(), docs[1].clone())
+}
+
+/// `cat`'s manifest and items written under `dir` as a catalogue of
+/// project `project`: another catalogue for tests. Answers the project ID.
+pub fn write_catalogue_with_project(
+    dir: &std::path::Path,
+    cat: &crate::load::Catalogue,
+    project: ProjectId,
+) -> String {
+    let mut m = cat.manifest.clone();
+    m.project = project.clone();
+    let mut files: Vec<(String, Vec<u8>)> = vec![(MANIFEST.to_owned(), m.to_text().into_bytes())];
+    for (id, item) in &cat.items {
+        files.push((crate::ids::item_path(id), item.to_text().into_bytes()));
+    }
+    for (p, b) in files {
+        let at = dir.join(p);
+        std::fs::create_dir_all(at.parent().expect("a folder")).expect("written");
+        std::fs::write(at, b).expect("written");
+    }
+    project.to_string()
+}
+
+/// A catalogue declaring `rohs` with `n` items from `seed`: item k has 0
+/// to 3 own lines, only to later items (no loop, no AML), and about a
+/// third declare one of the five statuses at random. For the rollup's
+/// property test.
+pub fn random_dag(seed: u64, n: usize) -> BTreeMap<String, Vec<u8>> {
+    use crate::compliance::{Declaration, Status, Substance};
+    let mut f = BTreeMap::new();
+    let mut m = Manifest::new(ProjectId::from_bytes([7; 16]), Unit::Mm);
+    m.compliance.regulations.insert(
+        "rohs".into(),
+        crate::regulation::Regulation {
+            title: "RoHS".into(),
+            ..Default::default()
+        },
+    );
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let mut x = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x >> 33
+    };
+    let name = format!("dag{seed}");
+    let mut seeded = crate::ids::Seeded::new(&name);
+    let ids: Vec<crate::id::Id> = (0..n).map(|_| seeded.next().expect("IDs")).collect();
+    let mut line = 0u64;
+    for k in 0..n {
+        let mut item = Item::new(&format!("D-{k}"));
+        let lines = if k + 1 < n { next() % 4 } else { 0 };
+        for _ in 0..lines {
+            let child = k + 1 + (next() as usize % (n - k - 1));
+            line += 1;
+            item.bom.push(crate::item::Line {
+                line: crate::id::Id::parse(&crate::ids::text(line), "line").expect("a line ID"),
+                item: crate::item::ItemRef {
+                    catalogue: None,
+                    item: ids[child].clone(),
+                },
+                quantity: "1".into(),
+                unit: None,
+                find: None,
+                refdes: None,
+                notes: None,
+            });
+        }
+        if next() % 3 == 0 {
+            let s = [
+                Status::Compliant,
+                Status::Exempt,
+                Status::Contains,
+                Status::NotCompliant,
+                Status::NotApplicable,
+            ][next() as usize % 5];
+            let mut d = Declaration::new(s);
+            if s == Status::Exempt {
+                d.exemptions = vec!["7(a)".into()];
+            }
+            if s == Status::Contains {
+                d.substances = vec![Substance {
+                    name: "Lead".into(),
+                    cas: None,
+                    fraction: None,
+                }];
+            }
+            item.compliance.insert("rohs".into(), d);
+        }
+        f.insert(crate::ids::item_path(&ids[k]), item.to_text().into_bytes());
+    }
+    f
+}
+
+/// [`structure`] declaring compliance (design 1028): `rohs` (required,
+/// evidence) and `reach` (fasteners and machined parts, revising), twenty
+/// certificates (certificate j valid until 2026-0(1 + j % 9)-28, every
+/// fourth undated), declarations on leaves by `k % 5` (compliant, exempt
+/// 7(a) or 6(c), none, contains lead, not applicable), every third parent
+/// claiming compliant, `reach` on every second leaf (every seventh
+/// contains), `rohs` on the AML entries of every tenth item, and evidence
+/// on two declared leaves in three.
+pub fn compliance(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    compliance_with(seed, n, false)
+}
+
+/// [`compliance`] with every eleventh declared leaf's `rohs` turned to
+/// `not_compliant`.
+pub fn compliance_edited(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    compliance_with(seed, n, true)
+}
+
+fn compliance_with(
+    seed: &str,
+    n: usize,
+    edited: bool,
+) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    use crate::compliance::{Declaration, Status, Substance};
+    use crate::document::{DocRef, Document, File};
+    let (mut f, reps) = structure(seed, n);
+    let mut m = Manifest::read(&f[MANIFEST]).expect("the seeded manifest");
+    m.compliance.regulations.insert(
+        "rohs".into(),
+        crate::regulation::Regulation {
+            title: "EU RoHS".into(),
+            required: true,
+            evidence: true,
+            ..Default::default()
+        },
+    );
+    m.compliance.regulations.insert(
+        "reach".into(),
+        crate::regulation::Regulation {
+            title: "EU REACH Article 33".into(),
+            classes: Some(vec!["fastener".into(), "machined".into()]),
+            revising: true,
+            ..Default::default()
+        },
+    );
+    m.compliance.warn_days = Some(30);
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let cat = crate::load::Catalogue::load(&f).expect("the seeded catalogue reads");
+    let cert_seed = format!("{seed}.certs");
+    let mut seeded = crate::ids::Seeded::new(&cert_seed);
+    let mut certs = Vec::new();
+    for j in 0..20 {
+        let id = loop {
+            let id = seeded.next().expect("IDs never run out");
+            if !cat.items.contains_key(&id) {
+                break id;
+            }
+        };
+        let bytes = format!("%PDF cert {j}").into_bytes();
+        let mut d = Document::new(
+            &format!("CERT-{j:03}"),
+            &format!("Certificate {j}"),
+            File::of("cert.pdf", &bytes, None).expect("a seeded file"),
+        );
+        d.doc_type = "certificate".into();
+        if j % 4 != 0 {
+            d.valid_until = crate::day::Day::parse(&format!("2026-0{}-28", 1 + j % 9));
+        }
+        f.insert(crate::ids::document_path(&id), d.to_text().into_bytes());
+        f.insert(crate::ids::bytes_path(&id, "cert.pdf"), bytes);
+        certs.push(id);
+    }
+    let mut declared_leaves = 0usize;
+    for (k, (id, item)) in cat.items.iter().enumerate() {
+        let mut item = item.clone();
+        let leaf = item.bom.is_empty() && item.links.is_empty();
+        if leaf {
+            let status = match k % 5 {
+                0 => Some(Status::Compliant),
+                1 => Some(Status::Exempt),
+                2 => None,
+                3 => Some(Status::Contains),
+                _ => Some(Status::NotApplicable),
+            };
+            if let Some(mut s) = status {
+                declared_leaves += 1;
+                if edited && declared_leaves.is_multiple_of(11) {
+                    s = Status::NotCompliant;
+                }
+                let mut d = Declaration::new(s);
+                if s == Status::Exempt {
+                    d.exemptions = vec![if k % 2 == 0 { "7(a)" } else { "6(c)" }.into()];
+                }
+                if s == Status::Contains {
+                    d.substances = vec![Substance {
+                        name: "Lead".into(),
+                        cas: Some("7439-92-1".into()),
+                        fraction: Some("0.0012".into()),
+                    }];
+                }
+                if s != Status::NotApplicable && k % 3 != 2 {
+                    d.evidence.push(DocRef {
+                        catalogue: None,
+                        document: certs[k % 20].clone(),
+                    });
+                }
+                item.compliance.insert("rohs".into(), d);
+            }
+            if k % 2 == 0 {
+                let s = if k % 7 == 0 {
+                    Status::Contains
+                } else {
+                    Status::Compliant
+                };
+                let mut d = Declaration::new(s);
+                if s == Status::Contains {
+                    d.substances = vec![Substance {
+                        name: "Lead".into(),
+                        cas: None,
+                        fraction: None,
+                    }];
+                }
+                item.compliance.insert("reach".into(), d);
+            }
+        } else if k % 3 == 0 {
+            item.compliance
+                .insert("rohs".into(), Declaration::new(Status::Compliant));
+        }
+        if k % 10 == 0 {
+            for a in item.aml.iter_mut() {
+                a["compliance"] = serde_json::json!({"rohs": {"status": "compliant"}});
+            }
+        }
+        f.insert(crate::ids::item_path(id), item.to_text().into_bytes());
+    }
+    (f, reps)
+}
+
 /// [`structure`]'s catalogue of `n` items with `m` seeded ECOs: each lists
 /// up to four of the items (some with a row override, every fifth a
 /// document entry when there are documents), a priority, type and reason

@@ -112,7 +112,7 @@ pub fn media_type_ok(m: &str) -> bool {
 }
 
 pub const KIND: &str = "ryuplm.document";
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 /// What a document is.
 pub const TYPES: [&str; 6] = [
     "specification",
@@ -201,6 +201,9 @@ pub struct Document {
     pub file: File,
     pub storage: Storage,
     pub pin: Option<Pin>,
+    /// The days it is valid on (design 1028): document format 2 when set.
+    pub valid_from: Option<crate::day::Day>,
+    pub valid_until: Option<crate::day::Day>,
 }
 
 /// A document: one of this catalogue's, or `<project>:<id>` another's.
@@ -267,7 +270,25 @@ impl Document {
             file,
             storage: Storage::Git,
             pin: None,
+            valid_from: None,
+            valid_until: None,
         }
+    }
+
+    /// The format this record is written at: 2 with validity dates
+    /// (design 1028), else 1, byte for byte as before.
+    pub fn format(&self) -> u64 {
+        if self.valid_from.is_some() || self.valid_until.is_some() {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Whether it is valid on `day`: no bound is open.
+    pub fn valid_at(&self, day: &crate::day::Day) -> bool {
+        self.valid_from.as_ref().is_none_or(|f| f <= day)
+            && self.valid_until.as_ref().is_none_or(|u| day <= u)
     }
 
     pub fn renumber(&mut self, number: &str) -> Result<()> {
@@ -276,7 +297,7 @@ impl Document {
 
     pub fn to_json(&self) -> Value {
         let mut v = json!({
-            "format": FORMAT,
+            "format": self.format(),
             "kind": KIND,
             "number": self.number,
             "title": self.title,
@@ -297,6 +318,12 @@ impl Document {
         }
         if let Some(p) = &self.pin {
             v["pin"] = json!({"drive_id": p.drive_id, "revision": p.revision});
+        }
+        if let Some(d) = &self.valid_from {
+            v["valid_from"] = json!(d.as_str());
+        }
+        if let Some(d) = &self.valid_until {
+            v["valid_until"] = json!(d.as_str());
         }
         v
     }
@@ -390,8 +417,26 @@ impl Document {
                 Some(Pin { drive_id, revision })
             }
         };
+        let valid_from = o
+            .take_opt("valid_from")
+            .map(|x| crate::day::at(x, "/valid_from"))
+            .transpose()?;
+        let valid_until = o
+            .take_opt("valid_until")
+            .map(|x| crate::day::at(x, "/valid_until"))
+            .transpose()?;
+        if let (Some(f), Some(u)) = (&valid_from, &valid_until)
+            && f > u
+        {
+            return Err(invalid(
+                "/valid_until",
+                "valid_until is on or after valid_from",
+            ));
+        }
         o.finish()?;
         Ok(Document {
+            valid_from,
+            valid_until,
             number,
             previous_numbers,
             title,
@@ -430,6 +475,28 @@ impl Document {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validity_needs_format_2() {
+        let mut v = full();
+        assert_eq!(Document::from_json(&v).unwrap().to_json()["format"], 1);
+        v["format"] = json!(2);
+        v["valid_from"] = json!("2026-01-01");
+        v["valid_until"] = json!("2026-12-31");
+        let d = Document::from_json(&v).unwrap();
+        assert_eq!(d.valid_until.as_ref().unwrap().as_str(), "2026-12-31");
+        assert_eq!(d.to_json(), v);
+        v["valid_from"] = json!("2027-01-01");
+        assert_eq!(
+            Document::from_json(&v).unwrap_err().details["pointer"],
+            "/valid_until"
+        );
+        v["valid_from"] = json!("2026-02-30");
+        assert_eq!(
+            Document::from_json(&v).unwrap_err().details["pointer"],
+            "/valid_from"
+        );
+    }
 
     pub(crate) fn full() -> serde_json::Value {
         json!({

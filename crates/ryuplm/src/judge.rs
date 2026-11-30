@@ -52,6 +52,7 @@ pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
     for (id, item) in &cat.items {
         out.extend(crate::aml::judge(id, &item.aml).into_iter().map(err));
         out.extend(class(cat, id).into_iter().map(err));
+        out.extend(crate::compliance::judge_item(cat, id).into_iter().map(err));
     }
     out.extend(crate::links::judge(cat).into_iter().map(err));
     out.extend(crate::bom::judge(cat).into_iter().map(err));
@@ -243,6 +244,54 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn declarations_name_declared_regulations_and_real_documents() {
+        let mut a = Item::new("A-1");
+        a.compliance.insert(
+            "rohs".into(),
+            crate::compliance::Declaration::new(crate::compliance::Status::Compliant),
+        );
+        let mut b = Item::new("A-2");
+        let mut d = crate::compliance::Declaration::new(crate::compliance::Status::Compliant);
+        d.evidence
+            .push(crate::document::DocRef::parse("0000000000009").unwrap());
+        b.aml.push(
+            json!({"manufacturer": "Acme", "mpn": "1", "status": "active",
+                          "compliance": {"rohs": d.to_json()}}),
+        );
+        let mut f = files(&[], None, &[("0000000000001", a), ("0000000000002", b)]);
+        // No regulation declared: both unknown; the evidence is missing too.
+        assert_eq!(
+            codes(&f),
+            [
+                (
+                    "compliance_regulation_unknown".into(),
+                    "error",
+                    "0000000000001".into()
+                ),
+                (
+                    "compliance_regulation_unknown".into(),
+                    "error",
+                    "0000000000002".into()
+                ),
+                ("document_missing".into(), "error", "0000000000002".into()),
+            ]
+        );
+        let mut m = crate::catalogue::Manifest::read(&f[crate::catalogue::MANIFEST]).unwrap();
+        m.compliance.regulations.insert(
+            "rohs".into(),
+            crate::regulation::Regulation {
+                title: "RoHS".into(),
+                ..Default::default()
+            },
+        );
+        f.insert(crate::catalogue::MANIFEST.into(), m.to_text().into_bytes());
+        assert_eq!(
+            codes(&f),
+            [("document_missing".into(), "error", "0000000000002".into())]
+        );
     }
 
     #[test]

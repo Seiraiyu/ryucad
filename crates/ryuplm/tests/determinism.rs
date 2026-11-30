@@ -97,6 +97,7 @@ fn structure_answers_the_same_everywhere() {
             faults: &all,
             rev: "working",
             commit: None,
+            rollup: None,
         },
         &mut reps,
         &at,
@@ -237,6 +238,67 @@ fn documents_answer_the_same_everywhere() {
             .str(&ryuplm::pdm::document_content(d));
         g.section("textconv")
             .bytes(&ryuplm::textconv::textconv(d.to_text().as_bytes()));
+    }
+    g.finish();
+}
+
+#[test]
+fn compliance_answers_the_same_everywhere() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut g = Golden::new(dir.join("tests/golden/compliance.txt"));
+    let (files, mut reps) = ryuplm::testing::compliance("golden", 300);
+    for (p, b) in &files {
+        g.section("files").str(p).bytes(b);
+    }
+    let cat = Catalogue::load(&files).unwrap();
+    let day = ryuplm::day::Day::parse("2026-06-15").unwrap();
+    let faults = ryuplm::judge::all(&files, &cat, &Default::default());
+    g.section("judge")
+        .str(&serde_json::to_string(&ryuplm::fault::list(&faults)).unwrap());
+    let world = ryuplm::rollup::World::alone(&cat);
+    let r = ryuplm::rollup::of(&world, &mut reps, &ryuplm::reps::At::Working);
+    for id in cat.items.keys() {
+        for (i, k) in r.regulations.iter().enumerate() {
+            let s = r.standing(id, i);
+            g.section("rollup")
+                .str(id.as_str())
+                .str(k)
+                .str(&format!("{s:?}"));
+        }
+    }
+    let mut found = ryuplm::rollup::findings(&cat, &r);
+    found.extend(ryuplm::compliance::evidence(&cat, &day));
+    g.section("findings")
+        .str(&serde_json::to_string(&ryuplm::fault::list(&found)).unwrap());
+    let counts = ryuplm::rollup::counts(&cat, &r);
+    // The seed must exercise the statuses, or the golden pins little.
+    let rohs = counts["rohs"].as_object().unwrap();
+    assert!(rohs.len() >= 4, "{counts}");
+    g.section("counts").str(&counts.to_string());
+    for id in cat.items.keys().take(30) {
+        g.section("show")
+            .str(&ryuplm::complying::show_of(&world, &r, id, None, &day).to_string());
+    }
+    let (edited, mut reps2) = ryuplm::testing::compliance_edited("golden", 300);
+    let cat2 = Catalogue::load(&edited).unwrap();
+    let r2 = ryuplm::rollup::of(
+        &ryuplm::rollup::World::alone(&cat2),
+        &mut reps2,
+        &ryuplm::reps::At::Working,
+    );
+    g.section("diff")
+        .str(&ryuplm::complying::diff_of(&cat, &r, &cat2, &r2, None).to_string());
+    // The edit's not_compliant leaves refute some parents' own claims.
+    assert!(
+        ryuplm::rollup::findings(&cat2, &r2)
+            .iter()
+            .any(|f| f.error.code == ryuplm::error::Code::ComplianceConflict),
+        "a conflict"
+    );
+    for (id, item) in &cat.items {
+        g.section("content")
+            .str(id.as_str())
+            .str(&ryuplm::pdm::content_of(item));
     }
     g.finish();
 }

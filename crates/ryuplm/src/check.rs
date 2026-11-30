@@ -45,7 +45,12 @@ fn key(f: &crate::fault::Fault) -> Key {
 
 /// The catalogue's faults at `rev`, by [`key`], and the commit `rev`
 /// names; `None` for the faults when that commit holds no catalogue here.
-fn base(session: &mut Session, rev: &str, within: &[String]) -> Result<(String, Option<Keys>)> {
+fn base(
+    session: &mut Session,
+    rev: &str,
+    within: &[String],
+    day: &crate::day::Day,
+) -> Result<(String, Option<Keys>)> {
     let (repo, _) = crate::release::history(session)?;
     let commit = crate::reps::commit_hex(repo.gix(), rev)?;
     let files: std::collections::BTreeMap<String, Vec<u8>> =
@@ -70,6 +75,12 @@ fn base(session: &mut Session, rev: &str, within: &[String]) -> Result<(String, 
         &crate::reps::At::Commit(commit.clone()),
     ));
     faults.extend(crate::documents::elsewhere(&cat, &others));
+    if !cat.manifest.compliance.regulations.is_empty() {
+        let world = crate::rollup::World::load(&cat, &others);
+        let r = crate::rollup::of(&world, &mut reps, &crate::reps::At::Commit(commit.clone()));
+        faults.extend(crate::rollup::findings(&cat, &r));
+    }
+    faults.extend(crate::compliance::evidence(&cat, day));
     Ok((commit, Some(faults.iter().map(key).collect())))
 }
 
@@ -78,8 +89,13 @@ fn base(session: &mut Session, rev: &str, within: &[String]) -> Result<(String, 
 /// (none there with its code, item and pointer), and `against` holds the
 /// revision, its commit, and `diff` and `bom diff` from it to the working
 /// files; `absent: true` instead when that commit has no catalogue here.
-pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -> Result<Value> {
-    let old = against.map(|r| base(session, r, within)).transpose()?;
+pub fn report(
+    session: &mut Session,
+    within: &[String],
+    against: Option<&str>,
+    day: &crate::day::Day,
+) -> Result<Value> {
+    let old = against.map(|r| base(session, r, within, day)).transpose()?;
     let cx = Context {
         elsewhere: elsewhere(within),
         here: Some(session.root().to_path_buf()),
@@ -96,6 +112,26 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
         &crate::reps::At::Working,
     ));
     faults.extend(crate::documents::elsewhere(session.catalogue(), &others));
+    let rolled = (!session
+        .catalogue()
+        .manifest
+        .compliance
+        .regulations
+        .is_empty())
+    .then(|| {
+        let world = crate::rollup::World::load(session.catalogue(), &others);
+        crate::rollup::of(&world, &mut reps, &crate::reps::At::Working)
+    });
+    if let Some(r) = &rolled {
+        faults.extend(crate::rollup::findings(session.catalogue(), r));
+    }
+    faults.extend(crate::compliance::evidence(session.catalogue(), day));
+    let compliance = rolled.as_ref().map(|r| {
+        json!({
+            "as_of": day.as_str(),
+            "regulations": crate::rollup::counts(session.catalogue(), r),
+        })
+    });
     // ECO coverage (design 1027): judged when the base has eco.required or
     // the catalogue has ECO files, at the base or now; else nothing moves.
     let mut eco_block = None;
@@ -157,6 +193,10 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
     if !release.is_empty() {
         r["release"] = Value::Array(release);
     }
+    // Only when regulations are declared: other answers are unchanged.
+    if let Some(c) = compliance {
+        r["compliance"] = c;
+    }
     if let Some(b) = eco_block {
         r["eco"] = b;
     }
@@ -174,8 +214,13 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
     Ok(r)
 }
 
-pub fn check(session: &mut Session, within: &[String], against: Option<&str>) -> Result<Value> {
-    let r = report(session, within, against)?;
+pub fn check(
+    session: &mut Session,
+    within: &[String],
+    against: Option<&str>,
+    day: &crate::day::Day,
+) -> Result<Value> {
+    let r = report(session, within, against, day)?;
     let (e, w) = (
         r["errors"].as_u64().unwrap_or(0),
         r["warnings"].as_u64().unwrap_or(0),
@@ -208,6 +253,7 @@ mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap();
@@ -234,6 +280,7 @@ mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap_err();
@@ -245,11 +292,60 @@ mod tests {
     }
 
     #[test]
+    fn check_judges_evidence_at_its_day_and_counts_statuses() {
+        let (_d, root) = crate::complying::tests::declared();
+        crate::complying::tests::declare_with_cert(&root, "A-1", "2026-06-30");
+        let at = |d: &str| {
+            ask(
+                &root,
+                Request::Check {
+                    within: vec![],
+                    against: None,
+                    as_of: Some(d.into()),
+                },
+            )
+            .unwrap()
+        };
+        let v = at("2026-01-01");
+        assert_eq!(v["compliance"]["as_of"], "2026-01-01");
+        assert_eq!(v["compliance"]["regulations"]["rohs"]["compliant"], 1);
+        assert!(
+            v["faults"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["code"] != "compliance_evidence_expired")
+        );
+        let v = at("2026-07-01");
+        assert!(
+            v["faults"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "compliance_evidence_expired"),
+            "{v}"
+        );
+        let e = ask(
+            &root,
+            Request::Check {
+                within: vec![],
+                against: None,
+                as_of: Some("July".into()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, e.details["param"].clone()),
+            (crate::error::Code::InvalidParam, json!("as_of"))
+        );
+    }
+
+    #[test]
     fn a_catalogue_without_ecos_checks_as_before() {
         let d = tempfile::tempdir().unwrap();
         crate::server::init(d.path(), None).unwrap();
         let mut s = crate::session::Session::open(d.path()).unwrap();
-        let r = super::report(&mut s, &[], None).unwrap();
+        let r = super::report(&mut s, &[], None, &crate::day::today()).unwrap();
         assert!(r.get("eco").is_none(), "{r}");
     }
 
@@ -269,7 +365,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let r = super::report(&mut s, &[], None).unwrap();
+        let r = super::report(&mut s, &[], None, &crate::day::today()).unwrap();
         assert_eq!(r["eco"]["why"], "not in a Git repository");
         assert_eq!(r["eco"]["base"], serde_json::Value::Null);
     }
@@ -300,14 +396,14 @@ mod tests {
         git(&["checkout", "-q", "-b", "work"]);
         let mut s = crate::session::Session::open(&root).unwrap();
         let before = crate::load::loads();
-        let r = super::report(&mut s, &[], None).unwrap();
+        let r = super::report(&mut s, &[], None, &crate::day::today()).unwrap();
         assert!(r.get("eco").is_none(), "{r}");
         assert_eq!(crate::load::loads(), before, "check loaded a catalogue");
         // With --against, check's own comparison reads the base (as before
         // ECOs); coverage never does.
         let bases = || crate::coverage::BASES.with(|c| c.get());
         let before = bases();
-        let r = super::report(&mut s, &[], Some("main")).unwrap();
+        let r = super::report(&mut s, &[], Some("main"), &crate::day::today()).unwrap();
         assert!(r.get("eco").is_none(), "{r}");
         assert_eq!(bases(), before, "coverage read the base");
     }

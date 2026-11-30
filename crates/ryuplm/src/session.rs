@@ -8,6 +8,9 @@ use crate::load::Catalogue;
 use ryu_session::fresh::{Files, Fresh, Stamps};
 use std::path::{Path, PathBuf};
 
+/// What a kept rollup was built for: the generation and `within`.
+type RollupKey = (u64, Vec<String>);
+
 pub struct Session {
     root: PathBuf,
     catalogue: Catalogue,
@@ -31,6 +34,12 @@ pub struct Session {
     /// The item list as last built ([`crate::listing`]), and how many
     /// were built.
     listing: Option<crate::listing::Listing>,
+    /// The working files' rollup and what it was built for (generation,
+    /// `within`): lists read it (plan 7.A, decision 10).
+    rollup: Option<(RollupKey, std::sync::Arc<crate::rollup::Rollup>)>,
+    /// How many rollups this session has walked: tests tell a kept or
+    /// skipped rollup from a new one.
+    rollups: u64,
     listings: u64,
     /// [`Session::revisions`] as last computed, by generation: a
     /// subscribed window has it asked after every request and every poll,
@@ -327,6 +336,8 @@ impl Session {
             just_opened: false,
             generation: 0,
             listing: None,
+            rollup: None,
+            rollups: 0,
             listings: 0,
             revisions: std::sync::Mutex::new(None),
         })
@@ -388,6 +399,36 @@ impl Session {
     /// How many times the catalogue has been read again since opening.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The rollup for the working files, kept per (generation, `within`):
+    /// lists and the window read it (decision 10 of plan 7.A); `check`,
+    /// `show` and `diff` compute their own.
+    pub fn rollup(&mut self, within: &[String]) -> std::sync::Arc<crate::rollup::Rollup> {
+        let key = (self.generation(), within.to_vec());
+        if let Some((k, r)) = &self.rollup
+            && *k == key
+        {
+            return r.clone();
+        }
+        let mut reps = crate::bom::disk(self, within);
+        let others = crate::numbers::others(self.root(), &crate::check::elsewhere(within));
+        let r = {
+            let world = crate::rollup::World::load(self.catalogue(), &others);
+            std::sync::Arc::new(crate::rollup::of(
+                &world,
+                &mut reps,
+                &crate::reps::At::Working,
+            ))
+        };
+        self.rollup = Some((key, r.clone()));
+        self.rollups += 1;
+        r
+    }
+
+    /// How many rollups this session has walked.
+    pub fn rollups_built(&self) -> u64 {
+        self.rollups
     }
 
     /// The listing held, taken out, and how many have been built.
