@@ -1,0 +1,79 @@
+name: scratch sign.A (never merged)
+
+# Runs sign.A's Windows scripts on windows-latest, which nothing on a pull
+# request does. This workflow lives only on the scratch branch, which is
+# never merged and never deleted. It runs on a push to that branch and on
+# nothing else: no tag, no other branch, no pull request.
+on:
+  push:
+    branches: [scratch/release-sign-a-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  defender:
+    name: Defender's state and the scan's tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Defender's state
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated, AMProductVersion
+          Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -ErrorAction SilentlyContinue | Select-Object Name
+          Test-Path "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+      - name: MpCmdRun's own words, on a clean file and on EICAR
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $mp = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Filter MpCmdRun.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)[-1].FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          "MpCmdRun: $mp"
+          & $mp -SignatureUpdate; "exit $LASTEXITCODE"
+          $dir = Join-Path $env:RUNNER_TEMP 'probe'; New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "$env:SystemRoot\System32\PING.EXE" "$dir\clean.exe"
+          & $mp -Scan -ScanType 3 -File "$dir\clean.exe" -DisableRemediation; "exit $LASTEXITCODE"
+          [IO.File]::WriteAllText("$dir\eicar.com", ('X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-' + 'STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'))
+          Start-Sleep -Seconds 2
+          "eicar still there: $(Test-Path "$dir\eicar.com")"
+          & $mp -Scan -ScanType 3 -File "$dir\eicar.com" -DisableRemediation; "exit $LASTEXITCODE"
+      - name: the scan's tests, Windows PowerShell 5.1
+        if: hashFiles('scripts/test-defender-scan.ps1') != ''
+        shell: pwsh
+        run: scripts/test-defender-scan.ps1 -Shell powershell
+      - name: the scan's tests, PowerShell 7
+        if: hashFiles('scripts/test-defender-scan.ps1') != ''
+        shell: pwsh
+        run: scripts/test-defender-scan.ps1 -Shell pwsh
+
+  installers:
+    name: the installers' tests and the scan of real binaries
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: cargo build --locked --release -p ryucad -p ryucad-app -p ryueda -p ryueda-app -p ryudfm -p ryuplm -p ryuplm-app
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Install-Module PSScriptAnalyzer -Scope CurrentUser -Force }
+          $findings = Get-ChildItem install*.ps1, scripts/*.ps1 | ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Severity Warning, Error }
+          $findings
+          if ($findings) { throw 'PSScriptAnalyzer findings' }
+      - name: the Defender scan of what was built
+        if: always() && hashFiles('scripts/defender-scan.ps1') != ''
+        shell: pwsh
+        run: scripts/defender-scan.ps1 target/release/ryucad.exe target/release/ryucad-app.exe target/release/ryueda.exe target/release/ryueda-app.exe target/release/ryudfm.exe target/release/ryuplm.exe target/release/ryuplm-app.exe
+      - { if: always(), name: ryucad 5.1, shell: pwsh, run: scripts/test-install.ps1 -Shell powershell }
+      - { if: always(), name: ryucad 7, shell: pwsh, run: scripts/test-install.ps1 -Shell pwsh }
+      - { if: always(), name: ryueda 5.1, shell: pwsh, run: scripts/test-install-ryueda.ps1 -Shell powershell }
+      - { if: always(), name: ryueda 7, shell: pwsh, run: scripts/test-install-ryueda.ps1 -Shell pwsh }
+      - { if: always(), name: ryudfm 5.1, shell: pwsh, run: scripts/test-install-ryudfm.ps1 -Shell powershell }
+      - { if: always(), name: ryudfm 7, shell: pwsh, run: scripts/test-install-ryudfm.ps1 -Shell pwsh }
+      - { if: always(), name: ryuplm 5.1, shell: pwsh, run: scripts/test-install-ryuplm.ps1 -Shell powershell }
+      - { if: always(), name: ryuplm 7, shell: pwsh, run: scripts/test-install-ryuplm.ps1 -Shell pwsh }
