@@ -188,6 +188,9 @@ pub struct BoardShapes {
     /// The board's name, for messages (#1169); empty in shapes made by
     /// hand.
     pub name: String,
+    /// The board's id, as references start (`<id>:outline`); empty in
+    /// shapes made by hand.
+    pub id: String,
 }
 
 impl BoardShapes {
@@ -994,6 +997,7 @@ pub fn assemble(
     let mut out = BoardShapes {
         copper_layers: n,
         name: file.name.clone(),
+        id: board.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();
@@ -1161,6 +1165,26 @@ pub(crate) mod tests {
         crate::project::Project,
         super::super::load::BoardFiles,
     ) {
+        via_in_pour_at(5_000_000)
+    }
+
+    /// [`via_in_pour`] with its via a millimetre right of the centre.
+    pub(crate) fn via_in_pour_moved() -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
+        via_in_pour_at(6_000_000)
+    }
+
+    /// [`via_in_pour`] with its via at `x`, `y` the board's centre.
+    fn via_in_pour_at(
+        x: i64,
+    ) -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
         let (dir, mut p) = crate::netlist::tests::project(&[]);
         let design = crate::netlist::one_design(&p, None).unwrap();
         let net = a_net(&p);
@@ -1174,7 +1198,7 @@ pub(crate) mod tests {
         };
         let via = super::super::file::Via {
             net: net.clone(),
-            at: [5_000_000, 5_000_000],
+            at: [x, 5_000_000],
             drill_nm: 300_000,
             diameter_nm: 600_000,
             from: None,

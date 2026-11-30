@@ -33,6 +33,7 @@ pub mod render;
 pub mod route;
 pub mod rulecmd;
 pub mod rules;
+pub mod scene;
 pub mod shapes;
 pub mod stackup;
 #[cfg(test)]
@@ -78,6 +79,23 @@ pub fn other_stems(p: &crate::project::Project, id: &crate::id::Id) -> Vec<Strin
             file_stem(name, o, &[])
         })
         .collect()
+}
+
+/// Each track's, via's and pour's net by its owner reference
+/// (`<board>:track/<id>` and so on), for the scene.
+pub fn scene_nets(s: &shapes::BoardShapes) -> std::collections::HashMap<String, String> {
+    let board = &s.id;
+    let mut out = std::collections::HashMap::new();
+    for t in &s.tracks {
+        out.insert(format!("{board}:track/{}", t.id), t.net.clone());
+    }
+    for v in &s.vias {
+        out.insert(format!("{board}:via/{}", v.id), v.net.clone());
+    }
+    for p in &s.pours {
+        out.insert(format!("{board}:pour/{}", p.id), p.net.clone());
+    }
+    out
 }
 
 #[cfg(test)]
