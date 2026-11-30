@@ -96,6 +96,12 @@ fn pour_atom(at: &str) -> bool {
     matches!(segs(at).as_slice(), ["contour"] | ["cutouts"] | ["thermal"])
 }
 
+/// A track's path is one value (ryueda 8.A): two edits of one track's
+/// geometry conflict whole, never interleave their edges.
+fn track_atom(at: &str) -> bool {
+    matches!(segs(at).as_slice(), ["path"])
+}
+
 fn libcomp_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
@@ -123,6 +129,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::board::PLACEMENT_KIND => placement_atom,
         crate::board::file::KEEPOUT_KIND => keepout_atom,
         crate::board::file::POUR_KIND => pour_atom,
+        crate::board::TRACK_KIND => track_atom,
         crate::project::LOCK_KIND => ryupdm::git::lock_atom,
         _ => no_atom,
     }
