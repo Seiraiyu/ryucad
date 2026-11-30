@@ -46,7 +46,7 @@ function Test-Case($label, $cond, $run) {
 }
 
 # A stand-in for MpCmdRun.exe: prints the given lines and exits with a code.
-function New-StandIn($name, $lines, $code) {
+function Write-StandIn($name, $lines, $code) {
     $path = Join-Path $work "$name.cmd"
     $body = @('@echo off') + ($lines | ForEach-Object { "echo $_" }) + "exit /b $code"
     Set-Content -Path $path -Value $body -Encoding Ascii
@@ -59,12 +59,12 @@ try {
     $other = Join-Path $work 'other.exe'
     Copy-Item $file $other
 
-    $clean = New-StandIn 'clean' @('Scan starting...', 'Scan finished.', 'Scanning the file found no threats.') 0
+    $clean = Write-StandIn 'clean' @('Scan starting...', 'Scan finished.', 'Scanning the file found no threats.') 0
     $r = Invoke-Scan @($file, $other) $clean
     Test-Case 'clean files pass' $r.Ok $r
     Test-Case 'each clean file is named' ($r.Out -match 'clean\.exe: no threats' -and $r.Out -match 'other\.exe: no threats') $r
 
-    $detect = New-StandIn 'detect' @('Scan starting...', 'Scan finished.', 'Scanning the file found 1 threats.',
+    $detect = Write-StandIn 'detect' @('Scan starting...', 'Scan finished.', 'Scanning the file found 1 threats.',
         '----------------------------- Threat information ------------------------------',
         'Threat                  : Trojan:Win32/Bearfoos.A!ml', 'Resources               : 1 total') 2
     $r = Invoke-Scan @($file) $detect
@@ -73,7 +73,7 @@ try {
     Test-Case 'a detection names the file and its SHA-256' ($r.Out -match 'clean\.exe' -and $r.Out -match (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()) $r
     Test-Case 'a detection says what to do' ($r.Out -match 'wdsi/filesubmission') $r
 
-    $broken = New-StandIn 'broken' @('CmdTool: Failed with hr = 0x800106ba.') 2
+    $broken = Write-StandIn 'broken' @('CmdTool: Failed with hr = 0x800106ba.') 2
     $r = Invoke-Scan @($file) $broken
     Test-Case 'a Defender that can''t scan passes' $r.Ok $r
     Test-Case 'a Defender that can''t scan is a warning' ($r.Out -match '::warning::' -and $r.Out -match 'could not scan') $r
