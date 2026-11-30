@@ -254,7 +254,7 @@ pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::board::pairs::tests::track;
     use ryu_board::model::Side;
@@ -312,7 +312,7 @@ mod tests {
         judge(&s, &layout(items), "b", &rules)
     }
 
-    fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Shape {
+    pub(crate) fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Shape {
         let r = ryu_board::geom::Point::new;
         Shape {
             parts: vec![Part {

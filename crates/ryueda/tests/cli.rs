@@ -6561,12 +6561,30 @@ fn a_pair_is_routed_coupled_with_its_fan_outs() {
 fn board_impedance_answers_a_nets_lines_and_the_calculator() {
     let p = Pair::buck_paired();
     let id = buck_board::BOARD;
-    let c = p.ok(&["board", "impedance", id, "--calc", "--layer", "top", "--width", "0.2mm"]);
+    let c = p.ok(&[
+        "board",
+        "impedance",
+        id,
+        "--calc",
+        "--layer",
+        "top",
+        "--width",
+        "0.2mm",
+    ]);
     assert_eq!(c["single"]["model"], "microstrip", "{c}");
     assert_eq!(c["single"]["impedance_mohm"], 67_941, "{c}");
     assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
     let c = p.ok(&[
-        "board", "impedance", id, "--calc", "--layer", "in1", "--width", "0.15mm", "--gap", "0.15mm",
+        "board",
+        "impedance",
+        id,
+        "--calc",
+        "--layer",
+        "in1",
+        "--width",
+        "0.15mm",
+        "--gap",
+        "0.15mm",
     ]);
     assert_eq!(c["single"]["model"], "offset-stripline", "{c}");
     assert_eq!(c["pair"]["model"], "offset-coupled-stripline", "{c}");
@@ -6586,7 +6604,16 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
     let e = q.fails(
-        &["board", "impedance", "main", "--calc", "--layer", "top", "--width", "0.2mm"],
+        &[
+            "board",
+            "impedance",
+            "main",
+            "--calc",
+            "--layer",
+            "top",
+            "--width",
+            "0.2mm",
+        ],
         "impedance_no_data",
         1,
     );
