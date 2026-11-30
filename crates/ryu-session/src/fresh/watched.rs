@@ -536,9 +536,12 @@ mod tests {
         );
     }
 
-    /// The toy, its `m.json` read through a link as its listing reads it.
+    /// The toy, its `m.json` read through a link as its listing reads it
+    /// (Unix only: the test that uses it makes a symlink).
+    #[cfg(unix)]
     struct Linked;
 
+    #[cfg(unix)]
     impl Tracked for Linked {
         const NAME: &'static str = "linked";
         const ROOT_FILES: &'static [&'static str] = &["m.json"];
