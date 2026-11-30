@@ -388,6 +388,182 @@ impl Card {
     }
 }
 
+/// One controlled change of `eco.check`, and which ECOs cover it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub part: String,
+    pub document: bool,
+    pub number: String,
+    /// `file`, `bom`, `release`, `obsolete`, `deleted`.
+    pub changes: Vec<String>,
+    pub covered_by: Vec<String>,
+    pub covered: bool,
+}
+
+/// `eco.check`'s answer: the change's coverage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coverage {
+    pub required: bool,
+    /// Why nothing was judged (no base).
+    pub why: Option<String>,
+    pub changes: Vec<Change>,
+    pub uncovered: usize,
+    pub faults: Vec<crate::core::lists::Finding>,
+}
+
+impl Coverage {
+    pub fn read(v: &Value) -> Coverage {
+        Coverage {
+            required: v["required"] == true,
+            why: text(&v["why"]),
+            changes: v["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    Some(Change {
+                        part: text(&c["part"])?,
+                        document: c["kind"] == "document",
+                        number: text(&c["number"]).unwrap_or_default(),
+                        changes: ryu_app::people::strings(&c["changes"]),
+                        covered_by: ryu_app::people::strings(&c["covered_by"]),
+                        covered: c["covered"] == true,
+                    })
+                })
+                .collect(),
+            uncovered: v["uncovered"].as_u64().unwrap_or(0) as usize,
+            faults: v["faults"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(crate::core::lists::Finding::read)
+                .collect(),
+        }
+    }
+
+    /// The changes ECO `id` covers.
+    pub fn covered_by<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Change> {
+        self.changes
+            .iter()
+            .filter(move |c| c.covered_by.iter().any(|e| e == id))
+    }
+
+    /// Coverage findings about ECO `id` (`eco_affected_unchanged`,
+    /// `eco_row_unknown`).
+    pub fn faults_of<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Iterator<Item = &'a crate::core::lists::Finding> {
+        self.faults
+            .iter()
+            .filter(move |f| f.eco.as_deref() == Some(id))
+    }
+}
+
+/// One affected part's parents (`eco.impact`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Impact {
+    pub part: String,
+    pub number: String,
+    pub parents: Vec<crate::core::lists::Used>,
+}
+
+/// `eco.impact`'s affected parts, each with its parents: working, then
+/// released, as `bom.where_used` gives them.
+pub fn impact(v: &Value) -> Vec<Impact> {
+    v["affected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            Some(Impact {
+                part: text(&a["part"])?,
+                number: text(&a["number"]).unwrap_or_default(),
+                parents: crate::core::lists::where_used(a),
+            })
+        })
+        .collect()
+}
+
+/// An ECO in an item's History.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryRow {
+    pub eco: String,
+    pub number: String,
+    pub title: String,
+    /// `implemented`, `open`, `rejected`, `cancelled`.
+    pub state: String,
+    pub date: Option<String>,
+    /// The item's own labels it made official.
+    pub labels: Vec<String>,
+    /// Other parts' records made official in the same commit.
+    pub others: usize,
+}
+
+impl HistoryRow {
+    pub fn reference(&self) -> String {
+        format!("eco/{}", self.eco)
+    }
+
+    /// `ECO-00002 Thinner · 2026-02-01 · released C +1 more`, or
+    /// `ECO-00003 Paint · open`.
+    pub fn text(&self) -> String {
+        let mut t = format!("{} {}", self.number, self.title);
+        if self.state != "implemented" {
+            t.push_str(&format!(" · {}", self.state));
+            return t;
+        }
+        if let Some(d) = &self.date {
+            t.push_str(&format!(" · {d}"));
+        }
+        if !self.labels.is_empty() {
+            t.push_str(&format!(" · released {}", self.labels.join(", ")));
+        }
+        if self.others > 0 {
+            t.push_str(&format!(" +{} more", self.others));
+        }
+        t
+    }
+}
+
+/// `item.history`: the implemented ECOs newest first, then the others.
+pub fn history(v: &Value) -> Vec<HistoryRow> {
+    let item = text(&v["item"]).unwrap_or_default();
+    let row = |r: &Value, state: String| -> Option<HistoryRow> {
+        let made = made(&r["releases"]);
+        let (own, others): (Vec<&Made>, Vec<&Made>) = made.iter().partition(|m| m.part == item);
+        Some(HistoryRow {
+            eco: text(&r["eco"])?,
+            number: text(&r["number"]).unwrap_or_default(),
+            title: text(&r["title"]).unwrap_or_default(),
+            state,
+            date: text(&r["date"]),
+            labels: own
+                .iter()
+                .map(|m| {
+                    if m.obsolete {
+                        format!("{} obsolete", m.label)
+                    } else {
+                        m.label.clone()
+                    }
+                })
+                .collect(),
+            others: others.len(),
+        })
+    };
+    let implemented = v["implemented"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| row(r, "implemented".to_owned()));
+    let open = v["open"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| row(r, text(&r["state"]).unwrap_or_else(|| "open".to_owned())));
+    implemented.chain(open).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,5 +713,73 @@ mod tests {
         assert_eq!(c.resolution.as_deref(), Some("cancelled: Not needed"));
         assert_eq!(c.approval.as_ref().unwrap().status, "needs approval");
         assert!(c.implemented.is_none() && c.affected.is_empty());
+    }
+    #[test]
+    fn coverage_says_what_each_eco_covers() {
+        let v = json!({"schema": 1, "required": true, "base": {"rev": "main", "commit": "c"},
+            "ecos": ["e000000000001"],
+            "changes": [
+                {"part": "0000000000001", "kind": "item", "number": "BRK-1", "changes": ["file"],
+                 "rows": [], "covered_by": ["e000000000001"], "covered": true},
+                {"part": "0000000000002", "kind": "item", "number": "BRK-2", "changes": ["file", "bom"],
+                 "rows": ["own:x"], "covered_by": [], "covered": false}],
+            "uncovered": 1,
+            "faults": [{"severity": "warning", "code": "eco_affected_unchanged", "message": "m",
+                        "details": {"eco": "e000000000001", "part": "0000000000003"}}]});
+        let c = Coverage::read(&v);
+        assert_eq!(c.uncovered, 1);
+        let mine: Vec<&str> = c
+            .covered_by("e000000000001")
+            .map(|x| x.number.as_str())
+            .collect();
+        assert_eq!(mine, ["BRK-1"]);
+        assert_eq!(c.faults_of("e000000000001").count(), 1);
+        assert_eq!(c.faults_of("e000000000002").count(), 0);
+        let none = Coverage::read(
+            &json!({"required": false, "base": null, "why": "no release branch",
+            "ecos": [], "changes": [], "uncovered": 0, "faults": []}),
+        );
+        assert_eq!(none.why.as_deref(), Some("no release branch"));
+    }
+
+    #[test]
+    fn impact_reads_each_affected_part_s_parents() {
+        let v = json!({"schema": 1, "eco": "e000000000001", "number": "ECO-00001", "parents": 1,
+            "affected": [
+                {"part": "0000000000001", "kind": "item", "number": "BRK-1",
+                 "working": [{"item": "0000000000005", "number": "ASM-1", "via": "own:l", "quantity": "2",
+                              "catalogue": "p", "released": true}],
+                 "released": [], "problems": []},
+                {"part": "0000000000009", "missing": true}]});
+        let i = impact(&v);
+        assert_eq!(i.len(), 2);
+        assert_eq!(i[0].number, "BRK-1");
+        assert_eq!(i[0].parents[0].number, "ASM-1");
+        assert!(i[1].parents.is_empty());
+    }
+
+    #[test]
+    fn an_item_s_history_is_implemented_newest_first_then_open() {
+        let v = json!({"schema": 1, "item": "0000000000001", "number": "BRK-1",
+            "implemented": [
+                {"eco": "e000000000002", "number": "ECO-00002", "title": "Thinner", "priority": "low",
+                 "commit": "c2", "date": "2026-02-01",
+                 "releases": [{"part": "0000000000001", "label": "C", "kind": "release"},
+                              {"part": "0000000000005", "label": "B", "kind": "release"}]},
+                {"eco": "e000000000001", "number": "ECO-00001", "title": "Thicker", "priority": "high",
+                 "commit": "c1", "date": "2026-01-01", "releases": []}],
+            "open": [{"eco": "e000000000003", "number": "ECO-00003", "title": "Paint", "priority": "low",
+                      "state": "open"}]});
+        let h = history(&v);
+        let t: Vec<String> = h.iter().map(HistoryRow::text).collect();
+        assert_eq!(
+            t,
+            [
+                "ECO-00002 Thinner · 2026-02-01 · released C +1 more",
+                "ECO-00001 Thicker · 2026-01-01",
+                "ECO-00003 Paint · open",
+            ]
+        );
+        assert_eq!(h[0].reference(), "eco/e000000000002");
     }
 }
