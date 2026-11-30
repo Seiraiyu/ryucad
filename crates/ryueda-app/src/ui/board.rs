@@ -10,7 +10,7 @@
 //! give each sample on a shared edge to exactly one of them, so the rays
 //! from the anchor leave no seam.
 
-use crate::core::board::{Board, Cut, Layers, Side};
+use crate::core::board::{Board, Cut, Layers, OVERLAYS, Side};
 use eframe::wgpu;
 use ryu_app::canvas::Camera;
 use std::collections::BTreeMap;
@@ -150,6 +150,9 @@ fn fit_texture(size: [u32; 2], max: u32) -> [u32; 2] {
 pub struct Gpu {
     samples: u32,
     mark: wgpu::RenderPipeline,
+    /// Sets the stencil under triangles (a union, for overlays whose
+    /// triangles overlap).
+    fill: wgpu::RenderPipeline,
     cover: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     /// One uniform buffer and bind group per draw, grown as needed.
@@ -158,6 +161,9 @@ pub struct Gpu {
     buffers: BTreeMap<(String, String), (wgpu::Buffer, u32)>,
     /// All of clip space, for the covers.
     quad: wgpu::Buffer,
+    /// The overlays' triangles, rewritten every frame, and its capacity
+    /// in vertices.
+    overlays: Option<(wgpu::Buffer, usize)>,
     target: Option<Target>,
 }
 
@@ -174,6 +180,8 @@ struct Target {
 enum Draw {
     /// Invert the stencil under `vertices` of a layer's fans.
     Mark(String, std::ops::Range<u32>),
+    /// Set the stencil under `vertices` of the overlays.
+    Fill(std::ops::Range<u32>),
     /// Colour where the stencil is odd, and clear it.
     Cover,
 }
@@ -278,6 +286,17 @@ impl Gpu {
             ),
             wgpu::ColorWrites::empty(),
         );
+        let fill = pipe(
+            both(
+                face(
+                    wgpu::StencilOperation::Replace,
+                    wgpu::CompareFunction::Always,
+                ),
+                0xff,
+                0x01,
+            ),
+            wgpu::ColorWrites::empty(),
+        );
         let cover = pipe(
             both(
                 face(
@@ -305,11 +324,13 @@ impl Gpu {
         Gpu {
             samples,
             mark,
+            fill,
             cover,
             layout,
             uniforms: Vec::new(),
             buffers: BTreeMap::new(),
             quad,
+            overlays: None,
             target: None,
         }
     }
@@ -335,6 +356,26 @@ impl Gpu {
             });
             self.buffers.insert(key, (buffer, fans.len() as u32));
         }
+    }
+
+    /// Writes `cut`'s overlays, growing their buffer when they outgrow it.
+    fn upload_overlays(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, cut: &Cut) {
+        let n = cut.overlays.len();
+        if n == 0 {
+            return;
+        }
+        if self.overlays.as_ref().is_none_or(|(_, cap)| *cap < n) {
+            let cap = n.next_power_of_two();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ryueda board overlays"),
+                size: (cap * std::mem::size_of::<[f32; 2]>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.overlays = Some((buffer, cap));
+        }
+        let (buffer, _) = self.overlays.as_ref().expect("just made");
+        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&cut.overlays.vertices));
     }
 
     fn target(&mut self, device: &wgpu::Device, size: [u32; 2]) {
@@ -418,10 +459,12 @@ impl Gpu {
     ) -> &wgpu::TextureView {
         let size = fit_texture(size, device.limits().max_texture_dimension_2d);
         self.upload(device, frame.cut);
+        self.upload_overlays(device, queue, frame.cut);
         self.target(device, size);
         let (scale, offset) = frame.transform();
         // The draws and their uniforms: each layer's fans then its cover,
-        // then each mark's owner's ranges and a cover in its colour.
+        // then each mark's owner's ranges and a cover in its colour, then
+        // each overlay group's triangles and a cover in its colour.
         let mut draws: Vec<(Draw, Uniforms)> = Vec::new();
         let at = |colour| Uniforms {
             scale,
@@ -448,17 +491,28 @@ impl Gpu {
             draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4])));
             draws.push((Draw::Cover, full(ink)));
         }
+        // A cover per layer: an owner's polygons on two layers inverted
+        // into one stencil would cancel where they overlap.
         for (owner, colour) in &frame.marks {
-            let mut any = false;
             for (name, _, _, _) in &frame.layers {
                 if let Some(r) = frame.cut.range(name, owner).filter(|r| !r.is_empty()) {
                     let r = r.start as u32..r.end as u32;
                     draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
-                    any = true;
+                    draws.push((Draw::Cover, full(linear(*colour, 255))));
                 }
             }
-            if any {
-                draws.push((Draw::Cover, full(linear(*colour, 255))));
+        }
+        for (group, colour) in OVERLAYS {
+            if let Some(r) = frame
+                .cut
+                .overlays
+                .owners
+                .get(group)
+                .filter(|r| !r.is_empty())
+            {
+                let r = r.start as u32..r.end as u32;
+                draws.push((Draw::Fill(r), at([0.0; 4])));
+                draws.push((Draw::Cover, full(linear(colour, 255))));
             }
         }
         for (i, (_, u)) in draws.iter().enumerate() {
@@ -503,14 +557,21 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_stencil_reference(0);
             for (i, (d, _)) in draws.iter().enumerate() {
                 pass.set_bind_group(0, &self.uniforms[i].1, &[]);
+                // A fill replaces with 1; a cover tests against 0.
+                pass.set_stencil_reference(u32::from(matches!(d, Draw::Fill(_))));
                 match d {
                     Draw::Mark(layer, r) => {
                         let (buffer, _) =
                             &self.buffers[&(frame.cut.revision.clone(), layer.clone())];
                         pass.set_pipeline(&self.mark);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(r.clone(), 0..1);
+                    }
+                    Draw::Fill(r) => {
+                        let (buffer, _) = self.overlays.as_ref().expect("uploaded");
+                        pass.set_pipeline(&self.fill);
                         pass.set_vertex_buffer(0, buffer.slice(..));
                         pass.draw(r.clone(), 0..1);
                     }
@@ -727,5 +788,73 @@ mod tests {
             board.background,
             "the drill from below"
         );
+    }
+
+    #[test]
+    fn a_mark_recolours_its_owner_and_overlays_draw_over_it_as_unions() {
+        use crate::core::board::{ERROR, Finding, Link, RATSNEST, WARNING};
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = gpu() else {
+            return;
+        };
+        let mut board = square_with_hole_on_two_layers();
+        let mm = |x: f64, y: f64| [(x * 1e6) as i64, (y * 1e6) as i64];
+        // Two links crossing at the hole's centre.
+        board.ratsnest = vec![
+            Link {
+                net: "a".into(),
+                a: mm(4.2, 4.2),
+                b: mm(5.8, 5.8),
+            },
+            Link {
+                net: "b".into(),
+                a: mm(4.2, 5.8),
+                b: mm(5.8, 4.2),
+            },
+        ];
+        let finding = |severity: &str, at, waived| Finding {
+            id: severity.into(),
+            code: "x".into(),
+            severity: severity.into(),
+            message: String::new(),
+            refs: vec![],
+            at: Some(at),
+            waived,
+        };
+        board.findings = vec![
+            finding("error", mm(2.0, 2.0), false),
+            finding("warning", mm(8.0, 8.0), false),
+            finding("error", mm(8.0, 2.0), true),
+        ];
+        let cut = Cut::of(&board);
+        let mut g = Gpu::new(&device, &adapter);
+        let size = [N as u32; 2];
+        let green = [0, 255, 0];
+        let mut whole = Frame::fitted(&cut, &board, size);
+        whole.marks = vec![("b:pour/p".into(), green)];
+        let px = g.render_and_read(&device, &queue, size, &whole);
+        assert_eq!(at(&px, 20, 50), green, "the marked pour, at alpha 255");
+        assert_eq!(at(&px, 50, 50), RATSNEST, "the hole, under the ratsnest");
+        // 100 pixels a millimetre round a place: 0.3 mm is 30 pixels.
+        let mut near = |x: f64, y: f64| {
+            let mut f = Frame::fitted(&cut, &board, size);
+            f.marks = vec![("b:pour/p".into(), green)];
+            f.camera.centre = [x, y];
+            f.camera.zoom = 100.0;
+            g.render_and_read(&device, &queue, size, &f)
+        };
+        let px = near(5.0, 5.0);
+        assert_eq!(at(&px, 50, 50), RATSNEST, "crossing links stay drawn");
+        assert_eq!(at(&px, 70, 50), board.background, "between the links");
+        let px = near(2.0, 2.0);
+        assert_eq!(at(&px, 50, 50), ERROR, "an error's centre is filled");
+        assert_eq!(at(&px, 80, 50), ERROR, "and ringed");
+        assert_eq!(at(&px, 90, 50), green, "outside the ring, the mark");
+        let px = near(8.0, 8.0);
+        assert_eq!(at(&px, 50, 50), green, "a warning's centre is open");
+        assert_eq!(at(&px, 80, 50), WARNING, "its ring");
+        assert_eq!(at(&px, 50, 20), WARNING, "all round");
+        let px = near(8.0, 2.0);
+        assert_eq!(at(&px, 50, 50), green, "a waived finding isn't drawn");
     }
 }

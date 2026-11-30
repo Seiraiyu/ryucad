@@ -327,6 +327,19 @@ impl Board {
     pub fn have(&self) -> Vec<String> {
         self.owners.values().map(|o| o.hash.clone()).collect()
     }
+
+    /// The board's background as the colour marks are held against.
+    pub fn paper(&self) -> eframe::egui::Color32 {
+        let [r, g, b] = self.background;
+        eframe::egui::Color32::from_rgb(r, g, b)
+    }
+
+    /// The bbox's centre, in nanometres: where [`Cut`]'s millimetres
+    /// start.
+    pub fn centre(&self) -> [i64; 2] {
+        let b = self.bbox;
+        [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+    }
 }
 
 /// [`PLANES`]' bytes, read in order: unsigned LEB128 counts, and points
@@ -532,6 +545,8 @@ pub struct Cut {
     /// The bbox's centre, in nanometres.
     pub centre: [i64; 2],
     pub layers: BTreeMap<String, Fans>,
+    /// The ratsnest and findings ([`overlays`]), drawn over everything.
+    pub overlays: Fans,
 }
 
 /// One layer's fan triangles, three vertices each, and each owner's range
@@ -559,13 +574,8 @@ impl Fans {
 
 impl Cut {
     pub fn of(b: &Board) -> Cut {
-        let centre = [(b.bbox[0] + b.bbox[2]) / 2, (b.bbox[1] + b.bbox[3]) / 2];
-        let mm = |p: [i64; 2]| {
-            [
-                ((p[0] - centre[0]) as f64 / 1e6) as f32,
-                ((p[1] - centre[1]) as f64 / 1e6) as f32,
-            ]
-        };
+        let centre = b.centre();
+        let mm = |p: [i64; 2]| mm_from(centre, p);
         let mut layers: BTreeMap<String, Fans> = BTreeMap::new();
         for o in b.owners.values() {
             for (l, polys) in o.layers.iter() {
@@ -594,6 +604,7 @@ impl Cut {
             revision: b.revision.clone(),
             centre,
             layers,
+            overlays: overlays(b),
         }
     }
 
@@ -605,6 +616,110 @@ impl Cut {
     pub fn range(&self, l: &str, owner: &str) -> Option<Range<usize>> {
         self.layers.get(l)?.owners.get(owner).cloned()
     }
+}
+
+/// `p` (nm) in millimetres from `centre` (nm), as the GPU takes it.
+fn mm_from(centre: [i64; 2], p: [i64; 2]) -> [f32; 2] {
+    [
+        ((p[0] - centre[0]) as f64 / 1e6) as f32,
+        ((p[1] - centre[1]) as f64 / 1e6) as f32,
+    ]
+}
+
+/// The ratsnest's colour, `board render`'s (sRGB).
+pub const RATSNEST: [u8; 3] = [240, 230, 140];
+/// An error's ring, `board render`'s finding colour.
+pub const ERROR: [u8; 3] = [230, 40, 40];
+/// A warning's ring.
+pub const WARNING: [u8; 3] = [230, 160, 40];
+
+/// The overlay groups, in the order drawn, with their colours: the keys
+/// of [`overlays`]' owners.
+pub const OVERLAYS: [(&str, [u8; 3]); 3] = [
+    ("ratsnest", RATSNEST),
+    ("warning", WARNING),
+    ("error", ERROR),
+];
+
+/// A ratsnest line's width, and a finding ring's radius and width, in mm.
+const LINE_MM: f64 = 0.1;
+const RING_MM: f64 = 0.3;
+const RING_SEGMENTS: usize = 16;
+
+/// What is drawn over the board's layers and marks, as triangles in mm
+/// from the board's [`Board::centre`]: each ratsnest link a quad
+/// [`LINE_MM`] wide (`"ratsnest"`), and a ring of [`RING_SEGMENTS`]
+/// round each unwaived finding's place, [`RING_MM`] in radius and
+/// [`LINE_MM`] wide (`"warning"`, or `"error"` with its centre filled,
+/// so errors differ in shape as well as colour). Triangles may overlap:
+/// a group is drawn as their union.
+pub fn overlays(b: &Board) -> Fans {
+    let centre = b.centre();
+    let mut f = Fans::default();
+    let at = |p: [i64; 2]| -> [f64; 2] {
+        let q = mm_from(centre, p);
+        [f64::from(q[0]), f64::from(q[1])]
+    };
+    let quad = |v: &mut Vec<[f32; 2]>, q: [[f64; 2]; 4]| {
+        let q = q.map(|p| [p[0] as f32, p[1] as f32]);
+        v.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+    };
+    let start = f.vertices.len();
+    for l in &b.ratsnest {
+        let (a, c) = (at(l.a), at(l.b));
+        let d = [c[0] - a[0], c[1] - a[1]];
+        let len = ryu_math::sqrt(d[0] * d[0] + d[1] * d[1]);
+        if len == 0.0 {
+            continue;
+        }
+        let h = LINE_MM / 2.0;
+        let n = [-d[1] / len * h, d[0] / len * h];
+        quad(
+            &mut f.vertices,
+            [
+                [a[0] + n[0], a[1] + n[1]],
+                [c[0] + n[0], c[1] + n[1]],
+                [c[0] - n[0], c[1] - n[1]],
+                [a[0] - n[0], a[1] - n[1]],
+            ],
+        );
+    }
+    f.owners.insert("ratsnest".into(), start..f.vertices.len());
+    let unit: Vec<[f64; 2]> = (0..RING_SEGMENTS)
+        .map(|k| {
+            let (s, c) =
+                ryu_math::sin_cos(2.0 * std::f64::consts::PI * k as f64 / RING_SEGMENTS as f64);
+            [c, s]
+        })
+        .collect();
+    for severity in ["warning", "error"] {
+        let start = f.vertices.len();
+        for x in b
+            .findings
+            .iter()
+            .filter(|x| !x.waived && x.severity == severity)
+        {
+            let Some(p) = x.at else { continue };
+            let o = at(p);
+            let (r0, r1) = (RING_MM - LINE_MM / 2.0, RING_MM + LINE_MM / 2.0);
+            let on = |u: [f64; 2], r: f64| [o[0] + u[0] * r, o[1] + u[1] * r];
+            for k in 0..RING_SEGMENTS {
+                let (u, w) = (unit[k], unit[(k + 1) % RING_SEGMENTS]);
+                quad(
+                    &mut f.vertices,
+                    [on(u, r0), on(u, r1), on(w, r1), on(w, r0)],
+                );
+                if severity == "error" {
+                    let c = [o[0] as f32, o[1] as f32];
+                    let (p, q) = (on(u, r0), on(w, r0));
+                    f.vertices
+                        .extend([c, [p[0] as f32, p[1] as f32], [q[0] as f32, q[1] as f32]]);
+                }
+            }
+        }
+        f.owners.insert(severity.into(), start..f.vertices.len());
+    }
+    f
 }
 
 /// The order picking prefers kinds in: a pad over the via, track or part
@@ -1161,7 +1276,7 @@ pub(crate) mod tests {
 
     /// A 10 mm pour on `copper.top` with a 2 mm hole round (5, 5) mm, and
     /// a 1 mm pad of R1 at (2, 2) mm on it; `silk.top` is a layer too.
-    fn pad_in_pour_fixture() -> Board {
+    pub(crate) fn pad_in_pour_fixture() -> Board {
         let sq = |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
         let mut hole = sq(4_000_000, 4_000_000, 6_000_000, 6_000_000);
         hole.reverse();
@@ -1258,5 +1373,52 @@ pub(crate) mod tests {
         assert_eq!(pick(&b, &all, [-3_000, -4_000], 4_999), None);
         assert_eq!(alt_pick(&b, "b:R1/1".into()), "net:gnd");
         assert_eq!(alt_pick(&b, "b:pour/p".into()), "b:pour/p");
+    }
+
+    #[test]
+    fn overlays_are_ratsnest_quads_and_finding_rings_an_error_filled() {
+        let mut b = pad_in_pour_fixture();
+        let link = |a, b| Link {
+            net: "gnd".into(),
+            a,
+            b,
+        };
+        b.ratsnest = vec![
+            link([0, 0], [10_000_000, 0]),
+            link([1, 1], [1, 1]), // nothing to draw
+        ];
+        let finding = |severity: &str, waived| Finding {
+            id: "f".into(),
+            code: "x".into(),
+            severity: severity.into(),
+            message: String::new(),
+            refs: vec![],
+            at: Some([5_000_000, 5_000_000]),
+            waived,
+        };
+        b.findings = vec![
+            finding("warning", false),
+            finding("error", false),
+            finding("error", true),
+        ];
+        let f = overlays(&b);
+        assert_eq!(f.owners["ratsnest"], 0..6, "one quad");
+        assert_eq!(f.owners["warning"], 6..6 + 16 * 6, "a ring of 16 quads");
+        let e = f.owners["error"].clone();
+        assert_eq!(
+            e.len(),
+            16 * 9,
+            "a ring and its centre; the waived one isn't drawn"
+        );
+        // The quad is 0.1 mm wide along y = -5 mm from the centre.
+        let ys: Vec<f32> = f.vertices[0..6].iter().map(|v| v[1]).collect();
+        assert!(ys.iter().all(|y| (y + 5.0).abs() <= 0.05 + 1e-6), "{ys:?}");
+        // Every ring vertex is 0.25 to 0.35 mm from the finding (the board's
+        // centre), or the centre itself.
+        for v in &f.vertices[6..] {
+            let r = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            assert!(r == 0.0 || (0.25 - 1e-5..=0.35 + 1e-5).contains(&r), "{r}");
+        }
+        assert_eq!(Cut::of(&b).overlays.len(), f.len());
     }
 }

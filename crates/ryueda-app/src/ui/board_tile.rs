@@ -4,6 +4,7 @@
 //! after. Without a wgpu state (`--smoke`) it says boards need a GPU.
 
 use crate::core::board::{Board, Preset, Side, alt_pick, pick};
+use crate::core::paint::board_marks;
 use crate::core::window::BoardShown;
 use crate::core::window::Window;
 use crate::ui::board::{Frame, Gpu};
@@ -81,6 +82,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             .map(|b| (b.id.clone(), b.side, b.layers.clone(), b.camera))
     };
     let before = view(w);
+    let me = w.me().to_owned();
     if let Some(b) = w.board.as_mut() {
         strip(ui, b);
     }
@@ -138,7 +140,8 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             pick(scene, &visible, to_board(q), reach)
                 .map(|x| if alt { alt_pick(scene, x) } else { x })
         };
-        if let Some(h) = r.hover_pos().and_then(under) {
+        let hovered = r.hover_pos().and_then(under);
+        if let Some(h) = hovered.clone() {
             let tip = match scene.owners.get(&h) {
                 Some(o) => format!(
                     "{}\n{}\nnet {}",
@@ -158,6 +161,17 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             clicked = Some((r.interact_pointer_pos().and_then(under), add));
         }
         if let Some(rs) = gpu {
+            let marks = board_marks(
+                scene,
+                &me,
+                &w.selection,
+                hovered.as_deref(),
+                &w.people,
+                std::time::Instant::now(),
+            )
+            .into_iter()
+            .map(|(o, c)| (o, [c.r(), c.g(), c.b()]))
+            .collect();
             let frame = Frame {
                 cut,
                 background: scene.background,
@@ -165,7 +179,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 camera: cam,
                 screen: px,
                 mirror,
-                marks: Vec::new(),
+                marks,
             };
             let ppp = ui.ctx().pixels_per_point();
             let size_px = [
