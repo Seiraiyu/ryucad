@@ -617,6 +617,28 @@ details! {
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
     ],
+    RouteBlocked => [
+        key("by", Str, "What blocked the route, by its board reference."),
+        key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
+        key("fix", Str, "What would let the route through."),
+    ],
+    RouteAmbiguous => [
+        key("by", Str, "The obstacle, by its board reference."),
+        key("sides", Arr, "The two equally short ways round it, as point lists."),
+        key("fix", Str, "What settles it."),
+    ],
+    RouteNoRoom => [
+        key("blocked_by", Str, "What blocked the nearest candidate."),
+        key("searched_nm", Num, "How far from the target was searched, in nanometres."),
+    ],
+    RouteNetMismatch => [
+        key("anchor", Str, "The anchor."),
+        key("net", Str, "The route's net."),
+        key("anchor_net", Str, "The anchor's net."),
+    ],
+    BoardLayerEmpty => [
+        key("layer", Str, "The empty copper layer."),
+    ],
     PourThermalStarved => [
         key("spokes", Num, "The thermal spokes that reach the pad."),
     ],

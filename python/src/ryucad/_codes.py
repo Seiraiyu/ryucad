@@ -410,6 +410,11 @@ class Code(str, Enum):
     BOARD_CONTOUR_INVALID = "board_contour_invalid"
     POUR_EMPTY = "pour_empty"
     POUR_THERMAL_STARVED = "pour_thermal_starved"
+    ROUTE_BLOCKED = "route_blocked"
+    ROUTE_AMBIGUOUS = "route_ambiguous"
+    ROUTE_NO_ROOM = "route_no_room"
+    ROUTE_NET_MISMATCH = "route_net_mismatch"
+    BOARD_LAYER_EMPTY = "board_layer_empty"
     FOOTPRINT_PADS_OVERLAP = "footprint_pads_overlap"
     FOOTPRINT_PAD_NUMBER_REPEATED = "footprint_pad_number_repeated"
     FOOTPRINT_COURTYARD_OPEN = "footprint_courtyard_open"
@@ -864,6 +869,11 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CONTOUR_INVALID: 1,
     Code.POUR_EMPTY: 1,
     Code.POUR_THERMAL_STARVED: 1,
+    Code.ROUTE_BLOCKED: 1,
+    Code.ROUTE_AMBIGUOUS: 1,
+    Code.ROUTE_NO_ROOM: 1,
+    Code.ROUTE_NET_MISMATCH: 1,
+    Code.BOARD_LAYER_EMPTY: 1,
     Code.FOOTPRINT_PADS_OVERLAP: 1,
     Code.FOOTPRINT_PAD_NUMBER_REPEATED: 1,
     Code.FOOTPRINT_COURTYARD_OPEN: 1,
