@@ -376,6 +376,9 @@ pub struct BoardShown {
     /// Whether the scene in flight was asked since a token or by the
     /// hashes held: if its answer can't be read, it is asked whole.
     partial: bool,
+    /// The params of the last `board.scene` sent (the window tests read
+    /// whether a redraw asked `since`).
+    pub asked: Option<Value>,
 }
 
 impl Window {
@@ -829,6 +832,7 @@ impl Window {
             }
         }
         b.partial = p.get("since").is_some() || p.get("have").is_some();
+        b.asked = Some(p.clone());
         self.send(req("board.scene", p), Why::Board(id));
     }
 
