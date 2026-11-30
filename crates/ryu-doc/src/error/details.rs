@@ -620,6 +620,7 @@ details! {
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
+        key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("fix", Str, "What would let the route through."),
     ],
     RouteAmbiguous => [
@@ -630,6 +631,10 @@ details! {
     RouteNoRoom => [
         key("blocked_by", Str, "What blocked the nearest candidate."),
         key("searched_nm", Num, "How far from the target was searched, in nanometres."),
+    ],
+    RouteCrosses => [
+        key("by", Str, "The track the new copper crosses, by its board reference."),
+        key("fix", Str, "What would resolve it."),
     ],
     RouteNetMismatch => [
         key("anchor", Str, "The anchor."),

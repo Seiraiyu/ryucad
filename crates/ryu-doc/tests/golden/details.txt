@@ -384,6 +384,7 @@ pour_thermal_starved exit 1 "Pour thermal starved"
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
   findings arr DRC's findings against the would-be route, when DRC refused it.
+  chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
   fix str What would let the route through.
 
 route_ambiguous exit 1 "Route ambiguous"
@@ -399,6 +400,10 @@ route_net_mismatch exit 1 "Route net mismatch"
   anchor str The anchor.
   net str The route's net.
   anchor_net str The anchor's net.
+
+route_crosses exit 1 "Route crosses"
+  by str The track the new copper crosses, by its board reference.
+  fix str What would resolve it.
 
 board_layer_empty exit 1 "Board layer empty"
   layer str The empty copper layer.
