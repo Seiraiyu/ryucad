@@ -133,7 +133,9 @@ pub fn value<T: Serialize>(t: &T, kind: &str) -> serde_json::Value {
     crate::doc::to_value(t, kind, format)
 }
 
-/// A track: a polyline of straight segments drawn with a round pen.
+/// A track: a polyline (`points`, format 1) or a path of lines and arcs
+/// (`path`, format 2, ryueda 8.A), drawn with a round pen. Exactly one is
+/// set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Track {
@@ -141,7 +143,85 @@ pub struct Track {
     pub net: String,
     pub layer: CopperLayer,
     pub width_nm: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<Point>,
+    /// An open contour: from `start`, each edge to its `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Contour>,
+    /// Never moved by a shove (ryueda 8.A).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+impl Track {
+    /// A straight track: `points` as lines.
+    pub fn straight(net: String, layer: CopperLayer, width_nm: i64, points: Vec<Point>) -> Track {
+        Track {
+            net,
+            layer,
+            width_nm,
+            points,
+            path: None,
+            locked: false,
+        }
+    }
+
+    /// Its edges, repeated points skipped, or why the file can't give any
+    /// (with the pointer the fault names).
+    pub fn edges(
+        &self,
+    ) -> std::result::Result<Vec<ryu_board::geom::Edge>, (&'static str, &'static str)> {
+        use ryu_board::geom::{Arc, Edge, Point as P};
+        let pt = |p: Point| P::new(p[0], p[1]);
+        match (&self.path, self.points.is_empty()) {
+            (Some(_), false) => Err(("a track holds points or a path, not both", "/path")),
+            (None, true) => Err(("a track has two or more distinct points", "/points")),
+            (None, false) => {
+                let pts: Vec<P> = self.points.iter().map(|p| pt(*p)).collect();
+                let e: Vec<Edge> = pts
+                    .windows(2)
+                    .filter(|w| w[0] != w[1])
+                    .map(|w| Edge::line(w[0], w[1]))
+                    .collect();
+                if e.is_empty() {
+                    Err(("a track has two or more distinct points", "/points"))
+                } else {
+                    Ok(e)
+                }
+            }
+            (Some(c), true) => {
+                let mut at = pt(c.start);
+                let mut out = Vec::with_capacity(c.edges.len());
+                for op in &c.edges {
+                    let e = match op {
+                        Op::Line { to } if pt(*to) == at => {
+                            return Err(("an edge of no length", "/path"));
+                        }
+                        Op::Line { to } => Edge::line(at, pt(*to)),
+                        Op::Arc { mid, to } => match Arc::through(at, pt(*mid), pt(*to)) {
+                            Some(a) => Edge::Arc(a),
+                            None => return Err(("an arc through three points in a line", "/path")),
+                        },
+                    };
+                    at = e.end();
+                    out.push(e);
+                }
+                if out.is_empty() {
+                    Err(("a track's path needs an edge", "/path"))
+                } else {
+                    Ok(out)
+                }
+            }
+        }
+    }
+
+    /// Every point it names, for the range check.
+    pub fn all_points(&self) -> Vec<Point> {
+        match &self.path {
+            Some(c) => c.points(),
+            None => self.points.clone(),
+        }
+    }
 }
 
 /// A plated via: through the board, or blind or buried over a span.
@@ -644,5 +724,47 @@ mod tests {
         let b = Id::parse("b", "board").unwrap();
         let t1 = Id::parse("t1", "track").unwrap();
         assert_eq!(route_path(&b, TRACKS, &t1), "boards/b/tracks/t1.json");
+    }
+
+    #[test]
+    fn a_track_holds_points_or_a_path_and_a_path_is_format_2() {
+        let path = json!({"start": [0, 0], "edges": [
+            {"type": "line", "to": [1_000_000, 0]},
+            {"type": "arc", "mid": [1_292_893, 70_711], "to": [1_707_107, 292_893]}]});
+        let t = json!({"kind": TRACK_KIND, "format": 2, "net": "a", "layer": "top",
+                       "width_nm": 250_000, "path": path});
+        let track: Track = doc::from_value(t.clone(), "t.json", TRACK_KIND, NEWEST).unwrap();
+        let edges = track.edges().unwrap();
+        assert_eq!(edges.len(), 2);
+        assert!(matches!(edges[1], ryu_board::geom::Edge::Arc(_)));
+        assert_eq!(
+            crate::conn::format_of(TRACK_KIND, &serde_json::to_value(&track).unwrap()),
+            2
+        );
+        // Both, or neither, is a fault of the file.
+        let mut both = t.clone();
+        both["points"] = json!([[0, 0], [1, 1]]);
+        let both: Track = doc::from_value(both, "t.json", TRACK_KIND, NEWEST).unwrap();
+        assert!(both.edges().is_err());
+        let mut neither = t;
+        neither.as_object_mut().unwrap().remove("path");
+        let neither: Track = doc::from_value(neither, "t.json", TRACK_KIND, NEWEST).unwrap();
+        assert!(neither.edges().is_err());
+        // An arc through three points in a line is refused.
+        let mut flat = track.clone();
+        flat.path = Some(Contour {
+            start: [0, 0],
+            edges: vec![Op::Arc {
+                mid: [1, 0],
+                to: [2, 0],
+            }],
+        });
+        assert!(flat.edges().is_err());
+        // A straight track stays `points`, format 1 on an outer layer.
+        let straight =
+            json!({"net": "a", "layer": "top", "width_nm": 1, "points": [[0, 0], [1, 1]]});
+        assert_eq!(crate::conn::format_of(TRACK_KIND, &straight), 1);
+        let locked = json!({"net": "a", "layer": "top", "width_nm": 1, "points": [[0, 0], [1, 1]], "locked": true});
+        assert_eq!(crate::conn::format_of(TRACK_KIND, &locked), 2);
     }
 }

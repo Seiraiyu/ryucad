@@ -204,12 +204,7 @@ pub fn track_add(
             taken.contains(s)
         })?;
         taken.insert(tid.to_string());
-        let t = Track {
-            net,
-            layer,
-            width_nm: width,
-            points,
-        };
+        let t = Track::straight(net, layer, width, points);
         w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
         made.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND)}));
     }
@@ -264,6 +259,7 @@ pub fn track_edit(
             .iter()
             .map(|v| point(v, unit, &id, shapes.as_deref(), b))
             .collect::<Result<_>>()?;
+        t.path = None;
     }
     let mut w = Writes::default();
     w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);

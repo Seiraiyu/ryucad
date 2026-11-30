@@ -74,7 +74,11 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
         crate::board::PLACEMENT_KIND => ["side", "constraints", "group", "fields"]
             .iter()
             .any(|k| v.get(*k).is_some()),
-        crate::board::TRACK_KIND => v["layer"].as_str().is_some_and(|l| l.starts_with("in")),
+        crate::board::TRACK_KIND => {
+            v["layer"].as_str().is_some_and(|l| l.starts_with("in"))
+                || v.get("path").is_some()
+                || v.get("locked").is_some()
+        }
         crate::board::VIA_KIND => v.get("from").is_some() || v.get("to").is_some(),
         _ => false,
     };
