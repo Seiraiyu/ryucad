@@ -701,6 +701,10 @@ enum EcoCmd {
         number: Option<String>,
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         next: Option<String>,
+        /// Start from a change request: gh's issue JSON, `request read`'s
+        /// answer or `review request`'s, from FILE or - for standard input.
+        #[arg(long, value_name = "FILE")]
+        request: Option<PathBuf>,
         #[command(flatten)]
         fields: EcoArgs,
         #[command(flatten)]
@@ -1560,6 +1564,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             number,
             next,
             fields,
+            request,
             expect,
         }) => (
             root()?,
@@ -1567,6 +1572,15 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 fields: fields.fields(),
                 number: number.clone(),
                 next: next.clone(),
+                request: match request {
+                    Some(f) => Some(serde_json::from_str(&read_input(here, Some(f))?).map_err(
+                        |_| {
+                            Error::new(Code::InvalidParam, "--request: not JSON")
+                                .with("param", "request")
+                        },
+                    )?),
+                    None => None,
+                },
                 expected_revision: exp(expect),
             },
         ),

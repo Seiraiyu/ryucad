@@ -308,6 +308,12 @@ pub enum Request {
         /// is, or the built-in ECO-{seq:5}).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
+        /// A change request to start from (design 1063): gh's issue JSON,
+        /// `request read`'s answer or `review request`'s. Its title,
+        /// reason and priority fill what `fields` leaves, and its issue
+        /// goes in `closes`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1123,6 +1129,14 @@ mod tests {
                 },
                 number: None,
                 next: Some(String::new()),
+                request: None,
+                expected_revision: None,
+            },
+            Request::EcoCreate {
+                fields: Default::default(),
+                number: None,
+                next: Some(String::new()),
+                request: Some(json!({"number": 12, "title": "T", "body": ""})),
                 expected_revision: None,
             },
             Request::EcoAffect {

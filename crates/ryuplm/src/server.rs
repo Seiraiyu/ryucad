@@ -300,8 +300,16 @@ fn dispatch(
             fields,
             number,
             next,
+            request,
             expected_revision,
-        } => crate::ecos::create(session, fields, number, next, expected_revision.as_deref())?,
+        } => crate::ecos::create_from(
+            session,
+            fields,
+            number,
+            next,
+            request.as_ref(),
+            expected_revision.as_deref(),
+        )?,
         Request::EcoEdit {
             eco,
             fields,
@@ -1194,6 +1202,7 @@ pub(crate) mod tests {
                 },
                 number: Some("ECO-00001".into()),
                 next: None,
+                request: None,
                 expected_revision: None,
             },
         )

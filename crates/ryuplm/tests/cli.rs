@@ -463,6 +463,14 @@ fn every_protocol_method_has_a_command() {
         ("eco.check", &["eco", "check"]),
         ("eco.impact", &["eco", "impact", "ECO-00001"]),
         ("item.history", &["item", "history", "A-1"]),
+        (
+            "change_request.read",
+            &["request", "read", "ryuplm.json", "--body"],
+        ),
+        (
+            "change_request.write",
+            &["request", "write", "--item", "A-1"],
+        ),
     ];
     let methods = protocol_methods();
     assert_eq!(methods.len(), commands.len(), "{methods:?}");
@@ -1487,4 +1495,69 @@ fn request_read_outside_a_catalogue_reads_without_resolving() {
         "",
     );
     assert_eq!(v["error"]["code"], "project_not_found", "{v}");
+}
+
+#[test]
+fn an_eco_starts_from_a_request() {
+    let p = Pair::project();
+    p.ok(&["item", "create", "A-1"]);
+    for top in [&p.direct, &p.daemon] {
+        fs::write(
+            top.join("issue.json"),
+            json!({"number": 12, "title": "Bracket cracks",
+                   "body": "### Items\n\nA-1\n\n### Reason\n\nDefect\n\n### Priority\n\nHigh\n"})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(top.join("words.txt"), "not json").unwrap();
+    }
+    let e = p.ok(&["eco", "create", "--next", "--request", "../issue.json"]);
+    assert_eq!(
+        (
+            &e["eco"]["title"],
+            &e["eco"]["priority"],
+            &e["eco"]["closes"]
+        ),
+        (&json!("Bracket cracks"), &json!("high"), &json!(["#12"]))
+    );
+    assert_eq!(e["eco"]["reason"]["category"], "defect");
+    assert_eq!(e["eco"].get("affected"), None, "no entries are copied");
+    assert_eq!(
+        (&e["request"]["closes"], &e["request"]["parts"][0]["number"]),
+        (&json!("#12"), &json!("A-1"))
+    );
+    // Flags win over the request's.
+    let e = p.ok(&[
+        "eco",
+        "create",
+        "--next",
+        "--request",
+        "../issue.json",
+        "--title",
+        "Thicker bracket",
+        "--priority",
+        "low",
+    ]);
+    assert_eq!(
+        (
+            &e["eco"]["title"],
+            &e["eco"]["priority"],
+            &e["eco"]["closes"]
+        ),
+        (&json!("Thicker bracket"), &json!("low"), &json!(["#12"]))
+    );
+    // Undone as one change (undo is the daemon's).
+    let (code, v) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = p.run_in(&p.daemon, &["eco", "list"]);
+    assert_eq!(v["result"]["count"], 1, "{v}");
+    let (code, v) = p.run_in(&p.daemon, &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["eco", "create", "--next", "--request", "../words.txt"],
+        "invalid_param",
+        1,
+    );
+    // Without a request a title is still needed.
+    p.fails(&["eco", "create", "--next"], "usage", 2);
 }

@@ -281,12 +281,14 @@ pub fn numbered(
                 },
                 Request::EcoCreate {
                     fields,
+                    request,
                     expected_revision,
                     ..
                 } => Request::EcoCreate {
                     fields,
                     number: Some(n.clone()),
                     next: None,
+                    request,
                     expected_revision,
                 },
                 other => other,

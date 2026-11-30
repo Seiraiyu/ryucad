@@ -1016,6 +1016,7 @@ fn ten_thousand_ecos() {
             },
             number: Some("ECO-99999".into()),
             next: None,
+            request: None,
             expected_revision: None,
         },
     )["eco"]["id"]

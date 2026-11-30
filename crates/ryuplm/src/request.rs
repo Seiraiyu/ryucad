@@ -609,6 +609,67 @@ pub fn write(
     Ok(json!({"schema": crate::OUTPUT_SCHEMA, "label": LABEL, "body": body}))
 }
 
+/// What an ECO takes from a request.
+#[derive(Clone, Debug)]
+pub struct ForEco {
+    pub fields: crate::ecos::New,
+    /// The issue, as `closes` writes it.
+    pub closes: String,
+    /// The request's parts, for the answer: where to start.
+    pub parts: Value,
+}
+
+/// Reads `v` as a request for `eco create --request`: gh's issue JSON
+/// (read here against `own`), `request read`'s answer, or the service's
+/// (`{request: {...}}`), each bare or in the CLI's `{ok, result}`
+/// envelope. `fields` win over the request's.
+pub fn for_eco(v: &Value, mut fields: crate::ecos::New, own: &[&Catalogue]) -> Result<ForEco> {
+    let no = |why: &str| {
+        Error::new(Code::InvalidParam, format!("--request: {why}")).with("param", "request")
+    };
+    let mut v = v;
+    if v.get("ok").is_some() && v.get("result").is_some() {
+        v = &v["result"];
+    }
+    if v.get("request").is_some_and(Value::is_object) {
+        v = &v["request"];
+    }
+    if !v.is_object() {
+        return Err(no(
+            "not a request: gh's issue JSON, `request read`'s answer or `review request`'s",
+        ));
+    }
+    let read_here;
+    if v.get("body").is_some() && v.get("description").is_none() {
+        read_here = read(&v.to_string(), false, own, &[])?;
+        v = &read_here;
+    }
+    let closes = v["closes"]
+        .as_str()
+        .filter(|c| crate::eco::issue_ok(c))
+        .ok_or_else(|| no("it names no issue (gh's JSON needs `number`)"))?
+        .to_owned();
+    if fields.title.is_none() {
+        // GitHub allows 256 characters; an ECO's title 200.
+        fields.title = v["title"]
+            .as_str()
+            .map(|t| t.trim().chars().take(200).collect::<String>())
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+    }
+    if fields.reason_category.is_none() {
+        fields.reason_category = v["reason"].as_str().map(str::to_owned);
+    }
+    if fields.priority.is_none() {
+        fields.priority = v["priority"].as_str().map(str::to_owned);
+    }
+    Ok(ForEco {
+        fields,
+        closes,
+        parts: v.get("parts").cloned().unwrap_or_else(|| json!([])),
+    })
+}
+
 /// Puts the form at the root of the repository holding `here` (the
 /// nearest folder above with a `.git`). `false` when the same text is
 /// already there; `request_template_differs` when another file is,
@@ -995,6 +1056,66 @@ mod tests {
             assert_eq!(
                 super::read(b, true, &[&own], &[&other]).unwrap(),
                 super::read(&lf, true, &[&own], &[&other]).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn an_eco_takes_a_requests_title_reason_priority_and_issue() {
+        let own = cat("own");
+        let gh = json!({"number": 12, "title": "Bracket cracks", "body": "### Reason\n\nDefect\n\n### Priority\n\nHigh\n"});
+        let read_answer = read(&gh.to_string(), false, &[&own], &[]).unwrap();
+        let service = json!({"schema": 1, "request": {"repo": "acme/parts", "number": 12, "title": "Bracket cracks",
+            "reason": "defect", "priority": "high", "closes": "acme/parts#12", "parts": []}});
+        for (v, closes) in [
+            (gh.clone(), "#12"),
+            (read_answer.clone(), "#12"),
+            (
+                json!({"ok": true, "result": read_answer.clone(), "warnings": []}),
+                "#12",
+            ),
+            (service.clone(), "acme/parts#12"),
+        ] {
+            let f = for_eco(&v, crate::ecos::New::default(), &[&own]).unwrap();
+            assert_eq!(f.fields.title.as_deref(), Some("Bracket cracks"), "{v}");
+            assert_eq!(f.fields.reason_category.as_deref(), Some("defect"));
+            assert_eq!(f.fields.priority.as_deref(), Some("high"));
+            assert_eq!(f.closes, closes);
+        }
+        // Flags win.
+        let mine = crate::ecos::New {
+            title: Some("Thicker bracket".into()),
+            priority: Some("low".into()),
+            ..Default::default()
+        };
+        let f = for_eco(&gh, mine, &[&own]).unwrap();
+        assert_eq!(
+            (f.fields.title.as_deref(), f.fields.priority.as_deref()),
+            (Some("Thicker bracket"), Some("low"))
+        );
+        // A long title is cut to an ECO's 200 characters.
+        let mut long = gh.clone();
+        long["title"] = json!("é".repeat(256));
+        assert_eq!(
+            for_eco(&long, Default::default(), &[&own])
+                .unwrap()
+                .fields
+                .title
+                .unwrap()
+                .chars()
+                .count(),
+            200
+        );
+        // No issue to close: refused.
+        for bad in [
+            json!({"body": "words"}),
+            json!({"title": "T", "closes": "twelve"}),
+            json!([1]),
+        ] {
+            assert_eq!(
+                for_eco(&bad, Default::default(), &[&own]).unwrap_err().code,
+                Code::InvalidParam,
+                "{bad}"
             );
         }
     }
