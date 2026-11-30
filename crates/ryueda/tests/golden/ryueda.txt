@@ -106,6 +106,10 @@ board.pour.export.q7smdsgi6u-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.pour.export.q7smdsgi6u-silk-top.gto 7cbf88cf44fed05d71adb4eea5d9f4a4
 board.pour.ratsnest 9b8a04d3c766d4db798532d76f59bc0c
 board.pour.show 68e2bd99bbc15cc9f10f2b6fae8aca3f
+board.route.arcs bfedae31c16a5e1dcac9c1bcc0ee81ef
+board.route.copper-top.gbr 6b3b637fbab53a40d7c5bc294fce3dd9
+board.route.vias 2e639cf69a85f233afa18a4df98bdb65
+board.route.walkaround 09c9b426340ace463e39f3224ae40057
 board.rules.drc f86f3312712ee621d0aa037a171cf6fa
 board.rules.export.manifest.json dc9146e7cc4b0af77c4cce569de70a9e
 board.rules.measure f8f2bcedabf75b780119da4eb9871a19

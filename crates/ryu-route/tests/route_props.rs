@@ -77,7 +77,7 @@ fn body(edges: &[Edge], w: i64) -> Body {
 fn run(seed: u64) -> String {
     let w = world(seed);
     let mut r = rng(seed ^ 0xABCD);
-    let steps = if seed % 3 == 0 {
+    let steps = if seed.is_multiple_of(3) {
         vec![Step::Through {
             at: P::new(10_000_000, (r() % 6_000_000) as i64 - 3_000_000),
             posture: None,
@@ -91,7 +91,7 @@ fn run(seed: u64) -> String {
         to: P::new(20_000_000, 0),
         layer: 0,
         steps,
-        corners: if seed % 2 == 0 {
+        corners: if seed.is_multiple_of(2) {
             Corners::Deg45
         } else {
             Corners::Arc
