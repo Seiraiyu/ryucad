@@ -245,6 +245,11 @@ enum Command {
     /// The catalogue's daemon: run, status, stop (the CLI starts one itself).
     #[command(subcommand)]
     Daemon(DaemonCmd),
+    /// This machine's preferences (preferences.json in the config folder;
+    /// RYUPLM_CONFIG_DIR moves it): daemon.poll_ms, pdm.dependents,
+    /// review.url.
+    #[command(subcommand)]
+    Config(ConfigCmd),
 }
 
 // What `item create` and `item edit` set. Not a doc comment (see Expect).
@@ -1022,6 +1027,25 @@ enum DaemonCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// A preference's value, or every one's.
+    Get {
+        /// The preference: daemon.poll_ms, pdm.dependents or review.url.
+        key: Option<String>,
+    },
+    /// Set a preference; set to its default, it is removed. A daemon reads
+    /// daemon.poll_ms when it starts.
+    Set {
+        /// The preference: daemon.poll_ms, pdm.dependents or review.url.
+        key: String,
+        /// JSON, or else a string: 250, '["../boards"]',
+        /// https://review.example.com. pdm.dependents' folders are made
+        /// absolute from here.
+        value: String,
+    },
+}
+
 /// Folders an agent named, absolute: the daemon runs elsewhere.
 fn absolute(here: &Path, dirs: &[String]) -> Vec<String> {
     dirs.iter()
@@ -1573,12 +1597,13 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         Command::Participants => (root()?, Request::ParticipantList {}),
         Command::Undo { entry } => (root()?, Request::Undo { entry: *entry }),
         Command::Redo { entry } => (root()?, Request::Redo { entry: *entry }),
-        // Version, Init, Watch, Daemon, Git, Merge, Review, Number and
-        // where-used --org are not requests.
+        // Version, Init, Watch, Daemon, Config, Git, Merge, Review, Number
+        // and where-used --org are not requests.
         Command::Version
         | Command::Init { .. }
         | Command::Watch { .. }
         | Command::Daemon(_)
+        | Command::Config(_)
         | Command::Git(_)
         | Command::Merge(_)
         | Command::Review(_)
@@ -1637,6 +1662,24 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             "schema": ryuplm::OUTPUT_SCHEMA,
             "lines": ryuplm::drivers::LINES,
         })),
+        // This machine's preferences file, under its lock: never through a
+        // daemon or the log, and no catalogue needed.
+        Command::Config(ConfigCmd::Get { key }) => ryuplm::preferences::get(key.as_deref()),
+        Command::Config(ConfigCmd::Set { key, value }) => {
+            let mut v: Value =
+                serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone()));
+            // Folders the daemon reads, absolute: it runs elsewhere.
+            if key == "pdm.dependents"
+                && let Some(dirs) = v.as_array().and_then(|a| {
+                    a.iter()
+                        .map(|d| d.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                })
+            {
+                v = json!(absolute(&here, &dirs));
+            }
+            ryuplm::preferences::set(key, v)
+        }
         Command::Git(GitCmd::Textconv { .. } | GitCmd::MergeDriver { .. })
         | Command::Merge(MergeCmd::Status { hook: true }) => unreachable!("answered in main"),
         Command::Merge(MergeCmd::Status { hook: false }) => {

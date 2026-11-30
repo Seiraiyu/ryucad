@@ -44,6 +44,7 @@ pub mod merge;
 pub mod notify;
 pub mod numbers;
 pub mod pdm;
+pub mod preferences;
 pub mod proto;
 pub mod reach;
 pub mod refs;
@@ -103,6 +104,10 @@ impl ryu_session::prefs::Schema for Plm {
     }
 }
 
+/// Every preference `ryuplm config` knows, as `Schema::accepts` takes
+/// them (#1082).
+pub const PREFERENCE_KEYS: &[&str] = &["daemon.poll_ms", "pdm.dependents", "review.url"];
+
 #[cfg(test)]
 mod prefs_tests {
     use ryu_session::prefs::Schema;
@@ -132,6 +137,15 @@ mod prefs_tests {
         // What it took before, it still takes.
         assert!(crate::Plm::accepts("daemon.poll_ms", &json!(250)));
         assert!(crate::Plm::accepts("pdm.dependents", &json!(["/x"])));
+        assert!(!crate::Plm::accepts("ui.theme", &json!("dark")));
+    }
+
+    #[test]
+    fn every_preference_key_takes_its_default() {
+        for k in crate::PREFERENCE_KEYS {
+            let d = crate::Plm::default_of(k).unwrap_or_else(|| panic!("{k}: no default"));
+            assert!(crate::Plm::accepts(k, &d), "{k}");
+        }
         assert!(!crate::Plm::accepts("ui.theme", &json!("dark")));
     }
 }

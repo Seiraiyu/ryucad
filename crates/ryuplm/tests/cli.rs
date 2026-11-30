@@ -994,3 +994,66 @@ fn the_services_answers_from_the_cli() {
         );
     }
 }
+
+/// #1082: `ryuplm config` reads and writes this machine's preferences, no
+/// catalogue needed; pdm.dependents' folders are made absolute.
+#[test]
+fn config_gets_and_sets_a_preference() {
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path().canonicalize().unwrap();
+    fs::create_dir(top.join("boards")).unwrap();
+    let run = top.join("run");
+    let config = |args: &[&str]| {
+        parse(
+            ryuplm(&run)
+                .current_dir(&top)
+                .arg("config")
+                .args(args)
+                .output()
+                .unwrap(),
+            &top,
+        )
+    };
+    let (code, v) = config(&["get", "pdm.dependents"]);
+    assert_eq!(
+        (code, &v["result"]["value"], &v["result"]["default"]),
+        (0, &json!([]), &json!(true)),
+        "{v}"
+    );
+    let (code, v) = config(&["set", "pdm.dependents", r#"["boards"]"#]);
+    assert_eq!(code, 0, "{v}");
+    let set = v["result"]["value"][0].as_str().unwrap().replace('\\', "/");
+    assert_eq!(set, "<root>/boards", "{v}");
+    let file = fs::read_to_string(top.join("config/preferences.json")).unwrap();
+    assert!(file.contains("\"pdm.dependents\""), "{file}");
+    let (_, v) = config(&["get"]);
+    let keys: Vec<&str> = v["result"]["preferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        ["daemon.poll_ms", "pdm.dependents", "review.url"],
+        "{v}"
+    );
+    let (code, v) = config(&["set", "daemon.poll_ms", "5"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("invalid_setting")),
+        "{v}"
+    );
+    let (code, v) = config(&["get", "ui.theme"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("unknown_setting")),
+        "{v}"
+    );
+    // Set to its default, it is removed.
+    assert_eq!(config(&["set", "pdm.dependents", "[]"]).0, 0);
+    assert_eq!(
+        config(&["get", "pdm.dependents"]).1["result"]["default"],
+        true
+    );
+}
