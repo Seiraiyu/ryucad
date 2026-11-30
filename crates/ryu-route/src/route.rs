@@ -4,7 +4,7 @@
 //! points and judges the result with its own DRC.
 
 use ryu_board::geom::{Edge, Nm, Point};
-use ryu_copper::measure::{self, Body, Verdict};
+use ryu_copper::measure::{self, Verdict};
 
 use crate::leg::{Corners, Posture, leg};
 use crate::walk::{Refusal, collisions, seg_len, walk};
