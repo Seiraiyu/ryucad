@@ -202,7 +202,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           pre=""
-          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          case "${GITHUB_REF_NAME#ryueda-v}" in *-*) pre="--prerelease" ;; esac  # the version only: the prefix has a - (#1214)
           # Notes since the ryueda release before this one, not since
           # whatever release of ryucad's came last.
           since=""
