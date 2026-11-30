@@ -389,7 +389,50 @@ pub fn show(session: &mut Session, eco: &str) -> Result<Value> {
     .map(|f| f.to_json())
     .collect();
     v["faults"] = json!(faults);
+    let judged = crate::eco_approvals::implemented(session)?;
+    let tip = tip_approvals(session);
+    let st = json!({"state": v["state"].clone()});
+    let files = session.snapshot();
+    if let Some(a) = approval_of(
+        &judged,
+        tip.as_ref(),
+        &files,
+        &id,
+        &session.catalogue().ecos[&id],
+        &st,
+    ) {
+        v["approval"] = a;
+    }
     Ok(v)
+}
+
+/// The approval rules at the release branch's tip, as this clone has it:
+/// what an open ECO will be judged by. `None` outside Git.
+fn tip_approvals(session: &mut Session) -> Option<ryupdm::approvals::Approvals> {
+    crate::release::history(session)
+        .ok()
+        .and_then(|(_, r)| r.tip_approvals)
+}
+
+/// An ECO's `approval` (plan 4.B): its attestation's when it is
+/// implemented under rules, the tip's rules when it is open and some
+/// apply, else none.
+fn approval_of(
+    judged: &crate::eco_approvals::Judgements,
+    tip: Option<&ryupdm::approvals::Approvals>,
+    files: &dyn crate::source::Source,
+    id: &Id,
+    e: &Eco,
+    state: &Value,
+) -> Option<Value> {
+    if let Some(j) = judged.get(id) {
+        return Some(crate::eco_approvals::json(j));
+    }
+    if state["state"] != "open" {
+        return None;
+    }
+    let bytes = files.read(&crate::ids::eco_path(id)).ok().flatten()?;
+    crate::eco_approvals::required_for(tip, e, &bytes)
 }
 
 /// How `eco.list` asks.
@@ -414,8 +457,11 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
     {
         return Err(bad(format!("priority is one of {}", Priority::list())));
     }
-    // The release branch read once for every ECO's state.
+    // The release branch read once for every ECO's state and approval.
     let history = crate::eco_history::history(session)?;
+    let judged = crate::eco_approvals::implemented(session)?;
+    let tip = tip_approvals(session);
+    let files = session.snapshot();
     let ecos = &session.catalogue().ecos;
     let mut ids: Vec<&Id> = ecos.keys().collect();
     ids.sort_by(|a, b| (&ecos[*a].number, a).cmp(&(&ecos[*b].number, b)));
@@ -438,6 +484,9 @@ pub fn list(session: &mut Session, ask: &ListAsk) -> Result<Value> {
             "priority": e.priority.as_str(), "state": st["state"], "affected": e.affected.len()});
         if let Some(t) = e.change_type {
             row["change_type"] = json!(t.as_str());
+        }
+        if let Some(a) = approval_of(&judged, tip.as_ref(), &files, id, e, &st) {
+            row["approval"] = a;
         }
         rows.push(row);
     }

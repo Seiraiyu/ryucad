@@ -296,3 +296,16 @@ The design is document 1027 in the Coxswain planning project `ryucad-ryukei`; th
 - **Commands.** `eco create|edit|affect [--uncovered]|row|unaffect|attach|detach|closes|resolve|remove|list|show|check|impact` and `item history`, each a method (`eco.*`, `item.history`) answered the same in process and through the daemon; writes are logged and undone. `item show`, `index` lines and `document where-used` name ECOs only when there are any.
 - **Git.** `changes/*.json merge=ryuplm diff=ryuplm text eol=lf`; the driver merges `affected` by part ID, `rows` by key, `documents` and `closes` as sets (`textconv::eco_keyed`).
 - **Tests.** `tests/ecos.rs` (coverage, implementation, the earlier ECO, refusals, `eco.required` read at the base), `ecos_from_the_cli`, the `ecos` golden (`testing::ecos`), the `plm` fuzz target's modes 16 and 17, and the bars (`ten_thousand_ecos`): 10,000 ECOs beside 100,000 items loaded cold in 2.5 s, `eco list` in 100 ms, coverage of 1,000 controlled items in 2 s, `eco impact` of 100 items in 1 s. `eco impact` asks `where_used::answers` for every affected item at once: each catalogue read and walked once, not once an item.
+
+## ECO approvals (decided in ryuplm 4.B, design 1027)
+
+The design is document 1027 in the Coxswain planning project `ryucad-ryukei`; this is its plan 4.B (design phases 3 and 4). ryupdm's half is in `ryupdm.md`'s "ECO rules and attestations".
+
+- **Judged** (`eco_approvals`). An implemented ECO's rules are `for_eco` of its priority and affected parts, against `approvals` at its arrival's first parent read as ryuplm; its record is the BLAKE3 of its bytes; its tag's verdict comes from ryupdm. A resolved ECO, one no rule takes, and an arrival without a parent here get none. A tag at another commit is `invalid` with clause `commit`. Cached by the refs; a catalogue without an implemented ECO under rules reads nothing.
+- **Open ECOs** answer the tip's rules: `approval: {required, rules, record, self}`.
+- **Answers.** `eco list` rows and `eco show` give `approval` only under rules: `release list`'s shape with `tag`, `record` and `self`. That, with `implemented.commit`, is what the service signs (4.C).
+- **`check`** adds `eco_unapproved` and `eco_attestation_invalid` (errors), `eco_attestation_missing`, `_revoked` and `_unknown` (warnings), each with `details.eco`, `number`, `tag`, `official`, `rules` and `rules_at`.
+- **Settings.** `settings edit --approvals JSON | --no-approvals`, teams checked against the origin's owner.
+- **References.** `eco/<id>` and `eco/<id>/affected/<part>` in `refs::Ref`: `resolve` keeps their standing and `review comment` takes them; the window's live targets are 4.D's.
+- **Clients.** `review eco [<eco|PR>]` (a local ECO first, then digits as a pull request), `review changes [--state] [--priority] [--org]`, `review approve [<PR>] --self` (posts the checked-out head; `review_eco_not_author`, `review_self_not_allowed`, `review_head_moved`). Answers not at schema 1 are `review_failed`.
+- **Tests.** `tests/eco_approvals.rs` (approved through merge, squash and rebase; unapproved, forged, moved, revoked, missing; self with and without the setting; an open ECO's rules), `tests/review.rs`'s ECO cases, the `pdm` fuzz target's ECO rules and format 3.

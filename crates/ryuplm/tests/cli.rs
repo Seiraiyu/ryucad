@@ -1082,11 +1082,17 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         let (code, v) = parse(cmd.output().unwrap(), &p.direct);
         assert_eq!((code, &v["result"]["opened"]), (0, &json!("new")), "{v}");
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !said.exists() {
-            assert!(std::time::Instant::now() < end, "the app never ran");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let dir = fs::read_to_string(&said).unwrap();
+        // The shell creates the file before `echo` writes to it: wait for
+        // the whole line, not just the file.
+        let dir = loop {
+            match fs::read_to_string(&said) {
+                Ok(t) if t.ends_with('\n') => break t,
+                _ => {
+                    assert!(std::time::Instant::now() < end, "the app never ran");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        };
         assert_eq!(Path::new(dir.trim()), p.direct.join("p"));
     }
 }

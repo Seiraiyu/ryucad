@@ -273,6 +273,7 @@ fn attest(top: &Path, prefix: &str, rel: &str, commit: &str) {
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     let record = Record::from_json_in(&v, Kind::Release, "ryueda").unwrap();
     let rules = vec![ryupdm::approvals::Rule {
+        priority: vec![],
         parts: vec!["*".into()],
         count: 1,
         from: vec!["alice".into(), "bob".into()],
@@ -287,6 +288,7 @@ fn attest(top: &Path, prefix: &str, rel: &str, commit: &str) {
             },
             review: 1,
             via: vec![],
+            by_self: false,
         }],
         commit: commit.into(),
         label: record.label().into(),
@@ -303,7 +305,7 @@ fn attest(top: &Path, prefix: &str, rel: &str, commit: &str) {
             repo: "acme/widgets".into(),
         }),
         record: blake3::hash(&bytes).to_hex().to_string(),
-        record_kind: Kind::Release,
+        record_kind: Kind::Release.into(),
         rules,
         rules_at: git_out(top, &["rev-parse", &format!("{commit}^")]),
         signed_at: "2026-11-02T09:20:11Z".into(),

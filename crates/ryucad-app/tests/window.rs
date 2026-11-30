@@ -2535,6 +2535,7 @@ fn a_release_approved_by_the_services_tag_says_who_approved_it() {
             },
             review: 1,
             via: vec![],
+            by_self: false,
         }],
         commit: commit.clone(),
         label: "A".into(),
@@ -2551,8 +2552,9 @@ fn a_release_approved_by_the_services_tag_says_who_approved_it() {
             repo: "acme/widgets".into(),
         }),
         record: blake3::hash(&bytes).to_hex().to_string(),
-        record_kind: ryupdm::record::Kind::Release,
+        record_kind: ryupdm::attest::RecordKind::Release,
         rules: vec![ryupdm::approvals::Rule {
+            priority: vec![],
             parts: vec!["*".into()],
             count: 1,
             from: vec!["alice".into()],

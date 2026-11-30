@@ -36,6 +36,17 @@ use std::collections::BTreeMap;
 /// The prefix of every tag ryupdm derives from a record.
 pub const TAG_PREFIX: &str = "ryupdm/";
 
+/// What follows an ECO's ID in its attestation's tag (design 1027, plan
+/// 4.B Decision 8): a third segment, so no build that reads tags as
+/// `<part>/<label>` mistakes it for a release's.
+pub const ECO_TAG_SUFFIX: &str = "/eco/attestation";
+
+/// The tag of ECO `eco`'s attestation in the project at `prefix`,
+/// without `refs/tags/`.
+pub fn eco_tag_name(prefix: &str, eco: &Id) -> String {
+    format!("{TAG_PREFIX}{prefix}{eco}{ECO_TAG_SUFFIX}")
+}
+
 /// `io` naming a Git repository read that failed.
 pub fn git_error(e: impl std::fmt::Display) -> Error {
     Error::new(Code::Io, format!("reading the Git repository: {e}"))
@@ -120,6 +131,10 @@ pub struct Releases {
     /// Every `ryupdm/` tag in the repository, every project's, by its
     /// name without `refs/tags/`: what a new tag can't clash with (#844).
     pub all_tags: std::collections::BTreeSet<String>,
+    /// The project's ECO tags (`ryupdm/<prefix><ECO ID>/eco/attestation`,
+    /// design 1027), by ECO ID, with the commit each points at and its own
+    /// object, as `tags` and `objects` hold releases'.
+    pub eco_tags: TagRefs,
 }
 
 /// How a release's tag stands.
@@ -513,8 +528,20 @@ pub fn tag_clash(tags: &std::collections::BTreeSet<String>, name: &str) -> Optio
 }
 
 /// `ryupdm.json` at the commit `commit` (hex), for the project at
-/// `prefix`: the defaults when it has none.
+/// `prefix`, as ryucad reads it: [`config_at_in`] for ryucad.
 pub fn config_at(repo: &gix::Repository, commit: &str, prefix: &str) -> Result<Config> {
+    config_at_in(repo, commit, prefix, crate::NAMED)
+}
+
+/// `ryupdm.json` at the commit `commit` (hex), for the project at
+/// `prefix`, as `product` reads it: the defaults when it has none. A
+/// catalogue's settings may hold what only ryuplm reads (design 1027).
+pub fn config_at_in(
+    repo: &gix::Repository,
+    commit: &str,
+    prefix: &str,
+    product: &str,
+) -> Result<Config> {
     let c = repo
         .find_commit(commit_of(repo, commit)?)
         .map_err(git_error)?;
@@ -526,7 +553,18 @@ pub fn config_at(repo: &gix::Repository, commit: &str, prefix: &str) -> Result<C
             repo.find_object(id).map_err(git_error)?.data.clone(),
         );
     }
-    Config::read(&files)
+    Config::read_in(&files, product)
+}
+
+/// The verdict on the tag object `object` for what `expect` says: for a
+/// product judging an attestation ryupdm doesn't walk itself (ryuplm's
+/// ECOs).
+pub fn verdict_of(
+    repo: &gix::Repository,
+    object: gix::ObjectId,
+    expect: &attest::Expect,
+) -> Verdict {
+    verdict(repo, object, expect)
 }
 
 /// The verdict on the tag object `object` for what `expect` says.
@@ -567,6 +605,7 @@ fn judged(
     official: &BTreeMap<String, Official>,
     tags: &TagRefs,
     tip_revoked: &BTreeMap<String, String>,
+    product: &str,
 ) -> Result<BTreeMap<String, Approval>> {
     let tip_text: String = tip_revoked
         .iter()
@@ -591,7 +630,7 @@ fn judged(
         // Settings that don't read there judge nothing (doctor's, then).
         let config = configs
             .entry(parent.clone())
-            .or_insert_with(|| config_at(repo, &parent, prefix).ok());
+            .or_insert_with(|| config_at_in(repo, &parent, prefix, product).ok());
         let Some(approvals) = config.as_ref().and_then(|c| c.approvals.as_ref()) else {
             continue;
         };
@@ -637,13 +676,14 @@ fn judged(
                                 project: &project,
                                 part: &part,
                                 label: &label,
-                                kind,
+                                kind: kind.into(),
                                 commit: &o.commit,
                                 record: &record,
                                 rules: &rules,
                                 rules_at: &parent,
                                 keys: &keys,
                                 revoked: &revoked,
+                                allow_self: false,
                             },
                         );
                         let mut m = memo().lock().expect("the memo");
@@ -762,7 +802,25 @@ impl Releases {
     /// the record's; any other is another project's, never this one's
     /// moved tag.
     pub fn read(repo: &gix::Repository, prefix: &str, config: &Config) -> Result<Releases> {
+        Releases::read_in(repo, prefix, config, crate::NAMED)
+    }
+
+    /// [`Releases::read`] for `product`, whose settings it reads at each
+    /// commit as `product` does.
+    pub fn read_in(
+        repo: &gix::Repository,
+        prefix: &str,
+        config: &Config,
+        product: &str,
+    ) -> Result<Releases> {
         let all = tag_refs(repo)?;
+        let eco_tags: TagRefs = all
+            .iter()
+            .filter_map(|(k, v)| {
+                let id = k.strip_prefix(prefix)?.strip_suffix(ECO_TAG_SUFFIX)?;
+                (!id.is_empty() && !id.contains('/')).then(|| (id.to_owned(), v.clone()))
+            })
+            .collect();
         let all_tags: std::collections::BTreeSet<String> =
             all.keys().map(|k| format!("{TAG_PREFIX}{k}")).collect();
         let mut refs: TagRefs = all
@@ -787,6 +845,7 @@ impl Releases {
                 tags,
                 objects,
                 all_tags,
+                eco_tags,
                 ..Releases::default()
             });
         };
@@ -890,7 +949,7 @@ impl Releases {
             legacy(repo, &official, &all, &mut refs)?
         };
         let (tags, objects) = finish(&refs);
-        let tip_approvals = config_at(repo, &branch.tip, prefix)
+        let tip_approvals = config_at_in(repo, &branch.tip, prefix, product)
             .ok()
             .and_then(|c| c.approvals);
         // A key revoked now proves nothing it signed earlier: revocations
@@ -899,7 +958,7 @@ impl Releases {
             .as_ref()
             .map(|a| a.revoked.clone())
             .unwrap_or_default();
-        let approvals = judged(repo, prefix, &official, &refs, &tip_revoked)?;
+        let approvals = judged(repo, prefix, &official, &refs, &tip_revoked, product)?;
         Ok(Releases {
             prefix: prefix.to_owned(),
             legacy,
@@ -912,6 +971,7 @@ impl Releases {
             tip_approvals,
             shallow,
             all_tags,
+            eco_tags,
         })
     }
 
@@ -1061,6 +1121,36 @@ pub(crate) mod tests {
     }
 
     const A: &str = "releases/p/A.json";
+
+    #[test]
+    fn eco_tags_are_read_beside_releases_and_never_orphaned() {
+        let d = repo();
+        let head = git(d.path(), &["rev-parse", "HEAD"]);
+        let id = Id::parse("k3v9q2m8x4c1p", "eco").unwrap();
+        for prefix in ["", "plm/"] {
+            let name = eco_tag_name(prefix, &id);
+            git(d.path(), &["tag", &name, &head]);
+        }
+        let r = read(d.path());
+        assert_eq!(
+            r.eco_tags.get(id.as_str()).map(|(c, _)| c.clone()),
+            Some(Some(head.clone()))
+        );
+        assert_eq!(r.eco_tags.len(), 1, "only the root's own");
+        assert!(
+            r.tags.is_empty() && r.orphaned_tags().is_empty(),
+            "{:?}",
+            r.tags
+        );
+        let g = gix::open(d.path()).unwrap();
+        let p = Releases::read(&g, "plm/", &Config::default()).unwrap();
+        assert_eq!(p.eco_tags.len(), 1);
+        assert!(p.tags.is_empty());
+        assert_eq!(
+            eco_tag_name("plm/", &id),
+            "ryupdm/plm/k3v9q2m8x4c1p/eco/attestation"
+        );
+    }
 
     #[test]
     fn tags_are_scoped_to_the_project_folder() {
@@ -1366,6 +1456,7 @@ pub(crate) mod tests {
                 },
                 review: 9,
                 via: vec![],
+                by_self: false,
             }],
             commit: commit.into(),
             label: label.into(),
@@ -1382,8 +1473,9 @@ pub(crate) mod tests {
                 repo: "acme/widgets".into(),
             }),
             record: blake3::hash(bytes).to_hex().to_string(),
-            record_kind: kind,
+            record_kind: kind.into(),
             rules: vec![crate::approvals::Rule {
+                priority: vec![],
                 parts: vec!["*".into()],
                 count: 1,
                 from: vec!["alice".into(), "bob".into()],

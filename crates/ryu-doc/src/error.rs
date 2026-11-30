@@ -1366,6 +1366,28 @@ pub enum Code {
     /// gives none (ryuplm 7.B, design 1028); or removing the catalogue's
     /// currency while costs rely on it (`details.items`).
     CostCurrencyMissing,
+    /// ryuplm check finding (ryuplm 4.B): an implemented ECO whose
+    /// attestation verifies and says it became official without the
+    /// approvals its rules need.
+    EcoUnapproved,
+    /// ryuplm check finding: an implemented ECO's tag doesn't verify or
+    /// doesn't match what this clone reads; `details.clause` says why.
+    EcoAttestationInvalid,
+    /// ryuplm check finding (a warning): an implemented ECO under rules
+    /// with no tag here: not fetched, or not signed yet.
+    EcoAttestationMissing,
+    /// ryuplm check finding (a warning): the ECO's attestation is signed
+    /// by a revoked key.
+    EcoAttestationRevoked,
+    /// ryuplm check finding (a warning): the ECO's attestation is a format
+    /// newer than this build reads.
+    EcoAttestationUnknown,
+    /// The review service refused a self-approval: only the pull
+    /// request's author approves as proposer.
+    ReviewEcoNotAuthor,
+    /// The review service refused a self-approval: `approvals.self` is off
+    /// at the base.
+    ReviewSelfNotAllowed,
 }
 
 impl Code {
@@ -1825,6 +1847,13 @@ impl Code {
         Code::ComplianceEvidenceExpiring,
         Code::ComplianceEvidenceMissing,
         Code::CostCurrencyMissing,
+        Code::EcoUnapproved,
+        Code::EcoAttestationInvalid,
+        Code::EcoAttestationMissing,
+        Code::EcoAttestationRevoked,
+        Code::EcoAttestationUnknown,
+        Code::ReviewEcoNotAuthor,
+        Code::ReviewSelfNotAllowed,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -1978,6 +2007,24 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(crate::error::details::keys(c).is_some(), "{c:?} declared");
+        }
+    }
+
+    #[test]
+    fn eco_approval_codes() {
+        for (c, s) in [
+            (Code::EcoUnapproved, "eco_unapproved"),
+            (Code::EcoAttestationInvalid, "eco_attestation_invalid"),
+            (Code::EcoAttestationMissing, "eco_attestation_missing"),
+            (Code::EcoAttestationRevoked, "eco_attestation_revoked"),
+            (Code::EcoAttestationUnknown, "eco_attestation_unknown"),
+            (Code::ReviewEcoNotAuthor, "review_eco_not_author"),
+            (Code::ReviewSelfNotAllowed, "review_self_not_allowed"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
         }
     }
 
