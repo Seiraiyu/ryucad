@@ -630,8 +630,16 @@ impl Rules {
             Ok(g) => *g,
             Err(e) => return Solved::NoData { entry: e.entry },
         };
-        let floor_w = self.track_width_min(Some(net)).value;
-        let floor_g = self.clearance(Some(net)).value;
+        // A pair's floors are both halves'.
+        let partner = self.pair_of.get(net).map(|(q, _)| q.as_str());
+        let floor_w = self
+            .track_width_min(Some(net))
+            .value
+            .max(partner.map_or(0, |q| self.track_width_min(Some(q)).value));
+        let floor_g = self
+            .clearance(Some(net))
+            .value
+            .max(partner.map_or(0, |q| self.clearance(Some(q)).value));
         let unreachable = |at: i64, closest_mohm: i64, model: &'static str| Solved::Unreachable {
             closest_mohm,
             at_nm: at,
@@ -751,13 +759,24 @@ impl Rules {
     /// A pair's rules on layer `l`, for either half (ryueda 8.C).
     pub fn pair_on(&self, net: &str, l: usize) -> PairResolved {
         let solved = self.solved.get(&(net.to_owned(), l));
+        // Both halves' rules bind the pair: without a pair rule its gap is
+        // the clearance the two nets need of each other, and its width the
+        // larger of their widths.
+        let partner = self.pair_of.get(net).map(|(q, _)| q.as_str());
+        let both = |f: &dyn Fn(Option<&str>) -> Resolved| -> Resolved {
+            let a = f(Some(net));
+            match partner.map(|q| f(Some(q))) {
+                Some(b) if b.value > a.value => b,
+                _ => a,
+            }
+        };
         let (width, gap) = match solved {
             Some(Solved::Pair { width, gap, .. }) => (width.clone(), gap.clone()),
             _ => (
                 self.pair_width_rule(Some(net), l)
-                    .unwrap_or_else(|| self.track_width_default(Some(net))),
+                    .unwrap_or_else(|| both(&|n| self.track_width_default(n))),
                 self.pair_gap_rule(Some(net), l)
-                    .unwrap_or_else(|| self.clearance(Some(net))),
+                    .unwrap_or_else(|| both(&|n| self.clearance(n))),
             ),
         };
         let (via, _) = self.via_default(Some(net));

@@ -99,12 +99,12 @@ fn run(seed: u64) -> String {
         to,
         layer: 0,
         steps,
-        corners: if r() % 2 == 0 {
+        corners: if r().is_multiple_of(2) {
             Corners::Deg45
         } else {
             Corners::Arc
         },
-        posture: if r() % 2 == 0 {
+        posture: if r().is_multiple_of(2) {
             Posture::Straight
         } else {
             Posture::Diagonal
