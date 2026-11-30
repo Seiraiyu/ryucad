@@ -5114,6 +5114,7 @@ dependencies = [
  "ryu-math",
  "ryu-part21",
  "ryu-review",
+ "ryu-route",
  "ryu-session",
  "ryueda-parts",
  "ryupdm",
