@@ -1115,6 +1115,7 @@ impl Window {
     fn view_now(&self) -> ItemView {
         ItemView {
             item: self.item.clone(),
+            eco: None,
             tab: self.tab.clone(),
             list: self.rows.filter.clone(),
             shown_by: Some(self.me().to_owned()),
