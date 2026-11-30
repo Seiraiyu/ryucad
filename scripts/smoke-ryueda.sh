@@ -250,6 +250,35 @@ run undo
 run undo
 run undo
 run undo
+# Routes by intent (ryueda 8.D, design 1036): t1 (OUT, R1/2 to R2/1 along
+# y = 3) deleted and routed again by `board route` up through a waypoint
+# beside a GND stub laid 1.2 mm above it, which the route shoves aside; then two nets of their own
+# paired between R4 and R5 and routed by `board pair`. The board's FR-4
+# has no εr, so the pair takes no impedance target (it would only warn).
+# Everything is undone after.
+run board track delete main t1
+run board track add main --net rail:gnd --layer top --path 4.2,4.2 4.8,4.2 --id stub
+run board route main --net out --from R1/2 --to R2/1 --through 4.5,3.95 --id r1
+has '"shoved":[' "the route shoved the stub aside"
+run net add top DP --id dp
+run net add top DN --id dn
+run component add top --of ryu_test_r --id r4
+run component add top --of ryu_test_r --id r5
+run connect top/r4/1 dp
+run connect top/r4/2 dn
+run connect top/r5/1 dp
+run connect top/r5/2 dn
+run net edit top/dp --pair-with dn --polarity p
+run board place main R4 --at 1.5,7.8 --rotation 90
+run board place main R5 --at 7.5,7.8 --rotation 90
+run board pair main dp --from R4 --to R5 --layer top --id pr
+has '"pair":["dp","dn"]' "both halves routed as one pair"
+run board status main
+has '"open":0' "the route and the pair closed every net"
+i=0
+while [ $i -lt 15 ]; do run undo; i=$((i + 1)); done
+run board status main
+has '"open":0' "undone, the board is as it was"
 if [ -n "$app" ]; then
     out=$("$app" --smoke "$work/project") || true
     case "$out" in
