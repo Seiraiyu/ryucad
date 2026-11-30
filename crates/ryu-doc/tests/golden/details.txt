@@ -11,6 +11,7 @@ invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
   reason str Why, as a word agents branch on (`shadows_builtin`).
   known arr The names accepted.
+  eco str The ECO whose file is at fault.
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
@@ -497,6 +498,7 @@ document_too_large exit 1 "Document too large"
 document_missing exit 1 "Document missing"
   item str The item whose record names the document.
   document str The document named, which the catalogue doesn't have.
+  eco str The ECO whose file names the document.
 
 document_unresolved exit 1 "Document unresolved"
   item str The item whose record names the document.
@@ -539,3 +541,42 @@ part_number_taken exit 1 "Part number taken"
 ledger_unavailable exit 4 "Ledger unavailable"
   why str Why the ledger can't be asked, as a code (`ledger_off`, `review_unreachable`).
   cause obj The error asking it gave.
+
+eco_not_found exit 1 "ECO not found"
+  eco str The ECO asked for, by ID or number.
+
+eco_uncovered exit 1 "ECO uncovered"
+  item str The item changed, when it is an item.
+  document str The document changed, when it is a document.
+  number str The part's number now, or at the base when it is gone.
+  changes arr What changed: file, bom, release, obsolete, deleted.
+  rows arr The BOM rows changed, by key.
+  base str The base commit coverage was judged against.
+
+eco_affected_missing exit 1 "ECO affected missing"
+  eco str The ECO at fault.
+  part str The item or document it names.
+
+eco_affected_unchanged exit 1 "ECO affected unchanged"
+  eco str The ECO at fault.
+  part str The item or document it names.
+
+eco_disposition_missing exit 1 "ECO disposition missing"
+  eco str The ECO at fault.
+  item str The item whose entry is incomplete.
+  missing arr What it lacks: stock, wip, field, effectivity.
+
+eco_row_unknown exit 1 "ECO row unknown"
+  eco str The ECO at fault.
+  item str The item whose entry names the row.
+  row str The row key named.
+
+eco_number_duplicate exit 1 "ECO number duplicate"
+  eco str The ECO at fault.
+  value str The number.
+  others arr The other ECOs with it.
+
+eco_implemented_changed exit 1 "ECO implemented changed"
+  eco str The ECO at fault.
+  tip str The release branch's tip, which holds it.
+  deleted bool Whether it was deleted rather than changed.

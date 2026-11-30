@@ -11,7 +11,10 @@
 //! 20 s, and 100,000 numbers asked and read in 2 s. Design 937's: 10,000
 //! documents (640 MiB) beside them loaded by a cold daemon in 2.5 s; a
 //! cold check hashing them in 3 s and a warm one in 1 s; document
-//! where-used across 10 checkouts in 1 s. With
+//! where-used across 10 checkouts in 1 s. Design 1027's: 10,000 ECOs
+//! beside 100,000 items loaded by a cold daemon in 2.5 s; `eco list` in
+//! 100 ms warm; coverage of a change touching 1,000 controlled items in
+//! 2 s; `eco impact` of 100 items in 1 s. With
 //! `RYUPLM_BARS=1` the bars are asserted as they are, else ten times
 //! looser (a shared CI runner is no measuring instrument). Run with
 //! `--nocapture` to see the times.
@@ -866,6 +869,185 @@ fn document_where_used_across_ten_checkouts() {
         "{}",
         v["problems"]
     );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: the bars time a release build"
+)]
+fn ten_thousand_ecos() {
+    use ryuplm::coverage::{Input, cover};
+    use ryuplm::reps::At;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("big");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    write_catalogue(&root, "bar", 100_000);
+    // 10,000 ECOs written beside them, each listing up to four items.
+    let (seeded, _) = ryuplm::testing::ecos("bar", 2_000, 10_000);
+    let cat = ryuplm::load::Catalogue::load(&ryuplm::testing::catalogue("bar", 100_000)).unwrap();
+    let items: Vec<_> = cat.items.keys().cloned().collect();
+    for (n, (p, b)) in seeded
+        .iter()
+        .filter(|(p, _)| p.starts_with("changes/"))
+        .enumerate()
+    {
+        // The seed lists the structure catalogue's items: point each entry at
+        // one of the bar catalogue's instead, keeping the file canonical.
+        let id = ryuplm::ids::eco_of(p).unwrap();
+        let mut e = ryuplm::eco::Eco::read(&id, b).unwrap();
+        for (k, a) in e.affected.iter_mut().enumerate() {
+            if let ryuplm::eco::Affected::Item { item, rows, .. } = a {
+                *item = items[(n * 7919 + k * 104_729) % items.len()].clone();
+                rows.clear();
+            }
+        }
+        e.affected.sort_by(|x, y| x.part().cmp(y.part()));
+        e.affected.dedup_by(|x, y| x.part() == y.part());
+        let at = root.join(p);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, e.to_text()).unwrap();
+    }
+    let run = d.path().join("run");
+    let t = Instant::now();
+    let out = Command::cargo_bin("ryuplm")
+        .unwrap()
+        .current_dir(&root)
+        .env("RYUPLM_RUNTIME_DIR", &run)
+        .env("RYUPLM_CONFIG_DIR", d.path().join("config"))
+        .env_remove("RYUPLM_NO_DAEMON")
+        .arg("info")
+        .output()
+        .unwrap();
+    within(
+        "cold daemon load of 100,000 items and 10,000 ECOs",
+        t.elapsed(),
+        Duration::from_millis(2_500),
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["result"]["items"], 100_000, "{v}");
+    let _ = Command::cargo_bin("ryuplm")
+        .unwrap()
+        .current_dir(&root)
+        .env("RYUPLM_RUNTIME_DIR", &run)
+        .args(["daemon", "stop"])
+        .output();
+    // eco list, warm, in a daemon's session: watched, as the daemon's are
+    // (ryucad 34.A).
+    let marks = tempfile::tempdir().unwrap();
+    let mut slot = Some(
+        ryuplm::session::Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m")),
+    );
+    ask(&mut slot, &root, Request::ProjectInfo {});
+    let t = Instant::now();
+    let l = ask(
+        &mut slot,
+        &root,
+        Request::EcoList {
+            state: None,
+            priority: Some("high".into()),
+            item: None,
+        },
+    );
+    within(
+        "eco list over 10,000 ECOs, warm",
+        t.elapsed(),
+        Duration::from_millis(100),
+    );
+    let w = slot.as_ref().unwrap().watch_status().unwrap();
+    assert_eq!(
+        w["watching"], true,
+        "the bar measures a watched session: {w}"
+    );
+    assert!(l["count"].as_u64().unwrap() > 0);
+    // Coverage of a change touching 1,000 controlled items.
+    let files = ryuplm::session::read_once(&root).unwrap().0;
+    let base_cat = ryuplm::load::Catalogue::load(&files).unwrap();
+    let mut now: std::collections::BTreeMap<String, Vec<u8>> =
+        files.iter().map(|(p, b)| (p.clone(), b.to_vec())).collect();
+    let base: std::collections::BTreeMap<String, Vec<u8>> = now.clone();
+    let ctl: std::collections::BTreeSet<_> = items.iter().take(1_000).cloned().collect();
+    for id in &ctl {
+        let mut i = base_cat.items[id].clone();
+        i.description = Some("changed".into());
+        now.insert(ryuplm::ids::item_path(id), i.to_text().into_bytes());
+    }
+    let now_cat = ryuplm::load::Catalogue::load(&now).unwrap();
+    let mut reps = ryuplm::reps::Fixed::default();
+    let t = Instant::now();
+    let c = cover(
+        &Input {
+            base_files: &base,
+            base: &base_cat,
+            at_base: &At::Commit("0".repeat(40)),
+            now_files: &now,
+            now: &now_cat,
+            at_now: &At::Working,
+            controlled: &ctl,
+            required: true,
+            base_commit: &"0".repeat(40),
+            earlier: &|_| None,
+        },
+        &mut reps,
+    );
+    within(
+        "coverage of 1,000 controlled items among 100,000",
+        t.elapsed(),
+        Duration::from_secs(2),
+    );
+    assert_eq!(c.judged.len(), 1_000);
+    // eco impact of an ECO affecting 100 items, warm.
+    let eco = ask(
+        &mut slot,
+        &root,
+        Request::EcoCreate {
+            fields: ryuplm::ecos::New {
+                title: Some("A hundred items".into()),
+                ..Default::default()
+            },
+            number: Some("ECO-99999".into()),
+            next: None,
+            expected_revision: None,
+        },
+    )["eco"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ask(
+        &mut slot,
+        &root,
+        Request::EcoAffect {
+            eco: eco.clone(),
+            parts: items.iter().take(100).map(|i| i.to_string()).collect(),
+            uncovered: false,
+            against: None,
+            dispositions: ryuplm::ecos::Dispositions {
+                stock: Some("use_as_is".into()),
+                wip: Some("use_as_is".into()),
+                field: Some("use_as_is".into()),
+                effectivity: Some("immediate".into()),
+                notes: None,
+            },
+            expected_revision: None,
+        },
+    );
+    let impact = || Request::EcoImpact {
+        eco: eco.clone(),
+        within: vec![],
+        no_dependents: true,
+    };
+    ask(&mut slot, &root, impact());
+    let t = Instant::now();
+    let v = ask(&mut slot, &root, impact());
+    within(
+        "eco impact of 100 items",
+        t.elapsed(),
+        Duration::from_secs(1),
+    );
+    assert_eq!(v["affected"].as_array().unwrap().len(), 100);
 }
 
 fn walk_items(root: &Path) -> Vec<std::path::PathBuf> {

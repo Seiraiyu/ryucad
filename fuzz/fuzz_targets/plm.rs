@@ -10,7 +10,9 @@
 //! planned from any bytes, nor a date read by any pattern; a reference
 //! that parses prints back the same and stands or doesn't without
 //! panicking; a document record that reads writes canonically and reads
-//! back; a clean merge of three readable documents reads.
+//! back; a clean merge of three readable documents reads; an ECO file
+//! that reads writes canonically and reads back, and a clean merge of
+//! three readable ECOs reads.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -19,7 +21,7 @@ use std::collections::BTreeMap;
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, rest)) = data.split_first() else { return };
     let id = ryuplm::id::Id::parse("k3v9q2m8x4c1p", "item").unwrap();
-    match mode % 16 {
+    match mode % 18 {
         0 => {
             if let Ok(item) = ryuplm::item::Item::read(&id, rest) {
                 let text = item.to_text();
@@ -185,6 +187,34 @@ fuzz_target!(|data: &[u8]| {
             f.insert(ryuplm::ids::document_path(&id), rest.to_vec());
             if let Ok(c) = ryuplm::load::Catalogue::load(&f) {
                 let _ = ryuplm::judge::all(&f, &c, &Default::default());
+            }
+        }
+        16 => {
+            // An ECO file: if it reads, it writes canonically and reads back;
+            // judged with the seeded catalogue, without panicking.
+            let eid = ryuplm::id::Id::parse("m8x4c1pk3v9q2", "eco").unwrap();
+            if let Ok(e) = ryuplm::eco::Eco::read(&eid, rest) {
+                let text = e.to_text();
+                assert!(ryuplm::canonical::is_canonical(&text));
+                assert_eq!(ryuplm::eco::Eco::read(&eid, text.as_bytes()).unwrap(), e);
+            }
+            let mut f: BTreeMap<String, Vec<u8>> = ryuplm::testing::catalogue("fuzz", 12);
+            f.insert(ryuplm::ids::eco_path(&eid), rest.to_vec());
+            if let Ok(c) = ryuplm::load::Catalogue::load(&f) {
+                let _ = ryuplm::judge::all(&f, &c, &Default::default());
+            }
+        }
+        17 => {
+            // Three ECO files split by NUL: a clean merge of readable ones reads.
+            let eid = ryuplm::id::Id::parse("m8x4c1pk3v9q2", "eco").unwrap();
+            let parts: Vec<&[u8]> = rest.splitn(3, |b| *b == 0).collect();
+            if let [b, o, t] = parts.as_slice() {
+                let (out, outcome) = ryuplm::merge::bytes(b, o, t);
+                let reads = |x: &[u8]| ryuplm::eco::Eco::read(&eid, x).is_ok();
+                if outcome == ryuplm::merge::Outcome::Clean && reads(o) && reads(t) && (b.is_empty() || reads(b)) {
+                    ryuplm::eco::Eco::read(&eid, &out).expect("a clean merge of ECOs is an ECO");
+                }
+                let _ = ryuplm::textconv::textconv(o);
             }
         }
         _ => {

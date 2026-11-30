@@ -200,7 +200,7 @@ pub fn warning(e: &Error) -> String {
     format!("ledger_unavailable: {}; numbered locally", e.message)
 }
 
-/// `item.create` or `item.renumber` with `--next` and no number: on a
+/// `item.create`, `item.renumber` or `eco.create` with `--next` and no number: on a
 /// catalogue whose ledger is on, one number from the ledger (above the
 /// local floor) sent as the request's number, the answer's `ledger`
 /// saying so. When the ledger can't be asked, the request goes as it is,
@@ -226,12 +226,19 @@ pub fn numbered(
             item,
             ..
         } => (n.clone(), None, Some(item.clone())),
+        Request::EcoCreate {
+            next: Some(n),
+            number: None,
+            ..
+        } => (n.clone(), None, None),
         _ => return send(req),
     };
+    let kind = matches!(req, Request::EcoCreate { .. }).then(|| "eco".to_owned());
     let local = send(Request::NumberLocal {
         next: Some(next),
         class,
         item,
+        kind,
     })?;
     if local["ledger"] != json!(true) {
         return send(req);
@@ -268,6 +275,16 @@ pub fn numbered(
                     ..
                 } => Request::ItemRenumber {
                     item,
+                    number: Some(n.clone()),
+                    next: None,
+                    expected_revision,
+                },
+                Request::EcoCreate {
+                    fields,
+                    expected_revision,
+                    ..
+                } => Request::EcoCreate {
+                    fields,
                     number: Some(n.clone()),
                     next: None,
                     expected_revision,
@@ -329,6 +346,7 @@ pub fn import_run(
         next: None,
         class: None,
         item: None,
+        kind: None,
     })?;
     if local["ledger"] != json!(true) {
         return send(request(false, BTreeMap::new(), expected));
@@ -423,6 +441,7 @@ pub fn number(send: &mut Sender, open: &dyn Fn() -> Result<Ledger>, ask: Ask) ->
         next,
         class,
         item: None,
+        kind: None,
     })?;
     if local["ledger"] != json!(true) {
         return Err(off());

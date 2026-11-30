@@ -96,6 +96,32 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
         &crate::reps::At::Working,
     ));
     faults.extend(crate::documents::elsewhere(session.catalogue(), &others));
+    // ECO coverage (design 1027): judged when the base has eco.required or
+    // the catalogue has ECO files, at the base or now; else nothing moves.
+    let mut eco_block = None;
+    let has_ecos = !session.catalogue().ecos.is_empty();
+    // Located first, cheaply (the base's settings and whether it holds any
+    // ECO file): the base's files are read only when ECOs are in play.
+    match crate::coverage::locate(session, against)? {
+        crate::coverage::Found::At(at) => {
+            if at.required || has_ecos || at.ecos {
+                let b = crate::coverage::load(session, at)?;
+                let c = crate::coverage::of_session(session, &b, within)?;
+                eco_block = Some(json!({
+                    "required": b.required,
+                    "base": {"rev": b.rev, "commit": b.commit},
+                    "ecos": c.ecos,
+                    "uncovered": c.uncovered(),
+                    "changes": c.judged.len(),
+                }));
+                faults.extend(c.faults);
+            }
+        }
+        crate::coverage::Found::None(why) if has_ecos => {
+            eco_block = Some(json!({"required": false, "base": null, "why": why}));
+        }
+        crate::coverage::Found::None(_) => {}
+    }
     let release = crate::release::findings(session)?;
     let errors = faults.iter().filter(|f| f.is_error()).count()
         + release.iter().filter(|f| f["severity"] == "error").count();
@@ -123,6 +149,9 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
     // Only when there are release findings, as ryueda's.
     if !release.is_empty() {
         r["release"] = Value::Array(release);
+    }
+    if let Some(b) = eco_block {
+        r["eco"] = b;
     }
     if let (Some(rev), Some((commit, was))) = (against, &old) {
         r["against"] = match was {
@@ -206,5 +235,73 @@ mod tests {
         assert_eq!(r["errors"], 1);
         assert_eq!(r["faults"][0]["code"], "item_class_unknown");
         assert_eq!(r["faults"][0]["severity"], "error");
+    }
+
+    #[test]
+    fn a_catalogue_without_ecos_checks_as_before() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = crate::session::Session::open(d.path()).unwrap();
+        let r = super::report(&mut s, &[], None).unwrap();
+        assert!(r.get("eco").is_none(), "{r}");
+    }
+
+    #[test]
+    fn an_eco_outside_git_says_coverage_wasnt_judged() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = crate::session::Session::open(d.path()).unwrap();
+        crate::ecos::create(
+            &mut s,
+            crate::ecos::New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        let r = super::report(&mut s, &[], None).unwrap();
+        assert_eq!(r["eco"]["why"], "not in a Git repository");
+        assert_eq!(r["eco"]["base"], serde_json::Value::Null);
+    }
+
+    /// A catalogue in Git with no ECO and no `eco.required` pays nothing
+    /// for ECOs: `check` never reads or loads its base, with `--against`
+    /// or without (the design: such a catalogue "sees nothing new").
+    #[test]
+    fn a_catalogue_without_ecos_never_loads_its_base() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .env_remove("GIT_DIR")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        crate::server::init(&root, None).unwrap();
+        let mut s = crate::session::Session::open(&root).unwrap();
+        crate::items::create(&mut s, Default::default(), Some("A-1".into()), None, None).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "catalogue"]);
+        git(&["checkout", "-q", "-b", "work"]);
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let before = crate::load::loads();
+        let r = super::report(&mut s, &[], None).unwrap();
+        assert!(r.get("eco").is_none(), "{r}");
+        assert_eq!(crate::load::loads(), before, "check loaded a catalogue");
+        // With --against, check's own comparison reads the base (as before
+        // ECOs); coverage never does.
+        let bases = || crate::coverage::BASES.with(|c| c.get());
+        let before = bases();
+        let r = super::report(&mut s, &[], Some("main")).unwrap();
+        assert!(r.get("eco").is_none(), "{r}");
+        assert_eq!(bases(), before, "coverage read the base");
     }
 }
