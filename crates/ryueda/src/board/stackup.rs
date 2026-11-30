@@ -150,6 +150,64 @@ pub fn copper_count(b: &super::file::Board) -> usize {
     if judge(&s).is_empty() { s.copper() } else { 2 }
 }
 
+/// A stackup entry with no `er_ppm` where a line needs one (its index in
+/// `layers`): `impedance_no_data`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoData {
+    pub entry: usize,
+}
+
+/// The line a track on copper layer `layer` makes (design 1036, ryueda
+/// 8.C): an outer layer is microstrip over its neighbouring copper across
+/// the one dielectric between them; an inner layer is stripline between
+/// its two neighbours, its εr the thickness-weighted mean of the two
+/// dielectrics (an approximation, stated). Thicknesses in nanometres.
+/// The stackup must be valid ([`judge`]) and hold `layer`.
+pub fn line(
+    s: &Stackup,
+    layer: usize,
+) -> std::result::Result<ryu_board::impedance::Geometry, NoData> {
+    use ryu_board::impedance::Geometry;
+    let copper: Vec<usize> = s
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l, StackLayer::Copper { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    let at = copper[layer];
+    let t = match s.layers[at] {
+        StackLayer::Copper { thickness_nm } => thickness_nm as f64,
+        StackLayer::Dielectric { .. } => unreachable!("a copper entry"),
+    };
+    let di = |i: usize| -> std::result::Result<(f64, f64), NoData> {
+        match &s.layers[i] {
+            StackLayer::Dielectric {
+                thickness_nm,
+                er_ppm: Some(er),
+                ..
+            } => Ok((*thickness_nm as f64, *er as f64 / 1_000_000.0)),
+            _ => Err(NoData { entry: i }),
+        }
+    };
+    if layer == 0 {
+        let (h, er) = di(at + 1)?;
+        Ok(Geometry::Microstrip { h, t, er })
+    } else if layer + 1 == copper.len() {
+        let (h, er) = di(at - 1)?;
+        Ok(Geometry::Microstrip { h, t, er })
+    } else {
+        let (h1, e1) = di(at - 1)?;
+        let (h2, e2) = di(at + 1)?;
+        Ok(Geometry::Stripline {
+            h1,
+            h2,
+            t,
+            er: (h1 * e1 + h2 * e2) / (h1 + h2),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +226,33 @@ mod tests {
             er_ppm: None,
             loss_ppm: None,
         }
+    }
+
+    #[test]
+    fn each_layer_of_jlc_4l_has_its_line() {
+        use ryu_board::impedance::Geometry;
+        let s = crate::board::preset::jlc_4l_stackup();
+        let top = Geometry::Microstrip {
+            h: 210_400.0,
+            t: 35_000.0,
+            er: 4.4,
+        };
+        assert_eq!(line(&s, 0), Ok(top));
+        assert_eq!(line(&s, 3), Ok(top));
+        // in1: 7628 above (0.2104 mm, 4.4), the core below (1.065 mm,
+        // 4.6); εr weighted by thickness.
+        let er = (210_400.0 * 4.4 + 1_065_000.0 * 4.6) / (210_400.0 + 1_065_000.0);
+        assert_eq!(
+            line(&s, 1),
+            Ok(Geometry::Stripline {
+                h1: 210_400.0,
+                h2: 1_065_000.0,
+                t: 15_200.0,
+                er
+            })
+        );
+        // jlc-2l's FR-4 has no εr: no data, naming the entry.
+        assert_eq!(line(&JLC_2L.stackup(), 0), Err(NoData { entry: 1 }));
     }
 
     #[test]
