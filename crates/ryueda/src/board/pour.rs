@@ -731,20 +731,36 @@ pub fn fill_all(
             "pour.wave4+",
         ];
         let _wave = crate::profile::stage(WAVES[w.min(4)]);
-        let filled: Vec<PourInfo> = now
-            .par_iter()
-            .map(|&j| {
-                let (l, id, p) = list[j];
-                let before: Vec<&PourInfo> = d[j]
-                    .iter()
-                    .map(|&i| done[i].as_ref().expect("an earlier wave"))
-                    .collect();
-                let old = prev.iter().find(|x| &x.id == id && x.layer == l);
-                fill_one(
-                    id, p, l, s, rules, preset, &outline, &before, old, &shared, true,
-                )
+        let fill = || -> Vec<PourInfo> {
+            now.par_iter()
+                .map(|&j| {
+                    let (l, id, p) = list[j];
+                    let before: Vec<&PourInfo> = d[j]
+                        .iter()
+                        .map(|&i| done[i].as_ref().expect("an earlier wave"))
+                        .collect();
+                    let old = prev.iter().find(|x| &x.id == id && x.layer == l);
+                    fill_one(
+                        id, p, l, s, rules, preset, &outline, &before, old, &shared, true,
+                    )
+                })
+                .collect()
+        };
+        // While the first wave fills, the later waves' pours grow their
+        // obstacles into the shared cache: those don't wait for any fill.
+        let filled = if w == 0 {
+            let later: Vec<usize> = (0..list.len()).filter(|&j| wave[j] > 0).collect();
+            rayon::join(fill, || {
+                later.par_iter().for_each(|&j| {
+                    let (l, id, p) = list[j];
+                    let old = prev.iter().find(|x| &x.id == id && x.layer == l);
+                    warm(p, l, s, rules, &outline, old, &shared);
+                })
             })
-            .collect();
+            .0
+        } else {
+            fill()
+        };
         for (j, f) in now.into_iter().zip(filled) {
             done[j] = Some(f);
         }
@@ -752,6 +768,96 @@ pub fn fill_all(
     done.into_iter()
         .map(|f| f.expect("every pour filled"))
         .collect()
+}
+
+/// The obstacles of other nets' copper `p` will grow, grown into
+/// `shared` ahead of its fill (ryueda 8.B): the same keys
+/// [`fill_one`] asks, judged by the area before the higher pours' cuts
+/// (a box that holds the cut area's), so the fill finds them made.
+fn warm(
+    p: &Pour,
+    l: usize,
+    s: &BoardShapes,
+    rules: &Rules,
+    outline: &Polygons,
+    prev: Option<&PourInfo>,
+    shared: &std::sync::Mutex<Grown>,
+) {
+    let n = s.n();
+    let net = p.net.as_str();
+    let r = rules.pour(p);
+    let boundary = if p.whole {
+        outline.bounds()
+    } else {
+        p.contour
+            .as_ref()
+            .and_then(contour_polys)
+            .and_then(|c| c.bounds())
+    };
+    let Some(a) = boundary else { return };
+    let mut others: Vec<(&Shape, Option<&str>)> = Vec::new();
+    for pd in s.pads.iter().filter(|pd| pd.on(l, n)) {
+        if pd.net.as_deref() != Some(net) {
+            others.push((&pd.copper, pd.net.as_deref()));
+        }
+    }
+    for t in s.tracks.iter().filter(|t| t.layer.index(n) == Some(l)) {
+        if t.net != net {
+            others.push((&t.shape, Some(&t.net)));
+        }
+    }
+    for v in s.vias.iter().filter(|v| v.from <= l && l <= v.to) {
+        if v.net != net {
+            others.push((&v.shape, Some(&v.net)));
+        }
+    }
+    others.par_iter().for_each(|(shape, their)| {
+        let need = rules
+            .pair_clearance(&[net], &their.iter().copied().collect::<Vec<_>>())
+            .value
+            .max(r.clearance.value);
+        let by = reach(need);
+        let Some(b) = shape.bounds() else { return };
+        if b.min.x - by - 1 > a.max.x
+            || b.max.x + by + 1 < a.min.x
+            || b.min.y - by - 1 > a.max.y
+            || b.max.y + by + 1 < a.min.y
+        {
+            return;
+        }
+        let key = GrowRef::Shape(shape, by);
+        let known = |k: &GrowRef| {
+            prev.and_then(|x| x.grown.get(k))
+                .cloned()
+                .or_else(|| shared.lock().unwrap().get(k).cloned())
+        };
+        if known(&key).is_some() {
+            return;
+        }
+        let f = match known(&GrowRef::Flat(shape)) {
+            Some((_, f)) => f,
+            None => {
+                let f = std::sync::Arc::new(flat(shape));
+                let k = GrowRef::Flat(shape);
+                shared
+                    .lock()
+                    .unwrap()
+                    .0
+                    .entry(k.print())
+                    .or_default()
+                    .push((k.owned(), f.clone()));
+                f
+            }
+        };
+        let g = std::sync::Arc::new(poly::grow(&f, by, &fill::opts()));
+        shared
+            .lock()
+            .unwrap()
+            .0
+            .entry(key.print())
+            .or_default()
+            .push((key.owned(), g));
+    });
 }
 
 /// Every pour filled in order on its layer, each after every higher pour
