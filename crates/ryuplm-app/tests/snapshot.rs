@@ -23,7 +23,8 @@ fn loaded(root: &Path, dark: bool, day: Option<&str>) -> Harness<'static, App> {
     let mut h = Harness::builder()
         .with_size(egui::vec2(W, H))
         .wgpu()
-        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()));
+        // Pinned: never the login name of whoever wrote the PNGs.
+        .build_eframe(move |cc| App::open_as(&cc.egui_ctx, &root, daemon(), "person"));
     h.ctx.set_theme(if dark {
         egui::Theme::Dark
     } else {
