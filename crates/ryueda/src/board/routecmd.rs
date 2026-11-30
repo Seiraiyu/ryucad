@@ -445,10 +445,16 @@ pub fn route(
         ));
     }
     let rules = &check.rules;
-    let width = match field(ask, "width") {
-        Some(v) => super::route::positive(v, unit, "width")?,
-        None => rules.track_width_default(Some(net.as_str())).value,
-    };
+    // Each layer's width: the one given, else the net's resolved width on
+    // that layer (a class's per-layer width, or one solved from its
+    // impedance target; ryueda 8.C).
+    let given = field(ask, "width")
+        .map(|v| super::route::positive(v, unit, "width"))
+        .transpose()?;
+    let widths: Vec<i64> = (0..n)
+        .map(|l| given.unwrap_or_else(|| rules.track_width_on(Some(net.as_str()), l).value))
+        .collect();
+    let width = widths[layer];
     let (via, _) = rules.via_default(Some(net.as_str()));
     let corners = match field(ask, "corners")
         .and_then(|v| {
@@ -498,7 +504,7 @@ pub fn route(
             corners,
             posture,
             radius,
-            width: vec![width; n],
+            width: widths,
             via_diameter: via.diameter_nm,
             grid: ROUTING_GRID_NM,
             via_search: VIA_SEARCH_NM,

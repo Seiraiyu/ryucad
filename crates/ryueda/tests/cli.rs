@@ -5929,6 +5929,42 @@ fn board_route_from_the_cli() {
     assert!(errors(&v).is_empty(), "{v}");
     assert_eq!(v["tracks"].as_array().unwrap().len(), 3, "{v}");
     assert_eq!(v["vias"].as_array().unwrap().len(), 2, "{v}");
+    // Each layer's run takes that layer's resolved width (ryueda 8.C):
+    // the class's per-layer width on the bottom, the default elsewhere.
+    assert_eq!(v33, "rail:v3v3");
+    p.ok(&["class", "add", "Power", "--id", "power"]);
+    p.ok(&["rail", "edit", "v3v3", "--class", "power"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        "main",
+        "--class",
+        "power",
+        "layer.bottom.track_width=0.3mm",
+    ]);
+    for t in ["r3-0", "r3-1", "r3-2"] {
+        p.ok(&["board", "track", "delete", "main", t]);
+    }
+    p.ok(&["board", "via", "delete", "main", "r3-v0", "r3-v1"]);
+    let w = p.ok(&[
+        "board", "route", "main", "--ops",
+        &format!(r#"{{"net":"{v33}","from":"R1/2","to":"R2/2","layer":"top","id":"r4","steps":[{{"via":["12","13"],"to_layer":"bottom"}},{{"via":["15.5","13"],"to_layer":"top"}}]}}"#),
+    ]);
+    let widths: Vec<(String, i64)> = w["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["track"]["layer"].as_str().unwrap().to_owned(),
+                t["track"]["width_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(widths[1], ("bottom".to_owned(), 300_000), "{w}");
+    assert_ne!(widths[0].1, 300_000, "{w}");
+    assert_eq!(widths[0].1, widths[2].1, "{w}");
 }
 
 /// An empty copper layer (ryueda 8.A, #1173) is a `board_layer_empty`
