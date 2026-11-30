@@ -128,8 +128,15 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
             }
         }
     }
-    let rolled = session.rollup(&[]);
-    let regs = rolled.regulations.len();
+    // No regulation, no rollup: the walk reads every item and its
+    // representations, which a catalogue without compliance never needs.
+    let rolled = (!session
+        .catalogue()
+        .manifest
+        .compliance
+        .regulations
+        .is_empty())
+    .then(|| session.rollup(&[]));
     let rows = session
         .catalogue()
         .items
@@ -166,9 +173,14 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
                 errors,
                 warnings,
                 sources: i.source.keys().cloned().collect(),
-                compliance: (0..regs)
-                    .map(|r| rolled.standing(id, r).effective)
-                    .collect(),
+                compliance: rolled
+                    .as_ref()
+                    .map(|r| {
+                        (0..r.regulations.len())
+                            .map(|k| r.standing(id, k).effective)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 hay,
             }
         })
@@ -211,6 +223,22 @@ mod tests {
     use crate::server::tests::{ask, catalogue};
     use crate::session::Session;
     use serde_json::json;
+
+    #[test]
+    fn a_catalogue_with_no_regulations_never_rolls_up() {
+        let (_d, root) = crate::server::tests::catalogue();
+        crate::server::tests::create(&root, "A-1");
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let rows = super::of(&mut s);
+        assert!(rows.rows()[0].compliance.is_empty());
+        assert_eq!(s.rollups_built(), 0, "no regulation, no walk");
+        // With one, the listing's build walks once.
+        let (_d2, root2) = crate::complying::tests::declared();
+        let mut s2 = crate::session::Session::open(&root2).unwrap();
+        let rows = super::of(&mut s2);
+        assert_eq!(rows.rows()[0].compliance.len(), 2);
+        assert_eq!(s2.rollups_built(), 1);
+    }
 
     fn make(root: &std::path::Path, number: &str, fields: serde_json::Value) -> String {
         ask(

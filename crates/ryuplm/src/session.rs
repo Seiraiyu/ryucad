@@ -33,6 +33,9 @@ pub struct Session {
     /// The working files' rollup and what it was built for (generation,
     /// `within`): lists read it (plan 7.A, decision 10).
     rollup: Option<(RollupKey, std::sync::Arc<crate::rollup::Rollup>)>,
+    /// How many rollups this session has walked: tests tell a kept or
+    /// skipped rollup from a new one.
+    rollups: u64,
     listings: u64,
     /// [`Session::revisions`] as last computed, by generation: a
     /// subscribed window has it asked after every request and every poll,
@@ -322,6 +325,7 @@ impl Session {
             generation: 0,
             listing: None,
             rollup: None,
+            rollups: 0,
             listings: 0,
             revisions: std::sync::Mutex::new(None),
         })
@@ -385,7 +389,6 @@ impl Session {
         self.generation
     }
 
-    /// The listing held, taken out, and how many have been built.
     /// The rollup for the working files, kept per (generation, `within`):
     /// lists and the window read it (decision 10 of plan 7.A); `check`,
     /// `show` and `diff` compute their own.
@@ -407,9 +410,16 @@ impl Session {
             ))
         };
         self.rollup = Some((key, r.clone()));
+        self.rollups += 1;
         r
     }
 
+    /// How many rollups this session has walked.
+    pub fn rollups_built(&self) -> u64 {
+        self.rollups
+    }
+
+    /// The listing held, taken out, and how many have been built.
     pub fn take_listing(&mut self) -> (Option<crate::listing::Listing>, u64) {
         (self.listing.take(), self.listings)
     }
