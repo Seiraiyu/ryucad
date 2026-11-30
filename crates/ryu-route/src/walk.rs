@@ -24,6 +24,11 @@ pub enum Refusal<K> {
         nearest_blocked_by: Option<K>,
         searched_nm: Nm,
     },
+    /// A shove reached `by` (fixed, or past a cap) through `chain`: the
+    /// items pushed, from the first.
+    Pushed { by: K, chain: Vec<K> },
+    /// The new copper crosses `by`: no side to push it to.
+    Crosses { by: K },
 }
 
 /// The most hulls one path may splice in.

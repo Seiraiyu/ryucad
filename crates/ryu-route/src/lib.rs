@@ -8,6 +8,7 @@ pub mod corner;
 pub mod hull;
 pub mod leg;
 pub mod route;
+pub mod shove;
 pub mod smooth;
 pub mod trial;
 pub mod via;

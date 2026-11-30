@@ -211,6 +211,31 @@ fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
         )
         .with("blocked_by", nearest_blocked_by.map(|k| w.reference(&k)))
         .with("searched_nm", searched_nm),
+        Refusal::Pushed { by, chain } => Error::new(
+            Code::RouteBlocked,
+            format!("a shove reaches {}, which can't move", w.reference(&by)),
+        )
+        .with("by", w.reference(&by))
+        .with(
+            "chain",
+            chain.iter().map(|k| w.reference(k)).collect::<Vec<_>>(),
+        )
+        .with(
+            "fix",
+            "give a waypoint (--through) round it, change layer by a via, or unlock what is locked (board track edit --unlock, board via edit --unlock)",
+        ),
+        Refusal::Crosses { by } => Error::new(
+            Code::RouteCrosses,
+            format!(
+                "the route crosses {}: only another layer or a via resolves it",
+                w.reference(&by)
+            ),
+        )
+        .with("by", w.reference(&by))
+        .with(
+            "fix",
+            "change layer before it with a via step (--via X,Y --to-layer L)",
+        ),
     }
 }
 
