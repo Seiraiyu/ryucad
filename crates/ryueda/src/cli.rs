@@ -1974,6 +1974,70 @@ enum BoardCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Route a differential pair as one coupled path (ryueda 8.C).
+    ///
+    /// NET is either half of a pair the schematic declares (`net edit
+    /// --pair-with`). --from and --to are parts (C7) or pads of them
+    /// (U1/7): each half takes its pad on that part. The centreline runs
+    /// from the midpoint of the two pads at --from, through each --through
+    /// and --via, to the midpoint at --to, built and walked as `board
+    /// route` builds a route, as one track of the pair's whole width; each
+    /// half is offset from it by half the pitch, mitred at 45° corners so
+    /// the gap holds on every straight, or on concentric arcs with
+    /// --corners arc. Let the first leg run along the line of the pads so
+    /// the halves leave them side by side. A --via places two vias across
+    /// the pair at the rules' pair.via_pitch. Each pad joins its half by a
+    /// fan-out leg: the uncoupled length. Width and gap come from the
+    /// rules, solved from the nets' impedance target when they have one
+    /// (`board rules explain` says which). The half whose pad lies left of
+    /// the first leg takes the left; pads crossed at the far end are
+    /// pair_crossed (one half must change layer: route that with `board
+    /// route`). Skew, uncoupled length, gap and impedance aren't refusals:
+    /// they show in the answer's drc delta, and `board tune --pair --skew`
+    /// evens the halves.
+    Pair {
+        board: String,
+        /// Either half: usb_dp, s1/<net>.
+        net: String,
+        /// A part (C7) or a pad of it (U1/7).
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        /// top, in1 … or bottom: where the pair starts (top by default).
+        #[arg(long)]
+        layer: Option<String>,
+        /// A waypoint on the centreline, X,Y; repeat for several.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        through: Vec<String>,
+        /// A via pair at X,Y on the centreline; repeat, each with its --to-layer.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        via: Vec<String>,
+        /// The layer each --via goes on to, in order.
+        #[arg(long = "to-layer", value_name = "L")]
+        to_layer: Vec<String>,
+        /// 45 (the default), 90 or arc.
+        #[arg(long)]
+        corners: Option<String>,
+        /// The centreline's corner radius (a length).
+        #[arg(long)]
+        radius: Option<String>,
+        /// straight (the default: along the axis first) or diagonal.
+        #[arg(long)]
+        posture: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 ….
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// integers are nanometres, strings lengths.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Tracks: add, edit, delete, drag.
     #[command(subcommand)]
     Track(TrackCmd),
@@ -4758,6 +4822,33 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 ask,
                 expected_revision: expect.expect.clone(),
             }
+        }
+        Command::Board(BoardCmd::Pair {
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect,
+        }) => {
+            let mut ask = match ops {
+                Some(o) => json_arg("--ops", o)?,
+                None => {
+                    if via.len() != to_layer.len() {
+                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
+                    }
+                    let mut steps: Vec<serde_json::Value> = through
+                        .iter()
+                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
+                        .collect::<Result<_>>()?;
+                    for (v, l) in via.iter().zip(to_layer) {
+                        steps.push(serde_json::json!({"via": point_arg("--via", v)?, "to_layer": l}));
+                    }
+                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+                    serde_json::json!({
+                        "from": opt(from), "to": opt(to), "layer": opt(layer), "steps": steps,
+                        "corners": opt(corners), "radius": opt(radius), "posture": opt(posture),
+                        "mode": opt(mode), "id": opt(id),
+                    })
+                }
+            };
+            ask["net"] = serde_json::json!(net);
+            Request::BoardPair { dry_run: false, brief: false, board: board.clone(), ask, expected_revision: expect.expect.clone() }
         }
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false,
             board: board.clone(),

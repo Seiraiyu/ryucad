@@ -902,6 +902,7 @@ fn every_protocol_method_has_a_command() {
         ("board.unplace", &["board", "unplace"]),
         ("board.render", &["board", "render"]),
         ("board.route", &["board", "route"]),
+        ("board.pair", &["board", "pair"]),
         ("board.track.add", &["board", "track", "add"]),
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
@@ -6472,6 +6473,119 @@ fn the_buck_is_ready_for_its_board() {
 /// layer, `power`'s own width and clearance, R8, R9 and C7 placed near
 /// and J4 on an edge, no waiver; every part placed, every net routed,
 /// nothing found, and the package written without `--allow-errors`.
+impl Pair {
+    /// The buck's board with BOOT and PH paired at 90 Ω (they meet at C7
+    /// and U1), PH out of the `power` class (whose 1 mm width would make
+    /// the pair 1 mm wide), and BOOT's track deleted (ryueda 8.C).
+    fn buck_paired() -> Pair {
+        let p = Pair::buck();
+        for args in buck_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p.ok(&[
+            "net",
+            "edit",
+            "buck/boot",
+            "--pair-with",
+            "ph",
+            "--polarity",
+            "p",
+            "--impedance",
+            "90 Ohm",
+        ]);
+        p.ok(&[
+            "net",
+            "edit",
+            "buck/ph",
+            "--impedance",
+            "90 Ohm",
+            "--class",
+            "",
+        ]);
+        p.ok(&["board", "track", "delete", buck_board::BOARD, "bjp6knfuuh"]);
+        p
+    }
+}
+
+/// `board pair`'s waypoints on the buck: down from C7, the pads at U1
+/// too far apart for a midpoint (its exposed pad lies between them).
+const BUCK_PAIR: &[&str] = &[
+    "--from",
+    "C7",
+    "--to",
+    "U1",
+    "--through",
+    "14,11.7",
+    "--through",
+    "14,11.1",
+];
+
+#[test]
+fn a_pair_is_routed_coupled_with_its_fan_outs() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let mut args = vec!["board", "pair", id, "boot"];
+    args.extend(BUCK_PAIR);
+    let dry = {
+        let mut a = args.clone();
+        a.push("--dry-run");
+        p.ok(&a)
+    };
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    let v = p.ok(&args);
+    let tracks = v["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 2, "{v}");
+    assert_eq!(tracks[0]["track"]["net"], "boot");
+    assert_eq!(tracks[1]["track"]["net"], "ph");
+    assert_eq!(v["pair"], json!(["boot", "ph"]));
+    assert!(v["uncoupled_nm"]["boot"].as_i64().unwrap() > 0, "{v}");
+    assert_eq!(v["drc"]["errors"], 0, "{v}");
+    // The dry run answered what the write did.
+    let mut d = dry.clone();
+    d.as_object_mut().unwrap().remove("dry_run");
+    let mut w = v.clone();
+    for x in [&mut d, &mut w] {
+        x.as_object_mut().unwrap().remove("revision");
+    }
+    assert_eq!(d, w);
+    // Corners as arcs need room for the inside half.
+    let mut tight = args.clone();
+    tight.extend(["--corners", "arc", "--radius", "0.1mm", "--dry-run"]);
+    let e = p.fails(&tight, "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "radius", "{e}");
+}
+
+#[test]
+fn a_net_without_a_pair_intent_is_pair_not_found() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let e = p.fails(
+        &[
+            "board",
+            "pair",
+            buck_board::BOARD,
+            "ss",
+            "--from",
+            "C4",
+            "--to",
+            "U1",
+        ],
+        "pair_not_found",
+        1,
+    );
+    assert!(
+        e["details"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("--pair-with"),
+        "{e}"
+    );
+}
+
 #[test]
 fn a_pair_intent_reaches_the_netlist() {
     let p = Pair::buck();

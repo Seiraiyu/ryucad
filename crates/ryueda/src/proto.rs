@@ -898,6 +898,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
     },
+    /// A differential pair routed as one coupled path (ryueda 8.C): `ask`
+    /// is `{net, from, to, layer?, steps?, corners?, radius?, posture?,
+    /// mode?, id?}`; `from` and `to` are parts (or pads of them).
+    #[serde(rename = "board.pair")]
+    BoardPair {
+        board: String,
+        ask: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+    },
     /// A track's segment dragged across itself, with shove (ryueda 8.B):
     /// `ask` is `{track, segment?, by? | to?, mode?}`.
     #[serde(rename = "board.track.drag")]
@@ -2258,6 +2274,7 @@ impl Request {
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
             | Request::BoardRoute { dry_run, brief, .. }
+            | Request::BoardPair { dry_run, brief, .. }
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
@@ -2304,6 +2321,7 @@ impl Request {
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
             | Request::BoardRoute { dry_run, brief, .. }
+            | Request::BoardPair { dry_run, brief, .. }
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
@@ -2405,6 +2423,7 @@ impl Request {
                 | Request::BoardPlace { .. }
                 | Request::BoardUnplace { .. }
                 | Request::BoardRoute { .. }
+                | Request::BoardPair { .. }
                 | Request::BoardTrackDrag { .. }
                 | Request::BoardViaMove { .. }
                 | Request::BoardTrackAdd { .. }
