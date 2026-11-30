@@ -56,14 +56,6 @@ fn accepted_of(got: Duration, want: Duration, issues: &str, strict: bool) -> Opt
     }
 }
 
-/// [`accepted_of`] on this machine's strictness, its line printed: main's
-/// route bar (ryueda 8.B) calls it so (release 10 forward).
-fn accepted(got: Duration, want: Duration, issues: &str) {
-    if let Some(line) = accepted_of(got, want, issues, strict()) {
-        println!("{line}");
-    }
-}
-
 fn bar(d: Duration) -> Duration {
     bar_of(d, strict())
 }
@@ -1340,19 +1332,36 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     }
     assert!(!tnet.is_empty(), "a deleted track opens its net");
     let conn = format!("ratsnest:{tnet}:0");
-    let t = Instant::now();
-    ryueda(&[
-        "board",
-        "route",
-        "main",
-        "--net",
-        &tnet,
-        "--connection",
-        &conn,
-    ]);
-    let routed = t.elapsed();
-    println!("scale board: a route with its delta: {routed:?}");
-    accepted(routed, Duration::from_millis(920), "#1126 to #1130, #1112");
+    let mut each = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        ryueda(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            &tnet,
+            "--connection",
+            &conn,
+        ]);
+        each.push(t.elapsed());
+        ryueda(&["undo"]);
+        // The daemon takes an undo's files in on the next request.
+        ryueda(&["board", "status", "main"]);
+    }
+    println!(
+        "scale board: a route with its delta: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    // The worst of five with RYUEDA_BARS=1; loose, the median, recorded
+    // only: the route's write refills the board's pours, whose time
+    // follows the runner's cores (#1241, as #1200 for the other writes).
+    recorded_over(
+        &each,
+        Duration::from_millis(920),
+        "#1126 to #1130, #1112, #1241",
+    );
     ryueda(&["daemon", "stop"]);
 }
 
