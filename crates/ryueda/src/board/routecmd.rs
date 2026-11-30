@@ -830,6 +830,12 @@ pub fn drag(
             "segment",
         )
     })?;
+    if moved == *pts {
+        return Err(invalid(
+            format!("the drag moves track {tid}'s segment {k} nowhere: give a distance across it"),
+            "by",
+        ));
+    }
     let mut now = was.clone();
     if let Movable::Track { pts, .. } = &mut now {
         *pts = moved;
@@ -912,6 +918,12 @@ pub fn via_move(
             "via",
         )
     })?;
+    if was.ends() == [to] {
+        return Err(invalid(
+            format!("via {vid} is at {},{} already", to.x, to.y),
+            "to",
+        ));
+    }
     let mut now = was.clone();
     if let Movable::Via { at, .. } = &mut now {
         *at = to;

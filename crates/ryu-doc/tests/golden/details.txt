@@ -178,6 +178,9 @@ not_found exit 1 "Not found"
   text str The text asked for.
   point str The point asked for.
   track any The track asked for.
+  via str The via asked for.
+  anchor str The route anchor that named nothing.
+  connection str The ratsnest connection asked for.
   extends str The template it extends.
   entry any The activity entry asked for.
   participant str The participant asked for.

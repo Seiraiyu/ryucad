@@ -5600,6 +5600,131 @@ fn board_track_drag_and_via_move_shove() {
     );
 }
 
+/// Every refusal of `board track drag` and `board via move` (review of
+/// 8.B), each with its code and the parameter or object it names.
+#[test]
+fn board_track_drag_and_via_move_refusals() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let a = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &a, "--layer", "top", "--path", "2,3", "8,3",
+        "--id", "t1",
+    ]);
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &a, "--layer", "top", "--path", "20,3", "24,3",
+        "--id", "tl",
+    ]);
+    p.ok(&["board", "track", "edit", "main", "tl", "--lock"]);
+    // A track whose arc turns three quarters: no tangent corner stands
+    // for it.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--ops",
+        &format!(
+            r#"[{{"net":"{a}","layer":"top","id":"ta","path":{{"start":["6mm","15mm"],"edges":[{{"type":"arc","mid":["4mm","15mm"],"to":["5mm","14mm"]}}]}}}}]"#
+        ),
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &a, "--at", "24,3", "--id", "vl",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &a, "--at", "8,3", "--id", "v1",
+    ]);
+    let param = |args: &[&str], code: &str, param: &str| {
+        let e = p.fails(args, code, 1);
+        assert_eq!(e["details"]["param"], param, "{args:?}: {e}");
+        e
+    };
+    let e = param(
+        &["board", "track", "drag", "main", "tl", "--by", "0,0.5"],
+        "invalid_param",
+        "track",
+    );
+    assert!(e["message"].as_str().unwrap().contains("--unlock"), "{e}");
+    param(
+        &["board", "track", "drag", "main", "ta", "--by", "0,0.5"],
+        "invalid_param",
+        "track",
+    );
+    param(
+        &[
+            "board",
+            "track",
+            "drag",
+            "main",
+            "t1",
+            "--segment",
+            "1",
+            "--by",
+            "0,0.5",
+        ],
+        "invalid_param",
+        "segment",
+    );
+    param(
+        &["board", "track", "drag", "main", "t1"],
+        "invalid_param",
+        "by",
+    );
+    // Along its own segment: nothing moves.
+    param(
+        &["board", "track", "drag", "main", "t1", "--by", "1,0"],
+        "invalid_param",
+        "by",
+    );
+    let e = p.fails(
+        &["board", "track", "drag", "main", "nope", "--by", "0,0.5"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["track"], "nope", "{e}");
+    let e = p.fails(
+        &["board", "via", "move", "main", "nope", "--to", "1,1"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["via"], "nope", "{e}");
+    // A locked track ends on vl: the via is held.
+    let e = param(
+        &["board", "via", "move", "main", "vl", "--to", "24,4"],
+        "invalid_param",
+        "via",
+    );
+    assert!(e["message"].as_str().unwrap().contains("locked"), "{e}");
+    param(
+        &["board", "via", "move", "main", "v1", "--to", "8,3"],
+        "invalid_param",
+        "to",
+    );
+    // Both --by and --to, and a move without --to: refused by the
+    // command line itself (exit 2, before any request).
+    for args in [
+        &[
+            "board", "track", "drag", "main", "t1", "--by", "0,1", "--to", "1,1",
+        ][..],
+        &["board", "via", "move", "main", "v1"][..],
+    ] {
+        let out = p.command_in(&p.direct, "board", args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
 /// `board route` (ryueda 8.A): walks round another net's pad, writes
 /// what DRC accepts, refuses what it can't make legal, and closes the
 /// ratsnest's connection.
