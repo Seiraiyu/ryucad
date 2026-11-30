@@ -7451,6 +7451,42 @@ const PAD_FP: &str = r#"[
     {"op": "add", "field": "reference", "layer": "silk.top", "at": [0, "1.5"], "size": ["1", "1"], "thickness": "0.15"}
 ]"#;
 
+/// `footprint show` gives each side's courtyard and the boxes (ryueda
+/// 8.A), in the footprint's frame, in nanometres.
+#[test]
+fn footprint_show_gives_courtyard_and_boxes() {
+    let p = Pair::projects();
+    p.ok(&[
+        "footprint",
+        "create",
+        "F",
+        "--mount",
+        "smd",
+        "--ops",
+        PAD_FP,
+    ]);
+    let v = p.ok(&["footprint", "show", "f"]);
+    assert_eq!(
+        v["courtyard"]["top"]["box"],
+        json!([[-1_000_000, -1_000_000], [1_000_000, 1_000_000]]),
+        "{v}"
+    );
+    assert_eq!(v["courtyard"]["top"]["open"], json!(false));
+    assert!(v["courtyard"].get("bottom").is_none(), "{v}");
+    assert_eq!(
+        v["bbox"]["pads"],
+        json!([[-500_000, -500_000], [500_000, 500_000]])
+    );
+    // Everything drawn: the courtyard's stroke reaches past its line.
+    assert_eq!(
+        v["bbox"]["all"],
+        json!([[-1_025_000, -1_025_000], [1_025_000, 1_025_000]])
+    );
+    p.ok(&["footprint", "create", "Bare"]);
+    let v = p.ok(&["footprint", "show", "bare"]);
+    assert!(v.get("courtyard").is_none(), "{v}");
+}
+
 #[test]
 fn a_footprint_is_created_from_the_cli() {
     let p = Pair::projects();
