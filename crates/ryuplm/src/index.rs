@@ -572,6 +572,78 @@ mod tests {
         assert!(kit["compliance"]["rohs"].get("more").is_none());
     }
 
+    fn index_of(root: &std::path::Path) -> Vec<Value> {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("i.jsonl");
+        ask(
+            root,
+            Request::Index {
+                out: out.display().to_string(),
+                rev: None,
+                within: vec![],
+            },
+        )
+        .unwrap();
+        std::fs::read_to_string(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// ryuplm 7.D (review of #1232): the header gives the catalogue's own
+    /// window when it sets one.
+    #[test]
+    fn index_gives_the_catalogues_warn_days() {
+        let (_d, root) = crate::complying::tests::declared();
+        ask(
+            &root,
+            Request::SettingsEdit {
+                change: crate::settings::Change {
+                    compliance_warn_days: Some(45),
+                    ..Default::default()
+                },
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(index_of(&root)[0]["warn_days"], 45);
+    }
+
+    /// ryuplm 7.D (review of #1232): past `rollup::CAUSES` causes, the rest
+    /// are counted in `more`.
+    #[test]
+    fn index_counts_causes_past_the_ones_it_lists() {
+        let (_d, root) = crate::complying::tests::declared();
+        crate::server::tests::create(&root, "KIT");
+        let n = crate::rollup::CAUSES + 2;
+        for i in 0..n {
+            let leaf = format!("LEAF-{i:02}");
+            crate::server::tests::create(&root, &leaf);
+            ask(
+                &root,
+                Request::BomAdd {
+                    item: "KIT".into(),
+                    fields: crate::bom::LineFields {
+                        child: Some(leaf),
+                        quantity: Some("1".into()),
+                        ..Default::default()
+                    },
+                    expected_revision: None,
+                },
+            )
+            .unwrap();
+        }
+        let lines = index_of(&root);
+        let kit = &lines.iter().find(|l| l["number"] == "KIT").unwrap()["compliance"]["rohs"];
+        assert_eq!(
+            kit["causes"].as_array().unwrap().len(),
+            crate::rollup::CAUSES
+        );
+        assert_eq!(kit["more"], 2);
+        assert_eq!(kit["unknown"], n);
+    }
+
     #[test]
     fn the_seeded_structure_is_one_line_an_item() {
         let (files, mut reps) = crate::testing::structure("index", 40);

@@ -913,6 +913,46 @@ pub(crate) mod tests {
         assert_eq!(list(Some("not_compliant"))["total"], 1);
     }
 
+    /// ryuplm 7.D (review of #1232): a child in another catalogue is in
+    /// `via` by its ID, with no number: `diff_of` reads numbers only in
+    /// this catalogue.
+    #[test]
+    fn via_names_another_catalogues_child_without_a_number() {
+        use crate::bom::tests::line;
+        use crate::rollup::tests::{item, world_of};
+        let pid = crate::id::ProjectId::from_bytes([9; 16]);
+        let theirs = |s: Status| {
+            let dir = tempfile::tempdir().unwrap();
+            let (t, _) = world_of(vec![("0000000000007", item("T", Some(s)))]);
+            let tp = crate::testing::write_catalogue_with_project(dir.path(), &t, pid.clone());
+            (dir, tp)
+        };
+        let (da, tp) = theirs(Status::Compliant);
+        let (db, _) = theirs(Status::NotCompliant);
+        let mut kit = item("KIT", None);
+        kit.bom = vec![line(1, &format!("{tp}:0000000000007"), "1")];
+        let (a, _) = world_of(vec![("0000000000001", kit.clone())]);
+        let (b, _) = world_of(vec![("0000000000001", kit)]);
+        let at = crate::reps::At::Working;
+        let ra = crate::rollup::of(
+            &crate::rollup::World::load(&a, &[da.path().to_path_buf()]),
+            &mut crate::reps::Fixed::default(),
+            &at,
+        );
+        let rb = crate::rollup::of(
+            &crate::rollup::World::load(&b, &[db.path().to_path_buf()]),
+            &mut crate::reps::Fixed::default(),
+            &at,
+        );
+        let v = diff_of(&a, &ra, &b, &rb, None);
+        assert_eq!(
+            v["changes"],
+            json!([{"item": "0000000000001", "number": "KIT", "regulation": "rohs",
+                    "from": "compliant", "to": "not_compliant", "through": ["0000000000007"],
+                    "via": [{"item": "0000000000007", "number": null}]}])
+        );
+    }
+
     #[test]
     fn diff_names_status_changes_and_their_children() {
         use crate::bom::tests::{id, line};
