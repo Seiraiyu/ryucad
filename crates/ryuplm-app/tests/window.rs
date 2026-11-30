@@ -694,3 +694,112 @@ fn the_bom_tab_sums_its_costs() {
         .clone();
     h.get_by_label(&format!("Sum {cur}"));
 }
+
+/// The first item of `root` whose `compliance.show` at 2026-06-15 has a
+/// regulation for which `pick` finds something: `(id, found)`.
+fn standing_with(
+    root: &Path,
+    pick: impl Fn(&serde_json::Value) -> Option<String>,
+) -> (String, String) {
+    let rows = agent(root, "item.list", json!({"limit": 200}));
+    rows["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .find_map(|id| {
+            let v = agent(
+                root,
+                "compliance.show",
+                json!({"item": id, "as_of": "2026-06-15"}),
+            );
+            v["regulations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find_map(&pick)
+                .map(|f| (id.clone(), f))
+        })
+        .expect("the seed has one")
+}
+
+#[test]
+fn the_item_tile_s_show_selects_an_unknown_child_and_open_waits_for_the_card() {
+    use egui_kittest::kittest::NodeT;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("item-compliance", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    h.state_mut().opened_mut().unwrap().set_today("2026-06-15");
+    // An unknown child one level down that is one of this catalogue's
+    // items, under a regulation in scope (an out-of-scope block draws no
+    // Show).
+    let (parent, child) = standing_with(&root, |r| {
+        if r["in_scope"] != true {
+            return None;
+        }
+        r["unknown"]
+            .as_array()?
+            .iter()
+            .find_map(|u| match u["path"].as_array()?.as_slice() {
+                [one] => one.as_str().filter(|s| s.len() == 13).map(str::to_owned),
+                _ => None,
+            })
+    });
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .open_item(Some(parent.clone()));
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.compliance.value.as_ref())
+            .is_some_and(|s| !s.regs.is_empty())
+    });
+    h.step();
+    let show = format!("Show {child}");
+    h.get_by_label(&show).scroll_to_me();
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label(&show).click();
+    let want = format!("item/{child}");
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| w.selection == [want.clone()])
+    });
+
+    // Evidence this catalogue holds: Open is enabled once its card is read.
+    let (holder, doc) = standing_with(&root, |r| {
+        if r["in_scope"] != true {
+            return None;
+        }
+        r["evidence"].as_array()?.iter().find_map(|e| {
+            e["document"]
+                .as_str()
+                .filter(|d| !d.contains(':'))
+                .map(str::to_owned)
+        })
+    });
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .open_item(Some(holder.clone()));
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| {
+            w.item.as_deref() == Some(holder.as_str())
+                && w.doc_cards.get(&doc).is_some_and(|g| g.value.is_some())
+        })
+    });
+    h.step();
+    h.step();
+    let open = h
+        .query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Open CERT-")))
+        .next()
+        .expect("an evidence Open");
+    assert!(
+        !open.accesskit_node().is_disabled(),
+        "its card is read: Open is enabled"
+    );
+}
