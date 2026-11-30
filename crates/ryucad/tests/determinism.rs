@@ -4269,7 +4269,9 @@ fn pdm_teams_section(golden: &mut Golden) {
     let mut old = a.clone();
     old.signed_at = "2020-01-01T00:00:00Z".into();
     let mut v3 = ryucad::doc::canonical::parse(&a.canonical()).unwrap();
-    v3["format"] = serde_json::json!(3);
+    // A format newer than this build reads (3 is an ECO's since ryuplm
+    // 4.B).
+    v3["format"] = serde_json::json!(4);
     let text3 = ryucad::doc::canonical::to_string(&v3);
     let mut signed3 = DOMAIN.to_vec();
     signed3.extend_from_slice(text3.as_bytes());
