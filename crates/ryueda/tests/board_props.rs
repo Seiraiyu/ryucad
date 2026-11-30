@@ -947,13 +947,15 @@ fn live_equals_a_rebuild_after_every_edit() {
                 assert_eq!(said(live.check()), before, "seed {seed} step {step}: kept");
                 assert_eq!(files, kept, "seed {seed} step {step}: files");
             }
-            match board_gen::next(&mut r) % 9 {
-                8 if history.len() > 1 => {
+            // Kinds 8 and 9 are what a shove, a drag and a via move write
+            // (ryueda 8.B).
+            match board_gen::next(&mut r) % 11 {
+                10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
                 }
                 k => {
-                    board_gen::edit(&mut files, &spec, k.min(7), &mut r);
+                    board_gen::edit(&mut files, &spec, k.min(9), &mut r);
                     history.push(files.clone());
                 }
             }
@@ -1159,4 +1161,150 @@ fn routes_add_no_drc_error() {
     println!("{boards} boards: {routed} routed, {refused} refused");
     assert_eq!(boards, 16);
     assert!(routed > 0, "{routed} routed, {refused} refused");
+}
+
+/// Shoves, drags and via moves add no DRC error (ryueda 8.B): on 16
+/// seeded boards of two and four layers, one track deleted, each open
+/// connection routed in shove mode, then the first unlocked track
+/// dragged 0.2 mm across and the first via moved 0.3 mm. Each either is
+/// refused with a route code (or `invalid_param` for an item that can't
+/// move) or adds no error but `net_open`, and the kept state says what a
+/// rebuild from disk says.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards shoved")]
+fn shoves_drags_and_via_moves_add_no_drc_error() {
+    use serde_json::{Value, json};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let (mut boards, mut wrote, mut refused) = (0, 0, 0);
+    let mut kinds = std::collections::BTreeMap::new();
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let dir = d.path().join("boards/main/tracks");
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        std::fs::remove_file(&names[(seed as usize * 7) % names.len()]).unwrap();
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let errors = |s: &mut ryueda::session::Session| -> std::collections::BTreeSet<String> {
+            s.board_check(&id)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|f| f.is_error())
+                .map(|f| f.id.clone())
+                .collect()
+        };
+        let mut asks: Vec<(&str, Value)> = s
+            .board_check(&id)
+            .unwrap()
+            .conn
+            .report
+            .opens
+            .iter()
+            .map(|o| {
+                (
+                    "route",
+                    json!({"net": o.net, "connection": format!("ratsnest:{}:0", o.net)}),
+                )
+            })
+            .collect();
+        let read = |p: &std::path::Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        let mut tracks: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        tracks.sort();
+        if let Some(t) = tracks.iter().find(|t| {
+            let v = read(t);
+            v["points"].as_array().is_some_and(|p| p.len() >= 2) && v["locked"] != true
+        }) {
+            let v = read(t);
+            let p = &v["points"];
+            let by = if p[0][1] == p[1][1] {
+                json!([0, 200_000])
+            } else {
+                json!([200_000, 0])
+            };
+            let tid = t.file_stem().unwrap().to_string_lossy().into_owned();
+            asks.push(("drag", json!({"track": tid, "segment": 0, "by": by})));
+        }
+        let vias = d.path().join("boards/main/vias");
+        if let Ok(rd) = std::fs::read_dir(&vias) {
+            let mut vs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            vs.sort();
+            if let Some(v) = vs.first() {
+                let at = read(v)["at"].clone();
+                let vid = v.file_stem().unwrap().to_string_lossy().into_owned();
+                asks.push((
+                    "move",
+                    json!({"via": vid, "to": [at[0].as_i64().unwrap() + 300_000, at[1]]}),
+                ));
+            }
+        }
+        for (kind, ask) in asks {
+            let before = errors(&mut s);
+            let got = match kind {
+                "route" => ryueda::board::routecmd::route(&mut s, "main", &ask, None),
+                "drag" => ryueda::board::routecmd::drag(&mut s, "main", &ask, None),
+                _ => ryueda::board::routecmd::via_move(&mut s, "main", &ask, None),
+            };
+            match got {
+                Ok(v) => {
+                    wrote += 1;
+                    *kinds.entry(kind).or_insert(0) += 1;
+                    if v.get("shoved").is_some() {
+                        *kinds.entry("with shoves").or_insert(0) += 1;
+                    }
+                    let c = s.board_check(&id).unwrap();
+                    let added: Vec<_> = c
+                        .findings
+                        .iter()
+                        .filter(|f| f.is_error() && !before.contains(&f.id))
+                        .filter(|f| f.code != Code::NetOpen)
+                        .collect();
+                    assert!(added.is_empty(), "seed {seed} {kind} {ask}: {added:?}");
+                    let disk = ryueda::project::Project::load(d.path()).unwrap();
+                    let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+                    assert_eq!(
+                        ryueda::board::live::said(&c),
+                        ryueda::board::live::said(&fresh),
+                        "seed {seed} {kind}: kept vs rebuilt"
+                    );
+                }
+                Err(e) => {
+                    refused += 1;
+                    assert!(
+                        matches!(
+                            e.code,
+                            Code::RouteBlocked
+                                | Code::RouteAmbiguous
+                                | Code::RouteNoRoom
+                                | Code::RouteNetMismatch
+                                | Code::RouteCrosses
+                                | Code::InvalidParam
+                        ),
+                        "seed {seed} {kind} {ask}: {e:?}"
+                    );
+                }
+            }
+        }
+    }
+    println!("{boards} boards: {wrote} written {kinds:?}, {refused} refused");
+    assert_eq!(boards, 16);
+    assert!(wrote >= 8, "{wrote} written, {refused} refused");
 }
