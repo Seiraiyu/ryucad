@@ -6,6 +6,7 @@
 //! doesn't name is dropped. Points stay integer nanometres.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -226,6 +227,93 @@ fn quad(v: &Value) -> [i64; 4] {
     [c(0), c(1), c(2), c(3)]
 }
 
+/// A board's fans for the GPU (stencil and cover): per layer, triangles
+/// of `[x, y]` in mm from the bbox's centre, and where each owner's lie.
+///
+/// Every ring of a polygon fans from one anchor, the polygon's first
+/// outer point, so under the even-odd rule a point is covered an odd
+/// number of times exactly when it is inside the polygon.
+#[derive(Clone, Debug, Default)]
+pub struct Cut {
+    pub revision: String,
+    /// The bbox's centre, in nanometres.
+    pub centre: [i64; 2],
+    pub layers: BTreeMap<String, Fans>,
+}
+
+/// One layer's fan triangles, three vertices each, and each owner's range
+/// of vertices.
+#[derive(Clone, Debug, Default)]
+pub struct Fans {
+    pub vertices: Vec<[f32; 2]>,
+    pub owners: BTreeMap<String, Range<usize>>,
+}
+
+impl Fans {
+    /// The number of vertices.
+    pub fn len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+
+    pub fn triangles(&self) -> impl Iterator<Item = [[f32; 2]; 3]> + '_ {
+        self.vertices.as_chunks::<3>().0.iter().copied()
+    }
+}
+
+impl Cut {
+    pub fn of(b: &Board) -> Cut {
+        let centre = [(b.bbox[0] + b.bbox[2]) / 2, (b.bbox[1] + b.bbox[3]) / 2];
+        let mm = |p: [i64; 2]| {
+            [
+                ((p[0] - centre[0]) as f64 / 1e6) as f32,
+                ((p[1] - centre[1]) as f64 / 1e6) as f32,
+            ]
+        };
+        let mut layers: BTreeMap<String, Fans> = BTreeMap::new();
+        for o in b.owners.values() {
+            for (l, polys) in o.layers.iter() {
+                let f = layers.entry(l.clone()).or_default();
+                let start = f.vertices.len();
+                for poly in polys {
+                    let Some(anchor) = poly.first().and_then(|r| r.first()).copied() else {
+                        continue;
+                    };
+                    let a = mm(anchor);
+                    for ring in poly {
+                        // Rings are closed implicitly; the edges at the
+                        // anchor give degenerate triangles, which draw
+                        // nothing.
+                        for i in 0..ring.len() {
+                            let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+                            f.vertices.extend([a, mm(p), mm(q)]);
+                        }
+                    }
+                }
+                f.owners
+                    .insert(o.reference.clone(), start..f.vertices.len());
+            }
+        }
+        Cut {
+            revision: b.revision.clone(),
+            centre,
+            layers,
+        }
+    }
+
+    pub fn layer(&self, l: &str) -> Option<&Fans> {
+        self.layers.get(l)
+    }
+
+    /// The vertices one owner draws on a layer.
+    pub fn range(&self, l: &str, owner: &str) -> Option<Range<usize>> {
+        self.layers.get(l)?.owners.get(owner).cloned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +398,57 @@ mod tests {
         assert!(Board::from_json(&json!({})).is_err());
         let empty = Board::from_json(&json!({"owners": [], "bbox": null})).unwrap();
         assert_eq!(empty.bbox, [0, 0, 0, 0]);
+    }
+
+    fn owner(reference: &str, layer: &str, polys: Vec<Vec<Ring>>) -> Owner {
+        Owner {
+            reference: reference.into(),
+            kind: "zone".into(),
+            net: None,
+            bbox: [0; 4],
+            hash: "h".into(),
+            layers: Arc::new([(layer.to_string(), polys)].into()),
+        }
+    }
+
+    /// Strictly inside a triangle of either winding.
+    fn inside_tri(t: [[f32; 2]; 3], p: [f32; 2]) -> bool {
+        let side = |a: [f32; 2], b: [f32; 2]| {
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        };
+        let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+        s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)
+    }
+
+    #[test]
+    fn a_square_with_a_hole_fans_to_an_odd_cover_inside_only() {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        let mut hole = sq(4_000_000, 6_000_000);
+        hole.reverse();
+        let o = owner(
+            "b:pour/p",
+            "copper.top",
+            vec![vec![sq(0, 10_000_000), hole]],
+        );
+        let board = Board {
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            owners: [(o.reference.clone(), o)].into(),
+            ..Default::default()
+        };
+        let cut = Cut::of(&board);
+        let tris = cut.layer("copper.top").unwrap();
+        let covers = |x: f32, y: f32| tris.triangles().filter(|t| inside_tri(*t, [x, y])).count();
+        // Off the rays from the anchor (-5, -5) through the rings' points,
+        // which are the fans' own edges.
+        for (x, y) in [(-3.0, -1.0), (-1.0, -3.0), (4.0, 2.5), (2.5, 4.5)] {
+            assert_eq!(covers(x, y) % 2, 1, "inside the ring at ({x}, {y})");
+        }
+        for (x, y) in [(0.5, -0.5), (-0.5, 0.7), (0.9, 0.2)] {
+            assert_eq!(covers(x, y) % 2, 0, "inside the hole at ({x}, {y})");
+        }
+        for (x, y) in [(9.0, 8.0), (-6.0, 0.5), (5.5, -2.0)] {
+            assert_eq!(covers(x, y) % 2, 0, "outside at ({x}, {y})");
+        }
+        assert_eq!(cut.range("copper.top", "b:pour/p"), Some(0..tris.len()));
     }
 }
