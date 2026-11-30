@@ -1223,6 +1223,10 @@ pub enum Code {
     BomLineTwice,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
+    /// ryuplm check finding (a warning): an item counted in anything but
+    /// `each` has no `amount`, so a release refuses it (#1166). ryupdm's
+    /// check gives a part the same code.
+    BomAmountMissing,
     /// ryuplm import finding (a warning): a mapped field changed both in
     /// the source and in the catalogue since the last import, to different
     /// values. `details` has `item`, `key`, `row`, `field`, `base`,
@@ -1706,6 +1710,7 @@ impl Code {
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
+        Code::BomAmountMissing,
         Code::ImportConflict,
         Code::ImportMissing,
         Code::ImportMappingInvalid,
@@ -1871,6 +1876,7 @@ mod tests {
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
             (Code::BomCycle, "bom_cycle"),
+            (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
             (Code::ImportMissing, "import_missing"),
             (Code::ImportMappingInvalid, "import_mapping_invalid"),

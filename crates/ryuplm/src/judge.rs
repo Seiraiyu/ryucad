@@ -1,6 +1,6 @@
 //! Every finding of a catalogue's own files (design 734), in a fixed
 //! order: files that don't read, then per item in ID order its AML,
-//! class and properties, then numbers. Errors refuse a write that adds
+//! class and amount, then properties, then numbers. Errors refuse a write that adds
 //! them and fail `check`; warnings only report.
 
 use crate::error::{Code, Error};
@@ -52,6 +52,7 @@ pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
     for (id, item) in &cat.items {
         out.extend(crate::aml::judge(id, &item.aml).into_iter().map(err));
         out.extend(class(cat, id).into_iter().map(err));
+        out.extend(amount(cat, id).into_iter().map(warn));
     }
     out.extend(crate::links::judge(cat).into_iter().map(err));
     out.extend(crate::bom::judge(cat).into_iter().map(err));
@@ -80,6 +81,24 @@ fn class(cat: &Catalogue, id: &Id) -> Option<Error> {
         .with("item", id)
         .with("pointer", "/class")
         .with("class", c)
+    })
+}
+
+/// `bom_amount_missing` for an item counted in anything but `each` with no
+/// `amount`: what a release would refuse it for (#1166), said before.
+fn amount(cat: &Catalogue, id: &Id) -> Option<Error> {
+    let item = &cat.items[id];
+    let unit = item.unit.as_deref().filter(|u| *u != "each")?;
+    (!item.properties.contains_key("amount")).then(|| {
+        Error::new(
+            Code::BomAmountMissing,
+            format!(
+                "item {id} is counted in {unit} but has no amount, so it can't be released: set how much one use takes (`ryuplm item edit {id} --property \"amount=600 mm\"`)"
+            ),
+        )
+        .with("item", id)
+        .with("pointer", "/properties/amount")
+        .with("unit", unit)
     })
 }
 

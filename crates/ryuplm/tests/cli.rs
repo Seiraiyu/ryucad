@@ -260,6 +260,33 @@ fn writes_are_logged_and_undone_through_the_daemon() {
     assert_eq!((code, &v["error"]["code"]), (1, &json!("no_live_session")));
 }
 
+/// #1166: an item counted in metres with no amount is a warning in
+/// `check`, before a release refuses it; setting the amount clears it.
+#[test]
+fn check_warns_of_an_amount_a_release_needs() {
+    let p = Pair::project();
+    let id = p.ok(&["item", "create", "W-1", "--unit", "m"])["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let c = p.ok(&["check"]);
+    assert_eq!(
+        (&c["errors"], &c["warnings"]),
+        (&json!(0), &json!(1)),
+        "{c}"
+    );
+    let f = &c["faults"][0];
+    assert_eq!(
+        (&f["code"], &f["severity"], &f["details"]["item"]),
+        (&json!("bom_amount_missing"), &json!("warning"), &json!(id)),
+        "{c}"
+    );
+    // An item counted each needs none.
+    p.ok(&["item", "create", "S-1"]);
+    p.ok(&["item", "edit", "W-1", "--property", "amount=600 mm"]);
+    assert_eq!(p.ok(&["check"])["warnings"], 0);
+}
+
 /// #1165: undo never takes back an official release record (committed on
 /// the release branch, tagged by sync); one deleted by hand fails
 /// `release check` and `check`.
