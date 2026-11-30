@@ -2475,6 +2475,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-route"
+version = "0.0.0"
+dependencies = [
+ "ryu-board",
+ "ryu-copper",
+ "ryu-math",
+]
+
+[[package]]
 name = "ryu-session"
 version = "0.0.0"
 dependencies = [
@@ -2586,6 +2595,7 @@ dependencies = [
  "ryu-math",
  "ryu-part21",
  "ryu-review",
+ "ryu-route",
  "ryu-session",
  "ryueda-parts",
  "ryupdm",
@@ -2637,6 +2647,7 @@ dependencies = [
  "roxmltree 0.20.0",
  "ryu-board",
  "ryu-copper",
+ "ryu-route",
  "ryucad",
  "ryucad-doc",
  "ryudfm",
