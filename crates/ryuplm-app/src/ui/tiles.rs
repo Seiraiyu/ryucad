@@ -639,6 +639,7 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             let star = if a.preferred { "preferred · " } else { "" };
             ui.label(format!("{} {} ({star}{})", a.manufacturer, a.mpn, a.status));
         }
+        compliance_section(ui, w);
         ui.strong("Representations");
         if c.links.is_empty() {
             ui.weak("Not linked to a ryucad part or a ryueda design");
@@ -694,6 +695,112 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
         && let Err(e) = launch::representation(&product, &folder)
     {
         w.toasts.error("Open", &e, 0, Instant::now());
+    }
+}
+
+/// The open item's standing under each regulation (design 1028): the
+/// effective status with its mark, own, supplied and rolled, what is
+/// behind them, unknown children with Show, evidence with Open.
+fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
+    if let Some(e) = &w.compliance.error {
+        ui.colored_label(ui.visuals().error_fg_color, &e.message);
+    }
+    let Some(s) = w.compliance.value.clone() else {
+        return;
+    };
+    if s.regs.is_empty() {
+        return;
+    }
+    // Evidence this catalogue holds: its cards, read once, say how to open it.
+    for d in s
+        .regs
+        .iter()
+        .flat_map(|r| &r.evidence)
+        .filter_map(|e| e.document.as_deref())
+    {
+        w.doc_card(d);
+    }
+    ui.strong(format!("Compliance (as of {})", w.today.day));
+    let mut show = None;
+    let mut open_doc = None;
+    for r in &s.regs {
+        ui.push_id(&r.key, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                paint_status(ui, rect, &r.effective);
+                ui.label(format!(
+                    "{} ({}): {}",
+                    r.key,
+                    r.title,
+                    r.effective.replace('_', " ")
+                ));
+            });
+            if !r.in_scope {
+                ui.weak("Not in scope");
+                return;
+            }
+            let says = |x: &Option<String>| x.as_deref().unwrap_or("none").replace('_', " ");
+            ui.label(format!(
+                "Own {} · supplied {} · rolled {}",
+                says(&r.own),
+                says(&r.supplied),
+                says(&r.rolled)
+            ));
+            for (e, path) in &r.exemptions {
+                ui.label(format!("Exemption {e}, from {path}"));
+            }
+            for (sub, path) in &r.substances {
+                ui.label(format!("Substance {sub}, from {path}"));
+            }
+            for (k, u) in r.unknown.iter().enumerate() {
+                ui.push_id(k, |ui| {
+                    ui.horizontal(|ui| {
+                        let b = ui.add_enabled(u.item.is_some(), egui::Button::new("Show").small());
+                        b.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                u.item.is_some(),
+                                format!("Show {}", u.path),
+                            )
+                        });
+                        if b.clicked() {
+                            show = u.item.clone();
+                        }
+                        ui.label(format!("Unknown: {} ({})", u.path, u.why));
+                    });
+                });
+            }
+            for (k, e) in r.evidence.iter().enumerate() {
+                ui.push_id(("evidence", k), |ui| {
+                    ui.horizontal(|ui| {
+                        let can = e
+                            .document
+                            .as_ref()
+                            .and_then(|d| w.doc_cards.get(d))
+                            .is_some_and(|g| g.value.is_some());
+                        let b = ui.add_enabled(can, egui::Button::new("Open").small());
+                        b.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                can,
+                                format!("Open {}", e.text),
+                            )
+                        });
+                        if b.clicked() {
+                            open_doc = e.document.clone();
+                        }
+                        ui.label(format!("Evidence {}", e.text));
+                    });
+                });
+            }
+        });
+    }
+    if let Some(r) = show {
+        w.go_to(&r);
+    }
+    if let Some(d) = open_doc {
+        w.open_document(&d);
     }
 }
 
