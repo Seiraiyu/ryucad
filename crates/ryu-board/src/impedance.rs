@@ -113,7 +113,8 @@ pub fn kratio(k: f64) -> f64 {
 /// Wheeler, "Transmission-Line Properties of a Strip Line Between
 /// Parallel Planes", IEEE MTT-26, 1978, eq. (5)-(6): how much wider a
 /// strip of thickness `t` acts than a zero-thickness one, between plates
-/// `b` apart. Stated for t/b ≤ 0.25.
+/// `b` apart: Δw/(b − t) = x/(π(1 − x))·{…} with x = t/b, that is
+/// Δw = (t/π)·{…}. Stated for t/b ≤ 0.25.
 pub fn wheeler_dw(w: f64, b: f64, t: f64) -> f64 {
     if t <= 0.0 {
         return 0.0;
@@ -122,7 +123,7 @@ pub fn wheeler_dw(w: f64, b: f64, t: f64) -> f64 {
     let m = 6.0 / (3.0 + 2.0 * x / (1.0 - x));
     let p = x / (2.0 - x);
     let q = 0.0796 * x / (w / b + 1.1 * x);
-    (b - t) * (x / PI) * (1.0 - 0.5 * ln(p * p + pow(q, m)))
+    t / PI * (1.0 - 0.5 * ln(p * p + pow(q, m)))
 }
 
 /// A stripline of width `w`, copper `t` thick, centred between planes
@@ -563,13 +564,31 @@ mod tests {
     }
 
     /// A thick strip against Wheeler's closed form (1978, his eq. (2)-(6),
-    /// stated within 0.5 % for w′/(b − t) < 10): 150 µm in 450 µm with
-    /// 35 µm copper, εr 4.4, is 49.88 Ω by Wheeler (Python, 2026-11-30).
+    /// stated within 0.5 % for w′/(b − t) < 10), εr 4.4, computed in
+    /// Python on 2026-11-30 with Δw = (t/π)·{…} (review of #1243: the
+    /// first references went through the same short Δw as the code).
     #[test]
     fn a_thick_stripline_agrees_with_wheeler() {
-        near(stripline(150.0, 450.0, 35.0, 4.4).z0, 49.88, 5e-3);
-        near(stripline(100.0, 400.0, 35.0, 4.4).z0, 54.91, 5e-3);
-        near(stripline(300.0, 600.0, 17.0, 4.4).z0, 44.87, 5e-3);
+        near(stripline(150.0, 450.0, 35.0, 4.4).z0, 49.39, 5e-3);
+        near(stripline(100.0, 400.0, 35.0, 4.4).z0, 54.18, 5e-3);
+        near(stripline(300.0, 600.0, 17.0, 4.4).z0, 44.80, 5e-3);
+        near(stripline(50.0, 200.0, 35.0, 4.4).z0, 46.79, 5e-3);
+    }
+
+    /// Wheeler's Δw for a wide strip against Cohn's exact fringing (Cohn
+    /// 1954; Wheeler 1978 eq. (4)): Δw/(b − t) = (1/π)[2y·ln(y + 1) −
+    /// (y − 1)·ln(y² − 1) − 2·ln 2] with y = 1/(1 − x), 0.13856 at
+    /// x = t/b = 0.1. Wheeler's approximation is 0.13951 there, within
+    /// 1 %. Computed here, not through the function under test.
+    #[test]
+    fn wheelers_widening_meets_cohns_exact_fringing() {
+        let (b, t) = (1.0, 0.1);
+        let y = 1.0 / (1.0 - t / b);
+        let cohn = (2.0 * y * ln(y + 1.0) - (y - 1.0) * ln(y * y - 1.0) - 2.0 * ln(2.0)) / PI;
+        near(cohn, 0.13856, 1e-4);
+        let wide = wheeler_dw(1.0e9, b, t) / (b - t);
+        near(wide, cohn, 1e-2);
+        near(wide, 0.13951, 1e-4);
     }
 
     #[test]
