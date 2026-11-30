@@ -291,7 +291,50 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
     }
 }
 
-const COLUMNS: [(&str, Option<&str>, f32); 7] = [
+/// A compliance status's colour (design 1028), held to 3:1 on `bg`;
+/// `None` for `unknown`, which is drawn outlined.
+pub fn status_colour(status: &str, bg: Color32) -> Option<Color32> {
+    let c = match status {
+        "compliant" => 0x2e7d32,
+        "exempt" => 0x00838f,
+        "contains" => 0xef6c00,
+        "not_compliant" => 0xc62828,
+        "not_applicable" => 0x757575,
+        _ => return None,
+    };
+    Some(ryu_app::style::held(
+        ryu_app::style::rgb(c),
+        bg,
+        ryu_app::style::ON_BACKGROUND,
+    ))
+}
+
+/// A status's mark at `rect`: filled in its colour, or outlined in the
+/// text colour for `unknown`.
+fn paint_status(ui: &egui::Ui, rect: egui::Rect, status: &str) {
+    let bg = ui.visuals().panel_fill;
+    match status_colour(status, bg) {
+        Some(c) => ui.painter().rect_filled(rect, 2.0, c),
+        None => ui.painter().rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.5, ui.visuals().text_color()),
+            egui::StrokeKind::Inside,
+        ),
+    };
+}
+
+/// A row's statuses as words, for accesskit and hover.
+fn compliance_label(r: &Row) -> String {
+    r.compliance
+        .iter()
+        .map(|(k, s)| format!("{k} {}", s.replace('_', " ")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The Items list's columns: title, the sort it takes, width.
+const COLUMNS: [(&str, Option<&str>, f32); 9] = [
     ("Number", Some("number"), 130.0),
     ("Name", Some("name"), 170.0),
     ("Class", Some("class"), 100.0),
@@ -299,9 +342,16 @@ const COLUMNS: [(&str, Option<&str>, f32); 7] = [
     ("Unit", None, 50.0),
     ("Make or buy", None, 90.0),
     ("Findings", None, 70.0),
+    ("Compliance", Some("compliance"), 90.0),
+    ("Cost", Some("cost"), 120.0),
 ];
 
-fn row_cols(r: &Row) -> Vec<(f32, String)> {
+/// Where the Compliance column is.
+const COMPLIANCE: usize = 7;
+
+/// A row's columns; `regs`: whether the catalogue declares regulations
+/// (the Compliance column has no width without).
+fn row_cols(r: &Row, regs: bool) -> Vec<(f32, String)> {
     let findings = match (r.errors, r.warnings) {
         (0, 0) => String::new(),
         (e, 0) => format!("{e} err"),
@@ -316,6 +366,9 @@ fn row_cols(r: &Row) -> Vec<(f32, String)> {
         (COLUMNS[4].2, r.unit.clone()),
         (COLUMNS[5].2, r.make_buy.clone().unwrap_or_default()),
         (COLUMNS[6].2, findings),
+        // The marks are painted, not written.
+        (if regs { COLUMNS[7].2 } else { 0.0 }, String::new()),
+        (COLUMNS[8].2, r.unit_cost.clone().unwrap_or_default()),
     ]
 }
 
@@ -402,10 +455,14 @@ fn items(
             .as_ref(),
     );
     let sort = w.rows.filter.sort.clone();
+    let regs = !crate::core::window::regulations(&w.counts).is_empty();
     let mut resort = None;
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        for (title, key, width) in COLUMNS {
+        for (k, (title, key, width)) in COLUMNS.into_iter().enumerate() {
+            if k == COMPLIANCE && !regs {
+                continue;
+            }
             match key {
                 Some(k) => {
                     let on = sort.as_deref() == Some(k);
@@ -462,9 +519,26 @@ fn items(
                     continue;
                 };
                 let m = mark_item(&r.id, &marking(w, now, bg));
-                let label = format!("{} {}", r.number, r.name.clone().unwrap_or_default());
+                let label = format!(
+                    "{} {} {}",
+                    r.number,
+                    r.name.clone().unwrap_or_default(),
+                    compliance_label(&r)
+                );
                 let selected = w.item.as_deref() == Some(r.id.as_str());
-                let resp = row(ui, &row_cols(&r), label.trim(), selected, m.as_ref());
+                let resp = row(ui, &row_cols(&r, regs), label.trim(), selected, m.as_ref());
+                if regs {
+                    let x0 = resp.rect.left()
+                        + 8.0
+                        + COLUMNS[..COMPLIANCE].iter().map(|c| c.2).sum::<f32>();
+                    for (k, (_, s)) in r.compliance.iter().enumerate() {
+                        let at = egui::Rect::from_min_size(
+                            egui::pos2(x0 + 14.0 * k as f32, resp.rect.center().y - 5.0),
+                            egui::vec2(10.0, 10.0),
+                        );
+                        paint_status(ui, at, s);
+                    }
+                }
                 if resp.clicked() {
                     let add = ui.input(|i| i.modifiers.command);
                     acts.push(Act::Pick(r.reference(), add));
@@ -1124,6 +1198,44 @@ fn documents(ui: &mut egui::Ui, w: &mut Window, local: &mut Local, copy: &mut Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statuses_have_colours_held_to_the_background_and_rows_say_them() {
+        for bg in [Color32::WHITE, Color32::from_gray(27)] {
+            for s in [
+                "compliant",
+                "exempt",
+                "contains",
+                "not_compliant",
+                "not_applicable",
+            ] {
+                let c = status_colour(s, bg).unwrap();
+                assert!(
+                    ryu_app::style::contrast(c, bg) >= 3.0 - 1e-6,
+                    "{s} on {bg:?}"
+                );
+            }
+            assert_eq!(status_colour("unknown", bg), None, "unknown is outlined");
+        }
+        let mut r = crate::core::rows::Row::read(
+            &serde_json::json!({"id": "0000000000001", "number": "A-1"}),
+        )
+        .unwrap();
+        r.compliance = vec![
+            ("rohs".into(), "compliant".into()),
+            ("reach".into(), "unknown".into()),
+        ];
+        r.unit_cost = Some("0.125 USD".into());
+        let cols = row_cols(&r, true);
+        assert_eq!(cols.len(), COLUMNS.len());
+        assert_eq!(cols[8].1, "0.125 USD");
+        assert_eq!(
+            row_cols(&r, false)[COMPLIANCE].0,
+            0.0,
+            "no regulations, no width"
+        );
+        assert_eq!(compliance_label(&r), "rohs compliant, reach unknown");
+    }
 
     #[test]
     fn the_default_layout_has_every_tile_once_round_its_items() {
