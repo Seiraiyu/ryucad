@@ -2079,6 +2079,22 @@ enum BoardCmd {
     /// rectangles, arcs, circles, polygons, Béziers, text.
     #[command(subcommand)]
     Drawing(DrawingCmd),
+    /// Routed lengths (ryueda 8.C).
+    ///
+    /// Each net's longest pad-to-pad path along its tracks' centrelines,
+    /// plus via barrels between the layers they join (from the stackup);
+    /// per layer and through vias; every pad pair's path; and its class's
+    /// length rule with its source and how far it is from it. A net joined
+    /// only through a pour has no length (through_pour); an open one has
+    /// none either (see net_open). --net for one net, --class for a class
+    /// (with the class's longest), else every routed net.
+    Length {
+        board: String,
+        #[arg(long, conflicts_with = "class")]
+        net: Option<String>,
+        #[arg(long)]
+        class: Option<String>,
+    },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C).
     ///
     /// With --net: the net's target (the schematic's `impedance` intent),
@@ -4979,6 +4995,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             net: net.clone(),
             reference: reference.clone(),
+        },
+        Command::Board(BoardCmd::Length { board, net, class }) => Request::BoardLength {
+            board: board.clone(),
+            net: net.clone(),
+            class: class.clone(),
         },
         Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
             board: board.clone(),

@@ -922,6 +922,7 @@ fn every_protocol_method_has_a_command() {
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
         ("board.impedance", &["board", "impedance"]),
+        ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
@@ -6618,6 +6619,63 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
         1,
     );
     assert_eq!(e["details"]["entry"], 1, "{e}");
+}
+
+#[test]
+fn board_length_answers_routed_lengths_and_their_rules() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let r = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--connection",
+        "ratsnest:n_r7_1:0",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rt",
+    ]);
+    let routed = r["length_nm"]["top"].as_i64().unwrap();
+    let v = p.ok(&["board", "length", id, "--net", "n_r7_1"]);
+    let n = &v["nets"][0];
+    assert_eq!(n["through_pour"], false, "{v}");
+    assert_eq!(n["pairs"].as_array().unwrap().len(), 1, "{v}");
+    // The path runs from where the track meets each pad.
+    let len = n["length_nm"].as_i64().unwrap();
+    assert!(len > 0 && len <= routed, "{len} of {routed}: {v}");
+    assert!(n.get("rule").is_none(), "{v}");
+    // GND reaches its pads through the planes.
+    let g = p.ok(&["board", "length", id, "--net", "rail:gnd"]);
+    assert_eq!(g["nets"][0]["length_nm"], Value::Null, "{g}");
+    assert_eq!(g["nets"][0]["through_pour"], true, "{g}");
+    // A class's length rule, with its source and how far past it.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "length.max=1mm",
+    ]);
+    let c = p.ok(&["board", "length", id, "--class", "power"]);
+    let rail = c["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["rule"]["max_nm"]["source"] == "class:power")
+        .unwrap()
+        .clone();
+    assert_eq!(rail["rule"]["max_nm"]["value"], 1_000_000, "{c}");
+    assert!(c.get("longest_nm").is_some(), "{c}");
 }
 
 #[test]
