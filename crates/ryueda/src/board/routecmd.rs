@@ -11,7 +11,7 @@ use ryu_route::leg::{Corners, Posture};
 use ryu_route::route::{Ask, Mode, Step};
 use ryu_route::shove::Caps;
 use ryu_route::walk::Refusal;
-use ryu_route::world::Movable;
+use ryu_route::world::{Movable, Obstacles};
 use serde_json::{Value, json};
 
 use super::cmd::board_of;
@@ -764,4 +764,192 @@ pub(crate) fn shoved_writes(
         }
     }
     Ok(out)
+}
+
+/// `board track drag`: segment `--segment K` of a track moved across
+/// itself by `--by DX,DY` (or to pass through `--to X,Y`), its neighbours
+/// rejoined, and other nets' copper shoved (ryueda 8.B). Legal or refused.
+pub fn drag(
+    session: &mut Session,
+    board: &str,
+    ask: &Value,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, before) = start(session, board, expected)?;
+    let check = session.board_check(&id)?;
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[&id];
+    let tid = field(ask, "track")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("give the track", "track"))?;
+    let tid = Id::parse(tid, "track")?;
+    let Some(Ok(file)) = b.tracks.get(&tid).map(|l| l.item.as_ref()) else {
+        return Err(
+            Error::new(Code::NotFound, format!("board {id} has no track {tid}"))
+                .with("track", tid.as_str()),
+        );
+    };
+    if file.locked {
+        return Err(invalid(
+            format!("track {tid} is locked; `ryueda board track edit {id} {tid} --unlock` first"),
+            "track",
+        ));
+    }
+    let k = field(ask, "segment").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let mode = mode(ask)?;
+    let world = RouteWorld::new(&check).shoving(true);
+    let key = RouteKey::Copper(Key::Track(tid.to_string()));
+    let was = world.movable(&key).ok_or_else(|| {
+        invalid(
+            format!("track {tid}'s arcs aren't tangent corners: it can't be dragged"),
+            "track",
+        )
+    })?;
+    let Movable::Track { pts, .. } = &was else {
+        unreachable!("a track's movable is a track")
+    };
+    let from = pts[k.min(pts.len() - 1)];
+    let d = match (field(ask, "by"), field(ask, "to")) {
+        (Some(by), None) => {
+            let v = coord::point(by, unit)?;
+            (v[0], v[1])
+        }
+        (None, Some(to)) => {
+            let v = coord::point(to, unit)?;
+            (v[0] - from.x, v[1] - from.y)
+        }
+        _ => return Err(invalid("give --by DX,DY or --to X,Y", "by")),
+    };
+    let moved = ryu_route::drag::drag(pts, k, d).ok_or_else(|| {
+        invalid(
+            format!(
+                "track {tid} has {} segments, numbered from 0",
+                pts.len() - 1
+            ),
+            "segment",
+        )
+    })?;
+    let mut now = was.clone();
+    if let Movable::Track { pts, .. } = &mut now {
+        *pts = moved;
+    }
+    let mut trial = ryu_route::trial::Trial::new(&world);
+    trial.moveto(&was, now.clone());
+    let placed = ryu_route::shove::pushers_of(&now);
+    let walked = if mode == Mode::Shove {
+        ryu_route::shove::shove(placed, &mut trial, &world, Caps::DEFAULT)
+    } else {
+        ryu_route::shove::clear(&placed, &trial, &world)
+    };
+    walked.map_err(|r| refusal(&world, r))?;
+    let mut w = Writes::default();
+    let mut ours = BTreeSet::new();
+    let mut shoved = shoved_writes(b, &id, &trial.moved(), &mut w, &mut ours)?;
+    // The dragged track is answered as `track`, the rest as `shoved`.
+    let mine = format!("{id}:track/{tid}");
+    let track = match shoved.iter().position(|s| s["reference"] == json!(mine)) {
+        Some(i) => shoved.remove(i),
+        None => return Err(invalid("the drag moves nothing", "by")),
+    };
+    drop(trial);
+    drop(world);
+    drop(check);
+    certify(
+        session,
+        &id,
+        &format!("board {id} track drag {tid}"),
+        w,
+        &ours,
+        &before,
+    )?;
+    let mut made = json!({"track": track});
+    if !shoved.is_empty() {
+        made["shoved"] = json!(shoved);
+    }
+    Ok(answer(session, &id, made, before))
+}
+
+/// `board via move`: a via moved to `--to X,Y`, its tracks' last legs
+/// following, and other nets' copper shoved (ryueda 8.B).
+pub fn via_move(
+    session: &mut Session,
+    board: &str,
+    ask: &Value,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, before) = start(session, board, expected)?;
+    let check = session.board_check(&id)?;
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[&id];
+    let vid = field(ask, "via")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("give the via", "via"))?;
+    let vid = Id::parse(vid, "via")?;
+    let Some(Ok(file)) = b.vias.get(&vid).map(|l| l.item.as_ref()) else {
+        return Err(
+            Error::new(Code::NotFound, format!("board {id} has no via {vid}"))
+                .with("via", vid.as_str()),
+        );
+    };
+    if file.locked {
+        return Err(invalid(
+            format!("via {vid} is locked; `ryueda board via edit {id} {vid} --unlock` first"),
+            "via",
+        ));
+    }
+    let to = pt(coord::point(
+        field(ask, "to").ok_or_else(|| invalid("give --to X,Y", "to"))?,
+        unit,
+    )?);
+    let mode = mode(ask)?;
+    let world = RouteWorld::new(&check).shoving(true);
+    let key = RouteKey::Copper(Key::ViaDrill(vid.to_string()));
+    let was = world.movable(&key).ok_or_else(|| {
+        invalid(
+            format!("via {vid} has a locked track ending on it; unlock the track first"),
+            "via",
+        )
+    })?;
+    let mut now = was.clone();
+    if let Movable::Via { at, .. } = &mut now {
+        *at = to;
+    }
+    let mut trial = ryu_route::trial::Trial::new(&world);
+    let group = ryu_route::shove::move_with(&mut trial, &was, now);
+    let placed: Vec<_> = group
+        .iter()
+        .flat_map(ryu_route::shove::pushers_of)
+        .collect();
+    let walked = if mode == Mode::Shove {
+        ryu_route::shove::shove(placed, &mut trial, &world, Caps::DEFAULT)
+    } else {
+        ryu_route::shove::clear(&placed, &trial, &world)
+    };
+    walked.map_err(|r| refusal(&world, r))?;
+    let mut w = Writes::default();
+    let mut ours = BTreeSet::new();
+    let mut shoved = shoved_writes(b, &id, &trial.moved(), &mut w, &mut ours)?;
+    let mine = format!("{id}:via/{vid}");
+    let via = match shoved.iter().position(|s| s["reference"] == json!(mine)) {
+        Some(i) => shoved.remove(i),
+        None => return Err(invalid("the via is already there", "to")),
+    };
+    drop(trial);
+    drop(world);
+    drop(check);
+    certify(
+        session,
+        &id,
+        &format!("board {id} via move {vid}"),
+        w,
+        &ours,
+        &before,
+    )?;
+    let mut made = json!({"via": via});
+    if !shoved.is_empty() {
+        made["shoved"] = json!(shoved);
+    }
+    Ok(answer(session, &id, made, before))
 }
