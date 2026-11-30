@@ -905,6 +905,8 @@ fn every_protocol_method_has_a_command() {
         ("board.track.add", &["board", "track", "add"]),
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
+        ("board.track.drag", &["board", "track", "drag"]),
+        ("board.via.move", &["board", "via", "move"]),
         ("board.via.add", &["board", "via", "add"]),
         ("board.via.edit", &["board", "via", "edit"]),
         ("board.via.delete", &["board", "via", "delete"]),
@@ -5502,6 +5504,100 @@ fn board_route_shoves_another_nets_track() {
         1,
     );
     assert_eq!(e["details"]["by"], "main:track/pushme", "{e}");
+}
+
+/// `board track drag` and `board via move` (ryueda 8.B): a drag shoves
+/// another net's track (or refuses in strict mode), a via moves with its
+/// track following, a dry run answers as the write, a locked via stays.
+#[test]
+fn board_track_drag_and_via_move_shove() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()["net"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (a, b) = (net_of("main:R1/2"), net_of("main:R2/1"));
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &a, "--layer", "top", "--path", "6,5", "24,5",
+        "--id", "d1",
+    ]);
+    p.ok(&[
+        "board", "track", "add", "main", "--net", &b, "--layer", "top", "--path", "2,4.2",
+        "28,4.2", "--id", "d2",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &a, "--at", "24,5", "--id", "dv",
+    ]);
+    let e = p.fails(
+        &[
+            "board",
+            "track",
+            "drag",
+            "main",
+            "d1",
+            "--segment",
+            "0",
+            "--by",
+            "0,-0.5",
+            "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:track/d2", "{e}");
+    let v = p.ok(&["board", "track", "drag", "main", "d1", "--by", "0,-0.5"]);
+    assert_eq!(v["track"]["reference"], "main:track/d1", "{v}");
+    assert_eq!(v["shoved"][0]["reference"], "main:track/d2", "{v}");
+    let errors = |v: &Value| {
+        v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+            .count()
+    };
+    assert_eq!(errors(&v), 0, "{v}");
+    let mv = ["board", "via", "move", "main", "dv", "--to", "24.4,5"];
+    let mut dry_args = mv.to_vec();
+    dry_args.push("--dry-run");
+    let mut dry = p.ok(&dry_args);
+    assert_eq!(dry["dry_run"], true);
+    let mut real = p.ok(&mv);
+    assert_eq!(real["via"]["reference"], "main:via/dv", "{real}");
+    assert!(
+        real["shoved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["reference"] == "main:track/d1"),
+        "d1 follows its via: {real}"
+    );
+    assert_eq!(errors(&real), 0, "{real}");
+    for x in [&mut dry, &mut real] {
+        let o = x.as_object_mut().unwrap();
+        o.remove("dry_run");
+        o.remove("revision");
+    }
+    assert_eq!(dry, real, "a dry run answers what the write answers");
+    p.ok(&["board", "via", "edit", "main", "dv", "--lock"]);
+    p.fails(
+        &["board", "via", "move", "main", "dv", "--to", "24,5"],
+        "invalid_param",
+        1,
+    );
 }
 
 /// `board route` (ryueda 8.A): walks round another net's pad, writes

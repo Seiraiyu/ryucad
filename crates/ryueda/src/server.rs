@@ -1462,6 +1462,18 @@ fn dispatch(
             expected_revision,
             ..
         } => crate::board::routecmd::route(session, &board, &ask, expected_revision.as_deref()),
+        Request::BoardTrackDrag {
+            board,
+            ask,
+            expected_revision,
+            ..
+        } => crate::board::routecmd::drag(session, &board, &ask, expected_revision.as_deref()),
+        Request::BoardViaMove {
+            board,
+            ask,
+            expected_revision,
+            ..
+        } => crate::board::routecmd::via_move(session, &board, &ask, expected_revision.as_deref()),
         Request::BoardTrackAdd {
             dry_run: _,
             brief: _,

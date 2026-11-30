@@ -1974,10 +1974,10 @@ enum BoardCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Tracks: add, edit, delete.
+    /// Tracks: add, edit, delete, drag.
     #[command(subcommand)]
     Track(TrackCmd),
-    /// Vias: add, delete.
+    /// Vias: add, edit, move, delete.
     #[command(subcommand)]
     Via(ViaCmd),
     /// Unplated holes: add, delete.
@@ -2133,6 +2133,39 @@ enum TrackCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Move one segment of a track across itself (ryueda 8.B).
+    ///
+    /// Segment --segment K (from 0) moves by --by DX,DY, or so its line
+    /// passes --to X,Y; the part along the segment is dropped. Its
+    /// neighbours rejoin at 45°, and the track's ends stay where they
+    /// are. Other nets' unlocked copper in the way is shoved aside on
+    /// the side it lies on (--mode shove, the default; answered in
+    /// shoved), or refuses (--mode walkaround or strict). A locked track
+    /// is refused (unlock it first). Legal by DRC or refused; --dry-run
+    /// answers without writing.
+    Drag {
+        board: String,
+        track: String,
+        /// Which segment, from 0 (the first by default).
+        #[arg(long)]
+        segment: Option<u64>,
+        /// DX,DY: how far to move it (lengths).
+        #[arg(
+            long,
+            value_name = "DX,DY",
+            allow_hyphen_values = true,
+            conflicts_with = "to"
+        )]
+        by: Option<String>,
+        /// X,Y: a point its line passes through afterwards.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        to: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2161,6 +2194,26 @@ enum ViaCmd {
         /// nanometres, strings lengths.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id"])]
         ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Move a via to --to X,Y (ryueda 8.B).
+    ///
+    /// Each track ending on it follows, its last leg built again (an
+    /// axis segment and a 45° one); other nets' unlocked copper in the
+    /// way is shoved aside (--mode shove, the default; answered in
+    /// shoved), or refuses (--mode walkaround or strict). A locked via,
+    /// or one a locked track ends on, is refused. Legal by DRC or
+    /// refused; --dry-run answers without writing.
+    Move {
+        board: String,
+        via: String,
+        /// X,Y: where it goes (lengths).
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        to: String,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -4740,6 +4793,22 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 lock: lock_arg(*lock, *unlock),
                 expected_revision: expect.expect.clone(),
             },
+        },
+        Command::Board(BoardCmd::Track(TrackCmd::Drag { board, track, segment, by, to, mode, expect })) => Request::BoardTrackDrag { dry_run: false, brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({
+                "track": track,
+                "segment": segment,
+                "by": by.as_deref().map(|b| point_arg("--by", b)).transpose()?,
+                "to": to.as_deref().map(|t| point_arg("--to", t)).transpose()?,
+                "mode": mode,
+            }),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Via(ViaCmd::Move { board, via, to, mode, expect })) => Request::BoardViaMove { dry_run: false, brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({"via": via, "to": point_arg("--to", to)?, "mode": mode}),
+            expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Track(TrackCmd::Delete { board, tracks, expect })) => Request::BoardTrackDelete { dry_run: false, brief: false,
             board: board.clone(),
