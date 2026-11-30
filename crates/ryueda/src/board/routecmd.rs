@@ -231,22 +231,6 @@ fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
     }
 }
 
-/// A run's length: segments exactly, arcs as radius times angle, in path
-/// order, rounded once to the nanometre.
-fn run_length(edges: &[Edge]) -> i64 {
-    let mut sum = 0.0;
-    for e in edges {
-        sum += match e {
-            Edge::Segment(s) => {
-                let (dx, dy) = ((s.b.x - s.a.x) as f64, (s.b.y - s.a.y) as f64);
-                ryu_math::sqrt(dx * dx + dy * dy)
-            }
-            Edge::Arc(a) => a.radius() * a.sweep().abs(),
-        };
-    }
-    (sum + 0.5) as i64
-}
-
 /// `board route`: one connection, legal or refused.
 pub fn route(
     session: &mut Session,
@@ -546,7 +530,7 @@ pub fn route(
         made_t.insert(tid.to_string());
         let lname = CopperLayer::at(run.layer, n);
         let t = track_file(&net, lname, run.width, run.start, &run.ops, false);
-        let len = run_length(&run.edges);
+        let len = ryu_route::length::edges(&run.edges);
         let e = lengths.entry(lname.short()).or_insert(json!(0));
         *e = json!(e.as_i64().unwrap_or(0) + len);
         w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
