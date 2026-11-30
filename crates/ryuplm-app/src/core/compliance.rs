@@ -1,0 +1,199 @@
+//! The open item's compliance (design 1028), read from `compliance.show`
+//! at the window's day: per regulation its statuses, what is behind them,
+//! the unknown children each with Show, and evidence with its validity.
+
+use super::lists::Finding;
+use serde_json::Value;
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_owned)
+}
+
+/// A path below the item, as a person reads it.
+fn path(v: &Value) -> String {
+    let p: Vec<&str> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if p.is_empty() {
+        "this item".to_owned()
+    } else {
+        p.join(" / ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unknown {
+    /// `item/<id>` when the path ends at one of this catalogue's items:
+    /// what Show selects.
+    pub item: Option<String>,
+    pub path: String,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Evidence {
+    /// This catalogue's document ID: what Open opens.
+    pub document: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reg {
+    pub key: String,
+    pub title: String,
+    pub in_scope: bool,
+    pub own: Option<String>,
+    pub supplied: Option<String>,
+    pub rolled: Option<String>,
+    pub effective: String,
+    /// `(exemption, path)`.
+    pub exemptions: Vec<(String, String)>,
+    /// `(name, cas and fraction as one text, path)`.
+    pub substances: Vec<(String, String)>,
+    pub unknown: Vec<Unknown>,
+    pub evidence: Vec<Evidence>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Standing {
+    pub regs: Vec<Reg>,
+    pub findings: Vec<Finding>,
+}
+
+/// Whether `s` is an item ID (13 base32 characters), not an AML entry,
+/// another catalogue's item or a representation's child.
+fn item_id(s: &str) -> bool {
+    s.len() == 13 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn evidence(e: &Value) -> Evidence {
+    let doc = text(&e["document"]).unwrap_or_default();
+    let name = text(&e["number"]).unwrap_or_else(|| doc.clone());
+    let validity = match (text(&e["valid_from"]), text(&e["valid_until"]), &e["valid"]) {
+        (_, _, Value::Bool(false)) => "not valid on this day".to_owned(),
+        (Some(f), Some(u), _) => format!("valid {f} to {u}"),
+        (None, Some(u), _) => format!("valid until {u}"),
+        (Some(f), None, _) => format!("valid from {f}"),
+        (None, None, Value::Null) => "another catalogue's".to_owned(),
+        (None, None, _) => "undated".to_owned(),
+    };
+    Evidence {
+        document: (!doc.contains(':')).then_some(doc),
+        text: format!("{name}, {validity}"),
+    }
+}
+
+/// `compliance.show`'s answer.
+pub fn read(v: &Value) -> Standing {
+    let regs = v["regulations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| Reg {
+            key: text(&r["regulation"]).unwrap_or_default(),
+            title: text(&r["title"]).unwrap_or_default(),
+            in_scope: r["in_scope"] != false,
+            own: text(&r["own"]["status"]),
+            supplied: text(&r["supplied"]),
+            rolled: text(&r["rolled"]),
+            effective: text(&r["effective"]).unwrap_or_else(|| "unknown".into()),
+            exemptions: r["exemptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| (text(&x["exemption"]).unwrap_or_default(), path(&x["path"])))
+                .collect(),
+            substances: r["substances"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| {
+                    let parts: Vec<String> = [&x["name"], &x["cas"], &x["fraction"]]
+                        .into_iter()
+                        .filter_map(text)
+                        .collect();
+                    (parts.join(", "), path(&x["path"]))
+                })
+                .collect(),
+            unknown: r["unknown"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| {
+                    let last = x["path"]
+                        .as_array()
+                        .and_then(|p| p.last())
+                        .and_then(Value::as_str);
+                    Unknown {
+                        item: last.filter(|l| item_id(l)).map(|l| format!("item/{l}")),
+                        path: path(&x["path"]),
+                        why: text(&x["why"]).unwrap_or_default(),
+                    }
+                })
+                .collect(),
+            evidence: r["evidence"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(evidence)
+                .collect(),
+        })
+        .collect();
+    Standing {
+        regs,
+        findings: v["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Finding::read)
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_standing_reads_from_compliance_show() {
+        let v = json!({"item": "0000000000001", "as_of": "2026-06-15", "regulations": [{
+            "regulation": "rohs", "title": "EU RoHS", "in_scope": true,
+            "own": {"status": "exempt", "exemptions": ["7(a)"]},
+            "supplied": "compliant", "rolled": "unknown", "effective": "exempt",
+            "exemptions": [{"exemption": "7(a)", "path": []}],
+            "substances": [{"name": "Lead", "cas": "7439-92-1", "fraction": "0.0012", "path": ["0000000000002"]}],
+            "unknown": [{"path": ["0000000000003"], "why": "undeclared"},
+                        {"path": ["0000000000004", "aml:Acme/1"], "why": "undeclared"}],
+            "counts": {"exemptions": 1, "substances": 1, "unknown": 2},
+            "aml": [],
+            "evidence": [{"document": "0000000000009", "number": "CERT-1", "valid_until": "2026-06-30", "valid": true},
+                         {"document": "0123456789abcdef0123456789abcdef:0000000000009", "number": null, "valid": null}]}],
+            "findings": [{"severity": "warning", "code": "compliance_evidence_expiring", "message": "m",
+                          "details": {"item": "0000000000001", "regulation": "rohs"}}]});
+        let s = read(&v);
+        assert_eq!(s.regs.len(), 1);
+        let r = &s.regs[0];
+        assert_eq!(
+            (r.key.as_str(), r.title.as_str(), r.effective.as_str()),
+            ("rohs", "EU RoHS", "exempt")
+        );
+        assert_eq!(r.own.as_deref(), Some("exempt"));
+        assert_eq!(
+            (r.supplied.as_deref(), r.rolled.as_deref()),
+            (Some("compliant"), Some("unknown"))
+        );
+        assert_eq!(r.exemptions, [("7(a)".to_owned(), "this item".to_owned())]);
+        assert_eq!(r.substances[0].0, "Lead, 7439-92-1, 0.0012");
+        assert_eq!(r.unknown[0].item.as_deref(), Some("item/0000000000003"));
+        assert_eq!(r.unknown[1].item, None, "an AML entry, not an item");
+        assert_eq!(r.evidence[0].document.as_deref(), Some("0000000000009"));
+        assert_eq!(r.evidence[0].text, "CERT-1, valid until 2026-06-30");
+        assert_eq!(r.evidence[1].document, None, "another catalogue's: no Open");
+        assert_eq!(s.findings.len(), 1);
+        assert!(read(&json!({"regulations": []})).regs.is_empty());
+    }
+}
