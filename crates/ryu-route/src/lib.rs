@@ -9,6 +9,7 @@ pub mod hull;
 pub mod leg;
 pub mod route;
 pub mod smooth;
+pub mod trial;
 pub mod via;
 pub mod walk;
 pub mod world;
