@@ -4,8 +4,10 @@
 //! one. Work is bounded: a detour past its cap, or too many splices, is
 //! refused.
 
-use ryu_board::geom::{Nm, Point, Rect, orient};
-use ryu_copper::measure::{self, Body, Verdict};
+use ryu_board::geom::{Contour, Edge, Nm, Point, Rect, Region, orient};
+use ryu_board::model::Polarity;
+use ryu_board::shape::Shape;
+use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 
 use crate::hull;
 use crate::world::{Clearances, Item, Obstacles};
@@ -106,6 +108,25 @@ fn before(x: Frac, y: Frac) -> bool {
     x.0 * y.1 < y.0 * x.1
 }
 
+/// The whole box as a body: what a hull may meet anywhere inside it (a
+/// corner-to-corner probe misses obstacles near the other two corners).
+fn box_body(r: Rect) -> Body {
+    let c = [
+        r.min,
+        Point::new(r.max.x, r.min.y),
+        r.max,
+        Point::new(r.min.x, r.max.y),
+    ];
+    match Contour::new((0..4).map(|i| Edge::line(c[i], c[(i + 1) % 4])).collect()) {
+        Ok(contour) => Body::of_shape(
+            &Shape::regions(Polarity::Positive, [Region::solid(contour)]),
+            &BodyOptions::default(),
+        ),
+        // A box of no area: its diagonal is all of it.
+        Err(_) => Body::stroke(r.min, r.max, 0),
+    }
+}
+
 /// The hull round `items` (each grown by its need, half the width and a
 /// nanometre), gathering every other item whose hull meets it, unless that
 /// item's hull holds `a` or `b`.
@@ -128,7 +149,7 @@ fn gathered<K: Clone + Ord>(
     loop {
         let ring = hull::hull(boxed, g);
         let rb = Rect::new(ring[0], ring[4]);
-        let probe = Body::stroke(rb.min, rb.max, 0);
+        let probe = box_body(rb);
         let mut joined = false;
         for it in obstacles.near(layer, &probe, clearances.reach() + g) {
             if it.net == Some(net) || keys.contains(&it.key) || keys.len() >= MAX_MERGED {
@@ -287,6 +308,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Review of 8.A: a hull meeting the first's box near a corner off its
+    /// diagonal is gathered too (the probe is the whole box).
+    #[test]
+    fn hulls_meeting_off_the_diagonal_are_gathered() {
+        let w = Pads(vec![
+            pad(1, 5_000_000, 300_000),
+            pad(2, 5_900_000, -450_000),
+        ]);
+        let (ring, _) = gathered(
+            (w.0[0].clone(), 150_000),
+            P::new(0, 0),
+            P::new(10_000_000, 0),
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+        );
+        let rb = Rect::new(ring[0], ring[4]);
+        let p2 = w.0[1].body.bounds().unwrap();
+        assert!(
+            rb.min.x <= p2.min.x
+                && rb.max.x >= p2.max.x
+                && rb.min.y <= p2.min.y
+                && rb.max.y >= p2.max.y,
+            "pad 2 {p2:?} outside the hull's box {rb:?}"
+        );
     }
 
     #[test]

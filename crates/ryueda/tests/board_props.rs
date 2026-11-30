@@ -1125,6 +1125,15 @@ fn routes_add_no_drc_error() {
                         .filter(|f| f.code != Code::NetOpen)
                         .collect();
                     assert!(added.is_empty(), "seed {seed} net {net}: {added:?}");
+                    // The certificate's checked state, kept as the write's
+                    // (review of 8.A), says what a rebuild from disk says.
+                    let disk = ryueda::project::Project::load(d.path()).unwrap();
+                    let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+                    assert_eq!(
+                        ryueda::board::live::said(&c),
+                        ryueda::board::live::said(&fresh),
+                        "seed {seed} net {net}: kept vs rebuilt"
+                    );
                 }
                 Err(e) => {
                     refused += 1;

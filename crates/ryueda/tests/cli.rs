@@ -5409,6 +5409,17 @@ fn board_route_from_the_cli() {
         "route_net_mismatch",
         1,
     );
+    // A start on the top routed on the bottom would connect nothing.
+    let off = p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "15,15", "--layer",
+            "bottom",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(off["details"]["param"], "layer", "{off}");
+    assert!(off["message"].as_str().unwrap().contains("R1/2"), "{off}");
     let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
     assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
     let conn = format!("ratsnest:{v33}:0");
@@ -5473,7 +5484,34 @@ fn board_route_from_the_cli() {
             .unwrap()
             .is_empty()
     );
-    p.ok(&["board", "track", "delete", "main", "r1-0"]);
+    // The certified route is the write itself (its checked state kept):
+    // on disk, and undone as any write is.
+    for top in [&p.direct, &p.daemon] {
+        assert!(
+            top.join("board/boards/main/tracks/r1-0.json").is_file(),
+            "{}",
+            top.display()
+        );
+    }
+    // Undo is the daemon's; in process, the track is deleted instead.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, d) = p.run_in(
+        &p.direct,
+        "board",
+        &["board", "track", "delete", "main", "r1-0"],
+    );
+    assert_eq!(code, 0, "{d}");
+    for top in [&p.direct, &p.daemon] {
+        assert!(!top.join("board/boards/main/tracks/r1-0.json").exists());
+    }
+    assert_eq!(
+        p.ok(&["board", "ratsnest", "main", "--net", &v33])["connections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     // With arc corners: a path, at format 2.
     let a = p.ok(&[
         "board",

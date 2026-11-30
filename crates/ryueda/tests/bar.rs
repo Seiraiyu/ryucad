@@ -836,8 +836,16 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         c.shapes.pads.len(),
         c.shapes.tracks.len()
     );
-    assert!(
-        c.findings.is_empty(),
+    // Spec::bar()'s copper is all on the top: its one finding is the
+    // empty bottom layer (ryueda 8.A's board_layer_empty, a warning).
+    let found: Vec<(ryueda::error::Code, &str)> = c
+        .findings
+        .iter()
+        .map(|f| (f.code, f.refs[0].as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [(ryueda::error::Code::BoardLayerEmpty, "main:layer/bottom")],
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );

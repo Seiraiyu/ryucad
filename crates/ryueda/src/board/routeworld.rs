@@ -93,14 +93,30 @@ impl<'a> RouteWorld<'a> {
     fn claimed(&self, key: &Key) -> Option<String> {
         let items = &self.check.conn.built.layout.items;
         match key {
-            Key::PadDrill { occ, pad } => items.iter().find_map(|(k, it)| match k {
-                Key::Pad { occ: o, pad: p, .. } if o == occ && p == pad => it.net.clone(),
-                _ => None,
-            }),
-            Key::ViaDrill(id) => items.iter().find_map(|(k, it)| match k {
-                Key::Via(v, _) if v == id => it.net.clone(),
-                _ => None,
-            }),
+            // The pad's or the via's first layer, by the map's order: a
+            // lookup, not a scan of every item for each hole.
+            Key::PadDrill { occ, pad } => items
+                .range(
+                    Key::Pad {
+                        occ: occ.clone(),
+                        pad: pad.clone(),
+                        layer: 0,
+                    }..,
+                )
+                .next()
+                .and_then(|(k, it)| match k {
+                    Key::Pad { occ: o, pad: p, .. } if o == occ && p == pad => it.net.clone(),
+                    _ => None,
+                }),
+            Key::ViaDrill(id) => {
+                items
+                    .range(Key::Via(id.clone(), 0)..)
+                    .next()
+                    .and_then(|(k, it)| match k {
+                        Key::Via(v, _) if v == id => it.net.clone(),
+                        _ => None,
+                    })
+            }
             k => items.get(k).and_then(|it| it.net.clone()),
         }
     }

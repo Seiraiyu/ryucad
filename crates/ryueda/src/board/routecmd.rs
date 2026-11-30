@@ -369,6 +369,18 @@ pub fn route(
             },
         },
     };
+    // A start on copper the route's layer doesn't reach connects
+    // nothing: refused, as an end off the last layer is.
+    if !from.layers.is_empty() && !from.layers.contains(&layer) {
+        return Err(invalid(
+            format!(
+                "the route starts on {} but {} isn't on it; give --layer as one it is on",
+                CopperLayer::at(layer, n).short(),
+                from.text
+            ),
+            "layer",
+        ));
+    }
     // The steps.
     let mut steps = Vec::new();
     let mut spans = Vec::new();
@@ -488,7 +500,10 @@ pub fn route(
         Some(v) => super::route::positive(v, unit, "radius")?,
         None => 3 * width,
     };
+    let world_stage = crate::profile::stage("route.world");
     let world = RouteWorld::new(&check);
+    drop(world_stage);
+    let route_stage = crate::profile::stage("route.route");
     let rnet = world.net_or_new(&net);
     let routed = ryu_route::route::route(
         &Ask {
@@ -511,6 +526,7 @@ pub fn route(
         &world,
     )
     .map_err(|r| refusal(&world, r))?;
+    drop(route_stage);
     drop(world);
     // The files.
     let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
@@ -597,7 +613,9 @@ pub fn route(
     if !was_dry {
         session.begin_dry();
     }
-    let judged = commit(session, &what, w.clone()).and_then(|()| session.board_check(&id));
+    let certify = crate::profile::stage("route.certify");
+    let judged = commit(session, &what, w).and_then(|()| session.board_check(&id));
+    drop(certify);
     let violations: Vec<super::drc::Finding> = match &judged {
         Ok(after) => {
             let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
@@ -611,7 +629,9 @@ pub fn route(
         }
         Err(_) => Vec::new(),
     };
-    if !was_dry {
+    // Refused: the session as it was. Certified: the dry run is the write
+    // (below), its checked state kept rather than built again.
+    if !was_dry && (judged.is_err() || !violations.is_empty()) {
         session.end_dry();
     }
     judged?;
@@ -634,7 +654,8 @@ pub fn route(
         ));
     }
     if !was_dry {
-        commit(session, &what, w)?;
+        let _s = crate::profile::stage("route.commit");
+        crate::write::keep(session)?;
     }
     Ok(answer(
         session,
