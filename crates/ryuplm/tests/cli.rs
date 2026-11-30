@@ -698,13 +698,13 @@ fn imports_from_the_cli() {
         2,
     );
     assert_eq!(p.files(&p.direct), p.files(&p.daemon));
-    // A quantity column alone: a BOM with no parent, level or root. The
+    // A quantity column alone, and an MPN with no manufacturer: the
     // proposal says what to finish, and refuses to be saved unfinished.
     for top in [&p.direct, &p.daemon] {
         fs::write(top.join("p/bom.csv"), "MPN,Qty\nX-1,2\n").unwrap();
     }
     let g = p.ok(&["import", "guess", "bom.csv"]);
-    assert_eq!(g["todo"].as_array().unwrap().len(), 1);
+    assert_eq!(g["todo"].as_array().unwrap().len(), 2, "{g}");
     p.fails(
         &["import", "guess", "bom.csv", "--save", "bom"],
         "invalid_param",
@@ -1560,4 +1560,331 @@ fn an_eco_starts_from_a_request() {
     );
     // Without a request a title is still needed.
     p.fails(&["eco", "create", "--next"], "usage", 2);
+}
+
+/// `ryuplm ARGS --help` as one line of words, however clap wraps it.
+fn help(args: &[&str]) -> String {
+    let out = Command::cargo_bin("ryuplm")
+        .unwrap()
+        .args(args)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "ryuplm {args:?} --help");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// #1166: an item counted in metres with no amount is a warning in
+/// `check`, before a release refuses it; setting the amount clears it.
+#[test]
+fn check_warns_of_an_amount_a_release_needs() {
+    let p = Pair::project();
+    let id = p.ok(&["item", "create", "W-1", "--unit", "m"])["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let c = p.ok(&["check"]);
+    assert_eq!(
+        (&c["errors"], &c["warnings"]),
+        (&json!(0), &json!(1)),
+        "{c}"
+    );
+    let f = &c["faults"][0];
+    assert_eq!(
+        (&f["code"], &f["severity"], &f["details"]["item"]),
+        (&json!("bom_amount_missing"), &json!("warning"), &json!(id)),
+        "{c}"
+    );
+    // An item counted each needs none.
+    p.ok(&["item", "create", "S-1"]);
+    p.ok(&["item", "edit", "W-1", "--property", "amount=600 mm"]);
+    assert_eq!(p.ok(&["check"])["warnings"], 0);
+}
+
+/// #1193: JSON-valued flags read @FILE (relative to where ryuplm runs)
+/// and stdin (`-`), so no shell's quoting matters. A file in UTF-8 with its BOM,
+/// or in UTF-16LE (what Windows PowerShell 5.1's `>` writes), reads the
+/// same.
+#[test]
+fn json_flags_take_a_file_or_stdin() {
+    let p = Pair::project();
+    let utf16 = |s: &str| -> Vec<u8> {
+        let mut b = vec![0xFF, 0xFE];
+        for u in s.encode_utf16() {
+            b.extend(u.to_le_bytes());
+        }
+        b
+    };
+    let aml = r#"[{"manufacturer": "Mean Well", "mpn": "LRS-50-24", "status": "active", "preferred": true}]"#;
+    for top in [&p.direct, &p.daemon] {
+        fs::write(
+            top.join("aml.json"),
+            [&[0xEF, 0xBB, 0xBF][..], aml.as_bytes()].concat(),
+        )
+        .unwrap();
+        fs::write(top.join("decl.json"), utf16(r#"{"type": "string"}"#)).unwrap();
+        fs::write(top.join("finish.json"), "\"anodized black\"\n").unwrap();
+    }
+    p.ok(&[
+        "settings",
+        "edit",
+        "--property",
+        "finish",
+        "--declaration",
+        "@../decl.json",
+    ]);
+    let made = p.ok(&[
+        "item",
+        "create",
+        "Q-1",
+        "--aml",
+        "@../aml.json",
+        "--property",
+        "finish=@../finish.json",
+    ]);
+    assert_eq!(
+        made["item"]["aml"][0]["manufacturer"], "Mean Well",
+        "{made}"
+    );
+    assert_eq!(
+        made["item"]["properties"]["finish"], "anodized black",
+        "{made}"
+    );
+    // From stdin, in process and through the daemon alike.
+    let piped = |top: &Path, args: &[&str], input: &str| {
+        let mut cmd = ryuplm(&p.run);
+        cmd.current_dir(top.join("p"))
+            .args(args)
+            .write_stdin(input.to_owned());
+        if top == p.direct {
+            cmd.env("RYUPLM_NO_DAEMON", "1");
+        }
+        parse(cmd.output().unwrap(), top)
+    };
+    let one = r#"[{"manufacturer": "Diodes Incorporated", "mpn": "BAT54", "status": "nrnd"}]"#;
+    let edit = ["item", "edit", "Q-1", "--aml", "-"];
+    let a = piped(&p.direct, &edit, one);
+    assert_eq!(a, piped(&p.daemon, &edit, one));
+    assert_eq!(
+        (a.0, &a.1["result"]["item"]["aml"][0]["manufacturer"]),
+        (0, &json!("Diodes Incorporated")),
+        "{}",
+        a.1
+    );
+    // One flag a command reads stdin.
+    let two = piped(
+        &p.direct,
+        &[
+            "item",
+            "edit",
+            "Q-1",
+            "--aml",
+            "-",
+            "--property",
+            "finish=-",
+        ],
+        one,
+    );
+    assert_eq!(
+        (two.0, &two.1["error"]["code"]),
+        (2, &json!("usage")),
+        "{}",
+        two.1
+    );
+    // A file that isn't there names itself.
+    let e = p.fails(&["item", "edit", "Q-1", "--aml", "@../nope.json"], "io", 4);
+    assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+    // The help says so.
+    for (args, flag) in [
+        (&["item", "create"][..], "--aml"),
+        (&["settings", "edit"][..], "--declaration"),
+    ] {
+        let h = help(args);
+        assert!(h.contains("@FILE") && h.contains("stdin"), "{flag}: {h}");
+    }
+}
+
+/// #1165: undo never takes back an official release record (committed on
+/// the release branch, tagged by sync); one deleted by hand fails
+/// `release check` and `check`.
+#[test]
+fn an_official_release_record_is_never_undone() {
+    let p = Pair::project();
+    let root = p.daemon.join("p");
+    git(&root, &["init", "-q", "-b", "main"]);
+    let run = |args: &[&str]| {
+        let (code, v) = p.run_in(&p.daemon, args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    let id = run(&["item", "create", "P-1", "--name", "part"])["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "items"]);
+    // Committed on main, the record is official at once.
+    run(&["release", "propose", "P-1"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "release"]);
+    let synced = run(&["release", "sync"]);
+    assert_eq!(synced["created"].as_array().unwrap().len(), 1, "{synced}");
+    let path = format!("releases/{id}/A.json");
+    let record = root.join(&path);
+    let (code, v) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("undo_released")),
+        "{v}"
+    );
+    assert_eq!(v["error"]["details"]["files"], json!([path]), "{v}");
+    assert!(record.is_file(), "the official record stays");
+    assert_eq!(run(&["item", "show", "P-1"])["state"]["state"], "released");
+    // Deleted by hand, both checks fail.
+    fs::remove_file(&record).unwrap();
+    let (code, v) = p.run_in(&p.daemon, &["release", "check"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("check_failed")),
+        "{v}"
+    );
+    let f = &v["error"]["details"]["findings"][0];
+    assert_eq!(
+        (
+            f["code"].clone(),
+            f["details"]["deleted"].clone(),
+            f["details"]["working"].clone(),
+            f["details"]["path"].clone()
+        ),
+        (
+            json!("release_modified"),
+            json!(true),
+            json!(true),
+            json!(path)
+        ),
+        "{v}"
+    );
+    let (code, v) = p.run_in(&p.daemon, &["check"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("check_failed")),
+        "{v}"
+    );
+    assert_eq!(
+        v["error"]["details"]["report"]["release"][0]["code"], "release_modified",
+        "{v}"
+    );
+}
+
+/// #1080: what the help says each flag takes.
+#[test]
+fn the_help_says_what_each_flag_takes() {
+    let settings = help(&["settings", "edit"]);
+    for want in [
+        "regular expression",
+        "{seq:N}",
+        "MECH-{seq:5}",
+        "--scheme-class",
+    ] {
+        assert!(settings.contains(want), "{want}: {settings}");
+    }
+    let edit = help(&["bom", "edit"]);
+    assert!(edit.contains("not its find number"), "{edit}");
+    let propose = help(&["release", "propose"]);
+    assert!(propose.contains("BOM children"), "{propose}");
+    let release = help(&["release"]);
+    for want in ["release branch", "sync"] {
+        assert!(release.contains(want), "{want}: {release}");
+    }
+    assert!(help(&["history"]).contains("oldest first"));
+    let import = help(&["import", "run"]);
+    assert!(import.contains("imports/<NAME>.json"), "{import}");
+}
+
+/// #1166: the AML's shape, amount and a mapping's class rules are in the
+/// help an agent reads.
+#[test]
+fn the_help_gives_the_amls_shape_amount_and_class_rules() {
+    for cmd in ["create", "edit"] {
+        let h = help(&["item", cmd]);
+        for want in [
+            "\"manufacturer\"",
+            "\"mpn\"",
+            "\"status\"",
+            "active, nrnd, obsolete or unknown",
+            "\"preferred\": true",
+            "alternates",
+            "amount",
+            "600 mm",
+        ] {
+            assert!(h.contains(want), "item {cmd}: {want}: {h}");
+        }
+    }
+    let import = help(&["import"]);
+    for want in ["\"when\"", "\"class\"", "first rule"] {
+        assert!(import.contains(want), "{want}: {import}");
+    }
+}
+
+/// #1082: `ryuplm config` reads and writes this machine's preferences, no
+/// catalogue needed; pdm.dependents' folders are made absolute.
+#[test]
+fn config_gets_and_sets_a_preference() {
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path().canonicalize().unwrap();
+    fs::create_dir(top.join("boards")).unwrap();
+    let run = top.join("run");
+    let config = |args: &[&str]| {
+        parse(
+            ryuplm(&run)
+                .current_dir(&top)
+                .arg("config")
+                .args(args)
+                .output()
+                .unwrap(),
+            &top,
+        )
+    };
+    let (code, v) = config(&["get", "pdm.dependents"]);
+    assert_eq!(
+        (code, &v["result"]["value"], &v["result"]["default"]),
+        (0, &json!([]), &json!(true)),
+        "{v}"
+    );
+    let (code, v) = config(&["set", "pdm.dependents", r#"["boards"]"#]);
+    assert_eq!(code, 0, "{v}");
+    let set = v["result"]["value"][0].as_str().unwrap().replace('\\', "/");
+    assert_eq!(set, "<root>/boards", "{v}");
+    let file = fs::read_to_string(top.join("config/preferences.json")).unwrap();
+    assert!(file.contains("\"pdm.dependents\""), "{file}");
+    let (_, v) = config(&["get"]);
+    let keys: Vec<&str> = v["result"]["preferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ryuplm::PREFERENCE_KEYS, "{v}");
+    let (code, v) = config(&["set", "daemon.poll_ms", "5"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("invalid_setting")),
+        "{v}"
+    );
+    let (code, v) = config(&["get", "no.such"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("unknown_setting")),
+        "{v}"
+    );
+    // Set to its default, it is removed.
+    assert_eq!(config(&["set", "pdm.dependents", "[]"]).0, 0);
+    assert_eq!(
+        config(&["get", "pdm.dependents"]).1["result"]["default"],
+        true
+    );
 }

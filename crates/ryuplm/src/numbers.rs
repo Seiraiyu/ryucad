@@ -25,33 +25,32 @@ pub fn unschemed(cat: &Catalogue, config: &Config) -> Vec<Error> {
     if !config.schemes.iter().any(|s| s.kind == SchemeKind::Item) {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    for (id, item) in &cat.items {
+    crate::judge::per_item(cat, |id, item| {
         let class = item.class.as_deref();
         let schemes: Vec<&NumberScheme> = config
             .schemes
             .iter()
             .filter(|s| applies(s, class))
             .collect();
-        if !schemes.iter().any(|s| s.pattern.matches(&item.number)) {
-            let names: Vec<&str> = schemes.iter().map(|s| s.name.as_str()).collect();
-            out.push(
-                Error::new(
-                    Code::PartNumberUnschemed,
-                    format!(
-                        "item {id}: number {:?} matches no numbering scheme ({})",
-                        item.number,
-                        names.join(", ")
-                    ),
-                )
-                .with("item", id)
-                .with("pointer", "/number")
-                .with("value", &item.number)
-                .with("schemes", &names),
-            );
+        if schemes.iter().any(|s| s.pattern.matches(&item.number)) {
+            return Vec::new();
         }
-    }
-    out
+        let names: Vec<&str> = schemes.iter().map(|s| s.name.as_str()).collect();
+        vec![
+            Error::new(
+                Code::PartNumberUnschemed,
+                format!(
+                    "item {id}: number {:?} matches no numbering scheme ({})",
+                    item.number,
+                    names.join(", ")
+                ),
+            )
+            .with("item", id)
+            .with("pointer", "/number")
+            .with("value", &item.number)
+            .with("schemes", &names),
+        ]
+    })
 }
 
 /// The item scheme `name` names, or the one `class` takes, or the only one.

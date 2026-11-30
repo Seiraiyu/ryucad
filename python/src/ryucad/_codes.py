@@ -445,6 +445,7 @@ class Code(str, Enum):
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
+    BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
     IMPORT_MISSING = "import_missing"
     IMPORT_MAPPING_INVALID = "import_mapping_invalid"
@@ -488,6 +489,7 @@ class Code(str, Enum):
     ECO_ATTESTATION_UNKNOWN = "eco_attestation_unknown"
     REVIEW_ECO_NOT_AUTHOR = "review_eco_not_author"
     REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
+    UNDO_RELEASED = "undo_released"
     REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
 
 
@@ -927,6 +929,7 @@ EXIT: dict[Code, int] = {
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
+    Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,
     Code.IMPORT_MISSING: 1,
     Code.IMPORT_MAPPING_INVALID: 1,
@@ -970,5 +973,6 @@ EXIT: dict[Code, int] = {
     Code.ECO_ATTESTATION_UNKNOWN: 1,
     Code.REVIEW_ECO_NOT_AUTHOR: 1,
     Code.REVIEW_SELF_NOT_ALLOWED: 1,
+    Code.UNDO_RELEASED: 1,
     Code.REQUEST_TEMPLATE_DIFFERS: 1,
 }

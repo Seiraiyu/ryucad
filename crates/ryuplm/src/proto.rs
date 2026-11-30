@@ -478,6 +478,7 @@ pub enum Request {
     #[serde(rename = "bom.get")]
     BomGet {
         item: String,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -499,6 +500,7 @@ pub enum Request {
     BomDiff {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<String>,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -551,6 +553,10 @@ pub enum Request {
         /// JSON and XML: where the records are, instead of the proposal.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         records: Option<String>,
+        /// CSV and XLSX: the row the column names are on (from 1), instead
+        /// of the guess.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        header_row: Option<u64>,
         /// Save the proposal as `imports/<save>.json`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         save: Option<String>,
@@ -744,6 +750,7 @@ pub enum Request {
     Resolve {
         /// `item/<id>` or `item/<id>/line/<line>`.
         refs: Vec<String>,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -1082,6 +1089,7 @@ mod tests {
                 delimiter: Some(";".into()),
                 encoding: None,
                 records: None,
+                header_row: Some(2),
                 save: Some("erp".into()),
             },
             Request::ImportCheck {
