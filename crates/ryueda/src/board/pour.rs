@@ -11,7 +11,7 @@ use crate::fault::Fault;
 use crate::footprint::ZoneConnect;
 use crate::id::Id;
 use rayon::prelude::*;
-use ryu_board::geom::{Rect, Region};
+use ryu_board::geom::{Point, Rect, Region};
 use ryu_board::model::Polarity;
 use ryu_board::shape::Shape;
 use ryu_copper::fill::{self, Ask, BOUND, ThermalPad};
@@ -343,6 +343,7 @@ fn fill_one(
     done: &[&PourInfo],
     prev: Option<&PourInfo>,
     shared: &std::sync::Mutex<Grown>,
+    crop: bool,
 ) -> PourInfo {
     let made: std::sync::Mutex<Grown> = Default::default();
     // This pour's last fill's, else any pour's of this fill (ryueda 8.B:
@@ -439,6 +440,27 @@ fn fill_one(
     if !cut.is_empty() {
         area = poly::difference(&area, &fill::union_all(&cut));
     }
+    // With `crop` (ryueda 8.B), copper whose box, grown as its obstacle
+    // would be, doesn't meet the area's box is left out: its obstacle
+    // can't cut the fill, and growing it was most of a small pour's
+    // work. The order (`fill_in_order`) keeps everything, as the
+    // reference the waves are checked against.
+    let area_box = area.bounds();
+    let reaches = |b: Option<Rect>, by: i64| -> bool {
+        if !crop {
+            return true;
+        }
+        match (area_box, b) {
+            (Some(a), Some(b)) => {
+                b.min.x - by <= a.max.x
+                    && b.max.x + by >= a.min.x
+                    && b.min.y - by <= a.max.y
+                    && b.max.y + by >= a.min.y
+            }
+            (None, _) => false,
+            (_, None) => true,
+        }
+    };
     // The obstacles, the spokes' obstacles, the thermals and the net's own copper.
     let mut obstacles = Vec::new();
     let mut blocked = Vec::new();
@@ -514,6 +536,13 @@ fn fill_one(
     }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
+    others.retain(|(shape, their)| {
+        let need = rules
+            .pair_clearance(&[net], &their.iter().copied().collect::<Vec<_>>())
+            .value
+            .max(r.clearance.value);
+        reaches(shape.bounds(), reach(need) + 1)
+    });
     let grown: Vec<std::sync::Arc<Polygons>> = others
         .par_iter()
         .map(|(shape, their)| other(shape, *their))
@@ -543,6 +572,19 @@ fn fill_one(
             .hole_clearance(Some(net))
             .map_or(0, |x| x.value)
             .max(preset.hole_clearance(kind, inner));
+        let hb = match h.shape {
+            ryu_copper::layout::HoleShape::Round { at, d } => Some(Rect::new(
+                Point::new(at.x - d, at.y - d),
+                Point::new(at.x + d, at.y + d),
+            )),
+            ryu_copper::layout::HoleShape::Slot { a, b, d } => Some(Rect::new(
+                Point::new(a.x.min(b.x) - d, a.y.min(b.y) - d),
+                Point::new(a.x.max(b.x) + d, a.y.max(b.y) + d),
+            )),
+        };
+        if !reaches(hb, reach(rule) + 1) {
+            continue;
+        }
         obstacles.push(grow(GrowRef::Hole(h.shape, reach(rule))));
     }
     drop(holes_stage);
@@ -698,7 +740,9 @@ pub fn fill_all(
                     .map(|&i| done[i].as_ref().expect("an earlier wave"))
                     .collect();
                 let old = prev.iter().find(|x| &x.id == id && x.layer == l);
-                fill_one(id, p, l, s, rules, preset, &outline, &before, old, &shared)
+                fill_one(
+                    id, p, l, s, rules, preset, &outline, &before, old, &shared, true,
+                )
             })
             .collect();
         for (j, f) in now.into_iter().zip(filled) {
@@ -727,7 +771,9 @@ pub fn fill_in_order(
     for &(l, id, p) in &list {
         let before: Vec<&PourInfo> = out.iter().filter(|x| x.layer == l).collect();
         let old = prev.iter().find(|x| &x.id == id && x.layer == l);
-        let f = fill_one(id, p, l, s, rules, preset, &outline, &before, old, &shared);
+        let f = fill_one(
+            id, p, l, s, rules, preset, &outline, &before, old, &shared, false,
+        );
         out.push(f);
     }
     out
