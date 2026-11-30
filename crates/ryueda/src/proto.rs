@@ -2286,6 +2286,19 @@ impl Request {
                 *brief = short;
                 Ok(())
             }
+            // Requests with a --dry-run of their own: the global flag is
+            // the same clap argument, so theirs is set already.
+            Request::LibUpdate { .. }
+            | Request::ReleasePropose { .. }
+            | Request::ImportKicad { .. }
+            | Request::LintConfigure { .. }
+            | Request::Layout { .. }
+            | Request::LayoutPlace { .. }
+            | Request::Annotate { .. }
+                if !short =>
+            {
+                Ok(())
+            }
             Request::BoardDrc { brief, .. } if !dry => {
                 *brief = short;
                 Ok(())
