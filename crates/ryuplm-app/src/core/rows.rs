@@ -224,6 +224,7 @@ impl Rows {
             ("state", &a.filter.state),
             ("faults", &a.filter.faults),
             ("source", &a.filter.source),
+            ("compliance", &a.filter.compliance),
             ("sort", &a.filter.sort),
         ] {
             if let Some(v) = v.as_ref().filter(|v| !v.is_empty()) {
@@ -321,6 +322,7 @@ mod tests {
                 faults: Some("errors".into()),
                 sort: Some("number".into()),
                 source: Some("erp".into()),
+                compliance: Some("rohs:compliant".into()),
                 text: None,
             },
             revision: None,
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(
             p,
             json!({"class": "fastener", "state": "released", "faults": "errors",
-                   "source": "erp", "sort": "number", "offset": 0, "limit": 230})
+                   "source": "erp", "compliance": "rohs:compliant", "sort": "number", "offset": 0, "limit": 230})
         );
         assert!(ryuplm::proto::Request::from_rpc("item.list", Some(p)).is_ok());
     }
