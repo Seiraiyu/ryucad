@@ -741,6 +741,21 @@ impl Mapping {
                 ));
             }
         }
+        if let Some(h) = &history {
+            for (k, f) in [
+                ("date", &h.date),
+                ("state", &h.state),
+                ("change", &h.change),
+                ("author", &h.author),
+            ] {
+                if f.as_ref().is_some_and(|f| f.substance.is_some()) {
+                    return Err(invalid(
+                        &format!("/history/{k}/substance"),
+                        "substance is for a substances target",
+                    ));
+                }
+            }
+        }
         let newer = fields.iter().any(|(t, f)| needs_3(t, f))
             || history.as_ref().is_some_and(|h| {
                 [&h.date, &h.state, &h.change, &h.author]
@@ -1094,6 +1109,17 @@ pub(crate) mod tests {
             Mapping::from_json("erp", &erp()).unwrap().to_json(),
             erp(),
             "still format 1"
+        );
+    }
+
+    #[test]
+    fn a_history_field_takes_no_substance() {
+        let mut h = hist();
+        h["format"] = json!(3);
+        h["history"]["author"] = json!({"from": "By", "substance": "name"});
+        assert_eq!(
+            Mapping::from_json("h", &h).unwrap_err().details["pointer"],
+            "/history/author/substance"
         );
     }
 
