@@ -275,6 +275,26 @@ pub struct Copper<K> {
     marks: Option<Vec<Rect>>,
 }
 
+impl<K: Clone> Clone for Copper<K> {
+    /// A copy whose edits leave this one as it is (ryueda 8.A's dry runs).
+    fn clone(&self) -> Copper<K> {
+        Copper {
+            layers: self.layers.clone(),
+            opts: self.opts,
+            entries: self.entries.clone(),
+            bodies: self.bodies.clone(),
+            negs: self.negs.clone(),
+            holes: self.holes.clone(),
+            drills: self.drills.clone(),
+            hard: self.hard.clone(),
+            graph: self.graph.clone(),
+            uncertain: self.uncertain.clone(),
+            resolves: AtomicU64::new(self.resolves.load(std::sync::atomic::Ordering::Relaxed)),
+            marks: self.marks.clone(),
+        }
+    }
+}
+
 /// Notes a body's box, grown by its bound, while `marks` is set.
 fn note<K: Ord + Hash + Clone + Send + Sync>(
     marks: &mut Option<Vec<Rect>>,

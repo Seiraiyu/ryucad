@@ -21,6 +21,7 @@ pub struct Changed {
 }
 
 /// A board's copper, connected and compared.
+#[derive(Clone)]
 pub struct Connectivity {
     pub built: Built,
     pub copper: Copper<Key>,

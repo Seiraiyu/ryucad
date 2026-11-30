@@ -1109,6 +1109,19 @@ pub struct Dirty {
     pub judged: std::sync::atomic::AtomicUsize,
 }
 
+impl Clone for Dirty {
+    fn clone(&self) -> Dirty {
+        Dirty {
+            keys: self.keys.clone(),
+            objs: self.objs.clone(),
+            refs: self.refs.clone(),
+            judged: std::sync::atomic::AtomicUsize::new(
+                self.judged.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+        }
+    }
+}
+
 /// Which objects a rule judges.
 #[derive(Clone, Copy, Debug)]
 pub enum Scope<'a> {
@@ -1589,12 +1602,72 @@ pub fn delta(
         .filter(|f| !was.contains(&f.id))
         .collect();
     let removed: Vec<&String> = was.iter().filter(|i| !is.contains(i.as_str())).collect();
-    json!({
+    let v = json!({
         "added": added,
         "removed": removed,
         "errors": after.errors(),
         "warnings": after.warnings(),
-    })
+    });
+    // ryueda 8.A (#1170): counts and the first five, when asked.
+    if session.brief { brief(&v) } else { v }
+}
+
+/// A delta or report cut to counts by code and its first five findings
+/// added and removed (ryueda 8.A, #1170). A delta's `error` passes as it is.
+pub fn brief(full: &Value) -> Value {
+    if full.get("error").is_some() {
+        return full.clone();
+    }
+    let pick = |l: &Value| -> Value {
+        json!(
+            l.as_array()
+                .map(|a| a
+                    .iter()
+                    .take(5)
+                    .map(|f| json!({
+                        "id": f["id"], "code": f["code"], "refs": f["refs"], "message": f["message"],
+                    }))
+                    .collect::<Vec<_>>())
+                .unwrap_or_default()
+        )
+    };
+    let listed = if full.get("added").is_some() {
+        "added"
+    } else {
+        "findings"
+    };
+    let mut by_code = std::collections::BTreeMap::<String, u64>::new();
+    for f in full[listed].as_array().into_iter().flatten() {
+        *by_code
+            .entry(f["code"].as_str().unwrap_or("").to_owned())
+            .or_default() += 1;
+    }
+    let mut out =
+        json!({"by_code": by_code, "errors": full["errors"], "warnings": full["warnings"]});
+    if let Some(w) = full.get("waived") {
+        out["waived"] = w.clone();
+    }
+    let count = |k: &str| json!(full[k].as_array().map_or(0, Vec::len));
+    if listed == "added" {
+        out["added"] = pick(&full["added"]);
+        out["added_count"] = count("added");
+        out["removed"] = json!(
+            full["removed"]
+                .as_array()
+                .map(|a| a.iter().take(5).cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        );
+        out["removed_count"] = count("removed");
+    } else {
+        out["findings"] = pick(&full["findings"]);
+        out["findings_count"] = count("findings");
+        for k in ["board", "revision", "rules", "board_rules", "layer_rules"] {
+            if let Some(x) = full.get(k) {
+                out[k] = x.clone();
+            }
+        }
+    }
+    out
 }
 
 /// `check`'s `boards` section: each board's findings and counts, or why

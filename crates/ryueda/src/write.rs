@@ -126,6 +126,13 @@ pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<(
         return Err(refused(what, &added));
     }
     session.phase("write.prepare", t.elapsed());
+    // A dry run (ryueda 8.A): judged as a real write, then taken as the
+    // session's project without touching disk; the server restores it.
+    if session.is_dry() {
+        let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
+        session.preview(after, &written);
+        return Ok(());
+    }
     let t = std::time::Instant::now();
     let root = session.root().to_path_buf();
     let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
