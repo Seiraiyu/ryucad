@@ -216,7 +216,10 @@ pub fn route_pair<K: Clone + Ord>(
         if s.pts.len() < 2 {
             return Err(Refusal::Unsettled { at: s.pts[0] });
         }
-        let whole = 2 * w_at(s.layer) + g_at(s.layer);
+        // Walked 6 nm a side wider than the pair: each half's offset is
+        // rounded (up to 2 nm) and may grow by up to 4 nm for the gap, so
+        // its outer edge can't pass what the walk cleared.
+        let whole = 2 * w_at(s.layer) + g_at(s.layer) + 12;
         let cap = (length(&s.pts) * ask.detour_factor.max(1) as f64) as Nm + 1;
         let pts = match ask.mode {
             Mode::Shove => walk(
@@ -634,6 +637,70 @@ mod tests {
         );
         assert!(r.uncoupled[0] > 2_000_000, "{:?}", r.uncoupled);
         halves_apart(&r, 150_000);
+    }
+
+    /// The fuzzer's crash-17da6178: a pair on arcs between three pads.
+    #[test]
+    fn a_pair_on_arcs_stays_clear_of_pads() {
+        let pad = |key: u32, x: i64, y: i64| Item {
+            key,
+            net: Some(30),
+            layer: 0,
+            fixed: true,
+            blocks: crate::world::Blocks::All,
+            body: Body::stroke(P::new(x, y), P::new(x + 500_000, y), 600_000),
+        };
+        let w = Pads(vec![
+            pad(200, 8_900_000, 5_200_000),
+            pad(201, 3_200_000, 2_100_000),
+            pad(202, 12_200_000, 6_400_000),
+        ]);
+        let c = Flat(150_000);
+        let (wd, g) = (308_000, 354_000);
+        let half = (wd + g) / 2;
+        let a = PairAsk {
+            nets: [1, 40],
+            from: [
+                P::new(15_700_000, 1_100_000 + half),
+                P::new(15_700_000, 1_100_000 - half),
+            ],
+            to: [
+                P::new(1_100_000, 5_500_000 + half),
+                P::new(1_100_000, 5_500_000 - half),
+            ],
+            layer: 0,
+            steps: vec![],
+            corners: Corners::Arc,
+            posture: Posture::Straight,
+            radius: 3 * (wd + g),
+            width: vec![wd; 2],
+            gap: vec![g; 2],
+            via_diameter: 600_000,
+            via_pitch: 600_000 + g,
+            detour_factor: 3,
+            mode: Mode::Walkaround,
+            caps: Caps::DEFAULT,
+        };
+        if let Ok(r) = route_pair(&a, &w, &c) {
+            for (h, run) in r
+                .halves
+                .iter()
+                .enumerate()
+                .flat_map(|(h, x)| x.iter().map(move |r| (h, r)))
+            {
+                let body = stroke_body(&run.edges, run.width);
+                for p in &w.0 {
+                    let d = measure::distance(&body, &p.body);
+                    assert_eq!(
+                        measure::closer(&body, &p.body, 150_000),
+                        Verdict::No,
+                        "half {h} {:?} pad {}: {d:?}",
+                        run.pts,
+                        p.key
+                    );
+                }
+            }
+        }
     }
 
     #[test]
