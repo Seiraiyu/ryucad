@@ -640,6 +640,7 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             ui.label(format!("{} {} ({star}{})", a.manufacturer, a.mpn, a.status));
         }
         compliance_section(ui, w);
+        cost_section(ui, w, &c);
         ui.strong("Representations");
         if c.links.is_empty() {
             ui.weak("Not linked to a ryucad part or a ryueda design");
@@ -801,6 +802,54 @@ fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
     }
     if let Some(d) = open_doc {
         w.open_document(&d);
+    }
+}
+
+/// The open item's cost (design 1028): as recorded, its unit cost, and
+/// for an item with lines its BOM's rolled sum, recorded material only.
+fn cost_section(ui: &mut egui::Ui, w: &Window, c: &crate::core::lists::Card) {
+    let rolled = w
+        .bom_sum
+        .clone()
+        .filter(|_| w.bom.value.as_ref().is_some_and(|l| !l.is_empty()));
+    // Nothing priced, here or below: no section (a catalogue without costs
+    // looks as it did).
+    if c.cost.is_none() && !rolled.as_ref().is_some_and(|s| s.priced()) {
+        return;
+    }
+    ui.strong("Cost");
+    match (&c.cost, &c.unit_cost) {
+        (Some(line), Some(u)) => {
+            ui.label(format!("Recorded {line}"));
+            ui.label(format!("Unit cost {u}"));
+        }
+        (Some(line), None) => {
+            ui.label(format!("Recorded {line}"));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "No currency: `ryuplm check` says why",
+            );
+        }
+        (None, _) => {
+            ui.weak("No recorded cost");
+        }
+    }
+    if let Some(s) = rolled {
+        let approx = if s.rounded { "≈" } else { "" };
+        let sums: Vec<String> = s
+            .currencies
+            .iter()
+            .map(|(cur, x)| format!("{approx}{x} {cur}"))
+            .collect();
+        let sums = if sums.is_empty() {
+            "nothing priced".to_owned()
+        } else {
+            sums.join(", ")
+        };
+        ui.label(format!("Rolled, recorded material: {sums}"));
+        if s.no_cost > 0 {
+            ui.weak(format!("{} line(s) without a cost", s.no_cost));
+        }
     }
 }
 
