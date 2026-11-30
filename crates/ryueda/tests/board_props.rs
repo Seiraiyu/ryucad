@@ -1408,7 +1408,18 @@ fn parallel_pours_equal_sequential() {
                     ),
                     "seed {seed}, {threads} threads"
                 );
-                assert_eq!(g.islands_removed, w.islands_removed);
+                assert_eq!(
+                    (g.islands_removed, &g.uncertain),
+                    (w.islands_removed, &w.uncertain),
+                    "seed {seed}, {threads} threads"
+                );
+                // The error bound may be tighter (a pour no longer inherits
+                // a far pour's through a cut that met nothing): the owner's
+                // call whether "equal but the bound" stands (review of
+                // 8.B). `tiled` isn't compared: it holds the tiles' own
+                // bounds and hashes, which only a later fill of the same
+                // pour reads (tile reuse is always fill_all against
+                // fill_all), never an answer, a file or a golden.
                 assert!(g.polygons.bound <= w.polygons.bound);
             }
         }

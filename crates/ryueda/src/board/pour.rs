@@ -446,11 +446,8 @@ fn fill_one(
     // work. The order (`fill_in_order`) keeps everything, as the
     // reference the waves are checked against.
     let area_box = area.bounds();
-    let reaches = |b: Option<Rect>, by: i64| -> bool {
-        if !crop {
-            return true;
-        }
-        match (area_box, b) {
+    let meets = |a: Option<Rect>, b: Option<Rect>, by: i64| -> bool {
+        match (a, b) {
             (Some(a), Some(b)) => {
                 b.min.x - by <= a.max.x
                     && b.max.x + by >= a.min.x
@@ -461,6 +458,7 @@ fn fill_one(
             (_, None) => true,
         }
     };
+    let reaches = |b: Option<Rect>, by: i64| -> bool { !crop || meets(area_box, b, by) };
     // The obstacles, the spokes' obstacles, the thermals and the net's own copper.
     let mut obstacles = Vec::new();
     let mut blocked = Vec::new();
@@ -536,12 +534,31 @@ fn fill_one(
     }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
+    // A thermal pad's spokes reach `half + gap + max(spoke, min_width)`
+    // from its centre, past the area's edge for a pad on or beyond it,
+    // and are judged whole against other nets' copper (review of 8.B):
+    // the crop keeps whatever such a spoke can meet.
+    let spokes_box: Option<Rect> = thermals.iter().fold(None, |acc: Option<Rect>, th| {
+        let d = th.half[0].max(th.half[1]) + th.gap + th.spoke.max(r.min_width.value) + 1;
+        let b = Rect::new(
+            Point::new(th.at.x - d, th.at.y - d),
+            Point::new(th.at.x + d, th.at.y + d),
+        );
+        Some(match acc {
+            None => b,
+            Some(a) => Rect::new(
+                Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+                Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+            ),
+        })
+    });
     others.retain(|(shape, their)| {
         let need = rules
             .pair_clearance(&[net], &their.iter().copied().collect::<Vec<_>>())
             .value
             .max(r.clearance.value);
-        reaches(shape.bounds(), reach(need) + 1)
+        let (b, by) = (shape.bounds(), reach(need) + 1);
+        reaches(b, by) || (spokes_box.is_some() && meets(spokes_box, b, by))
     });
     let grown: Vec<std::sync::Arc<Polygons>> = others
         .par_iter()
@@ -796,10 +813,27 @@ fn warm(
     };
     let Some(a) = boundary else { return };
     let mut others: Vec<(&Shape, Option<&str>)> = Vec::new();
+    // As in `fill_one`: what the net's own pads' spokes can reach, a box
+    // round every one of them (a superset of the thermals it admits).
+    let mut spokes: Option<Rect> = None;
     for pd in s.pads.iter().filter(|pd| pd.on(l, n)) {
         if pd.net.as_deref() != Some(net) {
             others.push((&pd.copper, pd.net.as_deref()));
+            continue;
         }
+        let (gap, spoke) = pd.thermal.unwrap_or((r.gap.value, r.spoke.value));
+        let d = pd.size[0].max(pd.size[1]) / 2 + gap + spoke.max(r.min_width.value) + 1;
+        let b = Rect::new(
+            Point::new(pd.at.x - d, pd.at.y - d),
+            Point::new(pd.at.x + d, pd.at.y + d),
+        );
+        spokes = Some(match spokes {
+            None => b,
+            Some(x) => Rect::new(
+                Point::new(x.min.x.min(b.min.x), x.min.y.min(b.min.y)),
+                Point::new(x.max.x.max(b.max.x), x.max.y.max(b.max.y)),
+            ),
+        });
     }
     for t in s.tracks.iter().filter(|t| t.layer.index(n) == Some(l)) {
         if t.net != net {
@@ -818,11 +852,13 @@ fn warm(
             .max(r.clearance.value);
         let by = reach(need);
         let Some(b) = shape.bounds() else { return };
-        if b.min.x - by - 1 > a.max.x
-            || b.max.x + by + 1 < a.min.x
-            || b.min.y - by - 1 > a.max.y
-            || b.max.y + by + 1 < a.min.y
-        {
+        let apart = |a: Rect| {
+            b.min.x - by - 1 > a.max.x
+                || b.max.x + by + 1 < a.min.x
+                || b.min.y - by - 1 > a.max.y
+                || b.max.y + by + 1 < a.min.y
+        };
+        if apart(a) && spokes.is_none_or(apart) {
             return;
         }
         let key = GrowRef::Shape(shape, by);
@@ -971,6 +1007,8 @@ mod tests {
     /// places, islands, uncertain regions and thermals. Only the error
     /// bound may be tighter: a pour no longer inherits the bound of a
     /// higher pour it can't reach (its cut met nothing).
+    /// `tiled` isn't compared: it holds the tiles' bounds and hashes,
+    /// which only a later fill of the same pour reads.
     fn same_fill(got: &[PourInfo], want: &[PourInfo]) {
         assert_eq!(got.len(), want.len());
         for (g, w) in got.iter().zip(want) {
@@ -1013,6 +1051,43 @@ mod tests {
         // pa and pb reach their pads' nets; the gnd plane has no pad of
         // its net and drops its island.
         assert!(!got[0].regions.is_empty() && !got[1].regions.is_empty());
+    }
+
+    /// Review of 8.B: a thermal pad on or just past a pour's edge, with
+    /// another net's track beyond it that only a spoke reaches. The crop
+    /// keeps that track in the spokes' way, so the thermals are the
+    /// order's (the reviewer's case: pad at 9 mm, track at 9.2 mm).
+    #[test]
+    fn spokes_past_the_area_meet_the_copper_the_order_meets() {
+        let mut differ = Vec::new();
+        for i in 0..10 {
+            for j in 0..10 {
+                let pad_x = 9 * MM - i * 150 * UM;
+                let track_x = 9 * MM + j * 150 * UM;
+                let mut s = board(20 * MM, 10 * MM);
+                s.smd("r1", "1", (pad_x, 5 * MM), (MM, MM), Some("a"))
+                    .track(
+                        "t1",
+                        "b",
+                        CopperLayer::Top,
+                        150 * UM,
+                        &[(track_x, 2 * MM), (track_x, 8 * MM)],
+                    );
+                let pours = vec![(Id::parse("pa", "pour").unwrap(), boxed("a", MM, 0))];
+                let got = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+                let want = fill_in_order(&pours, &s, &rules(), &JLC_2L, &[]);
+                if got[0].thermals != want[0].thermals {
+                    differ.push((
+                        pad_x,
+                        track_x,
+                        got[0].thermals.clone(),
+                        want[0].thermals.clone(),
+                    ));
+                }
+                same_fill(&got, &want);
+            }
+        }
+        assert!(differ.is_empty(), "{differ:?}");
     }
 
     #[test]
