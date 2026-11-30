@@ -2005,8 +2005,9 @@ enum TrackCmd {
         path: Vec<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{net, layer, width?, path: [[x, y] | "R1/1", ...], id?}]; integers
-        /// are nanometres, strings lengths.
+        /// JSON: [{net, layer, width?, path: [[x, y] | "R1/1", ...] | {start, edges:
+        /// [{type: line, to} | {type: arc, mid, to}]}, id?}]: a path with arcs is
+        /// an object; integers are nanometres, strings lengths.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2024,11 +2025,17 @@ enum TrackCmd {
         width: Option<String>,
         #[arg(long, num_args = 2.., value_name = "P")]
         path: Vec<String>,
-        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...]}, for
-        /// points with a negative coordinate; integers are nanometres, strings
-        /// lengths.
+        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
+        /// edges: [{type: line, to} | {type: arc, mid, to}]}}, for points with a
+        /// negative coordinate or arcs; integers are nanometres, strings lengths.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path"])]
         ops: Option<String>,
+        /// Lock it: a shove never moves it.
+        #[arg(long, conflicts_with = "unlock")]
+        lock: bool,
+        /// Unlock it.
+        #[arg(long)]
+        unlock: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2068,6 +2075,19 @@ enum ViaCmd {
         /// nanometres, strings lengths.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id"])]
         ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Lock a via against shoves (--lock), or unlock it (--unlock).
+    Edit {
+        board: String,
+        via: String,
+        /// Lock it: a shove never moves it.
+        #[arg(long, conflicts_with = "unlock", required_unless_present = "unlock")]
+        lock: bool,
+        /// Unlock it.
+        #[arg(long)]
+        unlock: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2387,7 +2407,7 @@ type TrackEdit = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<Vec<serde_json::Value>>,
+    Option<serde_json::Value>,
 );
 
 fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
@@ -2410,8 +2430,8 @@ fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
     };
     let path = match o.get("path") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Array(l)) => Some(l.clone()),
-        Some(_) => return Err(bad("path is a list of points")),
+        Some(v @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => Some(v.clone()),
+        Some(_) => return Err(bad("path is a list of points or a {start, edges} path")),
     };
     Ok((text("net")?, text("layer")?, text("width")?, path))
 }
@@ -4564,7 +4584,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, expect })) => match ops {
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
             Some(o) => {
                 let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
                 Request::BoardTrackEdit {
@@ -4574,6 +4594,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     layer,
                     width,
                     path,
+                    lock: lock_arg(*lock, *unlock),
                     expected_revision: expect.expect.clone(),
                 }
             }
@@ -4583,7 +4604,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 net: net.clone(),
                 layer: layer.clone(),
                 width: width.clone(),
-                path: if path.is_empty() { None } else { Some(path_arg(path)?) },
+                path: if path.is_empty() { None } else { Some(serde_json::Value::Array(path_arg(path)?)) },
+                lock: lock_arg(*lock, *unlock),
                 expected_revision: expect.expect.clone(),
             },
         },
@@ -4602,6 +4624,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to: to.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, expect })) => Request::BoardViaEdit {
+            board: board.clone(),
+            via: via.clone(),
+            lock: lock_arg(*lock, *unlock),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Via(ViaCmd::Delete { board, vias, expect })) => Request::BoardViaDelete {
@@ -5580,5 +5608,14 @@ mod tests {
             .join()
             .unwrap();
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+}
+
+/// `--lock` and `--unlock` as the request's `lock`.
+fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
+    match (lock, unlock) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
     }
 }

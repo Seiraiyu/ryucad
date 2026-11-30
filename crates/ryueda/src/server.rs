@@ -1445,6 +1445,7 @@ fn dispatch(
             layer,
             width,
             path,
+            lock,
             expected_revision,
         } => crate::board::route::track_edit(
             session,
@@ -1453,7 +1454,8 @@ fn dispatch(
             net.as_deref(),
             layer.as_deref(),
             width.as_deref(),
-            path.as_deref(),
+            path.as_ref(),
+            lock,
             expected_revision.as_deref(),
         ),
         Request::BoardTrackDelete {
@@ -1485,6 +1487,14 @@ fn dispatch(
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
             )
+        }
+        Request::BoardViaEdit {
+            board,
+            via,
+            lock,
+            expected_revision,
+        } => {
+            crate::board::route::via_edit(session, &board, &via, lock, expected_revision.as_deref())
         }
         Request::BoardViaDelete {
             board,

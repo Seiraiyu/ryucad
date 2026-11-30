@@ -864,7 +864,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        path: Option<Vec<Value>>,
+        path: Option<Value>,
+        /// Lock (true) or unlock (false) it against shoves (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -897,6 +900,16 @@ pub enum Request {
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A via locked against shoves, or unlocked (ryueda 8.A).
+    #[serde(rename = "board.via.edit")]
+    BoardViaEdit {
+        board: String,
+        via: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2047,6 +2060,7 @@ impl Request {
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
                 | Request::BoardViaAdd { .. }
+                | Request::BoardViaEdit { .. }
                 | Request::BoardViaDelete { .. }
                 | Request::BoardHoleAdd { .. }
                 | Request::BoardHoleDelete { .. }

@@ -238,6 +238,9 @@ pub struct Via {
     pub from: Option<CopperLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<CopperLayer>,
+    /// Never moved by a shove (ryueda 8.A).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 impl Via {

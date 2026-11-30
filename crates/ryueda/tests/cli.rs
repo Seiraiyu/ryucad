@@ -905,6 +905,7 @@ fn every_protocol_method_has_a_command() {
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
         ("board.via.add", &["board", "via", "add"]),
+        ("board.via.edit", &["board", "via", "edit"]),
         ("board.via.delete", &["board", "via", "delete"]),
         ("board.hole.add", &["board", "hole", "add"]),
         ("board.hole.delete", &["board", "hole", "delete"]),
@@ -5277,6 +5278,57 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
         "duplicate_id",
         1,
     );
+    // Locks (ryueda 8.A): written only when set, at format 2.
+    let read = |f: &str| -> Value {
+        serde_json::from_slice(&fs::read(p.direct.join("board/boards/main").join(f)).unwrap())
+            .unwrap()
+    };
+    let l = p.ok(&["board", "track", "edit", "main", "t1", "--lock"]);
+    assert_eq!(l["tracks"][0]["track"]["locked"], true);
+    assert_eq!(read("tracks/t1.json")["locked"], true);
+    assert_eq!(read("tracks/t1.json")["format"], 2);
+    p.ok(&["board", "track", "edit", "main", "t1", "--unlock"]);
+    assert!(read("tracks/t1.json").get("locked").is_none());
+    p.ok(&["board", "via", "edit", "main", "v1", "--lock"]);
+    assert_eq!(read("vias/v1.json")["locked"], true);
+    p.ok(&["board", "via", "edit", "main", "v1", "--unlock"]);
+    assert!(read("vias/v1.json").get("locked").is_none());
+    assert_eq!(read("vias/v1.json")["format"], 1);
+    // A path with an arc (ryueda 8.A), added and edited by --ops.
+    let arc = format!(
+        r#"[{{"net":"{v33}","layer":"top","id":"ta","path":{{"start":["1","5"],"edges":[{{"type":"line","to":["3","5"]}},{{"type":"arc","mid":["4","6"],"to":["5","5"]}}]}}}}]"#
+    );
+    let a = p.ok(&["board", "track", "add", "main", "--ops", &arc]);
+    assert_eq!(a["tracks"][0]["track"]["format"], 2);
+    assert_eq!(read("tracks/ta.json")["path"]["edges"][1]["type"], "arc");
+    assert!(read("tracks/ta.json").get("points").is_none());
+    p.ok(&[
+        "board",
+        "track",
+        "edit",
+        "main",
+        "ta",
+        "--ops",
+        r#"{"path":{"start":["1","5"],"edges":[{"type":"arc","mid":["2","6"],"to":["3","5"]}]}}"#,
+    ]);
+    assert_eq!(
+        read("tracks/ta.json")["path"]["edges"][0]["mid"],
+        serde_json::json!([2_000_000, 6_000_000])
+    );
+    p.fails(
+        &[
+            "board", "track", "edit", "main", "ta", "--ops",
+            r#"{"path":{"start":["1","5"],"edges":[{"type":"arc","mid":["2","5"],"to":["3","5"]}]}}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    p.ok(&[
+        "board", "track", "edit", "main", "ta", "--path", "1,5", "3,5",
+    ]);
+    assert!(read("tracks/ta.json").get("path").is_none());
+    assert_eq!(read("tracks/ta.json")["format"], 1);
+    p.ok(&["board", "track", "delete", "main", "ta"]);
     p.ok(&["board", "track", "delete", "main", "t1", "t3"]);
     p.fails(&["board", "track", "delete", "main", "t1"], "not_found", 1);
     p.ok(&["board", "via", "delete", "main", "v1"]);

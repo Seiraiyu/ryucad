@@ -190,21 +190,31 @@ pub fn track_add(
             None => rules.track_width_default(Some(net.as_str())).value,
             Some(v) => positive(v, unit, "width")?,
         };
-        let path = field(a, "path").and_then(Value::as_array).ok_or_else(|| {
-            invalid(
-                format!("track {i} needs a path of two or more points"),
-                "path",
-            )
-        })?;
-        let points = path
-            .iter()
-            .map(|v| point(v, unit, &id, shapes.as_deref(), b))
-            .collect::<Result<Vec<_>>>()?;
+        // A path with arcs is a contour object (ryueda 8.A).
+        let contour = match field(a, "path") {
+            Some(c @ Value::Object(_)) => Some(super::cmd::contour_from(c, unit)?),
+            _ => None,
+        };
+        let points = match &contour {
+            Some(_) => Vec::new(),
+            None => field(a, "path")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    invalid(
+                        format!("track {i} needs a path of two or more points"),
+                        "path",
+                    )
+                })?
+                .iter()
+                .map(|v| point(v, unit, &id, shapes.as_deref(), b))
+                .collect::<Result<Vec<_>>>()?,
+        };
         let tid = new_id(field(a, "id").and_then(Value::as_str), "track", |s| {
             taken.contains(s)
         })?;
         taken.insert(tid.to_string());
-        let t = Track::straight(net, layer, width, points);
+        let mut t = Track::straight(net, layer, width, points);
+        t.path = contour;
         w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
         made.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND)}));
     }
@@ -221,11 +231,14 @@ pub fn track_edit(
     net: Option<&str>,
     layer: Option<&str>,
     width: Option<&str>,
-    path: Option<&[Value]>,
+    path: Option<&Value>,
+    lock: Option<bool>,
     expected: Option<&str>,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
-    let refs = path.is_some_and(|l| l.iter().any(Value::is_string));
+    let refs = path
+        .and_then(Value::as_array)
+        .is_some_and(|l| l.iter().any(Value::is_string));
     let shapes = if refs {
         Some(session.board_shapes(&id)?)
     } else {
@@ -254,12 +267,28 @@ pub fn track_edit(
     if let Some(wd) = width {
         t.width_nm = positive(&json!(wd), unit, "width")?;
     }
-    if let Some(list) = path {
-        t.points = list
-            .iter()
-            .map(|v| point(v, unit, &id, shapes.as_deref(), b))
-            .collect::<Result<_>>()?;
-        t.path = None;
+    match path {
+        Some(Value::Array(list)) => {
+            t.points = list
+                .iter()
+                .map(|v| point(v, unit, &id, shapes.as_deref(), b))
+                .collect::<Result<_>>()?;
+            t.path = None;
+        }
+        Some(c @ Value::Object(_)) => {
+            t.path = Some(super::cmd::contour_from(c, unit)?);
+            t.points = Vec::new();
+        }
+        Some(_) => {
+            return Err(invalid(
+                "a path is a list of points or a {start, edges} path",
+                "path",
+            ));
+        }
+        None => {}
+    }
+    if let Some(l) = lock {
+        t.locked = l;
     }
     let mut w = Writes::default();
     w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
@@ -317,6 +346,36 @@ pub fn track_delete(
     expected: Option<&str>,
 ) -> Result<Value> {
     delete(session, board, TRACKS, "track", ids, expected)
+}
+
+/// `board via edit`: a via locked against shoves, or unlocked (ryueda 8.A).
+pub fn via_edit(
+    session: &mut Session,
+    board: &str,
+    via: &str,
+    lock: Option<bool>,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, before) = start(session, board, expected)?;
+    let b = &session.project().boards[&id];
+    let vid = Id::parse(via, "via")?;
+    let mut v = b
+        .vias
+        .get(&vid)
+        .ok_or_else(|| {
+            Error::new(Code::NotFound, format!("board {id} has no via {via}")).with("via", via)
+        })?
+        .item
+        .clone()?;
+    match lock {
+        Some(l) => v.locked = l,
+        None => return Err(invalid("give --lock or --unlock", "lock")),
+    }
+    let mut w = Writes::default();
+    w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
+    commit(session, &format!("board {id} via {vid}"), w)?;
+    let made = json!({"vias": [{"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}]});
+    Ok(answer(session, &id, made, before))
 }
 
 pub fn via_delete(
@@ -404,6 +463,7 @@ pub fn via_add(
             diameter_nm: diameter,
             from: end("from")?,
             to: end("to")?,
+            locked: false,
         };
         if v.span(n).is_none() {
             return Err(invalid("--from lies above --to", "from"));
