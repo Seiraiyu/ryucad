@@ -5517,6 +5517,59 @@ fn board_route_from_the_cli() {
     assert_eq!(v["vias"].as_array().unwrap().len(), 2, "{v}");
 }
 
+/// An empty copper layer (ryueda 8.A, #1173) is a `board_layer_empty`
+/// warning, and its file in the package's manifest says `empty: true`.
+#[test]
+fn an_empty_copper_layer_is_a_warning_and_marked_in_the_manifest() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--layers", "4", "--id",
+        "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    // The other parts are unplaced, errors: the report comes with check_failed.
+    let d = p.fails(&["board", "drc", "main"], "check_failed", 1)["details"]["report"].clone();
+    let mut empty: Vec<&str> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "board_layer_empty")
+        .map(|f| {
+            assert_eq!(f["severity"], "warning", "{f}");
+            assert_eq!(
+                f["refs"][0],
+                format!("main:layer/{}", f["details"]["layer"].as_str().unwrap())
+            );
+            f["details"]["layer"].as_str().unwrap()
+        })
+        .collect();
+    empty.sort();
+    assert_eq!(empty, ["bottom", "in1", "in2"], "{d}");
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    for top in [&p.direct, &p.daemon] {
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(top.join("board/fab/manifest.json")).unwrap())
+                .unwrap();
+        let mut marked: Vec<&str> = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["empty"] == true)
+            .map(|f| f["function"].as_str().unwrap())
+            .collect();
+        marked.sort();
+        assert_eq!(marked, ["copper-bottom", "copper-in1", "copper-in2"], "{m}");
+        assert!(
+            m["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f.get("empty").is_none_or(|e| e == true)),
+            "written only when true: {m}"
+        );
+    }
+}
+
 /// A dry run (ryueda 8.A, #1172) answers what the write answers, with
 /// `dry_run: true`, and writes nothing; undo then undoes the real write.
 #[test]
@@ -5589,10 +5642,12 @@ fn brief_answers_count_by_code_and_show_five() {
     let d = &b["drc"];
     let unplaced = d["by_code"]["board_unplaced"].as_u64().unwrap();
     assert!(unplaced >= 1, "{d}");
-    assert_eq!(d["added_count"].as_u64().unwrap(), unplaced, "{d}");
+    // And both copper layers empty (ryueda 8.A's board_layer_empty).
+    assert_eq!(d["by_code"]["board_layer_empty"], 2, "{d}");
+    assert_eq!(d["added_count"].as_u64().unwrap(), unplaced + 2, "{d}");
     assert_eq!(
         d["added"].as_array().unwrap().len() as u64,
-        unplaced.min(5),
+        (unplaced + 2).min(5),
         "{d}"
     );
     assert!(d["added"][0].get("details").is_none(), "{d}");
@@ -5652,16 +5707,16 @@ fn every_board_write_answers_what_it_did_to_drc() {
     ]);
     assert_eq!(
         c["drc"]["added"].as_array().unwrap().len(),
-        8,
-        "eight unplaced: {}",
+        10,
+        "eight unplaced, and both copper layers empty: {}",
         c["drc"]
     );
     assert_eq!(c["drc"]["removed"], json!([]));
     let r = p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     assert_eq!(
         r["drc"]["removed"].as_array().unwrap().len(),
-        1,
-        "R1 placed: {}",
+        2,
+        "R1 placed, and the top layer no longer empty: {}",
         r["drc"]
     );
     p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
@@ -5873,6 +5928,8 @@ fn the_breakout_board_is_clean_and_exports() {
         (&json!(0), &json!(0)),
         "{s}"
     );
+    // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
+    // and pads' discs), so no board_layer_empty.
     let d = p.ok(&["board", "drc", id]);
     assert_eq!(d["findings"], json!([]), "{d}");
     assert_eq!(d["incomplete"], false, "{d}");
@@ -6065,6 +6122,14 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
         for f in ["copper-in1.g2", "copper-in2.g3"] {
             assert!(dir.join(format!("{id}-{f}")).is_file(), "{f}");
         }
+        let empty: Vec<&Value> = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f.get("empty").is_some())
+            .map(|f| &f["function"])
+            .collect();
+        assert!(empty.is_empty(), "{m}");
     }
 }
 

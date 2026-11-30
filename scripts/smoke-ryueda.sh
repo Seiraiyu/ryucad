@@ -134,7 +134,10 @@ run board track add main --net rail:gnd --layer top --path R2/2 6.51,6 R3/2 --id
 run board status main
 has '"open":0' "every net is routed"
 run board drc main
-has '"findings":[]' "DRC finds nothing"
+# Nothing but the empty bottom layer's warning (ryueda 8.A): every part
+# and track is on the top.
+has '"errors":0' "DRC finds no error"
+has '"counts":{"board_layer_empty":1}' "DRC's only finding is the empty bottom layer"
 run board render main --out board.png
 [ -s board.png ] || { echo "FAIL board render wrote nothing" && exit 1; }
 run board export main --out fab
