@@ -5,19 +5,14 @@
 #[path = "support/board_gen.rs"]
 mod board_gen;
 #[path = "support/breakout.rs"]
-#[allow(dead_code)]
 mod breakout;
 #[path = "support/buck.rs"]
-#[allow(dead_code)]
 mod buck;
 #[path = "support/buck_board.rs"]
-#[allow(dead_code)]
 mod buck_board;
 #[path = "support/buck_parts.rs"]
-#[allow(dead_code)]
 mod buck_parts;
 #[path = "support/draw.rs"]
-#[allow(dead_code)]
 mod draw;
 
 use board_gen::{Fault, Spec};
