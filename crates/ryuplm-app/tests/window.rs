@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{agent, catalogue, cli, daemon, gpu, one_at_a_time, priced};
+use common::{agent, catalogue, cli, daemon, ecos, gpu, one_at_a_time, priced, released};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -354,26 +354,7 @@ fn a_document_opens_through_the_opener() {
         })
         .expect("a readable Git-stored document named by an item");
     #[cfg(unix)]
-    let said = {
-        use std::os::unix::fs::PermissionsExt;
-        let said = common::shared().join("opened");
-        let _ = std::fs::remove_file(&said);
-        let opener = common::shared().join("opener");
-        std::fs::write(
-            &opener,
-            // Written aside and renamed in, so a reader never sees it empty:
-            // `>` creates the file before echo fills it (#1227).
-            format!(
-                "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
-                said.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // SAFETY: one test at a time; the window reads it when it opens bytes.
-        unsafe { std::env::set_var("RYUPLM_OPENER", &opener) };
-        said
-    };
+    let said = common::fake_opener();
     let mut h = window(&root);
     frames(&mut h, |a| {
         a.opened().is_some_and(|w| w.rows.total.is_some())
@@ -807,4 +788,302 @@ fn the_item_tile_s_show_selects_an_unknown_child_and_open_waits_for_the_card() {
         !open.accesskit_node().is_disabled(),
         "its card is read: Open is enabled"
     );
+}
+
+/// Waits for the open window's ECO list, then its ECO tile's card.
+fn eco_opened(h: &mut Harness<'static, App>, id: &str) {
+    frames(h, |a| {
+        a.opened().is_some_and(|w| {
+            w.eco.as_deref() == Some(id) && w.eco_card.value.as_ref().is_some_and(|c| c.id == id)
+        })
+    });
+    h.step();
+    h.step();
+}
+
+#[test]
+fn the_ecos_tab_lists_and_opens_an_eco() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = ecos("ecos-tab", 200, 40);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "ecos");
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.ecos.value.as_ref())
+            .is_some_and(|e| e.len() == 40)
+    });
+    h.step();
+    // The Navigator's Implemented filters the tab.
+    let rows = h.state().opened().unwrap().ecos.value.clone().unwrap();
+    let implemented = rows.iter().filter(|r| r.state == "implemented").count();
+    assert!(
+        implemented > 0 && implemented < 40,
+        "some resolved: {implemented}"
+    );
+    h.get_by_label(&format!("Implemented ECOs ({implemented})"))
+        .click();
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.eco_group.as_deref() == Some("implemented"))
+    });
+    h.step();
+    // A row picked: the ECO opens, and an agent reads the pick and view.
+    let r = rows
+        .iter()
+        .find(|r| r.state == "implemented")
+        .unwrap()
+        .clone();
+    h.get_by_label(&format!(
+        "{} {} {} {}",
+        r.number, r.title, r.priority, r.state
+    ))
+    .click();
+    eco_opened(&mut h, &r.id);
+    assert!(ryu_app::shell::is_open(&h.state().tree, "eco"));
+    frames(&mut h, |_| {
+        agent(&root, "selection.get", json!({}))["selection"] == json!([format!("eco/{}", r.id)])
+    });
+    frames(&mut h, |_| {
+        agent(&root, "view.get", json!({}))["view"]["eco"] == json!(r.id)
+    });
+    // An affected item's Show opens it.
+    let e = h.state().opened().unwrap().eco_card.value.clone().unwrap();
+    let first = e
+        .affected
+        .iter()
+        .find(|x| x.reference().is_some())
+        .unwrap()
+        .clone();
+    h.get_by_label(&format!("Show {}", first.title())).click();
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.item.as_deref() == Some(first.part.as_str()))
+    });
+    // A parent's Show, when the impact names one in this catalogue.
+    frames(&mut h, |a| {
+        a.opened().and_then(|w| w.impact.value.as_ref()).is_some()
+    });
+    h.step();
+    let parent = h
+        .state()
+        .opened()
+        .unwrap()
+        .impact
+        .value
+        .clone()
+        .unwrap()
+        .into_iter()
+        .flat_map(|i| i.parents)
+        .next();
+    if let Some(p) = parent {
+        h.get_by_label(&format!("Show {}", p.number)).click();
+        frames(&mut h, |a| {
+            a.opened()
+                .is_some_and(|w| w.item.as_deref() == Some(p.item.as_str()))
+        });
+    }
+}
+
+#[test]
+fn an_agent_s_show_of_an_eco_is_adopted() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = ecos("eco-show", 200, 10);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    let first = agent(&root, "eco.list", json!({}))["ecos"][0].clone();
+    let (id, number) = (
+        first["id"].as_str().unwrap().to_owned(),
+        first["number"].as_str().unwrap().to_owned(),
+    );
+    let a = agent(&root, "view.show", json!({"ref": format!("eco/{number}")}));
+    assert_eq!(a["eco"], json!(id));
+    eco_opened(&mut h, &id);
+    let w = h.state().opened().unwrap();
+    assert_eq!(w.tab.as_deref(), Some("ecos"));
+    assert_eq!(w.selection, [format!("eco/{id}")]);
+    assert!(ryu_app::shell::is_open(&h.state().tree, "eco"));
+}
+
+#[test]
+fn an_uncovered_change_shows_its_item_and_the_item_s_history() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (root, one, two) = released("uncovered");
+    let mut h = window(&root);
+    loaded(&mut h, 2);
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "findings");
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.findings.value.as_ref())
+            .is_some_and(|f| f.iter().any(|f| f.code == "eco_uncovered"))
+    });
+    h.step();
+    let findings = h.state().opened().unwrap().findings.value.clone().unwrap();
+    let shown: Vec<_> = findings
+        .iter()
+        .filter(|f| f.reference().is_some())
+        .collect();
+    let k = shown
+        .iter()
+        .position(|f| f.code == "eco_uncovered")
+        .unwrap();
+    let want = shown[k].reference().unwrap();
+    h.query_all_by_label("Show").nth(k).unwrap().click();
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| {
+            w.selection == [want.clone()]
+                && Some(format!("item/{}", w.item.clone().unwrap_or_default()))
+                    == Some(want.clone())
+        })
+    });
+    // BRK-1's History: ECO-00001, implemented on the fixed day.
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.history.value.as_ref())
+            .is_some_and(|r| r.iter().any(|r| r.eco == one))
+    });
+    let row = h.state().opened().unwrap().history.value.clone().unwrap()[0].clone();
+    assert_eq!(
+        row.date.as_deref(),
+        Some("2026-01-01"),
+        "common::git's dates"
+    );
+    h.step();
+    h.get_by_label(&format!("Show {}", row.number)).click();
+    eco_opened(&mut h, &one);
+    // The open ECO covers BRK-2: the ECO tile says so.
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .open_eco(Some(two.clone()));
+    eco_opened(&mut h, &two);
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.coverage.value.as_ref())
+            .is_some_and(|c| c.covered_by(&two).any(|x| x.number == "BRK-2"))
+    });
+}
+
+#[test]
+fn an_eco_finding_s_show_opens_the_eco() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (root, _, two) = released("eco-finding");
+    // An override naming a row that didn't change: eco_row_unknown, about
+    // ECO-00002's entry for BRK-2.
+    cli(
+        &root,
+        &[
+            "eco",
+            "row",
+            &two,
+            "BRK-2",
+            "own:0000000000000",
+            "--stock",
+            "scrap",
+            "--wip",
+            "scrap",
+            "--field",
+            "use_as_is",
+        ],
+    );
+    let mut h = window(&root);
+    loaded(&mut h, 2);
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "findings");
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.findings.value.as_ref())
+            .is_some_and(|f| f.iter().any(|f| f.eco.as_deref() == Some(two.as_str())))
+    });
+    h.step();
+    let findings = h.state().opened().unwrap().findings.value.clone().unwrap();
+    let shown: Vec<_> = findings
+        .iter()
+        .filter(|f| f.reference().is_some())
+        .collect();
+    let k = shown
+        .iter()
+        .position(|f| f.eco.as_deref() == Some(two.as_str()))
+        .unwrap();
+    h.query_all_by_label("Show").nth(k).unwrap().click();
+    eco_opened(&mut h, &two);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_eco_s_supporting_document_opens() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = common::write("eco-docs", ryuplm::testing::documents("app", 300, 20));
+    // A Git-stored document whose bytes read, attached to a new ECO.
+    let doc = cli(&root, &["document", "list"])["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|d| {
+            let id = d["id"].as_str()?;
+            let s = cli(&root, &["document", "show", id]);
+            (s["document"]["storage"] == "git" && s["faults"].as_array()?.is_empty()).then(|| {
+                (
+                    id.to_owned(),
+                    s["document"]["number"].as_str().unwrap().to_owned(),
+                )
+            })
+        })
+        .expect("a readable Git-stored document");
+    let e = cli(
+        &root,
+        &[
+            "eco",
+            "create",
+            "--title",
+            "With a report",
+            "--number",
+            "ECO-00001",
+        ],
+    )["eco"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    cli(&root, &["eco", "attach", &e, &doc.0]);
+    let said = common::fake_opener();
+    let mut h = window(&root);
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| w.rows.total.is_some())
+    });
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .open_eco(Some(e.clone()));
+    eco_opened(&mut h, &e);
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.doc_cards.get(&doc.0))
+            .is_some_and(|g| g.value.is_some())
+    });
+    h.step();
+    h.get_by_label(&format!("Open {} (supporting)", doc.1))
+        .click();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !said.exists() {
+        h.step();
+        assert!(Instant::now() < end, "the opener never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

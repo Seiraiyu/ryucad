@@ -33,6 +33,11 @@ pub fn shared() -> &'static Path {
             std::env::set_var("RYUPLM_IDLE_TIMEOUT", "120");
             std::env::set_var("RYUPLM_ID_SEED", "app");
             std::env::set_var("RYUPLM_NO_DIALOG", "1");
+            // No login name reaches a participant, an activity entry or a
+            // snapshot (7.C's review).
+            for k in ["USER", "USERNAME", "LOGNAME"] {
+                std::env::remove_var(k);
+            }
         }
         // A repository of its own (ryueda-app's #920): this folder is
         // under the target directory, inside the clone the tests build
@@ -127,6 +132,106 @@ pub fn catalogue(name: &str, n: usize) -> PathBuf {
 /// catalogue: regulations, declarations, certificates and costs.
 pub fn priced(name: &str, n: usize) -> PathBuf {
     write(name, ryuplm::testing::compliance_costs("app", n).0)
+}
+
+/// `ryuplm::testing::ecos`' `n` items and `m` ECOs as a committed
+/// catalogue: on `main`, its release branch, so each ECO not resolved is
+/// implemented.
+pub fn ecos(name: &str, n: usize, m: usize) -> PathBuf {
+    write(name, ryuplm::testing::ecos("app", n, m).0)
+}
+
+/// A catalogue on `main` with `eco.required`, BRK-1 and BRK-2 released,
+/// and ECO-00001 implemented for BRK-1. Then, on branch `work`, BRK-1 is
+/// edited with no ECO (uncovered) and ECO-00002 covers an edit of BRK-2.
+/// Returns the root and the two ECOs' IDs.
+pub fn released(name: &str) -> (PathBuf, String, String) {
+    let root = shared().join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    cli(&root, &["init"]);
+    cli(&root, &["item", "create", "BRK-1", "--name", "Bracket"]);
+    cli(&root, &["item", "create", "BRK-2", "--name", "Brace"]);
+    cli(&root, &["settings", "edit", "--eco-required", "true"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "catalogue"]);
+    git(&root, &["checkout", "-q", "-b", "rel"]);
+    cli(&root, &["release", "propose", "BRK-1", "BRK-2"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "release A"]);
+    git(&root, &["checkout", "-q", "main"]);
+    git(&root, &["merge", "-q", "--no-ff", "rel", "-m", "merge rel"]);
+    let disp = [
+        "--stock",
+        "use_as_is",
+        "--wip",
+        "rework",
+        "--field",
+        "use_as_is",
+        "--effectivity",
+        "immediate",
+    ];
+    git(&root, &["checkout", "-q", "-b", "thicker"]);
+    let one = cli(
+        &root,
+        &["eco", "create", "--title", "Thicker bracket", "--next"],
+    )["eco"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut a = vec!["eco", "affect", one.as_str(), "BRK-1"];
+    a.extend(disp);
+    cli(&root, &a);
+    cli(&root, &["item", "edit", "BRK-1", "--description", "3 mm"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "thicker"]);
+    git(&root, &["checkout", "-q", "main"]);
+    git(
+        &root,
+        &["merge", "-q", "--no-ff", "thicker", "-m", "merge thicker"],
+    );
+    git(&root, &["checkout", "-q", "-b", "work"]);
+    cli(&root, &["item", "edit", "BRK-1", "--description", "4 mm"]);
+    cli(
+        &root,
+        &["item", "edit", "BRK-2", "--description", "brushed"],
+    );
+    let two = cli(
+        &root,
+        &["eco", "create", "--title", "Brushed brace", "--next"],
+    )["eco"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut a = vec!["eco", "affect", two.as_str(), "BRK-2"];
+    a.extend(disp);
+    cli(&root, &a);
+    (std::fs::canonicalize(root).unwrap(), one, two)
+}
+
+/// A fake opener (`RYUPLM_OPENER`) that writes the path it was given to
+/// the returned file: Unix only, as the opener test's.
+#[cfg(unix)]
+pub fn fake_opener() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let said = shared().join("opened");
+    let _ = std::fs::remove_file(&said);
+    let opener = shared().join("opener");
+    std::fs::write(
+        &opener,
+        // Written aside and renamed in, so a reader never sees it empty
+        // (#1227).
+        format!(
+            "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+            said.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: one test at a time; the window reads it when it opens bytes.
+    unsafe { std::env::set_var("RYUPLM_OPENER", &opener) };
+    said
 }
 
 fn newest(dir: &Path) -> SystemTime {
