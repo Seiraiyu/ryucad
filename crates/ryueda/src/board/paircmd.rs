@@ -23,8 +23,14 @@ use crate::error::{Code, Error, Result};
 use crate::session::Session;
 use crate::write::{Writes, new_id};
 
-/// Each half's pad on part `text` (`U1`, or a pad `U1/7` whose part is
-/// taken): exactly one pad of each net there, else `invalid_param`.
+/// Each half's pad at one end (ryueda 8.D): `text` is one or two items,
+/// comma-separated, each a part (`U1`) or a pad (`U1/7`). For each half,
+/// the pads of its net among them must be exactly one: so `U1` serves a
+/// part holding both halves once each, `J2/A6,J2/A7` names a pad per half
+/// where a part has two of a net, and `R5/1,R6/1` takes the halves from
+/// two parts (series resistors). One pad alone (`U1/7`) anchors its own
+/// half, and a half it isn't of takes its pad on that part, as 8.C's form
+/// did. Else `invalid_param`, naming the pads.
 fn pads_on(
     check: &super::drc::BoardCheck,
     board: &str,
@@ -32,20 +38,52 @@ fn pads_on(
     nets: [&str; 2],
     param: &str,
 ) -> Result<([Point; 2], Vec<usize>, Vec<usize>)> {
-    let part = text.split('/').next().unwrap_or(text).to_lowercase();
-    let prefix = format!("{board}:{part}/").to_lowercase();
+    let items: Vec<String> = text
+        .split(',')
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if items.is_empty() || items.len() > 2 {
+        return Err(invalid(
+            format!("{text}: give a part, a pad, or a pad per half (J2/A6,J2/A7)"),
+            param,
+        ));
+    }
+    let board = board.to_lowercase();
+    // A pad's reference is `<board>:<refdes>/<number>`, or with `@pN` for
+    // a number its footprint repeats.
+    let takes = |reference: &str, item: &str| -> bool {
+        let r = reference.to_lowercase();
+        let Some(rest) = r.strip_prefix(&format!("{board}:")) else {
+            return false;
+        };
+        if item.contains('/') {
+            rest == item || rest.starts_with(&format!("{item}@"))
+        } else {
+            rest.starts_with(&format!("{item}/"))
+        }
+    };
     let n = check.shapes.n();
     let mut at = [Point::new(0, 0); 2];
     let mut layers: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
     for (k, net) in nets.iter().enumerate() {
-        let found: Vec<&super::shapes::PadInfo> = check
-            .shapes
-            .pads
-            .iter()
-            .filter(|p| {
-                p.reference.to_lowercase().starts_with(&prefix) && p.net.as_deref() == Some(*net)
-            })
-            .collect();
+        let of = |items: &[String]| -> Vec<&super::shapes::PadInfo> {
+            check
+                .shapes
+                .pads
+                .iter()
+                .filter(|p| {
+                    p.net.as_deref() == Some(*net) && items.iter().any(|i| takes(&p.reference, i))
+                })
+                .collect()
+        };
+        let mut found = of(&items);
+        // One pad named (`U1/7`, 8.C's form): it anchors its own half, and
+        // a half it isn't of takes its pad on that part, as before.
+        if found.is_empty() && items.len() == 1 && items[0].contains('/') {
+            let part = items[0].split('/').next().unwrap_or_default().to_owned();
+            found = of(&[part]);
+        }
         match found.as_slice() {
             [one] => {
                 at[k] = one.at;
@@ -55,8 +93,10 @@ fn pads_on(
             many => {
                 return Err(invalid(
                     format!(
-                        "{text} has {} pads of net {net}: name one ({})",
+                        "{text} has {} pads of net {net}: name one pad per half, as --{param} <pad of {}>,<pad of {}> ({})",
                         many.len(),
+                        nets[0],
+                        nets[1],
                         many.iter()
                             .map(|p| p.reference.as_str())
                             .collect::<Vec<_>>()

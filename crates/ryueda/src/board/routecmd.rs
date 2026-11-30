@@ -645,6 +645,10 @@ pub(crate) const NOT_LEGALITY: [Code; 7] = [
     Code::DrcReferenceVoid,
 ];
 
+/// Connectivity errors a write causes by joining copper: refused when
+/// new, whatever they name (ryueda 8.D).
+const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
+
 /// The certificate (ryueda 8.A, shared in 8.B): the would-be write
 /// judged by DRC in a dry run; refused with `route_blocked` and DRC's
 /// findings when it adds an error naming anything written, else kept as
@@ -674,7 +678,10 @@ pub(crate) fn certify(
                 .filter(|f| {
                     f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str())
                 })
-                .filter(|f| f.refs.iter().any(|r| ours.contains(r)))
+                // An error naming what the route wrote; or copper joined
+                // to another net's, whose finding names the other net's
+                // items, never the via that joined them (ryueda 8.D).
+                .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
                 .cloned()
                 .collect()
         }

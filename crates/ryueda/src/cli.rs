@@ -1995,8 +1995,10 @@ enum BoardCmd {
     /// Route a differential pair as one coupled path (ryueda 8.C).
     ///
     /// NET is either half of a pair the schematic declares (`net edit
-    /// --pair-with`). --from and --to are parts (C7) or pads of them
-    /// (U1/7): each half takes its pad on that part. The centreline runs
+    /// --pair-with`). --from and --to are each a part (C7), where each half
+    /// takes its one pad, or a pad per half, comma-separated: J2/A6,J2/A7
+    /// where a part has two pads of a half, R5/1,R6/1 where the halves end
+    /// on two parts (series resistors). The centreline runs
     /// from the midpoint of the two pads at --from, through each --through
     /// and --via, to the midpoint at --to, built and walked as `board
     /// route` builds a route, as one track of the pair's whole width; each
@@ -2017,7 +2019,7 @@ enum BoardCmd {
         board: String,
         /// Either half: usb_dp, s1/<net>.
         net: String,
-        /// A part (C7) or a pad of it (U1/7).
+        /// A part (C7), or a pad per half (J2/A6,J2/A7; R5/1,R6/1).
         #[arg(long)]
         from: Option<String>,
         #[arg(long)]

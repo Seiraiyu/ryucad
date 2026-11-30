@@ -6683,6 +6683,166 @@ const BUCK_PAIR: &[&str] = &[
     "14,11.1",
 ];
 
+/// A route whose via lands on another net's copper joins the two: no
+/// clearance finding names the via (they're one island), only a
+/// connectivity error (`net_short`, `net_claim_mismatch`) whose
+/// references are the other net's items. The certificate refuses it all
+/// the same (ryueda 8.D, round 1's finding 1: eight such routes were
+/// written).
+#[test]
+fn a_route_that_shorts_two_nets_is_refused() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    // Another net's stub on the bottom, under the via the route ends on:
+    // the legs (on the top) never touch it, only the via's barrel does,
+    // as in round 1's calls 311 to 349.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "ss",
+        "--layer",
+        "bottom",
+        "--path",
+        "20.225,3.6",
+        "20.225,3.0",
+        "--id",
+        "stub",
+    ]);
+    let args = [
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "20.225,3.6",
+        "--layer",
+        "top",
+        "--via",
+        "20.225,3.6",
+        "--to-layer",
+        "bottom",
+        "--corners",
+        "any",
+        "--mode",
+        "strict",
+    ];
+    let (_, v) = p.both_in("board", &args);
+    assert_eq!(v["ok"], false, "the route was written: {v}");
+    assert_eq!(v["error"]["code"], "route_blocked", "{v}");
+    let s = p.ok(&["board", "drc", id]);
+    for code in ["net_short", "net_claim_mismatch"] {
+        assert!(!s.to_string().contains(code), "nothing written: {s}");
+    }
+}
+
+/// A pair's end names a pad per half (ryueda 8.D, round 1): the RP2040's
+/// USB-C has two pads of each half (J2/A6 and B6 for D+, A7 and B7 for D-)
+/// and its halves end on two series resistors (R5, R6). A part or one pad
+/// that leaves a half ambiguous is refused, naming the per-half form.
+#[test]
+fn a_pair_takes_a_pad_per_half_at_each_end() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    // J2's pads run B6, A7, A6, B7 (D+, D-, D+, D-) down x = 6.68; R5/1
+    // (D+) above R6/1 (D-), so D+ is above D- at both ends.
+    p.ok(&[
+        "board",
+        "place",
+        "b",
+        "J2",
+        "--at",
+        "3,11",
+        "--rotation",
+        "270",
+    ]);
+    p.ok(&["board", "place", "b", "R5", "--at", "10,11.6"]);
+    p.ok(&["board", "place", "b", "R6", "--at", "10,10.4"]);
+    for from in ["J2", "J2/B6"] {
+        let e = p.fails(
+            &[
+                "board",
+                "pair",
+                "b",
+                "usb_dp",
+                "--from",
+                from,
+                "--to",
+                "R5/1,R6/1",
+                "--dry-run",
+            ],
+            "invalid_param",
+            1,
+        );
+        assert!(
+            e["message"]
+                .as_str()
+                .unwrap()
+                .contains("name one pad per half"),
+            "{from}: {e}"
+        );
+    }
+    let v = p.ok(&[
+        "board",
+        "pair",
+        "b",
+        "usb_dp",
+        "--from",
+        "J2/A6,J2/A7",
+        "--to",
+        "R5/1,R6/1",
+        "--dry-run",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    let nets: std::collections::BTreeSet<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["track"]["net"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        nets,
+        std::collections::BTreeSet::from(["usb_dp", "usb_dm"]),
+        "{v}"
+    );
+}
+
+/// 8.C's form, one pad naming its part (`--from C7/1`), answers as the
+/// part does: the single-pad form is unchanged by 8.D's per-half pads.
+#[test]
+fn a_pairs_single_pad_end_is_its_part_as_before() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let ask = |from: &str| {
+        let mut args = vec!["board", "pair", id, "boot", "--from", from];
+        args.extend(&BUCK_PAIR[2..]);
+        args.push("--dry-run");
+        let v = p.ok(&args);
+        // Fresh IDs each time: the copper, not its names.
+        let bodies = |k: &str, body: &str| -> Vec<Value> {
+            v[k].as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t[body].clone())
+                .collect()
+        };
+        (bodies("tracks", "track"), bodies("vias", "via"))
+    };
+    assert_eq!(ask("C7/1"), ask("C7"));
+}
+
 /// `--id P` names a route's tracks P-0, P-1 … and its vias P-v0 … in the
 /// answer's order with no gaps, so a fixture can pin what a route without
 /// `--id` was answered (ryueda 8.D). A via on the start pad leaves the
