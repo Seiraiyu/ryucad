@@ -6745,6 +6745,134 @@ fn a_route_that_shorts_two_nets_is_refused() {
     }
 }
 
+/// `keepout add --ops` refuses a key it doesn't know rather than drop it
+/// (ryueda 8.D, round 1's finding 7: `layers` for `layer` wrote a
+/// keepout on every layer).
+#[test]
+fn a_keepouts_unknown_key_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "B", "--design", "board", "--rect", "20,20", "--id", "b",
+    ]);
+    let ops = r#"[{"rect":[1,1,2,2],"keep":["vias"],"layers":["top"]}]"#;
+    let e = p.fails(
+        &["board", "keepout", "add", "b", "--ops", ops],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "layers", "{e}");
+    let ops = r#"[{"rect":[1,1,2,2],"keep":["vias"],"layer":["top"]}]"#;
+    p.ok(&["board", "keepout", "add", "b", "--ops", ops]);
+}
+
+/// A route starts at a point on a track (`track/<id>@X,Y`, design 1036's
+/// anchor), from the CLI and in `--ops` alike (ryueda 8.D, round 1's
+/// finding 5: the CLI took the comma for a point, and `--ops` wanted
+/// `[x, y]`).
+#[test]
+fn a_route_starts_at_a_point_on_a_track() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    // A first leg, R8/2 to R7/1, named rq-0.
+    p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--connection",
+        "ratsnest:n_r7_1:0",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rq",
+    ]);
+    let flag = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "track/rq-0@20.9,4.8",
+        "--to",
+        "20.9,3.9",
+        "--layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--dry-run",
+    ]);
+    let ops = serde_json::json!({
+        "net": "n_r7_1", "from": "track/rq-0@20.9,4.8", "to": [20_900_000, 3_900_000],
+        "layer": "top", "mode": "walkaround",
+    })
+    .to_string();
+    let by_ops = p.ok(&["board", "route", id, "--ops", &ops, "--dry-run"]);
+    let bodies = |v: &Value| -> Vec<Value> {
+        v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["track"].clone())
+            .collect()
+    };
+    assert_eq!(bodies(&flag), bodies(&by_ops));
+    assert_eq!(
+        bodies(&flag)[0]["points"][0],
+        serde_json::json!([20_900_000, 4_800_000]),
+        "{flag}"
+    );
+}
+
+/// A pour keeps the hole clearance from a footprint's unplated holes on
+/// every copper layer (ryueda 8.D, round 1's finding 4: the in1 plane
+/// filled over the USB-C receptacle's two locating pegs).
+#[test]
+fn a_pour_clears_a_footprints_unplated_holes() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "b",
+        "J2",
+        "--at",
+        "3,11",
+        "--rotation",
+        "270",
+    ]);
+    p.ok(&[
+        "board", "pour", "add", "b", "--net", "rail:gnd", "--layer", "in1", "--whole", "--id", "g",
+    ]);
+    // The board has other errors (unplaced parts): DRC's report comes
+    // with `check_failed`.
+    let (_, v) = p.both_in("board", &["board", "drc", "b"]);
+    let d = &v["error"]["details"]["report"];
+    let bad: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            f["code"] == "drc_hole_clearance"
+                && f["refs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r == "b:pour/g")
+        })
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 /// A pair's end names a pad per half (ryueda 8.D, round 1): the RP2040's
 /// USB-C has two pads of each half (J2/A6 and B6 for D+, A7 and B7 for D-)
 /// and its halves end on two series resistors (R5, R6). A part or one pad

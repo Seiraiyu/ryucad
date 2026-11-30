@@ -6,7 +6,7 @@
 //! `impedance_unreachable`, `impedance_out_of_range`). A board without
 //! targets judges nothing and costs nothing (the buck's rule-change bar).
 
-use ryu_board::geom::{Edge, Pen, Rect, Stroke};
+use ryu_board::geom::{Edge, Pen, Point, Rect, Stroke};
 use ryu_board::impedance as z;
 use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::layout::Layout;
@@ -57,8 +57,8 @@ fn meets(a: &Rect, b: &Rect) -> bool {
 }
 
 /// The copper on layer `l` whose box meets `region`'s, as polygons: any
-/// net's pads, tracks, vias and fills.
-fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons) -> Polygons {
+/// net's pads, tracks, vias and fills, with `extra` shapes added.
+fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons, extra: &[Shape]) -> Polygons {
     let Some(b) = region.bounds() else {
         return Polygons::default();
     };
@@ -66,9 +66,66 @@ fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons) -> Polygons {
         .items
         .values()
         .filter(|i| i.layer == l && i.shape.bounds().is_some_and(|x| meets(&x, &b)))
-        .flat_map(|i| flatten_shape(&i.shape, &ryu_copper::fill::opts()))
+        .map(|i| &i.shape)
+        .chain(extra)
+        .flat_map(|shape| flatten_shape(shape, &ryu_copper::fill::opts()))
         .collect();
     merge_layer(&parts, &[])
+}
+
+/// The holes reference layer `r`'s copper leaves round net `net`'s own
+/// vias, as discs: each via's copper grown by the clearance a pour of
+/// another net keeps from it, or its drill by the hole clearance,
+/// whichever reaches further, as the fill cuts them (`pour.rs`), and a
+/// nanometre more. A track's own via voids nothing under it: else every
+/// layer change of a controlled track would be `drc_reference_void`
+/// (ryueda 8.D, round 1's finding 3).
+fn own_via_holes(
+    s: &BoardShapes,
+    rules: &Rules,
+    net: &str,
+    r: usize,
+    n: usize,
+    region: &Polygons,
+) -> Vec<Shape> {
+    let Some(b) = region.bounds() else {
+        return Vec::new();
+    };
+    let inner = r != 0 && r + 1 != n;
+    let pours: Vec<&super::pour::PourInfo> = s
+        .pours
+        .iter()
+        .filter(|p| p.layer == r && p.net != net)
+        .collect();
+    let mut copper = rules.clearance(Some(net)).value;
+    let mut hole = rules.hole_clearance(Some(net)).map_or(0, |x| x.value);
+    for p in &pours {
+        copper = copper
+            .max(p.rules.clearance.value)
+            .max(rules.pair_clearance(&[p.net.as_str()], &[net]).value);
+        hole = hole.max(
+            rules
+                .hole_clearance(Some(p.net.as_str()))
+                .map_or(0, |x| x.value),
+        );
+    }
+    hole = hole.max(
+        rules
+            .preset
+            .hole_clearance(super::preset::HoleKind::Via, inner),
+    );
+    s.vias
+        .iter()
+        .filter(|v| v.net == net && v.from <= r && r <= v.to)
+        .filter_map(|v| {
+            let reach = (v.diameter_nm / 2 + copper).max(v.drill_nm / 2 + hole) + 1;
+            let x = Rect::new(
+                Point::new(v.at.x - reach, v.at.y - reach),
+                Point::new(v.at.x + reach, v.at.y + reach),
+            );
+            meets(&x, &b).then(|| super::shapes::disc(v.at, 2 * reach))
+        })
+        .collect()
 }
 
 /// A segment judged: its model, its impedance in milliohms, and whether
@@ -233,7 +290,8 @@ pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) 
             // Its reference copper.
             for (r, h) in references(&g, l, n) {
                 let region = grown(t, h);
-                let v = poly::covers(&copper_near(layout, r, &region), &region);
+                let holes = own_via_holes(s, rules, net, r, n, &region);
+                let v = poly::covers(&copper_near(layout, r, &region, &holes), &region);
                 if v != Verdict::Yes {
                     let rname = super::file::CopperLayer::at(r, n).short();
                     out.push(finding(
@@ -380,6 +438,54 @@ pub(crate) mod tests {
             vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![short],
         );
+        assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
+    }
+
+    /// The in1 plane with a round hole of radius `r` at `at`.
+    fn plane_with_hole(at: Point, r: i64) -> (usize, Shape) {
+        let mut p = rect(-1_000_000, -1_000_000, 7_000_000, 1_000_000);
+        if let Piece::Region(g) = &mut p.parts[0].piece {
+            g.holes.push(ryu_board::shape::circle(at, r).unwrap());
+        }
+        (1, p)
+    }
+
+    /// A track ending on a via of its own net: the plane's hole round the
+    /// via (the pour's clearance from its copper, 300 + 90 µm here, wider
+    /// than the hole clearance from its drill, 150 + 200 µm) voids
+    /// nothing, as it would void every layer change (ryueda 8.D, round 1's
+    /// finding 3). A hole wider than that is a void still.
+    #[test]
+    fn a_tracks_own_via_hole_in_the_plane_is_no_void() {
+        let end = Point::new(5_000_000, 0);
+        let via = super::super::shapes::ViaInfo {
+            id: crate::id::Id::parse("v1", "via").unwrap(),
+            from: 0,
+            to: 3,
+            net: "sig".into(),
+            at: end,
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            shape: super::super::shapes::disc(end, 600_000),
+            locked: false,
+        };
+        let judge_with = |hole: i64| {
+            let s = BoardShapes {
+                tracks: vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
+                vias: vec![via.clone()],
+                copper_layers: 4,
+                ..Default::default()
+            };
+            judge(
+                &s,
+                &layout(vec![plane_with_hole(end, hole)]),
+                "b",
+                &controlled(),
+            )
+        };
+        let f = judge_with(390_000);
+        assert!(f.is_empty(), "{f:?}");
+        let f = judge_with(700_000);
         assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
     }
 

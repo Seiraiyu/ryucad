@@ -2717,7 +2717,9 @@ enum GroupCmd {
 
 /// A point on the command line: `X,Y` as two lengths, else a reference.
 fn point_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
-    if text.contains(',') {
+    // An anchor (`R1/1`, `via/<id>`, `track/<id>@X,Y`) is passed whole:
+    // only a bare `X,Y` is a point (ryueda 8.D, round 1).
+    if text.contains(',') && !text.contains('/') {
         Ok(serde_json::json!(pair_arg(flag, text)?))
     } else {
         Ok(serde_json::json!(text))

@@ -126,7 +126,9 @@ fn anchor(
             Some(":start") => edges.first().map(Edge::start),
             Some(":end") | None => edges.last().map(Edge::end),
             Some(h) if h.starts_with('@') => {
-                let q = coord::point(&json!(&h[1..]), unit)?;
+                // `@X,Y`, its coordinates as lengths (ryueda 8.D).
+                let xy: Vec<&str> = h[1..].split(',').map(str::trim).collect();
+                let q = coord::point(&json!(xy), unit)?;
                 let q = pt(q);
                 // The nearest point of the track's segments (arcs by their
                 // ends), rounded.

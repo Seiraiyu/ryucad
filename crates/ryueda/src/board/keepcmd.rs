@@ -71,6 +71,26 @@ fn keeps_of(a: &Value) -> Result<Option<Vec<Keep>>> {
     Ok(Some(out))
 }
 
+/// The keys a keepout's ask takes: any other is refused, never dropped
+/// (ryueda 8.D, round 1: `layers` for `layer` wrote one on every layer).
+const KEYS: [&str; 5] = ["contour", "rect", "keep", "layer", "id"];
+
+fn known(a: &Value, i: usize) -> Result<()> {
+    if let Some(k) = a
+        .as_object()
+        .and_then(|o| o.keys().find(|k| !KEYS.contains(&k.as_str())))
+    {
+        return Err(invalid(
+            format!(
+                "keepout {i} has no key {k}: its keys are {}",
+                KEYS.join(", ")
+            ),
+            k,
+        ));
+    }
+    Ok(())
+}
+
 fn layers_of(a: &Value) -> Option<Vec<String>> {
     field(a, "layer").and_then(Value::as_array).map(|l| {
         l.iter()
@@ -97,6 +117,7 @@ pub fn add(
     let mut w = Writes::default();
     let mut made = Vec::new();
     for (i, a) in asks_.iter().enumerate() {
+        known(a, i)?;
         let contour = contour_of(a, unit)?
             .ok_or_else(|| invalid(format!("keepout {i} needs --contour or --rect"), "contour"))?;
         let keeps = keeps_of(a)?
