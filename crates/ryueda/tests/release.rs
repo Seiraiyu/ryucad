@@ -775,12 +775,15 @@ fn every_release_scans_its_windows_binaries_before_packaging() {
                 "{file} scans {exe} as staged"
             );
         }
-        assert!(!step.contains("continue-on-error"), "{file}: a detection stops the build");
+        assert!(
+            !step.contains("continue-on-error"),
+            "{file}: a detection stops the build"
+        );
     }
     let full = workflow("full.yml");
     let scan = full
         .lines()
-        .find(|l| l.contains("scripts/defender-scan.ps1"))
+        .find(|l| l.contains("run: scripts/defender-scan.ps1"))
         .expect("full.yml scans what it builds");
     for exe in [
         "ryucad.exe",
@@ -791,7 +794,10 @@ fn every_release_scans_its_windows_binaries_before_packaging() {
         "ryuplm.exe",
         "ryuplm-app.exe",
     ] {
-        assert!(scan.contains(&format!("target/release/{exe}")), "full.yml scans {exe}");
+        assert!(
+            scan.contains(&format!("target/release/{exe}")),
+            "full.yml scans {exe}"
+        );
     }
     for shell in ["powershell", "pwsh"] {
         assert!(
@@ -799,7 +805,10 @@ fn every_release_scans_its_windows_binaries_before_packaging() {
             "full.yml runs the scan's tests in {shell}"
         );
     }
-    for script in ["'scripts/defender-scan.ps1'", "'scripts/test-defender-scan.ps1'"] {
+    for script in [
+        "'scripts/defender-scan.ps1'",
+        "'scripts/test-defender-scan.ps1'",
+    ] {
         assert!(full.contains(script), "PSScriptAnalyzer reads {script}");
     }
 }
