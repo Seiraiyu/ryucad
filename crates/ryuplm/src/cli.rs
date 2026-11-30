@@ -38,8 +38,8 @@ struct Cli {
     command: Command,
 }
 
-/// The revision a write is guarded by: refused with `conflict` when the
-/// files have moved on since it was read.
+// The revision a write is guarded by. Not a doc comment: clap would make
+// it the summary of every command without one (#1166).
 #[derive(Args)]
 struct Expect {
     /// Refuse with `conflict` unless what the command changes is still at this
@@ -116,6 +116,14 @@ enum Command {
     /// Items from other systems' files (CSV, XLSX, JSON, JSON Lines, XML),
     /// through a committed mapping (imports/<name>.json) the user or agent
     /// writes, or `import guess --save` proposes.
+    ///
+    /// A mapping names its `key` column, its `fields` by target (number,
+    /// name, description, unit, make_buy, properties.<name>,
+    /// aml.<0-9>.manufacturer|mpn|status), and its items' `class`: one
+    /// class, or a list of rules such as `[{"when": {"Category": "Screws"},
+    /// "class": "fastener"}, {"class": "machined"}]`, where the first rule
+    /// whose columns all hold their values (trimmed) wins and a rule with no
+    /// "when" always does. `bom` and `numbers` are optional.
     #[command(subcommand)]
     Import(ImportCmd),
     /// The organization's ledger of part numbers (design 936), for a
@@ -239,7 +247,7 @@ enum Command {
     Daemon(DaemonCmd),
 }
 
-/// What `item create` and `item edit` set.
+// What `item create` and `item edit` set. Not a doc comment (see Expect).
 #[derive(Args, Default)]
 struct FieldArgs {
     /// The item's name.
@@ -257,10 +265,18 @@ struct FieldArgs {
     /// make or buy.
     #[arg(long)]
     make_buy: Option<String>,
-    /// A declared property: NAME=JSON (NAME=null removes it).
+    /// A property: NAME=JSON (NAME=null removes it); a value that isn't
+    /// JSON is a string, so --property "amount=600 mm" works. `amount` is
+    /// ryupdm's: how much of the item's unit one use takes (600 mm, 0.5 kg),
+    /// a string, which an item counted in anything but each needs to be
+    /// released.
     #[arg(long = "property", value_name = "NAME=JSON")]
     properties: Vec<String>,
-    /// The whole AML, as JSON.
+    /// The whole AML, replacing the item's: a JSON array of sources such as
+    /// `[{"manufacturer": "Acme", "mpn": "X-1", "status": "active",
+    /// "preferred": true}]`. status is active, nrnd, obsolete or unknown;
+    /// at most one source is "preferred": true, the others its alternates.
+    /// --unset aml clears it.
     #[arg(long)]
     aml: Option<String>,
 }
@@ -559,6 +575,7 @@ enum ItemCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Change an item's fields, properties or AML; --unset clears a field.
     Edit {
         /// The item: its ID or number.
         item: String,
@@ -583,6 +600,7 @@ enum ItemCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Delete an item; refused while a BOM line names it.
     Delete {
         /// The item: its ID or number.
         item: String,
@@ -835,6 +853,9 @@ enum SettingsCmd {
 
 #[derive(Subcommand)]
 enum ReleaseCmd {
+    /// Propose releases: a release record at the next label for each item
+    /// or document named (or --all) that is ready; commit it to the release
+    /// branch to make it official.
     Propose {
         /// Items or documents: IDs or numbers. An item's BOM children aren't
         /// taken with it: name them too, or use --all.
@@ -852,6 +873,8 @@ enum ReleaseCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Make an item's latest official release obsolete (a record beside
+    /// it).
     Obsolete {
         /// The item: its ID or number.
         item: String,
@@ -1984,6 +2007,41 @@ mod tests {
         let import = about("ryuplm import");
         for f in ["CSV", "XLSX", "JSON", "JSON Lines", "XML"] {
             assert!(import.contains(f), "{f}: {import}");
+        }
+    }
+
+    /// #1166: a flattened group's doc comment becomes the summary of any
+    /// command without its own (`item edit` read "The revision a write is
+    /// guarded by…"), so the groups have none, and each command its own.
+    #[test]
+    fn no_command_borrows_a_groups_summary() {
+        for (name, g) in [
+            (
+                "Expect",
+                <Expect as clap::Args>::augment_args(clap::Command::new("g")),
+            ),
+            (
+                "FieldArgs",
+                <FieldArgs as clap::Args>::augment_args(clap::Command::new("g")),
+            ),
+            (
+                "DocArgs",
+                <DocArgs as clap::Args>::augment_args(clap::Command::new("g")),
+            ),
+        ] {
+            assert!(g.get_about().is_none(), "{name}: {:?}", g.get_about());
+        }
+        for (path, words) in [
+            ("ryuplm item edit", "Change"),
+            ("ryuplm item delete", "Delete"),
+            ("ryuplm release propose", "Propose"),
+            ("ryuplm release obsolete", "obsolete"),
+        ] {
+            let a = about(path);
+            assert!(
+                a.contains(words) && !a.contains("guarded by"),
+                "{path}: {a}"
+            );
         }
     }
 }

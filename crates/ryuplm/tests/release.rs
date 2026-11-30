@@ -179,6 +179,44 @@ fn an_item_missing_a_required_property_is_not_ready() {
     assert_eq!(e.code, ryuplm::error::Code::ReleaseNotReady);
     assert!(e.message.contains("finish"), "{}", e.message);
 }
+
+/// #1166: a release refused for a missing amount says what amount is and
+/// how to set it.
+#[test]
+fn a_missing_amount_is_refused_with_how_to_set_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    ryuplm::server::init(&root, None).unwrap();
+    ask(
+        &root,
+        Request::ItemCreate {
+            fields: serde_json::from_value(json!({"unit": "m"})).unwrap(),
+            number: Some("W-1".into()),
+            next: None,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "x"]);
+    git(&root, &["checkout", "-q", "-b", "rel"]);
+    let e = ask(
+        &root,
+        Request::ReleasePropose {
+            items: vec!["W-1".into()],
+            all: false,
+            dry_run: false,
+            note: None,
+            expected_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ryuplm::error::Code::ReleaseNotReady);
+    for want in ["counted in m", "--property", "amount=600 mm"] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+}
 #[test]
 fn diff_names_items_added_removed_and_changed() {
     let dir = tempfile::tempdir().unwrap();

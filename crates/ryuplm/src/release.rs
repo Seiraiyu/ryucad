@@ -168,14 +168,19 @@ pub fn problems(session: &Session, config: &Config, id: &Id, proposing: &[Id]) -
     };
     // As ryueda writes a missing property: `property_invalid`, `missing`.
     for name in crate::judge::missing(session.catalogue(), config, id) {
-        let mut v = json!(
-            Error::new(
-                Code::PropertyInvalid,
-                format!("item {id}: {name} is required to release")
+        let message = if name == "amount" {
+            let unit = item.unit.as_deref().unwrap_or("each");
+            format!(
+                "item {id}: amount is required to release an item counted in {unit}: how much of it one use takes, a string such as `ryuplm item edit {id} --property \"amount=600 mm\"`"
             )
-            .with("item", id)
-            .with("property", &name)
-            .with("missing", true)
+        } else {
+            format!("item {id}: {name} is required to release")
+        };
+        let mut v = json!(
+            Error::new(Code::PropertyInvalid, message)
+                .with("item", id)
+                .with("property", &name)
+                .with("missing", true)
         );
         v["severity"] = json!("error");
         out.push(v);

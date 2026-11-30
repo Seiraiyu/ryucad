@@ -456,6 +456,31 @@ fn the_help_says_what_each_flag_takes() {
     assert!(import.contains("imports/<NAME>.json"), "{import}");
 }
 
+/// #1166: the AML's shape, amount and a mapping's class rules are in the
+/// help an agent reads.
+#[test]
+fn the_help_gives_the_amls_shape_amount_and_class_rules() {
+    for cmd in ["create", "edit"] {
+        let h = help(&["item", cmd]);
+        for want in [
+            "\"manufacturer\"",
+            "\"mpn\"",
+            "\"status\"",
+            "active, nrnd, obsolete or unknown",
+            "\"preferred\": true",
+            "alternates",
+            "amount",
+            "600 mm",
+        ] {
+            assert!(h.contains(want), "item {cmd}: {want}: {h}");
+        }
+    }
+    let import = help(&["import"]);
+    for want in ["\"when\"", "\"class\"", "first rule"] {
+        assert!(import.contains(want), "{want}: {import}");
+    }
+}
+
 #[test]
 fn git_install_registers_the_driver_locally() {
     let p = Pair::project();
