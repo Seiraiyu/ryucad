@@ -190,17 +190,7 @@ fn edges_clear<K: Clone>(
     clearances: &impl Clearances<K>,
 ) -> bool {
     edges.iter().all(|e| {
-        let shape = ryu_board::shape::Shape {
-            parts: vec![ryu_board::shape::Part {
-                polarity: ryu_board::model::Polarity::Positive,
-                piece: ryu_board::shape::Piece::Stroke(ryu_board::geom::Stroke {
-                    path: vec![*e],
-                    pen: ryu_board::geom::Pen::Round(w),
-                }),
-            }],
-            ..ryu_board::shape::Shape::default()
-        };
-        let body = Body::of_shape(&shape, &Default::default());
+        let body = crate::world::stroke_body(&[*e], w);
         obstacles
             .near(layer, &body, clearances.reach())
             .into_iter()
