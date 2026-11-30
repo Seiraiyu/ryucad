@@ -952,6 +952,54 @@ mod tests {
     }
 
     #[test]
+    fn the_seeded_requests_cover_every_shape() {
+        let (files, _) = crate::testing::structure("cover", 60);
+        let own = Catalogue::load(&files).unwrap();
+        let other = Catalogue::load(&crate::testing::documents("cover-docs", 20, 8)).unwrap();
+        let seeded = crate::testing::requests("cover", &own, &other, 40);
+        assert_eq!(seeded.len(), 40);
+        let read: Vec<Value> = seeded
+            .iter()
+            .map(|(_, b)| read(b, true, &[&own], &[&other]).unwrap())
+            .collect();
+        let parts = |f: &dyn Fn(&Value) -> bool| {
+            read.iter()
+                .any(|v| v["parts"].as_array().unwrap().iter().any(f))
+        };
+        assert!(parts(&|p| p["kind"] == "item"));
+        assert!(parts(&|p| p["kind"] == "document"));
+        assert!(parts(&|p| p["unknown"] == true));
+        assert!(parts(&|p| p["as_written"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://")));
+        assert!(parts(&|p| p["as_written"]
+            .as_str()
+            .unwrap()
+            .contains("/line/")));
+        assert!(read.iter().any(|v| v["truncated"] == true));
+        assert!(
+            read.iter()
+                .any(|v| v["notes"].as_array().unwrap().len() == 2)
+        );
+        assert!(read.iter().any(|v| v.get("reason").is_some()));
+        assert!(read.iter().any(|v| v.get("priority").is_none()));
+        assert!(
+            read.iter()
+                .any(|v| v["description"].as_str().unwrap().contains("### Steps"))
+        );
+        assert!(seeded.iter().any(|(_, b)| b.contains("\r\n")));
+        // CRLF bodies read as their LF twins do.
+        for (_, b) in seeded.iter().filter(|(_, b)| b.contains("\r\n")) {
+            let lf = b.replace("\r\n", "\n");
+            assert_eq!(
+                super::read(b, true, &[&own], &[&other]).unwrap(),
+                super::read(&lf, true, &[&own], &[&other]).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn read_without_a_catalogue_resolves_nothing() {
         let v = read("### Items\n\nBRK-1\nitem/k3v9q2m8x4c1p\n", true, &[], &[]).unwrap();
         assert_eq!(
