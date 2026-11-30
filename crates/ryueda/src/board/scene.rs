@@ -6,8 +6,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
+use ryu_board::geom::Point as PPoint;
+use ryu_board::render::Ink;
 use ryu_board::shape::Shape;
 use ryu_copper::poly::{FlattenOptions, Polygon};
+use serde_json::{Value, json};
 
 use super::shapes::BoardShapes;
 
@@ -267,10 +270,176 @@ fn owner(reference: String, net: Option<String>, layers: BTreeMap<String, Vec<Po
     }
 }
 
+/// What the window asks of a board's scene.
+#[derive(Clone, Debug, Default)]
+pub struct Ask {
+    /// Only these layers, in each owner and in the layer list; every
+    /// layer when empty.
+    pub layers: Vec<String>,
+    /// The owners' hashes the window already has: those owners are sent
+    /// as their reference and hash alone.
+    pub have: Vec<String>,
+}
+
+/// `board.scene`: the board's owners and their polygons from the working
+/// files, its layers with `board render`'s inks, the ratsnest, the
+/// findings and the unplaced parts, every length in nanometres.
+pub fn answer(
+    session: &mut crate::session::Session,
+    board: &crate::id::Id,
+    ask: &Ask,
+) -> crate::error::Result<Value> {
+    let check = session.board_check(board)?;
+    let owners = session.board_scene_owners(board)?;
+    let revision = session.project().boards[board].revision.clone();
+    Ok(assemble(board, &check, &owners, ask, revision))
+}
+
+/// [`answer`] from a check and its owners.
+pub(crate) fn assemble(
+    board: &crate::id::Id,
+    c: &super::drc::BoardCheck,
+    owners: &[Owner],
+    ask: &Ask,
+    revision: String,
+) -> Value {
+    let s = &c.shapes;
+    let have: HashSet<&str> = ask.have.iter().map(String::as_str).collect();
+    let keep = |l: &str| ask.layers.is_empty() || ask.layers.iter().any(|k| k == l);
+    let kept: Vec<&Owner> = owners
+        .iter()
+        .filter(|o| o.layers.keys().any(|l| keep(l)))
+        .collect();
+    let sent: Vec<Value> = kept
+        .iter()
+        .map(|o| {
+            if have.contains(o.hash.as_str()) {
+                return json!({"ref": o.reference, "hash": o.hash});
+            }
+            let layers: serde_json::Map<String, Value> = o
+                .layers
+                .iter()
+                .filter(|(l, _)| keep(l))
+                .map(|(l, ps)| (l.clone(), Value::Array(ps.iter().map(poly_json).collect())))
+                .collect();
+            json!({
+                "ref": o.reference,
+                "kind": o.kind,
+                "net": o.net,
+                "bbox": o.bbox,
+                "hash": o.hash,
+                "layers": layers,
+            })
+        })
+        .collect();
+    let layers: Vec<Value> = layer_list(s)
+        .into_iter()
+        .filter(|l| keep(l))
+        .map(|l| layer_json(&l))
+        .collect();
+    let findings: Vec<Value> = c
+        .findings
+        .iter()
+        .map(|f| {
+            let at = super::cmd::place_of(s, &f.refs).map(|p| json!([p.x, p.y]));
+            json!({
+                "id": f.id,
+                "code": f.code,
+                "severity": f.severity,
+                "refs": f.refs,
+                "message": f.message,
+                "at": at,
+                "waived": f.waived.is_some(),
+            })
+        })
+        .collect();
+    json!({
+        "schema": crate::OUTPUT_SCHEMA,
+        "board": format!("board/{board}"),
+        "id": board.to_string(),
+        "name": s.name,
+        "revision": revision,
+        "background": super::render::BACKGROUND,
+        "copper": super::stackup::names(s.n()),
+        "bbox": owners_bbox(&kept),
+        "layers": layers,
+        "owners": sent,
+        "ratsnest": super::cmd::connections(c),
+        "findings": findings,
+        "unplaced": super::cmd::unplaced_refs(c),
+        "errors": c.errors(),
+        "warnings": c.warnings(),
+    })
+}
+
+/// Every layer `board render` knows on this board, then any other a
+/// drawing is on, in `board render`'s order.
+fn layer_list(s: &BoardShapes) -> Vec<String> {
+    let mut out = super::render::layers(s.n());
+    for l in s.layers.keys() {
+        if !out.contains(l) {
+            out.push(l.clone());
+        }
+    }
+    out
+}
+
+/// A layer's name, side and ink.
+fn layer_json(l: &str) -> Value {
+    let side = if l.ends_with(".top") {
+        "top"
+    } else if l.ends_with(".bottom") {
+        "bottom"
+    } else {
+        "both"
+    };
+    match super::render::ink(l) {
+        Ink::Paint { colour, alpha } => {
+            json!({"name": l, "side": side, "colour": colour, "alpha": alpha})
+        }
+        Ink::Cut => json!({
+            "name": l,
+            "side": side,
+            "colour": super::render::BACKGROUND,
+            "alpha": 255,
+            "cut": true,
+        }),
+    }
+}
+
+/// The bounds of every owner that draws something; null when none does.
+fn owners_bbox(owners: &[&Owner]) -> Value {
+    let b =
+        owners
+            .iter()
+            .filter(|o| o.bbox[0] <= o.bbox[2])
+            .fold(None, |b: Option<[i64; 4]>, o| {
+                Some(b.map_or(o.bbox, |b| {
+                    [
+                        b[0].min(o.bbox[0]),
+                        b[1].min(o.bbox[1]),
+                        b[2].max(o.bbox[2]),
+                        b[3].max(o.bbox[3]),
+                    ]
+                }))
+            });
+    json!(b)
+}
+
+/// A polygon as rings of `[x, y]`, the outer first.
+fn poly_json(p: &Polygon) -> Value {
+    let ring = |r: &Vec<PPoint>| Value::Array(r.iter().map(|q| json!([q.x, q.y])).collect());
+    Value::Array(
+        std::iter::once(&p.outer)
+            .chain(&p.holes)
+            .map(ring)
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ryu_board::geom::Point as PPoint;
 
     fn owners_of(
         f: fn() -> (
@@ -343,6 +512,52 @@ mod tests {
             );
         }
         assert!(sc.iter().any(|o| o.kind == "part"));
+    }
+
+    #[test]
+    fn the_answer_names_owners_by_hash_and_leaves_out_what_the_window_has() {
+        let (_dir, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse(crate::board::shapes::tests::BOARD, "board").unwrap();
+        let full = answer(&mut s, &b, &Ask::default()).unwrap();
+        let owners = full["owners"].as_array().unwrap();
+        assert!(owners.iter().all(|o| o["layers"].is_object()));
+        let have: Vec<String> = owners
+            .iter()
+            .map(|o| o["hash"].as_str().unwrap().into())
+            .collect();
+        let lean = answer(
+            &mut s,
+            &b,
+            &Ask {
+                have: have.clone(),
+                ..Ask::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            lean["owners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o.get("layers").is_none())
+        );
+        assert_eq!(lean["owners"].as_array().unwrap().len(), owners.len());
+        let copper = answer(
+            &mut s,
+            &b,
+            &Ask {
+                layers: vec!["copper.top".into()],
+                ..Ask::default()
+            },
+        )
+        .unwrap();
+        for o in copper["owners"].as_array().unwrap() {
+            assert_eq!(
+                o["layers"].as_object().unwrap().keys().collect::<Vec<_>>(),
+                ["copper.top"]
+            );
+        }
+        assert!(full["findings"].is_array() && full["ratsnest"].is_array());
     }
 
     fn area2(r: &[PPoint]) -> i128 {

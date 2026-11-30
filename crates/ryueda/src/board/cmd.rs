@@ -414,23 +414,19 @@ pub fn ratsnest(
         }
         None => None,
     };
-    let mut out = Vec::new();
-    for o in &c.conn.report.opens {
-        if net.as_ref().is_some_and(|n| *n != o.net) {
-            continue;
-        }
-        for x in super::connect::connections(&c.conn, o) {
-            let mut v = super::connect::connection_json(&c.conn, &x);
-            if let Some(pre) = &prefix
-                && !(v["a"].as_str().is_some_and(|a| a.starts_with(pre.as_str()))
-                    || v["b"].as_str().is_some_and(|b| b.starts_with(pre.as_str())))
-            {
-                continue;
-            }
-            v["net"] = json!(o.net);
-            out.push(v);
-        }
-    }
+    let out: Vec<Value> = connections(&c)
+        .into_iter()
+        .filter(|v| {
+            net.as_ref()
+                .is_none_or(|n| v["net"].as_str() == Some(n.as_str()))
+        })
+        .filter(|v| {
+            prefix.as_ref().is_none_or(|pre| {
+                v["a"].as_str().is_some_and(|a| a.starts_with(pre.as_str()))
+                    || v["b"].as_str().is_some_and(|b| b.starts_with(pre.as_str()))
+            })
+        })
+        .collect();
     let unplaced = occs
         .iter()
         .filter(|o| o.footprint_ref.is_some() && !b.placements.contains_key(&o.reference))
@@ -441,6 +437,30 @@ pub fn ratsnest(
         "connections": out,
         "unplaced": unplaced,
     }))
+}
+
+/// Every open net's unrouted connections, as `board ratsnest` lists
+/// them, each with its net.
+pub(crate) fn connections(c: &super::drc::BoardCheck) -> Vec<Value> {
+    let mut out = Vec::new();
+    for o in &c.conn.report.opens {
+        for x in super::connect::connections(&c.conn, o) {
+            let mut v = super::connect::connection_json(&c.conn, &x);
+            v["net"] = json!(o.net);
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// `<board>:<label>` of each occurrence the board doesn't place, as its
+/// `board_unplaced` findings name them.
+pub(crate) fn unplaced_refs(c: &super::drc::BoardCheck) -> Vec<String> {
+    c.findings
+        .iter()
+        .filter(|f| f.code == Code::BoardUnplaced)
+        .flat_map(|f| f.refs.iter().cloned())
+        .collect()
 }
 
 /// `board status`: placed and unplaced parts, nets routed and open, and
@@ -949,7 +969,7 @@ type Point = ryu_board::geom::Point;
 /// Where a finding is: the centre of the bounds of the shapes its refs
 /// name (pads, tracks, vias, holes, pours, courtyards by owner); none
 /// when it names no shape.
-fn place_of(s: &super::shapes::BoardShapes, refs: &[String]) -> Option<Point> {
+pub(crate) fn place_of(s: &super::shapes::BoardShapes, refs: &[String]) -> Option<Point> {
     let mut b: Option<ryu_board::geom::Rect> = None;
     let mut take = |r: Option<ryu_board::geom::Rect>| {
         if let Some(r) = r {
