@@ -14,8 +14,13 @@ use ryu_board::geom::{Edge, Point};
 use ryu_copper::measure::{Body, BodyOptions, Verdict, contains};
 use ryu_route::length::{Graph, barrel, depths, edges_f};
 
+use super::drc::{Finding, finding};
+use super::rules::{Resolved, Rules};
 use super::shapes::BoardShapes;
 use super::stackup::{StackLayer, Stackup};
+use crate::error::Code;
+use crate::fault::Severity;
+use serde_json::json;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetLength {
@@ -218,6 +223,97 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
     }
 }
 
+/// `drc_length` per class with a length rule, and `drc_pair_skew` per
+/// pair with a skew rule. A board with neither judges nothing and costs
+/// nothing (the buck's rule-change bar).
+pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> Vec<Finding> {
+    let skews: Vec<(&String, &String, Resolved)> = rules
+        .pair_of
+        .iter()
+        .filter(|(_, (_, pol))| *pol == crate::conn::Polarity::P)
+        .filter_map(|(p, (q, _))| rules.pair_on(p, 0).skew_max.map(|r| (p, q, r)))
+        .collect();
+    if !rules.has_length_rules() && skews.is_empty() {
+        return Vec::new();
+    }
+    let _stage = crate::profile::stage("drc.length");
+    let mut out = Vec::new();
+    let mut memo: BTreeMap<String, Option<i64>> = BTreeMap::new();
+    let mut len_of = |net: &str| -> Option<i64> {
+        *memo
+            .entry(net.to_owned())
+            .or_insert_with(|| of_net(s, stackup, net).length_nm)
+    };
+    // Classes with a length rule, in order; their nets in order.
+    let mut by_class: BTreeMap<crate::id::Id, Vec<String>> = BTreeMap::new();
+    for (net, c) in &rules.class_of {
+        if rules
+            .file
+            .classes
+            .get(c)
+            .is_some_and(|x| x.length.is_some())
+        {
+            by_class.entry(c.clone()).or_default().push(net.clone());
+        }
+    }
+    for (class, nets) in by_class {
+        let rule = rules.file.classes[&class].length.expect("a length rule");
+        let source = format!("class:{class}");
+        let lens: Vec<(String, i64)> = nets
+            .iter()
+            .filter_map(|n| len_of(n).map(|l| (n.clone(), l)))
+            .collect();
+        let longest = lens.iter().map(|x| x.1).max();
+        for (net, l) in &lens {
+            let mut hit = |bound: &str, target: i64| {
+                out.push(finding(
+                    Code::DrcLength,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:net:{net}")],
+                    format!("net {net} is {l} nm long, {bound} {target} nm by class {class}"),
+                    json!({"net": net, "length_nm": l, "bound": bound, "target_nm": target,
+                           "gap_nm": (l - target).abs(), "rule": source}),
+                ));
+            };
+            if let Some(max) = rule.max_nm
+                && *l > max
+            {
+                hit("max", max);
+            }
+            if let Some(min) = rule.min_nm
+                && *l < min
+            {
+                hit("min", min);
+            }
+            if let (Some(m), Some(top)) = (rule.match_nm, longest)
+                && top - l > m
+            {
+                hit("match", top - m);
+            }
+        }
+    }
+    for (p, q, r) in skews {
+        if let (Some(a), Some(b)) = (len_of(p), len_of(q))
+            && (a - b).abs() > r.value
+        {
+            out.push(finding(
+                Code::DrcPairSkew,
+                Severity::Error,
+                board,
+                vec![format!("{board}:net:{p}"), format!("{board}:net:{q}")],
+                format!(
+                    "pair {p}/{q} differs in length by {} nm, over its {} nm",
+                    (a - b).abs(),
+                    r.value
+                ),
+                json!({"nets": [p, q], "skew_nm": (a - b).abs(), "rule_nm": r.value, "rule": r.source}),
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +383,102 @@ mod tests {
 
     fn st() -> Stackup {
         crate::board::preset::jlc_4l_stackup()
+    }
+
+    /// Two-pad nets along y = 0, 2, 4 … mm, each `len` long.
+    fn nets(lens: &[(&str, i64)]) -> BoardShapes {
+        let mut pads = Vec::new();
+        let mut tracks = Vec::new();
+        for (k, (net, len)) in lens.iter().enumerate() {
+            let y = 2_000_000 * k as i64;
+            pads.push(pad(&format!("b:r{k}/1"), net, [0, y]));
+            pads.push(pad(&format!("b:r{k}/2"), net, [*len, y]));
+            tracks.push(track(
+                &format!("t{k}"),
+                net,
+                0,
+                &[[0, y], [*len, y]],
+                200_000,
+            ));
+        }
+        shapes(pads, tracks, vec![])
+    }
+
+    fn classed(lens: &[(&str, i64)], rule: crate::board::rules::LengthRule) -> Rules {
+        let q = crate::id::Id::parse("qspi", "t").unwrap();
+        let mut file = crate::board::rules::RulesFile::default();
+        file.classes.insert(
+            q.clone(),
+            crate::board::rules::RuleSet {
+                length: Some(rule),
+                ..Default::default()
+            },
+        );
+        Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+            Some(file),
+            lens.iter()
+                .map(|(n, _)| (n.to_string(), q.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_class_matched_to_a_millimetre() {
+        let lens = [("a", 7_000_000), ("b", 5_500_000)];
+        let rule = crate::board::rules::LengthRule {
+            match_nm: Some(1_000_000),
+            ..Default::default()
+        };
+        let f = judge(&nets(&lens), &st(), "b", &classed(&lens, rule));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcLength);
+        assert_eq!(f[0].details["bound"], "match");
+        assert_eq!(f[0].details["target_nm"], 6_000_000);
+        assert_eq!(f[0].details["gap_nm"], 500_000);
+    }
+
+    #[test]
+    fn under_min_and_over_max() {
+        let lens = [("a", 7_000_000), ("b", 1_000_000)];
+        let rule = crate::board::rules::LengthRule {
+            min_nm: Some(2_000_000),
+            max_nm: Some(6_000_000),
+            ..Default::default()
+        };
+        let f = judge(&nets(&lens), &st(), "b", &classed(&lens, rule));
+        let bounds: Vec<_> = f
+            .iter()
+            .map(|x| x.details["bound"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(bounds, ["max", "min"]);
+    }
+
+    #[test]
+    fn a_pairs_skew_over_its_rule() {
+        let mut r = crate::board::pairs::tests::paired(crate::board::rules::RuleSet {
+            pair: Some(crate::board::rules::PairRule {
+                skew_max_nm: Some(100_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        r.target_of.clear();
+        let f = judge(
+            &nets(&[("dp", 7_000_000), ("dn", 6_800_000)]),
+            &st(),
+            "b",
+            &r,
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcPairSkew);
+        assert_eq!(f[0].details["skew_nm"], 200_000);
+    }
+
+    #[test]
+    fn a_board_without_length_rules_judges_nothing() {
+        let r = Rules::plain(&crate::board::preset::JLC_4L);
+        assert!(judge(&nets(&[("a", 1_000_000)]), &st(), "b", &r).is_empty());
     }
 
     #[test]

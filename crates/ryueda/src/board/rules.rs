@@ -1144,6 +1144,13 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing => Some((get("distance_nm")?, false)),
         Code::DrcTrackWidth => Some((get("width_nm")?, false)),
+        // 8.C's: worse is past the bound broken, further off the gap or
+        // target, or more skew or uncoupled length.
+        Code::DrcLength => Some((get("length_nm")?, details["bound"] == "max")),
+        Code::DrcPairGap => Some((get("gap_nm")?, details["wide"] == true)),
+        Code::DrcPairUncoupled => Some((get("uncoupled_nm")?, true)),
+        Code::DrcPairSkew => Some((get("skew_nm")?, true)),
+        Code::DrcImpedance => Some((get("impedance_mohm")?, details["high"] == true)),
         Code::DrcAnnularRing => Some((get("ring_nm")?, false)),
         Code::PlacementConstraintUnmet => Some((get("distance_nm")?, true)),
         Code::DrcDrill => {
@@ -1691,6 +1698,77 @@ mod tests {
             if !waived {
                 assert_eq!(f[0].details["waiver_exceeded"]["limit"], 90_000);
                 assert_eq!(f[0].details["waiver_exceeded"]["code"], "waiver_exceeded");
+            }
+        }
+    }
+
+    #[test]
+    fn stage_8c_findings_are_worse_past_their_bound() {
+        // (code, details at the limit, a worse value, a better one, key).
+        let cases = [
+            (
+                Code::DrcLength,
+                serde_json::json!({"bound": "max"}),
+                "length_nm",
+                110,
+                90,
+            ),
+            (
+                Code::DrcLength,
+                serde_json::json!({"bound": "min"}),
+                "length_nm",
+                90,
+                110,
+            ),
+            (
+                Code::DrcPairGap,
+                serde_json::json!({"wide": true}),
+                "gap_nm",
+                110,
+                90,
+            ),
+            (
+                Code::DrcPairGap,
+                serde_json::json!({"wide": false}),
+                "gap_nm",
+                90,
+                110,
+            ),
+            (
+                Code::DrcPairUncoupled,
+                serde_json::json!({}),
+                "uncoupled_nm",
+                110,
+                90,
+            ),
+            (Code::DrcPairSkew, serde_json::json!({}), "skew_nm", 110, 90),
+            (
+                Code::DrcImpedance,
+                serde_json::json!({"high": true}),
+                "impedance_mohm",
+                110,
+                90,
+            ),
+            (
+                Code::DrcImpedance,
+                serde_json::json!({"high": false}),
+                "impedance_mohm",
+                90,
+                110,
+            ),
+        ];
+        for (code, base, key, worse, better) in cases {
+            let at = |v: i64| {
+                let mut d = base.clone();
+                d[key] = serde_json::json!(v);
+                finding(code, &["b:net:a"], d)
+            };
+            let waivers: BTreeMap<String, Waiver> =
+                [waiver(&at(100), Some(100))].into_iter().collect();
+            for (v, waived) in [(100, true), (better, true), (worse, false)] {
+                let mut f = vec![at(v)];
+                apply_waivers(&mut f, &waivers, "b");
+                assert_eq!(f[0].waived.is_some(), waived, "{code:?} {base} {v}");
             }
         }
     }
