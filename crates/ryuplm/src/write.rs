@@ -103,12 +103,19 @@ pub fn commit(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
 
 /// [`commit`], with binary files written too.
 pub fn commit_with(session: &mut Session, what: &str, writes: Writes, bytes: Bytes) -> Result<()> {
+    let __t = std::time::Instant::now();
     let added = would_add_with(session, &writes, &bytes)?;
+    eprintln!("#1192 commit/would_add: {:?}", __t.elapsed());
     if !added.is_empty() {
         return Err(refused(what, &added));
     }
+    let __w = std::time::Instant::now();
     write_all(session.root(), &writes, &bytes)?;
-    session.reload()
+    eprintln!("#1192 commit/write_all: {:?}", __w.elapsed());
+    let __r = std::time::Instant::now();
+    let r = session.reload();
+    eprintln!("#1192 commit/reload: {:?}", __r.elapsed());
+    r
 }
 
 /// Writes at or above this many files go out on threads, synced once.
@@ -153,8 +160,11 @@ fn write_all(root: &std::path::Path, writes: &Writes, bytes: &Bytes) -> Result<(
         // One sync of the whole file system, then the queued syncs find
         // nothing to write: on a network disk 100,000 fsyncs took half a
         // minute even on sixteen threads.
+        eprintln!("#1192 write_all/threads done");
+        let __f = std::time::Instant::now();
         sync_filesystem(root);
         crate::source::flush_syncs();
+        eprintln!("#1192 write_all/flush_syncs: {:?}", __f.elapsed());
         results.into_iter().collect::<Result<()>>()?;
     }
     for (p, b) in bytes {

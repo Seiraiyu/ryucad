@@ -53,18 +53,12 @@ jobs:
           fi
           rustup toolchain install
       - name: Build
-        shell: bash
-        run: cargo test -p ryu-doc --release --test flush_split --no-run && cargo test -p ryuplm --release --test bar --no-run
+        run: cargo test -p ryuplm --release --test bar --no-run
       - name: Bars
-        shell: bash
-        env:
-          RYU_FLUSH_DIR: ${{ runner.temp }}/flush
         run: |
-          powershell -NoProfile -Command "Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AMServiceEnabled | Format-List; Get-PhysicalDisk | Format-List FriendlyName, MediaType, BusType"
+          powershell -NoProfile -Command "Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AMServiceEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled | Format-List; Get-MpPreference | Select-Object -ExpandProperty ExclusionPath"
           nproc
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k"
-            rm -rf "$RYU_FLUSH_DIR"
-            cargo test -p ryu-doc --release --test flush_split -- --ignored --nocapture
-            cargo test -p ryuplm --release --test bar a_hundred_thousand_row_import -- --nocapture --test-threads=1 || echo "== run $k bar FAILED"
+            cargo test -p ryuplm --release --test bar a_hundred_thousand_row_import -- --nocapture --test-threads=1 2>&1 | grep -E '#1192|first import|re-import|test result' || echo "== run $k FAILED"
           done

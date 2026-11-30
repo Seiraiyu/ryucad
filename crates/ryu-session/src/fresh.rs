@@ -127,6 +127,8 @@ impl Stamps {
         }
         // Read side by side (#238: a new session reads every file, 107,500
         // at design 192's benchmark), the first failure in order winning.
+        eprintln!("#1192 scan: {} listed, {} to read", listed.len(), untrusted.len());
+        let __rd = std::time::Instant::now();
         let read: Vec<_> = untrusted
             .into_par_iter()
             .map(|(path, modified, len)| {
@@ -134,6 +136,7 @@ impl Stamps {
                 (path, modified, len, bytes)
             })
             .collect();
+        eprintln!("#1192 scan/read: {:?}", __rd.elapsed());
         if self.stamps.is_empty() && self.files.is_empty() {
             // The first scan: every file is new, and the maps are built
             // whole rather than a file at a time.

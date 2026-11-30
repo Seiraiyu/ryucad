@@ -1045,7 +1045,9 @@ pub fn run(
     expected: Option<&str>,
 ) -> Result<Value> {
     crate::items::check_expected("the catalogue", &session.revision(), expected)?;
+    let __t = std::time::Instant::now();
     let p = super::prepare(session, name, file)?;
+    eprintln!("#1192 prepare: {:?}", __t.elapsed());
     if !p.refusals.is_empty() {
         return Err(super::refused(name, file, p.refusals));
     }
@@ -1059,10 +1061,12 @@ pub fn run(
         limit.unwrap_or(100),
         numbers,
     )?;
+    eprintln!("#1192 plan: {:?}", __t.elapsed());
     let mut report = out.report;
     report["file"] = json!(file);
     report["dry_run"] = json!(dry_run);
     let writes = crate::write::Writes(texts(&out.items)?);
+    eprintln!("#1192 texts: {:?}", __t.elapsed());
     report["written"] = json!(if dry_run { 0 } else { writes.0.len() });
     if dry_run {
         let refused = crate::write::would_add(session, &writes)?;
@@ -1075,6 +1079,7 @@ pub fn run(
     }
     if !writes.0.is_empty() {
         crate::write::commit(session, &format!("importing {name}"), writes)?;
+        eprintln!("#1192 commit (total so far): {:?}", __t.elapsed());
     }
     Ok(report)
 }

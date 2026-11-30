@@ -271,9 +271,16 @@ impl Session {
         if std::mem::take(&mut self.fresh) {
             return Ok(Vec::new());
         }
-        let changes = self.stamps.scan(&self.root, listed(&self.root))?;
+        let __t = std::time::Instant::now();
+        let __l = listed(&self.root);
+        eprintln!("#1192 refresh/listed: {:?}", __t.elapsed());
+        let __s = std::time::Instant::now();
+        let changes = self.stamps.scan(&self.root, __l)?;
+        eprintln!("#1192 refresh/scan: {:?}", __s.elapsed());
         if !changes.is_empty() {
+            let __c = std::time::Instant::now();
             self.catalogue = load(&self.root, &self.stamps)?;
+            eprintln!("#1192 refresh/load: {:?}", __c.elapsed());
             self.generation += 1;
         }
         Ok(changes)
