@@ -11,14 +11,13 @@ use crate::fault::Fault;
 use crate::footprint::ZoneConnect;
 use crate::id::Id;
 use rayon::prelude::*;
-use ryu_board::geom::Region;
+use ryu_board::geom::{Rect, Region};
 use ryu_board::model::Polarity;
 use ryu_board::shape::Shape;
 use ryu_copper::fill::{self, Ask, BOUND, ThermalPad};
 use ryu_copper::measure::{Body, BodyOptions};
 use ryu_copper::poly::{self, Polygons};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 pub use super::file::{POUR_KIND, POURS};
 
@@ -335,7 +334,7 @@ fn fill_one(
     rules: &Rules,
     preset: &Preset,
     outline: &Polygons,
-    done: &[PourInfo],
+    done: &[&PourInfo],
     prev: Option<&PourInfo>,
 ) -> PourInfo {
     let made: std::sync::Mutex<Grown> = Default::default();
@@ -556,10 +555,81 @@ fn fill_one(
     }
 }
 
-/// Every pour filled: on each layer by priority (higher first) then ID,
-/// layers in parallel. `pours` are the board's readable, fault-free ones.
-/// `prev` are the last fills: each pour reuses its own's tiles whose
-/// inputs held (ryueda 7.E).
+/// The pours by layer, in the order a layer fills them: priority
+/// (higher first), then ID.
+fn order(pours: &[(Id, Pour)], n: usize) -> Vec<(usize, &Id, &Pour)> {
+    let mut list: Vec<(usize, &Id, &Pour)> = pours
+        .iter()
+        .filter_map(|(id, p)| Some((p.layer.index(n)?, id, p)))
+        .collect();
+    list.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.2.priority.cmp(&a.2.priority))
+            .then_with(|| a.1.cmp(b.1))
+    });
+    list
+}
+
+/// The box a pour's fill can't leave: its contour's, or the outline's.
+fn area_box(p: &Pour, outline: &Polygons) -> Option<Rect> {
+    if p.whole {
+        outline.bounds()
+    } else {
+        p.contour
+            .as_ref()
+            .and_then(contour_polys)
+            .and_then(|c| c.bounds())
+    }
+}
+
+/// Which earlier pours of its layer each pour waits for (#1189): those
+/// whose area box, grown by what the later keeps from it, the longer
+/// spoke and the later's thermal gap, meets its own.
+fn deps(list: &[(usize, &Id, &Pour)], outline: &Polygons, rules: &Rules) -> Vec<Vec<usize>> {
+    let boxes: Vec<Option<Rect>> = list.iter().map(|(_, _, p)| area_box(p, outline)).collect();
+    (0..list.len())
+        .map(|j| {
+            (0..j)
+                .filter(|&i| {
+                    if list[i].0 != list[j].0 {
+                        return false;
+                    }
+                    let (Some(lb), Some(hb)) = (boxes[j], boxes[i]) else {
+                        return false;
+                    };
+                    let (lower, higher) = (list[j].2, list[i].2);
+                    let r = rules.pour(lower);
+                    let need = rules
+                        .pair_clearance(&[lower.net.as_str()], &[higher.net.as_str()])
+                        .value
+                        .max(r.clearance.value);
+                    let g = reach(need)
+                        + r.spoke.value.max(rules.pour(higher).spoke.value)
+                        + r.gap.value;
+                    hb.min.x - g <= lb.max.x
+                        && hb.max.x + g >= lb.min.x
+                        && hb.min.y - g <= lb.max.y
+                        && hb.max.y + g >= lb.min.y
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Each pour's wave: one past the latest of those it waits for.
+fn waves(deps: &[Vec<usize>]) -> Vec<usize> {
+    let mut wave = vec![0usize; deps.len()];
+    for j in 0..deps.len() {
+        wave[j] = deps[j].iter().map(|&i| wave[i] + 1).max().unwrap_or(0);
+    }
+    wave
+}
+
+/// Every pour filled: in waves of pours that can't reach each other,
+/// each wave in parallel (#1189), each pour after the higher pours of its
+/// layer it waits for. Bit for bit what [`fill_in_order`] gives. `pours`
+/// are the board's readable, fault-free ones; `prev` are the last fills:
+/// each pour reuses its own's tiles whose inputs held (ryueda 7.E).
 pub fn fill_all(
     pours: &[(Id, Pour)],
     s: &BoardShapes,
@@ -567,29 +637,54 @@ pub fn fill_all(
     preset: &Preset,
     prev: &[PourInfo],
 ) -> Vec<PourInfo> {
-    let n = s.n();
     let outline = flat(&s.outline);
-    let mut by_layer: BTreeMap<usize, Vec<&(Id, Pour)>> = BTreeMap::new();
-    for x in pours {
-        if let Some(l) = x.1.layer.index(n) {
-            by_layer.entry(l).or_default().push(x);
+    let list = order(pours, s.n());
+    let d = deps(&list, &outline, rules);
+    let wave = waves(&d);
+    let mut done: Vec<Option<PourInfo>> = (0..list.len()).map(|_| None).collect();
+    for w in 0..=wave.iter().copied().max().unwrap_or(0) {
+        let now: Vec<usize> = (0..list.len()).filter(|&j| wave[j] == w).collect();
+        let filled: Vec<PourInfo> = now
+            .par_iter()
+            .map(|&j| {
+                let (l, id, p) = list[j];
+                let before: Vec<&PourInfo> = d[j]
+                    .iter()
+                    .map(|&i| done[i].as_ref().expect("an earlier wave"))
+                    .collect();
+                let old = prev.iter().find(|x| &x.id == id && x.layer == l);
+                fill_one(id, p, l, s, rules, preset, &outline, &before, old)
+            })
+            .collect();
+        for (j, f) in now.into_iter().zip(filled) {
+            done[j] = Some(f);
         }
     }
-    let layers: Vec<(usize, Vec<&(Id, Pour)>)> = by_layer.into_iter().collect();
-    layers
-        .par_iter()
-        .flat_map_iter(|(l, list)| {
-            let mut list = list.clone();
-            list.sort_by(|a, b| b.1.priority.cmp(&a.1.priority).then_with(|| a.0.cmp(&b.0)));
-            let mut done: Vec<PourInfo> = Vec::new();
-            for (id, p) in list {
-                let old = prev.iter().find(|x| &x.id == id && x.layer == *l);
-                let f = fill_one(id, p, *l, s, rules, preset, &outline, &done, old);
-                done.push(f);
-            }
-            done
-        })
+    done.into_iter()
+        .map(|f| f.expect("every pour filled"))
         .collect()
+}
+
+/// Every pour filled in order on its layer, each after every higher pour
+/// of its layer: the fill before #1189, kept as the waves' reference.
+#[doc(hidden)]
+pub fn fill_in_order(
+    pours: &[(Id, Pour)],
+    s: &BoardShapes,
+    rules: &Rules,
+    preset: &Preset,
+    prev: &[PourInfo],
+) -> Vec<PourInfo> {
+    let outline = flat(&s.outline);
+    let list = order(pours, s.n());
+    let mut out: Vec<PourInfo> = Vec::new();
+    for &(l, id, p) in &list {
+        let before: Vec<&PourInfo> = out.iter().filter(|x| x.layer == l).collect();
+        let old = prev.iter().find(|x| &x.id == id && x.layer == l);
+        let f = fill_one(id, p, l, s, rules, preset, &outline, &before, old);
+        out.push(f);
+    }
+    out
 }
 
 /// `pour_empty`, `pour_thermal_starved` and `copper_contact_uncertain` of
@@ -656,6 +751,141 @@ mod tests {
 
     fn plane(net: &str) -> Pour {
         Pour::whole(net, CopperLayer::Top)
+    }
+
+    fn boxed(net: &str, x0: i64, prio: i64) -> Pour {
+        let mut c = crate::board::file::Contour::rect(8 * MM, 8 * MM);
+        c.start = [c.start[0] + x0, c.start[1] + MM];
+        for e in &mut c.edges {
+            if let crate::board::file::Op::Line { to } = e {
+                *to = [to[0] + x0, to[1] + MM];
+            }
+        }
+        Pour {
+            whole: false,
+            priority: prio,
+            contour: Some(c),
+            ..Pour::whole(net, CopperLayer::Top)
+        }
+    }
+
+    /// The waves' fills are the order's: the same polygons, regions,
+    /// places, islands, uncertain regions and thermals. Only the error
+    /// bound may be tighter: a pour no longer inherits the bound of a
+    /// higher pour it can't reach (its cut met nothing).
+    fn same_fill(got: &[PourInfo], want: &[PourInfo]) {
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!(
+                (&g.id, g.layer, &g.polygons.polygons, &g.regions, &g.places),
+                (&w.id, w.layer, &w.polygons.polygons, &w.regions, &w.places),
+                "{}",
+                g.id
+            );
+            assert_eq!(
+                (g.islands_removed, &g.uncertain, &g.thermals),
+                (w.islands_removed, &w.uncertain, &w.thermals),
+                "{}",
+                g.id
+            );
+            assert!(g.polygons.bound <= w.polygons.bound, "{}", g.id);
+        }
+    }
+
+    #[test]
+    fn pours_apart_on_one_layer_fill_in_one_wave_and_a_plane_waits() {
+        let mut s = board(30 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a")).smd(
+            "r2",
+            "1",
+            (25 * MM, 5 * MM),
+            (MM, MM),
+            Some("b"),
+        );
+        let pours = vec![
+            (Id::parse("pa", "pour").unwrap(), boxed("a", MM, 2)),
+            (Id::parse("pb", "pour").unwrap(), boxed("b", 21 * MM, 1)),
+            (Id::parse("pg", "pour").unwrap(), plane("gnd")),
+        ];
+        let list = order(&pours, s.n());
+        let w = waves(&deps(&list, &flat(&s.outline), &rules()));
+        assert_eq!(w, [0, 0, 1], "pa and pb apart; the plane waits for both");
+        let got = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        same_fill(&got, &fill_in_order(&pours, &s, &rules(), &JLC_2L, &[]));
+        // pa and pb reach their pads' nets; the gnd plane has no pad of
+        // its net and drops its island.
+        assert!(!got[0].regions.is_empty() && !got[1].regions.is_empty());
+    }
+
+    #[test]
+    fn seeded_pours_fill_in_waves_as_in_order_on_any_thread_count() {
+        let mut parallel = 0;
+        for seed in 0..24u64 {
+            let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = move || {
+                r ^= r << 13;
+                r ^= r >> 7;
+                r ^= r << 17;
+                r
+            };
+            let mut s = board(40 * MM, 20 * MM);
+            for (k, net) in ["a", "b", "gnd"].iter().enumerate() {
+                let x = (next() % 36) as i64 * MM + 2 * MM;
+                let y = (next() % 16) as i64 * MM + 2 * MM;
+                s.smd(&format!("r{k}"), "1", (x, y), (MM, MM), Some(net));
+            }
+            let nets = ["a", "b", "gnd"];
+            let n = 2 + (next() % 5) as usize;
+            let mut pours: Vec<(Id, Pour)> = (0..n)
+                .map(|k| {
+                    let mut p = boxed(
+                        nets[(next() % 3) as usize],
+                        (next() % 30) as i64 * MM,
+                        (next() % 4) as i64,
+                    );
+                    if let Some(c) = &mut p.contour {
+                        let dy = (next() % 10) as i64 * MM;
+                        c.start[1] += dy;
+                        for e in &mut c.edges {
+                            if let crate::board::file::Op::Line { to } = e {
+                                to[1] += dy;
+                            }
+                        }
+                    }
+                    (Id::parse(&format!("p{k}"), "pour").unwrap(), p)
+                })
+                .collect();
+            pours.push((
+                Id::parse("plane", "pour").unwrap(),
+                Pour::whole("gnd", CopperLayer::Bottom),
+            ));
+            let list = order(&pours, s.n());
+            let w = waves(&deps(&list, &flat(&s.outline), &rules()));
+            let top: Vec<usize> = list
+                .iter()
+                .zip(&w)
+                .filter(|((l, _, _), _)| *l == 0)
+                .map(|(_, w)| *w)
+                .collect();
+            if top
+                .iter()
+                .enumerate()
+                .any(|(i, a)| top[i + 1..].contains(a))
+            {
+                parallel += 1;
+            }
+            let reference = fill_in_order(&pours, &s, &rules(), &JLC_2L, &[]);
+            for threads in [1, 8] {
+                let got = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| fill_all(&pours, &s, &rules(), &JLC_2L, &[]));
+                same_fill(&got, &reference);
+            }
+        }
+        println!("{parallel} of 24 seeds fill two pours of one layer in one wave");
+        assert!(parallel > 0);
     }
 
     #[test]
