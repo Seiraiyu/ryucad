@@ -1298,7 +1298,17 @@ impl Rpc {
 
     /// `method` with `params`, its result; it must succeed.
     fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
-        use std::io::{BufRead, Write};
+        self.request_bytes(method, params).0
+    }
+
+    /// [`Rpc::request`], with the bytes a bytes answer carries after its
+    /// line.
+    fn request_bytes(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> (serde_json::Value, Vec<u8>) {
+        use std::io::{BufRead, Read, Write};
         let id = self.next;
         self.next += 1;
         let line =
@@ -1314,14 +1324,18 @@ impl Rpc {
             let v: serde_json::Value = serde_json::from_str(&got).unwrap();
             if v["id"] == id {
                 assert!(v.get("error").is_none(), "{method}: {v}");
-                return v["result"].clone();
+                let mut bytes =
+                    vec![0; v["result"]["binary"]["length"].as_u64().unwrap_or(0) as usize];
+                self.reader.read_exact(&mut bytes).unwrap();
+                return (v["result"].clone(), bytes);
             }
         }
     }
 }
 
 /// Design 1035's scene bar (ryueda 14.A): the buck's board scene, every
-/// layer, through a warm daemon in 50 ms, worst of five after a first.
+/// layer, through a warm daemon in 50 ms, worst of five after a first,
+/// its planes as the window asks them (bytes, the owner's choice (a)).
 /// The times include the CLI's start.
 #[test]
 #[cfg_attr(
@@ -1349,12 +1363,21 @@ fn the_bucks_scene_through_a_warm_daemon() {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         ryueda(&args);
     }
-    let first = ryueda(&["board", "scene", "buck"]);
+    let scene = [
+        "board",
+        "scene",
+        "buck",
+        "--planes",
+        "binary",
+        "--out",
+        "planes.bin",
+    ];
+    let first = ryueda(&scene);
     let owners = first["owners"].as_array().unwrap().len();
     let mut worst = Duration::ZERO;
     for _ in 0..5 {
         let t = Instant::now();
-        let v = ryueda(&["board", "scene", "buck"]);
+        let v = ryueda(&scene);
         worst = worst.max(t.elapsed());
         assert_eq!(v["owners"].as_array().unwrap().len(), owners);
     }
@@ -1366,8 +1389,9 @@ fn the_bucks_scene_through_a_warm_daemon() {
 /// Design 1035's scale bars (ryueda 14.A) on `Spec::scale()`, through a
 /// warm daemon that has checked the board: its scene from nothing
 /// flattened in 2 s, and after a top track write (as 7.E's bar writes
-/// one), the scene again with every hash the window held in 150 ms. The
-/// scenes go over one connection, as the window's do.
+/// one), the scene again since the token the window held in 150 ms. The
+/// scenes go over one connection, as the window's do, their planes as
+/// bytes (the owner's choice (a), 2026-11-30).
 #[test]
 #[cfg(unix)]
 #[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
@@ -1385,14 +1409,11 @@ fn the_scale_boards_scene_cold_and_after_a_write() {
     ryueda(&["board", "drc", "main"]);
     let mut rpc = Rpc::open(&run);
     let t = Instant::now();
-    let sc = rpc.request("board.scene", json!({"board": "main"}));
+    let (sc, planes) =
+        rpc.request_bytes("board.scene", json!({"board": "main", "planes": "binary"}));
     let cold = t.elapsed();
-    let have: Vec<serde_json::Value> = sc["owners"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["hash"].clone())
-        .collect();
+    let owners = sc["owners"].as_array().unwrap().len();
+    let token = sc["token"].as_str().unwrap().to_owned();
     let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
     let p1 = pads
         .as_array()
@@ -1420,24 +1441,19 @@ fn the_scale_boards_scene_cold_and_after_a_write() {
         "x0",
     ]);
     let t = Instant::now();
-    let again = rpc.request("board.scene", json!({"board": "main", "have": have}));
+    let (again, _) = rpc.request_bytes(
+        "board.scene",
+        json!({"board": "main", "planes": "binary", "since": token}),
+    );
     let after = t.elapsed();
-    let sent = again["owners"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|o| o.get("layers").is_some())
-        .count();
+    assert_eq!(again["since"], token.as_str(), "a delta, not whole");
+    let sent = again["owners"].as_array().unwrap().len();
     println!(
-        "scale board's scene: {} owners, {} bytes, from nothing in {cold:?}; after a top track write, {sent} owners sent again in {after:?}",
-        have.len(),
-        sc.to_string().len()
+        "scale board's scene: {owners} owners, {} bytes of JSON and {} of planes, from nothing in {cold:?}; after a top track write, {sent} owners sent again in {after:?}",
+        sc.to_string().len(),
+        planes.len()
     );
-    assert!(
-        sent > 0 && sent < have.len() / 10,
-        "{sent} of {}",
-        have.len()
-    );
+    assert!(sent > 0 && sent < owners / 10, "{sent} of {owners}");
     drop(rpc);
     ryueda(&["daemon", "stop"]);
     assert!(cold <= bar(Duration::from_secs(2)), "{cold:?}");

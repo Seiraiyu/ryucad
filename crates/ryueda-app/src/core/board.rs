@@ -3,7 +3,11 @@
 //! The window holds owners by reference. An answer's owner sent whole
 //! (with `layers`) replaces what the window held; one sent by `hash`
 //! alone keeps the held owner, which must have that hash; one the answer
-//! doesn't name is dropped. Points stay integer nanometres.
+//! doesn't name is dropped. An answer `since` the window's token sends
+//! only what changed: those owners replace the held ones, `removed` are
+//! dropped, and every other held owner is kept. Polygons come as JSON or
+//! as `ryueda.board-planes.1` bytes ([`PLANES`]). Points stay integer
+//! nanometres.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -209,12 +213,17 @@ impl Layers {
     }
 }
 
+/// The bytes' encoding of a `board.scene` asked with `planes: binary`.
+pub const PLANES: &str = "ryueda.board-planes.1";
+
 /// A board as the window holds it.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Board {
     pub id: String,
     pub name: String,
     pub revision: String,
+    /// The answer's token: the next ask's `since`.
+    pub token: Option<String>,
     pub commit: Option<String>,
     pub background: [u8; 3],
     pub copper: Vec<String>,
@@ -228,16 +237,46 @@ pub struct Board {
 }
 
 impl Board {
-    /// A board from a whole answer (no `have`).
+    /// A board from a whole answer (no `have`, no `since`).
     pub fn from_json(v: &Value) -> Result<Board, String> {
         Board::default().merged(v)
     }
 
-    /// This board moved on by `v`: owners sent whole replace the held
-    /// ones, owners sent by hash keep them, the rest go. A hash the
-    /// window doesn't hold is an error: ask again without `have`.
+    /// [`Board::merged_with`] an answer with no bytes.
     pub fn merged(&self, v: &Value) -> Result<Board, String> {
-        let mut owners = BTreeMap::new();
+        self.merged_with(v, None)
+    }
+
+    /// This board moved on by `v`, whose polygons are `bytes` when it
+    /// says its encoding is [`PLANES`]. Owners sent whole replace the
+    /// held ones and owners sent by hash keep them. Since a token, the
+    /// held owners the answer doesn't name stay and `removed` go;
+    /// otherwise they go. A hash the window doesn't hold, or a `since`
+    /// that isn't the window's token, is an error: ask again whole.
+    pub fn merged_with(&self, v: &Value, bytes: Option<&[u8]>) -> Result<Board, String> {
+        let mut planes = match v["binary"]["encoding"].as_str() {
+            None => None,
+            Some(PLANES) => Some(Planes {
+                bytes: bytes.ok_or("binary planes without their bytes")?,
+                at: 0,
+            }),
+            Some(e) => return Err(format!("planes in {e}, not {PLANES}")),
+        };
+        let since = v["since"].as_str();
+        let mut owners = match since {
+            Some(t) if self.token.as_deref() == Some(t) => self.owners.clone(),
+            Some(t) => {
+                return Err(format!(
+                    "an answer since {t}, which the window doesn't hold"
+                ));
+            }
+            None => BTreeMap::new(),
+        };
+        if since.is_some() {
+            for r in v["removed"].as_array().ok_or("since without removed")? {
+                owners.remove(r.as_str().ok_or("a removed owner that isn't a reference")?);
+            }
+        }
         for o in v["owners"].as_array().ok_or("no owners")? {
             let r = o["ref"].as_str().ok_or("an owner without ref")?.to_string();
             let hash = o["hash"]
@@ -245,7 +284,7 @@ impl Board {
                 .ok_or_else(|| format!("{r}: no hash"))?
                 .to_string();
             let owner = if o.get("layers").is_some() {
-                parse_owner(&r, &hash, o)?
+                parse_owner(&r, &hash, o, planes.as_mut())?
             } else {
                 match self.owners.get(&r) {
                     Some(h) if h.hash == hash => h.clone(),
@@ -254,10 +293,19 @@ impl Board {
             };
             owners.insert(r, owner);
         }
+        if let Some(p) = planes
+            && p.at != p.bytes.len()
+        {
+            return Err(format!(
+                "{} bytes of planes left over",
+                p.bytes.len() - p.at
+            ));
+        }
         Ok(Board {
             id: str_of(v, "id"),
             name: str_of(v, "name"),
             revision: str_of(v, "revision"),
+            token: v["token"].as_str().map(str::to_string),
             commit: v["commit"].as_str().map(str::to_string),
             background: rgb(&v["background"]),
             copper: strings(&v["copper"]),
@@ -276,8 +324,95 @@ impl Board {
     }
 }
 
-fn parse_owner(reference: &str, hash: &str, o: &Value) -> Result<Owner, String> {
+/// [`PLANES`]' bytes, read in order: unsigned LEB128 counts, and points
+/// as zigzag deltas of x then y from `(0, 0)` for a ring's first point
+/// and from the point before after that.
+struct Planes<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Planes<'_> {
+    fn varint(&mut self) -> Result<u64, String> {
+        let mut n = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *self.bytes.get(self.at).ok_or("the planes end early")?;
+            self.at += 1;
+            n |= u64::from(b & 0x7f) << shift;
+            if b < 0x80 {
+                return Ok(n);
+            }
+        }
+        Err("a varint longer than 64 bits".into())
+    }
+
+    /// A count, no larger than the bytes left could hold.
+    fn count(&mut self) -> Result<usize, String> {
+        let n = self.varint()?;
+        usize::try_from(n)
+            .ok()
+            .filter(|&n| n <= self.bytes.len() - self.at)
+            .ok_or_else(|| format!("a count of {n} past the planes' end"))
+    }
+
+    fn signed(&mut self) -> Result<i64, String> {
+        let n = self.varint()?;
+        Ok(((n >> 1) as i64) ^ -((n & 1) as i64))
+    }
+
+    /// One layer's polygons.
+    fn layer(&mut self) -> Result<Vec<Vec<Ring>>, String> {
+        let polys = self.count()?;
+        let mut out = Vec::with_capacity(polys);
+        for _ in 0..polys {
+            let rings = self.count()?;
+            let mut p = Vec::with_capacity(rings);
+            for _ in 0..rings {
+                let points = self.count()?;
+                let mut ring = Vec::with_capacity(points);
+                let (mut x, mut y) = (0i64, 0i64);
+                for _ in 0..points {
+                    x = x.wrapping_add(self.signed()?);
+                    y = y.wrapping_add(self.signed()?);
+                    ring.push([x, y]);
+                }
+                p.push(ring);
+            }
+            out.push(p);
+        }
+        Ok(out)
+    }
+}
+
+fn parse_owner(
+    reference: &str,
+    hash: &str,
+    o: &Value,
+    planes: Option<&mut Planes>,
+) -> Result<Owner, String> {
     let mut layers = BTreeMap::new();
+    if let Some(planes) = planes {
+        for name in o["layers"]
+            .as_array()
+            .ok_or_else(|| format!("{reference}: layers isn't a list of names"))?
+        {
+            let name = name
+                .as_str()
+                .ok_or_else(|| format!("{reference}: a layer that isn't a name"))?;
+            let polys = planes
+                .layer()
+                .map_err(|m| format!("{reference}: {name}: {m}"))?;
+            layers.insert(name.to_string(), polys);
+        }
+        return Ok(Owner {
+            reference: reference.to_string(),
+            kind: str_of(o, "kind"),
+            net: o["net"].as_str().map(str::to_string),
+            bbox: quad(&o["bbox"]),
+            hash: hash.to_string(),
+            layers: Arc::new(layers),
+        });
+    }
     for (name, polys) in o["layers"]
         .as_object()
         .ok_or_else(|| format!("{reference}: layers isn't an object"))?
@@ -670,6 +805,114 @@ pub(crate) mod tests {
                 .is_err(),
             "a hash the window doesn't hold is a fault: ask again whole"
         );
+    }
+
+    /// [`fixture`]'s answer as `planes: binary` would give it: each
+    /// owner's layers named, their polygons in `bytes` (ryueda's encoder).
+    fn binary(v: &Value) -> (Value, Vec<u8>) {
+        let mut v = v.clone();
+        let mut bytes = Vec::new();
+        for o in v["owners"].as_array_mut().unwrap() {
+            let Some(layers) = o.get("layers").and_then(Value::as_object).cloned() else {
+                continue;
+            };
+            for polys in layers.values() {
+                let polys: Vec<Vec<Ring>> = serde_json::from_value(polys.clone()).unwrap();
+                ryueda::board::scene::encode_polygons(&mut bytes, &polys);
+            }
+            o["layers"] = json!(layers.keys().collect::<Vec<_>>());
+        }
+        v["binary"] = json!({"encoding": PLANES, "length": bytes.len()});
+        (v, bytes)
+    }
+
+    #[test]
+    fn binary_planes_read_as_the_json_ones() {
+        let whole = fixture("full");
+        let (head, bytes) = binary(&whole);
+        let b = Board::default().merged_with(&head, Some(&bytes)).unwrap();
+        assert_eq!(b, Board::from_json(&whole).unwrap());
+        assert!(Board::from_json(&head).is_err(), "no bytes");
+        assert!(
+            Board::default()
+                .merged_with(&head, Some(&bytes[..bytes.len() - 1]))
+                .is_err(),
+            "the planes end early"
+        );
+        let mut more = bytes.clone();
+        more.push(0);
+        assert!(
+            Board::default().merged_with(&head, Some(&more)).is_err(),
+            "bytes left over"
+        );
+    }
+
+    #[test]
+    fn planes_bytes_by_hand() {
+        // One owner, two layers: a triangle (1,-1), (65,-1), (0,0) on a,
+        // nothing on b.
+        let head = json!({"owners": [{"ref": "r", "hash": "h", "layers": ["a", "b"]}],
+                          "binary": {"encoding": PLANES, "length": 12}});
+        let bytes = [1, 1, 3, 2, 1, 128, 1, 0, 129, 1, 2, 0];
+        let b = Board::default().merged_with(&head, Some(&bytes)).unwrap();
+        let o = &b.owners["r"];
+        assert_eq!(o.layers["a"], vec![vec![vec![[1, -1], [65, -1], [0, 0]]]]);
+        assert!(o.layers["b"].is_empty());
+        // A count past the end is refused before anything is allocated.
+        let huge = [0xff, 0xff, 0xff, 0xff, 0x0f];
+        let one = json!({"owners": [{"ref": "r", "hash": "h", "layers": ["a"]}],
+                         "binary": {"encoding": PLANES, "length": 5}});
+        assert!(Board::default().merged_with(&one, Some(&huge)).is_err());
+        let other = json!({"owners": [], "binary": {"encoding": "x.1", "length": 0}});
+        assert!(Board::default().merged_with(&other, Some(&[])).is_err());
+    }
+
+    #[test]
+    fn an_answer_since_the_token_changes_only_what_it_names() {
+        let mut v = fixture("full");
+        v["token"] = json!("t1");
+        let held = Board::from_json(&v).unwrap();
+        assert_eq!(held.token.as_deref(), Some("t1"));
+        let delta = json!({
+            "id": "b", "name": "b", "revision": "r2", "token": "t2", "since": "t1",
+            "background": [16,20,24], "copper": ["copper.top","copper.bottom"], "bbox": [0,0,10,10],
+            "layers": [], "ratsnest": [], "findings": [], "unplaced": [],
+            "owners": [{"ref": "b:track/t2", "kind": "track", "net": "gnd", "bbox": [0,0,1,1], "hash": "h9",
+                        "layers": {"copper.top": [[[[0,0],[1,0],[1,1]]]]}},
+                       {"ref": "b:track/t3", "kind": "track", "net": "gnd", "bbox": [0,0,1,1], "hash": "h8",
+                        "layers": {"copper.top": [[[[0,0],[2,0],[2,2]]]]}}],
+            "removed": ["b:via/v1"]
+        });
+        let (head, bytes) = binary(&delta);
+        for next in [
+            held.merged(&delta).unwrap(),
+            held.merged_with(&head, Some(&bytes)).unwrap(),
+        ] {
+            assert_eq!(next.token.as_deref(), Some("t2"));
+            assert_eq!(next.revision, "r2");
+            assert_eq!(
+                next.owners.keys().collect::<Vec<_>>(),
+                ["b:R1", "b:track/t2", "b:track/t3"]
+            );
+            assert_eq!(next.owners["b:R1"], held.owners["b:R1"], "unchanged, kept");
+            assert_eq!(next.owners["b:track/t2"].hash, "h9");
+            assert_eq!(next.bbox, [0, 0, 10, 10], "overlays whole");
+        }
+        // A delta since another token, or without removed, is refused.
+        let mut other = delta.clone();
+        other["since"] = json!("t0");
+        assert!(held.merged(&other).is_err());
+        let mut bare = delta.clone();
+        bare.as_object_mut().unwrap().remove("removed");
+        assert!(held.merged(&bare).is_err());
+        // A whole answer replaces what is held.
+        let mut whole = fixture("full");
+        whole["whole"] = json!(true);
+        whole["token"] = json!("t3");
+        whole["owners"].as_array_mut().unwrap().truncate(1);
+        let w = held.merged(&whole).unwrap();
+        assert_eq!(w.owners.keys().collect::<Vec<_>>(), ["b:R1"]);
+        assert_eq!(w.token.as_deref(), Some("t3"));
     }
 
     #[test]

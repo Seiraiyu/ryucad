@@ -725,25 +725,33 @@ impl Window {
         std::mem::take(&mut self.open_board)
     }
 
-    /// Asks the shown board's scene, if a board is shown.
+    /// Asks the shown board's scene, if a board is shown: its polygons
+    /// as bytes, and only what changed since the scene held, if one is.
     fn ask_board(&mut self) {
-        let Some(id) = self.board.as_ref().map(|b| b.id.clone()) else {
+        let Some(b) = self.board.as_ref() else {
             return;
         };
-        self.send(req("board.scene", json!({"board": id})), Why::Board(id));
+        let id = b.id.clone();
+        let mut p = json!({"board": id, "planes": "binary"});
+        if let Some(t) = b.scene.as_ref().and_then(|s| s.token.as_ref()) {
+            p["since"] = json!(t);
+        }
+        self.send(req("board.scene", p), Why::Board(id));
     }
 
     /// The shown board's answer: parsed whole, or merged into the scene
     /// held; the fans are cut again only when its revision moved. One
-    /// that can't be read keeps the last scene, with why.
-    fn board_answered(&mut self, id: &str, a: Result<Value>) {
+    /// that can't be read keeps the last scene, with why, and forgets
+    /// its token, so the next ask is whole.
+    fn board_answered(&mut self, id: &str, a: Result<Answer>) {
         let Some(b) = self.board.as_mut().filter(|b| b.id == id) else {
             return;
         };
-        let parsed = a.and_then(|v| {
+        let parsed = a.and_then(Answer::into_json).and_then(|a| {
+            let (v, bytes) = (a.result, a.binary);
             match &b.scene {
-                Some(held) => held.merged(&v),
-                None => Board::from_json(&v),
+                Some(held) => held.merged_with(&v, bytes.as_deref()),
+                None => Board::default().merged_with(&v, bytes.as_deref()),
             }
             .map_err(|m| {
                 Error::new(
@@ -760,7 +768,12 @@ impl Window {
                 b.scene = Some(scene);
                 b.error = None;
             }
-            Err(e) => b.error = Some(e),
+            Err(e) => {
+                if let Some(s) = b.scene.as_mut() {
+                    s.token = None;
+                }
+                b.error = Some(e);
+            }
         }
     }
 
@@ -1080,8 +1093,11 @@ impl Window {
     fn handle(&mut self, e: Event) {
         match e {
             Event::Answer { ticket, answer } => {
-                if let Some(why) = self.pending.remove(&ticket) {
-                    self.answered(why, result(answer));
+                match self.pending.remove(&ticket) {
+                    // Its planes come as bytes.
+                    Some(Why::Board(id)) => self.board_answered(&id, answer),
+                    Some(why) => self.answered(why, result(answer)),
+                    None => {}
                 }
             }
             Event::Note { method, params } => self.noted(&method, &params),
@@ -1104,7 +1120,7 @@ impl Window {
 
     fn answered(&mut self, why: Why, a: Result<Value>) {
         if let Why::Board(id) = &why {
-            self.board_answered(id, a);
+            self.board_answered(id, a.map(Answer::json));
             return;
         }
         let now = Instant::now();
@@ -1711,6 +1727,28 @@ pub(crate) mod tests {
             let why = self.pending.remove(&ticket).expect("pending");
             self.answered(why, Ok(v));
         }
+
+        /// Answers the newest unanswered `board.scene` with `v` and the
+        /// bytes after it, as the link hands a bytes answer over.
+        pub fn answer_bytes_for_test(&mut self, v: Value, bytes: Vec<u8>) {
+            let line = self.test.as_mut().expect("a test's window");
+            line.drain();
+            let ticket = line
+                .all
+                .iter()
+                .rev()
+                .find(|(t, s)| s.method == "board.scene" && self.pending.contains_key(t))
+                .map(|(t, _)| *t)
+                .expect("the window has no board.scene waiting");
+            self.handle(Event::Answer {
+                ticket,
+                answer: Ok(Answer {
+                    result: v,
+                    binary: Some(bytes),
+                    raw: None,
+                }),
+            });
+        }
     }
 
     #[test]
@@ -1764,6 +1802,10 @@ pub(crate) mod tests {
             ("history.log", json!({"limit": 50})),
             ("board.list", json!({})),
             ("board.scene", json!({"board": "b"})),
+            (
+                "board.scene",
+                json!({"board": "b", "planes": "binary", "since": "t"}),
+            ),
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
@@ -1985,5 +2027,86 @@ pub(crate) mod tests {
                 .any(|r| r.method == "board.scene" && r.params["board"] == "b")
         );
         assert!(w.take_open_board());
+    }
+
+    #[test]
+    fn a_board_is_asked_in_bytes_then_since_its_token() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let asked: Vec<Asked> = w
+            .sent_for_test()
+            .into_iter()
+            .filter(|r| r.method == "board.scene")
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].params, json!({"board": "b", "planes": "binary"}));
+        let answer = |owners: Value, extra: Value, polys: &[Vec<Vec<[i64; 2]>>]| {
+            let mut bytes = Vec::new();
+            for p in polys {
+                ryueda::board::scene::encode_polygons(&mut bytes, std::slice::from_ref(p));
+            }
+            let mut v = json!({
+                "id": "b", "name": "buck", "revision": "r1", "bbox": [0, 0, 10, 10],
+                "layers": [{"name": "copper.top", "side": "top", "colour": [1, 2, 3], "alpha": 200}],
+                "owners": owners, "ratsnest": [], "findings": [], "unplaced": [],
+                "binary": {"encoding": crate::core::board::PLANES, "length": bytes.len()},
+            });
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            (v, bytes)
+        };
+        let tri = |d: i64| vec![vec![[0, 0], [d, 0], [d, d]]];
+        let owner = |r: &str, h: &str| json!({"ref": r, "kind": "track", "net": null, "bbox": [0, 0, 1, 1], "hash": h, "layers": ["copper.top"]});
+        let (v, bytes) = answer(
+            json!([owner("b:track/a", "ha"), owner("b:track/b", "hb")]),
+            json!({"token": "t1"}),
+            &[tri(1), tri(2)],
+        );
+        w.answer_bytes_for_test(v, bytes);
+        let b = w.board.as_ref().unwrap();
+        assert!(b.error.is_none(), "{:?}", b.error);
+        let held = b.scene.as_ref().unwrap();
+        assert_eq!(held.token.as_deref(), Some("t1"));
+        assert_eq!(held.owners["b:track/b"].layers["copper.top"], vec![tri(2)]);
+        // Asked again: since the token, and only b's change and a's going
+        // arrive.
+        w.ask_board();
+        let again = w.sent_for_test();
+        assert_eq!(
+            again.last().unwrap().params,
+            json!({"board": "b", "planes": "binary", "since": "t1"})
+        );
+        let (v, bytes) = answer(
+            json!([owner("b:track/b", "hb2"), owner("b:track/c", "hc")]),
+            json!({"token": "t2", "since": "t1", "removed": ["b:track/a"]}),
+            &[tri(5), tri(6)],
+        );
+        w.answer_bytes_for_test(v, bytes);
+        let held = w.board.as_ref().unwrap().scene.as_ref().unwrap();
+        assert_eq!(held.token.as_deref(), Some("t2"));
+        assert_eq!(
+            held.owners.keys().collect::<Vec<_>>(),
+            ["b:track/b", "b:track/c"]
+        );
+        assert_eq!(held.owners["b:track/b"].layers["copper.top"], vec![tri(5)]);
+        // A delta since a token the window doesn't hold keeps the scene,
+        // with why, and the next ask is whole.
+        w.ask_board();
+        w.sent_for_test();
+        let (v, bytes) = answer(
+            json!([]),
+            json!({"token": "t9", "since": "t8", "removed": []}),
+            &[],
+        );
+        w.answer_bytes_for_test(v, bytes);
+        let b = w.board.as_ref().unwrap();
+        assert!(b.error.is_some());
+        assert_eq!(b.scene.as_ref().unwrap().owners.len(), 2);
+        w.ask_board();
+        assert_eq!(
+            w.sent_for_test().last().unwrap().params,
+            json!({"board": "b", "planes": "binary"})
+        );
     }
 }

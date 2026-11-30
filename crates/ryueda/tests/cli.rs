@@ -5685,6 +5685,68 @@ fn the_buck_boards_scene_both_ways() {
             .all(|l| l["name"] == "copper.top"),
         "{top}"
     );
+    // Binary planes, both ways: the same bytes, read back to the JSON
+    // answer's polygons.
+    let bin = p.ok(&[
+        "board",
+        "scene",
+        "buck",
+        "--planes",
+        "binary",
+        "--out",
+        "planes.bin",
+    ]);
+    assert_eq!(
+        bin["binary"]["encoding"],
+        ryueda::board::scene::PLANES,
+        "{bin}"
+    );
+    assert_eq!(bin["token"], sc["token"]);
+    let bytes = fs::read(p.daemon.join("board/planes.bin")).unwrap();
+    assert_eq!(bytes, fs::read(p.direct.join("board/planes.bin")).unwrap());
+    let names: Vec<Vec<String>> = bin["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| serde_json::from_value(o["layers"].clone()).unwrap())
+        .collect();
+    let got = ryueda::board::scene::decode_planes(&bytes, &names).expect("every byte read");
+    let want: Vec<ryueda::board::scene::OwnerPlanes> = owners
+        .iter()
+        .map(|o| {
+            o["layers"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(l, ps)| (l.clone(), serde_json::from_value(ps.clone()).unwrap()))
+                .collect()
+        })
+        .collect();
+    assert_eq!(got, want);
+    p.fails(
+        &["board", "scene", "buck", "--planes", "binary"],
+        "usage",
+        2,
+    );
+    // Since the first answer's token, through the warm daemon: nothing
+    // moved, nothing sent; with --have too, refused.
+    let token = sc["token"].as_str().unwrap();
+    let (code, delta) = p.run_in(
+        &p.daemon,
+        "board",
+        &["board", "scene", "buck", "--since", token],
+    );
+    assert_eq!(code, 0, "{delta}");
+    let delta = &delta["result"];
+    assert_eq!(delta["since"], token, "{delta}");
+    assert_eq!(delta["owners"], json!([]), "{delta}");
+    assert_eq!(delta["removed"], json!([]), "{delta}");
+    let have = owners[0]["hash"].as_str().unwrap();
+    p.fails(
+        &["board", "scene", "buck", "--since", token, "--have", have],
+        "invalid_param",
+        1,
+    );
 }
 /// The buck's board as agent round 7.G laid it out
 /// (`support/buck_board.rs`), replayed both ways: four layers on

@@ -70,6 +70,11 @@ pub struct Session {
     /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
     /// 14.A): those its last scene drew, most recently used first.
     flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
+    /// Each of the last [`BOARDS`] boards' scene tokens (ryueda 14.A, the
+    /// owner's choice (a)): the owners' hashes of the last few scenes
+    /// answered, so a window's `since` gets only what moved. At any
+    /// revision: a token names its content, not where it came from.
+    scene_tokens: Vec<(crate::id::Id, crate::board::scene::Tokens)>,
     /// A daemon's file events (ryueda 7.E): each request checks only the
     /// files they name, and every file every [`ryu_session::fresh::RESCAN`].
     watching: Option<Watching>,
@@ -230,6 +235,7 @@ impl Session {
             fetched: None,
             lives: Vec::new(),
             flattened: Vec::new(),
+            scene_tokens: Vec::new(),
             netlists: Vec::new(),
             phases: Vec::new(),
             watching: None,
@@ -324,6 +330,20 @@ impl Session {
         self.flattened.insert(0, (board.clone(), used));
         self.flattened.truncate(BOARDS);
         Ok(owners)
+    }
+
+    /// `board`'s scene tokens, made the most recently used.
+    pub fn board_scene_tokens(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> &mut crate::board::scene::Tokens {
+        let t = match self.scene_tokens.iter().position(|(b, _)| b == board) {
+            Some(i) => self.scene_tokens.remove(i).1,
+            None => Default::default(),
+        };
+        self.scene_tokens.insert(0, (board.clone(), t));
+        self.scene_tokens.truncate(BOARDS);
+        &mut self.scene_tokens[0].1
     }
 
     /// How many shapes the session keeps flattened for `board`.

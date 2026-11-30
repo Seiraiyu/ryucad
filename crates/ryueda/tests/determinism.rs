@@ -532,7 +532,7 @@ fn four_layers(golden: &mut Golden, at: &Path) {
 /// The buck on four layers (ryueda 7.G), as agent round 7.G laid it out
 /// (`support/buck_board.rs`): its pads, pours as filled, rules as
 /// resolved, renders (top, bottom, the `in1` plane), its scene (whole and
-/// two copper layers), DRC (clean), copper and every exported file, alike
+/// two copper layers) and the scene's token, DRC (clean), copper and every exported file, alike
 /// on one thread and eight.
 fn buck_board(golden: &mut Golden, at: &Path) {
     type Got = (
@@ -544,6 +544,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         Value,
         Value,
         BTreeMap<String, String>,
+        Value,
         Value,
         Value,
     );
@@ -595,8 +596,11 @@ fn buck_board(golden: &mut Golden, at: &Path) {
                 blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned(),
             );
         }
-        let scene = strip(ryueda(&board, threads, &["board", "scene", id]));
-        let scene_copper = strip(ryueda(
+        let mut scene = strip(ryueda(&board, threads, &["board", "scene", id]));
+        // The token is its own key (the owner's choice (a)), so the
+        // scene's hash didn't move with it.
+        let token = scene.as_object_mut().unwrap().remove("token").unwrap();
+        let mut scene_copper = strip(ryueda(
             &board,
             threads,
             &[
@@ -609,6 +613,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
                 "copper.in1",
             ],
         ));
+        scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
         ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
@@ -649,13 +654,14 @@ fn buck_board(golden: &mut Golden, at: &Path) {
             exported,
             scene,
             scene_copper,
+            token,
         );
         match &first {
             None => first = Some(got),
             Some(one) => assert_eq!(&got, one, "one thread and eight"),
         }
     }
-    let (show, pours, rules, renders, drc, layout, islands, exported, scene, scene_copper) =
+    let (show, pours, rules, renders, drc, layout, islands, exported, scene, scene_copper, token) =
         first.unwrap();
     golden.json("board.buck.show", &show);
     golden.json("board.buck.pours", &pours);
@@ -671,6 +677,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     }
     golden.json("board.buck.scene", &scene);
     golden.json("board.buck.scene.copper", &scene_copper);
+    golden.json("board.buck.scene.token", &token);
 }
 
 /// Board rules (ryueda 7.B): the round's board with a power class, a

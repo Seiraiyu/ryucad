@@ -48,7 +48,8 @@ pub struct Flattened {
     /// By [`key`]: the shapes of that key and their polygons. Each
     /// shape's `Arc` is its own, so one is found again by pointer.
     by: HashMap<u64, Vec<(Shape, Flat)>>,
-    built: HashMap<String, (Drawn, Owner)>,
+    /// Sorted by reference.
+    built: Vec<(Drawn, Owner)>,
 }
 
 /// A shape's polygons, flattened.
@@ -58,6 +59,9 @@ type Flat = Arc<Vec<Polygon>>;
 /// shapes in drawing order. The `Arc`s are held, so a pointer compared
 /// is never one reused by another shape.
 type Drawn = (Option<String>, Vec<(String, Vec<Arc<Vec<Polygon>>>)>);
+
+/// An owner's reference and drawing, with its last build if it had one.
+type Paired<'a> = (&'a str, Drawn, Option<(Drawn, Owner)>);
 
 /// Whether `a` holds the very same flattened shapes as `b`, in order.
 fn same(a: &Drawn, b: &Drawn) -> bool {
@@ -127,8 +131,6 @@ pub fn kind_of(reference: &str) -> &'static str {
     }
 }
 
-type Gathered<'a> = BTreeMap<&'a str, (Option<&'a str>, BTreeMap<&'a str, Vec<Arc<Vec<Polygon>>>>)>;
-
 /// One shape an owner draws on a layer.
 struct Put<'a> {
     owner: Cow<'a, str>,
@@ -148,8 +150,10 @@ pub fn owners(s: &BoardShapes, f: &mut Flattened) -> Vec<Owner> {
 /// keeps only this board's. An owner drawing the very same flattened
 /// shapes as `from`'s is taken as built.
 pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) -> Vec<Owner> {
-    let stage = crate::profile::stage("scene.puts");
+    let stage = crate::profile::stage("scene.nets");
     let nets = super::scene_nets(s);
+    drop(stage);
+    let stage = crate::profile::stage("scene.puts");
     let puts = puts(s, &nets);
     drop(stage);
     let stage = crate::profile::stage("scene.flatten");
@@ -209,33 +213,69 @@ pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) 
             used.by.entry(keys[i]).or_default().push(e);
         }
     }
-    let mut by: Gathered = BTreeMap::new();
-    for (p, polys) in puts.iter().zip(polys) {
-        let e = by.entry(strip_sub(&p.owner)).or_default();
-        if e.0.is_none() {
-            e.0 = p.net;
-        }
-        e.1.entry(p.layer.as_ref()).or_default().push(polys);
-    }
     drop(stage);
     let stage = crate::profile::stage("scene.drawn");
-    let drawn: Vec<(&str, Drawn)> = by
-        .into_iter()
-        .map(|(r, (net, layers))| {
-            let layers = layers
-                .into_iter()
-                .map(|(l, x)| (l.to_string(), x))
-                .collect();
-            (r, (net.map(str::to_string), layers))
+    // The puts by owner then layer, each layer's in drawing order (the
+    // sort is stable).
+    let mut order: Vec<usize> = (0..puts.len()).collect();
+    order.par_sort_by(|&a, &b| {
+        let (pa, pb) = (&puts[a], &puts[b]);
+        strip_sub(&pa.owner)
+            .cmp(strip_sub(&pb.owner))
+            .then_with(|| pa.layer.cmp(&pb.layer))
+    });
+    // Each owner's run of `order`.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, &k) in order.iter().enumerate() {
+        match runs.last_mut() {
+            Some((a, end)) if strip_sub(&puts[order[*a]].owner) == strip_sub(&puts[k].owner) => {
+                *end = i + 1
+            }
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    let drawn: Vec<(&str, Drawn)> = runs
+        .par_iter()
+        .map(|&(a, b)| {
+            let run = &order[a..b];
+            let r = strip_sub(&puts[run[0]].owner);
+            // The first net in drawing order.
+            let net = run
+                .iter()
+                .filter(|&&k| puts[k].net.is_some())
+                .min()
+                .and_then(|&k| puts[k].net)
+                .map(str::to_string);
+            let mut layers: Vec<(String, Vec<Arc<Vec<Polygon>>>)> = Vec::new();
+            for &k in run {
+                let l = puts[k].layer.as_ref();
+                match layers.last_mut() {
+                    Some((x, v)) if x == l => v.push(polys[k].clone()),
+                    _ => layers.push((l.to_string(), vec![polys[k].clone()])),
+                }
+            }
+            (r, (net, layers))
         })
         .collect();
     drop(stage);
     let stage = crate::profile::stage("scene.hash");
-    let built = &from.built;
-    let out: Vec<(Drawn, Owner)> = drawn
+    // Each owner paired with its last build, both sorted by reference.
+    let mut old = std::mem::take(&mut from.built).into_iter().peekable();
+    let paired: Vec<Paired> = drawn
+        .into_iter()
+        .map(|(r, d)| {
+            while old.peek().is_some_and(|(_, o)| o.reference.as_str() < r) {
+                old.next();
+            }
+            let was = old.next_if(|(_, o)| o.reference == r);
+            (r, d, was)
+        })
+        .collect();
+    drop(old);
+    let out: Vec<(Drawn, Owner)> = paired
         .into_par_iter()
-        .map(|(r, d)| match built.get(r) {
-            Some((was, o)) if same(was, &d) => (d, o.clone()),
+        .map(|(r, d, was)| match was {
+            Some((w, o)) if same(&w, &d) => (d, o),
             _ => {
                 let layers =
                     d.1.iter()
@@ -251,15 +291,11 @@ pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) 
             }
         })
         .collect();
-    from.built.clear();
     drop(stage);
     let _stage = crate::profile::stage("scene.keep");
-    out.into_iter()
-        .map(|(d, o)| {
-            used.built.insert(o.reference.clone(), (d, o.clone()));
-            o
-        })
-        .collect()
+    let owners = out.par_iter().map(|(_, o)| o.clone()).collect();
+    used.built = out;
+    owners
 }
 
 /// What each owner of `s` draws, in drawing order.
@@ -284,22 +320,30 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
             }
         }
     }
-    for (layer, list) in &s.layers {
-        for (owner, shape) in list {
-            if of_pads
-                .get(&(owner.as_str(), layer.as_str()))
-                .is_some_and(|x| x.contains(&shape))
-            {
-                continue;
-            }
-            out.push(Put {
-                owner: Cow::Borrowed(owner),
-                net: nets.get(owner).map(String::as_str),
-                layer: Cow::Borrowed(layer),
-                shape: Cow::Borrowed(shape),
-            });
-        }
-    }
+    // In parallel, in order.
+    let entries: Vec<(&String, &(String, Shape))> = s
+        .layers
+        .iter()
+        .flat_map(|(layer, list)| list.iter().map(move |e| (layer, e)))
+        .collect();
+    out.par_extend(
+        entries
+            .into_par_iter()
+            .filter_map(|(layer, (owner, shape))| {
+                if of_pads
+                    .get(&(owner.as_str(), layer.as_str()))
+                    .is_some_and(|x| x.contains(&shape))
+                {
+                    return None;
+                }
+                Some(Put {
+                    owner: Cow::Borrowed(owner),
+                    net: nets.get(owner).map(String::as_str),
+                    layer: Cow::Borrowed(layer),
+                    shape: Cow::Borrowed(shape),
+                })
+            }),
+    );
     for pad in &s.pads {
         let net = pad.net.as_deref();
         for (l, name) in names.iter().enumerate() {
@@ -401,6 +445,32 @@ fn owner(reference: String, net: Option<String>, layers: BTreeMap<String, Vec<Po
     }
 }
 
+/// How an answer carries the owners' polygons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Planes {
+    /// As JSON, in each owner's `layers` (the CLI's and agents').
+    #[default]
+    Json,
+    /// As [`PLANES`] bytes after the answer; each owner's `layers` names
+    /// its layers in the bytes' order (the window's).
+    Binary,
+}
+
+impl Planes {
+    pub fn is_json(&self) -> bool {
+        *self == Planes::Json
+    }
+}
+
+/// The encoding of [`Planes::Binary`]'s bytes: per owner sent whole, in
+/// the answer's order, per layer it names, in that order, a varint
+/// polygon count; per polygon a varint ring count (the outer first);
+/// per ring a varint point count, then each point's x and y in
+/// nanometres as zigzag varints, from `(0, 0)` for a ring's first point
+/// and from the point before after that.
+pub const PLANES: &str = "ryueda.board-planes.1";
+
 /// What the window asks of a board's scene.
 #[derive(Clone, Debug, Default)]
 pub struct Ask {
@@ -410,63 +480,216 @@ pub struct Ask {
     /// The owners' hashes the window already has: those owners are sent
     /// as their reference and hash alone.
     pub have: Vec<String>,
+    /// A token an earlier answer gave: only the owners that changed
+    /// since are sent, and those gone are named in `removed`.
+    pub since: Option<String>,
+    pub planes: Planes,
 }
 
-/// `board.scene`: the board's owners and their polygons from the working
-/// files, its layers with `board render`'s inks, the ratsnest, the
-/// findings and the unplaced parts, every length in nanometres.
+/// How many tokens a board's [`Tokens`] keeps.
+pub const TOKENS: usize = 4;
+
+/// A board's last [`TOKENS`] scene tokens, most recently answered first,
+/// each with the owners it stands for (shared with the answer they were
+/// built for, so keeping them copies nothing).
+#[derive(Clone, Debug, Default)]
+pub struct Tokens {
+    last: Vec<Held>,
+}
+
+#[derive(Clone, Debug)]
+struct Held {
+    token: String,
+    layers: Vec<String>,
+    owners: Arc<Vec<Owner>>,
+}
+
+impl Tokens {
+    /// The owners `token` stands for, if it is kept and was asked with
+    /// these `layers`.
+    fn get(&self, token: &str, layers: &[String]) -> Option<Arc<Vec<Owner>>> {
+        self.last
+            .iter()
+            .find(|h| h.token == token && h.layers == layers)
+            .map(|h| h.owners.clone())
+    }
+
+    /// Keeps `token` first, with `owners`.
+    fn remember(&mut self, token: &str, layers: &[String], owners: &Arc<Vec<Owner>>) {
+        let held = match self.last.iter().position(|h| h.token == token) {
+            Some(i) => self.last.remove(i),
+            None => Held {
+                token: token.to_string(),
+                layers: layers.to_vec(),
+                owners: owners.clone(),
+            },
+        };
+        self.last.insert(0, held);
+        self.last.truncate(TOKENS);
+    }
+
+    /// How many tokens are kept.
+    pub fn len(&self) -> usize {
+        self.last.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.last.is_empty()
+    }
+}
+
+/// An answer's token: 32 hex of BLAKE3 over `ryueda.board-scene-token.1`,
+/// the layers asked, and every owner's reference and hash in reference
+/// order. The same owners always give the same token, on any daemon and
+/// at any revision.
+pub fn token(owners: &[Owner], layers: &[String]) -> String {
+    // The input written out first: one update over it is far quicker
+    // than one per piece.
+    fn piece(b: &mut Vec<u8>, x: &[u8]) {
+        b.extend_from_slice(&(x.len() as u64).to_le_bytes());
+        b.extend_from_slice(x);
+    }
+    let mut b: Vec<u8> = Vec::with_capacity(64 + owners.len() * 80);
+    piece(&mut b, b"ryueda.board-scene-token.1");
+    b.extend_from_slice(&(layers.len() as u64).to_le_bytes());
+    for l in layers {
+        piece(&mut b, l.as_bytes());
+    }
+    b.extend_from_slice(&(owners.len() as u64).to_le_bytes());
+    for o in owners {
+        piece(&mut b, o.reference.as_bytes());
+        piece(&mut b, o.hash.as_bytes());
+    }
+    blake3::hash(&b).to_hex()[..32].to_string()
+}
+
+/// Refuses `since` with `have`: one names a scene, the other owners.
+pub fn check(ask: &Ask) -> crate::error::Result<()> {
+    if ask.since.is_some() && !ask.have.is_empty() {
+        return Err(crate::error::Error::new(
+            crate::error::Code::InvalidParam,
+            "since and have can't be asked together: since names a scene the window holds, have the owners it holds",
+        )
+        .with("param", "since"));
+    }
+    Ok(())
+}
+
+/// `board.scene`, JSON only: the board's owners and their polygons from
+/// the working files, its layers with `board render`'s inks, the
+/// ratsnest, the findings and the unplaced parts, every length in
+/// nanometres. [`reply`] gives the bytes of [`Planes::Binary`] too.
 pub fn answer(
     session: &mut crate::session::Session,
     board: &crate::id::Id,
     ask: &Ask,
 ) -> crate::error::Result<Value> {
+    let ask = Ask {
+        planes: Planes::Json,
+        ..ask.clone()
+    };
+    reply(session, board, &ask).map(|a| a.result)
+}
+
+/// `board.scene` from the working files, as the daemon answers it.
+pub fn reply(
+    session: &mut crate::session::Session,
+    board: &crate::id::Id,
+    ask: &Ask,
+) -> crate::error::Result<ryu_session::rpc::Answer> {
+    check(ask)?;
     let check = {
         let _s = crate::profile::stage("scene.check");
         session.board_check(board)?
     };
-    let owners = session.board_scene_owners(board)?;
+    let owners = Arc::new(session.board_scene_owners(board)?);
     let revision = session.project().boards[board].revision.clone();
     let _s = crate::profile::stage("scene.assemble");
-    Ok(assemble(board, &check, &owners, ask, revision))
+    let tokens = session.board_scene_tokens(board);
+    Ok(assemble(board, &check, &owners, ask, revision, tokens))
 }
 
-/// [`answer`] from a check and its owners.
+/// [`reply`] from a check and its owners; `tokens` are the board's.
 pub(crate) fn assemble(
     board: &crate::id::Id,
     c: &super::drc::BoardCheck,
-    owners: &[Owner],
+    owners: &Arc<Vec<Owner>>,
     ask: &Ask,
     revision: String,
-) -> Value {
+    tokens: &mut Tokens,
+) -> ryu_session::rpc::Answer {
     let s = &c.shapes;
     let have: HashSet<&str> = ask.have.iter().map(String::as_str).collect();
     let keep = |l: &str| ask.layers.is_empty() || ask.layers.iter().any(|k| k == l);
-    let kept: Vec<&Owner> = owners
-        .iter()
-        .filter(|o| o.layers.keys().any(|l| keep(l)))
-        .collect();
-    let sent: Vec<Value> = kept
+    fn kept_of<'o>(owners: &'o [Owner], keep: &dyn Fn(&str) -> bool) -> Vec<&'o Owner> {
+        owners
+            .iter()
+            .filter(|o| o.layers.keys().any(|l| keep(l)))
+            .collect()
+    }
+    let kept = kept_of(owners, &keep);
+    let stage = crate::profile::stage("scene.token");
+    let now = token(owners, &ask.layers);
+    // The owners sent, and those gone, since the window's token.
+    let before = ask
+        .since
+        .as_deref()
+        .and_then(|t| tokens.get(t, &ask.layers));
+    let (send, removed): (Vec<&Owner>, Option<Vec<&str>>) = match &before {
+        Some(was) => {
+            let (send, gone) = delta(&kept, &kept_of(was, &keep));
+            (send, Some(gone))
+        }
+        None => (kept.clone(), None),
+    };
+    tokens.remember(&now, &ask.layers, owners);
+    drop(stage);
+    let stage = crate::profile::stage("scene.sent");
+    let binary = ask.planes == Planes::Binary;
+    let sent: Vec<(Value, Vec<u8>)> = send
         .par_iter()
         .map(|o| {
             if have.contains(o.hash.as_str()) {
-                return json!({"ref": o.reference, "hash": o.hash});
+                return (json!({"ref": o.reference, "hash": o.hash}), Vec::new());
             }
-            let layers: serde_json::Map<String, Value> = o
-                .layers
-                .iter()
-                .filter(|(l, _)| keep(l))
-                .map(|(l, ps)| (l.clone(), Value::Array(ps.iter().map(poly_json).collect())))
-                .collect();
-            json!({
-                "ref": o.reference,
-                "kind": o.kind,
-                "net": o.net,
-                "bbox": o.bbox,
-                "hash": o.hash,
-                "layers": layers,
-            })
+            let shown = o.layers.iter().filter(|(l, _)| keep(l));
+            let (layers, bytes) = if binary {
+                let mut bytes = Vec::new();
+                let mut names = Vec::new();
+                for (l, ps) in shown {
+                    names.push(Value::String(l.clone()));
+                    encode_layer(&mut bytes, ps);
+                }
+                (Value::Array(names), bytes)
+            } else {
+                let layers: serde_json::Map<String, Value> = shown
+                    .map(|(l, ps)| (l.clone(), Value::Array(ps.iter().map(poly_json).collect())))
+                    .collect();
+                (Value::Object(layers), Vec::new())
+            };
+            (
+                json!({
+                    "ref": o.reference,
+                    "kind": o.kind,
+                    "net": o.net,
+                    "bbox": o.bbox,
+                    "hash": o.hash,
+                    "layers": layers,
+                }),
+                bytes,
+            )
         })
         .collect();
+    let mut bytes = Vec::new();
+    let sent: Vec<Value> = sent
+        .into_iter()
+        .map(|(v, b)| {
+            bytes.extend_from_slice(&b);
+            v
+        })
+        .collect();
+    drop(stage);
+    let _stage = crate::profile::stage("scene.overlays");
     let layers: Vec<Value> = layer_list(s)
         .into_iter()
         .filter(|l| keep(l))
@@ -488,12 +711,13 @@ pub(crate) fn assemble(
             })
         })
         .collect();
-    json!({
+    let mut v = json!({
         "schema": crate::OUTPUT_SCHEMA,
         "board": format!("board/{board}"),
         "id": board.to_string(),
         "name": s.name,
         "revision": revision,
+        "token": now,
         "background": super::render::BACKGROUND,
         "copper": super::stackup::names(s.n()),
         "bbox": owners_bbox(&kept),
@@ -504,7 +728,157 @@ pub(crate) fn assemble(
         "unplaced": super::cmd::unplaced_refs(c),
         "errors": c.errors(),
         "warnings": c.warnings(),
-    })
+    });
+    match (&ask.since, removed) {
+        (Some(t), Some(gone)) => {
+            v["since"] = json!(t);
+            v["removed"] = json!(gone);
+        }
+        (Some(_), None) => v["whole"] = json!(true),
+        _ => {}
+    }
+    if binary {
+        ryu_session::rpc::Answer::bytes(v, PLANES, bytes)
+    } else {
+        ryu_session::rpc::Answer::json(v)
+    }
+}
+
+/// The owners of `now` (sorted by reference) whose hash isn't `was`'s,
+/// and the references of `was` (sorted) that `now` lacks.
+fn delta<'a, 'b>(now: &[&'a Owner], was: &[&'b Owner]) -> (Vec<&'a Owner>, Vec<&'b str>) {
+    let (mut send, mut gone) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < now.len() || j < was.len() {
+        match (now.get(i), was.get(j)) {
+            (Some(o), Some(w)) => match o.reference.cmp(&w.reference) {
+                std::cmp::Ordering::Less => {
+                    send.push(*o);
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    gone.push(w.reference.as_str());
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    if o.hash != w.hash {
+                        send.push(*o);
+                    }
+                    i += 1;
+                    j += 1;
+                }
+            },
+            (Some(o), None) => {
+                send.push(*o);
+                i += 1;
+            }
+            (None, Some(w)) => {
+                gone.push(w.reference.as_str());
+                j += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    (send, gone)
+}
+
+/// One layer's polygons in [`PLANES`]' form.
+fn encode_layer(out: &mut Vec<u8>, polys: &[Polygon]) {
+    varint(out, polys.len() as u64);
+    for p in polys {
+        varint(out, 1 + p.holes.len() as u64);
+        for ring in std::iter::once(&p.outer).chain(&p.holes) {
+            encode_ring(out, ring.iter().map(|q| [q.x, q.y]), ring.len());
+        }
+    }
+}
+
+/// One layer's polygons, each its rings of `[x, y]` (the outer first),
+/// in [`PLANES`]' form: the bytes [`reply`] writes for them. For other
+/// clients' tests.
+pub fn encode_polygons(out: &mut Vec<u8>, polys: &[Vec<Vec<[i64; 2]>>]) {
+    varint(out, polys.len() as u64);
+    for p in polys {
+        varint(out, p.len() as u64);
+        for ring in p {
+            encode_ring(out, ring.iter().copied(), ring.len());
+        }
+    }
+}
+
+fn encode_ring(out: &mut Vec<u8>, ring: impl Iterator<Item = [i64; 2]>, n: usize) {
+    varint(out, n as u64);
+    let (mut x, mut y) = (0i64, 0i64);
+    for [qx, qy] in ring {
+        varint(out, zigzag(qx.wrapping_sub(x)));
+        varint(out, zigzag(qy.wrapping_sub(y)));
+        (x, y) = (qx, qy);
+    }
+}
+
+fn zigzag(n: i64) -> u64 {
+    ((n << 1) ^ (n >> 63)) as u64
+}
+
+/// Unsigned LEB128: seven bits a byte, low first, the high bit set on
+/// every byte but the last.
+fn varint(out: &mut Vec<u8>, mut n: u64) {
+    while n >= 0x80 {
+        out.push((n as u8) | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+/// A polygon as rings of `[x, y]`, the outer first.
+pub type Rings = Vec<Vec<[i64; 2]>>;
+
+/// One owner's layers and their polygons, as [`decode_planes`] reads them.
+pub type OwnerPlanes = Vec<(String, Vec<Rings>)>;
+
+/// [`PLANES`]' bytes read back for the layers `names` gives per owner,
+/// in order: each layer's polygons as rings of `[x, y]`, the outer
+/// first. For tests and clients other than the window (which reads them
+/// itself).
+pub fn decode_planes(bytes: &[u8], names: &[Vec<String>]) -> Option<Vec<OwnerPlanes>> {
+    let mut at = 0usize;
+    let mut read = || -> Option<u64> {
+        let mut n = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *bytes.get(at)?;
+            at += 1;
+            n |= u64::from(b & 0x7f) << shift;
+            if b < 0x80 {
+                return Some(n);
+            }
+        }
+        None
+    };
+    let unzig = |n: u64| ((n >> 1) as i64) ^ -((n & 1) as i64);
+    let mut out = Vec::new();
+    for owner in names {
+        let mut layers = Vec::new();
+        for l in owner {
+            let mut polys = Vec::new();
+            for _ in 0..read()? {
+                let mut rings = Vec::new();
+                for _ in 0..read()? {
+                    let mut ring = Vec::new();
+                    let (mut x, mut y) = (0i64, 0i64);
+                    for _ in 0..read()? {
+                        x = x.wrapping_add(unzig(read()?));
+                        y = y.wrapping_add(unzig(read()?));
+                        ring.push([x, y]);
+                    }
+                    rings.push(ring);
+                }
+                polys.push(rings);
+            }
+            layers.push((l.clone(), polys));
+        }
+        out.push(layers);
+    }
+    (at == bytes.len()).then_some(out)
 }
 
 /// Every layer `board render` knows on this board, then any other a
@@ -693,6 +1067,270 @@ mod tests {
             );
         }
         assert!(full["findings"].is_array() && full["ratsnest"].is_array());
+    }
+
+    #[test]
+    fn since_a_token_only_what_moved_is_sent_and_what_went_is_named() {
+        use crate::board::shapes::tests::{BOARD, move_via, session_with_via_in_pour};
+        let (dir, mut s) = session_with_via_in_pour();
+        let b = crate::id::Id::parse(BOARD, "board").unwrap();
+        let first = answer(&mut s, &b, &Ask::default()).unwrap();
+        let t0 = first["token"].as_str().unwrap().to_owned();
+        assert_eq!(t0.len(), 32);
+        assert!(first.get("since").is_none() && first.get("whole").is_none());
+        let hash = |v: &Value, kind: &str| -> Vec<(String, String)> {
+            v["owners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|o| o["kind"] == kind)
+                .map(|o| {
+                    (
+                        o["ref"].as_str().unwrap().into(),
+                        o["hash"].as_str().unwrap().into(),
+                    )
+                })
+                .collect()
+        };
+        // Nothing moved: nothing sent, the same token.
+        let same = answer(
+            &mut s,
+            &b,
+            &Ask {
+                since: Some(t0.clone()),
+                ..Ask::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(same["token"], t0.as_str());
+        assert_eq!(same["since"], t0.as_str());
+        assert_eq!(same["owners"], json!([]));
+        assert_eq!(same["removed"], json!([]));
+        assert_eq!(same["bbox"], first["bbox"], "overlays are whole");
+        assert_eq!(same["layers"], first["layers"]);
+        // The via a millimetre right: the via, and the pour if its hash
+        // moved, and nothing else.
+        move_via(dir.path(), 1_000_000);
+        s.refresh_changes().unwrap();
+        let moved = answer(
+            &mut s,
+            &b,
+            &Ask {
+                since: Some(t0.clone()),
+                ..Ask::default()
+            },
+        )
+        .unwrap();
+        let t1 = moved["token"].as_str().unwrap().to_owned();
+        assert_ne!(t1, t0);
+        assert_eq!(moved["since"], t0.as_str());
+        assert_eq!(moved["removed"], json!([]));
+        let whole = answer(&mut s, &b, &Ask::default()).unwrap();
+        assert_eq!(whole["token"], t1.as_str(), "the token names the content");
+        let pour_moved = hash(&first, "pour") != hash(&whole, "pour");
+        let mut want: Vec<&str> = whole["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["kind"] == "via" || (pour_moved && o["kind"] == "pour"))
+            .map(|o| o["ref"].as_str().unwrap())
+            .collect();
+        want.sort();
+        let got: Vec<&str> = moved["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, want, "{moved}");
+        assert!(
+            moved["owners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o["layers"].is_object())
+        );
+        // The via gone: named in removed, with whatever else went with it
+        // (the pour, which then fills nothing).
+        let via = hash(&whole, "via")[0].0.clone();
+        std::fs::remove_file(dir.path().join("board/boards/b/vias/v1.json")).unwrap();
+        s.refresh_changes().unwrap();
+        let gone = answer(
+            &mut s,
+            &b,
+            &Ask {
+                since: Some(t1.clone()),
+                ..Ask::default()
+            },
+        )
+        .unwrap();
+        let after = answer(&mut s, &b, &Ask::default()).unwrap();
+        let refs = |v: &Value| -> std::collections::BTreeSet<String> {
+            v["owners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["ref"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let went: Vec<String> = refs(&whole).difference(&refs(&after)).cloned().collect();
+        assert!(went.contains(&via));
+        assert_eq!(gone["removed"], json!(went), "{gone}");
+        // A token the session doesn't know: whole.
+        let unknown = answer(
+            &mut s,
+            &b,
+            &Ask {
+                since: Some("0".repeat(32)),
+                ..Ask::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(unknown["whole"], true);
+        assert!(unknown.get("removed").is_none() && unknown.get("since").is_none());
+        let now = answer(&mut s, &b, &Ask::default()).unwrap();
+        assert_eq!(unknown["owners"], now["owners"]);
+        // since with have is refused.
+        let e = answer(
+            &mut s,
+            &b,
+            &Ask {
+                since: Some(t1),
+                have: vec!["x".into()],
+                ..Ask::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_session_keeps_four_tokens_a_board() {
+        use crate::board::shapes::tests::{BOARD, session_with_via_in_pour};
+        let (_dir, mut s) = session_with_via_in_pour();
+        let b = crate::id::Id::parse(BOARD, "board").unwrap();
+        let mut tokens = Vec::new();
+        for l in [
+            "copper.top",
+            "copper.bottom",
+            "drill",
+            "outline",
+            "mask.top",
+        ] {
+            let v = answer(
+                &mut s,
+                &b,
+                &Ask {
+                    layers: vec![l.into()],
+                    ..Ask::default()
+                },
+            )
+            .unwrap();
+            tokens.push(v["token"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(s.board_scene_tokens(&b).len(), TOKENS);
+        let ask = |t: &str, l: &str| Ask {
+            layers: vec![l.into()],
+            since: Some(t.into()),
+            ..Ask::default()
+        };
+        assert_eq!(
+            answer(&mut s, &b, &ask(&tokens[0], "copper.top")).unwrap()["whole"],
+            true,
+            "evicted"
+        );
+        let kept = answer(&mut s, &b, &ask(&tokens[4], "mask.top")).unwrap();
+        assert!(kept.get("whole").is_none(), "{kept}");
+        // A token asked with other layers isn't a delta for these.
+        assert_eq!(
+            answer(&mut s, &b, &ask(&tokens[4], "drill")).unwrap()["whole"],
+            true
+        );
+    }
+
+    #[test]
+    fn binary_planes_are_the_json_polygons_exactly() {
+        use crate::board::shapes::tests::{BOARD, session_with_via_in_pour};
+        let (_dir, mut s) = session_with_via_in_pour();
+        let b = crate::id::Id::parse(BOARD, "board").unwrap();
+        let j = reply(&mut s, &b, &Ask::default()).unwrap();
+        assert!(j.binary.is_none());
+        let a = reply(
+            &mut s,
+            &b,
+            &Ask {
+                planes: Planes::Binary,
+                ..Ask::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(a.result["binary"]["encoding"], PLANES);
+        let bytes = a.binary.unwrap();
+        let names: Vec<Vec<String>> = a.result["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                o["layers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| l.as_str().unwrap().into())
+                    .collect()
+            })
+            .collect();
+        let got = decode_planes(&bytes, &names).expect("every byte read");
+        let want: Vec<OwnerPlanes> = j.result["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                o["layers"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(l, ps)| (l.clone(), serde_json::from_value(ps.clone()).unwrap()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(got, want);
+        // The head is the JSON answer but for the layers.
+        let strip = |mut v: Value| {
+            v.as_object_mut().unwrap().remove("binary");
+            for o in v["owners"].as_array_mut().unwrap() {
+                o.as_object_mut().unwrap().remove("layers");
+            }
+            v
+        };
+        assert_eq!(strip(a.result.clone()), strip(j.result));
+    }
+
+    #[test]
+    fn the_planes_bytes_are_varints_of_zigzag_deltas() {
+        let p = |pts: &[(i64, i64)]| Polygon {
+            outer: pts.iter().map(|&(x, y)| PPoint { x, y }).collect(),
+            holes: vec![],
+        };
+        let mut out = Vec::new();
+        encode_layer(&mut out, &[p(&[(1, -1), (65, -1), (0, 0)])]);
+        // 1 polygon, 1 ring, 3 points: (+1, -1), (+64, 0), (-65, +1).
+        assert_eq!(out, [1, 1, 3, 2, 1, 128, 1, 0, 129, 1, 2]);
+        let mut same = Vec::new();
+        encode_polygons(&mut same, &[vec![vec![[1, -1], [65, -1], [0, 0]]]]);
+        assert_eq!(same, out);
+        let back = decode_planes(&out, &[vec!["l".into()]]).unwrap();
+        assert_eq!(
+            back,
+            vec![vec![(
+                "l".to_string(),
+                vec![vec![vec![[1, -1], [65, -1], [0, 0]]]]
+            )]]
+        );
+        assert!(decode_planes(&out[..5], &[vec!["l".into()]]).is_none());
+        let mut big = Vec::new();
+        varint(&mut big, u64::MAX);
+        assert_eq!(big.len(), 10);
+        assert_eq!(zigzag(i64::MIN), u64::MAX);
     }
 
     fn area2(r: &[PPoint]) -> i128 {

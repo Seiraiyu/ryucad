@@ -830,6 +830,14 @@ pub enum Request {
         /// Owner hashes the caller already holds.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         have: Vec<String>,
+        /// A token an earlier answer gave: only the owners changed since
+        /// are sent, those gone in `removed` (never with `have`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        /// `json` (the default) or `binary`: the polygons as
+        /// `ryueda.board-planes.1` bytes after the answer.
+        #[serde(default, skip_serializing_if = "crate::board::scene::Planes::is_json")]
+        planes: crate::board::scene::Planes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },

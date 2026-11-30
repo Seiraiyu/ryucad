@@ -373,6 +373,28 @@ fn working(
             size,
             &format,
         ),
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::reply(
+                session,
+                &id,
+                &crate::board::scene::Ask {
+                    layers,
+                    have,
+                    since,
+                    planes,
+                },
+            )
+        }
         Request::BoardRender {
             board,
             layers,
@@ -660,18 +682,31 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             board,
             layers,
             have,
+            since,
+            planes,
             ..
         } => {
+            let ask = crate::board::scene::Ask {
+                layers,
+                have,
+                since,
+                planes,
+            };
+            crate::board::scene::check(&ask)?;
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
-            let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
-            Ok(Answer::json(crate::board::scene::assemble(
+            let owners = std::sync::Arc::new(crate::board::scene::owners(
+                &c.shapes,
+                &mut Default::default(),
+            ));
+            Ok(crate::board::scene::assemble(
                 &b.id,
                 &c,
                 &owners,
-                &crate::board::scene::Ask { layers, have },
+                &ask,
                 b.revision.clone(),
-            )))
+                session.board_scene_tokens(&b.id),
+            ))
         }
         Request::BoardDrc { board, codes, .. } => {
             let b = crate::board::cmd::find(p, &board)?;
@@ -1601,17 +1636,6 @@ fn dispatch(
         Request::BoardRulesExplain { board, refs } => {
             crate::board::rulecmd::explain(session, &board, &refs)
         }
-        Request::BoardScene {
-            board,
-            layers,
-            have,
-            ..
-        } => {
-            let id = crate::board::cmd::find(session.project(), &board)?
-                .id
-                .clone();
-            crate::board::scene::answer(session, &id, &crate::board::scene::Ask { layers, have })
-        }
         Request::BoardRatsnest {
             board,
             net,
@@ -2188,6 +2212,7 @@ fn dispatch(
         ),
         Request::Render { .. }
         | Request::BoardRender { .. }
+        | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
         | Request::Output { .. }
         | Request::Scene { .. }

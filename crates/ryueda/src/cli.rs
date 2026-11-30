@@ -1901,6 +1901,17 @@ enum BoardCmd {
         /// Owner hashes already held: those owners come without polygons.
         #[arg(long = "have")]
         have: Vec<String>,
+        /// A token an earlier scene gave: only the owners changed since,
+        /// and `removed` (never with --have).
+        #[arg(long)]
+        since: Option<String>,
+        /// json (the default) or binary: the polygons as
+        /// `ryueda.board-planes.1` bytes, written to --out.
+        #[arg(long)]
+        planes: Option<String>,
+        /// Where binary planes go.
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -4651,13 +4662,36 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             layers,
             have,
+            since,
+            planes,
+            out,
             rev,
-        }) => Request::BoardScene {
-            board: board.clone(),
-            layers: layers.clone(),
-            have: have.clone(),
-            rev: rev.rev.clone(),
-        },
+        }) => {
+            let planes = match planes.as_deref() {
+                None | Some("json") => ryueda::board::scene::Planes::Json,
+                Some("binary") => ryueda::board::scene::Planes::Binary,
+                Some(p) => {
+                    return Err(Error::new(
+                        Code::Usage,
+                        format!("{p:?} isn't a form of planes: json or binary"),
+                    ));
+                }
+            };
+            if (planes == ryueda::board::scene::Planes::Binary) != out.is_some() {
+                return Err(Error::new(
+                    Code::Usage,
+                    "--planes binary writes its bytes to --out, and --out needs --planes binary",
+                ));
+            }
+            Request::BoardScene {
+                board: board.clone(),
+                layers: layers.clone(),
+                have: have.clone(),
+                since: since.clone(),
+                planes,
+                rev: rev.rev.clone(),
+            }
+        }
         Command::Board(BoardCmd::Ratsnest {
             board,
             net,
@@ -5251,6 +5285,7 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     };
     let (Command::Render { out, .. }
     | Command::Board(BoardCmd::Render { out, .. })
+    | Command::Board(BoardCmd::Scene { out: Some(out), .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Output { out, .. }
     | Command::Place {
