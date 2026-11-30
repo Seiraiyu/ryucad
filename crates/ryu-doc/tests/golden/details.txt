@@ -624,3 +624,8 @@ compliance_evidence_missing exit 1 "Compliance evidence missing"
   item str The item whose declaration it is.
   regulation str The regulation, which asks for evidence.
   source str Always `compliance`: the check source.
+
+cost_currency_missing exit 1 "Cost currency missing"
+  item str The item whose cost names no currency.
+  items arr Removing the currency: the items relying on it (the first 100).
+  count num Removing the currency: how many items rely on it.

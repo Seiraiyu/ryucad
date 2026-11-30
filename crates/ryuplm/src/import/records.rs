@@ -3,13 +3,13 @@
 //! a BOM its parent, quantity and find number.
 
 use super::history::{Legacy, Revision};
-use super::mapping::{Mapping, Numbers, Order, Target, target};
+use super::mapping::{Mapping, Numbers, Order, SubstanceForm, Target, target};
 use super::rows::{Record, Refusal, Table};
 use super::transform::Dates;
 use crate::error::{Code, Error, Result};
 use crate::units::Unit;
 use ryupdm::config::Config;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// A row read through a mapping.
@@ -40,6 +40,57 @@ pub fn depth(s: &str) -> Option<usize> {
             .iter()
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
     .then_some(parts.len())
+}
+
+/// A `substances` piece as a substance: its name, or with
+/// `name|cas|fraction` up to three `|`-separated parts (a fourth stays
+/// in the fraction, which then doesn't read).
+fn substance(piece: &str, form: Option<SubstanceForm>) -> Value {
+    match form.unwrap_or(SubstanceForm::Name) {
+        SubstanceForm::Name => json!({"name": piece}),
+        SubstanceForm::NameCasFraction => {
+            let mut parts = piece.splitn(3, '|').map(str::trim);
+            let mut v = json!({"name": parts.next().unwrap_or("")});
+            if let Some(c) = parts.next().filter(|c| !c.is_empty()) {
+                v["cas"] = json!(c);
+            }
+            if let Some(x) = parts.next().filter(|x| !x.is_empty()) {
+                v["fraction"] = json!(x);
+            }
+            v
+        }
+    }
+}
+
+/// One row's grouped parts (`compliance.<reg>`, `cost`, or an AML entry's
+/// declaration) read as one declaration or cost on its own: the value, or
+/// the column to refuse at and why. A part that fails names its own
+/// column, a missing status the status's.
+fn read_group(
+    m: &Mapping,
+    prefix: &str,
+    parts: Map<String, Value>,
+) -> std::result::Result<Value, (Option<String>, String)> {
+    let v = Value::Object(parts);
+    let read = if prefix == "cost" {
+        crate::cost::Cost::from_json(&v, "").map(drop)
+    } else {
+        crate::compliance::Declaration::from_json(&v, "").map(drop)
+    };
+    match read {
+        Ok(()) => Ok(v),
+        Err(e) => {
+            let p = e.details["pointer"].as_str().unwrap_or("");
+            let part = p.trim_start_matches('/').split('/').next().unwrap_or("");
+            let lead = if prefix == "cost" { "amount" } else { "status" };
+            let column = m
+                .fields
+                .get(&format!("{prefix}.{part}"))
+                .or_else(|| m.fields.get(&format!("{prefix}.{lead}")))
+                .map(|f| f.from.clone());
+            Err((column, format!("{prefix}: {}", e.message)))
+        }
+    }
 }
 
 pub fn map(
@@ -97,18 +148,59 @@ pub fn map(
         }
         let mut values: BTreeMap<String, Value> = BTreeMap::new();
         let mut aml: BTreeMap<usize, BTreeMap<&str, String>> = BTreeMap::new();
+        // Design 1028: each declaration's mapped parts, by regulation; an
+        // AML group's, by group and regulation; the cost's.
+        let mut decls: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
+        let mut aml_decls: BTreeMap<usize, BTreeMap<&str, Map<String, Value>>> = BTreeMap::new();
+        let mut cost: Map<String, Value> = Map::new();
         let mut ok = true;
         for (t, f) in &m.fields {
-            let v = match super::transform::apply_in(f, cell(&f.from), dates) {
-                Ok(Some(v)) => v,
-                Ok(None) => continue,
+            let pieces = match super::transform::apply_list(f, cell(&f.from), dates) {
+                Ok(p) => p,
                 Err(why) => {
                     refuse(Some(f.from.as_str()), format!("{t}: {why}"));
                     ok = false;
                     continue;
                 }
             };
-            match target(t) {
+            let tg = target(t);
+            // A list part: the pieces are the list.
+            if let Some(
+                Target::Compliance(_, part @ ("exemptions" | "substances"))
+                | Target::AmlCompliance(_, _, part @ ("exemptions" | "substances")),
+            ) = tg
+            {
+                if pieces.is_empty() {
+                    continue;
+                }
+                let list: Vec<Value> = if part == "substances" {
+                    pieces.iter().map(|p| substance(p, f.substance)).collect()
+                } else {
+                    pieces.iter().map(|p| json!(p)).collect()
+                };
+                let slot = match tg {
+                    Some(Target::Compliance(reg, _)) => decls.entry(reg).or_default(),
+                    Some(Target::AmlCompliance(n, reg, _)) => {
+                        aml_decls.entry(n).or_default().entry(reg).or_default()
+                    }
+                    _ => unreachable!("a list part"),
+                };
+                slot.insert(part.to_owned(), Value::Array(list));
+                continue;
+            }
+            let v = match pieces.as_slice() {
+                [] => continue,
+                [one] => one.clone(),
+                many => {
+                    refuse(
+                        Some(f.from.as_str()),
+                        format!("{t}: {} values where one is expected", many.len()),
+                    );
+                    ok = false;
+                    continue;
+                }
+            };
+            match tg {
                 Some(Target::Plain("number")) if !crate::item::number_ok(&v) => {
                     refuse(
                         Some(f.from.as_str()),
@@ -154,7 +246,49 @@ pub fn map(
                 Some(Target::Aml(n, part)) => {
                     aml.entry(n).or_default().insert(part, v);
                 }
+                Some(Target::Compliance(reg, part)) => {
+                    decls
+                        .entry(reg)
+                        .or_default()
+                        .insert(part.to_owned(), json!(v));
+                }
+                Some(Target::AmlCompliance(n, reg, part)) => {
+                    aml_decls
+                        .entry(n)
+                        .or_default()
+                        .entry(reg)
+                        .or_default()
+                        .insert(part.to_owned(), json!(v));
+                }
+                Some(Target::Cost(part)) => {
+                    cost.insert(part.to_owned(), json!(v));
+                }
                 None => unreachable!("mappings read only known targets"),
+            }
+        }
+        // Each group's parts must read on their own; else the row is
+        // refused at the failing part's column.
+        for (reg, parts) in std::mem::take(&mut decls) {
+            let prefix = format!("compliance.{reg}");
+            match read_group(m, &prefix, parts) {
+                Ok(v) => {
+                    values.insert(prefix, v);
+                }
+                Err((c, why)) => {
+                    refuse(c.as_deref(), why);
+                    ok = false;
+                }
+            }
+        }
+        if !cost.is_empty() {
+            match read_group(m, "cost", std::mem::take(&mut cost)) {
+                Ok(v) => {
+                    values.insert("cost".into(), v);
+                }
+                Err((c, why)) => {
+                    refuse(c.as_deref(), why);
+                    ok = false;
+                }
             }
         }
         let mut list = Vec::new();
@@ -176,7 +310,32 @@ pub fn map(
                 ok = false;
                 continue;
             }
-            list.push(json!({"manufacturer": mf, "mpn": mpn, "status": status}));
+            let mut entry = json!({"manufacturer": mf, "mpn": mpn, "status": status});
+            if let Some(regs) = aml_decls.remove(n) {
+                let mut c = Map::new();
+                for (reg, parts) in regs {
+                    match read_group(m, &format!("aml.{n}.compliance.{reg}"), parts) {
+                        Ok(v) => {
+                            c.insert(reg.to_owned(), v);
+                        }
+                        Err((col, why)) => {
+                            refuse(col.as_deref(), why);
+                            ok = false;
+                        }
+                    }
+                }
+                if !c.is_empty() {
+                    entry["compliance"] = Value::Object(c);
+                }
+            }
+            list.push(entry);
+        }
+        for n in aml_decls.keys() {
+            refuse(
+                None,
+                format!("aml.{n}.compliance needs the entry's manufacturer and mpn"),
+            );
+            ok = false;
         }
         if !list.is_empty() {
             values.insert("aml".into(), Value::Array(list));
@@ -387,7 +546,7 @@ pub fn map(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::import::mapping::Mapping;
     use crate::import::rows::Table;
@@ -401,7 +560,7 @@ mod tests {
         Table::from_raw(raw, 1).unwrap()
     }
 
-    fn config() -> Config {
+    pub(crate) fn config() -> Config {
         Config::from_json_in(
             &json!({"format": 5, "kind": "ryupdm.config", "properties": {"thread": {"type": "string"}, "length": {"type": "quantity", "dim": "length"}}}),
             "ryuplm",
@@ -468,6 +627,93 @@ mod tests {
                 (4, Some("ID")),
                 (5, Some("ID")),
                 (6, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn compliance_and_cost_columns_group_into_one_value_each() {
+        let m = mapping(
+            json!({"format": 3, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "PN",
+            "fields": {"number": {"from": "PN"},
+                "compliance.rohs.status": {"from": "RoHS", "values": {"Yes": "compliant", "Exempt": "exempt"}},
+                "compliance.rohs.exemptions": {"from": "Ex", "split": ";"},
+                "compliance.reach.status": {"from": "REACH", "values": {"Contains": "contains"}},
+                "compliance.reach.substances": {"from": "SVHC", "split": ";", "substance": "name|cas|fraction"},
+                "aml.0.manufacturer": {"from": "Mfr"}, "aml.0.mpn": {"from": "MPN"},
+                "aml.0.compliance.rohs.status": {"from": "Mfr RoHS"},
+                "cost.amount": {"from": "Price"}, "cost.currency": {"from": "Cur"}, "cost.per": {"from": "Per"}},
+            "numbers": "keep"}),
+        );
+        let t = table(&[
+            &[
+                "PN", "RoHS", "Ex", "REACH", "SVHC", "Mfr", "MPN", "Mfr RoHS", "Price", "Cur",
+                "Per",
+            ],
+            &[
+                "A-1",
+                "Exempt",
+                "7(a); 7(c)-I",
+                "Contains",
+                "Lead|7439-92-1|0.0012;Cadmium",
+                "Acme",
+                "A1",
+                "compliant",
+                "12.50",
+                "USD",
+                "100",
+            ],
+            &["A-2", "Maybe", "", "", "", "", "", "", "1", "usd", ""],
+            &[
+                "A-3",
+                "Yes",
+                "",
+                "Contains",
+                "Lead|7439-92-2",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ],
+            &["A-4", "", "7(a)", "", "", "", "", "", "", "", ""],
+        ]);
+        let (rows, refusals) = map(&t, &m, &config(), Unit::Mm).unwrap();
+        assert_eq!(rows.len(), 1, "{refusals:?}");
+        let v = &rows[0].values;
+        assert_eq!(
+            v["compliance.rohs"],
+            json!({"status": "exempt", "exemptions": ["7(a)", "7(c)-I"]})
+        );
+        assert_eq!(
+            v["compliance.reach"],
+            json!({"status": "contains", "substances": [
+                {"name": "Lead", "cas": "7439-92-1", "fraction": "0.0012"}, {"name": "Cadmium"}]})
+        );
+        assert_eq!(
+            v["aml"],
+            json!([{"manufacturer": "Acme", "mpn": "A1", "status": "unknown",
+                    "compliance": {"rohs": {"status": "compliant"}}}])
+        );
+        assert_eq!(
+            v["cost"],
+            json!({"amount": "12.50", "currency": "USD", "per": "100"})
+        );
+        let at: Vec<(u64, Option<&str>)> = refusals
+            .iter()
+            .map(|x| (x.row, x.column.as_deref()))
+            .collect();
+        // A-2: a status that isn't one, a currency that isn't three
+        // capitals; A-3: a CAS number with a bad check digit; A-4:
+        // exemptions with no status.
+        assert_eq!(
+            at,
+            [
+                (3, Some("RoHS")),
+                (3, Some("Cur")),
+                (4, Some("SVHC")),
+                (5, Some("RoHS"))
             ]
         );
     }

@@ -1,0 +1,49 @@
+{
+  "fields": {
+    "aml.0.compliance.reach.as_of": {
+      "date": [
+        "DD/MM/YYYY"
+      ],
+      "from": "REACH/@date"
+    },
+    "aml.0.compliance.reach.status": {
+      "from": "REACH/@status"
+    },
+    "aml.0.compliance.reach.substances": {
+      "from": "REACH/Substances",
+      "split": ";",
+      "substance": "name|cas|fraction"
+    },
+    "aml.0.compliance.rohs.as_of": {
+      "date": [
+        "DD/MM/YYYY"
+      ],
+      "from": "RoHS/@date"
+    },
+    "aml.0.compliance.rohs.exemptions": {
+      "from": "RoHS/Exemptions",
+      "split": ";"
+    },
+    "aml.0.compliance.rohs.status": {
+      "from": "RoHS/@status"
+    },
+    "aml.0.manufacturer": {
+      "from": "@manufacturer"
+    },
+    "aml.0.mpn": {
+      "from": "@mpn"
+    },
+    "number": {
+      "from": "@itemNumber"
+    }
+  },
+  "format": 3,
+  "key": "@itemNumber",
+  "kind": "ryuplm.import",
+  "numbers": "keep",
+  "reader": {
+    "file": "supplier-declaration*.xml",
+    "records": "/MaterialDeclaration/Product",
+    "type": "xml"
+  }
+}

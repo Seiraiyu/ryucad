@@ -10,6 +10,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# ryuplm's decimals' oracle (mode 21 of plm).
+num-bigint = "0.4"
 ryu-board = { path = "../crates/ryu-board", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
 ryucad = { path = "../crates/ryucad" }

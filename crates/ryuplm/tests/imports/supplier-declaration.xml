@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<decl:MaterialDeclaration xmlns:decl="urn:example:demo-declaration" version="demo-1">
+  <decl:Supplier name="Ohmcraft Demo"/>
+  <decl:Product itemNumber="EL-0001" manufacturer="Ohmcraft Demo" mpn="OD-0603-10K">
+    <decl:Name>Resistor 10k 0603</decl:Name>
+    <decl:RoHS status="exempt" date="15/09/2026"><decl:Exemptions>7(a);7(c)-I</decl:Exemptions></decl:RoHS>
+    <decl:REACH status="compliant" date="15/09/2026"/>
+  </decl:Product>
+  <decl:Product itemNumber="EL-0002" manufacturer="Pin Demo" mpn="PD-HDR-10">
+    <decl:Name>Header 2x5</decl:Name>
+    <decl:RoHS status="compliant" date="20/09/2026"/>
+    <decl:REACH status="contains" date="20/09/2026"><decl:Substances>Lead|7439-92-1|0.0012</decl:Substances></decl:REACH>
+  </decl:Product>
+</decl:MaterialDeclaration>
