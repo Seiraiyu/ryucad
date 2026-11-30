@@ -60,6 +60,11 @@ jobs:
           nproc
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k"
+            echo "TEMP=$TEMP RUNNER_TEMP=$RUNNER_TEMP"
+            echo "-- held, TMP on runner.temp"
+            TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP" RYU_HOLD=1 cargo test -p ryuplm --release --test bar a_hundred_thousand_row_import -- --nocapture --test-threads=1 2>&1 | grep -E '#1192 (write_all|commit)|first import|re-import|test result' || echo "== run $k FAILED"
+            echo "-- as today, TMP on runner.temp"
+            TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP" cargo test -p ryuplm --release --test bar a_hundred_thousand_row_import -- --nocapture --test-threads=1 2>&1 | grep -E '#1192 (write_all|commit)|first import|re-import|test result' || echo "== run $k FAILED"
             echo "-- held"
             RYU_HOLD=1 cargo test -p ryuplm --release --test bar a_hundred_thousand_row_import -- --nocapture --test-threads=1 2>&1 | grep -E '#1192 (write_all|commit)|first import|re-import|test result' || echo "== run $k FAILED"
             echo "-- as today"
