@@ -836,8 +836,16 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
         c.shapes.pads.len(),
         c.shapes.tracks.len()
     );
-    assert!(
-        c.findings.is_empty(),
+    // Spec::bar()'s copper is all on the top: its one finding is the
+    // empty bottom layer (ryueda 8.A's board_layer_empty, a warning).
+    let found: Vec<(ryueda::error::Code, &str)> = c
+        .findings
+        .iter()
+        .map(|f| (f.code, f.refs[0].as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [(ryueda::error::Code::BoardLayerEmpty, "main:layer/bottom")],
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );
@@ -1264,4 +1272,168 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
         }
     }
     ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1036's bars (ryueda 8.A) on the buck through a warm daemon: a
+/// `board route` of one leg (R8/2 to R7/1, its track deleted) in
+/// walkaround, with its DRC delta, in 50 ms; and a dry run of a track
+/// write within 1.2 times the real write, worst of five each. The times
+/// include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_buck_route_and_a_dry_run_are_within_their_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    ryueda(&["board", "status", id]);
+    let mut route = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&[
+            "board",
+            "route",
+            id,
+            "--net",
+            "n_r7_1",
+            "--connection",
+            "ratsnest:n_r7_1:0",
+            "--mode",
+            "walkaround",
+        ]);
+        let e = t.elapsed();
+        route = route.max(e);
+        println!("  route: {e:?}");
+        assert!(v["drc"].get("added").is_some(), "{v}");
+        ryueda(&["undo"]);
+        // The daemon takes an undo's files in on the next request: a
+        // read settles it, so each timed request starts warm.
+        ryueda(&["board", "status", id]);
+    }
+    let (mut real, mut dry) = (Duration::ZERO, Duration::ZERO);
+    for i in 0..5 {
+        let x = 4.0 + i as f64 * 0.5;
+        let path = [format!("{x},2.2"), format!("{x},2.6")];
+        let add = |extra: Option<&str>| {
+            let mut args = vec![
+                "board", "track", "add", id, "--net", "rail:gnd", "--layer", "top", "--path",
+                &path[0], &path[1], "--id", "dz",
+            ];
+            args.extend(extra);
+            let t = Instant::now();
+            let v = ryueda(&args);
+            (t.elapsed(), v)
+        };
+        let (d, v) = add(Some("--dry-run"));
+        assert_eq!(v["dry_run"], true, "{v}");
+        dry = dry.max(d);
+        let (e, _) = add(None);
+        real = real.max(e);
+        ryueda(&["undo"]);
+        // The daemon takes an undo's files in on the next request: a
+        // read settles it, so each timed request starts warm.
+        ryueda(&["board", "status", id]);
+        println!("  dry {d:?}, real {e:?}");
+    }
+    println!(
+        "buck route through a warm daemon, worst {route:?}; track write worst {real:?}, its dry run {dry:?}"
+    );
+    assert!(route < bar(Duration::from_millis(50)), "{route:?}");
+    let ratio = if std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1") {
+        1.2
+    } else {
+        12.0
+    };
+    assert!(
+        dry.as_secs_f64() <= real.as_secs_f64() * ratio,
+        "dry {dry:?} against real {real:?}"
+    );
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1036's router bar (ryueda 8.A): `ryu_route::route::route` alone
+/// on `Spec::bar()`'s board, routing a deleted track's connection, in
+/// 20 ms, worst of five.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_router_alone_is_within_its_bar() {
+    use ryu_board::geom::Point;
+    use ryu_route::route::Ask;
+    use ryueda::board::routecmd::{DETOUR_FACTOR, ROUTING_GRID_NM, VIA_SEARCH_NM};
+    let spec = board_gen::Spec::bar();
+    let dir = tempfile::tempdir().unwrap();
+    board_gen::write(dir.path(), &spec);
+    let tracks = dir.path().join("boards/main/tracks");
+    let mut names: Vec<_> = std::fs::read_dir(&tracks)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    let gone = &names[names.len() / 2];
+    let t: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(gone).unwrap()).unwrap();
+    std::fs::remove_file(gone).unwrap();
+    let pts = t["points"].as_array().unwrap();
+    let at = |v: &serde_json::Value| Point::new(v[0].as_i64().unwrap(), v[1].as_i64().unwrap());
+    let (from, to) = (at(&pts[0]), at(pts.last().unwrap()));
+    let layer = if t["layer"] == "top" {
+        0
+    } else {
+        spec.layers - 1
+    };
+    let p = ryueda::project::Project::load(dir.path()).unwrap();
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let check = ryueda::board::drc::check(&p, &p.boards[&id]).unwrap();
+    let world = ryueda::board::routeworld::RouteWorld::new(&check);
+    let net = world.net_or_new(t["net"].as_str().unwrap());
+    let ask = Ask {
+        net,
+        from,
+        to,
+        layer,
+        steps: Vec::new(),
+        corners: ryu_route::leg::Corners::Deg45,
+        posture: ryu_route::leg::Posture::Straight,
+        radius: 3 * spec.width,
+        width: vec![spec.width; spec.layers],
+        via_diameter: spec.via.1,
+        grid: ROUTING_GRID_NM,
+        via_search: VIA_SEARCH_NM,
+        detour_factor: DETOUR_FACTOR,
+        strict: false,
+    };
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let r = ryu_route::route::route(&ask, &world, &world);
+        worst = worst.max(t.elapsed());
+        assert!(r.is_ok(), "the deleted track's connection routes");
+    }
+    println!("the router alone on Spec::bar()'s board: worst {worst:?}");
+    assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
 }

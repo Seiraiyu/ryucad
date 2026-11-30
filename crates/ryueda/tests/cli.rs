@@ -901,10 +901,12 @@ fn every_protocol_method_has_a_command() {
         ("board.place", &["board", "place"]),
         ("board.unplace", &["board", "unplace"]),
         ("board.render", &["board", "render"]),
+        ("board.route", &["board", "route"]),
         ("board.track.add", &["board", "track", "add"]),
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
         ("board.via.add", &["board", "via", "add"]),
+        ("board.via.edit", &["board", "via", "edit"]),
         ("board.via.delete", &["board", "via", "delete"]),
         ("board.hole.add", &["board", "hole", "add"]),
         ("board.hole.delete", &["board", "hole", "delete"]),
@@ -5319,6 +5321,57 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
         "duplicate_id",
         1,
     );
+    // Locks (ryueda 8.A): written only when set, at format 2.
+    let read = |f: &str| -> Value {
+        serde_json::from_slice(&fs::read(p.direct.join("board/boards/main").join(f)).unwrap())
+            .unwrap()
+    };
+    let l = p.ok(&["board", "track", "edit", "main", "t1", "--lock"]);
+    assert_eq!(l["tracks"][0]["track"]["locked"], true);
+    assert_eq!(read("tracks/t1.json")["locked"], true);
+    assert_eq!(read("tracks/t1.json")["format"], 2);
+    p.ok(&["board", "track", "edit", "main", "t1", "--unlock"]);
+    assert!(read("tracks/t1.json").get("locked").is_none());
+    p.ok(&["board", "via", "edit", "main", "v1", "--lock"]);
+    assert_eq!(read("vias/v1.json")["locked"], true);
+    p.ok(&["board", "via", "edit", "main", "v1", "--unlock"]);
+    assert!(read("vias/v1.json").get("locked").is_none());
+    assert_eq!(read("vias/v1.json")["format"], 1);
+    // A path with an arc (ryueda 8.A), added and edited by --ops.
+    let arc = format!(
+        r#"[{{"net":"{v33}","layer":"top","id":"ta","path":{{"start":["1","5"],"edges":[{{"type":"line","to":["3","5"]}},{{"type":"arc","mid":["4","6"],"to":["5","5"]}}]}}}}]"#
+    );
+    let a = p.ok(&["board", "track", "add", "main", "--ops", &arc]);
+    assert_eq!(a["tracks"][0]["track"]["format"], 2);
+    assert_eq!(read("tracks/ta.json")["path"]["edges"][1]["type"], "arc");
+    assert!(read("tracks/ta.json").get("points").is_none());
+    p.ok(&[
+        "board",
+        "track",
+        "edit",
+        "main",
+        "ta",
+        "--ops",
+        r#"{"path":{"start":["1","5"],"edges":[{"type":"arc","mid":["2","6"],"to":["3","5"]}]}}"#,
+    ]);
+    assert_eq!(
+        read("tracks/ta.json")["path"]["edges"][0]["mid"],
+        serde_json::json!([2_000_000, 6_000_000])
+    );
+    p.fails(
+        &[
+            "board", "track", "edit", "main", "ta", "--ops",
+            r#"{"path":{"start":["1","5"],"edges":[{"type":"arc","mid":["2","5"],"to":["3","5"]}]}}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    p.ok(&[
+        "board", "track", "edit", "main", "ta", "--path", "1,5", "3,5",
+    ]);
+    assert!(read("tracks/ta.json").get("path").is_none());
+    assert_eq!(read("tracks/ta.json")["format"], 1);
+    p.ok(&["board", "track", "delete", "main", "ta"]);
     p.ok(&["board", "track", "delete", "main", "t1", "t3"]);
     p.fails(&["board", "track", "delete", "main", "t1"], "not_found", 1);
     p.ok(&["board", "via", "delete", "main", "v1"]);
@@ -5336,6 +5389,359 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
     ]);
     p.ok(&["board", "delete", "main"]);
     assert!(!p.direct.join("board/boards/main").exists());
+}
+
+/// `board route` (ryueda 8.A): walks round another net's pad, writes
+/// what DRC accepts, refuses what it can't make legal, and closes the
+/// ratsnest's connection.
+#[test]
+fn board_route_from_the_cli() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()["net"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let v33 = net_of("main:R1/2");
+    let other = net_of("main:R2/1");
+    assert_ne!(v33, other);
+    let errors = |v: &Value| -> Vec<Value> {
+        v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+            .cloned()
+            .collect()
+    };
+    // R2/1 lies between R1/2 and R2/2: strict refuses, walkaround goes round.
+    let e = p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "R2/2", "--layer",
+            "top", "--mode", "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:R2/1", "{e}");
+    p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "R2/2", "--mode",
+            "shove",
+        ],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "R2/1", "--layer",
+            "top",
+        ],
+        "route_net_mismatch",
+        1,
+    );
+    // A start on the top routed on the bottom would connect nothing.
+    let off = p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "15,15", "--layer",
+            "bottom",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(off["details"]["param"], "layer", "{off}");
+    assert!(off["message"].as_str().unwrap().contains("R1/2"), "{off}");
+    let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
+    assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
+    let conn = format!("ratsnest:{v33}:0");
+    // R2/1 sits square on the line: both sides are as short, so the
+    // router asks for a waypoint rather than pick one.
+    let amb = p.fails(
+        &[
+            "board",
+            "route",
+            "main",
+            "--net",
+            &v33,
+            "--connection",
+            &conn,
+            "--layer",
+            "top",
+        ],
+        "route_ambiguous",
+        1,
+    );
+    assert_eq!(amb["details"]["by"], "main:R2/1", "{amb}");
+    let dry = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--connection",
+        &conn,
+        "--layer",
+        "top",
+        "--through",
+        "13.5,9",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true);
+    let r = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--connection",
+        &conn,
+        "--layer",
+        "top",
+        "--through",
+        "13.5,9",
+        "--id",
+        "r1",
+    ]);
+    assert!(errors(&r).is_empty(), "{r}");
+    let t = &r["tracks"][0]["track"];
+    assert!(
+        t["points"].as_array().unwrap().len() > 2,
+        "it went round R2/1: {r}"
+    );
+    assert!(r["length_nm"]["top"].as_i64().unwrap() > 4_000_000, "{r}");
+    assert!(
+        p.ok(&["board", "ratsnest", "main", "--net", &v33])["connections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // The certified route is the write itself (its checked state kept):
+    // on disk, and undone as any write is.
+    for top in [&p.direct, &p.daemon] {
+        assert!(
+            top.join("board/boards/main/tracks/r1-0.json").is_file(),
+            "{}",
+            top.display()
+        );
+    }
+    // Undo is the daemon's; in process, the track is deleted instead.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, d) = p.run_in(
+        &p.direct,
+        "board",
+        &["board", "track", "delete", "main", "r1-0"],
+    );
+    assert_eq!(code, 0, "{d}");
+    for top in [&p.direct, &p.daemon] {
+        assert!(!top.join("board/boards/main/tracks/r1-0.json").exists());
+    }
+    assert_eq!(
+        p.ok(&["board", "ratsnest", "main", "--net", &v33])["connections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // With arc corners: a path, at format 2.
+    let a = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--from",
+        "R1/2",
+        "--to",
+        "R2/2",
+        "--layer",
+        "top",
+        "--through",
+        "13.5,9",
+        "--corners",
+        "arc",
+        "--radius",
+        "0.3",
+        "--id",
+        "r2",
+    ]);
+    assert!(errors(&a).is_empty(), "{a}");
+    assert_eq!(a["tracks"][0]["track"]["format"], 2, "{a}");
+    assert!(
+        a["tracks"][0]["track"]["path"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "arc"),
+        "{a}"
+    );
+    // A via to the bottom and back is two runs and two vias.
+    p.ok(&["board", "track", "delete", "main", "r2-0"]);
+    let v = p.ok(&[
+        "board", "route", "main", "--ops",
+        &format!(r#"{{"net":"{v33}","from":"R1/2","to":"R2/2","layer":"top","id":"r3","steps":[{{"via":["12","13"],"to_layer":"bottom"}},{{"via":["15.5","13"],"to_layer":"top"}}]}}"#),
+    ]);
+    assert!(errors(&v).is_empty(), "{v}");
+    assert_eq!(v["tracks"].as_array().unwrap().len(), 3, "{v}");
+    assert_eq!(v["vias"].as_array().unwrap().len(), 2, "{v}");
+}
+
+/// An empty copper layer (ryueda 8.A, #1173) is a `board_layer_empty`
+/// warning, and its file in the package's manifest says `empty: true`.
+#[test]
+fn an_empty_copper_layer_is_a_warning_and_marked_in_the_manifest() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--layers", "4", "--id",
+        "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    // The other parts are unplaced, errors: the report comes with check_failed.
+    let d = p.fails(&["board", "drc", "main"], "check_failed", 1)["details"]["report"].clone();
+    let mut empty: Vec<&str> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "board_layer_empty")
+        .map(|f| {
+            assert_eq!(f["severity"], "warning", "{f}");
+            assert_eq!(
+                f["refs"][0],
+                format!("main:layer/{}", f["details"]["layer"].as_str().unwrap())
+            );
+            f["details"]["layer"].as_str().unwrap()
+        })
+        .collect();
+    empty.sort();
+    assert_eq!(empty, ["bottom", "in1", "in2"], "{d}");
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    for top in [&p.direct, &p.daemon] {
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(top.join("board/fab/manifest.json")).unwrap())
+                .unwrap();
+        let mut marked: Vec<&str> = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["empty"] == true)
+            .map(|f| f["function"].as_str().unwrap())
+            .collect();
+        marked.sort();
+        assert_eq!(marked, ["copper-bottom", "copper-in1", "copper-in2"], "{m}");
+        assert!(
+            m["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f.get("empty").is_none_or(|e| e == true)),
+            "written only when true: {m}"
+        );
+    }
+}
+
+/// A dry run (ryueda 8.A, #1172) answers what the write answers, with
+/// `dry_run: true`, and writes nothing; undo then undoes the real write.
+#[test]
+fn a_dry_run_answers_what_the_write_answers_and_writes_nothing() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads[0]["net"].as_str().unwrap().to_owned();
+    let tracks = |top: &Path| {
+        let d = top.join("board/boards");
+        if d.is_dir() {
+            tree(&d)
+        } else {
+            Default::default()
+        }
+    };
+    let (direct, daemon) = (tracks(&p.direct), tracks(&p.daemon));
+    let add = [
+        "board", "track", "add", "main", "--net", &net, "--layer", "top", "--path", "1,1", "2,1",
+        "--id", "tz",
+    ];
+    let mut dry_args = add.to_vec();
+    dry_args.push("--dry-run");
+    let mut dry = p.ok(&dry_args);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(tracks(&p.direct), direct, "nothing written in process");
+    assert_eq!(tracks(&p.daemon), daemon, "nothing written by the daemon");
+    // A dry run that a real write would refuse is refused alike.
+    p.fails(
+        &[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            "nope",
+            "--layer",
+            "top",
+            "--path",
+            "1,1",
+            "2,1",
+            "--dry-run",
+        ],
+        "board_net_not_found",
+        1,
+    );
+    let real = p.ok(&add);
+    dry.as_object_mut().unwrap().remove("dry_run");
+    assert_eq!(dry, real);
+    // Undo undoes the real write, not the dry one.
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    assert_eq!(tracks(&p.daemon), daemon);
+    // A read is no dry run.
+    p.fails(&["board", "show", "main", "--dry-run"], "invalid_param", 1);
+}
+
+/// Brief answers (ryueda 8.A, #1170): counts by code and the first five.
+#[test]
+fn brief_answers_count_by_code_and_show_five() {
+    let p = Pair::breakout();
+    let b = p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        "--brief",
+    ]);
+    let d = &b["drc"];
+    let unplaced = d["by_code"]["board_unplaced"].as_u64().unwrap();
+    assert!(unplaced >= 1, "{d}");
+    // And both copper layers empty (ryueda 8.A's board_layer_empty).
+    assert_eq!(d["by_code"]["board_layer_empty"], 2, "{d}");
+    assert_eq!(d["added_count"].as_u64().unwrap(), unplaced + 2, "{d}");
+    assert_eq!(
+        d["added"].as_array().unwrap().len() as u64,
+        (unplaced + 2).min(5),
+        "{d}"
+    );
+    assert!(d["added"][0].get("details").is_none(), "{d}");
+    // Unplaced parts are errors: `board drc` answers through check_failed.
+    let full = p.fails(&["board", "drc", "main"], "check_failed", 1)["details"]["report"].clone();
+    let short =
+        p.fails(&["board", "drc", "main", "--brief"], "check_failed", 1)["details"]["report"]
+            .clone();
+    assert_eq!(
+        short["findings_count"],
+        json!(full["findings"].as_array().unwrap().len())
+    );
+    assert!(short["findings"].as_array().unwrap().len() <= 5);
+    assert_eq!(short["counts"], full["counts"]);
 }
 
 #[test]
@@ -5381,16 +5787,16 @@ fn every_board_write_answers_what_it_did_to_drc() {
     ]);
     assert_eq!(
         c["drc"]["added"].as_array().unwrap().len(),
-        8,
-        "eight unplaced: {}",
+        10,
+        "eight unplaced, and both copper layers empty: {}",
         c["drc"]
     );
     assert_eq!(c["drc"]["removed"], json!([]));
     let r = p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     assert_eq!(
         r["drc"]["removed"].as_array().unwrap().len(),
-        1,
-        "R1 placed: {}",
+        2,
+        "R1 placed, and the top layer no longer empty: {}",
         r["drc"]
     );
     p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
@@ -5602,6 +6008,8 @@ fn the_breakout_board_is_clean_and_exports() {
         (&json!(0), &json!(0)),
         "{s}"
     );
+    // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
+    // and pads' discs), so no board_layer_empty.
     let d = p.ok(&["board", "drc", id]);
     assert_eq!(d["findings"], json!([]), "{d}");
     assert_eq!(d["incomplete"], false, "{d}");
@@ -5794,6 +6202,14 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
         for f in ["copper-in1.g2", "copper-in2.g3"] {
             assert!(dir.join(format!("{id}-{f}")).is_file(), "{f}");
         }
+        let empty: Vec<&Value> = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f.get("empty").is_some())
+            .map(|f| &f["function"])
+            .collect();
+        assert!(empty.is_empty(), "{m}");
     }
 }
 
@@ -7179,6 +7595,42 @@ const PAD_FP: &str = r#"[
     {"op": "add", "graphic": null, "type": "rect", "layer": "courtyard.top", "start": ["-1", "1"], "end": ["1", "-1"], "width": "0.05"},
     {"op": "add", "field": "reference", "layer": "silk.top", "at": [0, "1.5"], "size": ["1", "1"], "thickness": "0.15"}
 ]"#;
+
+/// `footprint show` gives each side's courtyard and the boxes (ryueda
+/// 8.A), in the footprint's frame, in nanometres.
+#[test]
+fn footprint_show_gives_courtyard_and_boxes() {
+    let p = Pair::projects();
+    p.ok(&[
+        "footprint",
+        "create",
+        "F",
+        "--mount",
+        "smd",
+        "--ops",
+        PAD_FP,
+    ]);
+    let v = p.ok(&["footprint", "show", "f"]);
+    assert_eq!(
+        v["courtyard"]["top"]["box"],
+        json!([[-1_000_000, -1_000_000], [1_000_000, 1_000_000]]),
+        "{v}"
+    );
+    assert_eq!(v["courtyard"]["top"]["open"], json!(false));
+    assert!(v["courtyard"].get("bottom").is_none(), "{v}");
+    assert_eq!(
+        v["bbox"]["pads"],
+        json!([[-500_000, -500_000], [500_000, 500_000]])
+    );
+    // Everything drawn: the courtyard's stroke reaches past its line.
+    assert_eq!(
+        v["bbox"]["all"],
+        json!([[-1_025_000, -1_025_000], [1_025_000, 1_025_000]])
+    );
+    p.ok(&["footprint", "create", "Bare"]);
+    let v = p.ok(&["footprint", "show", "bare"]);
+    assert!(v.get("courtyard").is_none(), "{v}");
+}
 
 #[test]
 fn a_footprint_is_created_from_the_cli() {

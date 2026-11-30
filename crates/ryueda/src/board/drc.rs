@@ -1109,6 +1109,19 @@ pub struct Dirty {
     pub judged: std::sync::atomic::AtomicUsize,
 }
 
+impl Clone for Dirty {
+    fn clone(&self) -> Dirty {
+        Dirty {
+            keys: self.keys.clone(),
+            objs: self.objs.clone(),
+            refs: self.refs.clone(),
+            judged: std::sync::atomic::AtomicUsize::new(
+                self.judged.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+        }
+    }
+}
+
 /// Which objects a rule judges.
 #[derive(Clone, Copy, Debug)]
 pub enum Scope<'a> {
@@ -1472,7 +1485,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 16] = [
+const RULES: [Rule; 17] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -1489,7 +1502,42 @@ const RULES: [Rule; 16] = [
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::pour::findings(c.shapes, c.board),
+    |c| empty_layers(c.conn, c.board, c.incomplete),
 ];
+
+/// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with
+/// no item of the layout on it: no pad copper, track, via disc or pour
+/// region. Not judged on a board missing footprints' copper.
+pub fn empty_layers(conn: &Connectivity, board: &str, incomplete: bool) -> Vec<Finding> {
+    if incomplete {
+        return Vec::new();
+    }
+    let layout = &conn.built.layout;
+    let n = layout.layers.len();
+    let mut used = vec![false; n];
+    for item in layout.items.values() {
+        if item.layer < n && !item.shape.parts.is_empty() {
+            used[item.layer] = true;
+        }
+    }
+    (0..n)
+        .filter(|l| !used[*l])
+        .map(|l| {
+            let name = super::file::CopperLayer::at(l, n).short();
+            let me = format!("{board}:layer/{name}");
+            finding(
+                Code::BoardLayerEmpty,
+                Severity::Warning,
+                board,
+                vec![me.clone()],
+                format!(
+                    "copper layer {name} of {board} has nothing on it: no pad, track, via or pour"
+                ),
+                json!({"layer": name}),
+            )
+        })
+        .collect()
+}
 
 /// A board checked from shapes already built. A design that doesn't
 /// flatten refuses with its faults.
@@ -1589,12 +1637,72 @@ pub fn delta(
         .filter(|f| !was.contains(&f.id))
         .collect();
     let removed: Vec<&String> = was.iter().filter(|i| !is.contains(i.as_str())).collect();
-    json!({
+    let v = json!({
         "added": added,
         "removed": removed,
         "errors": after.errors(),
         "warnings": after.warnings(),
-    })
+    });
+    // ryueda 8.A (#1170): counts and the first five, when asked.
+    if session.brief { brief(&v) } else { v }
+}
+
+/// A delta or report cut to counts by code and its first five findings
+/// added and removed (ryueda 8.A, #1170). A delta's `error` passes as it is.
+pub fn brief(full: &Value) -> Value {
+    if full.get("error").is_some() {
+        return full.clone();
+    }
+    let pick = |l: &Value| -> Value {
+        json!(
+            l.as_array()
+                .map(|a| a
+                    .iter()
+                    .take(5)
+                    .map(|f| json!({
+                        "id": f["id"], "code": f["code"], "refs": f["refs"], "message": f["message"],
+                    }))
+                    .collect::<Vec<_>>())
+                .unwrap_or_default()
+        )
+    };
+    let listed = if full.get("added").is_some() {
+        "added"
+    } else {
+        "findings"
+    };
+    let mut by_code = std::collections::BTreeMap::<String, u64>::new();
+    for f in full[listed].as_array().into_iter().flatten() {
+        *by_code
+            .entry(f["code"].as_str().unwrap_or("").to_owned())
+            .or_default() += 1;
+    }
+    let mut out =
+        json!({"by_code": by_code, "errors": full["errors"], "warnings": full["warnings"]});
+    if let Some(w) = full.get("waived") {
+        out["waived"] = w.clone();
+    }
+    let count = |k: &str| json!(full[k].as_array().map_or(0, Vec::len));
+    if listed == "added" {
+        out["added"] = pick(&full["added"]);
+        out["added_count"] = count("added");
+        out["removed"] = json!(
+            full["removed"]
+                .as_array()
+                .map(|a| a.iter().take(5).cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        );
+        out["removed_count"] = count("removed");
+    } else {
+        out["findings"] = pick(&full["findings"]);
+        out["findings_count"] = count("findings");
+        for k in ["board", "revision", "rules", "board_rules", "layer_rules"] {
+            if let Some(x) = full.get(k) {
+                out[k] = x.clone();
+            }
+        }
+    }
+    out
 }
 
 /// `check`'s `boards` section: each board's findings and counts, or why
@@ -1655,6 +1763,52 @@ mod tests {
     use crate::board::file::CopperLayer;
     use crate::board::preset;
     use crate::board::testing::{MM, UM, board};
+
+    /// ryueda 8.A: an empty copper layer is a warning; a used one isn't.
+    #[test]
+    fn an_empty_copper_layer_is_a_warning_and_a_used_one_isnt() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .smd(
+                "r2",
+                "1",
+                (10 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .layers(4)
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Inner(1),
+                150 * UM,
+                &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            )
+            .track(
+                "t2",
+                "a",
+                CopperLayer::Bottom,
+                150 * UM,
+                &[(2 * MM, 2 * MM), (10 * MM, 2 * MM)],
+            )
+            .via("v1", "a", (5 * MM, 8 * MM), 300 * UM, 600 * UM)
+            .layers(4);
+        let c = connect::connect("b", &s);
+        let empty = empty_layers(&c, "b", false);
+        // The via's disc is on every layer, so only a board without it
+        // has an empty in2.
+        assert!(empty.is_empty(), "{empty:?}");
+        s.vias.clear();
+        s.holes.clear();
+        let c = connect::connect("b", &s);
+        let empty = empty_layers(&c, "b", false);
+        assert_eq!(empty.len(), 1, "{empty:?}");
+        assert_eq!(empty[0].code, Code::BoardLayerEmpty);
+        assert_eq!(empty[0].details["layer"], json!("in2"));
+        assert_eq!(empty[0].refs, vec!["b:layer/in2".to_string()]);
+        assert!(!matches!(empty[0].severity, Severity::Error));
+        assert!(empty_layers(&c, "b", true).is_empty(), "incomplete");
+    }
 
     fn two_and_one() -> BoardShapes {
         let mut s = board(20 * MM, 10 * MM);

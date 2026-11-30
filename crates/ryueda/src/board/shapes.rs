@@ -130,16 +130,12 @@ pub struct ViaInfo {
     pub shape: Shape,
 }
 
-/// A track's copper: its polyline, repeated points skipped, drawn with a
-/// round pen of its width.
-pub fn track_shape(t: &super::file::Track) -> Shape {
-    let pts: Vec<Point> = t.points.iter().map(|p| Point::new(p[0], p[1])).collect();
-    let path: Vec<ryu_board::geom::Edge> = pts
-        .windows(2)
-        .filter(|w| w[0] != w[1])
-        .map(|w| ryu_board::geom::Edge::line(w[0], w[1]))
-        .collect();
-    Shape {
+/// A track's copper: its edges (a polyline's, repeated points skipped, or
+/// a path's lines and arcs) drawn with a round pen of its width; `None`
+/// when the file can't give edges, which the loader faults.
+pub fn track_shape(t: &super::file::Track) -> Option<Shape> {
+    let path = t.edges().ok()?;
+    Some(Shape {
         parts: vec![Part {
             polarity: Polarity::Positive,
             piece: Piece::Stroke(ryu_board::geom::Stroke {
@@ -148,7 +144,7 @@ pub fn track_shape(t: &super::file::Track) -> Shape {
             }),
         }],
         ..Shape::default()
-    }
+    })
 }
 
 /// A disc of diameter `d` at `at`; empty when `d` isn't positive.
@@ -811,7 +807,9 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
             put(&mut out, Obj::Track(tid.clone()), h, piece);
             continue;
         }
-        let shape = track_shape(track);
+        let Some(shape) = track_shape(track) else {
+            continue;
+        };
         let piece = ObjShapes {
             layers: vec![(
                 track.layer.name(),
@@ -1646,5 +1644,39 @@ pub(crate) mod tests {
             );
             assert_eq!(pad.rotation_mdeg, expect, "{r}");
         }
+    }
+
+    #[test]
+    fn a_track_with_an_arc_is_one_stroke_with_an_arc_edge() {
+        use super::super::file::{Contour, CopperLayer, Op, Track};
+        let t = Track {
+            net: "a".into(),
+            layer: CopperLayer::Top,
+            width_nm: 200_000,
+            points: vec![],
+            path: Some(Contour {
+                start: [0, 0],
+                edges: vec![
+                    Op::Line { to: [1_000_000, 0] },
+                    Op::Arc {
+                        mid: [1_707_107, 292_893],
+                        to: [2_000_000, 1_000_000],
+                    },
+                ],
+            }),
+            locked: false,
+        };
+        let s = track_shape(&t).unwrap();
+        match &s.parts[0].piece {
+            Piece::Stroke(st) => {
+                assert_eq!(st.path.len(), 2);
+                assert!(matches!(st.path[1], ryu_board::geom::Edge::Arc(_)));
+                assert_eq!(st.pen, ryu_board::geom::Pen::Round(200_000));
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut bad = t;
+        bad.points = vec![[0, 0], [1, 1]];
+        assert!(track_shape(&bad).is_none());
     }
 }

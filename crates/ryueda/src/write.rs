@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// The files a write changes: each path's new text, or `None` to delete
 /// it.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Writes(pub Vec<(String, Option<String>)>);
 
 impl Writes {
@@ -126,6 +126,13 @@ pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<(
         return Err(refused(what, &added));
     }
     session.phase("write.prepare", t.elapsed());
+    // A dry run (ryueda 8.A): judged as a real write, then taken as the
+    // session's project without touching disk; the server restores it.
+    if session.is_dry() {
+        let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
+        session.preview(after, &written, writes.0);
+        return Ok(());
+    }
     let t = std::time::Instant::now();
     let root = session.root().to_path_buf();
     let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
@@ -145,6 +152,37 @@ pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<(
     let adopted = {
         let _s = crate::profile::stage("adopt");
         session.adopt(after, &written)
+    };
+    session.phase("write.adopt", t.elapsed());
+    adopted
+}
+
+/// Makes the session's dry run real (ryueda 8.A): the writes it judged
+/// put on disk, its proposed project and its checked boards kept, so the
+/// write is neither judged nor checked twice. Nothing when no dry write
+/// was previewed.
+pub fn keep(session: &mut Session) -> Result<()> {
+    let Some(writes) = session.keep_dry() else {
+        return Ok(());
+    };
+    let t = std::time::Instant::now();
+    let root = session.root().to_path_buf();
+    let written: Vec<String> = writes.iter().map(|(p, _)| p.clone()).collect();
+    let writing = crate::profile::stage("write_files");
+    for (path, text) in writes {
+        let at = path_of(&root, &path);
+        match text {
+            Some(t) => write_atomic(&at, t)?,
+            None if at.exists() => crate::activity::remove_file(&root, &at)?,
+            None => {}
+        }
+    }
+    drop(writing);
+    session.phase("write.files", t.elapsed());
+    let t = std::time::Instant::now();
+    let adopted = {
+        let _s = crate::profile::stage("adopt");
+        session.adopt_kept(&written)
     };
     session.phase("write.adopt", t.elapsed());
     adopted

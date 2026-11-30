@@ -464,13 +464,61 @@ fn footprint_json(lib: &Library, id: &Id) -> Result<Value> {
         .item
         .as_ref()
         .map_err(|e| e.clone().with("reference", &at))?;
-    Ok(json!({
+    let mut v = json!({
         "reference": at,
         "path": lib.path(ObjKind::Footprint, id),
         "footprint": f,
         "faults": fault::list(&l.faults),
         "revision": lib.revision,
-    }))
+    });
+    let (court, bbox) = footprint_boxes(f);
+    if !court.is_empty() {
+        v["courtyard"] = Value::Object(court);
+    }
+    v["bbox"] = bbox;
+    Ok(v)
+}
+
+/// A box as `[[x0, y0], [x1, y1]]`.
+fn box_json(r: ryu_board::geom::Rect) -> Value {
+    json!([[r.min.x, r.min.y], [r.max.x, r.max.y]])
+}
+
+/// A footprint's courtyard per side (`{box, open}`, none without one)
+/// and its boxes (`{pads, all}`, null when nothing is there), in its own
+/// frame (ryueda 8.A).
+fn footprint_boxes(f: &crate::footprint::Footprint) -> (serde_json::Map<String, Value>, Value) {
+    use crate::board::{courtyard, graphic, pad};
+    use ryu_board::render::bounds;
+    let mut court = serde_json::Map::new();
+    let mut courts = Vec::new();
+    for side in ["top", "bottom"] {
+        let layer = format!("courtyard.{side}");
+        let on: Vec<&crate::footprint::Graphic> =
+            f.graphics.values().filter(|g| g.layer == layer).collect();
+        if let Some((shape, open)) = courtyard::of_graphics(&on) {
+            if let Some(b) = shape.bounds() {
+                court.insert(side.into(), json!({"box": box_json(b), "open": open}));
+            }
+            courts.push(shape);
+        }
+    }
+    let pads: Vec<_> = f
+        .pads
+        .values()
+        .filter_map(|p| pad::copper(p).ok())
+        .collect();
+    let drawn: Vec<_> = f
+        .graphics
+        .values()
+        .map(|g| graphic::drawn(&g.shape))
+        .collect();
+    let all = bounds(pads.iter().chain(&drawn).chain(&courts));
+    let bbox = json!({
+        "pads": bounds(&pads).map(box_json),
+        "all": all.map(box_json),
+    });
+    (court, bbox)
 }
 
 /// `footprint.show`: a footprint of any library, with its faults.

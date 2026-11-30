@@ -46,6 +46,27 @@ impl Live {
         })
     }
 
+    /// A copy whose updates leave this one as it is (ryueda 8.A's dry
+    /// runs): its own check and copper, so an update edits them in place.
+    pub fn fork(&self) -> Live {
+        let c = self.check();
+        let check = BoardCheck {
+            shapes: c.shapes.clone(),
+            conn: Arc::new((*c.conn).clone()),
+            preset: c.preset.clone(),
+            rules: c.rules.clone(),
+            findings: c.findings.clone(),
+            incomplete: c.incomplete,
+            raw: c.raw.clone(),
+        };
+        Live {
+            pieces: self.pieces.clone(),
+            check: Some(Arc::new(check)),
+            rules_key: self.rules_key,
+            dirty: self.dirty.clone(),
+        }
+    }
+
     /// The board's check as it stands.
     pub fn check(&self) -> &Arc<BoardCheck> {
         self.check.as_ref().expect("a live board has its check")
@@ -317,6 +338,27 @@ mod tests {
             said(live.check()),
             said(&crate::board::drc::check(&p, &p.boards[&id]).unwrap())
         );
+    }
+
+    #[test]
+    fn a_fork_updated_leaves_the_original_as_it_was() {
+        let (_d, p, id) = placed();
+        let live = Live::build(&p, &p.boards[&id]).unwrap();
+        let before = said(live.check());
+        let net = crate::board::shapes::tests::a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[4000000,1000000]],"width_nm":250000}}"#
+        );
+        let (_d2, p2, _) = placed_with(&[("boards/b/tracks/t1.json".into(), track)]);
+        let mut f = live.fork();
+        // The fork edits in place: its copper is its own.
+        assert_eq!(f.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        assert_eq!(
+            said(f.check()),
+            said(&crate::board::drc::check(&p2, &p2.boards[&id]).unwrap())
+        );
+        assert_ne!(said(f.check()), before);
+        assert_eq!(said(live.check()), before);
     }
 
     #[test]

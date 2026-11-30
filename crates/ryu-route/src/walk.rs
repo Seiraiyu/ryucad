@@ -1,0 +1,439 @@
+//! Walkaround (design 1036): a path that meets an obstacle goes round its
+//! hull on the shorter side; two equally short sides are the caller's to
+//! choose, never this crate's. Hulls of obstacles that meet are walked as
+//! one. Work is bounded: a detour past its cap, or too many splices, is
+//! refused.
+
+use ryu_board::geom::{Contour, Edge, Nm, Point, Rect, Region, orient};
+use ryu_board::model::Polarity;
+use ryu_board::shape::Shape;
+use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+
+use crate::hull;
+use crate::world::{Clearances, Item, Obstacles};
+
+/// Why a route can't be made legal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal<K> {
+    /// Nothing legal goes round `by` (or the detour grew past its cap).
+    Blocked { by: K },
+    /// Both sides of `by` are equally short: the caller gives a waypoint.
+    Ambiguous { by: K, sides: [Vec<Point>; 2] },
+    /// No via place within the search.
+    NoRoom {
+        nearest_blocked_by: Option<K>,
+        searched_nm: Nm,
+    },
+}
+
+/// The most hulls one path may splice in.
+pub const MAX_SPLICES: usize = 256;
+/// The most items one hull may gather.
+const MAX_MERGED: usize = 64;
+
+pub(crate) fn seg_len(a: Point, b: Point) -> f64 {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    ryu_math::sqrt(dx * dx + dy * dy)
+}
+
+pub(crate) fn path_len(pts: &[Point]) -> f64 {
+    pts.windows(2).map(|w| seg_len(w[0], w[1])).sum()
+}
+
+/// The other-net items `a→b` (width `w`) comes closer to than their need,
+/// with that need; an uncertain verdict counts as a collision.
+pub(crate) fn collisions<K: Clone>(
+    a: Point,
+    b: Point,
+    layer: usize,
+    net: u32,
+    w: Nm,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+) -> Vec<(Item<K>, Nm)> {
+    let body = Body::stroke(a, b, w);
+    obstacles
+        .near(layer, &body, clearances.reach())
+        .into_iter()
+        .filter(|i| i.net != Some(net))
+        .filter_map(|i| {
+            let need = clearances.need(net, &i, layer);
+            (measure::closer(&body, &i.body, need) != Verdict::No).then_some((i, need))
+        })
+        .collect()
+}
+
+/// Inside or on a counterclockwise convex ring.
+fn inside(ring: &[Point], p: Point) -> bool {
+    (0..ring.len()).all(|i| orient(ring[i], ring[(i + 1) % ring.len()], p) >= 0)
+}
+
+/// Where `a→b` crosses `c→d`: its parameter along `a→b` as a fraction
+/// `(num, den)`, `den > 0`, and the point rounded away from `away`.
+fn cross(a: Point, b: Point, c: Point, d: Point, away: Point) -> Option<((i128, i128), Point)> {
+    let r = (b.x as i128 - a.x as i128, b.y as i128 - a.y as i128);
+    let s = (d.x as i128 - c.x as i128, d.y as i128 - c.y as i128);
+    let den = r.0 * s.1 - r.1 * s.0;
+    if den == 0 {
+        return None;
+    }
+    let q = (c.x as i128 - a.x as i128, c.y as i128 - a.y as i128);
+    let (tn, un) = (q.0 * s.1 - q.1 * s.0, q.0 * r.1 - q.1 * r.0);
+    let (tn, un, den) = if den < 0 {
+        (-tn, -un, -den)
+    } else {
+        (tn, un, den)
+    };
+    if tn < 0 || tn > den || un < 0 || un > den {
+        return None;
+    }
+    let fx = a.x as i128 * den + tn * r.0;
+    let fy = a.y as i128 * den + tn * r.1;
+    // Rounded away from `away` along each axis.
+    let round = |f: i128, centre: i64| -> i64 {
+        let (q, m) = (f.div_euclid(den), f.rem_euclid(den));
+        if m == 0 || (centre as i128) * den > f {
+            q as i64
+        } else {
+            q as i64 + 1
+        }
+    };
+    Some(((tn, den), Point::new(round(fx, away.x), round(fy, away.y))))
+}
+
+/// A parameter along a segment, `num / den`, `den > 0`.
+type Frac = (i128, i128);
+
+fn before(x: Frac, y: Frac) -> bool {
+    x.0 * y.1 < y.0 * x.1
+}
+
+/// The whole box as a body: what a hull may meet anywhere inside it (a
+/// corner-to-corner probe misses obstacles near the other two corners).
+fn box_body(r: Rect) -> Body {
+    let c = [
+        r.min,
+        Point::new(r.max.x, r.min.y),
+        r.max,
+        Point::new(r.min.x, r.max.y),
+    ];
+    match Contour::new((0..4).map(|i| Edge::line(c[i], c[(i + 1) % 4])).collect()) {
+        Ok(contour) => Body::of_shape(
+            &Shape::regions(Polarity::Positive, [Region::solid(contour)]),
+            &BodyOptions::default(),
+        ),
+        // A box of no area: its diagonal is all of it.
+        Err(_) => Body::stroke(r.min, r.max, 0),
+    }
+}
+
+/// The hull round `items` (each grown by its need, half the width and a
+/// nanometre), gathering every other item whose hull meets it, unless that
+/// item's hull holds `a` or `b`.
+#[allow(clippy::too_many_arguments)]
+fn gathered<K: Clone + Ord>(
+    first: (Item<K>, Nm),
+    a: Point,
+    b: Point,
+    layer: usize,
+    net: u32,
+    w: Nm,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+) -> (Vec<Point>, K) {
+    let grow = |need: Nm| need + w / 2 + w % 2 + 1;
+    let by = first.0.key.clone();
+    let mut keys = vec![first.0.key.clone()];
+    let mut boxed: Rect = first.0.body.bounds().expect("an obstacle has a body");
+    let mut g = grow(first.1);
+    loop {
+        let ring = hull::hull(boxed, g);
+        let rb = Rect::new(ring[0], ring[4]);
+        let probe = box_body(rb);
+        let mut joined = false;
+        for it in obstacles.near(layer, &probe, clearances.reach() + g) {
+            if it.net == Some(net) || keys.contains(&it.key) || keys.len() >= MAX_MERGED {
+                continue;
+            }
+            let Some(ib) = it.body.bounds() else { continue };
+            let ig = grow(clearances.need(net, &it, layer));
+            let ih = hull::hull(ib, ig);
+            if inside(&ih, a) || inside(&ih, b) {
+                continue;
+            }
+            let ihb = Rect::new(ih[0], ih[4]);
+            let meets = ihb.min.x <= rb.max.x
+                && ihb.max.x >= rb.min.x
+                && ihb.min.y <= rb.max.y
+                && ihb.max.y >= rb.min.y;
+            if meets {
+                keys.push(it.key.clone());
+                boxed = hull::union(boxed, ib);
+                g = g.max(ig);
+                joined = true;
+            }
+        }
+        if !joined {
+            return (ring, by);
+        }
+    }
+}
+
+/// `pts` with every segment's obstacles walked round, or why not.
+#[allow(clippy::too_many_arguments)]
+pub fn walk<K: Clone + Ord>(
+    pts: &[Point],
+    layer: usize,
+    net: u32,
+    w: Nm,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+    detour_max: Nm,
+) -> Result<Vec<Point>, Refusal<K>> {
+    let mut out = vec![pts[0]];
+    let mut todo: Vec<Point> = pts[1..].iter().rev().copied().collect();
+    let mut splices = 0;
+    while let Some(b) = todo.pop() {
+        let a = *out.last().expect("a start");
+        if a == b {
+            continue;
+        }
+        let hits = collisions(a, b, layer, net, w, obstacles, clearances);
+        if hits.is_empty() {
+            out.push(b);
+            continue;
+        }
+        // The first obstacle along the segment: least entry into its hull.
+        let mut first: Option<(Frac, (Item<K>, Nm))> = None;
+        for (it, need) in hits {
+            let ring = hull::hull(it.body.bounds().expect("a body"), need + w / 2 + w % 2 + 1);
+            if inside(&ring, a) || inside(&ring, b) {
+                return Err(Refusal::Blocked { by: it.key });
+            }
+            let c = Point::new((ring[0].x + ring[4].x) / 2, (ring[0].y + ring[4].y) / 2);
+            let t = (0..8)
+                .filter_map(|i| cross(a, b, ring[i], ring[(i + 1) % 8], c).map(|x| x.0))
+                .reduce(|x, y| if before(y, x) { y } else { x })
+                .unwrap_or((1, 1));
+            let better = match &first {
+                None => true,
+                Some((ft, (fi, _))) => {
+                    before(t, *ft) || (t.0 * ft.1 == ft.0 * t.1 && it.key < fi.key)
+                }
+            };
+            if better {
+                first = Some((t, (it, need)));
+            }
+        }
+        let (_, hit) = first.expect("a hit");
+        let (ring, by) = gathered(hit, a, b, layer, net, w, obstacles, clearances);
+        if inside(&ring, a) || inside(&ring, b) {
+            return Err(Refusal::Blocked { by });
+        }
+        let c = Point::new((ring[0].x + ring[4].x) / 2, (ring[0].y + ring[4].y) / 2);
+        let mut xs: Vec<((i128, i128), Point, usize)> = (0..8)
+            .filter_map(|i| cross(a, b, ring[i], ring[(i + 1) % 8], c).map(|(t, p)| (t, p, i)))
+            .collect();
+        xs.sort_by(|x, y| (x.0.0 * y.0.1).cmp(&(y.0.0 * x.0.1)).then(x.2.cmp(&y.2)));
+        let (Some(entry), Some(exit)) = (xs.first().copied(), xs.last().copied()) else {
+            return Err(Refusal::Blocked { by });
+        };
+        if entry.2 == exit.2 {
+            return Err(Refusal::Blocked { by });
+        }
+        // Counterclockwise: from the entry edge's far corner on to the
+        // exit edge's near corner; clockwise the other way.
+        let mut ccw = vec![entry.1];
+        let mut i = (entry.2 + 1) % 8;
+        loop {
+            ccw.push(ring[i]);
+            if i == exit.2 {
+                break;
+            }
+            i = (i + 1) % 8;
+        }
+        ccw.push(exit.1);
+        let mut cw = vec![entry.1];
+        let mut i = entry.2;
+        loop {
+            cw.push(ring[i]);
+            if i == (exit.2 + 1) % 8 {
+                break;
+            }
+            i = (i + 7) % 8;
+        }
+        cw.push(exit.1);
+        let (lc, lw) = (path_len(&ccw), path_len(&cw));
+        if (lc - lw).abs() < 1.0 {
+            return Err(Refusal::Ambiguous {
+                by,
+                sides: [ccw, cw],
+            });
+        }
+        let side = if lc < lw { ccw } else { cw };
+        splices += 1;
+        // The whole path as it would now be: what is done, the detour, and
+        // what is still to go.
+        let mut whole = out.clone();
+        whole.extend(side.iter().copied());
+        whole.push(b);
+        whole.extend(todo.iter().rev().copied());
+        let so_far = path_len(&whole);
+        if splices > MAX_SPLICES || so_far > detour_max as f64 {
+            return Err(Refusal::Blocked { by });
+        }
+        todo.push(b);
+        for p in side.into_iter().rev() {
+            todo.push(p);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Flat, Pads, pad};
+    use ryu_board::geom::Point as P;
+
+    fn clear(pts: &[P], items: &[Item<u32>]) {
+        for it in items {
+            for s in pts.windows(2) {
+                let b = Body::stroke(s[0], s[1], 200_000);
+                assert_eq!(
+                    measure::closer(&b, &it.body, 150_000),
+                    Verdict::No,
+                    "{s:?} {}",
+                    it.key
+                );
+            }
+        }
+    }
+
+    /// Review of 8.A: a hull meeting the first's box near a corner off its
+    /// diagonal is gathered too (the probe is the whole box).
+    #[test]
+    fn hulls_meeting_off_the_diagonal_are_gathered() {
+        let w = Pads(vec![
+            pad(1, 5_000_000, 300_000),
+            pad(2, 5_900_000, -450_000),
+        ]);
+        let (ring, _) = gathered(
+            (w.0[0].clone(), 150_000),
+            P::new(0, 0),
+            P::new(10_000_000, 0),
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+        );
+        let rb = Rect::new(ring[0], ring[4]);
+        let p2 = w.0[1].body.bounds().unwrap();
+        assert!(
+            rb.min.x <= p2.min.x
+                && rb.max.x >= p2.max.x
+                && rb.min.y <= p2.min.y
+                && rb.max.y >= p2.max.y,
+            "pad 2 {p2:?} outside the hull's box {rb:?}"
+        );
+    }
+
+    #[test]
+    fn a_leg_goes_round_a_pad_on_its_shorter_side_and_stays_clear() {
+        let w = Pads(vec![pad(1, 5_000_000, 300_000)]);
+        let pts = walk(
+            &[P::new(0, 0), P::new(10_000_000, 0)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            i64::MAX,
+        )
+        .unwrap();
+        assert!(pts.len() > 2, "{pts:?}");
+        assert!(pts.iter().all(|p| p.y <= 0), "{pts:?}");
+        assert_eq!(pts.last(), Some(&P::new(10_000_000, 0)));
+        clear(&pts, &w.0);
+    }
+
+    #[test]
+    fn a_pad_centred_on_the_leg_is_ambiguous() {
+        let w = Pads(vec![pad(1, 5_000_000, 0)]);
+        let r = walk(
+            &[P::new(0, 0), P::new(10_000_000, 0)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            i64::MAX,
+        );
+        assert!(matches!(r, Err(Refusal::Ambiguous { by: 1, .. })), "{r:?}");
+    }
+
+    #[test]
+    fn an_end_inside_a_pads_clearance_is_blocked() {
+        let w = Pads(vec![pad(1, 0, 0)]);
+        let r = walk(
+            &[P::new(0, 0), P::new(10_000_000, 0)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            i64::MAX,
+        );
+        assert!(matches!(r, Err(Refusal::Blocked { by: 1 })), "{r:?}");
+    }
+
+    #[test]
+    fn two_touching_hulls_are_walked_as_one() {
+        let w = Pads(vec![pad(1, 4_500_000, 200_000), pad(2, 5_700_000, 200_000)]);
+        let pts = walk(
+            &[P::new(0, 0), P::new(10_000_000, 0)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            i64::MAX,
+        )
+        .unwrap();
+        clear(&pts, &w.0);
+    }
+
+    #[test]
+    fn own_net_copper_is_no_obstacle() {
+        let mut p = pad(1, 5_000_000, 0);
+        p.net = Some(1);
+        let w = Pads(vec![p]);
+        let pts = walk(
+            &[P::new(0, 0), P::new(10_000_000, 0)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            i64::MAX,
+        )
+        .unwrap();
+        assert_eq!(pts.len(), 2);
+    }
+
+    #[test]
+    fn a_detour_past_its_cap_is_blocked() {
+        let w = Pads(vec![pad(1, 5_000_000, 300_000)]);
+        let r = walk(
+            &[P::new(0, 0), P::new(10_000_000, 0)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            10_000_000,
+        );
+        assert!(matches!(r, Err(Refusal::Blocked { by: 1 })), "{r:?}");
+    }
+}

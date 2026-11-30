@@ -1198,6 +1198,21 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a pad a pour reaches by fewer than
     /// two thermal spokes (`details.spokes`).
     PourThermalStarved,
+    /// `board route` (ryueda 8.A) found no legal path: an obstacle it
+    /// can't go round (`details.by`), or DRC's own findings against the
+    /// would-be route (`details.findings`).
+    RouteBlocked,
+    /// `board route` met an obstacle whose two sides are equally short
+    /// (`details.by`, `details.sides`): the caller gives a waypoint.
+    RouteAmbiguous,
+    /// `board route` found no via place on the routing grid within its
+    /// search (`details.blocked_by`, `details.searched_nm`).
+    RouteNoRoom,
+    /// A route's anchor is copper of another net (`details.anchor`).
+    RouteNetMismatch,
+    /// ryueda DRC finding (a warning): a copper layer of the stackup with
+    /// nothing on it (`details.layer`).
+    BoardLayerEmpty,
     /// Footprint lint (ryueda 7.F, a warning): two pads of different
     /// numbers whose copper touches on a layer both are on.
     FootprintPadsOverlap,
@@ -1795,6 +1810,11 @@ impl Code {
         Code::BoardContourInvalid,
         Code::PourEmpty,
         Code::PourThermalStarved,
+        Code::RouteBlocked,
+        Code::RouteAmbiguous,
+        Code::RouteNoRoom,
+        Code::RouteNetMismatch,
+        Code::BoardLayerEmpty,
         Code::FootprintPadsOverlap,
         Code::FootprintPadNumberRepeated,
         Code::FootprintCourtyardOpen,
@@ -2201,6 +2221,22 @@ mod tests {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        }
+    }
+
+    #[test]
+    fn route_codes() {
+        for (c, s) in [
+            (Code::RouteBlocked, "route_blocked"),
+            (Code::RouteAmbiguous, "route_ambiguous"),
+            (Code::RouteNoRoom, "route_no_room"),
+            (Code::RouteNetMismatch, "route_net_mismatch"),
+            (Code::BoardLayerEmpty, "board_layer_empty"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
         }
     }
 

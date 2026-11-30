@@ -925,7 +925,28 @@ fn live_equals_a_rebuild_after_every_edit() {
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
         let mut history = vec![files.clone()];
         let mut r = seed;
-        for step in 0..12 {
+        for step in 0..12u32 {
+            // A dry write (ryueda 8.A) every third step: an edit judged
+            // on a fork leaves the kept state and the files as they were,
+            // and the fork says what a rebuild of the edit says.
+            if step.is_multiple_of(3) {
+                let before = said(live.check());
+                let kept = files.clone();
+                let mut dry = files.clone();
+                let mut rr = r ^ 0x6472_7920;
+                board_gen::edit(&mut dry, &spec, board_gen::next(&mut rr) % 8, &mut rr);
+                let pd = load(&dry);
+                let mut fork = live.fork();
+                fork.update(&pd, &pd.boards[&id]).unwrap();
+                let fresh = ryueda::board::drc::check(&pd, &pd.boards[&id]).unwrap();
+                assert_eq!(
+                    said(fork.check()),
+                    said(&fresh),
+                    "seed {seed} step {step}: dry"
+                );
+                assert_eq!(said(live.check()), before, "seed {seed} step {step}: kept");
+                assert_eq!(files, kept, "seed {seed} step {step}: files");
+            }
             match board_gen::next(&mut r) % 9 {
                 8 if history.len() > 1 => {
                     history.pop();
@@ -1035,4 +1056,107 @@ fn a_design_only_edit_is_judged_as_a_rebuild() {
     live.update(&p3, b).unwrap();
     assert_eq!(unplaced(live.check()), before);
     assert_eq!(said(live.check()), said(&drc::check(&p3, b).unwrap()));
+}
+
+/// Routes add no DRC error (ryueda 8.A): on 16 seeded boards of two and
+/// four layers, one track deleted, each open connection routed with
+/// `board route --connection ratsnest:<net>:0` in walkaround either is
+/// refused with a route code or adds no error but `net_open`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards routed")]
+fn routes_add_no_drc_error() {
+    use serde_json::json;
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let (mut boards, mut routed, mut refused) = (0, 0, 0);
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let tracks = d.path().join("boards/main/tracks");
+        let mut names: Vec<_> = std::fs::read_dir(&tracks)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        let gone = &names[(seed as usize * 7) % names.len()];
+        std::fs::remove_file(gone).unwrap();
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let opens: Vec<String> = s
+            .board_check(&id)
+            .unwrap()
+            .conn
+            .report
+            .opens
+            .iter()
+            .map(|o| o.net.clone())
+            .collect();
+        assert!(
+            !opens.is_empty(),
+            "seed {seed}: deleting {gone:?} opened nothing"
+        );
+        for net in opens {
+            let errors = |s: &mut ryueda::session::Session| -> std::collections::BTreeSet<String> {
+                s.board_check(&id)
+                    .unwrap()
+                    .findings
+                    .iter()
+                    .filter(|f| f.is_error())
+                    .map(|f| f.id.clone())
+                    .collect()
+            };
+            let before = errors(&mut s);
+            let ask = json!({"net": net, "connection": format!("ratsnest:{net}:0"), "mode": "walkaround"});
+            match ryueda::board::routecmd::route(&mut s, "main", &ask, None) {
+                Ok(_) => {
+                    routed += 1;
+                    let c = s.board_check(&id).unwrap();
+                    let added: Vec<_> = c
+                        .findings
+                        .iter()
+                        .filter(|f| f.is_error() && !before.contains(&f.id))
+                        .filter(|f| f.code != Code::NetOpen)
+                        .collect();
+                    assert!(added.is_empty(), "seed {seed} net {net}: {added:?}");
+                    // The certificate's checked state, kept as the write's
+                    // (review of 8.A), says what a rebuild from disk says.
+                    let disk = ryueda::project::Project::load(d.path()).unwrap();
+                    let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+                    assert_eq!(
+                        ryueda::board::live::said(&c),
+                        ryueda::board::live::said(&fresh),
+                        "seed {seed} net {net}: kept vs rebuilt"
+                    );
+                }
+                Err(e) => {
+                    refused += 1;
+                    // Ends sharing no copper layer need a via the agent
+                    // gives: the ask, not the router, is short.
+                    let needs_a_via =
+                        e.code == Code::InvalidParam && e.message.contains("add a via step");
+                    assert!(
+                        needs_a_via
+                            || matches!(
+                                e.code,
+                                Code::RouteBlocked
+                                    | Code::RouteAmbiguous
+                                    | Code::RouteNoRoom
+                                    | Code::RouteNetMismatch
+                            ),
+                        "seed {seed} net {net}: {e:?}"
+                    );
+                }
+            }
+        }
+    }
+    println!("{boards} boards: {routed} routed, {refused} refused");
+    assert_eq!(boards, 16);
+    assert!(routed > 0, "{routed} routed, {refused} refused");
 }

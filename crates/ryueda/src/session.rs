@@ -64,6 +64,11 @@ pub struct Session {
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// A dry run in progress (ryueda 8.A): `Some(None)` before its commit,
+    /// `Some(Some(_))` after, holding what [`Session::end_dry`] restores.
+    dry: Option<Option<Dry>>,
+    /// Whether the request asked for a brief answer (ryueda 8.A, #1170).
+    pub(crate) brief: bool,
     /// The last [`NETLISTS`] designs flattened from the working files,
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
@@ -278,6 +283,8 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            dry: None,
+            brief: false,
             netlists: Vec::new(),
             phases: Vec::new(),
         })
@@ -485,6 +492,99 @@ impl Session {
         self.fresh.status()
     }
 
+    /// Starts a dry run: the request's write is judged and checked as a
+    /// real one, but nothing reaches disk, and [`Session::end_dry`] puts
+    /// the session back as it was (ryueda 8.A, #1172).
+    pub fn begin_dry(&mut self) {
+        self.dry = Some(None);
+    }
+
+    /// Whether a dry run is in progress.
+    pub fn is_dry(&self) -> bool {
+        self.dry.is_some()
+    }
+
+    /// Takes `after` as the project without touching disk; each board the
+    /// write touches keeps its state aside and checks on a fork of it.
+    pub(crate) fn preview(
+        &mut self,
+        after: Project,
+        written: &[String],
+        writes: Vec<(String, Option<String>)>,
+    ) {
+        let touched: std::collections::BTreeSet<String> = written
+            .iter()
+            .filter_map(|p| p.strip_prefix("boards/")?.split('/').next())
+            .map(str::to_owned)
+            .collect();
+        let mut kept = Vec::new();
+        for entry in self.lives.iter_mut() {
+            if touched.contains(entry.0.as_str()) {
+                let fork = (entry.0.clone(), entry.1.clone(), entry.2.fork());
+                kept.push(std::mem::replace(entry, fork));
+            }
+        }
+        // A second commit in one dry request keeps the first's originals.
+        let (project, lives, touched, writes) = match self.dry.take() {
+            Some(Some(d)) => {
+                let mut lives = d.lives;
+                let mut all = d.writes;
+                all.extend(writes);
+                let touched = d.touched.union(&touched).cloned().collect();
+                for k in kept {
+                    if !lives.iter().any(|(i, _, _)| i == &k.0) {
+                        lives.push(k);
+                    }
+                }
+                self.project = after;
+                (d.project, lives, touched, all)
+            }
+            _ => (
+                std::mem::replace(&mut self.project, after),
+                kept,
+                touched,
+                writes,
+            ),
+        };
+        self.netlists.clear();
+        self.dry = Some(Some(Dry {
+            project,
+            lives,
+            touched,
+            writes,
+        }));
+    }
+
+    /// Makes a dry run real (ryueda 8.A's route certificate): the proposed
+    /// project and each touched board's checked fork are kept, what was
+    /// put aside is dropped, and the writes the dry run judged are given
+    /// back for the caller to put on disk ([`crate::write::keep`]). `None`
+    /// when no dry write was previewed.
+    pub(crate) fn keep_dry(&mut self) -> Option<Vec<(String, Option<String>)>> {
+        match self.dry.take() {
+            Some(Some(d)) => Some(d.writes),
+            _ => None,
+        }
+    }
+
+    /// Puts back what [`Session::preview`] put aside.
+    pub fn end_dry(&mut self) {
+        if let Some(Some(d)) = self.dry.take() {
+            self.project = d.project;
+            self.netlists.clear();
+            // A touched board the session kept no state for before keeps
+            // none now: what the dry run built is the proposed board's.
+            self.lives
+                .retain(|(i, _, _)| !d.touched.contains(i.as_str()));
+            for (id, key, live) in d.lives {
+                self.lives.retain(|(i, _, _)| i != &id);
+                self.lives.insert(0, (id, key, live));
+            }
+            self.lives.truncate(BOARDS);
+        }
+        self.dry = None;
+    }
+
     /// The project read again: what was derived from the old one goes.
     fn set_project(&mut self, project: Project) {
         self.project = project;
@@ -534,12 +634,24 @@ impl Session {
     /// `project`: the project already read over them in memory. Reads it
     /// again only if anything else changed too.
     pub fn adopt(&mut self, project: Project, written: &[String]) -> Result<()> {
+        self.adopt_with(Some(project), written)
+    }
+
+    /// [`Self::adopt`] of the session's own project (a dry run kept).
+    pub(crate) fn adopt_kept(&mut self, written: &[String]) -> Result<()> {
+        self.adopt_with(None, written)
+    }
+
+    fn adopt_with(&mut self, project: Option<Project>, written: &[String]) -> Result<()> {
         // Watched, only the files written are stamped: anything else that
         // changed meanwhile is named by its events at the next request.
-        let outside = reads_outside(&self.project.manifest) || reads_outside(&project.manifest);
+        let outside = reads_outside(&self.project.manifest)
+            || project.as_ref().is_some_and(|p| reads_outside(&p.manifest));
         let changes = self.fresh.adopt::<crate::Eda>(written, outside)?;
         if changes.iter().all(|(p, _)| written.contains(p)) {
-            self.set_project(project);
+            if let Some(project) = project {
+                self.set_project(project);
+            }
         } else {
             self.set_project(load(&self.root, self.fresh.stamps(), &*self.pins)?);
         }
@@ -566,6 +678,17 @@ impl Session {
     pub fn files(&self) -> std::sync::Arc<Files> {
         self.fresh.stamps().snapshot()
     }
+}
+
+/// What a dry run put aside: the project before it and each touched
+/// board's kept state.
+pub(crate) struct Dry {
+    project: Project,
+    lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// Every board a write in the dry run touched.
+    touched: std::collections::BTreeSet<String>,
+    /// The writes the dry run judged, in order.
+    writes: Vec<(String, Option<String>)>,
 }
 
 /// The project from the stamps' bytes, its aliases resolved on disk.
