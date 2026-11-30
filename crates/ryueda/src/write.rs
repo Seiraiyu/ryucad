@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// The files a write changes: each path's new text, or `None` to delete
 /// it.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Writes(pub Vec<(String, Option<String>)>);
 
 impl Writes {

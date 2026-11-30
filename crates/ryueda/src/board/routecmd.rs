@@ -1,0 +1,633 @@
+//! `board route` (ryueda 8.A, design 1036): a connection routed by intent.
+//! The agent names the ends, the layers, the vias and the waypoints; the
+//! router (`ryu-route`) builds the geometry, walks round fixed obstacles,
+//! and the would-be write is then judged by DRC itself before anything is
+//! written. Legal or refused, never guessed.
+
+use std::collections::BTreeSet;
+
+use ryu_board::geom::{Edge, Point};
+use ryu_route::leg::{Corners, Posture};
+use ryu_route::route::{Ask, Step};
+use ryu_route::walk::Refusal;
+use serde_json::{Value, json};
+
+use super::cmd::board_of;
+use super::file::{
+    Contour, CopperLayer, Op, TRACK_KIND, TRACKS, Track, VIA_KIND, VIAS, Via, route_path,
+};
+use super::route::{answer, field, named_layer, net_of, nets, start};
+use super::routeworld::{RouteKey, RouteWorld};
+use crate::coord;
+use crate::error::{Code, Error, Result};
+use crate::session::Session;
+use crate::write::{Writes, commit, new_id};
+
+/// The routing grid a via is placed on (ryueda's default).
+pub const ROUTING_GRID_NM: i64 = 50_000;
+/// How far from its target a via is looked for.
+pub const VIA_SEARCH_NM: i64 = 2_000_000;
+/// A run may be at most this many times its straight length.
+pub const DETOUR_FACTOR: i64 = 3;
+
+fn invalid(msg: impl Into<String>, param: &str) -> Error {
+    Error::new(Code::InvalidParam, msg.into()).with("param", param)
+}
+
+/// An end of the route: where, which copper layers it is on (empty: any),
+/// and the net its copper carries, if it is copper.
+struct Anchor {
+    at: Point,
+    layers: Vec<usize>,
+    net: Option<String>,
+    text: String,
+}
+
+fn pt(p: [i64; 2]) -> Point {
+    Point::new(p[0], p[1])
+}
+
+/// An anchor: a pad (`R1/1`), a via (`via/<id>`), a track's end
+/// (`track/<id>:start|end`) or nearest point (`track/<id>@X,Y`), or a
+/// point (`X,Y` or `[x, y]`).
+fn anchor(
+    v: &Value,
+    unit: crate::units::Unit,
+    board: &str,
+    check: &super::drc::BoardCheck,
+    n: usize,
+) -> Result<Anchor> {
+    let Some(text) = v.as_str() else {
+        let p = coord::point(v, unit)?;
+        return Ok(Anchor {
+            at: pt(p),
+            layers: vec![],
+            net: None,
+            text: format!("{},{}", p[0], p[1]),
+        });
+    };
+    let full = if text.contains(':') && !text.starts_with("track/") {
+        text.to_owned()
+    } else {
+        format!("{board}:{text}")
+    };
+    let s = &check.shapes;
+    if let Some(pd) = s.pads.iter().find(|p| p.reference == full) {
+        let mut layers = Vec::new();
+        if pd.top {
+            layers.push(0);
+        }
+        if pd.inner {
+            layers.extend(1..n.saturating_sub(1));
+        }
+        if pd.bottom {
+            layers.push(n - 1);
+        }
+        return Ok(Anchor {
+            at: pd.at,
+            layers,
+            net: pd.net.clone(),
+            text: text.to_owned(),
+        });
+    }
+    if let Some(id) = text.strip_prefix("via/")
+        && let Some(v) = s.vias.iter().find(|x| x.id.as_str() == id)
+    {
+        return Ok(Anchor {
+            at: v.at,
+            layers: (v.from..=v.to).collect(),
+            net: Some(v.net.clone()),
+            text: text.to_owned(),
+        });
+    }
+    if let Some(rest) = text.strip_prefix("track/") {
+        let (id, how) = match rest.split_once(['@', ':']) {
+            Some((i, _)) => (i, Some(&rest[i.len()..])),
+            None => (rest, None),
+        };
+        let t = s
+            .tracks
+            .iter()
+            .find(|x| x.id.as_str() == id)
+            .ok_or_else(|| {
+                Error::new(Code::NotFound, format!("board {board} has no track {id}"))
+                    .with("anchor", text)
+            })?;
+        let edges: Vec<Edge> = match &t.shape.parts[0].piece {
+            ryu_board::shape::Piece::Stroke(st) => st.path.clone(),
+            _ => Vec::new(),
+        };
+        let layer = t.layer.index(n).unwrap_or(0);
+        let at = match how {
+            Some(":start") => edges.first().map(Edge::start),
+            Some(":end") | None => edges.last().map(Edge::end),
+            Some(h) if h.starts_with('@') => {
+                let q = coord::point(&json!(&h[1..]), unit)?;
+                let q = pt(q);
+                // The nearest point of the track's segments (arcs by their
+                // ends), rounded.
+                edges
+                    .iter()
+                    .flat_map(|e| match e {
+                        Edge::Segment(sg) => vec![nearest_on(sg.a, sg.b, q)],
+                        Edge::Arc(a) => vec![a.start, a.end],
+                    })
+                    .min_by_key(|p| {
+                        let (dx, dy) = ((p.x - q.x) as i128, (p.y - q.y) as i128);
+                        (dx * dx + dy * dy, p.x, p.y)
+                    })
+            }
+            Some(_) => None,
+        }
+        .ok_or_else(|| invalid(format!("{text} isn't a track's end or point"), "anchor"))?;
+        return Ok(Anchor {
+            at,
+            layers: vec![layer],
+            net: Some(t.net.clone()),
+            text: text.to_owned(),
+        });
+    }
+    // A bare `X,Y`.
+    if let Ok(p) = coord::point(&json!(text), unit) {
+        return Ok(Anchor {
+            at: pt(p),
+            layers: vec![],
+            net: None,
+            text: text.to_owned(),
+        });
+    }
+    Err(Error::new(
+        Code::NotFound,
+        format!("board {board} has no pad, via or track {text}; `ryueda board show {board} --pads` lists its pads"),
+    )
+    .with("anchor", text))
+}
+
+/// The point of segment `a→b` nearest `q`, rounded.
+fn nearest_on(a: Point, b: Point, q: Point) -> Point {
+    let (dx, dy) = ((b.x - a.x) as i128, (b.y - a.y) as i128);
+    let l2 = dx * dx + dy * dy;
+    if l2 == 0 {
+        return a;
+    }
+    let t = ((q.x - a.x) as i128 * dx + (q.y - a.y) as i128 * dy).clamp(0, l2);
+    let r = |base: i64, d: i128| base + ((d * t + l2 / 2).div_euclid(l2)) as i64;
+    Point::new(r(a.x, dx), r(a.y, dy))
+}
+
+fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
+    match r {
+        Refusal::Blocked { by } => Error::new(
+            Code::RouteBlocked,
+            format!("nothing legal goes round {}", w.reference(&by)),
+        )
+        .with("by", w.reference(&by))
+        .with(
+            "fix",
+            "give a waypoint (--through) round it, or another layer by a via",
+        ),
+        Refusal::Ambiguous { by, sides } => Error::new(
+            Code::RouteAmbiguous,
+            format!(
+                "both sides of {} are as short; give a waypoint (--through) on the side you want",
+                w.reference(&by)
+            ),
+        )
+        .with("by", w.reference(&by))
+        .with(
+            "sides",
+            sides
+                .iter()
+                .map(|s| s.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+        )
+        .with("fix", "give a waypoint on the side you want"),
+        Refusal::NoRoom {
+            nearest_blocked_by,
+            searched_nm,
+        } => Error::new(
+            Code::RouteNoRoom,
+            format!("no via place within {searched_nm} nm of the target"),
+        )
+        .with("blocked_by", nearest_blocked_by.map(|k| w.reference(&k)))
+        .with("searched_nm", searched_nm),
+    }
+}
+
+/// A run's length: segments exactly, arcs as radius times angle, in path
+/// order, rounded once to the nanometre.
+fn run_length(edges: &[Edge]) -> i64 {
+    let mut sum = 0.0;
+    for e in edges {
+        sum += match e {
+            Edge::Segment(s) => {
+                let (dx, dy) = ((s.b.x - s.a.x) as f64, (s.b.y - s.a.y) as f64);
+                ryu_math::sqrt(dx * dx + dy * dy)
+            }
+            Edge::Arc(a) => a.radius() * a.sweep().abs(),
+        };
+    }
+    (sum + 0.5) as i64
+}
+
+/// `board route`: one connection, legal or refused.
+pub fn route(
+    session: &mut Session,
+    board: &str,
+    ask: &Value,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, before) = start(session, board, expected)?;
+    let check = session.board_check(&id)?;
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[&id];
+    let file = board_of(b)?;
+    let n = super::stackup::copper_count(file);
+    let board_s = id.to_string();
+    let net_text = field(ask, "net")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("a route needs --net", "net"))?;
+    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let strict = match field(ask, "mode")
+        .and_then(Value::as_str)
+        .unwrap_or("walkaround")
+    {
+        "walkaround" => false,
+        "strict" => true,
+        "shove" => {
+            return Err(invalid(
+                "shove isn't available yet (ryueda 8.B); use --mode walkaround or strict",
+                "mode",
+            ));
+        }
+        m => {
+            return Err(invalid(
+                format!("--mode is walkaround or strict, not {m}"),
+                "mode",
+            ));
+        }
+    };
+    // The ends.
+    let (from, to) = match field(ask, "connection").and_then(Value::as_str) {
+        Some(c) => {
+            let bad = || invalid(format!("{c} isn't ratsnest:<net>:<n>"), "connection");
+            let rest = c.strip_prefix("ratsnest:").ok_or_else(bad)?;
+            let (cnet, k) = rest.rsplit_once(':').ok_or_else(bad)?;
+            let k: usize = k.parse().map_err(|_| bad())?;
+            let cnet = net_of(&nets(p, &file.design)?, &file.design, cnet)?;
+            let open = check
+                .conn
+                .report
+                .opens
+                .iter()
+                .find(|o| o.net == cnet)
+                .ok_or_else(|| {
+                    Error::new(
+                        Code::NotFound,
+                        format!("net {cnet} has no unrouted connection"),
+                    )
+                    .with("connection", c)
+                })?;
+            let x = super::connect::connections(&check.conn, open)
+                .into_iter()
+                .nth(k)
+                .ok_or_else(|| {
+                    Error::new(Code::NotFound, format!("net {cnet} has no connection {k}"))
+                        .with("connection", c)
+                })?;
+            let end = |key: &super::layout::Key, at: Point| -> Anchor {
+                let reference = check.conn.built.reference(key);
+                if let Some(pd) = check.shapes.pads.iter().find(|p| p.reference == reference) {
+                    let mut layers = Vec::new();
+                    if pd.top {
+                        layers.push(0);
+                    }
+                    if pd.inner {
+                        layers.extend(1..n.saturating_sub(1));
+                    }
+                    if pd.bottom {
+                        layers.push(n - 1);
+                    }
+                    return Anchor {
+                        at: pd.at,
+                        layers,
+                        net: pd.net.clone(),
+                        text: reference,
+                    };
+                }
+                Anchor {
+                    at,
+                    layers: vec![check.conn.layer_of(key)],
+                    net: Some(cnet.clone()),
+                    text: reference,
+                }
+            };
+            (end(&x.a.0, x.distance.a), end(&x.b.0, x.distance.b))
+        }
+        None => {
+            let need = |k: &str| {
+                field(ask, k)
+                    .ok_or_else(|| invalid(format!("a route needs --{k}, or --connection"), k))
+            };
+            (
+                anchor(need("from")?, unit, &board_s, &check, n)?,
+                anchor(need("to")?, unit, &board_s, &check, n)?,
+            )
+        }
+    };
+    for a in [&from, &to] {
+        if let Some(an) = &a.net
+            && *an != net
+        {
+            return Err(Error::new(
+                Code::RouteNetMismatch,
+                format!("{} is on {an}, not {net}", a.text),
+            )
+            .with("anchor", a.text.as_str())
+            .with("net", net.as_str())
+            .with("anchor_net", an.as_str()));
+        }
+    }
+    let layer = match field(ask, "layer").and_then(Value::as_str) {
+        Some(l) => named_layer(l, n, "layer")?.index(n).expect("a named layer"),
+        None => match from.layers.as_slice() {
+            [one] => *one,
+            _ => {
+                return Err(invalid(
+                    "give --layer: the route's start is on more than one layer, or none",
+                    "layer",
+                ));
+            }
+        },
+    };
+    // The steps.
+    let mut steps = Vec::new();
+    let mut spans = Vec::new();
+    let mut cur = layer;
+    for (i, s) in field(ask, "steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        let posture = match field(s, "posture").and_then(Value::as_str) {
+            None => None,
+            Some("straight") => Some(Posture::Straight),
+            Some("diagonal") => Some(Posture::Diagonal),
+            Some(o) => {
+                return Err(invalid(
+                    format!("step {i}'s posture is straight or diagonal, not {o}"),
+                    "steps",
+                ));
+            }
+        };
+        if let Some(t) = field(s, "through") {
+            steps.push(Step::Through {
+                at: pt(coord::point(t, unit)?),
+                posture,
+            });
+        } else if let Some(v) = field(s, "via") {
+            let to_layer = field(s, "to_layer")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid(format!("step {i}'s via needs to_layer"), "steps"))?;
+            let to_layer = named_layer(to_layer, n, "to_layer")?
+                .index(n)
+                .expect("a named layer");
+            if to_layer == cur {
+                return Err(invalid(
+                    format!("step {i}'s via goes nowhere: the route is on that layer"),
+                    "steps",
+                ));
+            }
+            let (lo, hi) = (cur.min(to_layer), cur.max(to_layer));
+            if (lo, hi) != (0, n - 1) && !check.preset.blind_vias {
+                return Err(Error::new(
+                    Code::DrcViaSpan,
+                    format!(
+                        "preset {} makes through vias only; a via from {} to {} would be blind or buried",
+                        check.preset.name,
+                        CopperLayer::at(lo, n).short(),
+                        CopperLayer::at(hi, n).short()
+                    ),
+                ));
+            }
+            let (at, near) = match v.as_str().and_then(|t| t.strip_prefix("near:")) {
+                Some(r) => (anchor(&json!(r), unit, &board_s, &check, n)?.at, true),
+                None => (pt(coord::point(v, unit)?), false),
+            };
+            spans.push((lo, hi));
+            steps.push(Step::Via {
+                at,
+                near,
+                layer: to_layer,
+            });
+            cur = to_layer;
+        } else {
+            return Err(invalid(
+                format!("step {i} is {{through}} or {{via, to_layer}}"),
+                "steps",
+            ));
+        }
+    }
+    if !to.layers.is_empty() && !to.layers.contains(&cur) {
+        return Err(invalid(
+            format!(
+                "the route ends on {} but {} isn't on it; add a via step",
+                CopperLayer::at(cur, n).short(),
+                to.text
+            ),
+            "to",
+        ));
+    }
+    let rules = &check.rules;
+    let width = match field(ask, "width") {
+        Some(v) => super::route::positive(v, unit, "width")?,
+        None => rules.track_width_default(Some(net.as_str())).value,
+    };
+    let (via, _) = rules.via_default(Some(net.as_str()));
+    let corners = match field(ask, "corners")
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|i| i.to_string()))
+        })
+        .as_deref()
+    {
+        None | Some("45") => Corners::Deg45,
+        Some("90") => Corners::Deg90,
+        Some("arc") => Corners::Arc,
+        Some("any") => Corners::Any,
+        Some(o) => {
+            return Err(invalid(
+                format!("--corners is 45, 90, arc or any, not {o}"),
+                "corners",
+            ));
+        }
+    };
+    let posture = match field(ask, "posture").and_then(Value::as_str) {
+        None | Some("straight") => Posture::Straight,
+        Some("diagonal") => Posture::Diagonal,
+        Some(o) => {
+            return Err(invalid(
+                format!("--posture is straight or diagonal, not {o}"),
+                "posture",
+            ));
+        }
+    };
+    let radius = match field(ask, "radius") {
+        Some(v) => super::route::positive(v, unit, "radius")?,
+        None => 3 * width,
+    };
+    let world = RouteWorld::new(&check);
+    let rnet = world.net_or_new(&net);
+    let routed = ryu_route::route::route(
+        &Ask {
+            net: rnet,
+            from: from.at,
+            to: to.at,
+            layer,
+            steps,
+            corners,
+            posture,
+            radius,
+            width: vec![width; n],
+            via_diameter: via.diameter_nm,
+            grid: ROUTING_GRID_NM,
+            via_search: VIA_SEARCH_NM,
+            detour_factor: DETOUR_FACTOR,
+            strict,
+        },
+        &world,
+        &world,
+    )
+    .map_err(|r| refusal(&world, r))?;
+    drop(world);
+    // The files.
+    let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
+    let taken_v: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
+    let prefix = field(ask, "id").and_then(Value::as_str);
+    let mut w = Writes::default();
+    let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let mut lengths = serde_json::Map::new();
+    let mut made_t: BTreeSet<String> = BTreeSet::new();
+    for (k, run) in routed.runs.iter().enumerate() {
+        if run.ops.is_empty() {
+            continue;
+        }
+        let asked = prefix.map(|p| format!("{p}-{k}"));
+        let tid = new_id(asked.as_deref(), "track", |s| {
+            taken_t.contains(s) || made_t.contains(s)
+        })?;
+        made_t.insert(tid.to_string());
+        let lname = CopperLayer::at(run.layer, n);
+        let all_lines = run
+            .ops
+            .iter()
+            .all(|o| matches!(o, ryu_route::corner::Op::Line(_)));
+        let mut t = Track::straight(net.clone(), lname, run.width, Vec::new());
+        if all_lines {
+            t.points = std::iter::once([run.start.x, run.start.y])
+                .chain(run.ops.iter().map(|o| match o {
+                    ryu_route::corner::Op::Line(p) => [p.x, p.y],
+                    ryu_route::corner::Op::Arc { to, .. } => [to.x, to.y],
+                }))
+                .collect();
+        } else {
+            t.path = Some(Contour {
+                start: [run.start.x, run.start.y],
+                edges: run
+                    .ops
+                    .iter()
+                    .map(|o| match *o {
+                        ryu_route::corner::Op::Line(p) => Op::Line { to: [p.x, p.y] },
+                        ryu_route::corner::Op::Arc { mid, to } => Op::Arc {
+                            mid: [mid.x, mid.y],
+                            to: [to.x, to.y],
+                        },
+                    })
+                    .collect(),
+            });
+        }
+        let len = run_length(&run.edges);
+        let e = lengths.entry(lname.short()).or_insert(json!(0));
+        *e = json!(e.as_i64().unwrap_or(0) + len);
+        w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
+        ours.insert(format!("{id}:track/{tid}"));
+        tracks.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND), "length_nm": len}));
+    }
+    let mut made_v: BTreeSet<String> = BTreeSet::new();
+    for (k, (at, lo, hi)) in routed.vias.iter().enumerate() {
+        let asked = prefix.map(|p| format!("{p}-v{k}"));
+        let vid = new_id(asked.as_deref(), "via", |s| {
+            taken_v.contains(s) || made_v.contains(s)
+        })?;
+        made_v.insert(vid.to_string());
+        let through = (*lo, *hi) == (0, n - 1);
+        let v = Via {
+            net: net.clone(),
+            at: [at.x, at.y],
+            drill_nm: via.drill_nm,
+            diameter_nm: via.diameter_nm,
+            from: (!through).then(|| CopperLayer::at(*lo, n)),
+            to: (!through).then(|| CopperLayer::at(*hi, n)),
+            locked: false,
+        };
+        w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
+        ours.insert(format!("{id}:via/{vid}"));
+        vias.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
+    }
+    let _ = spans;
+    let what = format!("board {id} route {net}");
+    // The certificate: the would-be write judged by DRC itself.
+    let was_dry = session.is_dry();
+    if !was_dry {
+        session.begin_dry();
+    }
+    let judged = commit(session, &what, w.clone()).and_then(|()| session.board_check(&id));
+    let violations: Vec<super::drc::Finding> = match &judged {
+        Ok(after) => {
+            let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
+            after
+                .findings
+                .iter()
+                .filter(|f| f.is_error() && f.code != Code::NetOpen && !old.contains(f.id.as_str()))
+                .filter(|f| f.refs.iter().any(|r| ours.contains(r)))
+                .cloned()
+                .collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    if !was_dry {
+        session.end_dry();
+    }
+    judged?;
+    if let Some(first) = violations.first() {
+        let by = first
+            .refs
+            .iter()
+            .find(|r| !ours.contains(*r))
+            .cloned()
+            .unwrap_or_default();
+        return Err(Error::new(
+            Code::RouteBlocked,
+            format!("DRC refuses the route: {}", first.message),
+        )
+        .with("by", by)
+        .with("findings", &violations)
+        .with(
+            "fix",
+            "give a waypoint (--through) round it, or another layer by a via",
+        ));
+    }
+    if !was_dry {
+        commit(session, &what, w)?;
+    }
+    Ok(answer(
+        session,
+        &id,
+        json!({"tracks": tracks, "vias": vias, "length_nm": lengths}),
+        before,
+    ))
+}
