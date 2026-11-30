@@ -903,6 +903,7 @@ fn every_protocol_method_has_a_command() {
         ("board.render", &["board", "render"]),
         ("board.route", &["board", "route"]),
         ("board.pair", &["board", "pair"]),
+        ("board.tune", &["board", "tune"]),
         ("board.track.add", &["board", "track", "add"]),
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
@@ -6676,6 +6677,116 @@ fn board_length_answers_routed_lengths_and_their_rules() {
         .clone();
     assert_eq!(rail["rule"]["max_nm"]["value"], 1_000_000, "{c}");
     assert!(c.get("longest_nm").is_some(), "{c}");
+}
+
+#[test]
+fn a_net_is_tuned_to_its_target_and_refused_when_it_cant_be() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--connection",
+        "ratsnest:n_r7_1:0",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rt",
+    ]);
+    let length = |p: &Pair| {
+        p.ok(&["board", "length", id, "--net", "n_r7_1"])["nets"][0]["length_nm"]
+            .as_i64()
+            .unwrap()
+    };
+    let before = length(&p);
+    let target = format!("{}nm", before + 400_000);
+    let v = p.ok(&[
+        "board", "tune", id, "n_r7_1", "--track", "rt-0", "--target", &target,
+    ]);
+    let got = v["length_nm"].as_i64().unwrap();
+    assert!((got - before - 400_000).abs() <= 2, "{v}");
+    assert!(v["meanders"].as_i64().unwrap() >= 1, "{v}");
+    assert_eq!(length(&p), got);
+    // Already there: refused, nothing moves.
+    let again = p.fails(
+        &[
+            "board", "tune", id, "n_r7_1", "--track", "rt-0", "--target", &target,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(again["details"]["param"], "target", "{again}");
+    // Far past what the segment holds.
+    let far = p.fails(
+        &[
+            "board", "tune", id, "n_r7_1", "--track", "rt-0", "--target", "500mm",
+        ],
+        "tune_short",
+        1,
+    );
+    assert!(
+        far["details"]["reached_nm"].as_i64().unwrap() >= got,
+        "{far}"
+    );
+}
+
+#[test]
+fn a_pairs_skew_is_tuned_away_from_its_partner() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let mut args = vec!["board", "pair", id, "boot"];
+    args.extend(BUCK_PAIR);
+    let v = p.ok(&args);
+    let boot_track = v["tracks"][0]["id"].as_str().unwrap().to_owned();
+    // Lengthen BOOT by half a millimetre, then tune the skew back.
+    // A half's length is the path among the pads its tracks reach (PH's
+    // other pads meet through its pour).
+    let len = |p: &Pair, n: &str| {
+        p.ok(&["board", "length", id, "--net", n])["nets"][0]["pair"]["reached_nm"]
+            .as_i64()
+            .unwrap()
+    };
+    let (b0, p0) = (len(&p, "boot"), len(&p, "ph"));
+    let target = format!("{}nm", b0 + 500_000);
+    p.ok(&[
+        "board",
+        "tune",
+        id,
+        "boot",
+        "--track",
+        &boot_track,
+        "--target",
+        &target,
+        "--side",
+        "right",
+    ]);
+    p.ok(&["board", "rules", "set", id, "pair.skew_max=0.05mm"]);
+    let d = p.fails(&["board", "drc", id], "check_failed", 1)["details"]["report"].clone();
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_pair_skew"),
+        "{d}"
+    );
+    let t = p.ok(&["board", "tune", id, "boot", "--pair", "--skew"]);
+    assert_eq!(t["net"], "ph", "the shorter half: {t}");
+    let (b1, p1) = (len(&p, "boot"), len(&p, "ph"));
+    assert!(
+        (b1 - b0 - 500_000).abs() <= 2,
+        "boot untouched by the skew tune: {b0} -> {b1}"
+    );
+    assert!(p1 > p0, "{p0} -> {p1}");
+    assert!((b1 - p1).abs() <= 50_000, "skew {} after: {t}", b1 - p1);
 }
 
 #[test]

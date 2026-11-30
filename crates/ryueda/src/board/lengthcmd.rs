@@ -103,7 +103,8 @@ pub fn length(
             }
         }
         if let Some((q, _)) = rules.pair_of.get(n) {
-            v["pair"] = json!({"with": q, "skew_max_nm": rules.pair_on(n, 0).skew_max});
+            v["pair"] = json!({"with": q, "skew_max_nm": rules.pair_on(n, 0).skew_max,
+                               "reached_nm": l.reached_nm});
         }
         out.push(v);
     }

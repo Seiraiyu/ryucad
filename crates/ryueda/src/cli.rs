@@ -2038,6 +2038,49 @@ enum BoardCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Tune a net's length with meanders (ryueda 8.C).
+    ///
+    /// Replaces one straight segment of --track (--segment K, counted from
+    /// 0 along the track, else its longest) with trombones of --amplitude
+    /// and --spacing (the rules' tune.amplitude and tune.spacing, else
+    /// three and two track widths) on --side left, right or both (looking
+    /// along the track), fitted from the segment's start: whole meanders,
+    /// then the last one lower, to land on --target (a length) or --match
+    /// (the class's longest net, or a pair's other half) within a couple
+    /// of nanometres. Corners follow the track: arcs if it has arcs, else
+    /// 45°. Tuning never shoves: meanders that aren't legal where they'd
+    /// go are tune_no_room (with what fits), a target the segment can't
+    /// reach is tune_short, and tuning only adds length. --pair --skew
+    /// tunes a pair's shorter half, on the side away from its partner, to
+    /// its partner's length.
+    Tune {
+        board: String,
+        /// The net; with --pair, either half.
+        net: String,
+        #[arg(long)]
+        track: Option<String>,
+        #[arg(long)]
+        segment: Option<u64>,
+        /// A length.
+        #[arg(long, conflicts_with = "match_")]
+        target: Option<String>,
+        #[arg(long = "match")]
+        match_: bool,
+        #[arg(long)]
+        amplitude: Option<String>,
+        #[arg(long)]
+        spacing: Option<String>,
+        /// left (the default), right or both.
+        #[arg(long)]
+        side: Option<String>,
+        /// With --skew: tune the pair NET is a half of.
+        #[arg(long, requires = "skew")]
+        pair: bool,
+        #[arg(long, requires = "pair")]
+        skew: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Tracks: add, edit, delete, drag.
     #[command(subcommand)]
     Track(TrackCmd),
@@ -4864,6 +4907,19 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 expected_revision: expect.expect.clone(),
             }
         }
+        Command::Board(BoardCmd::Tune {
+            board, net, track, segment, target, match_, amplitude, spacing, side, pair, skew, expect,
+        }) => Request::BoardTune {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({
+                "net": net, "track": track, "segment": segment, "target": target,
+                "match": match_, "amplitude": amplitude, "spacing": spacing, "side": side,
+                "pair": pair, "skew": skew,
+            }),
+            expected_revision: expect.expect.clone(),
+        },
         Command::Board(BoardCmd::Pair {
             board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect,
         }) => {

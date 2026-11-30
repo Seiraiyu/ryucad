@@ -30,6 +30,10 @@ pub struct NetLength {
     pub length_nm: Option<i64>,
     /// Its pads meet only through a pour.
     pub through_pour: bool,
+    /// The longest path among the pads its tracks reach, the others left
+    /// out: a pair's half's length, whatever else its net joins (a pour,
+    /// pads not routed yet).
+    pub reached_nm: Option<i64>,
     /// Each layer's tracks, summed.
     pub per_layer: BTreeMap<String, i64>,
     /// Every via's barrel over its span, summed.
@@ -111,6 +115,17 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
             }
         }
     }
+    // Where tracks end: only these join pads and vias (a meander's or a
+    // corner's vertex inside a pad is not a way into it).
+    let mut ends: std::collections::BTreeSet<(i64, i64, usize)> = Default::default();
+    for (i, e) in edges.iter().enumerate() {
+        for q in [e.first().map(Edge::start), e.last().map(Edge::end)]
+            .into_iter()
+            .flatten()
+        {
+            ends.insert((q.x, q.y, layer(i)));
+        }
+    }
     let mut per_layer: BTreeMap<String, i64> = BTreeMap::new();
     for (i, track_edges) in edges.iter().enumerate() {
         let l = layer(i);
@@ -158,14 +173,14 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
         }
         vias_nm += barrel(&z, v.from, v.to);
         let r2 = (v.diameter_nm as i128 / 2).pow(2);
-        let near: Vec<(Point, usize)> =
-            j.at.keys()
-                .filter(|(x, y, l)| {
-                    (v.from..=v.to).contains(l)
-                        && ((x - v.at.x) as i128).pow(2) + ((y - v.at.y) as i128).pow(2) <= r2
-                })
-                .map(|(x, y, l)| (Point::new(*x, *y), *l))
-                .collect();
+        let near: Vec<(Point, usize)> = ends
+            .iter()
+            .filter(|(x, y, l)| {
+                (v.from..=v.to).contains(l)
+                    && ((x - v.at.x) as i128).pow(2) + ((y - v.at.y) as i128).pow(2) <= r2
+            })
+            .map(|(x, y, l)| (Point::new(*x, *y), *l))
+            .collect();
         for (p, l) in near {
             if p != v.at {
                 let (a, b) = (j.node(p, l), j.node(v.at, l));
@@ -184,13 +199,11 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
     let mut pad_nodes = Vec::new();
     for p in &pads {
         let body = Body::of_shape(&p.copper, &opts);
-        let inside: Vec<usize> =
-            j.at.iter()
-                .filter(|((x, y, l), _)| {
-                    p.on(*l, n) && contains(&body, Point::new(*x, *y)) != Verdict::No
-                })
-                .map(|(_, i)| *i)
-                .collect();
+        let inside: Vec<usize> = ends
+            .iter()
+            .filter(|(x, y, l)| p.on(*l, n) && contains(&body, Point::new(*x, *y)) != Verdict::No)
+            .map(|(x, y, l)| j.at[&(*x, *y, *l)])
+            .collect();
         let me = j.g.add_node();
         pad_nodes.push(me);
         for i in inside {
@@ -213,10 +226,12 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
         pairs.iter().filter_map(|x| x.2).max()
     };
     let through_pour = pads.len() >= 2 && !all && s.pours.iter().any(|p| p.net == net);
+    let reached_nm = pairs.iter().filter_map(|x| x.2).max();
     NetLength {
         net: net.to_owned(),
         length_nm,
         through_pour,
+        reached_nm,
         per_layer,
         vias_nm: (vias_nm + 0.5) as i64,
         pairs,
@@ -238,11 +253,11 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
     }
     let _stage = crate::profile::stage("drc.length");
     let mut out = Vec::new();
-    let mut memo: BTreeMap<String, Option<i64>> = BTreeMap::new();
-    let mut len_of = |net: &str| -> Option<i64> {
-        *memo
-            .entry(net.to_owned())
-            .or_insert_with(|| of_net(s, stackup, net).length_nm)
+    let mut all: BTreeMap<String, NetLength> = BTreeMap::new();
+    let mut got = |net: &str| -> NetLength {
+        all.entry(net.to_owned())
+            .or_insert_with(|| of_net(s, stackup, net))
+            .clone()
     };
     // Classes with a length rule, in order; their nets in order.
     let mut by_class: BTreeMap<crate::id::Id, Vec<String>> = BTreeMap::new();
@@ -261,7 +276,7 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
         let source = format!("class:{class}");
         let lens: Vec<(String, i64)> = nets
             .iter()
-            .filter_map(|n| len_of(n).map(|l| (n.clone(), l)))
+            .filter_map(|n| got(n).length_nm.map(|l| (n.clone(), l)))
             .collect();
         let longest = lens.iter().map(|x| x.1).max();
         for (net, l) in &lens {
@@ -294,7 +309,7 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
         }
     }
     for (p, q, r) in skews {
-        if let (Some(a), Some(b)) = (len_of(p), len_of(q))
+        if let (Some(a), Some(b)) = (got(p).reached_nm, got(q).reached_nm)
             && (a - b).abs() > r.value
         {
             out.push(finding(

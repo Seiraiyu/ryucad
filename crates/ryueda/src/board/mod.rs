@@ -45,6 +45,7 @@ pub mod stackup;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod text;
+pub mod tunecmd;
 pub mod zcmd;
 
 pub use file::{
