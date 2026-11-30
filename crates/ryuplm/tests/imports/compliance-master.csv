@@ -1,0 +1,6 @@
+Part Number,Description,RoHS,RoHS Exemptions,REACH,SVHC,Unit Cost,Currency,Per,Cost Date,Quote
+FX-0001,Screw M3 x 8,Yes,,Yes,,4.50,USD,100,2026-10-01,Q-1001
+FX-0002,Washer M3,Yes,,Yes,,1.20,USD,100,2026-10-01,Q-1001
+EL-0001,Resistor 10k 0603,Exempt,7(a); 7(c)-I,Yes,,0.0021,EUR,,2026-09-15,Q-2002
+EL-0002,Header 2x5,No,,Contains,Lead|7439-92-1|0.0012;Cadmium,0.85,EUR,,2026-09-15,Q-2002
+MX-0001,Bracket,N/A,,N/A,,12.50,USD,,2026-11-01,Q-3003

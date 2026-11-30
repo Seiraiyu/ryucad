@@ -171,6 +171,43 @@ fn master() -> Vec<u8> {
     xlsx(&[("Notes", notes), ("Items", items)])
 }
 
+/// An item master with compliance and cost columns (design 1028): RoHS
+/// and REACH statuses in a vendor's words, an exemption list in one cell,
+/// substances as name|CAS|fraction, costs per hundred and in two
+/// currencies. Made-up parts.
+const COMPLIANCE: &str = "Part Number,Description,RoHS,RoHS Exemptions,REACH,SVHC,Unit Cost,Currency,Per,Cost Date,Quote\n\
+FX-0001,Screw M3 x 8,Yes,,Yes,,4.50,USD,100,2026-10-01,Q-1001\n\
+FX-0002,Washer M3,Yes,,Yes,,1.20,USD,100,2026-10-01,Q-1001\n\
+EL-0001,Resistor 10k 0603,Exempt,7(a); 7(c)-I,Yes,,0.0021,EUR,,2026-09-15,Q-2002\n\
+EL-0002,Header 2x5,No,,Contains,Lead|7439-92-1|0.0012;Cadmium,0.85,EUR,,2026-09-15,Q-2002\n\
+MX-0001,Bracket,N/A,,N/A,,12.50,USD,,2026-11-01,Q-3003\n";
+
+/// The same master's German export, as Latin-1 bytes: `;`-separated,
+/// umlauts in the headers and the names.
+const COMPLIANCE_LATIN1: &str = "Teilenummer;Benennung;RoHS;Ausnahmen;Stückpreis;Währung;Preiseinheit\n\
+DE-1001;Schraube M3 × 8;Ja;;4.50;EUR;100\n\
+DE-1002;Gehäusedeckel;Ausnahme;7(a);2.80;EUR;\n";
+
+/// A supplier's material declaration in the manner of IPC-1752A: one
+/// product per element, statuses as attributes, exemptions and
+/// substances as text, dates day first. Written by us; nothing from the
+/// standard's text.
+const DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<decl:MaterialDeclaration xmlns:decl="urn:example:demo-declaration" version="demo-1">
+  <decl:Supplier name="Ohmcraft Demo"/>
+  <decl:Product itemNumber="EL-0001" manufacturer="Ohmcraft Demo" mpn="OD-0603-10K">
+    <decl:Name>Resistor 10k 0603</decl:Name>
+    <decl:RoHS status="exempt" date="15/09/2026"><decl:Exemptions>7(a);7(c)-I</decl:Exemptions></decl:RoHS>
+    <decl:REACH status="compliant" date="15/09/2026"/>
+  </decl:Product>
+  <decl:Product itemNumber="EL-0002" manufacturer="Pin Demo" mpn="PD-HDR-10">
+    <decl:Name>Header 2x5</decl:Name>
+    <decl:RoHS status="compliant" date="20/09/2026"/>
+    <decl:REACH status="contains" date="20/09/2026"><decl:Substances>Lead|7439-92-1|0.0012</decl:Substances></decl:REACH>
+  </decl:Product>
+</decl:MaterialDeclaration>
+"#;
+
 fn mappings() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -262,6 +299,46 @@ fn mappings() -> Vec<(&'static str, Value)> {
                 "state": "Lifecycle", "change": "ECO", "author": "Released By",
                 "released": {"Lifecycle": "Released"}}}),
         ),
+        (
+            "compliance-master",
+            json!({"format": 3, "kind": "ryuplm.import",
+            "reader": {"type": "csv", "file": "compliance-master*.csv", "delimiter": ","},
+            "key": "Part Number",
+            "fields": {"number": {"from": "Part Number"}, "description": {"from": "Description"},
+                "compliance.rohs.status": {"from": "RoHS", "values": {"Yes": "compliant", "Exempt": "exempt", "No": "not_compliant", "N/A": "not_applicable"}},
+                "compliance.rohs.exemptions": {"from": "RoHS Exemptions", "split": ";"},
+                "compliance.reach.status": {"from": "REACH", "values": {"Yes": "compliant", "Contains": "contains", "N/A": "not_applicable"}},
+                "compliance.reach.substances": {"from": "SVHC", "split": ";", "substance": "name|cas|fraction"},
+                "cost.amount": {"from": "Unit Cost"}, "cost.currency": {"from": "Currency"}, "cost.per": {"from": "Per"},
+                "cost.as_of": {"from": "Cost Date", "date": ["YYYY-MM-DD"]}, "cost.source": {"from": "Quote"}},
+            "class": "machined", "numbers": "keep"}),
+        ),
+        (
+            "compliance-latin1",
+            json!({"format": 3, "kind": "ryuplm.import",
+            "reader": {"type": "csv", "file": "compliance-latin1*.csv", "encoding": "latin1", "delimiter": ";"},
+            "key": "Teilenummer",
+            "fields": {"number": {"from": "Teilenummer"}, "name": {"from": "Benennung"},
+                "compliance.rohs.status": {"from": "RoHS", "values": {"Ja": "compliant", "Ausnahme": "exempt"}},
+                "compliance.rohs.exemptions": {"from": "Ausnahmen", "split": ";"},
+                "cost.amount": {"from": "Stückpreis"}, "cost.currency": {"from": "Währung"}, "cost.per": {"from": "Preiseinheit"}},
+            "class": "machined", "numbers": "keep"}),
+        ),
+        (
+            "supplier-declaration",
+            json!({"format": 3, "kind": "ryuplm.import",
+            "reader": {"type": "xml", "file": "supplier-declaration*.xml", "records": "/MaterialDeclaration/Product"},
+            "key": "@itemNumber",
+            "fields": {"number": {"from": "@itemNumber"},
+                "aml.0.manufacturer": {"from": "@manufacturer"}, "aml.0.mpn": {"from": "@mpn"},
+                "aml.0.compliance.rohs.status": {"from": "RoHS/@status"},
+                "aml.0.compliance.rohs.exemptions": {"from": "RoHS/Exemptions", "split": ";"},
+                "aml.0.compliance.rohs.as_of": {"from": "RoHS/@date", "date": ["DD/MM/YYYY"]},
+                "aml.0.compliance.reach.status": {"from": "REACH/@status"},
+                "aml.0.compliance.reach.substances": {"from": "REACH/Substances", "split": ";", "substance": "name|cas|fraction"},
+                "aml.0.compliance.reach.as_of": {"from": "REACH/@date", "date": ["DD/MM/YYYY"]}},
+            "numbers": "keep"}),
+        ),
     ]
 }
 
@@ -276,6 +353,18 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
         ("dump.jsonl".to_owned(), DUMP.as_bytes().to_vec()),
         ("nested-bom.xml".to_owned(), cp1252(NESTED)),
         ("history.csv".to_owned(), HISTORY.as_bytes().to_vec()),
+        (
+            "compliance-master.csv".to_owned(),
+            COMPLIANCE.as_bytes().to_vec(),
+        ),
+        (
+            "compliance-latin1.csv".to_owned(),
+            latin1(COMPLIANCE_LATIN1),
+        ),
+        (
+            "supplier-declaration.xml".to_owned(),
+            DECLARATION.as_bytes().to_vec(),
+        ),
     ];
     for (n, m) in mappings() {
         f.push((
@@ -332,6 +421,9 @@ fn catalogue() -> (tempfile::TempDir, PathBuf) {
     edit(json!({"scheme": "pcba", "pattern": "PCBA-\\d{3}"}));
     edit(json!({"scheme": "assembly", "pattern": "(ASM|PRT)-\\d{4}"}));
     edit(json!({"scheme": "de", "pattern": "DE-\\d{4}"}));
+    edit(json!({"scheme": "parts", "pattern": "(FX|EL|MX)-\\d{4}"}));
+    edit(json!({"regulation": "rohs", "regulation_title": "EU RoHS"}));
+    edit(json!({"regulation": "reach", "regulation_title": "EU REACH Article 33"}));
     edit(json!({"property": "weight", "declaration": {"type": "number"}}));
     edit(json!({"property": "size", "declaration": {"type": "string"}}));
     for n in ["PCBA-100", "PCBA-200"] {
@@ -577,4 +669,82 @@ fn a_history_imports_onto_the_master_and_continues_its_labels() {
     assert!(codes("AB123456").contains(&foreign));
     assert!(!codes("MECH-00012").contains(&foreign));
     assert_eq!(show("100-0042")["state"]["next"], "A");
+}
+
+#[test]
+fn compliance_and_cost_fixtures_import_and_again_write_nothing() {
+    let (_d, root) = catalogue();
+    let show = |item: &str| ask(&root, Request::ItemShow { item: item.into() }).unwrap();
+    let m = run(&root, "compliance-master", "compliance-master.csv");
+    assert_eq!(m["created"]["count"], 5, "{m}");
+    let r = show("EL-0001");
+    assert_eq!(
+        r["item"]["compliance"]["rohs"],
+        json!({"status": "exempt", "exemptions": ["7(a)", "7(c)-I"]})
+    );
+    assert_eq!(
+        r["item"]["cost"],
+        json!({"amount": "0.0021", "currency": "EUR", "as_of": "2026-09-15", "source": "Q-2002"})
+    );
+    let h = show("EL-0002");
+    assert_eq!(
+        h["item"]["compliance"]["reach"]["substances"][0],
+        json!({"name": "Lead", "cas": "7439-92-1", "fraction": "0.0012"})
+    );
+    assert_eq!(
+        h["item"]["compliance"]["reach"]["substances"][1],
+        json!({"name": "Cadmium"})
+    );
+    assert_eq!(h["item"]["compliance"]["rohs"]["status"], "not_compliant");
+    let s = show("FX-0001");
+    assert_eq!(
+        s["unit_cost"],
+        json!({"amount": "0.045", "currency": "USD"})
+    );
+    assert_eq!(
+        show("MX-0001")["item"]["compliance"]["reach"]["status"],
+        "not_applicable"
+    );
+    let l = run(&root, "compliance-latin1", "compliance-latin1.csv");
+    assert_eq!(l["created"]["count"], 2, "{l}");
+    let de = show("DE-1001");
+    assert_eq!(
+        de["item"]["name"], "Schraube M3 × 8",
+        "Latin-1 read as Latin-1"
+    );
+    assert_eq!(
+        de["unit_cost"],
+        json!({"amount": "0.045", "currency": "EUR"})
+    );
+    let x = run(&root, "supplier-declaration", "supplier-declaration.xml");
+    assert_eq!(x["adopted"]["count"], 2, "{x}");
+    let r = show("EL-0001");
+    assert_eq!(
+        r["item"]["aml"][0],
+        json!({"manufacturer": "Ohmcraft Demo", "mpn": "OD-0603-10K", "status": "unknown",
+               "compliance": {"reach": {"status": "compliant", "as_of": "2026-09-15"},
+                              "rohs": {"status": "exempt", "exemptions": ["7(a)", "7(c)-I"], "as_of": "2026-09-15"}}})
+    );
+    assert_eq!(
+        r["item"]["compliance"]["rohs"]["status"], "exempt",
+        "the master's own declaration stays beside the supplier's"
+    );
+    // Undeclared regulations would be the mapping's fault: these are declared.
+    let c = ask(
+        &root,
+        Request::Check {
+            within: vec![],
+            against: None,
+            as_of: Some("2026-11-30".into()),
+        },
+    )
+    .unwrap();
+    let codes: Vec<&str> = c["faults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["code"].as_str())
+        .collect();
+    assert!(!codes.contains(&"import_mapping_invalid"), "{c}");
+    assert!(!codes.contains(&"cost_currency_missing"), "{c}");
 }

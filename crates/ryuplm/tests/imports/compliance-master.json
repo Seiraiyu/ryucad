@@ -1,0 +1,64 @@
+{
+  "class": "machined",
+  "fields": {
+    "compliance.reach.status": {
+      "from": "REACH",
+      "values": {
+        "Contains": "contains",
+        "N/A": "not_applicable",
+        "Yes": "compliant"
+      }
+    },
+    "compliance.reach.substances": {
+      "from": "SVHC",
+      "split": ";",
+      "substance": "name|cas|fraction"
+    },
+    "compliance.rohs.exemptions": {
+      "from": "RoHS Exemptions",
+      "split": ";"
+    },
+    "compliance.rohs.status": {
+      "from": "RoHS",
+      "values": {
+        "Exempt": "exempt",
+        "N/A": "not_applicable",
+        "No": "not_compliant",
+        "Yes": "compliant"
+      }
+    },
+    "cost.amount": {
+      "from": "Unit Cost"
+    },
+    "cost.as_of": {
+      "date": [
+        "YYYY-MM-DD"
+      ],
+      "from": "Cost Date"
+    },
+    "cost.currency": {
+      "from": "Currency"
+    },
+    "cost.per": {
+      "from": "Per"
+    },
+    "cost.source": {
+      "from": "Quote"
+    },
+    "description": {
+      "from": "Description"
+    },
+    "number": {
+      "from": "Part Number"
+    }
+  },
+  "format": 3,
+  "key": "Part Number",
+  "kind": "ryuplm.import",
+  "numbers": "keep",
+  "reader": {
+    "delimiter": ",",
+    "file": "compliance-master*.csv",
+    "type": "csv"
+  }
+}
