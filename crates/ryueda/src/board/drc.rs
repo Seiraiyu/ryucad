@@ -151,8 +151,9 @@ pub fn placements(board: &str, b: &BoardFiles, occs: &[Occ], s: &BoardShapes) ->
                 board,
                 vec![format!("{board}:{}", o.label())],
                 format!(
-                    "{} isn't placed; `ryueda board place {board} {} --at X,Y`",
+                    "{} on {} isn't placed; `ryueda board place {board} {} --at X,Y`",
                     o.label(),
+                    s.name,
                     o.reference
                 ),
                 json!({"occurrence": o.reference, "footprint": o.footprint_ref}),
@@ -1189,9 +1190,9 @@ pub fn designators(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
                 board,
                 vec![a.owner.clone(), b.owner.clone()],
                 format!(
-                    "{} and {}'s designators overlap on {}; move one with \
+                    "{} and {}'s designators overlap on {} of {}; move one with \
                      `ryueda board place {board} {} --ref-at X,Y`",
-                    a.refdes, b.refdes, a.layer, b.refdes
+                    a.refdes, b.refdes, a.layer, s.name, b.refdes
                 ),
                 json!({"layer": a.layer, "uncertain": v == Verdict::Uncertain}),
             ))

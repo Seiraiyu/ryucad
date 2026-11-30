@@ -71,8 +71,10 @@ pub fn gerber_error(e: ryu_gerber::Error, file: &str) -> Error {
 }
 
 /// The Gerber layers and the drill files (each drill file only when it
-/// has holes), the layers written in parallel and kept in order.
-pub fn fabrication(board: &str, s: &BoardShapes, version: &str) -> Result<Vec<File>> {
+/// has holes), the layers written in parallel and kept in order: `board`
+/// is the board's ID, which its items' references hold, and `stem` what
+/// the files are named for ([`super::file_stem`], #1169).
+pub fn fabrication(board: &str, stem: &str, s: &BoardShapes, version: &str) -> Result<Vec<File>> {
     let sw = Software {
         vendor: VENDOR.into(),
         application: "ryueda".into(),
@@ -82,7 +84,7 @@ pub fn fabrication(board: &str, s: &BoardShapes, version: &str) -> Result<Vec<Fi
     let mut out: Vec<File> = layers
         .par_iter()
         .map(|lf| {
-            let name = format!("{board}-{}.{}", lf.function, lf.ext);
+            let name = format!("{stem}-{}.{}", lf.function, lf.ext);
             let text =
                 ryu_gerber::gerber::write(&lf.layer, &sw).map_err(|e| gerber_error(e, &name))?;
             Ok(File {
@@ -96,7 +98,7 @@ pub fn fabrication(board: &str, s: &BoardShapes, version: &str) -> Result<Vec<Fi
         if d.holes.is_empty() {
             continue;
         }
-        let name = format!("{board}-{function}.drl");
+        let name = format!("{stem}-{function}.drl");
         let text =
             ryu_gerber::excellon::write(&d, &sw, SLOTS).map_err(|e| gerber_error(e, &name))?;
         out.push(File {
@@ -132,7 +134,8 @@ pub fn package(
         return Err(Error::new(
             Code::DrcFailed,
             format!(
-                "board {id} has {errors} DRC error(s): fix them (`ryueda board drc {id}` lists them) or export with --allow-errors"
+                "board {} ({id}) has {errors} DRC error(s): fix them (`ryueda board drc {id}` lists them) or export with --allow-errors",
+                check.shapes.name
             ),
         )
         .with(
@@ -151,28 +154,29 @@ pub fn package(
         )
     })?;
     let (n, occs) = occ::occurrences(p, &file.design)?;
-    let mut files = fabrication(id.as_str(), &check.shapes, version)?;
+    let stem = super::file_stem(&file.name, &id, &super::other_stems(p, &id));
+    let mut files = fabrication(id.as_str(), &stem, &check.shapes, version)?;
     let config = ryupdm::config::Config::read_in(&*session.files(), crate::pdm::NAME)?;
     let lines = assembly::bom_lines(session, p, &n);
     let (rows, left_out) = assembly::rows(&occs, b);
     files.push(File {
-        name: format!("{id}-bom.csv"),
+        name: format!("{stem}-bom.csv"),
         function: "bom".into(),
         text: ryupdm::lines::csv(&lines, &config, &COLUMNS),
     });
     files.push(File {
-        name: format!("{id}-pos.csv"),
+        name: format!("{stem}-pos.csv"),
         function: "pick-and-place".into(),
         text: assembly::pos_csv(&rows),
     });
     if let Some(form) = &preset.assembly {
         files.push(File {
-            name: format!("{id}-bom-{}.csv", form.name),
+            name: format!("{stem}-bom-{}.csv", form.name),
             function: format!("bom-{}", form.name),
             text: assembly::bom_form(&lines, form),
         });
         files.push(File {
-            name: format!("{id}-pos-{}.csv", form.name),
+            name: format!("{stem}-pos-{}.csv", form.name),
             function: format!("pick-and-place-{}", form.name),
             text: assembly::pos_form(&rows, form),
         });
@@ -244,7 +248,7 @@ mod tests {
     fn fabrication_files_are_named_for_the_board_and_read_back() {
         let (_d, p, id) = crate::board::shapes::tests::placed();
         let s = crate::board::shapes::build(&p, &p.boards[&id]).unwrap();
-        let files = fabrication("b", &s, "9.9.9").unwrap();
+        let files = fabrication("b", "b", &s, "9.9.9").unwrap();
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(
             &names[..9],
@@ -282,7 +286,7 @@ mod tests {
                 .build()
                 .unwrap()
                 .install(|| {
-                    fabrication("b", &s, "9.9.9")
+                    fabrication("b", "b", &s, "9.9.9")
                         .unwrap()
                         .into_iter()
                         .map(|f| f.text)

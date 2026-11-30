@@ -352,7 +352,7 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
     if errors > 0 {
         return Err(Error::new(
             Code::CheckFailed,
-            format!("board {id} has {errors} DRC error(s)"),
+            format!("board {} ({id}) has {errors} DRC error(s)", c.shapes.name),
         )
         .with("report", v));
     }
