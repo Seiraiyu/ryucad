@@ -4939,6 +4939,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-route"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "ryu-board",
+ "ryu-copper",
+ "ryu-math",
+]
+
+[[package]]
 name = "ryu-session"
 version = "0.0.0"
 dependencies = [

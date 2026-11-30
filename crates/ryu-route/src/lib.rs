@@ -1,0 +1,6 @@
+//! Route legalisation (design 1036, ryueda 8): the agent gives the
+//! topology (layers, vias, waypoints), this crate gives exact geometry or
+//! says why it can't. Integer nanometres; `ryu_math` for the few roots;
+//! never a platform float function. Product-neutral: it reads no files and
+//! knows no product, only `ryu-board`'s geometry and `ryu-copper`'s bodies.
+

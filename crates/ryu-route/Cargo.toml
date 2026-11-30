@@ -1,0 +1,15 @@
+[package]
+name = "ryu-route"
+description = "Route legalisation over the copper engine: octilinear legs, arc corners, walkaround, via places"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+ryu-board = { path = "../ryu-board" }
+ryu-copper = { path = "../ryu-copper" }
+ryu-math = { path = "../ryu-math" }
+
+[dev-dependencies]
+rayon = "1"
