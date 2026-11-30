@@ -361,7 +361,12 @@ fn a_document_opens_through_the_opener() {
         let opener = common::shared().join("opener");
         std::fs::write(
             &opener,
-            format!("#!/bin/sh\necho \"$1\" > '{}'\n", said.display()),
+            // Written aside and renamed in, so a reader never sees it empty:
+            // `>` creates the file before echo fills it (#1227).
+            format!(
+                "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+                said.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
