@@ -962,6 +962,193 @@ fn compliance_with(
     (f, reps)
 }
 
+/// [`structure`] with costs (design 1028): the catalogue's currency USD;
+/// every leaf but each seventh records a cost, `amount` from the seed's
+/// own sequence with two to six decimals, every third in EUR, every
+/// fourth per 100, every fifth per 3 (a quotient that doesn't end); every
+/// thirteenth assembly records its own cost, so rolling stops there.
+/// Some own lines get quantities with decimals, and every eleventh own
+/// line names the child in `kg`, a unit mismatch.
+pub fn costs(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    costs_with(seed, n, false)
+}
+
+/// [`costs`] with every fifth recorded amount doubled: the golden's diff.
+pub fn costs_edited(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    costs_with(seed, n, true)
+}
+
+fn costs_with(
+    seed: &str,
+    n: usize,
+    edited: bool,
+) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    use crate::cost::Cost;
+    let (mut f, reps) = structure(seed, n);
+    let mut m = Manifest::read(&f[MANIFEST]).expect("the seeded manifest");
+    m.cost.currency = Some("USD".into());
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let cat = crate::load::Catalogue::load(&f).expect("the seeded catalogue reads");
+    let mut x: u64 = seed.bytes().fold(1469598103934665603u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(1099511628211)
+    });
+    let mut next = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x >> 33
+    };
+    let mut priced = 0usize;
+    for (k, (id, item)) in cat.items.iter().enumerate() {
+        let mut item = item.clone();
+        let leaf = item.bom.is_empty() && item.links.is_empty();
+        if (leaf && k % 7 != 0) || (!leaf && k % 13 == 0) {
+            priced += 1;
+            let places = 2 + (next() % 5) as usize;
+            let cents = next() % 10u64.pow(places as u32 + 3);
+            let mut amount = format!("{cents:0>w$}", w = places + 1);
+            amount.insert(amount.len() - places, '.');
+            if edited && priced.is_multiple_of(5) {
+                let d = crate::decimal::Dec::parse(&amount).expect("seeded");
+                amount = d.add(&d).to_string();
+            }
+            let mut c = Cost::new(&amount);
+            if k % 3 == 0 {
+                c.currency = Some("EUR".into());
+            }
+            if k % 4 == 0 {
+                c.per = Some("100".into());
+            } else if k % 5 == 0 {
+                c.per = Some("3".into());
+            }
+            if k % 2 == 0 {
+                c.as_of = crate::day::Day::parse("2026-10-01");
+                c.source = Some(format!("Quote Q-{k}"));
+            }
+            item.cost = Some(c);
+        }
+        for (i, l) in item.bom.iter_mut().enumerate() {
+            if (k + i) % 6 == 0 {
+                l.quantity = format!("{}.{}", 1 + k % 3, 25 * (1 + i % 3));
+            }
+            if (k + i) % 11 == 0 {
+                l.unit = Some("kg".into());
+            }
+        }
+        f.insert(crate::ids::item_path(id), item.to_text().into_bytes());
+    }
+    (f, reps)
+}
+
+/// A ten-level tree of 10,010 own lines (the bar's): root `T-0` with ten
+/// lines to level 1; levels 1 to 8 hold 125 items each, item j of a
+/// level with ten lines to items `(10 j + t) % 125` of the next; level 9
+/// holds 125 leaves. Quantities `1`, `2.5` and `0.125` by turns; leaves
+/// priced in USD (every third EUR, every fourth per 100), every seventh
+/// unpriced; every 97th mid-level item records its own cost.
+pub fn cost_tree(seed: &str) -> BTreeMap<String, Vec<u8>> {
+    use crate::cost::Cost;
+    use crate::item::{ItemRef, Line};
+    const WIDTH: usize = 125;
+    let mut f = catalogue(seed, 0);
+    let mut m = Manifest::read(&f[MANIFEST]).expect("the seeded manifest");
+    m.cost.currency = Some("USD".into());
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let name = format!("{seed}.tree");
+    let mut seeded = crate::ids::Seeded::new(&name);
+    let mut id = || seeded.next().expect("IDs never run out");
+    let root = id();
+    let levels: Vec<Vec<crate::id::Id>> =
+        (0..9).map(|_| (0..WIDTH).map(|_| id()).collect()).collect();
+    let quantities = ["1", "2.5", "0.125"];
+    let mut made = 0u64;
+    let mut lines_to = |kids: Vec<&crate::id::Id>| -> Vec<Line> {
+        kids.into_iter()
+            .map(|c| {
+                made += 1;
+                Line {
+                    line: crate::id::Id::parse(&crate::ids::text(made), "line").expect("a line ID"),
+                    item: ItemRef {
+                        catalogue: None,
+                        item: c.clone(),
+                    },
+                    quantity: quantities[made as usize % 3].into(),
+                    unit: None,
+                    find: None,
+                    refdes: None,
+                    notes: None,
+                }
+            })
+            .collect()
+    };
+    let mut top = Item::new("T-0");
+    top.bom = lines_to(levels[0].iter().take(10).collect());
+    f.insert(crate::ids::item_path(&root), top.to_text().into_bytes());
+    for (lv, ids) in levels.iter().enumerate() {
+        for (j, me) in ids.iter().enumerate() {
+            let mut it = Item::new(&format!("T-{}-{j}", lv + 1));
+            if lv + 1 < levels.len() {
+                let next = &levels[lv + 1];
+                it.bom = lines_to((0..10).map(|t| &next[(10 * j + t) % WIDTH]).collect());
+                if (lv * WIDTH + j) % 97 == 0 {
+                    it.cost = Some(Cost::new("40"));
+                }
+            } else if j % 7 != 0 {
+                let mut c = Cost::new(&format!("{}.{:02}", 1 + j % 9, j % 100));
+                if j % 3 == 0 {
+                    c.currency = Some("EUR".into());
+                }
+                if j % 4 == 0 {
+                    c.per = Some("100".into());
+                }
+                it.cost = Some(c);
+            }
+            f.insert(crate::ids::item_path(me), it.to_text().into_bytes());
+        }
+    }
+    f
+}
+
+/// [`random_dag`] with costs, for the rolled sums' property test: the
+/// catalogue's currency USD, quantities `1`, `3`, `0.5` or `2.25` by the
+/// seed, and about half the items recording a cost (USD or EUR, `per` 1,
+/// 4 or 3).
+pub fn random_cost_dag(seed: u64, n: usize) -> BTreeMap<String, Vec<u8>> {
+    use crate::cost::Cost;
+    let mut f = random_dag(seed, n);
+    let mut m = Manifest::read(&f[MANIFEST]).expect("the manifest");
+    m.cost.currency = Some("USD".into());
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let cat = crate::load::Catalogue::load(&f).expect("the DAG reads");
+    let mut x = seed.wrapping_add(0x9e3779b97f4a7c15);
+    let mut next = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x >> 33
+    };
+    for (id, item) in &cat.items {
+        let mut item = item.clone();
+        for l in item.bom.iter_mut() {
+            l.quantity = ["1", "3", "0.5", "2.25"][next() as usize % 4].into();
+        }
+        if next() % 2 == 0 {
+            let mut c = Cost::new(&format!("{}.{}", next() % 50, next() % 100));
+            if next() % 3 == 0 {
+                c.currency = Some("EUR".into());
+            }
+            c.per = match next() % 3 {
+                0 => None,
+                1 => Some("4".into()),
+                _ => Some("3".into()),
+            };
+            item.cost = Some(c);
+        }
+        f.insert(crate::ids::item_path(id), item.to_text().into_bytes());
+    }
+    f
+}
+
 /// [`structure`]'s catalogue of `n` items with `m` seeded ECOs: each lists
 /// up to four of the items (some with a row override, every fifth a
 /// document entry when there are documents), a priority, type and reason

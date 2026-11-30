@@ -305,6 +305,93 @@ fn compliance_answers_the_same_everywhere() {
 }
 
 #[test]
+fn costs_answer_the_same_everywhere() {
+    use ryuplm::costing::Walk;
+    use ryuplm::reps::At;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut g = Golden::new(dir.join("tests/golden/costs.txt"));
+    let (files, mut reps) = ryuplm::testing::costs("golden", 300);
+    for (p, b) in &files {
+        g.section("files").str(p).bytes(b);
+    }
+    let cat = Catalogue::load(&files).unwrap();
+    let faults = ryuplm::judge::all(&files, &cat, &Default::default());
+    g.section("judge")
+        .str(&serde_json::to_string(&ryuplm::fault::list(&faults)).unwrap());
+    let world = ryuplm::rollup::World::alone(&cat);
+    for rolled in [false, true] {
+        let mut w = Walk::new(&world, rolled);
+        let mut currencies = std::collections::BTreeSet::new();
+        let (mut rounded, mut unit, mut cycle) = (false, false, false);
+        for id in cat.items.keys() {
+            let key = (cat.manifest.project.clone(), id.clone());
+            let (lines, sum) = w.bom(&key, &mut reps, &At::Working);
+            let mut shown = Vec::new();
+            for c in &lines {
+                let mut v = serde_json::json!({});
+                c.put(&mut v);
+                unit |= v["no_cost"] == "unit";
+                cycle |= v["no_cost"] == "cycle";
+                shown.push(v);
+            }
+            currencies.extend(sum.money.by.keys().cloned());
+            rounded |= sum.money.rounded;
+            g.section(if rolled { "rolled" } else { "bom" })
+                .str(id.as_str())
+                .str(&serde_json::Value::Array(shown).to_string())
+                .str(&sum.to_json().to_string());
+        }
+        // The seed must exercise what it claims, or the golden pins little.
+        assert_eq!(currencies.len(), 2, "two currencies");
+        assert!(rounded, "a quotient that doesn't end");
+        assert!(unit, "a unit mismatch");
+        assert!(!cycle, "the structure has no loop");
+    }
+    let (edited, _) = ryuplm::testing::costs_edited("golden", 300);
+    let cat2 = Catalogue::load(&edited).unwrap();
+    let world2 = ryuplm::rollup::World::alone(&cat2);
+    let d = ryuplm::bom_diff::between_with(
+        &cat,
+        &At::Working,
+        &cat2,
+        &At::Working,
+        None,
+        &mut reps,
+        Some((
+            &mut Walk::new(&world, false),
+            &mut Walk::new(&world2, false),
+        )),
+    );
+    // A re-priced child lists its parents: rows whose only change is
+    // `extended` (a changed field is a `{from, to}` object).
+    let price_only = d["items"].as_array().unwrap().iter().any(|i| {
+        i["added"] == serde_json::json!([])
+            && i["removed"] == serde_json::json!([])
+            && i["changed"].as_array().unwrap().iter().all(|r| {
+                r["extended"].is_object() && !r["quantity"].is_object() && !r["item"].is_object()
+            })
+    });
+    assert!(price_only, "a price change alone lists its parents");
+    g.section("diff").str(&d.to_string());
+    // Cost never revises: every item hashes as it would without one.
+    for (id, item) in &cat.items {
+        let mut bare = item.clone();
+        bare.cost = None;
+        assert_eq!(
+            ryuplm::pdm::content_of(item),
+            ryuplm::pdm::content_of(&bare),
+            "{id}"
+        );
+    }
+    for (id, item) in cat.items.iter().take(30) {
+        g.section("textconv")
+            .str(id.as_str())
+            .bytes(&ryuplm::textconv::textconv(item.to_text().as_bytes()));
+    }
+    g.finish();
+}
+
+#[test]
 fn ecos_answer_the_same_everywhere() {
     use ryuplm::coverage::{Input, cover};
     use ryuplm::reps::At;
