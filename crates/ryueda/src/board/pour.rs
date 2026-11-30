@@ -236,6 +236,9 @@ pub struct PourInfo {
 enum Grow {
     Shape(Shape, i64),
     Hole(ryu_copper::layout::HoleShape, i64),
+    /// A shape flattened, not grown (ryueda 8.B): most of a grow's cost,
+    /// and the same whatever the clearance.
+    Flat(Shape),
 }
 
 /// [`Grow`] borrowed: looked up without cloning the shape.
@@ -243,6 +246,7 @@ enum Grow {
 enum GrowRef<'a> {
     Shape(&'a Shape, i64),
     Hole(ryu_copper::layout::HoleShape, i64),
+    Flat(&'a Shape),
 }
 
 impl GrowRef<'_> {
@@ -259,6 +263,7 @@ impl GrowRef<'_> {
         match (self, g) {
             (GrowRef::Shape(a, d), Grow::Shape(b, e)) => d == e && *a == b,
             (GrowRef::Hole(a, d), Grow::Hole(b, e)) => d == e && a == b,
+            (GrowRef::Flat(a), Grow::Flat(b)) => *a == b,
             _ => false,
         }
     }
@@ -267,6 +272,7 @@ impl GrowRef<'_> {
         match self {
             GrowRef::Shape(s, d) => Grow::Shape((*s).clone(), *d),
             GrowRef::Hole(h, d) => Grow::Hole(*h, *d),
+            GrowRef::Flat(s) => Grow::Flat((*s).clone()),
         }
     }
 }
@@ -336,23 +342,29 @@ fn fill_one(
     outline: &Polygons,
     done: &[&PourInfo],
     prev: Option<&PourInfo>,
+    shared: &std::sync::Mutex<Grown>,
 ) -> PourInfo {
     let made: std::sync::Mutex<Grown> = Default::default();
-    let grow = |k: GrowRef| -> std::sync::Arc<Polygons> {
-        let (key, g) = match prev.and_then(|x| x.grown.get(&k)) {
-            Some((key, g)) => (key.clone(), g.clone()),
+    // This pour's last fill's, else any pour's of this fill (ryueda 8.B:
+    // the pours of a layer grow the same copper by the same clearances),
+    // else made now. Flattening and growing give the same bits every
+    // time, so where it came from changes nothing.
+    let cached = |k: GrowRef, make: &dyn Fn() -> Polygons| -> std::sync::Arc<Polygons> {
+        let found = prev
+            .and_then(|x| x.grown.get(&k))
+            .cloned()
+            .or_else(|| shared.lock().unwrap().get(&k).cloned());
+        let (key, g) = match found {
+            Some((key, g)) => (key, g),
             None => {
-                let g = std::sync::Arc::new(match k {
-                    GrowRef::Shape(shape, d) => poly::grow(&flat(shape), d, &fill::opts()),
-                    GrowRef::Hole(h, d) => poly::grow(
-                        &poly::simplify(
-                            &poly::flatten_hole(&h, &fill::opts()),
-                            poly::FillRule::NonZero,
-                        ),
-                        d,
-                        &fill::opts(),
-                    ),
-                });
+                let g = std::sync::Arc::new(make());
+                shared
+                    .lock()
+                    .unwrap()
+                    .0
+                    .entry(k.print())
+                    .or_default()
+                    .push((k.owned(), g.clone()));
                 (k.owned(), g)
             }
         };
@@ -363,6 +375,23 @@ fn fill_one(
             .or_default()
             .push((key, g.clone()));
         g
+    };
+    let grow = |k: GrowRef| -> std::sync::Arc<Polygons> {
+        cached(k, &|| match k {
+            GrowRef::Shape(shape, d) => {
+                let f = cached(GrowRef::Flat(shape), &|| flat(shape));
+                poly::grow(&f, d, &fill::opts())
+            }
+            GrowRef::Flat(shape) => flat(shape),
+            GrowRef::Hole(h, d) => poly::grow(
+                &poly::simplify(
+                    &poly::flatten_hole(&h, &fill::opts()),
+                    poly::FillRule::NonZero,
+                ),
+                d,
+                &fill::opts(),
+            ),
+        })
     };
     let n = s.n();
     let opts = fill::opts();
@@ -426,6 +455,7 @@ fn fill_one(
             .max(r.clearance.value);
         grow(GrowRef::Shape(shape, reach(need)))
     };
+    let pads_stage = crate::profile::stage("pour.pads");
     // Other nets' copper, grown in parallel below, in this order.
     let mut others: Vec<(&Shape, Option<&str>)> = Vec::new();
     for pd in s.pads.iter().filter(|pd| pd.on(l, n)) {
@@ -482,12 +512,16 @@ fn fill_one(
             others.push((&v.shape, Some(&v.net)));
         }
     }
+    drop(pads_stage);
+    let others_stage = crate::profile::stage("pour.others");
     let grown: Vec<std::sync::Arc<Polygons>> = others
         .par_iter()
         .map(|(shape, their)| other(shape, *their))
         .collect();
     obstacles.extend(grown.iter().cloned());
     blocked.extend(grown);
+    drop(others_stage);
+    let holes_stage = crate::profile::stage("pour.holes");
     for h in s.holes.iter().filter(|h| h.span.0 <= l && l <= h.span.1) {
         let owned = h.plated
             && match &h.of {
@@ -511,6 +545,7 @@ fn fill_one(
             .max(preset.hole_clearance(kind, inner));
         obstacles.push(grow(GrowRef::Hole(h.shape, reach(rule))));
     }
+    drop(holes_stage);
     let ask = Ask {
         area,
         obstacles,
@@ -643,6 +678,7 @@ pub fn fill_all(
     let d = deps(&list, &outline, rules);
     let wave = waves(&d);
     let mut done: Vec<Option<PourInfo>> = (0..list.len()).map(|_| None).collect();
+    let shared: std::sync::Mutex<Grown> = Default::default();
     for w in 0..=wave.iter().copied().max().unwrap_or(0) {
         let now: Vec<usize> = (0..list.len()).filter(|&j| wave[j] == w).collect();
         const WAVES: [&str; 5] = [
@@ -662,7 +698,7 @@ pub fn fill_all(
                     .map(|&i| done[i].as_ref().expect("an earlier wave"))
                     .collect();
                 let old = prev.iter().find(|x| &x.id == id && x.layer == l);
-                fill_one(id, p, l, s, rules, preset, &outline, &before, old)
+                fill_one(id, p, l, s, rules, preset, &outline, &before, old, &shared)
             })
             .collect();
         for (j, f) in now.into_iter().zip(filled) {
@@ -687,10 +723,11 @@ pub fn fill_in_order(
     let outline = flat(&s.outline);
     let list = order(pours, s.n());
     let mut out: Vec<PourInfo> = Vec::new();
+    let shared: std::sync::Mutex<Grown> = Default::default();
     for &(l, id, p) in &list {
         let before: Vec<&PourInfo> = out.iter().filter(|x| x.layer == l).collect();
         let old = prev.iter().find(|x| &x.id == id && x.layer == l);
-        let f = fill_one(id, p, l, s, rules, preset, &outline, &before, old);
+        let f = fill_one(id, p, l, s, rules, preset, &outline, &before, old, &shared);
         out.push(f);
     }
     out
