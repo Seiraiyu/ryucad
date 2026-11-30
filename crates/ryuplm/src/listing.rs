@@ -233,7 +233,8 @@ mod tests {
         assert_eq!(ids, sorted);
         let a = l.rows().iter().find(|r| r.number == "A-1").unwrap();
         assert_eq!((a.unit.as_str(), a.state.as_str()), ("kg", "in_work"));
-        assert_eq!((a.errors, a.warnings), (0, 0));
+        // kg with no amount: bom_amount_missing (#1166).
+        assert_eq!((a.errors, a.warnings), (0, 1));
         let built = l.built();
         put(&mut s, l);
         // Asked again with nothing changed: the same listing.

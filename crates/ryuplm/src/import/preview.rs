@@ -45,6 +45,27 @@ pub fn check(
             v
         })
         .collect();
+    // The rows placed as `import run` plans them (#1163): a BOM row whose
+    // parent is no row, a line placed twice, a row reaching another
+    // history's item. Refused here at their rows, as run refuses them.
+    let mut refusals = json!(p.refusals);
+    if p.refusals.is_empty()
+        && let Err(e) = super::run::plan(
+            &session.snapshot(),
+            session.catalogue(),
+            &p.config,
+            &p.mapping,
+            &p.rows,
+            None,
+            0,
+        )
+    {
+        match e.details.get("refusals") {
+            Some(r) if e.code == Code::InvalidDocument => refusals = r.clone(),
+            _ => return Err(e),
+        }
+    }
+    let n = refusals.as_array().map_or(0, Vec::len);
     let report = json!({
         "schema": SCHEMA,
         "import": name,
@@ -53,12 +74,12 @@ pub fn check(
         "unread_columns": unread,
         "rows": p.rows.len(),
         "shown": shown,
-        "refusals": p.refusals,
+        "refusals": refusals,
     });
-    if !p.refusals.is_empty() {
+    if n > 0 {
         return Err(Error::new(
             Code::CheckFailed,
-            format!("{} row(s) don't read through {name}", p.refusals.len()),
+            format!("{n} row(s) don't read or place through {name}"),
         )
         .with("report", report));
     }
@@ -125,5 +146,73 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, crate::error::Code::NotFound);
+    }
+
+    /// #1163: check refuses the BOM rows run wouldn't place, at their rows
+    /// and the parent column, so check and run never disagree.
+    #[test]
+    fn check_refuses_the_rows_run_would_not_place() {
+        let (_d, root) = catalogue();
+        std::fs::create_dir_all(root.join("imports")).unwrap();
+        let mapping = |key: &str| {
+            crate::canonical::to_string(&json!({"format": 1, "kind": "ryuplm.import",
+                "reader": {"type": "csv"}, "key": key,
+                "fields": {"number": {"from": "Part Number", "trim": true}},
+                "bom": {"parent": "Parent", "quantity": "Qty"}, "numbers": "keep"}))
+        };
+        std::fs::write(root.join("imports/lo.json"), mapping("Part Number")).unwrap();
+        let src = root.join("parts.csv");
+        std::fs::write(&src, crate::import::guess::tests::LAMP_CSV).unwrap();
+        let file = src.display().to_string();
+        let check = || {
+            ask(
+                &root,
+                Request::ImportCheck {
+                    name: "lo".into(),
+                    file: file.clone(),
+                    limit: None,
+                },
+            )
+        };
+        let run = |dry_run: bool| {
+            ask(
+                &root,
+                Request::ImportRun {
+                    name: "lo".into(),
+                    file: file.clone(),
+                    dry_run,
+                    prefer: None,
+                    limit: None,
+                    numbers: Default::default(),
+                    expected_revision: None,
+                },
+            )
+        };
+        let e = check().unwrap_err();
+        assert_eq!(e.code, crate::error::Code::CheckFailed, "{e:?}");
+        let r = &e.details["report"];
+        assert_eq!(r["rows"], 12);
+        assert_eq!(r["refusals"].as_array().unwrap().len(), 8, "{r}");
+        assert_eq!(
+            r["refusals"][0],
+            json!({"row": 4, "column": "Parent", "message": "parent \"1\" is no row of this import"})
+        );
+        let ran = run(true).unwrap_err();
+        assert_eq!(
+            ran.details["refusals"], r["refusals"],
+            "check and run agree"
+        );
+        // Keyed on the column the parents name, both pass.
+        std::fs::write(root.join("imports/lo.json"), mapping("Item No")).unwrap();
+        assert_eq!(check().unwrap()["refusals"], json!([]));
+        let v = run(false).unwrap();
+        assert_eq!(
+            (
+                v["created"]["count"].clone(),
+                v["lines"]["added"]["count"].clone()
+            ),
+            (json!(12), json!(8)),
+            "{v}"
+        );
     }
 }

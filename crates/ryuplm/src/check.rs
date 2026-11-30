@@ -46,8 +46,8 @@ fn key(f: &crate::fault::Fault) -> Key {
 /// The catalogue's faults at `rev`, by [`key`], and the commit `rev`
 /// names; `None` for the faults when that commit holds no catalogue here.
 fn base(session: &mut Session, rev: &str, within: &[String]) -> Result<(String, Option<Keys>)> {
+    let commit = crate::release::commit_of(session, rev, None)?;
     let (repo, _) = crate::release::history(session)?;
-    let commit = crate::reps::commit_hex(repo.gix(), rev)?;
     let files: std::collections::BTreeMap<String, Vec<u8>> =
         ryupdm::history::files_for::<crate::Plm>(repo.gix(), &commit, repo.prefix())?;
     if !files.contains_key(crate::catalogue::MANIFEST) {
@@ -84,7 +84,10 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
         elsewhere: elsewhere(within),
         here: Some(session.root().to_path_buf()),
     };
-    let mut faults = crate::judge::all(&session.snapshot(), session.catalogue(), &cx);
+    // The shared files, not a copy: 100,000 paths copied and dropped
+    // were a few percent of check (#1158).
+    let files = session.files();
+    let mut faults = crate::judge::all(&*files, session.catalogue(), &cx);
     let mut reps = crate::bom::disk(session, within);
     let index = reps.index.clone();
     let others = crate::numbers::others(session.root(), &cx.elsewhere);

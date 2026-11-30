@@ -41,8 +41,23 @@ pub fn init(root: &Path, unit: Option<Unit>) -> Result<Value> {
     let m = Manifest::new(ProjectId::from_bytes(bytes), unit.unwrap_or(Unit::Mm));
     let missing = crate::drivers::write_attributes(root)?;
     write_atomic(&root.join(MANIFEST), m.to_text())?;
+    // The release branch is the branch the catalogue is made on, when it
+    // isn't ryupdm's default (#1167): plain `git init` makes `master`
+    // where `init.defaultBranch` isn't set.
+    let branch = ryu_git::Repo::<crate::Plm>::open(root)?
+        .and_then(|r| r.branch().ok().flatten())
+        .filter(|b| ryupdm::config::branch_name(b));
+    let mut config = ryupdm::config::Config::default();
+    if let Some(b) = branch.as_ref().filter(|b| **b != config.release_branch) {
+        config.release_branch = b.clone();
+        write_atomic(
+            &root.join(ryupdm::PDM_CONFIG),
+            crate::canonical::to_string(&config.to_json()),
+        )?;
+    }
     Ok(
-        json!({"root": root, "project": m.project, "default_unit": m.default_unit, "gitattributes": missing}),
+        json!({"root": root, "project": m.project, "default_unit": m.default_unit,
+               "gitattributes": missing, "release_branch": config.release_branch}),
     )
 }
 
@@ -386,6 +401,7 @@ fn dispatch(
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         } => crate::import::guess::answer(
             session,
@@ -394,6 +410,7 @@ fn dispatch(
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         )?,
         Request::ImportList {} => crate::import::list(session)?,

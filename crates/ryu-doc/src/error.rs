@@ -1223,6 +1223,10 @@ pub enum Code {
     BomLineTwice,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
+    /// ryuplm check finding (a warning): an item counted in anything but
+    /// `each` has no `amount`, so a release refuses it (#1166). ryupdm's
+    /// check gives a part the same code.
+    BomAmountMissing,
     /// ryuplm import finding (a warning): a mapped field changed both in
     /// the source and in the catalogue since the last import, to different
     /// values. `details` has `item`, `key`, `row`, `field`, `base`,
@@ -1286,6 +1290,11 @@ pub enum Code {
     /// `--next` and imports fall back to the local next number with this
     /// as a warning; `ryuplm number` fails with it.
     LedgerUnavailable,
+    /// An undo or redo that would change or delete a release record that
+    /// is official (ryuplm, #1165): records never change once official,
+    /// so obsolete the release instead. `details.files` names them and
+    /// `details.official` the commit each became official at.
+    UndoReleased,
 }
 
 impl Code {
@@ -1701,6 +1710,7 @@ impl Code {
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
+        Code::BomAmountMissing,
         Code::ImportConflict,
         Code::ImportMissing,
         Code::ImportMappingInvalid,
@@ -1718,6 +1728,7 @@ impl Code {
         Code::ItemHistoryLabelForeign,
         Code::PartNumberTaken,
         Code::LedgerUnavailable,
+        Code::UndoReleased,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -1817,10 +1828,15 @@ mod tests {
         assert_eq!(json!(Code::LedgerUnavailable), json!("ledger_unavailable"));
         assert_eq!(Code::PartNumberTaken.exit_code(), 1);
         assert_eq!(Code::LedgerUnavailable.exit_code(), 4);
-        assert_eq!(
-            &Code::ALL[Code::ALL.len() - 2..],
-            &[Code::PartNumberTaken, Code::LedgerUnavailable]
-        );
+        assert!(Code::ALL.contains(&Code::PartNumberTaken));
+        assert!(Code::ALL.contains(&Code::LedgerUnavailable));
+    }
+
+    #[test]
+    fn undo_codes() {
+        assert_eq!(json!(Code::UndoReleased), json!("undo_released"));
+        assert_eq!(Code::UndoReleased.exit_code(), 1);
+        assert_eq!(Code::ALL.last(), Some(&Code::UndoReleased));
     }
 
     #[test]
@@ -1860,6 +1876,7 @@ mod tests {
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
             (Code::BomCycle, "bom_cycle"),
+            (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
             (Code::ImportMissing, "import_missing"),
             (Code::ImportMappingInvalid, "import_mapping_invalid"),

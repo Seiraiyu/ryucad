@@ -1,6 +1,7 @@
 //! The repository's release lines, ryucad's, ryueda's, ryudfm's and
 //! ryuplm's: each release workflow is triggered by its own tags only,
-//! ryueda's, ryudfm's and ryuplm's releases never take ryucad's "latest", and
+//! ryueda's, ryudfm's and ryuplm's releases never take ryucad's "latest", a
+//! release is a prerelease only when its version has a suffix (#1214), and
 //! `scripts/stamp-version.sh` reads every line's tags.
 
 use std::path::{Path, PathBuf};
@@ -617,5 +618,43 @@ fn ryuedas_release_carries_the_app() {
         "packaging/macos/ryueda.applescript",
     ] {
         assert!(root().join(file).is_file(), "{file}");
+    }
+}
+
+/// The publish job's `pre="--prerelease"` line of a workflow, as written.
+#[cfg(unix)]
+fn prerelease_line(workflow: &str) -> String {
+    let lines: Vec<&str> = workflow
+        .lines()
+        .filter(|l| l.contains("pre=\"--prerelease\""))
+        .collect();
+    assert_eq!(lines.len(), 1, "one prerelease line: {lines:?}");
+    lines[0].trim().to_owned()
+}
+
+/// #1214: whether a release is a prerelease is read from its version, after
+/// the line's prefix: `ryueda-v0.1.0` is final, `ryueda-v0.1.0-pre.3` is not.
+/// Each workflow's own line runs in `sh` with the tag as `GITHUB_REF_NAME`.
+#[cfg(unix)]
+#[test]
+fn only_a_version_with_a_suffix_is_a_prerelease() {
+    for (file, tags) in LINES {
+        let line = prerelease_line(&workflow(file));
+        for tag in tags.iter().copied() {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("pre=\"\"\n{line}\nprintf '%s' \"$pre\""))
+                .env("GITHUB_REF_NAME", tag)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{file}: {line}");
+            let pre = String::from_utf8(out.stdout).unwrap();
+            let want = if tag.contains("-pre") || tag.contains("-rc") {
+                "--prerelease"
+            } else {
+                ""
+            };
+            assert_eq!(pre, want, "{file} publishes {tag} as {pre:?}");
+        }
     }
 }

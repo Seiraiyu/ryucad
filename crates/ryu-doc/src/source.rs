@@ -231,6 +231,11 @@ struct Syncer {
 struct SyncState {
     queue: BTreeSet<PathBuf>,
     busy: bool,
+    /// Batches holding the queue ([`hold_syncs`]): while any does, nothing
+    /// drains unless a [`flush_syncs`] waits.
+    held: usize,
+    /// [`flush_syncs`] calls waiting: they drain the queue, held or not.
+    flushing: usize,
 }
 
 static SYNCER: OnceLock<&'static Syncer> = OnceLock::new();
@@ -256,12 +261,46 @@ pub fn defer_syncs() {
 }
 
 /// Waits until every sync queued so far is done (at once when syncs
-/// aren't deferred).
+/// aren't deferred), a held batch's too.
 pub fn flush_syncs() {
     if let Some(s) = SYNCER.get() {
         let mut st = s.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.flushing += 1;
+        s.work.notify_one();
         while !st.queue.is_empty() || st.busy {
             st = s.idle.wait(st).unwrap_or_else(|p| p.into_inner());
+        }
+        st.flushing -= 1;
+    }
+}
+
+/// A batch of writes whose syncs wait until it ends ([`hold_syncs`]).
+#[must_use = "the syncs are held only while the hold lives"]
+pub struct SyncHold {
+    on: bool,
+}
+
+/// Holds the deferred syncs while a batch of writes is made: they are
+/// queued, not drained, until the returned hold is dropped (a panic's
+/// unwinding included), so the sync thread's flushes never run beside
+/// the batch's writes. On NTFS they stalled them: a 100,000-file import
+/// took 270 s where the same files written, then flushed, took 90
+/// (#1192). Nothing is less durable: [`flush_syncs`] still waits for
+/// every one, held or not. Nothing when syncs aren't deferred.
+pub fn hold_syncs() -> SyncHold {
+    let Some(s) = SYNCER.get() else {
+        return SyncHold { on: false };
+    };
+    s.state.lock().unwrap_or_else(|p| p.into_inner()).held += 1;
+    SyncHold { on: true }
+}
+
+impl Drop for SyncHold {
+    fn drop(&mut self) {
+        if let (true, Some(s)) = (self.on, SYNCER.get()) {
+            let mut st = s.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.held -= 1;
+            s.work.notify_one();
         }
     }
 }
@@ -316,14 +355,17 @@ impl Syncer {
     fn queue(&self, path: &Path) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.queue.insert(path.to_path_buf());
-        self.work.notify_one();
+        // A held batch's syncs wait for its end, which wakes the thread.
+        if st.held == 0 {
+            self.work.notify_one();
+        }
     }
 
     fn run(&self) {
         loop {
             let batch = {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                while st.queue.is_empty() {
+                while st.queue.is_empty() || (st.held > 0 && st.flushing == 0) {
                     st.busy = false;
                     self.idle.notify_all();
                     st = self.work.wait(st).unwrap_or_else(|p| p.into_inner());
@@ -502,6 +544,77 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(120), "{:?}", t.elapsed());
         for i in 0..50 {
             let got = fs::read_to_string(dir.join(format!("f{i}.json"))).unwrap();
+            assert_eq!(got, format!("{{\"i\": {i}}}"));
+        }
+    }
+
+    /// #1192: a batch held with [`hold_syncs`] queues its syncs without
+    /// draining them, so the sync thread's flushes never run beside the
+    /// batch's writes (on NTFS they stalled them: a 100,000-file import
+    /// took 270 s instead of 90). The hold's end, a panic's included, lets
+    /// them drain, and [`flush_syncs`] waits for every one, held or not.
+    /// Runs in a child of its own, as `deferred_syncs_drain_on_their_own_thread`.
+    #[test]
+    fn held_syncs_wait_for_their_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "source::tests::held_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RYU_DOC_HELD", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(dir.path().join("h69.json").exists());
+        assert!(SYNCER.get().is_none(), "deferral leaked into this process");
+    }
+
+    /// The body of `held_syncs_wait_for_their_batch`, run as a child of it.
+    #[test]
+    #[ignore = "a child process of held_syncs_wait_for_their_batch"]
+    fn held_child() {
+        let Some(dir) = std::env::var_os("RYU_DOC_HELD") else {
+            return;
+        };
+        let dir = Path::new(&dir);
+        let write = |i: usize| {
+            write_atomic(&dir.join(format!("h{i}.json")), format!("{{\"i\": {i}}}")).unwrap();
+        };
+        defer_syncs();
+        {
+            let _batch = hold_syncs();
+            (0..50).for_each(write);
+            // Time enough for the sync thread to drain, were it let.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(pending_syncs(), 50, "drained while held");
+        }
+        flush_syncs();
+        assert_eq!(pending_syncs(), 0);
+        // A batch that panics ends its hold all the same.
+        let r = std::panic::catch_unwind(|| {
+            let _batch = hold_syncs();
+            (50..60).for_each(write);
+            panic!("a batch fails mid-way");
+        });
+        assert!(r.is_err());
+        flush_syncs();
+        assert_eq!(pending_syncs(), 0);
+        // flush_syncs inside a hold drains it rather than waiting forever.
+        let batch = hold_syncs();
+        (60..70).for_each(write);
+        flush_syncs();
+        assert_eq!(pending_syncs(), 0);
+        drop(batch);
+        for i in 0..70 {
+            let got = fs::read_to_string(dir.join(format!("h{i}.json"))).unwrap();
             assert_eq!(got, format!("{{\"i\": {i}}}"));
         }
     }

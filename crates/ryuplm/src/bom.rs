@@ -568,13 +568,17 @@ pub fn line_json(cat: &Catalogue, j: &Joined) -> Value {
 }
 
 /// The catalogue at `rev` (`None` for the working files) and what its
-/// representations are read at.
-pub fn at_rev(session: &mut Session, rev: Option<&str>) -> Result<(Catalogue, At)> {
+/// representations are read at; `item` is whose release `label:<L>` is.
+pub fn at_rev(
+    session: &mut Session,
+    rev: Option<&str>,
+    item: Option<&str>,
+) -> Result<(Catalogue, At)> {
     match rev {
         None => Ok((session.catalogue().clone(), At::Working)),
         Some(r) => {
+            let commit = crate::release::commit_of(session, r, item)?;
             let (repo, _) = crate::release::history(session)?;
-            let commit = crate::reps::commit_hex(repo.gix(), r)?;
             let files =
                 ryupdm::history::files_for::<crate::Plm>(repo.gix(), &commit, repo.prefix())?;
             Ok((Catalogue::load(&files)?, At::Commit(commit)))
@@ -636,7 +640,7 @@ pub fn show(
     depth: Option<usize>,
     within: &[String],
 ) -> Result<Value> {
-    let (cat, at) = at_rev(session, rev)?;
+    let (cat, at) = at_rev(session, rev, Some(item))?;
     let id = cat.find(item)?;
     let mut reps = disk(session, within);
     let linked = crate::links::linked(&cat);
@@ -732,6 +736,43 @@ pub fn foreign_children(cat: &Catalogue, others: &[PathBuf]) -> Vec<Fault> {
     out
 }
 
+/// `bom_line_twice`, a warning, for each own line naming the same child,
+/// with the same find number and designators, as an earlier own line of
+/// its item: nothing tells the two apart, so the child counts twice
+/// (#1164).
+pub fn own_twice(cat: &Catalogue) -> Vec<Fault> {
+    let own = &cat.manifest.project;
+    let mut out = Vec::new();
+    for (id, item) in &cat.items {
+        let mut first: BTreeMap<(String, Option<&str>, Option<&str>), &Id> = BTreeMap::new();
+        for (i, l) in item.bom.iter().enumerate() {
+            let child = local(own, &l.item).map_or_else(|| l.item.text(), |c| c.to_string());
+            let key = (child.clone(), l.find.as_deref(), l.refdes.as_deref());
+            match first.get(&key) {
+                None => {
+                    first.insert(key, &l.line);
+                }
+                Some(was) => out.push(Fault::of(
+                    Severity::Warning,
+                    Error::new(
+                        Code::BomLineTwice,
+                        format!(
+                            "item {id}: line {} names {child} as line {was} does, with the same find number and designators, so it counts twice; remove one or give them find numbers",
+                            l.line
+                        ),
+                    )
+                    .with("item", id)
+                    .with("line", &l.line)
+                    .with("first", *was)
+                    .with("child", &child)
+                    .with("pointer", format!("/bom/{i}")),
+                )),
+            }
+        }
+    }
+    out
+}
+
 /// What `check` adds for structure: links followed on disk
 /// ([`crate::links::resolve`]), the joined findings ([`joined`]; a link
 /// `resolve` already found unresolved isn't reported twice), and other
@@ -756,6 +797,7 @@ pub fn findings(
             || !told.contains(&(detail(f, "item"), detail(f, "product")))
     }));
     out.extend(foreign_children(cat, others));
+    out.extend(own_twice(cat));
     out
 }
 

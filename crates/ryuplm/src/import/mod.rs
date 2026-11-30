@@ -48,6 +48,24 @@ pub fn name_of(path: &str) -> Option<&str> {
     mapping::name_ok(n).then_some(n)
 }
 
+/// What `check` says of a file under `imports/` that isn't a mapping.
+fn not_a_mapping(path: &str) -> String {
+    format!(
+        "{path} isn't a mapping file: imports/<name>.json, the name 1 to 63 of a-z, 0-9, _ and -"
+    )
+}
+
+/// The mappings in `src`: the files [`name_of`] names, as `import list`
+/// lists them and `check` judges them (#1083).
+fn names(src: &dyn Source) -> Result<Vec<String>> {
+    Ok(src
+        .list(IMPORTS)?
+        .into_iter()
+        .filter(|(_, kind)| matches!(kind, Kind::File))
+        .filter_map(|(file, _)| name_of(&format!("{IMPORTS}/{file}")).map(str::to_owned))
+        .collect())
+}
+
 /// The bytes of the source file at `path`, refused past [`MAX_SOURCE`].
 pub fn read_file(path: &Path) -> Result<Vec<u8>> {
     let meta = std::fs::metadata(path).map_err(|e| Error::io(path, &e))?;
@@ -100,30 +118,42 @@ pub fn read_table(
     rows::Table::from_raw(raw, reader.header_row)
 }
 
-/// Mapping `name` from `src`, or `not_found` naming the mappings there are.
+/// Mapping `name` from `src`. A file there whose name isn't a mapping's is
+/// `import_mapping_invalid`, as `check` says; else `not_found`, naming the
+/// mappings there are and the files that aren't mappings.
 pub fn load(src: &dyn Source, name: &str) -> Result<Mapping> {
     let path = mapping_path(name);
-    let bytes = if mapping::name_ok(name) {
-        src.read(&path)?
-    } else {
-        None
-    };
-    match bytes {
-        Some(b) => Mapping::read(name, &b),
-        None => {
-            let there: Vec<String> = src
-                .list(IMPORTS)?
-                .into_iter()
-                .filter_map(|(n, _)| n.strip_suffix(".json").map(str::to_owned))
-                .collect();
-            Err(Error::new(
-                Code::NotFound,
-                format!("no mapping {path}; the mappings are: {}", there.join(", ")),
-            )
-            .with("import", name)
-            .with("imports", there))
-        }
+    if mapping::name_ok(name)
+        && let Some(b) = src.read(&path)?
+    {
+        return Mapping::read(name, &b);
     }
+    let files = src.list(IMPORTS)?;
+    let others: Vec<String> = files
+        .iter()
+        .map(|(f, _)| format!("{IMPORTS}/{f}"))
+        .filter(|p| name_of(p).is_none())
+        .collect();
+    if !mapping::name_ok(name) && others.contains(&path) {
+        return Err(Error::new(Code::ImportMappingInvalid, not_a_mapping(&path))
+            .with("import", name)
+            .with("path", &path));
+    }
+    let there = names(src)?;
+    let mut message = if there.is_empty() {
+        format!("no mapping {path}; there are none")
+    } else {
+        format!("no mapping {path}; the mappings are: {}", there.join(", "))
+    };
+    if !others.is_empty() {
+        message += &format!(
+            " ({} not mapping files: `ryuplm check` says why)",
+            others.join(", ")
+        );
+    }
+    Err(Error::new(Code::NotFound, message)
+        .with("import", name)
+        .with("imports", there))
 }
 
 /// `import_mapping_invalid` for each file under `imports/` that isn't a
@@ -135,7 +165,10 @@ pub fn judge(src: &dyn Source, cat: &Catalogue, config: Option<&Config>) -> Vec<
         let name = match (kind, name_of(&path)) {
             (Kind::File, Some(n)) => n.to_owned(),
             _ => {
-                out.push(Error::new(Code::ImportMappingInvalid, format!("{path} isn't a mapping file: imports/<name>.json, the name 1 to 63 of a-z, 0-9, _ and -")).with("path", &path));
+                out.push(
+                    Error::new(Code::ImportMappingInvalid, not_a_mapping(&path))
+                        .with("path", &path),
+                );
                 continue;
             }
         };
@@ -234,9 +267,9 @@ pub fn list(session: &crate::session::Session) -> Result<serde_json::Value> {
     use serde_json::json;
     let src = session.snapshot();
     let mut out = Vec::new();
-    for (file, _) in src.list(IMPORTS)? {
-        let path = format!("{IMPORTS}/{file}");
-        let Some(name) = name_of(&path) else { continue };
+    for name in names(&src)? {
+        let path = mapping_path(&name);
+        let name = name.as_str();
         let items = session
             .catalogue()
             .items
@@ -322,6 +355,65 @@ mod tests {
         let (_d, root) = catalogue();
         let v = ask(&root, Request::ImportList {}).unwrap();
         assert_eq!(v, json!({"imports": []}));
+    }
+
+    /// #1083: a file under imports/ whose name isn't a mapping's is named
+    /// by `import run` as `check` names it, and a name no file has is
+    /// `not_found` listing only what `import list` lists.
+    #[test]
+    fn a_file_that_isnt_a_mapping_is_refused_as_check_refuses_it() {
+        let (_d, root) = catalogue();
+        std::fs::create_dir_all(root.join("imports")).unwrap();
+        std::fs::write(
+            root.join("imports/Erp.json"),
+            r#"{"fields":{"number":{"from":"PN"}},"format":1,"key":"PN","kind":"ryuplm.import","reader":{"type":"csv"}}"#,
+        )
+        .unwrap();
+        let src = root.join("x.csv");
+        std::fs::write(&src, "PN\nX-1\n").unwrap();
+        let run = |name: &str| {
+            ask(
+                &root,
+                Request::ImportRun {
+                    name: name.into(),
+                    file: src.display().to_string(),
+                    dry_run: true,
+                    prefer: None,
+                    limit: None,
+                    numbers: Default::default(),
+                    expected_revision: None,
+                },
+            )
+            .unwrap_err()
+        };
+        let e = run("Erp");
+        assert_eq!(e.code, crate::error::Code::ImportMappingInvalid, "{e:?}");
+        assert_eq!(e.details["path"], "imports/Erp.json");
+        assert!(e.message.contains("the name 1 to 63 of a-z"), "{e:?}");
+        let e = ask(
+            &root,
+            Request::ImportCheck {
+                name: "Erp".into(),
+                file: src.display().to_string(),
+                limit: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::ImportMappingInvalid, "{e:?}");
+        // A name no file has: not_found, naming no unrunnable mapping
+        // among the mappings, as `import list` doesn't.
+        let e = run("nope");
+        assert_eq!(e.code, crate::error::Code::NotFound, "{e:?}");
+        assert_eq!(e.details["imports"], json!([]));
+        assert!(!e.message.contains("are: Erp"), "{e:?}");
+        assert!(
+            e.message.contains("imports/Erp.json"),
+            "it says what isn't one: {e:?}"
+        );
+        assert_eq!(
+            ask(&root, Request::ImportList {}).unwrap(),
+            json!({"imports": []})
+        );
     }
 
     #[test]

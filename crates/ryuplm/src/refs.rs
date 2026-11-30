@@ -93,7 +93,10 @@ pub fn resolve(session: &mut Session, refs: &[String], rev: Option<&str>) -> Res
             })
         })
         .collect::<Result<_>>()?;
-    let (cat, at) = crate::bom::at_rev(session, rev)?;
+    let mut items = parsed.iter().map(|r| r.item().as_str());
+    let first = items.next();
+    let one = first.filter(|f| items.all(|i| i == *f));
+    let (cat, at) = crate::bom::at_rev(session, rev, one)?;
     let mut v = json!({
         "schema": crate::OUTPUT_SCHEMA,
         "rev": rev.unwrap_or("working"),

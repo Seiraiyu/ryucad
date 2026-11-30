@@ -520,32 +520,14 @@ pub fn remove(
 }
 
 /// The files of the catalogue at `rev`: a Git revision, or `label:<L>`, a
-/// document's official release.
+/// document's official release ([`crate::release::commit_of`]).
 fn files_at(
     session: &mut Session,
     id: &Id,
     rev: &str,
 ) -> Result<std::collections::BTreeMap<String, Vec<u8>>> {
-    let (repo, releases) = crate::release::history(session)?;
-    let commit = match rev.strip_prefix("label:") {
-        None => rev.to_owned(),
-        Some(label) => {
-            let config =
-                ryupdm::config::Config::read_in(&session.snapshot(), crate::catalogue::NAME)?;
-            ryupdm::deps::parts::released(&releases, config.revisions)
-                .get(id)
-                .and_then(|labels| labels.iter().find(|r| r.label == label))
-                .map(|r| r.commit.clone())
-                .ok_or_else(|| {
-                    Error::new(
-                        Code::LabelNotFound,
-                        format!("document {id} has no official release {label}"),
-                    )
-                    .with("document", id)
-                    .with("label", label)
-                })?
-        }
-    };
+    let commit = crate::release::commit_of(session, rev, Some(id.as_str()))?;
+    let (repo, _) = crate::release::history(session)?;
     ryupdm::history::files_for::<crate::Plm>(repo.gix(), &commit, repo.prefix())
 }
 

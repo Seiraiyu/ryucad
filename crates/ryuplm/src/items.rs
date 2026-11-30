@@ -437,8 +437,9 @@ mod tests {
                 json!("kg"),
                 json!("make"),
                 json!(0),
-                json!(0)
-            )
+                json!(1)
+            ),
+            "kg with no amount: bom_amount_missing (#1166)"
         );
         let numbers = |v: &serde_json::Value| -> Vec<String> {
             v["items"]
