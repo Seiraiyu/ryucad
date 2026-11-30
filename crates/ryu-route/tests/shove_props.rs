@@ -80,7 +80,7 @@ fn world(seed: u64) -> W {
             radius: 0,
         });
         key += 1;
-        if r() % 3 == 0 {
+        if r().is_multiple_of(3) {
             movable.push(Movable::Via {
                 key,
                 net,
