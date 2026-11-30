@@ -5,14 +5,17 @@
 //! through a queue ordered by step and key, within caps. Every push is
 //! checked exactly; the caller's DRC judges the result again.
 
+use std::collections::BTreeSet;
+
 use ryu_board::geom::{Nm, Point, orient};
 use ryu_copper::measure::{self, Body, Verdict};
 use ryu_copper::poly::{self, FillRule, Rings};
 
 use crate::hull;
 use crate::leg::{Corners, Posture, leg, nearest_on};
+use crate::trial::Trial;
 use crate::walk::{MAX_SPLICES, Refusal, detour};
-use crate::world::Placing;
+use crate::world::{Clearances, Movable, Obstacles, Placing};
 
 /// What pushes: copper on one layer as segments of a half width (a via's
 /// disc is one segment of no length), and its exact body.
@@ -221,6 +224,277 @@ pub fn follow(pts: &[Point], from: Point, to: Point) -> Vec<Point> {
     out
 }
 
+/// How much one shove may do (design 1036's `shove_max_items` and
+/// `shove_max_steps`; constants in 8.B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    pub items: usize,
+    pub steps: usize,
+}
+
+impl Caps {
+    pub const DEFAULT: Caps = Caps {
+        items: 64,
+        steps: 1024,
+    };
+}
+
+/// What an object pushes with where it is: one pusher per layer.
+pub fn pushers_of<K>(m: &Movable<K>) -> Vec<Pusher> {
+    match m {
+        Movable::Track {
+            net,
+            layer,
+            pts,
+            width,
+            ..
+        } => vec![Pusher {
+            net: *net,
+            layer: *layer,
+            segs: pts.windows(2).map(|s| (s[0], s[1])).collect(),
+            half: (width + 1) / 2,
+            body: m.body(*layer).expect("a track is on its layer"),
+            what: Placing::Track,
+        }],
+        Movable::Via {
+            net,
+            at,
+            diameter,
+            span,
+            ..
+        } => (span.0..=span.1)
+            .map(|l| Pusher {
+                net: *net,
+                layer: l,
+                segs: vec![(*at, *at)],
+                half: (diameter + 1) / 2,
+                body: Body::stroke(*at, *at, *diameter),
+                what: Placing::Via,
+            })
+            .collect(),
+    }
+}
+
+/// Moves `was` to `now` in the trial, with the tracks a via takes along;
+/// gives every object that moved, as it is now.
+pub fn move_with<K: Clone + Ord, O: Obstacles<K>>(
+    trial: &mut Trial<'_, K, O>,
+    was: &Movable<K>,
+    now: Movable<K>,
+) -> Vec<Movable<K>> {
+    let mut group = vec![(was.clone(), now.clone())];
+    if let (
+        Movable::Via {
+            net,
+            at: from,
+            span,
+            ..
+        },
+        Movable::Via { at: to, .. },
+    ) = (was, &now)
+    {
+        for t in trial.attached(*net, *from, *span) {
+            if let Movable::Track { pts, .. } = &t {
+                let mut f = t.clone();
+                if let Movable::Track { pts: fp, .. } = &mut f {
+                    *fp = follow(pts, *from, *to);
+                }
+                group.push((t, f));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (w, n) in group {
+        trial.moveto(&w, n.clone());
+        out.push(n);
+    }
+    out
+}
+
+/// A queued push: its step, the object, the pusher, the need between them.
+type Job<K> = (usize, K, usize, Nm);
+
+fn with_chain<K>(r: Refusal<K>, chain: Vec<K>) -> Refusal<K> {
+    match r {
+        Refusal::Blocked { by } => Refusal::Pushed { by, chain },
+        other => other,
+    }
+}
+
+/// Queues every movable item pusher `i` comes too near; a fixed one
+/// refuses.
+fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
+    i: usize,
+    step: usize,
+    pushers: &[Pusher],
+    chains: &[Vec<K>],
+    trial: &Trial<'_, K, O>,
+    clearances: &impl Clearances<K>,
+    queue: &mut BTreeSet<Job<K>>,
+) -> Result<(), Refusal<K>> {
+    let p = &pushers[i];
+    for it in trial.near(p.layer, &p.body, clearances.reach()) {
+        if it.net == Some(p.net) || !it.blocks.stops(p.what) {
+            continue;
+        }
+        let need = clearances.need(p.net, &it, p.layer);
+        if measure::closer(&p.body, &it.body, need) == Verdict::No {
+            continue;
+        }
+        let blocked = || {
+            if chains[i].is_empty() {
+                Refusal::Blocked { by: it.key.clone() }
+            } else {
+                Refusal::Pushed {
+                    by: it.key.clone(),
+                    chain: chains[i].clone(),
+                }
+            }
+        };
+        if it.fixed {
+            return Err(blocked());
+        }
+        let Some(m) = trial.movable(&it.key) else {
+            return Err(blocked());
+        };
+        queue.insert((step, m.key().clone(), i, need));
+    }
+    Ok(())
+}
+
+/// Pushes every movable item `placed` comes too near out of its way, and
+/// whatever those then come too near, in order of step and key, within
+/// `caps`. The moves are left in `trial`; a refusal leaves the caller's
+/// world as it was (drop the trial).
+pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
+    placed: Vec<Pusher>,
+    trial: &mut Trial<'_, K, O>,
+    clearances: &impl Clearances<K>,
+    caps: Caps,
+) -> Result<(), Refusal<K>> {
+    let n_placed = placed.len();
+    let mut pushers = placed;
+    let mut chains: Vec<Vec<K>> = vec![Vec::new(); n_placed];
+    let mut queue: BTreeSet<Job<K>> = BTreeSet::new();
+    for i in 0..n_placed {
+        queue_hits(i, 0, &pushers, &chains, trial, clearances, &mut queue)?;
+    }
+    let mut steps = 0;
+    while let Some((step, key, i, need)) = queue.pop_first() {
+        steps += 1;
+        let base = chains[i].clone();
+        let chain = |k: &K| {
+            let mut c = base.clone();
+            c.push(k.clone());
+            c
+        };
+        if steps > caps.steps {
+            return Err(Refusal::Pushed {
+                by: key.clone(),
+                chain: chain(&key),
+            });
+        }
+        let Some(m) = trial.movable(&key) else {
+            continue;
+        };
+        let p = pushers[i].clone();
+        let now = match &m {
+            Movable::Track {
+                pts, width, layer, ..
+            } => {
+                if *layer != p.layer {
+                    continue;
+                }
+                let moved =
+                    track(&key, pts, *width, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
+                if moved == *pts {
+                    continue;
+                }
+                let mut n = m.clone();
+                if let Movable::Track { pts, .. } = &mut n {
+                    *pts = moved;
+                }
+                n
+            }
+            Movable::Via { at, diameter, .. } => {
+                let c =
+                    via(&key, *at, *diameter, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
+                if c == *at {
+                    continue;
+                }
+                let mut n = m.clone();
+                if let Movable::Via { at, .. } = &mut n {
+                    *at = c;
+                }
+                n
+            }
+        };
+        for now in move_with(trial, &m, now) {
+            let k = now.key().clone();
+            if trial.moved_count() > caps.items {
+                return Err(Refusal::Pushed {
+                    by: k.clone(),
+                    chain: chain(&k),
+                });
+            }
+            for np in pushers_of(&now) {
+                pushers.push(np);
+                chains.push(chain(&k));
+                let j = pushers.len() - 1;
+                queue_hits(
+                    j,
+                    step + 1,
+                    &pushers,
+                    &chains,
+                    trial,
+                    clearances,
+                    &mut queue,
+                )?;
+                // Still too near what was placed: pushed by it again.
+                for (pi, pl) in pushers[..n_placed].iter().enumerate() {
+                    if pl.layer != pushers[j].layer || pl.net == pushers[j].net {
+                        continue;
+                    }
+                    for it in trial
+                        .items_of(&now)
+                        .into_iter()
+                        .filter(|it| it.layer == pl.layer)
+                    {
+                        let need = clearances.need(pl.net, &it, pl.layer);
+                        if measure::closer(&pl.body, &it.body, need) != Verdict::No {
+                            queue.insert((step + 1, k.clone(), pi, need));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The first item `placed` comes too near, refused: drags and via moves
+/// in `walkaround` and `strict` modes, which push nothing.
+pub fn clear<K: Clone + Ord, O: Obstacles<K>>(
+    placed: &[Pusher],
+    trial: &Trial<'_, K, O>,
+    clearances: &impl Clearances<K>,
+) -> Result<(), Refusal<K>> {
+    for p in placed {
+        if let Some(it) = trial
+            .near(p.layer, &p.body, clearances.reach())
+            .into_iter()
+            .filter(|it| it.net != Some(p.net) && it.blocks.stops(p.what))
+            .find(|it| {
+                measure::closer(&p.body, &it.body, clearances.need(p.net, it, p.layer))
+                    != Verdict::No
+            })
+        {
+            return Err(Refusal::Blocked { by: it.key });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +519,103 @@ mod tests {
                 "{s:?}"
             );
         }
+    }
+
+    use crate::testing::{Flat, Tracks, flat_track};
+
+    fn new_copper(y: i64) -> Vec<Pusher> {
+        vec![pusher(P::new(2_000_000, y), P::new(8_000_000, y), 200_000)]
+    }
+
+    #[test]
+    fn three_tracks_are_pushed_down_in_turn() {
+        // New copper of net 1 at y = 0 (0.2 mm wide, 0.15 mm clearance:
+        // 0.35 mm between centrelines); tracks of nets 2, 3, 4 below,
+        // 0.351 mm apart, the first 0.34 mm away: each push brings the
+        // next too near.
+        let w = Tracks(
+            vec![
+                flat_track(1, 2, -340_000),
+                flat_track(2, 3, -691_000),
+                flat_track(3, 4, -1_042_000),
+            ],
+            vec![],
+        );
+        let mut t = Trial::new(&w);
+        shove(new_copper(0), &mut t, &Flat(150_000), Caps::DEFAULT).unwrap();
+        let moved = t.moved();
+        assert_eq!(
+            moved.iter().map(|(w, _)| *w.key()).collect::<Vec<_>>(),
+            [1, 2, 3],
+            "a three-deep cascade"
+        );
+        for (_, now) in &moved {
+            let Movable::Track { pts, .. } = now else {
+                unreachable!()
+            };
+            assert_eq!(
+                (pts[0].x, pts.last().unwrap().x),
+                (0, 10_000_000),
+                "ends kept"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fixed_pad_in_the_way_refuses_with_the_chain() {
+        let mut pad = crate::testing::pad(9, 5_000_000, -800_000);
+        pad.net = Some(8);
+        let w = Tracks(vec![flat_track(1, 2, -340_000)], vec![pad]);
+        let mut t = Trial::new(&w);
+        let r = shove(new_copper(0), &mut t, &Flat(150_000), Caps::DEFAULT);
+        assert_eq!(
+            r,
+            Err(Refusal::Pushed {
+                by: 9,
+                chain: vec![1]
+            })
+        );
+    }
+
+    #[test]
+    fn the_item_cap_refuses() {
+        let w = Tracks(
+            (0..5)
+                .map(|k| flat_track(k + 1, k + 2, -340_000 - 351_000 * k as i64))
+                .collect(),
+            vec![],
+        );
+        let mut t = Trial::new(&w);
+        let r = shove(
+            new_copper(0),
+            &mut t,
+            &Flat(150_000),
+            Caps {
+                items: 2,
+                steps: 1024,
+            },
+        );
+        assert!(matches!(r, Err(Refusal::Pushed { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn the_same_world_shoves_alike_on_one_thread_and_eight() {
+        let run = |n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let w = Tracks(
+                        vec![flat_track(1, 2, -340_000), flat_track(2, 3, -691_000)],
+                        vec![],
+                    );
+                    let mut t = Trial::new(&w);
+                    shove(new_copper(0), &mut t, &Flat(150_000), Caps::DEFAULT).unwrap();
+                    format!("{:?}", t.moved())
+                })
+        };
+        assert_eq!(run(1), run(8));
     }
 
     #[test]
