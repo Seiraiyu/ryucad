@@ -2701,6 +2701,66 @@ fn standards_from_the_cli() {
     assert!(!p.direct.join("board/library/standards.json").exists());
 }
 
+/// #1196: a JSON-valued flag takes @FILE (here UTF-16 with its byte order
+/// mark, as Windows PowerShell 5.1's `>` writes it) and `-` (stdin), in
+/// process and through the daemon alike; only one flag of a command reads
+/// stdin, and a missing file is refused naming it.
+#[test]
+fn json_flags_take_a_file_and_stdin() {
+    let p = Pair::projects();
+    let patch = r#"{"shapes": "iec", "classes": {"ic": {"max_pins_per_unit": 100}}}"#;
+    let mut utf16 = vec![0xFF, 0xFE];
+    for u in patch.encode_utf16() {
+        utf16.extend(u.to_le_bytes());
+    }
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("board/patch.json"), &utf16).unwrap();
+    }
+    let set = p.ok(&["standards", "set", "@patch.json"]);
+    assert_eq!(set["standards"]["shapes"], "iec", "{set}");
+    assert_eq!(set["standards"]["classes"]["ic"]["max_pins_per_unit"], 100);
+    // Stdin, a space inside a value.
+    for top in [&p.direct, &p.daemon] {
+        let out = p
+            .command_in(top, "board", &["standards", "set", "-"])
+            .write_stdin(r#"{"shapes": "ansi"}"#)
+            .output()
+            .unwrap();
+        let (code, v) = parse(out, top);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["result"]["standards"]["shapes"], "ansi", "{v}");
+    }
+    // A missing file: a value parser's refusal is a usage error.
+    let e = p.fails(&["standards", "set", "@nope.json"], "usage", 2);
+    assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+    // Two flags of one command can't both read stdin.
+    for top in [&p.direct, &p.daemon] {
+        let out = p
+            .command_in(
+                top,
+                "board",
+                &["board", "edit", "x", "--outline", "-", "--stackup", "-"],
+            )
+            .write_stdin(r#"{"start": ["0", "0"], "edges": []}"#)
+            .output()
+            .unwrap();
+        let (code, v) = parse(out, top);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (1, Some("invalid_param")),
+            "{v}"
+        );
+        assert_eq!(v["error"]["details"]["flag"], "--stackup", "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("only one flag"),
+            "{v}"
+        );
+    }
+}
+
 /// A symbol's class: given, changed, taken off; a symbol with none stays
 /// format 1.
 #[test]
