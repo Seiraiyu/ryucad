@@ -819,7 +819,9 @@ impl Rules {
     }
 
     /// Meanders' amplitude and spacing for `net` of width `w`: the rules',
-    /// else three and two widths.
+    /// else three widths and two (design 1036), or the width and the net's
+    /// clearance where that is more, so a tune by default is never refused
+    /// for its spacing.
     pub fn tune_of(&self, net: &str, w: i64) -> (Resolved, Resolved) {
         let a = self
             .set_by_rule(Some(net), |s| s.tune.and_then(|t| t.amplitude_nm))
@@ -830,7 +832,7 @@ impl Rules {
         let s = self
             .set_by_rule(Some(net), |s| s.tune.and_then(|t| t.spacing_nm))
             .unwrap_or(Resolved {
-                value: 2 * w,
+                value: (2 * w).max(w + self.clearance(Some(net)).value),
                 source: "ryueda".into(),
             });
         (a, s)
@@ -1415,6 +1417,15 @@ mod tests {
             }
         );
         assert_eq!(r.track_width_on(Some("sig"), 3).value, 372_000);
+    }
+
+    #[test]
+    fn a_meanders_spacing_is_two_widths_or_the_width_and_clearance() {
+        let r = Rules::plain(&crate::board::preset::JLC_4L);
+        // jlc-4l's clearance is 90 µm: two widths of 200 µm hold it…
+        assert_eq!(r.tune_of("a", 200_000).1.value, 400_000);
+        // …two of 60 µm don't, so the width and the clearance.
+        assert_eq!(r.tune_of("a", 60_000).1.value, 150_000);
     }
 
     #[test]
