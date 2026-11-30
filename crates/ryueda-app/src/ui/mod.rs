@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod board;
+pub mod board_tile;
 pub mod canvas;
 pub mod platform;
 pub mod smoke;

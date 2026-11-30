@@ -56,6 +56,14 @@ pub struct Link {
     pub b: [i64; 2],
 }
 
+/// The side a board is seen from: from below, x is mirrored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Top,
+    Bottom,
+}
+
 /// A board as the window holds it.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Board {

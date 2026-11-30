@@ -2,6 +2,7 @@
 
 use crate::core::lists::Finding;
 use crate::core::window::Window;
+use crate::ui::board_tile;
 use crate::ui::canvas::{self, Kept};
 use eframe::egui;
 use egui_tiles::TileId;
@@ -9,9 +10,10 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 9] = [
+const TILES: [(&str, &str); 10] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
+    ("board", "Board"),
     ("properties", "Properties"),
     ("findings", "Findings"),
     ("instructions", "Instructions"),
@@ -24,7 +26,7 @@ const TILES: [(&str, &str); 9] = [
 fn home(id: &str) -> Home {
     match id {
         "navigator" => Home::Left,
-        "canvas" => Home::Centre,
+        "canvas" | "board" => Home::Centre,
         "properties" | "conflicts" => Home::Right,
         _ => Home::Bottom,
     }
@@ -61,11 +63,12 @@ pub const SPEC: Spec = Spec {
     id: "ryueda tiles",
 };
 
-/// What the tiles need besides the window: the canvas's cut outlines and
-/// the lists' filters.
+/// What the tiles need besides the window: the canvas's cut outlines,
+/// the Board tile's drawing, and the lists' filters.
 #[derive(Default)]
 pub struct Local {
     pub kept: Kept,
+    pub board: board_tile::Kept,
     pub component_filter: String,
     pub net_filter: String,
     /// A layout area's pick in its group's Apply.
@@ -78,6 +81,8 @@ pub struct Behavior<'a> {
     pub now: Instant,
     /// A reference to copy, when Copy reference was chosen on a row.
     pub copy: &'a mut Option<String>,
+    /// The window's wgpu state, which the Board tile draws with.
+    pub gpu: Option<&'a eframe::egui_wgpu::RenderState>,
 }
 
 impl egui_tiles::Behavior<Pane> for Behavior<'_> {
@@ -86,6 +91,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             .inner_margin(4.0)
             .show(ui, |ui| match *pane {
                 "canvas" => canvas::show(ui, self.w, &mut self.local.kept, self.now),
+                "board" => board_tile::show(ui, self.w, self.gpu, &mut self.local.board),
                 "navigator" => navigator(ui, self.w, self.local),
                 "properties" => properties(ui, self.w, self.copy),
                 "findings" => findings(ui, self.w),
@@ -263,6 +269,21 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
             for d in &designs {
                 let tree = w.nav.tree(d);
                 tree_node(ui, w, &tree);
+                boards(ui, w, d);
+            }
+            // Boards of a design the list doesn't name (one that doesn't
+            // read).
+            let others: Vec<String> = w
+                .nav
+                .boards
+                .iter()
+                .map(|(_, _, d)| d.clone())
+                .filter(|d| !designs.contains(d))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            for d in &others {
+                boards(ui, w, d);
             }
             ui.separator();
             ui.add(
@@ -297,6 +318,27 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
                 }
             }
         });
+}
+
+/// The boards of `design`, under it: a click shows one in the Board
+/// tile.
+fn boards(ui: &mut egui::Ui, w: &mut Window, design: &str) {
+    let rows: Vec<(String, String)> = w
+        .nav
+        .boards_of(design)
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        .collect();
+    for (id, name) in rows {
+        let here = w.board.as_ref().is_some_and(|b| b.id == id);
+        ui.indent(("board", &id), |ui| {
+            if ui
+                .selectable_label(here, format!("Board: {name}"))
+                .clicked()
+            {
+                w.show_board(&id);
+            }
+        });
+    }
 }
 
 fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
@@ -850,6 +892,9 @@ mod tests {
         assert_eq!(SPEC.read(&d.to_value()).root, d);
         assert_eq!(SPEC.centre, "canvas");
         assert_eq!((SPEC.home)("findings"), Home::Bottom);
+        // The Board tile opens beside the sheet when a board is opened.
+        assert_eq!((SPEC.home)("board"), Home::Centre);
+        assert_eq!(SPEC.title("board"), Some("Board"));
     }
 
     #[test]

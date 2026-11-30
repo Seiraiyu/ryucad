@@ -3,6 +3,7 @@
 //! selection and view, and what others show. `pump` takes events, `tick`
 //! sends what is due and reconnects.
 
+use crate::core::board::{Board, Cut, Side as BoardSide};
 use crate::core::changes::{Changes, Show};
 use crate::core::compare::{Ask, Blink, Side};
 use crate::core::flash::Flash;
@@ -15,7 +16,7 @@ use crate::core::people::{People, SheetView};
 use crate::core::product::Eda;
 use crate::core::scene::{P, Scene};
 use ryu_app::canvas::Camera;
-use ryu_doc::error::{Error, Result};
+use ryu_doc::error::{Code, Error, Result};
 use ryu_session::rpc::Answer;
 use ryueda::proto::Request;
 use serde_json::{Value, json};
@@ -191,6 +192,10 @@ enum Why {
     ProjectInfo,
     /// `merge.resolve` from the panel, with the conflicts it named.
     Resolve(Vec<String>),
+    /// `board.list`, for the navigator.
+    Boards,
+    /// `board.scene` of the board with this ID.
+    Board(String),
     Quiet,
 }
 
@@ -283,6 +288,31 @@ pub struct Window {
     /// References to frame once the scene now asked for arrives (a
     /// conflict's Show).
     frame_refs: Vec<String>,
+    /// The board the Board tile shows (design 1035), if one was opened.
+    pub board: Option<BoardShown>,
+    /// A board was opened: the app opens the Board tile
+    /// ([`Window::take_open_board`]).
+    open_board: bool,
+    /// What a headless test's detached link was sent.
+    #[cfg(test)]
+    test: Option<tests::Line>,
+}
+
+/// The board the Board tile shows: its scene as last answered, the fans
+/// drawn from it, why it couldn't be drawn again, and the tile's view.
+#[derive(Debug, Default)]
+pub struct BoardShown {
+    pub id: String,
+    pub scene: Option<Board>,
+    /// Built from `scene` when its revision moved.
+    pub cut: Option<Cut>,
+    /// Why the last answer couldn't be drawn: the tile greys the last
+    /// scene and says so.
+    pub error: Option<Error>,
+    /// In board millimetres, y up; `None` fits the board at the next
+    /// frame.
+    pub camera: Option<Camera>,
+    pub side: BoardSide,
 }
 
 impl Window {
@@ -296,9 +326,23 @@ impl Window {
         dark: bool,
     ) -> Result<Window> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        let mut w = Window::with_link(root, daemon, name, wake, dark, link);
+        w.ask_all();
+        Ok(w)
+    }
+
+    /// The window over `link`, before it asks anything.
+    fn with_link(
+        root: &Path,
+        daemon: &Daemon,
+        name: &str,
+        wake: Wake,
+        dark: bool,
+        link: Link,
+    ) -> Window {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
-        let mut w = Window {
+        Window {
             root: root.to_owned(),
             name: name.to_owned(),
             daemon: daemon.clone(),
@@ -350,9 +394,11 @@ impl Window {
             merge_polled: None,
             peek: None,
             frame_refs: Vec::new(),
-        };
-        w.ask_all();
-        Ok(w)
+            board: None,
+            open_board: false,
+            #[cfg(test)]
+            test: None,
+        }
     }
 
     pub fn me(&self) -> &str {
@@ -373,6 +419,8 @@ impl Window {
     fn ask_all(&mut self) {
         self.ask_scene();
         self.send(req("design.list", json!({})), Why::Designs);
+        self.send(req("board.list", json!({})), Why::Boards);
+        self.ask_board();
         self.send(req("libcomp.list", json!({})), Why::Libcomps);
         self.send(req("lint.get", json!({})), Why::Rules);
         self.send(req("erc", json!({})), Why::Erc);
@@ -632,6 +680,64 @@ impl Window {
     }
 
     /// Asks the shown sheet's scene.
+    /// Shows the board `id` in the Board tile, which opens: its scene
+    /// is asked, the last one dropped when it was another board's.
+    pub fn show_board(&mut self, id: &str) {
+        if self.board.as_ref().is_none_or(|b| b.id != id) {
+            self.board = Some(BoardShown {
+                id: id.to_owned(),
+                ..BoardShown::default()
+            });
+        }
+        self.ask_board();
+        self.open_board = true;
+    }
+
+    /// Whether a board was opened since the last call: the app opens the
+    /// Board tile.
+    pub fn take_open_board(&mut self) -> bool {
+        std::mem::take(&mut self.open_board)
+    }
+
+    /// Asks the shown board's scene, if a board is shown.
+    fn ask_board(&mut self) {
+        let Some(id) = self.board.as_ref().map(|b| b.id.clone()) else {
+            return;
+        };
+        self.send(req("board.scene", json!({"board": id})), Why::Board(id));
+    }
+
+    /// The shown board's answer: parsed whole, or merged into the scene
+    /// held; the fans are cut again only when its revision moved. One
+    /// that can't be read keeps the last scene, with why.
+    fn board_answered(&mut self, id: &str, a: Result<Value>) {
+        let Some(b) = self.board.as_mut().filter(|b| b.id == id) else {
+            return;
+        };
+        let parsed = a.and_then(|v| {
+            match &b.scene {
+                Some(held) => held.merged(&v),
+                None => Board::from_json(&v),
+            }
+            .map_err(|m| {
+                Error::new(
+                    Code::Daemon,
+                    format!("a board scene that can't be read: {m}"),
+                )
+            })
+        });
+        match parsed {
+            Ok(scene) => {
+                if b.cut.as_ref().is_none_or(|c| c.revision != scene.revision) {
+                    b.cut = Some(Cut::of(&scene));
+                }
+                b.scene = Some(scene);
+                b.error = None;
+            }
+            Err(e) => b.error = Some(e),
+        }
+    }
+
     pub fn ask_scene(&mut self) {
         let p = self.scene_params(self.shown.sheet.clone().as_deref());
         self.send(req("scene", p), Why::Scene);
@@ -971,6 +1077,10 @@ impl Window {
     }
 
     fn answered(&mut self, why: Why, a: Result<Value>) {
+        if let Why::Board(id) = &why {
+            self.board_answered(id, a);
+            return;
+        }
         let now = Instant::now();
         let v = match a {
             Ok(v) => v,
@@ -1100,6 +1210,9 @@ impl Window {
                 self.ask_blocks();
             }
             Why::Libcomps => self.nav.libcomps(&v),
+            Why::Boards => self.nav.boards(&v),
+            // Answered above.
+            Why::Board(_) => {}
             Why::Block => {
                 self.nav.block(&v);
                 self.ask_blocks();
@@ -1226,6 +1339,14 @@ impl Window {
                     .any(|k| k.as_str().is_some_and(|k| k.starts_with("lib/")))
                 {
                     self.send(req("libcomp.list", json!({})), Why::Libcomps);
+                }
+                if changed
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|k| k.as_str().is_some_and(|k| k.starts_with("board/")))
+                {
+                    self.send(req("board.list", json!({})), Why::Boards);
                 }
             }
             "participant.changed" => {
@@ -1481,9 +1602,90 @@ pub fn scene_params(shown: &Shown, dark: bool, blink: &Blink, sheet: Option<&str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use ryu_session::job::Ask;
+    use std::sync::mpsc::Receiver;
     use std::time::Duration;
+
+    /// A request a test's window sent, as the daemon would read it.
+    #[derive(Clone, Debug)]
+    pub struct Asked {
+        pub method: String,
+        pub params: Value,
+    }
+
+    type Queue = Receiver<(u64, Request, Ask)>;
+
+    /// A detached link's two queues, and what was read from them.
+    pub struct Line {
+        queues: [Queue; 2],
+        all: Vec<(u64, Asked)>,
+        read: usize,
+    }
+
+    impl Line {
+        fn drain(&mut self) {
+            for q in &self.queues {
+                while let Ok((t, r, _)) = q.try_recv() {
+                    let sent = Asked {
+                        method: r.method(),
+                        params: r.params(),
+                    };
+                    self.all.push((t, sent));
+                }
+            }
+            self.all.sort_by_key(|(t, _)| *t);
+        }
+    }
+
+    impl Window {
+        /// A window on a detached link (no daemon), as the human `me`,
+        /// having asked everything a window asks when it opens.
+        pub fn for_test() -> Window {
+            let (link, jobs, aside) = Link::detached("me");
+            let daemon = Daemon {
+                exe: PathBuf::new(),
+                version: <ryueda::Eda as ryu_session::Serve>::version(),
+            };
+            let wake: Wake = std::sync::Arc::new(|| {});
+            let mut w = Window::with_link(Path::new("."), &daemon, "me", wake, false, link);
+            w.test = Some(Line {
+                queues: [jobs, aside],
+                all: Vec::new(),
+                read: 0,
+            });
+            w.ask_all();
+            w
+        }
+
+        /// What the window sent since the last call, oldest first.
+        pub fn sent_for_test(&mut self) -> Vec<Asked> {
+            let line = self.test.as_mut().expect("a test's window");
+            line.drain();
+            let new = line.all[line.read..]
+                .iter()
+                .map(|(_, s)| s.clone())
+                .collect();
+            line.read = line.all.len();
+            new
+        }
+
+        /// Answers the newest unanswered `method` the window sent with `v`.
+        pub fn answer_for_test(&mut self, method: &str, v: Value) {
+            let line = self.test.as_mut().expect("a test's window");
+            line.drain();
+            let ticket = line
+                .all
+                .iter()
+                .rev()
+                .find(|(t, s)| s.method == method && self.pending.contains_key(t))
+                .map(|(t, _)| *t)
+                .unwrap_or_else(|| panic!("the window has no {method} waiting"));
+            let why = self.pending.remove(&ticket).expect("pending");
+            self.answered(why, Ok(v));
+        }
+    }
 
     #[test]
     fn every_request_the_window_sends_parses() {
@@ -1534,6 +1736,8 @@ mod tests {
             ("diff", json!({"from": "HEAD", "layout": true})),
             ("diff", json!({"from": "HEAD", "netlist": true})),
             ("history.log", json!({"limit": 50})),
+            ("board.list", json!({})),
+            ("board.scene", json!({"board": "b"})),
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
@@ -1721,5 +1925,22 @@ mod tests {
         }
         // The same agent show twice, nothing between: nothing moves.
         assert!(!sent.adopts(Some(&r1), &r1, "me", true));
+    }
+
+    #[test]
+    fn opening_a_board_asks_its_scene_and_opens_the_tile() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b", "name": "buck", "design": "d"}]}),
+        );
+        assert_eq!(w.nav.boards, vec![("b".into(), "buck".into(), "d".into())]);
+        w.show_board("b");
+        assert!(
+            w.sent_for_test()
+                .iter()
+                .any(|r| r.method == "board.scene" && r.params["board"] == "b")
+        );
+        assert!(w.take_open_board());
     }
 }
