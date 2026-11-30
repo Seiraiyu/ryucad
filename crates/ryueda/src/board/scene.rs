@@ -1,9 +1,11 @@
 //! A board as the window draws it (design 1035): each owner's polygons
 //! per layer, in integer nanometres, y up, flattened at the fill's bound.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use ryu_board::shape::Shape;
 use ryu_copper::poly::{FlattenOptions, Polygon};
 
@@ -47,12 +49,16 @@ impl Flattened {
         if let Some(p) = self.by.get(s) {
             return p.clone();
         }
-        let parts = ryu_copper::poly::flatten_shape(s, &FlattenOptions::new(BOUND));
-        let merged = ryu_copper::poly::merge_layer(&parts, &[]);
-        let p = Arc::new(merged.polygons);
+        let p = flatten(s);
         self.by.insert(s.clone(), p.clone());
         p
     }
+}
+
+/// `s` flattened within [`BOUND`] and merged into simple polygons.
+fn flatten(s: &Shape) -> Arc<Vec<Polygon>> {
+    let parts = ryu_copper::poly::flatten_shape(s, &FlattenOptions::new(BOUND));
+    Arc::new(ryu_copper::poly::merge_layer(&parts, &[]).polygons)
 }
 
 /// An owner's kind, from its reference.
@@ -74,18 +80,61 @@ pub fn kind_of(reference: &str) -> &'static str {
 
 type Gathered = BTreeMap<String, (Option<String>, BTreeMap<String, Vec<Polygon>>)>;
 
+/// One shape an owner draws on a layer.
+struct Put<'a> {
+    owner: Cow<'a, str>,
+    net: Option<&'a str>,
+    layer: Cow<'a, str>,
+    shape: Cow<'a, Shape>,
+}
+
 /// Every owner of `s`, sorted by reference.
 pub fn owners(s: &BoardShapes, f: &mut Flattened) -> Vec<Owner> {
+    owners_with(s, f, &mut Flattened::default())
+}
+
+/// [`owners`], each shape's polygons taken from `from` when it has them,
+/// else flattened (in parallel) and put there; every shape the owners
+/// draw is put in `used` too, so a caller keeping only `used` keeps
+/// only this board's shapes.
+pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) -> Vec<Owner> {
+    let nets = super::scene_nets(s);
+    let puts = puts(s, &nets);
+    // The shapes `from` lacks, each once, in the order first drawn: each
+    // one's polygons depend only on the shape, so the thread count can't
+    // move them.
+    let mut seen: HashSet<&Shape> = HashSet::new();
+    let missing: Vec<&Shape> = puts
+        .iter()
+        .map(|p| p.shape.as_ref())
+        .filter(|sh| !from.by.contains_key(*sh) && seen.insert(*sh))
+        .collect();
+    let flat: Vec<Arc<Vec<Polygon>>> = missing.par_iter().map(|sh| flatten(sh)).collect();
+    for (sh, p) in missing.into_iter().zip(flat) {
+        from.by.insert(sh.clone(), p);
+    }
     let mut by: Gathered = BTreeMap::new();
-    let mut put = |r: &str, net: Option<&str>, layer: &str, shape: &Shape, f: &mut Flattened| {
-        let e = by.entry(strip_sub(r).to_string()).or_default();
-        if e.0.is_none() {
-            e.0 = net.map(str::to_string);
+    for p in &puts {
+        let polys = &from.by[p.shape.as_ref()];
+        if !used.by.contains_key(p.shape.as_ref()) {
+            used.by.insert(p.shape.as_ref().clone(), polys.clone());
         }
-        e.1.entry(layer.to_string())
+        let e = by.entry(strip_sub(&p.owner).to_string()).or_default();
+        if e.0.is_none() {
+            e.0 = p.net.map(str::to_string);
+        }
+        e.1.entry(p.layer.clone().into_owned())
             .or_default()
-            .extend(f.get(shape).iter().cloned());
-    };
+            .extend(polys.iter().cloned());
+    }
+    by.into_iter()
+        .map(|(reference, (net, layers))| owner(reference, net, layers))
+        .collect()
+}
+
+/// What each owner of `s` draws, in drawing order.
+fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a>> {
+    let mut out = Vec::new();
     let n = s.n();
     let names = super::stackup::names(n);
     // Each pad's copper and mask, by its part's owner: the part's own
@@ -104,45 +153,65 @@ pub fn owners(s: &BoardShapes, f: &mut Flattened) -> Vec<Owner> {
             }
         }
     }
-    let nets = super::scene_nets(s);
     for (layer, list) in &s.layers {
         for (owner, shape) in list {
             if of_pads.contains(&(owner.as_str(), layer.as_str(), shape)) {
                 continue;
             }
-            put(owner, nets.get(owner).map(String::as_str), layer, shape, f);
+            out.push(Put {
+                owner: Cow::Borrowed(owner),
+                net: nets.get(owner).map(String::as_str),
+                layer: Cow::Borrowed(layer),
+                shape: Cow::Borrowed(shape),
+            });
         }
     }
     for pad in &s.pads {
+        let net = pad.net.as_deref();
         for (l, name) in names.iter().enumerate() {
             if pad.on(l, n) {
-                put(&pad.reference, pad.net.as_deref(), name, &pad.copper, f);
+                out.push(Put {
+                    owner: Cow::Borrowed(&pad.reference),
+                    net,
+                    layer: Cow::Owned(name.clone()),
+                    shape: Cow::Borrowed(&pad.copper),
+                });
             }
         }
         for (m, l) in pad.mask.iter().zip(["mask.top", "mask.bottom"]) {
             if let Some(m) = m {
-                put(&pad.reference, pad.net.as_deref(), l, m, f);
+                out.push(Put {
+                    owner: Cow::Borrowed(&pad.reference),
+                    net,
+                    layer: Cow::Borrowed(l),
+                    shape: Cow::Borrowed(m),
+                });
             }
         }
     }
     for h in &s.holes {
-        let net = nets.get(&h.owner).map(String::as_str);
-        put(
-            &h.owner,
-            net,
-            "drill",
-            &super::render::hole_shape(&h.shape),
-            f,
-        );
+        out.push(Put {
+            owner: Cow::Borrowed(&h.owner),
+            net: nets.get(&h.owner).map(String::as_str),
+            layer: Cow::Borrowed("drill"),
+            shape: Cow::Owned(super::render::hole_shape(&h.shape)),
+        });
     }
     for k in &s.keepouts {
-        put(&k.reference, None, "keepout", &k.shape, f);
+        out.push(Put {
+            owner: Cow::Borrowed(&k.reference),
+            net: None,
+            layer: Cow::Borrowed("keepout"),
+            shape: Cow::Borrowed(&k.shape),
+        });
     }
-    let outline = format!("{}:outline", s.id);
-    put(&outline, None, "outline", &s.outline, f);
-    by.into_iter()
-        .map(|(reference, (net, layers))| owner(reference, net, layers))
-        .collect()
+    out.push(Put {
+        owner: Cow::Owned(format!("{}:outline", s.id)),
+        net: None,
+        layer: Cow::Borrowed("outline"),
+        shape: Cow::Borrowed(&s.outline),
+    });
+    out
 }
 
 /// `a#hole` and `a#keepout/k` are drawn as `a`'s.

@@ -1186,8 +1186,21 @@ pub(crate) mod tests {
         super::super::load::BoardFiles,
     ) {
         let (dir, mut p) = crate::netlist::tests::project(&[]);
-        let design = crate::netlist::one_design(&p, None).unwrap();
-        let net = a_net(&p);
+        let files = via_in_pour_files(&p, x);
+        let (boards, _) = super::super::load::load(&files).unwrap();
+        p.boards = boards;
+        let b = p.boards[&crate::id::Id::parse(BOARD, "board").unwrap()].clone();
+        (dir, p, b)
+    }
+
+    /// The board [`via_in_pour`]'s files hold.
+    pub(crate) const BOARD: &str = "b";
+
+    /// [`via_in_pour`]'s board files, relative to the project, its via at
+    /// `x`.
+    fn via_in_pour_files(p: &Project, x: i64) -> BTreeMap<String, Vec<u8>> {
+        let design = crate::netlist::one_design(p, None).unwrap();
+        let net = a_net(p);
         let board = super::super::file::Board {
             name: "B".into(),
             design,
@@ -1218,10 +1231,31 @@ pub(crate) mod tests {
             "boards/b/pours/p1.json".into(),
             crate::doc::to_string(&pour, super::super::file::POUR_KIND, 1).into_bytes(),
         );
-        let (boards, _) = super::super::load::load(&files).unwrap();
-        p.boards = boards;
-        let b = p.boards[&crate::id::Id::parse("b", "board").unwrap()].clone();
-        (dir, p, b)
+        files
+    }
+
+    /// [`via_in_pour`]'s board written into its project, and a session
+    /// open on it; the project is the temporary directory's `board`.
+    pub(crate) fn session_with_via_in_pour() -> (tempfile::TempDir, crate::session::Session) {
+        let (dir, p) = crate::netlist::tests::project(&[]);
+        let root = dir.path().join("board");
+        for (rel, bytes) in via_in_pour_files(&p, 5_000_000) {
+            let path = root.join(&rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let s = crate::session::Session::open(&root).unwrap();
+        (dir, s)
+    }
+
+    /// [`session_with_via_in_pour`]'s via moved `dx` right on disk.
+    pub(crate) fn move_via(dir: &std::path::Path, dx: i64) {
+        let path = dir.join("board/boards/b/vias/v1.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let x = v["at"][0].as_i64().unwrap();
+        v["at"][0] = serde_json::json!(x + dx);
+        std::fs::write(&path, crate::canonical::to_string(&v)).unwrap();
     }
 
     /// The first net any pad of the fixture's occurrences carries.

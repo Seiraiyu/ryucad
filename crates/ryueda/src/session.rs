@@ -67,6 +67,9 @@ pub struct Session {
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
+    /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
+    /// 14.A): those its last scene drew, most recently used first.
+    flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
     /// A daemon's file events (ryueda 7.E): each request checks only the
     /// files they name, and every file every [`ryu_session::fresh::RESCAN`].
     watching: Option<Watching>,
@@ -226,6 +229,7 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            flattened: Vec::new(),
             netlists: Vec::new(),
             phases: Vec::new(),
             watching: None,
@@ -301,6 +305,34 @@ impl Session {
                 Ok(std::sync::Arc::new(crate::board::shapes::build(p, b)?))
             }
         }
+    }
+
+    /// The board's scene owners from the working files, flattening only
+    /// shapes the last scene of this board didn't draw; what is kept
+    /// after is only what this scene drew.
+    pub fn board_scene_owners(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> Result<Vec<crate::board::scene::Owner>> {
+        let shapes = self.board_shapes(board)?;
+        let mut from = match self.flattened.iter().position(|(b, _)| b == board) {
+            Some(i) => self.flattened.remove(i).1,
+            None => Default::default(),
+        };
+        let mut used = crate::board::scene::Flattened::default();
+        let owners = crate::board::scene::owners_with(&shapes, &mut from, &mut used);
+        self.flattened.insert(0, (board.clone(), used));
+        self.flattened.truncate(BOARDS);
+        Ok(owners)
+    }
+
+    /// How many shapes the session keeps flattened for `board`.
+    #[cfg(test)]
+    pub(crate) fn flattened_len(&self, board: &crate::id::Id) -> usize {
+        self.flattened
+            .iter()
+            .find(|(b, _)| b == board)
+            .map_or(0, |(_, f)| f.by.len())
     }
 
     /// [`Session::at`], with the key it is kept by.
@@ -679,6 +711,28 @@ mod tests {
             "flattened again once the project is read again"
         );
         assert_eq!(a.occurrences.len(), c.occurrences.len());
+    }
+
+    #[test]
+    fn a_boards_flattened_shapes_are_kept_and_pruned() {
+        use crate::board::shapes::tests as fx;
+        let (dir, mut s) = fx::session_with_via_in_pour();
+        let b = crate::id::Id::parse(fx::BOARD, "board").unwrap();
+        let a = s.board_scene_owners(&b).unwrap();
+        let kept = s.flattened_len(&b);
+        assert!(kept > 0);
+        let again = s.board_scene_owners(&b).unwrap();
+        assert_eq!(a, again);
+        assert_eq!(s.flattened_len(&b), kept, "nothing new flattened");
+        fx::move_via(dir.path(), 1_000_000);
+        // As the daemon does before every request.
+        s.refresh_changes().unwrap();
+        let moved = s.board_scene_owners(&b).unwrap();
+        assert_ne!(a, moved);
+        assert!(
+            s.flattened_len(&b) <= kept + 2,
+            "the old via's shape was pruned"
+        );
     }
 
     #[test]
