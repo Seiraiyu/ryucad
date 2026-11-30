@@ -78,6 +78,8 @@ pub struct Item {
     pub aml: Vec<Value>,
     /// Compliance declarations by regulation key (design 1028).
     pub compliance: BTreeMap<String, crate::compliance::Declaration>,
+    /// The recorded cost (design 1028): item format 2 when present.
+    pub cost: Option<crate::cost::Cost>,
     pub links: Vec<Link>,
     pub bom: Vec<Line>,
     /// Documents named, sorted and without repeats (design 937).
@@ -144,13 +146,17 @@ impl Item {
         self.unit.as_deref().unwrap_or("each")
     }
 
-    /// The format this item is written at: 2 when it declares compliance,
-    /// itself or on an AML entry (design 1028), else 1, byte for byte as
-    /// before.
+    /// The format this item is written at: 2 when it declares
+    /// compliance, itself or on an AML entry, or records a cost (design
+    /// 1028), else 1, byte for byte as before.
     pub fn format(&self) -> u64 {
         let declares =
             !self.compliance.is_empty() || self.aml.iter().any(|a| a.get("compliance").is_some());
-        if declares { 2 } else { 1 }
+        if declares || self.cost.is_some() {
+            2
+        } else {
+            1
+        }
     }
 
     pub fn to_json(&self) -> Value {
@@ -181,6 +187,9 @@ impl Item {
         }
         if !self.compliance.is_empty() {
             put("compliance", crate::compliance::map_json(&self.compliance));
+        }
+        if let Some(c) = &self.cost {
+            put("cost", c.to_json());
         }
         if !self.links.is_empty() {
             put(
@@ -287,6 +296,9 @@ impl Item {
         }
         if let Some(c) = o.take_opt("compliance") {
             item.compliance = crate::compliance::read_map(&c, "/compliance")?;
+        }
+        if let Some(c) = o.take_opt("cost") {
+            item.cost = Some(crate::cost::Cost::from_json(&c, "/cost")?);
         }
         if let Some(l) = o.take_opt("links") {
             let list = l
@@ -450,6 +462,27 @@ pub(crate) mod tests {
         assert_eq!(
             Item::from_json(&v).unwrap_err().details["pointer"],
             "/compliance/rohs/status"
+        );
+    }
+
+    #[test]
+    fn a_cost_needs_format_2() {
+        let id = Id::parse("k3v9q2m8x4c1p", "item").unwrap();
+        let mut v = full();
+        v["format"] = json!(2);
+        v["cost"] = crate::cost::tests::quoted();
+        let item = Item::from_json(&v).unwrap();
+        assert_eq!(item.cost.as_ref().unwrap().amount, "12.50");
+        assert_eq!(item.to_json(), v);
+        assert_eq!(Item::read(&id, item.to_text().as_bytes()).unwrap(), item);
+        let mut bare = Item::new("A-1");
+        assert_eq!(bare.to_json()["format"], 1);
+        bare.cost = Some(crate::cost::Cost::new("1"));
+        assert_eq!(bare.to_json()["format"], 2);
+        v["cost"]["currency"] = json!("dollars");
+        assert_eq!(
+            Item::from_json(&v).unwrap_err().details["pointer"],
+            "/cost/currency"
         );
     }
 
