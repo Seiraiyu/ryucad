@@ -7,7 +7,8 @@ use ryu_board::model::Polarity;
 use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::measure::{self, Body, Verdict};
 use ryu_route::leg::{Corners, Posture};
-use ryu_route::route::{Ask, Step, route};
+use ryu_route::route::{Ask, Mode, Step, route};
+use ryu_route::shove::Caps;
 use ryu_route::world::*;
 
 fn rng(seed: u64) -> impl FnMut() -> u64 {
@@ -54,6 +55,7 @@ fn world(seed: u64) -> W {
                 net: Some(9),
                 layer: 0,
                 fixed: true,
+                blocks: Blocks::All,
                 body: Body::stroke(P::new(x - 300_000, y), P::new(x + 300_000, y), 600_000),
             }
         })
@@ -107,7 +109,8 @@ fn run(seed: u64) -> String {
         grid: 50_000,
         via_search: 2_000_000,
         detour_factor: 4,
-        strict: false,
+        mode: Mode::Walkaround,
+        caps: Caps::DEFAULT,
     };
     match route(&ask, &w, &F) {
         Err(e) => format!("{e:?}"),

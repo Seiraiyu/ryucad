@@ -1210,6 +1210,10 @@ pub enum Code {
     RouteNoRoom,
     /// A route's anchor is copper of another net (`details.anchor`).
     RouteNetMismatch,
+    /// A route, drag or via move (ryueda 8.B) crosses a track it would
+    /// have to shove (`details.by`): there is no side to push it to, and
+    /// only another layer or a via resolves it.
+    RouteCrosses,
     /// ryueda DRC finding (a warning): a copper layer of the stackup with
     /// nothing on it (`details.layer`).
     BoardLayerEmpty,
@@ -1823,6 +1827,7 @@ impl Code {
         Code::RouteAmbiguous,
         Code::RouteNoRoom,
         Code::RouteNetMismatch,
+        Code::RouteCrosses,
         Code::BoardLayerEmpty,
         Code::FootprintPadsOverlap,
         Code::FootprintPadNumberRepeated,
@@ -2250,6 +2255,7 @@ mod tests {
             (Code::RouteAmbiguous, "route_ambiguous"),
             (Code::RouteNoRoom, "route_no_room"),
             (Code::RouteNetMismatch, "route_net_mismatch"),
+            (Code::RouteCrosses, "route_crosses"),
             (Code::BoardLayerEmpty, "board_layer_empty"),
         ] {
             assert_eq!(json!(c), json!(s));
@@ -2257,6 +2263,11 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
+        let keys = Code::RouteBlocked.keys().unwrap();
+        assert!(
+            keys.iter().any(|k| k.name == "chain"),
+            "route_blocked names its chain"
+        );
     }
 
     #[test]

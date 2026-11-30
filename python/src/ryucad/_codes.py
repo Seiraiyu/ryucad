@@ -414,6 +414,7 @@ class Code(str, Enum):
     ROUTE_AMBIGUOUS = "route_ambiguous"
     ROUTE_NO_ROOM = "route_no_room"
     ROUTE_NET_MISMATCH = "route_net_mismatch"
+    ROUTE_CROSSES = "route_crosses"
     BOARD_LAYER_EMPTY = "board_layer_empty"
     FOOTPRINT_PADS_OVERLAP = "footprint_pads_overlap"
     FOOTPRINT_PAD_NUMBER_REPEATED = "footprint_pad_number_repeated"
@@ -883,6 +884,7 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_AMBIGUOUS: 1,
     Code.ROUTE_NO_ROOM: 1,
     Code.ROUTE_NET_MISMATCH: 1,
+    Code.ROUTE_CROSSES: 1,
     Code.BOARD_LAYER_EMPTY: 1,
     Code.FOOTPRINT_PADS_OVERLAP: 1,
     Code.FOOTPRINT_PAD_NUMBER_REPEATED: 1,

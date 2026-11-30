@@ -145,6 +145,7 @@ impl BoardShapes {
             layer,
             width_nm: width,
             shape: shapes::track_shape(&t).expect("a test track has edges"),
+            locked: false,
         });
         self
     }
@@ -167,6 +168,7 @@ impl BoardShapes {
             drill_nm: drill,
             diameter_nm: diameter,
             shape: shapes::disc(p, diameter),
+            locked: false,
         });
         self.holes.push(HoleInfo {
             owner: format!("b:via/{vid}"),

@@ -3,7 +3,7 @@
 //! box's corner than a disc of radius `g` reaches, so a path along the
 //! hull keeps `g` from the body.
 
-use ryu_board::geom::{Point, Rect};
+use ryu_board::geom::{Point, Rect, orient};
 
 /// 2 − √2 in millionths, rounded down: a cut of legs this long from the
 /// grown box's corner stays outside the disc of radius `g` round the
@@ -27,6 +27,41 @@ pub fn hull(r: Rect, g: i64) -> Vec<Point> {
     ]
 }
 
+/// The counterclockwise convex hull of the octagons of radius `g` round
+/// `a` and `b` (ryueda 8.B): each octagon holds the disc of radius `g`
+/// round its centre, so the hull holds the segment grown by `g`.
+pub fn segment(a: Point, b: Point, g: i64) -> Vec<Point> {
+    let mut pts: Vec<Point> = hull(Rect::new(a, a), g)
+        .into_iter()
+        .chain(hull(Rect::new(b, b), g))
+        .collect();
+    convex(&mut pts)
+}
+
+/// Andrew's monotone chain on exact orientations: the counterclockwise
+/// convex hull of `pts`, collinear points dropped.
+pub fn convex(pts: &mut Vec<Point>) -> Vec<Point> {
+    pts.sort_by_key(|p| (p.x, p.y));
+    pts.dedup();
+    if pts.len() < 3 {
+        return pts.clone();
+    }
+    let half = |it: &mut dyn Iterator<Item = Point>| {
+        let mut h: Vec<Point> = Vec::new();
+        for p in it {
+            while h.len() >= 2 && orient(h[h.len() - 2], h[h.len() - 1], p) <= 0 {
+                h.pop();
+            }
+            h.push(p);
+        }
+        h.pop();
+        h
+    };
+    let mut out = half(&mut pts.iter().copied());
+    out.extend(half(&mut pts.iter().rev().copied()));
+    out
+}
+
 /// The box round two boxes.
 pub fn union(a: Rect, b: Rect) -> Rect {
     Rect::new(
@@ -40,6 +75,36 @@ mod tests {
     use super::*;
     use ryu_board::geom::Point as P;
     use ryu_copper::measure::{self, Body, Verdict};
+
+    #[test]
+    fn a_segments_hull_holds_it_grown_and_is_convex() {
+        for (a, b, g) in [
+            (P::new(0, 0), P::new(5_000_000, 0), 300_000),
+            (P::new(0, 0), P::new(3_000_000, 3_000_000), 250_001),
+            (P::new(-7, 3), P::new(4_000_000, -1_000_000), 1),
+            (P::new(1, 1), P::new(1, 1), 400_000),
+        ] {
+            let h = segment(a, b, g);
+            let n = h.len();
+            assert!(n >= 4, "{n}");
+            for i in 0..n {
+                let (p, q, r) = (h[i], h[(i + 1) % n], h[(i + 2) % n]);
+                assert!(orient(p, q, r) > 0, "convex, counterclockwise at {i}");
+                let e = Body::stroke(p, q, 0);
+                assert_eq!(
+                    measure::closer(&e, &Body::stroke(a, b, 0), g),
+                    Verdict::No,
+                    "{i}"
+                );
+            }
+            if crate::leg::octilinear(a, b) {
+                assert!(
+                    n <= 10,
+                    "an octilinear segment's hull is an octagon stretched: {n}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_hull_clears_the_grown_body_and_its_edges_are_octilinear() {

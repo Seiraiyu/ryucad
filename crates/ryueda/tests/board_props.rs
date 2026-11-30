@@ -947,13 +947,15 @@ fn live_equals_a_rebuild_after_every_edit() {
                 assert_eq!(said(live.check()), before, "seed {seed} step {step}: kept");
                 assert_eq!(files, kept, "seed {seed} step {step}: files");
             }
-            match board_gen::next(&mut r) % 9 {
-                8 if history.len() > 1 => {
+            // Kinds 8 and 9 are what a shove, a drag and a via move write
+            // (ryueda 8.B).
+            match board_gen::next(&mut r) % 11 {
+                10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
                 }
                 k => {
-                    board_gen::edit(&mut files, &spec, k.min(7), &mut r);
+                    board_gen::edit(&mut files, &spec, k.min(9), &mut r);
                     history.push(files.clone());
                 }
             }
@@ -1159,4 +1161,269 @@ fn routes_add_no_drc_error() {
     println!("{boards} boards: {routed} routed, {refused} refused");
     assert_eq!(boards, 16);
     assert!(routed > 0, "{routed} routed, {refused} refused");
+}
+
+/// Shoves, drags and via moves add no DRC error (ryueda 8.B): on 16
+/// seeded boards of two and four layers, one track deleted, each open
+/// connection routed in shove mode, then the first unlocked track
+/// dragged 0.2 mm across and the first via moved 0.3 mm. Each either is
+/// refused with a route code (or `invalid_param` for an item that can't
+/// move) or adds no error but `net_open`, and the kept state says what a
+/// rebuild from disk says.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards shoved")]
+fn shoves_drags_and_via_moves_add_no_drc_error() {
+    use serde_json::{Value, json};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let (mut boards, mut wrote, mut refused) = (0, 0, 0);
+    let mut kinds = std::collections::BTreeMap::new();
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let dir = d.path().join("boards/main/tracks");
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        std::fs::remove_file(&names[(seed as usize * 7) % names.len()]).unwrap();
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let errors = |s: &mut ryueda::session::Session| -> std::collections::BTreeSet<String> {
+            s.board_check(&id)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|f| f.is_error())
+                .map(|f| f.id.clone())
+                .collect()
+        };
+        let mut asks: Vec<(&str, Value)> = s
+            .board_check(&id)
+            .unwrap()
+            .conn
+            .report
+            .opens
+            .iter()
+            .map(|o| {
+                (
+                    "route",
+                    json!({"net": o.net, "connection": format!("ratsnest:{}:0", o.net)}),
+                )
+            })
+            .collect();
+        let read = |p: &std::path::Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        let mut tracks: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        tracks.sort();
+        if let Some(t) = tracks.iter().find(|t| {
+            let v = read(t);
+            v["points"].as_array().is_some_and(|p| p.len() >= 2) && v["locked"] != true
+        }) {
+            let v = read(t);
+            let p = &v["points"];
+            let by = if p[0][1] == p[1][1] {
+                json!([0, 200_000])
+            } else {
+                json!([200_000, 0])
+            };
+            let tid = t.file_stem().unwrap().to_string_lossy().into_owned();
+            asks.push(("drag", json!({"track": tid, "segment": 0, "by": by})));
+        }
+        let vias = d.path().join("boards/main/vias");
+        if let Ok(rd) = std::fs::read_dir(&vias) {
+            let mut vs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            vs.sort();
+            if let Some(v) = vs.first() {
+                let at = read(v)["at"].clone();
+                let vid = v.file_stem().unwrap().to_string_lossy().into_owned();
+                asks.push((
+                    "move",
+                    json!({"via": vid, "to": [at[0].as_i64().unwrap() + 300_000, at[1]]}),
+                ));
+            }
+        }
+        for (kind, ask) in asks {
+            let before = errors(&mut s);
+            let got = match kind {
+                "route" => ryueda::board::routecmd::route(&mut s, "main", &ask, None),
+                "drag" => ryueda::board::routecmd::drag(&mut s, "main", &ask, None),
+                _ => ryueda::board::routecmd::via_move(&mut s, "main", &ask, None),
+            };
+            match got {
+                Ok(v) => {
+                    wrote += 1;
+                    *kinds.entry(kind).or_insert(0) += 1;
+                    if v.get("shoved").is_some() {
+                        *kinds.entry("with shoves").or_insert(0) += 1;
+                    }
+                    let c = s.board_check(&id).unwrap();
+                    let added: Vec<_> = c
+                        .findings
+                        .iter()
+                        .filter(|f| f.is_error() && !before.contains(&f.id))
+                        .filter(|f| f.code != Code::NetOpen)
+                        .collect();
+                    assert!(added.is_empty(), "seed {seed} {kind} {ask}: {added:?}");
+                    let disk = ryueda::project::Project::load(d.path()).unwrap();
+                    let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+                    assert_eq!(
+                        ryueda::board::live::said(&c),
+                        ryueda::board::live::said(&fresh),
+                        "seed {seed} {kind}: kept vs rebuilt"
+                    );
+                }
+                Err(e) => {
+                    refused += 1;
+                    assert!(
+                        matches!(
+                            e.code,
+                            Code::RouteBlocked
+                                | Code::RouteAmbiguous
+                                | Code::RouteNoRoom
+                                | Code::RouteNetMismatch
+                                | Code::RouteCrosses
+                                | Code::InvalidParam
+                        ),
+                        "seed {seed} {kind} {ask}: {e:?}"
+                    );
+                }
+            }
+        }
+    }
+    println!("{boards} boards: {wrote} written {kinds:?}, {refused} refused");
+    assert_eq!(boards, 16);
+    assert!(wrote >= 8, "{wrote} written, {refused} refused");
+}
+
+/// Pours in waves equal the sequential fill (ryueda 8.B, #1189): on 16
+/// seeded multilayer boards, the board's pours filled in waves on one
+/// thread and on eight give the polygons, regions, places, islands and
+/// thermals of the fill in order, and an error bound no larger.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards filled")]
+fn parallel_pours_equal_sequential() {
+    use ryueda::board::pour::{PourInfo, fill_all, fill_in_order};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let mut filled = 0;
+    for seed in 0..16u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        // Pours of the board's nets: seeded rectangles at seeded
+        // priorities on the top and bottom, some meeting, some apart,
+        // and a plane on the bottom.
+        let tracks = d.path().join("boards/main/tracks");
+        let mut nets: Vec<String> = std::fs::read_dir(&tracks)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let v: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+                v["net"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        nets.sort();
+        nets.dedup();
+        let pours_dir = d.path().join("boards/main/pours");
+        std::fs::create_dir_all(&pours_dir).unwrap();
+        let mut r = seed ^ 0x706f_7572;
+        let write = |name: &str, mut v: serde_json::Value| {
+            v["format"] = serde_json::json!(ryueda::conn::format_of("ryueda.pour", &v));
+            v["kind"] = serde_json::json!("ryueda.pour");
+            std::fs::write(
+                pours_dir.join(format!("{name}.json")),
+                ryueda::canonical::to_string(&v),
+            )
+            .unwrap();
+        };
+        for k in 0..5 {
+            let net = &nets[(board_gen::next(&mut r) % nets.len() as u64) as usize];
+            let (x, y) = (
+                (board_gen::next(&mut r) % 30) as i64 * 1_000_000,
+                (board_gen::next(&mut r) % 20) as i64 * 1_000_000,
+            );
+            let (w, h) = (6_000_000, 5_000_000);
+            write(
+                &format!("p{k}"),
+                serde_json::json!({
+                    "net": net,
+                    "layer": if k % 2 == 0 { "top" } else { "bottom" },
+                    "priority": (board_gen::next(&mut r) % 3) as i64,
+                    "contour": {"start": [x, y], "edges": [
+                        {"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]},
+                        {"type": "line", "to": [x, y + h]}, {"type": "line", "to": [x, y]}]},
+                }),
+            );
+        }
+        write(
+            "plane",
+            serde_json::json!({"net": nets[0], "layer": "bottom", "whole": true}),
+        );
+        let p = ryueda::project::Project::load(d.path()).unwrap();
+        let c = drc::check(&p, &p.boards[&id]).unwrap();
+        let pours: Vec<_> = p.boards[&id]
+            .pours
+            .iter()
+            .filter(|(_, l)| l.faults.is_empty())
+            .filter_map(|(k, l)| Some((k.clone(), l.item.as_ref().ok()?.clone())))
+            .collect();
+        filled += pours.len();
+        let order = fill_in_order(&pours, &c.shapes, &c.rules, &c.preset, &[]);
+        for threads in [1, 8] {
+            let got: Vec<PourInfo> = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| fill_all(&pours, &c.shapes, &c.rules, &c.preset, &[]));
+            assert_eq!(got.len(), order.len(), "seed {seed}");
+            for (g, w) in got.iter().zip(&order) {
+                assert_eq!(
+                    (
+                        &g.id,
+                        &g.polygons.polygons,
+                        &g.regions,
+                        &g.places,
+                        &g.thermals
+                    ),
+                    (
+                        &w.id,
+                        &w.polygons.polygons,
+                        &w.regions,
+                        &w.places,
+                        &w.thermals
+                    ),
+                    "seed {seed}, {threads} threads"
+                );
+                assert_eq!(
+                    (g.islands_removed, &g.uncertain),
+                    (w.islands_removed, &w.uncertain),
+                    "seed {seed}, {threads} threads"
+                );
+                // The error bound may be tighter (a pour no longer inherits
+                // a far pour's through a cut that met nothing): the owner's
+                // call whether "equal but the bound" stands (review of
+                // 8.B). `tiled` isn't compared: it holds the tiles' own
+                // bounds and hashes, which only a later fill of the same
+                // pour reads (tile reuse is always fill_all against
+                // fill_all), never an answer, a file or a golden.
+                assert!(g.polygons.bound <= w.polygons.bound);
+            }
+        }
+    }
+    println!("{filled} pours over 16 boards");
+    assert!(filled > 0);
 }
