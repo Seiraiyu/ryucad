@@ -1,5 +1,5 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.breakout.bottom.svg 8f1b00b2e9db9c50dc437b0be5462849
+board.breakout.bottom.svg 1c14879a08cd06bac6945f7d02a77be3
 board.breakout.drc 8ae3a3d277afead54e024140a603bb33
 board.breakout.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.breakout.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
@@ -19,8 +19,8 @@ board.breakout.export.manifest.json 0399a8ac2a4386e689a5633d9883ba72
 board.breakout.islands 86841a7d6c106e2a7574b1bb22d7764f
 board.breakout.layout b753237f8cb1d9b51844a8e9f0001dc1
 board.breakout.show 3924d3783a9887679db19a8eff823431
-board.breakout.top.png ae4e444de46849a2c0296a9dae714b1d
-board.buck.bottom.svg 371da5636327d9482a25b512c2460c4e
+board.breakout.top.png 9db9c594fd2abb914cb15631dc938b6b
+board.buck.bottom.svg 80bc0e5ece82364508775621c0149ce4
 board.buck.drc 1de2a16050d3e3e8ff07ad09e528242c
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
 board.buck.export.buck-bom.csv 4351c6699391bb0733e4e9a43c921eb5
@@ -39,13 +39,13 @@ board.buck.export.buck-pth.drl 7522d13fe96c9094b727ac4fb3845be2
 board.buck.export.buck-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.buck.export.buck-silk-top.gto 2b2fba53c42251e7334e69d876d4b2f5
 board.buck.export.manifest.json 84ed4295120d1ab32d1e95033ccca8ba
-board.buck.in1.svg acd25ef761f37bda861a69a90f143fca
+board.buck.in1.svg 4bbe6635634f0764774ba0382ad4556c
 board.buck.islands 7942396de91e5cf72683bd6f8d94da07
 board.buck.layout f3fdad51f23fadd06a5a96cc9dd5e984
 board.buck.pours 75e58890607af835d474f336a2baa709
 board.buck.rules fe7a56bda482307276b853507fad2c5b
 board.buck.show f44815a04ede5d6b02f559bf6bcbec91
-board.buck.top.png 194ca76a9de8e113b0d3112a33d6fa7f
+board.buck.top.png 774db4aaabefa06171995b4acf61c43b
 board.four.drc 1d364924f058cbfc1a796826f4b8990f
 board.four.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.four.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
@@ -64,7 +64,7 @@ board.four.export.breakout-pth.drl bb70a0b7a21e1bae32a0156dbae55d67
 board.four.export.breakout-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.four.export.breakout-silk-top.gto 7cbf88cf44fed05d71adb4eea5d9f4a4
 board.four.export.manifest.json f61d492109d5e8e6a526b7365c116c65
-board.four.in1.svg 038f59b5787420ee7d247819fc11c307
+board.four.in1.svg e51178a27a52c1208e76b82f38d4bcf6
 board.four.islands bd436ed2a03ce6aa58b9752fbd73c5c7
 board.four.layout e5b08941e01d0179793a1040514759bf
 board.four.show ec722d286fe3bb83610eb0cbbaa84019
@@ -87,7 +87,7 @@ board.place.export.manifest.json bca85f249fb0c7ea959daf246cf16d43
 board.place.legalised 29196c5987556102c4f19695e1f92a4f
 board.place.show a5df5ad8e0e48efb39d7c80fb80dcf90
 board.place.silk.bottom.svg 0ba0aee0c15b783870d38d7d63f86270
-board.pour.bottom.svg 253cbfd5103e9042ac1e0e9421edad5f
+board.pour.bottom.svg ba322a77a63828917023c8f743708e42
 board.pour.drc f28132849451f4a8c6c0e11c1430cca5
 board.pour.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.pour.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
@@ -117,7 +117,7 @@ diff.breakout.layout f0e5ff9b95e64ff77cc10d8cdd4b133a
 diff.breakout.netlist d3417f340a6c613970f6810cff47c5b9
 footprint.authored f1edc0506a949fd7364c6b62e676d970
 footprint.authored.lint 446e3b6f00ce554fa35726df0575181f
-footprint.authored.svg 48f29687e0c495373c0597dc2d1bf2c9
+footprint.authored.svg 101593487d818f930b3d15dff1ac6d57
 generated.erc 78239ee711bef7fca90a828cc74caab3
 generated.netlist 5320f73be71d1afe60130384cd00fcea
 kicad.library 9acdf4c928678cfba0ea7435e1848d06
