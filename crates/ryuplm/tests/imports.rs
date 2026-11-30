@@ -476,6 +476,7 @@ fn each_fixture_imports_through_its_mapping_and_again_writes_nothing() {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     )
     .unwrap();

@@ -437,7 +437,7 @@ mod tests {
         assert_ne!(text, was, "the edit took");
         std::fs::write(&path, &text).unwrap();
         let mut s = Session::open(&root).unwrap();
-        let r = crate::check::report(&mut s, &[], None).unwrap();
+        let r = crate::check::report(&mut s, &[], None, &crate::day::today()).unwrap();
         assert!(
             r["faults"]
                 .as_array()

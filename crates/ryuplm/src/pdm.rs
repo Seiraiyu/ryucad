@@ -62,20 +62,73 @@ pub fn properties(item: &Item) -> Properties {
 }
 
 /// The content an item's release names: its file without provenance,
-/// unmapped fields or old numbers.
-pub fn content_of(item: &Item) -> String {
+/// unmapped fields, old numbers or compliance (design 1028), then, when it
+/// declares under `revising` regulations, those declarations as one more
+/// piece. An item that declares nothing hashes as before.
+pub fn content_in(item: &Item, revising: &std::collections::BTreeSet<String>) -> String {
     let mut v = item.to_json();
     let o = v.as_object_mut().expect("an object");
-    for k in ["source", "extra", "previous_numbers"] {
+    for k in ["source", "extra", "previous_numbers", "format"] {
         o.remove(k);
     }
+    let mut kept = serde_json::Map::new();
+    if let Some(Value::Object(c)) = o.remove("compliance") {
+        let own: serde_json::Map<String, Value> = c
+            .into_iter()
+            .filter(|(k, _)| revising.contains(k))
+            .collect();
+        if !own.is_empty() {
+            kept.insert("own".into(), Value::Object(own));
+        }
+    }
+    if let Some(Value::Array(aml)) = o.get_mut("aml") {
+        let mut entries = serde_json::Map::new();
+        for e in aml.iter_mut() {
+            let Some(eo) = e.as_object_mut() else {
+                continue;
+            };
+            if let Some(Value::Object(c)) = eo.remove("compliance") {
+                let mine: serde_json::Map<String, Value> = c
+                    .into_iter()
+                    .filter(|(k, _)| revising.contains(k))
+                    .collect();
+                if !mine.is_empty() {
+                    let key = format!(
+                        "{}/{}",
+                        ryu_git::value::escape(
+                            eo.get("manufacturer").and_then(Value::as_str).unwrap_or("")
+                        ),
+                        ryu_git::value::escape(eo.get("mpn").and_then(Value::as_str).unwrap_or(""))
+                    );
+                    entries.insert(key, Value::Object(mine));
+                }
+            }
+        }
+        if !entries.is_empty() {
+            kept.insert("aml".into(), Value::Object(entries));
+        }
+    }
+    // The format is the writer's choice, never content: format 1 as before.
+    o.insert("format".into(), Value::from(1));
     let body = crate::canonical::to_string(&v);
+    let extra = (!kept.is_empty()).then(|| crate::canonical::to_string(&Value::Object(kept)));
     let mut h = blake3::Hasher::new();
-    for piece in [b"ryuplm.content.1".as_slice(), body.as_bytes()] {
+    for piece in [
+        Some(b"ryuplm.content.1".as_slice()),
+        Some(body.as_bytes()),
+        extra.as_deref().map(str::as_bytes),
+    ]
+    .into_iter()
+    .flatten()
+    {
         h.update(&(piece.len() as u64).to_le_bytes());
         h.update(piece);
     }
     h.finalize().to_hex().to_string()
+}
+
+pub fn content_of(item: &Item) -> String {
+    content_in(item, &Default::default())
 }
 
 /// A document's fields ryupdm reads as properties: `number`, its title as
@@ -96,9 +149,18 @@ pub fn document_properties(d: &crate::document::Document) -> Properties {
 pub fn document_content(d: &crate::document::Document) -> String {
     let mut v = d.to_json();
     let o = v.as_object_mut().expect("an object");
-    for k in ["storage", "pin", "previous_numbers"] {
+    for k in [
+        "storage",
+        "pin",
+        "previous_numbers",
+        "valid_from",
+        "valid_until",
+    ] {
         o.remove(k);
     }
+    // The format is the writer's choice, never content: validity alone
+    // writes format 2, which mustn't revise the document.
+    o.insert("format".into(), Value::from(1));
     let body = crate::canonical::to_string(&v);
     let mut h = blake3::Hasher::new();
     for piece in [b"ryuplm.document.1".as_slice(), body.as_bytes()] {
@@ -173,7 +235,25 @@ impl Product for Plm {
     fn content(src: &dyn Source, part: &Id) -> Result<String> {
         let at = item_path(part);
         if let Some(bytes) = src.read(&at)? {
-            return Ok(content_of(&Item::read(part, &bytes)?));
+            let item = Item::read(part, &bytes)?;
+            let declares = !item.compliance.is_empty()
+                || item.aml.iter().any(|a| a.get("compliance").is_some());
+            let revising = if declares {
+                src.read(MANIFEST)?
+                    .and_then(|m| crate::catalogue::Manifest::read(&m).ok())
+                    .map(|m| {
+                        m.compliance
+                            .regulations
+                            .into_iter()
+                            .filter(|(_, r)| r.revising)
+                            .map(|(k, _)| k)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            return Ok(content_in(&item, &revising));
         }
         let doc = crate::ids::document_path(part);
         match src.read(&doc)? {
@@ -231,6 +311,44 @@ pub(crate) mod tests {
     use ryupdm::product::{PartFiles, PartKind, Product};
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn only_revising_regulations_revise_an_item() {
+        let mut item = Item::new("A-1");
+        item.aml
+            .push(serde_json::json!({"manufacturer": "M", "mpn": "1", "status": "active"}));
+        let plain = content_of(&item);
+        let mut declared = item.clone();
+        declared.compliance.insert(
+            "rohs".into(),
+            crate::compliance::Declaration::new(crate::compliance::Status::Compliant),
+        );
+        declared.aml[0]["compliance"] = serde_json::json!({"reach": {"status": "compliant"}});
+        let none = std::collections::BTreeSet::new();
+        assert_eq!(
+            content_in(&declared, &none),
+            plain,
+            "non-revising declarations leave the hash"
+        );
+        let rohs: std::collections::BTreeSet<String> = ["rohs".to_owned()].into();
+        let with = content_in(&declared, &rohs);
+        assert_ne!(with, plain);
+        declared.aml[0]["compliance"]["reach"]["status"] = serde_json::json!("not_compliant");
+        assert_eq!(content_in(&declared, &rohs), with, "reach doesn't revise");
+    }
+
+    #[test]
+    fn validity_doesnt_revise_a_document() {
+        let id = Id::parse("k3v9q2m8x4c1p", "document").unwrap();
+        let mut d = crate::document::Document::read(
+            &id,
+            crate::canonical::to_string(&crate::document::tests::full()).as_bytes(),
+        )
+        .unwrap();
+        let c = document_content(&d);
+        d.valid_until = crate::day::Day::parse("2027-01-01");
+        assert_eq!(document_content(&d), c);
+    }
 
     fn id(s: &str) -> Id {
         Id::parse(s, "item").unwrap()

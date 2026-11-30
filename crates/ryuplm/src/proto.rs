@@ -91,6 +91,9 @@ pub enum Request {
         /// An import mapping's name: items whose provenance names it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// `REG` or `REG:STATUS`: items by effective status (design 1028).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compliance: Option<String>,
         /// Also count every item by class, state, findings and import,
         /// in the same pass (the window's Navigator).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -549,6 +552,68 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<String>,
     },
+    #[serde(rename = "compliance.declare")]
+    ComplianceDeclare {
+        items: Vec<String>,
+        regulation: String,
+        #[serde(flatten)]
+        declaration: crate::complying::Declare,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aml: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "compliance.show")]
+    ComplianceShow {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regulation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+    },
+    #[serde(rename = "compliance.list")]
+    ComplianceList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regulation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expiring: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+    },
+    #[serde(rename = "compliance.diff")]
+    ComplianceDiff {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regulation: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+    },
+    #[serde(rename = "compliance.clear")]
+    ComplianceClear {
+        items: Vec<String>,
+        regulation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aml: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "settings.show")]
     SettingsShow {},
     #[serde(rename = "settings.edit")]
@@ -567,6 +632,10 @@ pub enum Request {
         /// changed (`against`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         against: Option<String>,
+        /// The day evidence is judged at (design 1028): today, as the CLI
+        /// fills it, when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
     },
     #[serde(rename = "release.propose")]
     ReleasePropose {
@@ -794,6 +863,8 @@ impl Request {
                 | Request::BomEdit { .. }
                 | Request::BomRemove { .. }
                 | Request::SettingsEdit { .. }
+                | Request::ComplianceDeclare { .. }
+                | Request::ComplianceClear { .. }
                 | Request::ImportGuess { .. }
                 | Request::ImportRun { .. }
                 | Request::ReleasePropose { .. }
@@ -910,6 +981,7 @@ mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
             Request::ReleasePropose {
                 items: vec!["A-1".into()],

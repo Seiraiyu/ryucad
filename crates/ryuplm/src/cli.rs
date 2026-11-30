@@ -99,6 +99,10 @@ enum Command {
     Eco(EcoCmd),
     #[command(subcommand)]
     Settings(SettingsCmd),
+    /// Compliance declarations (RoHS, REACH, any regulation the catalogue
+    /// declares): declare, clear, show, list and diff.
+    #[command(subcommand)]
+    Compliance(ComplianceCmd),
     /// Every finding: file faults, AML, classes, properties, numbers, releases.
     Check {
         /// Also compare numbers with the catalogues under this folder.
@@ -108,6 +112,9 @@ enum Command {
         /// new since then, and the report lists what changed.
         #[arg(long, value_name = "REV")]
         against: Option<String>,
+        /// The day evidence is judged at: today (UTC) by default.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
     },
     #[command(subcommand)]
     Release(ReleaseCmd),
@@ -773,6 +780,9 @@ enum ItemCmd {
         /// An import mapping's name: items it made or updated.
         #[arg(long)]
         source: Option<String>,
+        /// REG or REG:STATUS: items by their effective compliance status.
+        #[arg(long)]
+        compliance: Option<String>,
         /// Also count every item by class, state, findings and import.
         #[arg(long)]
         counts: bool,
@@ -835,6 +845,12 @@ struct DocArgs {
     doc_type: Option<String>,
     #[arg(long)]
     description: Option<String>,
+    /// The first day it is valid, YYYY-MM-DD.
+    #[arg(long)]
+    valid_from: Option<String>,
+    /// The last day it is valid, YYYY-MM-DD: evidence after it is expired.
+    #[arg(long)]
+    valid_until: Option<String>,
 }
 
 impl DocArgs {
@@ -844,6 +860,8 @@ impl DocArgs {
             doc_type: self.doc_type.clone(),
             description: self.description.clone(),
             media_type,
+            valid_from: self.valid_from.clone(),
+            valid_until: self.valid_until.clone(),
         }
     }
 }
@@ -1028,6 +1046,123 @@ enum SettingsCmd {
         /// Whether a change to a released part needs an ECO.
         #[arg(long, value_name = "true|false")]
         eco_required: Option<bool>,
+        /// Set or edit (or with --remove remove) a regulation the catalogue
+        /// tracks; a new one needs --title.
+        #[arg(long)]
+        regulation: Option<String>,
+        #[arg(long, requires = "regulation")]
+        title: Option<String>,
+        /// The classes in scope; empty for every item.
+        #[arg(long, value_delimiter = ',', requires = "regulation")]
+        classes: Option<Vec<String>>,
+        /// make, buy, or any.
+        #[arg(long, requires = "regulation")]
+        make_buy: Option<String>,
+        /// A release of an item in scope needs a known status: on or off.
+        #[arg(long, value_parser = on_off, requires = "regulation")]
+        required: Option<bool>,
+        /// A declaration needs evidence: on or off.
+        #[arg(long, value_parser = on_off, requires = "regulation")]
+        evidence: Option<bool>,
+        /// Its declarations revise an item: on or off.
+        #[arg(long, value_parser = on_off, requires = "regulation")]
+        revising: Option<bool>,
+        /// How early check warns of expiring evidence, 1 to 365 days.
+        #[arg(long)]
+        compliance_warn_days: Option<u32>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum ComplianceCmd {
+    /// Declare REGULATION's status on each ITEM (or on one AML entry with
+    /// --aml MANUFACTURER:MPN), replacing what was declared.
+    Declare {
+        /// One or more items, then the regulation: `declare A-1 A-2 rohs`.
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+        regulation: String,
+        /// compliant, exempt, contains, not_compliant or not_applicable.
+        #[arg(long)]
+        status: String,
+        #[arg(long = "exemption")]
+        exemptions: Vec<String>,
+        /// NAME[,CAS[,FRACTION]]
+        #[arg(long = "substance")]
+        substances: Vec<String>,
+        /// A document by number or ID, or <project>:<id>.
+        #[arg(long = "evidence")]
+        evidence: Vec<String>,
+        #[arg(long)]
+        as_of: Option<String>,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        aml: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// ITEM's standing under each regulation (or one), with the paths
+    /// behind it, its AML's declarations and its evidence.
+    Show {
+        item: String,
+        #[arg(long)]
+        regulation: Option<String>,
+        /// A Git revision of the catalogue: the working files by default.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
+        /// The day evidence is judged at: today (UTC) by default.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
+        #[arg(long = "in", value_name = "DIR")]
+        within: Vec<String>,
+    },
+    /// Items by their effective status under each regulation (or one).
+    List {
+        #[arg(long)]
+        regulation: Option<String>,
+        /// compliant, exempt, contains, not_compliant, not_applicable or unknown.
+        #[arg(long)]
+        status: Option<String>,
+        /// own, supplied, rolled or none: where the status comes from.
+        #[arg(long)]
+        declared: Option<String>,
+        /// Only items whose evidence has expired or is about to.
+        #[arg(long)]
+        expiring: bool,
+        /// Roll up afresh, not the session's kept rollup.
+        #[arg(long)]
+        fresh: bool,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long = "in", value_name = "DIR")]
+        within: Vec<String>,
+    },
+    /// Items whose effective status changed between two revisions (HEAD
+    /// and the working files by default).
+    Diff {
+        #[arg(long, value_name = "REV")]
+        from: Option<String>,
+        #[arg(long, value_name = "REV")]
+        to: Option<String>,
+        #[arg(long)]
+        regulation: Option<String>,
+        #[arg(long = "in", value_name = "DIR")]
+        within: Vec<String>,
+    },
+    /// Remove REGULATION's declaration from each ITEM (or its AML entry).
+    Clear {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+        regulation: String,
+        #[arg(long)]
+        aml: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1160,6 +1295,13 @@ fn absolute(here: &Path, dirs: &[String]) -> Vec<String> {
 fn abs_file(here: &Path, file: &Path) -> String {
     let p = here.join(file);
     p.canonicalize().unwrap_or(p).display().to_string()
+}
+
+/// The day asked, else today (UTC): the CLI sends the day it was run.
+fn today_or(asked: &Option<String>) -> String {
+    asked
+        .clone()
+        .unwrap_or_else(|| ryuplm::day::today().as_str().to_owned())
 }
 
 fn on_off(s: &str) -> core::result::Result<bool, String> {
@@ -1587,6 +1729,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             make_buy,
             faults,
             source,
+            compliance,
             counts,
             sort,
             offset,
@@ -1601,6 +1744,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 make_buy: make_buy.clone(),
                 faults: faults.clone(),
                 source: source.clone(),
+                compliance: compliance.clone(),
                 counts: *counts,
                 sort: sort.clone(),
                 offset: *offset,
@@ -1807,6 +1951,14 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             remove,
             ledger,
             eco_required,
+            regulation,
+            title,
+            classes,
+            make_buy,
+            required,
+            evidence,
+            revising,
+            compliance_warn_days,
             expect,
         }) => {
             let declaration = declaration
@@ -1830,16 +1982,127 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         remove: *remove,
                         ledger: *ledger,
                         eco_required: *eco_required,
+                        regulation: regulation.clone(),
+                        regulation_title: title.clone(),
+                        regulation_classes: classes
+                            .clone()
+                            .map(|c| c.into_iter().filter(|x| !x.is_empty()).collect()),
+                        regulation_make_buy: make_buy.clone(),
+                        regulation_required: *required,
+                        regulation_evidence: *evidence,
+                        regulation_revising: *revising,
+                        compliance_warn_days: *compliance_warn_days,
                     },
                     expected_revision: exp(expect),
                 },
             )
         }
-        Command::Check { within, against } => (
+        Command::Compliance(ComplianceCmd::Declare {
+            items,
+            regulation,
+            status,
+            exemptions,
+            substances,
+            evidence,
+            as_of,
+            source,
+            notes,
+            aml,
+            expect,
+        }) => (
+            root()?,
+            Request::ComplianceDeclare {
+                items: items.clone(),
+                regulation: regulation.clone(),
+                declaration: ryuplm::complying::Declare {
+                    status: status.clone(),
+                    exemptions: exemptions.clone(),
+                    substances: substances.clone(),
+                    evidence: evidence.clone(),
+                    as_of: as_of.clone(),
+                    source: source.clone(),
+                    notes: notes.clone(),
+                },
+                aml: aml.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::Show {
+            item,
+            regulation,
+            rev,
+            as_of,
+            within,
+        }) => (
+            root()?,
+            Request::ComplianceShow {
+                item: item.clone(),
+                regulation: regulation.clone(),
+                rev: rev.clone(),
+                as_of: Some(today_or(as_of)),
+                within: absolute(here, within),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::List {
+            regulation,
+            status,
+            declared,
+            expiring,
+            fresh,
+            as_of,
+            limit,
+            within,
+        }) => (
+            root()?,
+            Request::ComplianceList {
+                regulation: regulation.clone(),
+                status: status.clone(),
+                declared: declared.clone(),
+                expiring: *expiring,
+                fresh: *fresh,
+                as_of: Some(today_or(as_of)),
+                limit: *limit,
+                within: absolute(here, within),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::Diff {
+            from,
+            to,
+            regulation,
+            within,
+        }) => (
+            root()?,
+            Request::ComplianceDiff {
+                from: from.clone(),
+                to: to.clone(),
+                regulation: regulation.clone(),
+                within: absolute(here, within),
+            },
+        ),
+        Command::Compliance(ComplianceCmd::Clear {
+            items,
+            regulation,
+            aml,
+            expect,
+        }) => (
+            root()?,
+            Request::ComplianceClear {
+                items: items.clone(),
+                regulation: regulation.clone(),
+                aml: aml.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Check {
+            within,
+            against,
+            as_of,
+        } => (
             root()?,
             Request::Check {
                 within: absolute(here, within),
                 against: against.clone(),
+                as_of: Some(today_or(as_of)),
             },
         ),
         Command::Release(ReleaseCmd::Propose {

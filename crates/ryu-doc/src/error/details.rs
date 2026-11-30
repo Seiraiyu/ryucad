@@ -720,6 +720,50 @@ details! {
         key("tip", Str, "The release branch's tip, which holds it."),
         key("deleted", Bool, "Whether it was deleted rather than changed."),
     ],
+    ComplianceRegulationUnknown => [
+        key("item", Str, "The item whose file declares it."),
+        key("regulation", Str, "The regulation named, which ryuplm.json doesn't declare."),
+    ],
+    ComplianceRegulationInUse => [
+        key("regulation", Str, "The regulation being removed."),
+        key("items", Arr, "The items whose declarations name it (the first 100)."),
+        key("count", Num, "How many items name it."),
+    ],
+    ComplianceConflict => [
+        key("item", Str, "The item whose own declaration is the claim."),
+        key("regulation", Str, "The regulation."),
+        key("own", Str, "The item's own status."),
+        key("rolled", Str, "Its status from its BOM, when it has lines."),
+        key("supplied", Str, "Its status from its AML, when it has entries."),
+        key("source", Str, "Always `compliance`: the check source."),
+    ],
+    ComplianceUndeclared => [
+        key("item", Str, "The item in scope with no known status."),
+        key("regulation", Str, "The required regulation."),
+        key("causes", Arr, "Why: each child or entry and its reason (`undeclared`, `unlinked`, `unresolved`, `unreadable`, `cycle`), the first 10."),
+        key("more", Num, "Causes beyond those listed."),
+        key("source", Str, "Always `compliance`: the check source."),
+    ],
+    ComplianceEvidenceExpired => [
+        key("item", Str, "The item whose declaration it is."),
+        key("regulation", Str, "The regulation."),
+        key("documents", Arr, "The evidence documents with their validity."),
+        key("as_of", Str, "The day judged."),
+        key("source", Str, "Always `compliance`: the check source."),
+    ],
+    ComplianceEvidenceExpiring => [
+        key("item", Str, "The item whose declaration it is."),
+        key("regulation", Str, "The regulation."),
+        key("documents", Arr, "The evidence documents with their validity."),
+        key("as_of", Str, "The day judged."),
+        key("until", Str, "The last day any of its evidence is valid."),
+        key("source", Str, "Always `compliance`: the check source."),
+    ],
+    ComplianceEvidenceMissing => [
+        key("item", Str, "The item whose declaration it is."),
+        key("regulation", Str, "The regulation, which asks for evidence."),
+        key("source", Str, "Always `compliance`: the check source."),
+    ],
 }
 
 /// Words written their own way in titles.
@@ -1220,6 +1264,13 @@ mod tests {
             Code::EcoRowUnknown,
             Code::EcoNumberDuplicate,
             Code::EcoImplementedChanged,
+            Code::ComplianceRegulationUnknown,
+            Code::ComplianceRegulationInUse,
+            Code::ComplianceConflict,
+            Code::ComplianceUndeclared,
+            Code::ComplianceEvidenceExpired,
+            Code::ComplianceEvidenceExpiring,
+            Code::ComplianceEvidenceMissing,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }
