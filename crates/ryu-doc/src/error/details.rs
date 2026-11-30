@@ -766,7 +766,6 @@ details! {
     ],
     CostCurrencyMissing => [
         key("item", Str, "The item whose cost names no currency."),
-        key("pointer", Str, "Where in its file: `/cost`."),
         key("items", Arr, "Removing the currency: the items relying on it (the first 100)."),
         key("count", Num, "Removing the currency: how many items rely on it."),
     ],

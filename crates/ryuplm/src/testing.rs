@@ -1090,7 +1090,7 @@ pub fn cost_tree(seed: &str) -> BTreeMap<String, Vec<u8>> {
             if lv + 1 < levels.len() {
                 let next = &levels[lv + 1];
                 it.bom = lines_to((0..10).map(|t| &next[(10 * j + t) % WIDTH]).collect());
-                if (lv * WIDTH + j) % 97 == 0 {
+                if (lv * WIDTH + j).is_multiple_of(97) {
                     it.cost = Some(Cost::new("40"));
                 }
             } else if j % 7 != 0 {
