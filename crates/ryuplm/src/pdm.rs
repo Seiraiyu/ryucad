@@ -341,8 +341,9 @@ pub(crate) mod tests {
     fn cost_never_revises_an_item() {
         let item = Item::new("A-1");
         let mut priced = item.clone();
-        priced.cost =
-            Some(crate::cost::Cost::from_json(&crate::cost::tests::quoted(), "/cost").unwrap());
+        priced.cost = Some(Box::new(
+            crate::cost::Cost::from_json(&crate::cost::tests::quoted(), "/cost").unwrap(),
+        ));
         assert_eq!(content_of(&priced), content_of(&item));
     }
 

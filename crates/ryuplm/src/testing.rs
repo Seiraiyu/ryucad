@@ -1025,7 +1025,7 @@ fn costs_with(
                 c.as_of = crate::day::Day::parse("2026-10-01");
                 c.source = Some(format!("Quote Q-{k}"));
             }
-            item.cost = Some(c);
+            item.cost = Some(Box::new(c));
         }
         for (i, l) in item.bom.iter_mut().enumerate() {
             if (k + i) % 6 == 0 {
@@ -1091,7 +1091,7 @@ pub fn cost_tree(seed: &str) -> BTreeMap<String, Vec<u8>> {
                 let next = &levels[lv + 1];
                 it.bom = lines_to((0..10).map(|t| &next[(10 * j + t) % WIDTH]).collect());
                 if (lv * WIDTH + j).is_multiple_of(97) {
-                    it.cost = Some(Cost::new("40"));
+                    it.cost = Some(Box::new(Cost::new("40")));
                 }
             } else if j % 7 != 0 {
                 let mut c = Cost::new(&format!("{}.{:02}", 1 + j % 9, j % 100));
@@ -1101,7 +1101,7 @@ pub fn cost_tree(seed: &str) -> BTreeMap<String, Vec<u8>> {
                 if j % 4 == 0 {
                     c.per = Some("100".into());
                 }
-                it.cost = Some(c);
+                it.cost = Some(Box::new(c));
             }
             f.insert(crate::ids::item_path(me), it.to_text().into_bytes());
         }
@@ -1142,7 +1142,7 @@ pub fn random_cost_dag(seed: u64, n: usize) -> BTreeMap<String, Vec<u8>> {
                 1 => Some("4".into()),
                 _ => Some("3".into()),
             };
-            item.cost = Some(c);
+            item.cost = Some(Box::new(c));
         }
         f.insert(crate::ids::item_path(id), item.to_text().into_bytes());
     }

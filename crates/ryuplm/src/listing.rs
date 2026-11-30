@@ -207,7 +207,7 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
                             .collect()
                     })
                     .unwrap_or_default(),
-                cost: i.cost.as_ref().map(crate::cost::Cost::to_json),
+                cost: i.cost.as_deref().map(crate::cost::Cost::to_json),
                 unit_cost: i.cost.as_ref().and_then(|c| {
                     let cur = c.currency_in(session.catalogue())?.to_owned();
                     let (u, r) = c.unit();

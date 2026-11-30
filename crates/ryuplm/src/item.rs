@@ -79,7 +79,7 @@ pub struct Item {
     /// Compliance declarations by regulation key (design 1028).
     pub compliance: BTreeMap<String, crate::compliance::Declaration>,
     /// The recorded cost (design 1028): item format 2 when present.
-    pub cost: Option<crate::cost::Cost>,
+    pub cost: Option<Box<crate::cost::Cost>>,
     pub links: Vec<Link>,
     pub bom: Vec<Line>,
     /// Documents named, sorted and without repeats (design 937).
@@ -298,7 +298,7 @@ impl Item {
             item.compliance = crate::compliance::read_map(&c, "/compliance")?;
         }
         if let Some(c) = o.take_opt("cost") {
-            item.cost = Some(crate::cost::Cost::from_json(&c, "/cost")?);
+            item.cost = Some(Box::new(crate::cost::Cost::from_json(&c, "/cost")?));
         }
         if let Some(l) = o.take_opt("links") {
             let list = l
@@ -477,7 +477,7 @@ pub(crate) mod tests {
         assert_eq!(Item::read(&id, item.to_text().as_bytes()).unwrap(), item);
         let mut bare = Item::new("A-1");
         assert_eq!(bare.to_json()["format"], 1);
-        bare.cost = Some(crate::cost::Cost::new("1"));
+        bare.cost = Some(Box::new(crate::cost::Cost::new("1")));
         assert_eq!(bare.to_json()["format"], 2);
         v["cost"]["currency"] = json!("dollars");
         assert_eq!(

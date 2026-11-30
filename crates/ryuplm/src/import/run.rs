@@ -229,7 +229,7 @@ pub fn current(item: &Item, t: &str) -> Option<Value> {
         "make_buy" => s(&item.make_buy),
         "class" => s(&item.class),
         "aml" => (!item.aml.is_empty()).then(|| Value::Array(item.aml.clone())),
-        "cost" => item.cost.as_ref().map(crate::cost::Cost::to_json),
+        "cost" => item.cost.as_deref().map(crate::cost::Cost::to_json),
         _ if t.starts_with("compliance.") => item
             .compliance
             .get(&t["compliance.".len()..])
@@ -366,7 +366,10 @@ fn set_partial(item: &mut Item, t: &str, b: Option<&Value>, n: Option<&Value>) -
     }
     if t == "cost" {
         item.cost = match o.contains_key("amount") {
-            true => Some(crate::cost::Cost::from_json(&Value::Object(o), "/cost")?),
+            true => Some(Box::new(crate::cost::Cost::from_json(
+                &Value::Object(o),
+                "/cost",
+            )?)),
             false => None,
         };
         return Ok(());

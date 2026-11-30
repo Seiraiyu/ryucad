@@ -78,7 +78,7 @@ fn put(
     let mut writes = Vec::new();
     for s in items {
         let (id, mut it) = current(session, s, if items.len() == 1 { expected } else { None })?;
-        it.cost = cost.clone();
+        it.cost = cost.clone().map(Box::new);
         writes.push((item_path(&id), Some(crate::items::text_of(&id, &it)?)));
         ids.push(id);
     }
@@ -383,7 +383,7 @@ impl<'w, 'a> Walk<'w, 'a> {
     fn recorded(&self, k: &Key) -> Option<(String, Cost)> {
         let cat = self.world.catalogue(&k.0)?;
         let c = cat.items.get(&k.1)?.cost.as_ref()?;
-        Some((c.currency_in(cat)?.to_owned(), c.clone()))
+        Some((c.currency_in(cat)?.to_owned(), (**c).clone()))
     }
 
     fn line_cost(&self, r: &Read) -> LineCost {
@@ -608,11 +608,11 @@ pub(crate) mod tests {
     use crate::rollup::World;
     use std::collections::BTreeMap;
 
-    fn cost(amount: &str, currency: Option<&str>, per: Option<&str>) -> Option<Cost> {
+    fn cost(amount: &str, currency: Option<&str>, per: Option<&str>) -> Option<Box<Cost>> {
         let mut c = Cost::new(amount);
         c.currency = currency.map(str::to_owned);
         c.per = per.map(str::to_owned);
-        Some(c)
+        Some(Box::new(c))
     }
 
     /// KIT (1) has 4 × SCREW (2, 12.50 USD per 100), 2 × SUB (3, no cost),
