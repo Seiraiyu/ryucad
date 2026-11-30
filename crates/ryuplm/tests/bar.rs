@@ -14,7 +14,9 @@
 //! where-used across 10 checkouts in 1 s. Design 1027's: 10,000 ECOs
 //! beside 100,000 items loaded by a cold daemon in 2.5 s; `eco list` in
 //! 100 ms warm; coverage of a change touching 1,000 controlled items in
-//! 2 s; `eco impact` of 100 items in 1 s. With
+//! 2 s; `eco impact` of 100 items in 1 s. Design 1063's: a change
+//! request's body of 65,536 characters and 1,000 references read and
+//! resolved against 100,000 items in 50 ms warm. With
 //! `RYUPLM_BARS=1` the bars are asserted as they are, else ten times
 //! looser (a shared CI runner is no measuring instrument). Run with
 //! `--nocapture` to see the times.
@@ -1268,4 +1270,57 @@ fn a_rolled_bom_of_ten_thousand_lines() {
         w["watching"], true,
         "the bar measures a watched session: {w}"
     );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: the bars time a release build"
+)]
+fn a_long_request_is_read() {
+    // Design 1063: a 65,536-character body with 1,000 references read and
+    // resolved against 100,000 items in 50 ms warm.
+    let cat = ryuplm::load::Catalogue::load(&ryuplm::testing::catalogue("bar", 100_000)).unwrap();
+    let max = ryuplm::request::MAX_REFS;
+    let mut body = String::from("### Items\n\n");
+    // The seeded catalogue repeats some numbers, and holds some as previous
+    // ones: a number is written only when it names one item.
+    let mut held: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for i in cat.items.values() {
+        *held.entry(i.number.as_str()).or_default() += 1;
+        for p in &i.previous_numbers {
+            *held.entry(p.as_str()).or_default() += 1;
+        }
+    }
+    for (k, (id, item)) in cat.items.iter().step_by(100).take(max).enumerate() {
+        // A third by reference, the rest by number.
+        if k % 3 == 0 || held[item.number.as_str()] > 1 {
+            body.push_str(&format!("item/{id}\n"));
+        } else {
+            body.push_str(&item.number);
+            body.push('\n');
+        }
+    }
+    body.push_str("\n### Priority\n\nHigh\n\n### Description\n\n");
+    while body.chars().count() < ryuplm::request::MAX_BODY {
+        body.push_str("The bracket cracks at the bend under load. ");
+    }
+    let body: String = body.chars().take(ryuplm::request::MAX_BODY).collect();
+    let read = || ryuplm::request::read(&body, true, &[&cat], &[]).unwrap();
+    let first = read();
+    let parts = first["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), max);
+    assert!(
+        parts.iter().all(|p| p.get("id").is_some()),
+        "every one resolves"
+    );
+    assert_eq!(first["truncated"], false);
+    let t = Instant::now();
+    let again = read();
+    within(
+        "a long request read",
+        t.elapsed(),
+        Duration::from_millis(50),
+    );
+    assert_eq!(first, again);
 }
