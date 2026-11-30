@@ -32,10 +32,24 @@ pub struct Row {
     pub label: Option<String>,
     pub errors: u32,
     pub warnings: u32,
+    /// Effective status per regulation, in key order (design 1028).
+    pub compliance: Vec<(String, String)>,
+    /// The recorded unit cost as shown: `0.125 USD`, `≈` before a rounded
+    /// one.
+    pub unit_cost: Option<String>,
 }
 
 fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
+}
+
+/// `{amount, currency, rounded?}` as a person reads it: `0.125 USD`, or
+/// `≈0.333333333333 EUR` when rounded.
+pub fn unit_cost(u: &Value) -> Option<String> {
+    let amount = u["amount"].as_str()?;
+    let currency = u["currency"].as_str()?;
+    let approx = if u["rounded"] == true { "≈" } else { "" };
+    Some(format!("{approx}{amount} {currency}"))
 }
 
 impl Row {
@@ -51,6 +65,13 @@ impl Row {
             label: text(&v["label"]),
             errors: v["errors"].as_u64().unwrap_or(0) as u32,
             warnings: v["warnings"].as_u64().unwrap_or(0) as u32,
+            compliance: v["compliance"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, s)| Some((k.clone(), s.as_str()?.to_owned())))
+                .collect(),
+            unit_cost: unit_cost(&v["unit_cost"]),
         })
     }
 
@@ -336,6 +357,29 @@ mod tests {
                    "source": "erp", "compliance": "rohs:compliant", "sort": "number", "offset": 0, "limit": 230})
         );
         assert!(ryuplm::proto::Request::from_rpc("item.list", Some(p)).is_ok());
+    }
+
+    #[test]
+    fn a_row_reads_its_compliance_and_unit_cost() {
+        let r = Row::read(
+            &json!({"id": "0000000000001", "number": "A-1", "unit": "each",
+            "state": "in_work", "errors": 0, "warnings": 0,
+            "compliance": {"reach": "unknown", "rohs": "compliant"},
+            "cost": {"amount": "1", "per": "3", "currency": "EUR"},
+            "unit_cost": {"amount": "0.333333333333", "currency": "EUR", "rounded": true}}),
+        )
+        .unwrap();
+        assert_eq!(
+            r.compliance,
+            [
+                ("reach".to_owned(), "unknown".to_owned()),
+                ("rohs".to_owned(), "compliant".to_owned())
+            ]
+        );
+        assert_eq!(r.unit_cost.as_deref(), Some("≈0.333333333333 EUR"));
+        let bare = Row::read(&json!({"id": "0000000000002", "number": "A-2"})).unwrap();
+        assert!(bare.compliance.is_empty());
+        assert_eq!(bare.unit_cost, None);
     }
 
     #[test]
