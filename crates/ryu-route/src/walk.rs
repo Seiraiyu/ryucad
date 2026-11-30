@@ -184,6 +184,57 @@ fn gathered<K: Clone + Ord>(
     }
 }
 
+/// The box round a ring.
+fn ring_box(ring: &[Point]) -> Rect {
+    let (mut lo, mut hi) = (ring[0], ring[0]);
+    for p in ring {
+        lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    Rect::new(lo, hi)
+}
+
+/// The two ways round `ring` (counterclockwise, simple) for `a→b`: from
+/// where the segment first enters it to where it last leaves, along the
+/// ring counterclockwise and then clockwise. `None` when the segment
+/// doesn't cross two different edges.
+pub(crate) fn detour(a: Point, b: Point, ring: &[Point]) -> Option<[Vec<Point>; 2]> {
+    let n = ring.len();
+    let bx = ring_box(ring);
+    let c = Point::new((bx.min.x + bx.max.x) / 2, (bx.min.y + bx.max.y) / 2);
+    let mut xs: Vec<(Frac, Point, usize)> = (0..n)
+        .filter_map(|i| cross(a, b, ring[i], ring[(i + 1) % n], c).map(|(t, p)| (t, p, i)))
+        .collect();
+    xs.sort_by(|x, y| (x.0.0 * y.0.1).cmp(&(y.0.0 * x.0.1)).then(x.2.cmp(&y.2)));
+    let (entry, exit) = (*xs.first()?, *xs.last()?);
+    if entry.2 == exit.2 {
+        return None;
+    }
+    // Counterclockwise: from the entry edge's far corner on to the exit
+    // edge's near corner; clockwise the other way.
+    let mut ccw = vec![entry.1];
+    let mut i = (entry.2 + 1) % n;
+    loop {
+        ccw.push(ring[i]);
+        if i == exit.2 {
+            break;
+        }
+        i = (i + 1) % n;
+    }
+    ccw.push(exit.1);
+    let mut cw = vec![entry.1];
+    let mut i = entry.2;
+    loop {
+        cw.push(ring[i]);
+        if i == (exit.2 + 1) % n {
+            break;
+        }
+        i = (i + n - 1) % n;
+    }
+    cw.push(exit.1);
+    Some([ccw, cw])
+}
+
 /// `pts` with every segment's obstacles walked round, or why not.
 #[allow(clippy::too_many_arguments)]
 pub fn walk<K: Clone + Ord>(
@@ -235,39 +286,9 @@ pub fn walk<K: Clone + Ord>(
         if inside(&ring, a) || inside(&ring, b) {
             return Err(Refusal::Blocked { by });
         }
-        let c = Point::new((ring[0].x + ring[4].x) / 2, (ring[0].y + ring[4].y) / 2);
-        let mut xs: Vec<((i128, i128), Point, usize)> = (0..8)
-            .filter_map(|i| cross(a, b, ring[i], ring[(i + 1) % 8], c).map(|(t, p)| (t, p, i)))
-            .collect();
-        xs.sort_by(|x, y| (x.0.0 * y.0.1).cmp(&(y.0.0 * x.0.1)).then(x.2.cmp(&y.2)));
-        let (Some(entry), Some(exit)) = (xs.first().copied(), xs.last().copied()) else {
+        let Some([ccw, cw]) = detour(a, b, &ring) else {
             return Err(Refusal::Blocked { by });
         };
-        if entry.2 == exit.2 {
-            return Err(Refusal::Blocked { by });
-        }
-        // Counterclockwise: from the entry edge's far corner on to the
-        // exit edge's near corner; clockwise the other way.
-        let mut ccw = vec![entry.1];
-        let mut i = (entry.2 + 1) % 8;
-        loop {
-            ccw.push(ring[i]);
-            if i == exit.2 {
-                break;
-            }
-            i = (i + 1) % 8;
-        }
-        ccw.push(exit.1);
-        let mut cw = vec![entry.1];
-        let mut i = entry.2;
-        loop {
-            cw.push(ring[i]);
-            if i == (exit.2 + 1) % 8 {
-                break;
-            }
-            i = (i + 7) % 8;
-        }
-        cw.push(exit.1);
         let (lc, lw) = (path_len(&ccw), path_len(&cw));
         if (lc - lw).abs() < 1.0 {
             return Err(Refusal::Ambiguous {
@@ -342,6 +363,28 @@ mod tests {
                 && rb.max.y >= p2.max.y,
             "pad 2 {p2:?} outside the hull's box {rb:?}"
         );
+    }
+
+    #[test]
+    fn a_detour_round_a_segments_hull_ends_where_the_segment_crosses_it() {
+        let ring = crate::hull::segment(
+            P::new(4_000_000, 200_000),
+            P::new(6_000_000, 200_000),
+            600_000,
+        );
+        let [ccw, cw] = detour(P::new(0, 0), P::new(10_000_000, 0), &ring).unwrap();
+        for side in [&ccw, &cw] {
+            assert_eq!(side.first(), ccw.first());
+            assert_eq!(side.last(), ccw.last());
+            assert!(
+                side[1..side.len() - 1].iter().all(|p| ring.contains(p)),
+                "{side:?}"
+            );
+        }
+        // The hull's centre lies above y = 0: ccw passes below, cw above.
+        assert!(ccw.iter().all(|p| p.y <= 0), "{ccw:?}");
+        assert!(cw.iter().any(|p| p.y > 200_000), "{cw:?}");
+        assert!(detour(P::new(0, 5_000_000), P::new(10_000_000, 5_000_000), &ring).is_none());
     }
 
     #[test]
