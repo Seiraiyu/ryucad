@@ -18,6 +18,8 @@ pub struct Session {
     pub pdm: Option<(String, ryupdm::history::Releases)>,
     /// The release branch as ECOs read it, by its tip's key.
     pub eco_history: Option<(String, std::sync::Arc<crate::eco_history::History>)>,
+    /// Implemented ECOs' approvals, by the refs' key (plan 4.B).
+    pub eco_approvals: Option<(String, std::sync::Arc<crate::eco_approvals::Judgements>)>,
     /// Set by [`Session::opened_now`]: the next refresh is skipped, since
     /// opening has just read every file (at 100,000 items a second scan
     /// costs as much as the answer).
@@ -321,6 +323,7 @@ impl Session {
             fresh,
             pdm: None,
             eco_history: None,
+            eco_approvals: None,
             just_opened: false,
             generation: 0,
             listing: None,

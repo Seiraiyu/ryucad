@@ -122,6 +122,13 @@ pub fn report(session: &mut Session, within: &[String], against: Option<&str>) -
         }
         crate::coverage::Found::None(_) => {}
     }
+    // ECO attestations (plan 4.B): nothing is read without an implemented
+    // ECO under rules. Outside Git there is no history to judge.
+    match crate::eco_approvals::findings(session) {
+        Ok(f) => faults.extend(f),
+        Err(e) if e.code == Code::NotAGitRepo => {}
+        Err(e) => return Err(e),
+    }
     let release = crate::release::findings(session)?;
     let errors = faults.iter().filter(|f| f.is_error()).count()
         + release.iter().filter(|f| f["severity"] == "error").count();
