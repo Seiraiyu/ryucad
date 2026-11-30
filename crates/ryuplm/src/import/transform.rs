@@ -281,10 +281,84 @@ pub fn apply_in(f: &Field, cell: &str, dates: Dates) -> Result<Option<String>, S
     }
 }
 
+/// The field's transforms with `split` (design 1028): `trim` and `regex`
+/// on the cell, then the cell split on the separator, each piece trimmed,
+/// empty pieces dropped, and the rest of the transforms (`values`,
+/// `case`, `unit`, `date`) on each piece. Without `split`, `apply_in`'s
+/// value alone. `Err` with why when a piece isn't a date its patterns
+/// read.
+pub fn apply_list(f: &Field, cell: &str, dates: Dates) -> Result<Vec<String>, String> {
+    let Some(sep) = &f.split else {
+        return Ok(apply_in(f, cell, dates)?.into_iter().collect());
+    };
+    let mut v = if f.trim {
+        cell.trim().to_owned()
+    } else {
+        cell.to_owned()
+    };
+    if let Some(re) = &f.regex {
+        match re.captures(&v) {
+            None => return Ok(Vec::new()),
+            Some(caps) => {
+                v = caps
+                    .get(1)
+                    .or_else(|| caps.get(0))
+                    .map(|m| m.as_str().to_owned())
+                    .unwrap_or_default();
+            }
+        }
+    }
+    let mut rest = f.clone();
+    rest.trim = false;
+    rest.regex = None;
+    rest.split = None;
+    let mut out = Vec::new();
+    for piece in v
+        .split(sep.as_str())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        if let Some(x) = apply_in(&rest, piece, dates)? {
+            out.push(x);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::import::mapping::Field;
+
+    #[test]
+    fn split_turns_a_cell_into_pieces() {
+        let d = Dates::S1900;
+        let mut f = Field::from("Ex");
+        f.split = Some(";".into());
+        assert_eq!(
+            apply_list(&f, " 7(a); ;7(c)-I ", d).unwrap(),
+            ["7(a)", "7(c)-I"]
+        );
+        f.values.insert("6c".into(), "6(c)".into());
+        assert_eq!(apply_list(&f, "6c;7(a)", d).unwrap(), ["6(c)", "7(a)"]);
+        f.regex = Some(regex_lite::Regex::new(r"Exemptions: (.*)").unwrap());
+        assert_eq!(
+            apply_list(&f, "Exemptions: 6c; 7(a)", d).unwrap(),
+            ["6(c)", "7(a)"]
+        );
+        assert!(apply_list(&f, "none here", d).unwrap().is_empty());
+        let plain = Field::from("X");
+        assert_eq!(apply_list(&plain, "a;b", d).unwrap(), ["a;b"]);
+        assert!(apply_list(&plain, "", d).unwrap().is_empty());
+        let mut dated = Field::from("D");
+        dated.split = Some("|".into());
+        dated.date = Some(vec![DatePattern::parse("DD/MM/YYYY").unwrap()]);
+        assert_eq!(
+            apply_list(&dated, "01/02/2026|03/04/2026", d).unwrap(),
+            ["2026-02-01", "2026-04-03"]
+        );
+        assert!(apply_list(&dated, "01/02/2026|soon", d).is_err());
+    }
 
     #[test]
     fn transforms_apply_in_order() {
