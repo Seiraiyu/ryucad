@@ -479,7 +479,6 @@ enum BomCmd {
         rev: Option<String>,
         #[arg(long)]
         depth: Option<usize>,
-        /// Also look for representations under this folder.
         /// Each line's unit and extended cost, and the sum per currency.
         #[arg(long)]
         cost: bool,
@@ -487,6 +486,7 @@ enum BomCmd {
         /// sum, at every depth (implies --cost).
         #[arg(long)]
         rolled: bool,
+        /// Also look for representations under this folder.
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
     },
