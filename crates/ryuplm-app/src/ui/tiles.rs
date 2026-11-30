@@ -1262,7 +1262,171 @@ fn changes(ui: &mut egui::Ui, w: &mut Window) {
         });
 }
 
-fn ecos_tab(_: &mut egui::Ui, _: &mut Window, _: Instant, _: &mut Option<String>) {}
+/// The ECOs tab's columns: title, the sort it takes, width.
+const ECO_COLUMNS: [(&str, Option<crate::core::ecos::Sort>, f32); 7] = [
+    ("Number", Some(crate::core::ecos::Sort::Number), 110.0),
+    ("Title", None, 260.0),
+    ("Priority", Some(crate::core::ecos::Sort::Priority), 80.0),
+    ("Type", None, 110.0),
+    ("State", Some(crate::core::ecos::Sort::State), 100.0),
+    ("Affected", None, 70.0),
+    ("Approval", None, 120.0),
+];
+const ECO_TYPE: usize = 3;
+const ECO_APPROVAL: usize = 6;
+
+/// An ECO row's columns. `typed`: some ECO has a type; `ruled`: some
+/// ECO has an approval. Without, that column has no width.
+fn eco_cols(r: &crate::core::ecos::EcoRow, typed: bool, ruled: bool) -> Vec<(f32, String)> {
+    let c = |k: usize| ECO_COLUMNS[k].2;
+    vec![
+        (c(0), r.number.clone()),
+        (c(1), r.title.clone()),
+        (c(2), r.priority.clone()),
+        (
+            if typed { c(ECO_TYPE) } else { 0.0 },
+            r.change_type.clone().unwrap_or_default().replace('_', " "),
+        ),
+        (c(4), r.state.clone()),
+        (c(5), r.affected.to_string()),
+        (
+            if ruled { c(ECO_APPROVAL) } else { 0.0 },
+            r.approval.clone().unwrap_or_default(),
+        ),
+    ]
+}
+
+/// An ECO row's accesskit name: number, title, priority, state and
+/// approval, those it has.
+fn eco_label(r: &crate::core::ecos::EcoRow) -> String {
+    [
+        r.number.clone(),
+        r.title.clone(),
+        r.priority.clone(),
+        r.state.clone(),
+        r.approval.clone().unwrap_or_default(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Every ECO (design 1027, The window), sortable by number, priority and
+/// state, filtered by the Navigator's group; choosing one opens it in the
+/// ECO tile.
+fn ecos_tab(ui: &mut egui::Ui, w: &mut Window, now: Instant, copy: &mut Option<String>) {
+    use crate::core::ecos::{Sort, shown_rows};
+    failed(ui, w.ecos.error.as_ref());
+    let all = w.ecos.value.clone().unwrap_or_default();
+    if all.is_empty() {
+        if w.ecos.value.is_some() {
+            command(
+                ui,
+                copy,
+                "No ECOs yet. An agent or the CLI writes one:",
+                "ryuplm eco create --title <TITLE> --next".into(),
+            );
+            if w.coverage.value.as_ref().is_some_and(|c| c.uncovered > 0) {
+                command(
+                    ui,
+                    copy,
+                    "Then lists every part this change leaves uncovered:",
+                    "ryuplm eco affect <ECO> --uncovered --stock use_as_is --wip use_as_is --field use_as_is --effectivity immediate".into(),
+                );
+            }
+        }
+        return;
+    }
+    if let Some(g) = w.eco_group.clone() {
+        ui.horizontal(|ui| {
+            ui.weak(format!("{g} ECOs only"));
+            if ui.small_button("All ECOs").clicked() {
+                w.eco_group = None;
+            }
+        });
+    }
+    let typed = all.iter().any(|r| r.change_type.is_some());
+    let ruled = all.iter().any(|r| r.approval.is_some());
+    let mut resort = None;
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        for (k, (title, sort, width)) in ECO_COLUMNS.into_iter().enumerate() {
+            if (k == ECO_TYPE && !typed) || (k == ECO_APPROVAL && !ruled) {
+                continue;
+            }
+            match sort {
+                Some(s) => {
+                    let on = w.eco_sort == s;
+                    let t = if on {
+                        format!("{title} ↓")
+                    } else {
+                        title.to_owned()
+                    };
+                    if ui
+                        .add_sized(
+                            [width - 6.0, ROW],
+                            egui::Button::new(t).selected(on).frame(false),
+                        )
+                        .on_hover_text(format!("Sort by {}", title.to_lowercase()))
+                        .clicked()
+                    {
+                        resort = Some(if on { Sort::Number } else { s });
+                    }
+                }
+                None => {
+                    ui.add_sized(
+                        [width - 6.0, ROW],
+                        egui::Label::new(egui::RichText::new(title).strong()),
+                    );
+                }
+            }
+        }
+    });
+    if let Some(s) = resort {
+        w.eco_sort = s;
+    }
+    let rows = shown_rows(&all, w.eco_group.as_deref(), w.eco_sort);
+    let bg = ui.visuals().panel_fill;
+    let mut picked = None;
+    let mut hover = None;
+    egui::ScrollArea::vertical()
+        .id_salt("ecos")
+        .auto_shrink([false, false])
+        .show_rows(ui, ROW, rows.len(), |ui, range| {
+            for r in &rows[range] {
+                let m = crate::core::marks::mark_eco(&r.id, &marking(w, now, bg));
+                let selected = w.eco.as_deref() == Some(r.id.as_str());
+                let resp = row(
+                    ui,
+                    &eco_cols(r, typed, ruled),
+                    &eco_label(r),
+                    selected,
+                    m.as_ref(),
+                );
+                // The title and approval the cells clip, whole.
+                let more = [r.title.clone(), r.approval.clone().unwrap_or_default()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let resp = resp.on_hover_text(more);
+                if resp.clicked() {
+                    picked = Some((r.clone(), ui.input(|i| i.modifiers.command)));
+                }
+                if resp.hovered() {
+                    hover = Some(r.reference());
+                }
+            }
+        });
+    if hover.is_some() {
+        w.hover = hover;
+    }
+    if let Some((r, add)) = picked {
+        w.pick(Some(r.reference()), add);
+        w.open_eco(Some(r.id));
+    }
+}
 
 fn eco(_: &mut egui::Ui, _: &mut Window, _: &mut Option<String>) {}
 
@@ -1599,5 +1763,28 @@ mod tests {
         assert_eq!(home("eco"), Home::Right);
         assert_eq!(SPEC.title("ecos"), Some("ECOs"));
         assert_eq!(SPEC.title("eco"), Some("ECO"));
+    }
+    #[test]
+    fn eco_columns_are_drawn_only_when_they_say_something() {
+        let r = crate::core::ecos::EcoRow {
+            id: "e000000000001".into(),
+            number: "ECO-00001".into(),
+            title: "A very long title that the cell clips".into(),
+            priority: "high".into(),
+            change_type: Some("cost_reduction".into()),
+            state: "open".into(),
+            affected: 2,
+            approval: Some("needs approval".into()),
+        };
+        let w =
+            |typed, ruled| -> Vec<f32> { eco_cols(&r, typed, ruled).iter().map(|c| c.0).collect() };
+        assert_eq!(w(false, false)[ECO_TYPE], 0.0);
+        assert_eq!(w(false, false)[ECO_APPROVAL], 0.0);
+        assert!(w(true, true)[ECO_TYPE] > 0.0 && w(true, true)[ECO_APPROVAL] > 0.0);
+        assert_eq!(eco_cols(&r, true, true)[ECO_TYPE].1, "cost reduction");
+        assert_eq!(
+            eco_label(&r),
+            "ECO-00001 A very long title that the cell clips high open needs approval"
+        );
     }
 }
