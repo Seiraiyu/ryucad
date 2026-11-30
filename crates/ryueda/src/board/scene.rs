@@ -40,22 +40,68 @@ pub struct Owner {
 }
 
 /// Flattened polygons by shape, so a shape seen before isn't flattened
-/// again (the session keeps one per board).
+/// again (the session keeps one per board), and each owner as last
+/// built, so one that draws the very same flattened shapes isn't
+/// gathered and hashed again.
 #[derive(Default)]
 pub struct Flattened {
-    pub by: HashMap<Shape, Arc<Vec<Polygon>>>,
+    /// By [`key`]: the shapes of that key and their polygons. Each
+    /// shape's `Arc` is its own, so one is found again by pointer.
+    by: HashMap<u64, Vec<(Shape, Flat)>>,
+    built: HashMap<String, (Drawn, Owner)>,
+}
+
+/// A shape's polygons, flattened.
+type Flat = Arc<Vec<Polygon>>;
+
+/// What an owner was built from: its net, and each layer's flattened
+/// shapes in drawing order. The `Arc`s are held, so a pointer compared
+/// is never one reused by another shape.
+type Drawn = (Option<String>, Vec<(String, Vec<Arc<Vec<Polygon>>>)>);
+
+/// Whether `a` holds the very same flattened shapes as `b`, in order.
+fn same(a: &Drawn, b: &Drawn) -> bool {
+    a.0 == b.0
+        && a.1.len() == b.1.len()
+        && a.1.iter().zip(&b.1).all(|((la, xa), (lb, xb))| {
+            la == lb && xa.len() == xb.len() && xa.iter().zip(xb).all(|(x, y)| Arc::ptr_eq(x, y))
+        })
 }
 
 impl Flattened {
     /// `s` flattened within [`BOUND`] and merged into simple polygons.
     pub fn get(&mut self, s: &Shape) -> Arc<Vec<Polygon>> {
-        if let Some(p) = self.by.get(s) {
+        let k = key(s);
+        if let Some(p) = self.find(k, s) {
             return p.clone();
         }
         let p = flatten(s);
-        self.by.insert(s.clone(), p.clone());
+        self.by.entry(k).or_default().push((s.clone(), p.clone()));
         p
     }
+
+    /// How many shapes are kept.
+    pub fn shapes(&self) -> usize {
+        self.by.values().map(Vec::len).sum()
+    }
+
+    /// `s`'s polygons, `k` being its [`key`].
+    fn find(&self, k: u64, s: &Shape) -> Option<&Arc<Vec<Polygon>>> {
+        self.by
+            .get(&k)?
+            .iter()
+            .find(|(x, _)| x == s)
+            .map(|(_, p)| p)
+    }
+}
+
+/// A shape's key in [`Flattened`]: a fixed SipHash, worked out once per
+/// shape drawn (in parallel), not once per look-up.
+fn key(s: &Shape) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }
 
 /// `s` flattened within [`BOUND`] and merged into simple polygons.
@@ -81,7 +127,7 @@ pub fn kind_of(reference: &str) -> &'static str {
     }
 }
 
-type Gathered = BTreeMap<String, (Option<String>, BTreeMap<String, Vec<Polygon>>)>;
+type Gathered<'a> = BTreeMap<&'a str, (Option<&'a str>, BTreeMap<&'a str, Vec<Arc<Vec<Polygon>>>>)>;
 
 /// One shape an owner draws on a layer.
 struct Put<'a> {
@@ -97,41 +143,122 @@ pub fn owners(s: &BoardShapes, f: &mut Flattened) -> Vec<Owner> {
 }
 
 /// [`owners`], each shape's polygons taken from `from` when it has them,
-/// else flattened (in parallel) and put there; every shape the owners
-/// draw is put in `used` too, so a caller keeping only `used` keeps
-/// only this board's shapes.
+/// else flattened (in parallel); every shape the owners draw is moved to
+/// `used`, as is every owner built, so a caller keeping only `used`
+/// keeps only this board's. An owner drawing the very same flattened
+/// shapes as `from`'s is taken as built.
 pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) -> Vec<Owner> {
+    let stage = crate::profile::stage("scene.puts");
     let nets = super::scene_nets(s);
     let puts = puts(s, &nets);
+    drop(stage);
+    let stage = crate::profile::stage("scene.flatten");
+    let keys: Vec<u64> = puts.par_iter().map(|p| key(&p.shape)).collect();
+    let found: Vec<Option<Arc<Vec<Polygon>>>> = puts
+        .par_iter()
+        .zip(&keys)
+        .map(|(p, &k)| from.find(k, &p.shape).cloned())
+        .collect();
     // The shapes `from` lacks, each once, in the order first drawn: each
     // one's polygons depend only on the shape, so the thread count can't
     // move them.
-    let mut seen: HashSet<&Shape> = HashSet::new();
-    let missing: Vec<&Shape> = puts
-        .iter()
-        .map(|p| p.shape.as_ref())
-        .filter(|sh| !from.by.contains_key(*sh) && seen.insert(*sh))
+    let mut firsts: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut missing: Vec<usize> = Vec::new();
+    for (i, f) in found.iter().enumerate() {
+        if f.is_none() {
+            let e = firsts.entry(keys[i]).or_default();
+            if !e.iter().any(|&j| puts[j].shape == puts[i].shape) {
+                e.push(i);
+                missing.push(i);
+            }
+        }
+    }
+    let flat: Vec<Arc<Vec<Polygon>>> = missing
+        .par_iter()
+        .map(|&i| flatten(&puts[i].shape))
         .collect();
-    let flat: Vec<Arc<Vec<Polygon>>> = missing.par_iter().map(|sh| flatten(sh)).collect();
-    for (sh, p) in missing.into_iter().zip(flat) {
-        from.by.insert(sh.clone(), p);
+    for (&i, p) in missing.iter().zip(flat) {
+        from.by
+            .entry(keys[i])
+            .or_default()
+            .push((puts[i].shape.as_ref().clone(), p));
+    }
+    let polys: Vec<Arc<Vec<Polygon>>> = found
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            f.unwrap_or_else(|| {
+                from.find(keys[i], &puts[i].shape)
+                    .expect("flattened above")
+                    .clone()
+            })
+        })
+        .collect();
+    drop(stage);
+    let stage = crate::profile::stage("scene.gather");
+    // Each shape drawn moved to `used`, found by its pointer.
+    let mut moved: HashSet<*const Vec<Polygon>> = HashSet::new();
+    for (i, p) in polys.iter().enumerate() {
+        if moved.insert(Arc::as_ptr(p)) {
+            let bucket = from.by.get_mut(&keys[i]).expect("kept");
+            let at = bucket
+                .iter()
+                .position(|(_, x)| Arc::ptr_eq(x, p))
+                .expect("kept");
+            let e = bucket.swap_remove(at);
+            used.by.entry(keys[i]).or_default().push(e);
+        }
     }
     let mut by: Gathered = BTreeMap::new();
-    for p in &puts {
-        let polys = &from.by[p.shape.as_ref()];
-        if !used.by.contains_key(p.shape.as_ref()) {
-            used.by.insert(p.shape.as_ref().clone(), polys.clone());
-        }
-        let e = by.entry(strip_sub(&p.owner).to_string()).or_default();
+    for (p, polys) in puts.iter().zip(polys) {
+        let e = by.entry(strip_sub(&p.owner)).or_default();
         if e.0.is_none() {
-            e.0 = p.net.map(str::to_string);
+            e.0 = p.net;
         }
-        e.1.entry(p.layer.clone().into_owned())
-            .or_default()
-            .extend(polys.iter().cloned());
+        e.1.entry(p.layer.as_ref()).or_default().push(polys);
     }
-    by.into_iter()
-        .map(|(reference, (net, layers))| owner(reference, net, layers))
+    drop(stage);
+    let stage = crate::profile::stage("scene.drawn");
+    let drawn: Vec<(&str, Drawn)> = by
+        .into_iter()
+        .map(|(r, (net, layers))| {
+            let layers = layers
+                .into_iter()
+                .map(|(l, x)| (l.to_string(), x))
+                .collect();
+            (r, (net.map(str::to_string), layers))
+        })
+        .collect();
+    drop(stage);
+    let stage = crate::profile::stage("scene.hash");
+    let built = &from.built;
+    let out: Vec<(Drawn, Owner)> = drawn
+        .into_par_iter()
+        .map(|(r, d)| match built.get(r) {
+            Some((was, o)) if same(was, &d) => (d, o.clone()),
+            _ => {
+                let layers =
+                    d.1.iter()
+                        .map(|(l, x)| {
+                            (
+                                l.clone(),
+                                x.iter().flat_map(|p| p.iter().cloned()).collect(),
+                            )
+                        })
+                        .collect();
+                let o = owner(r.to_string(), d.0.clone(), layers);
+                (d, o)
+            }
+        })
+        .collect();
+    from.built.clear();
+    drop(stage);
+    let _stage = crate::profile::stage("scene.keep");
+    out.into_iter()
+        .map(|(d, o)| {
+            used.built.insert(o.reference.clone(), (d, o.clone()));
+            o
+        })
         .collect()
 }
 
@@ -142,23 +269,27 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
     let names = super::stackup::names(n);
     // Each pad's copper and mask, by its part's owner: the part's own
     // entries of them are the pad's to draw.
-    let mut of_pads: HashSet<(&str, &str, &Shape)> = HashSet::new();
+    // By part and layer, so no shape is hashed: a part has few pads.
+    let mut of_pads: HashMap<(&str, &str), Vec<&Shape>> = HashMap::new();
     for pad in &s.pads {
         let part = pad.reference.rsplit_once('/').map_or("", |(a, _)| a);
         for (l, name) in names.iter().enumerate() {
             if pad.on(l, n) {
-                of_pads.insert((part, name, &pad.copper));
+                of_pads.entry((part, name)).or_default().push(&pad.copper);
             }
         }
         for (m, l) in pad.mask.iter().zip(["mask.top", "mask.bottom"]) {
             if let Some(m) = m {
-                of_pads.insert((part, l, m));
+                of_pads.entry((part, l)).or_default().push(m);
             }
         }
     }
     for (layer, list) in &s.layers {
         for (owner, shape) in list {
-            if of_pads.contains(&(owner.as_str(), layer.as_str(), shape)) {
+            if of_pads
+                .get(&(owner.as_str(), layer.as_str()))
+                .is_some_and(|x| x.contains(&shape))
+            {
                 continue;
             }
             out.push(Put {
@@ -289,9 +420,13 @@ pub fn answer(
     board: &crate::id::Id,
     ask: &Ask,
 ) -> crate::error::Result<Value> {
-    let check = session.board_check(board)?;
+    let check = {
+        let _s = crate::profile::stage("scene.check");
+        session.board_check(board)?
+    };
     let owners = session.board_scene_owners(board)?;
     let revision = session.project().boards[board].revision.clone();
+    let _s = crate::profile::stage("scene.assemble");
     Ok(assemble(board, &check, &owners, ask, revision))
 }
 
@@ -311,7 +446,7 @@ pub(crate) fn assemble(
         .filter(|o| o.layers.keys().any(|l| keep(l)))
         .collect();
     let sent: Vec<Value> = kept
-        .iter()
+        .par_iter()
         .map(|o| {
             if have.contains(o.hash.as_str()) {
                 return json!({"ref": o.reference, "hash": o.hash});

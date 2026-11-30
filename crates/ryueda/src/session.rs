@@ -332,7 +332,7 @@ impl Session {
         self.flattened
             .iter()
             .find(|(b, _)| b == board)
-            .map_or(0, |(_, f)| f.by.len())
+            .map_or(0, |(_, f)| f.shapes())
     }
 
     /// [`Session::at`], with the key it is kept by.

@@ -1265,3 +1265,181 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     }
     ryueda(&["daemon", "stop"]);
 }
+
+/// One JSON-RPC connection to the daemon `warm` started in `run` (its
+/// only socket), as ryueda-app's window holds one: a scene's `have` of
+/// tens of thousands of hashes is too long for a command line.
+#[cfg(unix)]
+struct Rpc {
+    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    writer: std::os::unix::net::UnixStream,
+    next: u64,
+}
+
+#[cfg(unix)]
+impl Rpc {
+    fn open(run: &Path) -> Rpc {
+        let sock = std::fs::read_dir(run)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "sock"))
+            .expect("the daemon's socket");
+        let writer = std::os::unix::net::UnixStream::connect(sock).unwrap();
+        let reader = std::io::BufReader::new(writer.try_clone().unwrap());
+        let mut rpc = Rpc {
+            reader,
+            writer,
+            next: 1,
+        };
+        rpc.request("session.hello", serde_json::json!({"kind": "agent"}));
+        rpc
+    }
+
+    /// `method` with `params`, its result; it must succeed.
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::{BufRead, Write};
+        let id = self.next;
+        self.next += 1;
+        let line =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.writer, "{line}").unwrap();
+        self.writer.flush().unwrap();
+        loop {
+            let mut got = String::new();
+            assert!(
+                self.reader.read_line(&mut got).unwrap() > 0,
+                "the daemon hung up"
+            );
+            let v: serde_json::Value = serde_json::from_str(&got).unwrap();
+            if v["id"] == id {
+                assert!(v.get("error").is_none(), "{method}: {v}");
+                return v["result"].clone();
+            }
+        }
+    }
+}
+
+/// Design 1035's scene bar (ryueda 14.A): the buck's board scene, every
+/// layer, through a warm daemon in 50 ms, worst of five after a first.
+/// The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_scene_through_a_warm_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let first = ryueda(&["board", "scene", "buck"]);
+    let owners = first["owners"].as_array().unwrap().len();
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&["board", "scene", "buck"]);
+        worst = worst.max(t.elapsed());
+        assert_eq!(v["owners"].as_array().unwrap().len(), owners);
+    }
+    println!("the buck's scene ({owners} owners) through a warm daemon: worst {worst:?}");
+    ryueda(&["daemon", "stop"]);
+    assert!(worst <= bar(Duration::from_millis(50)), "{worst:?}");
+}
+
+/// Design 1035's scale bars (ryueda 14.A) on `Spec::scale()`, through a
+/// warm daemon that has checked the board: its scene from nothing
+/// flattened in 2 s, and after a top track write (as 7.E's bar writes
+/// one), the scene again with every hash the window held in 150 ms. The
+/// scenes go over one connection, as the window's do.
+#[test]
+#[cfg(unix)]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_scene_cold_and_after_a_write() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut rpc = Rpc::open(&run);
+    let t = Instant::now();
+    let sc = rpc.request("board.scene", json!({"board": "main"}));
+    let cold = t.elapsed();
+    let have: Vec<serde_json::Value> = sc["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["hash"].clone())
+        .collect();
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let p1 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1).as_str() && x["number"] == "2")
+        .cloned()
+        .unwrap();
+    let net = p1["net"].as_str().unwrap().to_owned();
+    let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    ryueda(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        &net,
+        "--layer",
+        "top",
+        "--path",
+        &format!("{},{}", mm(x), mm(y + 100_000)),
+        &format!("{},{}", mm(x + 300_000), mm(y + 100_000)),
+        "--id",
+        "x0",
+    ]);
+    let t = Instant::now();
+    let again = rpc.request("board.scene", json!({"board": "main", "have": have}));
+    let after = t.elapsed();
+    let sent = again["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o.get("layers").is_some())
+        .count();
+    println!(
+        "scale board's scene: {} owners, {} bytes, from nothing in {cold:?}; after a top track write, {sent} owners sent again in {after:?}",
+        have.len(),
+        sc.to_string().len()
+    );
+    assert!(
+        sent > 0 && sent < have.len() / 10,
+        "{sent} of {}",
+        have.len()
+    );
+    drop(rpc);
+    ryueda(&["daemon", "stop"]);
+    assert!(cold <= bar(Duration::from_secs(2)), "{cold:?}");
+    assert!(after <= bar(Duration::from_millis(150)), "{after:?}");
+}
