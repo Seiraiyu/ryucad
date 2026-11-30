@@ -454,6 +454,13 @@ class Code(str, Enum):
     ECO_ROW_UNKNOWN = "eco_row_unknown"
     ECO_NUMBER_DUPLICATE = "eco_number_duplicate"
     ECO_IMPLEMENTED_CHANGED = "eco_implemented_changed"
+    ECO_UNAPPROVED = "eco_unapproved"
+    ECO_ATTESTATION_INVALID = "eco_attestation_invalid"
+    ECO_ATTESTATION_MISSING = "eco_attestation_missing"
+    ECO_ATTESTATION_REVOKED = "eco_attestation_revoked"
+    ECO_ATTESTATION_UNKNOWN = "eco_attestation_unknown"
+    REVIEW_ECO_NOT_AUTHOR = "review_eco_not_author"
+    REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
 
 
 #: Each code's exit class.
@@ -901,4 +908,11 @@ EXIT: dict[Code, int] = {
     Code.ECO_ROW_UNKNOWN: 1,
     Code.ECO_NUMBER_DUPLICATE: 1,
     Code.ECO_IMPLEMENTED_CHANGED: 1,
+    Code.ECO_UNAPPROVED: 1,
+    Code.ECO_ATTESTATION_INVALID: 1,
+    Code.ECO_ATTESTATION_MISSING: 1,
+    Code.ECO_ATTESTATION_REVOKED: 1,
+    Code.ECO_ATTESTATION_UNKNOWN: 1,
+    Code.REVIEW_ECO_NOT_AUTHOR: 1,
+    Code.REVIEW_SELF_NOT_ALLOWED: 1,
 }
