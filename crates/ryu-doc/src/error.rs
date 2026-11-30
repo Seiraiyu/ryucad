@@ -1317,6 +1317,29 @@ pub enum Code {
     /// `--next` and imports fall back to the local next number with this
     /// as a warning; `ryuplm number` fails with it.
     LedgerUnavailable,
+    /// No ECO with the ID or number asked for (ryuplm 4, design 1027).
+    EcoNotFound,
+    /// ryuplm check finding: a change to a part with an official release
+    /// at the base that no ECO in the change covers. An error when the
+    /// base's `ryupdm.json` has `eco.required`; `details.changes` says what
+    /// changed (`file`, `bom`, `release`, `obsolete`, `deleted`).
+    EcoUncovered,
+    /// An ECO lists an item or document this catalogue hasn't (an error).
+    EcoAffectedMissing,
+    /// ryuplm check finding (a warning): an ECO in the change lists a part
+    /// with no controlled change and no release proposed in it.
+    EcoAffectedUnchanged,
+    /// An ECO's item entry without its three dispositions or its
+    /// effectivity (an error).
+    EcoDispositionMissing,
+    /// ryuplm check finding (a warning): an ECO's row override names a BOM
+    /// row the item's diff from the base doesn't have.
+    EcoRowUnknown,
+    /// Two ECO files with one number (an error).
+    EcoNumberDuplicate,
+    /// An ECO on the release branch changed or deleted: implemented ECOs
+    /// don't change; a later ECO supersedes one.
+    EcoImplementedChanged,
     /// An item or AML entry declares compliance with a regulation the
     /// catalogue's ryuplm.json doesn't declare (ryuplm 7, design 1028).
     ComplianceRegulationUnknown,
@@ -1782,6 +1805,14 @@ impl Code {
         Code::ItemHistoryLabelForeign,
         Code::PartNumberTaken,
         Code::LedgerUnavailable,
+        Code::EcoNotFound,
+        Code::EcoUncovered,
+        Code::EcoAffectedMissing,
+        Code::EcoAffectedUnchanged,
+        Code::EcoDispositionMissing,
+        Code::EcoRowUnknown,
+        Code::EcoNumberDuplicate,
+        Code::EcoImplementedChanged,
         Code::ComplianceRegulationUnknown,
         Code::ComplianceRegulationInUse,
         Code::ComplianceConflict,
@@ -1903,7 +1934,6 @@ mod tests {
         assert_eq!(json!(Code::LedgerUnavailable), json!("ledger_unavailable"));
         assert_eq!(Code::PartNumberTaken.exit_code(), 1);
         assert_eq!(Code::LedgerUnavailable.exit_code(), 4);
-        // Side by side in declaration order (compliance's codes follow).
         let at = Code::ALL
             .iter()
             .position(|c| *c == Code::PartNumberTaken)
@@ -1924,6 +1954,25 @@ mod tests {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), exit);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        }
+    }
+
+    #[test]
+    fn eco_codes() {
+        for (c, s) in [
+            (Code::EcoNotFound, "eco_not_found"),
+            (Code::EcoUncovered, "eco_uncovered"),
+            (Code::EcoAffectedMissing, "eco_affected_missing"),
+            (Code::EcoAffectedUnchanged, "eco_affected_unchanged"),
+            (Code::EcoDispositionMissing, "eco_disposition_missing"),
+            (Code::EcoRowUnknown, "eco_row_unknown"),
+            (Code::EcoNumberDuplicate, "eco_number_duplicate"),
+            (Code::EcoImplementedChanged, "eco_implemented_changed"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(crate::error::details::keys(c).is_some(), "{c:?} declared");
         }
     }
 

@@ -12,6 +12,10 @@ mod breakout;
 mod breakout_board;
 #[path = "support/buck.rs"]
 mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
 #[path = "support/ethernet.rs"]
@@ -522,6 +526,128 @@ fn four_layers(golden: &mut Golden, at: &Path) {
     golden.json("board.four.islands", &islands);
     for (name, hash) in exported {
         golden.got.insert(format!("board.four.export.{name}"), hash);
+    }
+}
+
+/// The buck on four layers (ryueda 7.G), as agent round 7.G laid it out
+/// (`support/buck_board.rs`): its pads, pours as filled, rules as
+/// resolved, renders (top, bottom, the `in1` plane), DRC (clean), copper
+/// and every exported file, alike on one thread and eight.
+fn buck_board(golden: &mut Golden, at: &Path) {
+    type Got = (
+        Value,
+        Value,
+        Value,
+        BTreeMap<String, String>,
+        Value,
+        Value,
+        Value,
+        BTreeMap<String, String>,
+    );
+    let id = buck_board::BOARD;
+    let mut first: Option<Got> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in buck_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+                o.remove("schema");
+            }
+            v
+        };
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        assert_eq!(show["unplaced"], 0, "{show}");
+        let pours =
+            strip(ryueda(&board, threads, &["board", "show", id, "--pours"]))["pours"].clone();
+        let rules = strip(ryueda(&board, threads, &["board", "rules", "show", id]));
+        let mut renders = BTreeMap::new();
+        for (name, extra) in [
+            ("top.png", &[][..]),
+            ("bottom.svg", &["--side", "bottom"][..]),
+            (
+                "in1.svg",
+                &["--layer", "copper.in1", "--layer", "outline"][..],
+            ),
+        ] {
+            let mut args = vec!["board", "render", id, "--out", name];
+            args.extend_from_slice(extra);
+            ryueda(&board, threads, &args);
+            renders.insert(
+                name.to_owned(),
+                blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned(),
+            );
+        }
+        let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
+        let mut exported = BTreeMap::new();
+        for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            exported.insert(
+                name.clone(),
+                export_hash(&name, &std::fs::read(e.path()).unwrap()),
+            );
+        }
+        let p = ryueda::project::Project::load(&board).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let c = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| ryueda::board::drc::check(&p, &p.boards[&bid]).unwrap());
+        let layout = serde_json::json!({
+            "items": c.conn.built.layout.items.iter().map(|(k, it)| serde_json::json!([c.conn.built.reference(k), it.layer, it.net])).collect::<Vec<_>>(),
+            "holes": c.conn.built.layout.holes.iter().map(|(k, h)| serde_json::json!([c.conn.built.reference(k), h.plated])).collect::<Vec<_>>(),
+        });
+        let islands: Vec<Vec<String>> = c
+            .conn
+            .copper
+            .islands()
+            .iter()
+            .map(|i| i.items.iter().map(|k| c.conn.built.reference(k)).collect())
+            .collect();
+        let got = (
+            show,
+            pours,
+            rules,
+            renders,
+            drc,
+            layout,
+            serde_json::json!(islands),
+            exported,
+        );
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (show, pours, rules, renders, drc, layout, islands, exported) = first.unwrap();
+    golden.json("board.buck.show", &show);
+    golden.json("board.buck.pours", &pours);
+    golden.json("board.buck.rules", &rules);
+    for (name, hash) in renders {
+        golden.got.insert(format!("board.buck.{name}"), hash);
+    }
+    golden.json("board.buck.drc", &drc);
+    golden.json("board.buck.layout", &layout);
+    golden.json("board.buck.islands", &islands);
+    for (name, hash) in exported {
+        golden.got.insert(format!("board.buck.export.{name}"), hash);
     }
 }
 
@@ -1149,6 +1275,7 @@ fn netlists_and_erc_are_bit_exact() {
     golden.json("symbols.lint", &one);
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
+    buck_board(&mut golden, &dir.path().join("buck"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));

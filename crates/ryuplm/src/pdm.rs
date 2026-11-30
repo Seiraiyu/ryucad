@@ -15,11 +15,12 @@ use ryupdm::{PDM_CONFIG, RELEASES};
 use serde_json::Value;
 
 pub const ROOT_FILES: [&str; 3] = [MANIFEST, PDM_CONFIG, ".gitattributes"];
-pub const FOLDERS: [&str; 4] = [
+pub const FOLDERS: [&str; 5] = [
     ITEMS,
     crate::ids::DOCUMENTS,
     RELEASES,
     crate::import::IMPORTS,
+    crate::ids::CHANGES,
 ];
 
 impl ryu_git::Layout for Plm {
@@ -36,6 +37,7 @@ impl ryu_git::Layout for Plm {
                 .strip_prefix("releases/")
                 .is_some_and(|f| f.matches('/').count() == 1)
             || crate::import::name_of(rel).is_some()
+            || crate::ids::eco_of(rel).is_some()
     }
 }
 
@@ -169,7 +171,10 @@ pub fn document_content(d: &crate::document::Document) -> String {
 }
 
 impl Product for Plm {
-    const PART_FOLDERS: &'static [&'static str] = &[ITEMS, crate::ids::DOCUMENTS];
+    /// ECOs (`changes/`) aren't parts, but a revision's files hold them:
+    /// coverage, `check --against` and diffs read a base's ECOs.
+    const PART_FOLDERS: &'static [&'static str] =
+        &[ITEMS, crate::ids::DOCUMENTS, crate::ids::CHANGES];
 
     fn parts(src: &dyn Source) -> Result<Vec<(Id, PartKind)>> {
         let mut out = Vec::new();

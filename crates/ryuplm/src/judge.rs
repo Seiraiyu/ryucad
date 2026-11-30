@@ -57,9 +57,11 @@ pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
     out.extend(crate::links::judge(cat).into_iter().map(err));
     out.extend(crate::bom::judge(cat).into_iter().map(err));
     out.extend(crate::documents::judge(src, cat));
+    out.extend(crate::ecos::judge(src, cat));
     if let Some(c) = &config {
         out.extend(properties(src, cat, c).into_iter().map(err));
         out.extend(numbers(src, cat, c, cx));
+        out.extend(crate::numbers::eco_unschemed(cat, c).into_iter().map(warn));
         out.extend(
             crate::import::history::foreign(src, cat, c)
                 .into_iter()

@@ -462,7 +462,13 @@ pub fn plan_with(
     let mut work: BTreeMap<Id, Item> = BTreeMap::new();
     let mut t = Tally::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut taken: BTreeSet<String> = cat.items.keys().map(|i| i.as_str().to_owned()).collect();
+    let mut taken: BTreeSet<String> = cat
+        .items
+        .keys()
+        .chain(cat.documents.keys())
+        .chain(cat.ecos.keys())
+        .map(|i| i.as_str().to_owned())
+        .collect();
     let mut seqs: BTreeMap<String, (ryupdm::config::Template, u64, u64, usize)> = BTreeMap::new();
     for r in rows {
         let key = &r.record.key;

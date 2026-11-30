@@ -2,10 +2,12 @@
 """Turns a board round's call log into the committed fixture:
 
     python3 -I scripts/board-round/fixture.py <calls.jsonl> <round> \
-        > crates/ryueda/tests/support/breakout_board.rs
+        [breakout|buck] > crates/ryueda/tests/support/<circuit>_board.rs
 
 Keeps every call that succeeded and wrote the board (`board create`,
-`edit`, `delete`, `place`, `unplace`, `track|via|hole add|edit|delete`),
+`edit`, `delete`, `place`, `unplace`, `track|via|hole add|edit|delete`,
+and stage 7's `pour|keepout|drawing add|edit|delete`, `text add`,
+`rules set|unset`, `group move|flip` and `waive`),
 in order. It replays `undo` and `redo` itself, so an undone write is left
 out. It drops `--expect`, `-C`, `--as`, `--pretty` and `--no-daemon`, and
 pins every ID a create or an add was answered with (`--id`, or `"id"` in
@@ -23,6 +25,12 @@ VALUED = {
     "--cutouts", "--at", "--rotation", "--ops", "--net", "--layer", "--width",
     "--id", "--drill", "--diameter", "--out", "--side", "--window", "--size",
     "--format", "--code",
+    # Stage 7 (design 924).
+    "--layers", "--preset", "--stackup", "--near", "--edge", "--within",
+    "--group", "--ref-at", "--ref-rotation", "--contour", "--keep",
+    "--priority", "--clearance", "--min-width", "--connect", "--thermal-gap",
+    "--thermal-spoke", "--islands", "--text", "--thickness", "--class",
+    "--by", "--rotate", "--about", "--reason", "--from", "--to",
 }
 # Flags left out of the fixture: how many values each takes.
 DROPPED = {"-C": 1, "--as": 1, "--expect": 1, "--pretty": 0, "--no-daemon": 0}
@@ -30,10 +38,22 @@ WRITES = [
     ("board", "track", "add"), ("board", "track", "edit"), ("board", "track", "delete"),
     ("board", "via", "add"), ("board", "via", "delete"),
     ("board", "hole", "add"), ("board", "hole", "delete"),
+    # Stage 7 (design 924).
+    ("board", "pour", "add"), ("board", "pour", "edit"), ("board", "pour", "delete"),
+    ("board", "keepout", "add"), ("board", "keepout", "edit"), ("board", "keepout", "delete"),
+    ("board", "text", "add"),
+    ("board", "drawing", "add"), ("board", "drawing", "edit"), ("board", "drawing", "delete"),
+    ("board", "rules", "set"), ("board", "rules", "unset"),
+    ("board", "group", "move"), ("board", "group", "flip"),
+    ("board", "waive"),
     ("board", "create"), ("board", "edit"), ("board", "delete"),
     ("board", "place"), ("board", "unplace"),
 ]
-HEADER = """//! The sensor breakout's board (design 732, plan 5.D): the board writes
+# What an add's answer lists its made objects under, where it isn't the
+# noun's plural.
+MADE = {"text": "drawings"}
+HEADERS = {
+    "breakout": """//! The sensor breakout's board (design 732, plan 5.D): the board writes
 //! agent round `{round}` gave through the CLI, in order, as
 //! `scripts/board-round/fixture.py` took them from its call log (undone
 //! writes left out, every ID the round was answered pinned with `--id`).
@@ -42,7 +62,20 @@ HEADER = """//! The sensor breakout's board (design 732, plan 5.D): the board wr
 
 #![allow(dead_code)]
 
-"""
+""",
+    "buck": """//! The buck supply's board (design 924, plan 7.G): the board writes
+//! agent round `{round}` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes left out, every ID the round was answered pinned with `--id`).
+//! Replayed after `buck::script()` and `buck_parts::script()`, the board
+//! is four layers on `jlc-4l` with a ground plane and pours, DRC clean
+//! with no waiver, and exports. Change it by running a round again, not
+//! by hand.
+
+#![allow(dead_code)]
+
+""",
+}
 
 
 def split(arg):
@@ -132,7 +165,7 @@ def pinned(cmd, args, answer):
             args = args + ["--id", result["reference"].split("/", 1)[1]]
         return args
     if len(cmd) == 3 and cmd[2] == "add":
-        made = result[cmd[1] + "s"]
+        made = result[MADE.get(cmd[1], cmd[1] + "s")]
         ops = value(args, "--ops")
         if ops is not None:
             asks = json.loads(ops)
@@ -185,12 +218,12 @@ def rust_str(s):
     return '"' + "".join(out) + '"'
 
 
-def render(applied, round_name):
+def render(applied, round_name, circuit="breakout"):
     """The fixture's Rust source."""
     boards = [value(a, "--id") for c, a in applied if c == ("board", "create")]
     if not boards:
         raise SystemExit("the round created no board")
-    out = [HEADER.format(round=round_name)]
+    out = [HEADERS[circuit].format(round=round_name)]
     out.append("/// The board's ID.\n")
     out.append(f"pub const BOARD: &str = {rust_str(boards[-1])};\n\n")
     out.append("/// The board's commands, in the order the round gave them.\n")
@@ -206,13 +239,14 @@ def render(applied, round_name):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: fixture.py <calls.jsonl> <round name>")
+    if len(sys.argv) not in (3, 4):
+        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck]")
+    circuit = sys.argv[3] if len(sys.argv) == 4 else "breakout"
     with open(sys.argv[1], encoding="utf-8") as f:
         applied, other = fixture(f)
     for args in other:
         print("not in the fixture: ryueda " + " ".join(args), file=sys.stderr)
-    sys.stdout.write(render(applied, sys.argv[2]))
+    sys.stdout.write(render(applied, sys.argv[2], circuit))
 
 
 if __name__ == "__main__":

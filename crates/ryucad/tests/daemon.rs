@@ -45,15 +45,26 @@ impl Fixture {
     }
 
     fn start(&self, idle: u64) -> Child {
+        self.start_with(idle, &[])
+    }
+
+    /// Where a daemon [`Fixture::start`] started writes its log.
+    fn log(&self) -> PathBuf {
+        self.run.with_file_name("daemon.log")
+    }
+
+    /// [`Fixture::start`], with `env` in the daemon's environment.
+    fn start_with(&self, idle: u64, env: &[(&str, &str)]) -> Child {
         let child = Command::new(cargo_bin("ryucad"))
             .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
             .args(["daemon", "run", "--idle-timeout", &idle.to_string()])
+            .envs(env.iter().copied())
             .current_dir(&self.root)
             .env(RUNTIME_DIR_VAR, &self.run)
             .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
             .env("RYUCAD_CACHE_DIR", self.run.with_file_name("cache"))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(self.log()).unwrap())
             .spawn()
             .unwrap();
         self.wait_until(|| self.connect().is_some());
@@ -272,6 +283,103 @@ fn stop_all_stops_every_project() {
         2
     );
     assert_eq!(cli(&b, &["daemon", "status"])["result"]["running"], false);
+}
+
+/// #1042: `daemon stop --all` returns, naming a daemon that took the
+/// connection but couldn't answer (stopped by SIGSTOP; suspended on
+/// Windows), within the answer wait, rather than waiting on it forever.
+#[test]
+fn stop_all_names_a_daemon_that_cannot_answer() {
+    let f = fixture();
+    let mut d = f.start(600);
+    let pid = d.id();
+    pause(pid);
+    let t = Instant::now();
+    let v = cli(&f, &["daemon", "stop", "--all"]);
+    let took = t.elapsed();
+    resume(pid);
+    assert!(took < Duration::from_secs(25), "{took:?}");
+    assert_eq!(v["result"]["stopped"], 1, "{v}");
+    assert_eq!(v["result"]["still_running"][0]["answered"], false, "{v}");
+    // Running again, it takes the stop it was asked for, or this one.
+    cli(&f, &["daemon", "stop", "--all"]);
+    assert!(exited(&mut d, Duration::from_secs(30)));
+}
+
+#[cfg(unix)]
+fn pause(pid: u32) {
+    // SAFETY: a signal to the daemon this test started.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGSTOP) }, 0);
+}
+
+#[cfg(unix)]
+fn resume(pid: u32) {
+    // SAFETY: as in `pause`.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGCONT) }, 0);
+}
+
+#[cfg(windows)]
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process: *mut core::ffi::c_void) -> i32;
+    fn NtResumeProcess(process: *mut core::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+    fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
+}
+
+/// Runs `f` on a handle to process `pid` that may suspend and resume it.
+#[cfg(windows)]
+fn with_process(pid: u32, f: unsafe extern "system" fn(*mut core::ffi::c_void) -> i32) {
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+    // SAFETY: plain Win32 and NT calls on the daemon this test started.
+    unsafe {
+        let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        assert!(!h.is_null());
+        assert_eq!(f(h), 0);
+        CloseHandle(h);
+    }
+}
+
+#[cfg(windows)]
+fn pause(pid: u32) {
+    with_process(pid, NtSuspendProcess)
+}
+
+#[cfg(windows)]
+fn resume(pid: u32) {
+    with_process(pid, NtResumeProcess)
+}
+
+/// #1028: a daemon asked to shut down while a request holds its lock and
+/// never reaches a cancel goes anyway, after its stop wait, saying so in
+/// its log.
+#[test]
+fn a_daemon_asked_to_stop_goes_while_a_request_holds_its_lock() {
+    let f = fixture();
+    let mut d = f.start_with(600, &[(ryucad::daemon::TEST_HOLD_VAR, "1")]);
+    // Ten minutes with the lock, on a connection of its own.
+    let holder = f.connect().unwrap();
+    let hold = r#"{"jsonrpc":"2.0","id":1,"method":"daemon.hold","params":{"ms":600000}}"#;
+    (&holder).write_all(format!("{hold}\n").as_bytes()).unwrap();
+    // Time for the hold to take the lock before the stop is asked.
+    std::thread::sleep(Duration::from_millis(500));
+    let t = Instant::now();
+    let v = cli(&f, &["daemon", "stop", "--all"]);
+    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
+    assert_eq!(v["result"]["stopped"], 1, "{v}");
+    assert!(v["result"].get("still_running").is_none(), "{v}");
+    assert!(exited(&mut d, Duration::from_secs(10)));
+    let log = std::fs::read_to_string(f.log()).unwrap();
+    assert!(
+        log.contains("stopping: asked to shut down; the lock wasn't free"),
+        "{log}"
+    );
+    drop(holder);
 }
 
 #[test]

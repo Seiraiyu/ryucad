@@ -170,9 +170,46 @@ pub fn bytes_of(path: &str) -> Option<(Id, &str)> {
     (id.as_str().len() >= 2 && &id.as_str()[..2] == shard).then_some((id, name))
 }
 
+/// The folder of ECO files, below the catalogue (design 1027): one level,
+/// not sharded. An organization's ECOs number thousands, not millions.
+pub const CHANGES: &str = "changes";
+
+/// Where ECO `id` lives: `changes/<id>.json`.
+pub fn eco_path(id: &Id) -> String {
+    format!("{CHANGES}/{id}.json")
+}
+
+/// The ECO whose file is at `path`, when it is one.
+pub fn eco_of(path: &str) -> Option<Id> {
+    let name = path
+        .strip_prefix(CHANGES)?
+        .strip_prefix('/')?
+        .strip_suffix(".json")?;
+    if name.contains('/') || name.len() < 2 {
+        return None;
+    }
+    let id = Id::parse(name, "eco").ok()?;
+    (eco_path(&id) == path).then_some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ecos_live_in_changes() {
+        let id = Id::parse("k3v9q2m8x4c1p", "eco").unwrap();
+        assert_eq!(eco_path(&id), "changes/k3v9q2m8x4c1p.json");
+        assert_eq!(eco_of("changes/k3v9q2m8x4c1p.json"), Some(id));
+        assert_eq!(eco_of("changes/k3/k3v9q2m8x4c1p.json"), None);
+        assert_eq!(eco_of("changes/k3v9q2m8x4c1p.txt"), None);
+        assert_eq!(eco_of("items/k3/k3v9q2m8x4c1p.json"), None);
+        assert_eq!(
+            eco_of("changes/a.json"),
+            None,
+            "IDs are two characters or more"
+        );
+    }
 
     #[test]
     fn documents_and_their_bytes_live_at_their_shard() {

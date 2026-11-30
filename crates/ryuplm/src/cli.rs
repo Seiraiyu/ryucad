@@ -93,6 +93,10 @@ enum Command {
     /// certificates): their records, bytes and items.
     #[command(subcommand)]
     Document(DocumentCmd),
+    /// Engineering change orders: the record of a change, committed in its
+    /// pull request (design 1027).
+    #[command(subcommand)]
+    Eco(EcoCmd),
     #[command(subcommand)]
     Settings(SettingsCmd),
     /// Compliance declarations (RoHS, REACH, any regulation the catalogue
@@ -534,8 +538,211 @@ enum BomCmd {
     },
 }
 
+#[derive(clap::Args, Clone, Debug, Default)]
+struct EcoArgs {
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    description: Option<String>,
+    /// low, medium, high or critical.
+    #[arg(long)]
+    priority: Option<String>,
+    /// corrective, preventive, enhancement, cost_reduction, obsolescence or regulatory.
+    #[arg(long = "type")]
+    change_type: Option<String>,
+    /// defect, customer, supplier, regulation, cost, improvement or other.
+    #[arg(long)]
+    reason_category: Option<String>,
+    #[arg(long)]
+    reason: Option<String>,
+}
+
+impl EcoArgs {
+    fn fields(&self) -> ryuplm::ecos::New {
+        ryuplm::ecos::New {
+            title: self.title.clone(),
+            description: self.description.clone(),
+            priority: self.priority.clone(),
+            change_type: self.change_type.clone(),
+            reason_category: self.reason_category.clone(),
+            reason: self.reason.clone(),
+        }
+    }
+}
+
+#[derive(clap::Args, Clone, Debug, Default)]
+struct DispArgs {
+    /// What to do with stock in hand: use_as_is, rework or scrap.
+    #[arg(long)]
+    stock: Option<String>,
+    /// Work in progress: use_as_is, rework or scrap.
+    #[arg(long)]
+    wip: Option<String>,
+    /// Units in the field: use_as_is, rework or scrap.
+    #[arg(long)]
+    field: Option<String>,
+    /// immediate, date:YYYY-MM-DD, serial:<text> or lot:<text>.
+    #[arg(long)]
+    effectivity: Option<String>,
+    #[arg(long)]
+    notes: Option<String>,
+}
+
+impl DispArgs {
+    fn dispositions(&self) -> ryuplm::ecos::Dispositions {
+        ryuplm::ecos::Dispositions {
+            stock: self.stock.clone(),
+            wip: self.wip.clone(),
+            field: self.field.clone(),
+            effectivity: self.effectivity.clone(),
+            notes: self.notes.clone(),
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum EcoCmd {
+    /// A new ECO, numbered --number N or --next [SCHEME].
+    Create {
+        #[arg(long)]
+        number: Option<String>,
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        next: Option<String>,
+        #[command(flatten)]
+        fields: EcoArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Change its title, description, priority, type or reason (--unset clears one).
+    Edit {
+        eco: String,
+        #[command(flatten)]
+        fields: EcoArgs,
+        /// description, change_type or reason.
+        #[arg(long)]
+        unset: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Items or documents the ECO affects, or --uncovered: every one the
+    /// change leaves uncovered.
+    Affect {
+        eco: String,
+        parts: Vec<String>,
+        #[arg(long, conflicts_with = "parts")]
+        uncovered: bool,
+        /// With --uncovered: the base (as check --against takes it).
+        #[arg(long, requires = "uncovered")]
+        against: Option<String>,
+        #[command(flatten)]
+        disp: DispArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// One BOM row's own disposition (the key `eco check` shows).
+    Row {
+        eco: String,
+        item: String,
+        row: String,
+        #[arg(long)]
+        remove: bool,
+        #[command(flatten)]
+        disp: DispArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Drop parts from what it affects.
+    Unaffect {
+        eco: String,
+        #[arg(required = true)]
+        parts: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Attach supporting documents.
+    Attach {
+        eco: String,
+        #[arg(required = true)]
+        documents: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Drop supporting documents.
+    Detach {
+        eco: String,
+        #[arg(required = true)]
+        documents: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Change requests it closes: #12 or owner/repo#12.
+    Closes {
+        eco: String,
+        #[arg(required = true)]
+        issues: Vec<String>,
+        #[arg(long)]
+        remove: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Record it as rejected or cancelled (or --clear).
+    Resolve {
+        eco: String,
+        #[arg(long, conflicts_with_all = ["cancelled", "clear"])]
+        rejected: bool,
+        #[arg(long, conflicts_with = "clear")]
+        cancelled: bool,
+        #[arg(long)]
+        clear: bool,
+        #[arg(long)]
+        text: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete an ECO not yet implemented.
+    Remove {
+        eco: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// ECOs, by --state, --priority or --item.
+    List {
+        /// open, implemented, rejected or cancelled.
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        /// Only ECOs listing this item or document.
+        #[arg(long)]
+        item: Option<String>,
+    },
+    /// One ECO, its state and where it was implemented.
+    Show { eco: String },
+    /// Coverage of the change from the base: --against REV, else the
+    /// merge-base with the release branch.
+    Check {
+        #[arg(long)]
+        against: Option<String>,
+        #[arg(long = "in")]
+        within: Vec<String>,
+    },
+    /// Where what it affects is used.
+    Impact {
+        eco: String,
+        #[arg(long = "in")]
+        within: Vec<String>,
+        #[arg(long)]
+        no_dependents: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum ItemCmd {
+    /// The ECOs that changed an item, in the order they were implemented,
+    /// and those open on it.
+    History {
+        item: String,
+    },
     /// A new item, with a number or the next of a scheme.
     Create {
         number: Option<String>,
@@ -817,7 +1024,7 @@ enum SettingsCmd {
         pattern: Option<String>,
         #[arg(long)]
         scheme_class: Option<String>,
-        /// With --scheme: what it numbers, item (the default) or document.
+        /// With --scheme: what it numbers, item (the default), document or eco.
         #[arg(long)]
         scheme_kind: Option<String>,
         /// New documents' storage: git (the default) or service.
@@ -836,6 +1043,9 @@ enum SettingsCmd {
         /// numbers: on or off.
         #[arg(long, value_parser = on_off)]
         ledger: Option<bool>,
+        /// Whether a change to a released part needs an ECO.
+        #[arg(long, value_name = "true|false")]
+        eco_required: Option<bool>,
         /// Set or edit (or with --remove remove) a regulation the catalogue
         /// tracks; a new one needs --title.
         #[arg(long)]
@@ -1180,6 +1390,186 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 expected_revision: exp(expect),
             },
         ),
+        Command::Eco(EcoCmd::Create {
+            number,
+            next,
+            fields,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoCreate {
+                fields: fields.fields(),
+                number: number.clone(),
+                next: next.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Edit {
+            eco,
+            fields,
+            unset,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoEdit {
+                eco: eco.clone(),
+                fields: fields.fields(),
+                unset: unset.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Affect {
+            eco,
+            parts,
+            uncovered,
+            against,
+            disp,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoAffect {
+                eco: eco.clone(),
+                parts: parts.clone(),
+                uncovered: *uncovered,
+                against: against.clone(),
+                dispositions: disp.dispositions(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Row {
+            eco,
+            item,
+            row,
+            remove,
+            disp,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoRow {
+                eco: eco.clone(),
+                item: item.clone(),
+                row: row.clone(),
+                remove: *remove,
+                dispositions: disp.dispositions(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Unaffect { eco, parts, expect }) => (
+            root()?,
+            Request::EcoUnaffect {
+                eco: eco.clone(),
+                parts: parts.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Attach {
+            eco,
+            documents,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoDocuments {
+                eco: eco.clone(),
+                documents: documents.clone(),
+                detach: false,
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Detach {
+            eco,
+            documents,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoDocuments {
+                eco: eco.clone(),
+                documents: documents.clone(),
+                detach: true,
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Closes {
+            eco,
+            issues,
+            remove,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoCloses {
+                eco: eco.clone(),
+                issues: issues.clone(),
+                remove: *remove,
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Resolve {
+            eco,
+            rejected,
+            cancelled,
+            clear,
+            text,
+            expect,
+        }) => (
+            root()?,
+            Request::EcoResolve {
+                eco: eco.clone(),
+                status: match (rejected, cancelled, clear) {
+                    (true, _, _) => Some("rejected".into()),
+                    (_, true, _) => Some("cancelled".into()),
+                    (_, _, true) => None,
+                    _ => {
+                        return Err(Error::new(
+                            Code::Usage,
+                            "give --rejected, --cancelled or --clear",
+                        ));
+                    }
+                },
+                text: text.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::Remove { eco, expect }) => (
+            root()?,
+            Request::EcoRemove {
+                eco: eco.clone(),
+                expected_revision: exp(expect),
+            },
+        ),
+        Command::Eco(EcoCmd::List {
+            state,
+            priority,
+            item,
+        }) => (
+            root()?,
+            Request::EcoList {
+                state: state.clone(),
+                priority: priority.clone(),
+                item: item.clone(),
+            },
+        ),
+        Command::Eco(EcoCmd::Show { eco }) => (root()?, Request::EcoShow { eco: eco.clone() }),
+        Command::Eco(EcoCmd::Check { against, within }) => (
+            root()?,
+            Request::EcoCheck {
+                against: against.clone(),
+                within: absolute(here, within),
+            },
+        ),
+        Command::Eco(EcoCmd::Impact {
+            eco,
+            within,
+            no_dependents,
+        }) => (
+            root()?,
+            Request::EcoImpact {
+                eco: eco.clone(),
+                within: absolute(here, within),
+                no_dependents: *no_dependents,
+            },
+        ),
+        Command::Item(ItemCmd::History { item }) => {
+            (root()?, Request::ItemHistory { item: item.clone() })
+        }
         Command::Document(DocumentCmd::Show { document }) => (
             root()?,
             Request::DocumentShow {
@@ -1560,6 +1950,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             declaration,
             remove,
             ledger,
+            eco_required,
             regulation,
             title,
             classes,
@@ -1590,6 +1981,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         declaration,
                         remove: *remove,
                         ledger: *ledger,
+                        eco_required: *eco_required,
                         regulation: regulation.clone(),
                         regulation_title: title.clone(),
                         regulation_classes: classes
@@ -2123,7 +2515,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 let mut send_one = |r: Request| send(cli, &root, r, &mut sent);
                 let open = || ryuplm::ledger::Ledger::open(&root);
                 match &req {
-                    Request::ItemCreate { .. } | Request::ItemRenumber { .. } => {
+                    Request::ItemCreate { .. }
+                    | Request::ItemRenumber { .. }
+                    | Request::EcoCreate { .. } => {
                         ryuplm::ledger::numbered(&mut send_one, &open, req, warnings)
                     }
                     Request::ImportRun { .. } => {
@@ -2278,6 +2672,29 @@ fn hook_check(here: &Path) -> ExitCode {
         Err(e) => {
             failed = true;
             eprintln!("ryuplm: checking the release records staged: {}", e.message);
+        }
+    }
+    match ryuplm::eco_history::guard(here) {
+        Ok(found) => {
+            for (root, list) in found {
+                failed = true;
+                eprintln!(
+                    "ryuplm: this commit would change {} implemented ECO(s) in {}:",
+                    list.len(),
+                    root.display()
+                );
+                for e in &list {
+                    eprintln!(
+                        "  {}: {}",
+                        json!(e.code).as_str().unwrap_or_default(),
+                        e.message
+                    );
+                }
+            }
+        }
+        Err(e) => {
+            failed = true;
+            eprintln!("ryuplm: checking the ECOs staged: {}", e.message);
         }
     }
     for root in catalogues {

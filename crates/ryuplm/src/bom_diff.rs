@@ -126,6 +126,50 @@ pub fn between(
     })
 }
 
+/// The keys (`Joined::key`) of the rows that differ, per item of `ids`,
+/// from `a` (at `at_a`) to `b` (at `at_b`): added, removed or changed, as
+/// [`between`] compares them. Items with none are left out. What ECO
+/// coverage keys rows by; [`between`]'s answer is unchanged.
+pub fn changed_keys(
+    a: &Catalogue,
+    at_a: &At,
+    b: &Catalogue,
+    at_b: &At,
+    ids: &BTreeSet<Id>,
+    reps: &mut dyn Reps,
+) -> BTreeMap<Id, BTreeSet<String>> {
+    let (la, lb) = (crate::links::linked(a), crate::links::linked(b));
+    let mut out = BTreeMap::new();
+    for id in ids {
+        let x = if a.items.contains_key(id) {
+            of(a, &la, id, reps, at_a).0
+        } else {
+            Vec::new()
+        };
+        let y = if b.items.contains_key(id) {
+            of(b, &lb, id, reps, at_b).0
+        } else {
+            Vec::new()
+        };
+        let xs: BTreeMap<String, &Joined> = x.iter().map(|j| (j.key(), j)).collect();
+        let ys: BTreeMap<String, &Joined> = y.iter().map(|j| (j.key(), j)).collect();
+        let mut keys = BTreeSet::new();
+        for k in xs.keys().chain(ys.keys()) {
+            let differs = match (xs.get(k), ys.get(k)) {
+                (Some(p), Some(q)) => change(a, p, b, q).is_some(),
+                _ => true,
+            };
+            if differs {
+                keys.insert(k.clone());
+            }
+        }
+        if !keys.is_empty() {
+            out.insert(id.clone(), keys);
+        }
+    }
+    out
+}
+
 /// `bom.diff`: [`between`] the catalogue at `from` (`HEAD` by default)
 /// and at `to` (the working files by default), for `item` or every item.
 pub fn diff(

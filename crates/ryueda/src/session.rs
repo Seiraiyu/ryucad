@@ -64,6 +64,9 @@ pub struct Session {
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
     netlists: Vec<(crate::id::Id, std::sync::Arc<crate::netlist::Netlist>)>,
+    /// What the request's writes spent by phase (#1050), taken by the
+    /// daemon into its timings.
+    phases: Vec<(&'static str, std::time::Duration)>,
     /// A daemon's file events (ryueda 7.E): each request checks only the
     /// files they name, and every file every [`ryu_session::fresh::RESCAN`].
     watching: Option<Watching>,
@@ -224,6 +227,7 @@ impl Session {
             fetched: None,
             lives: Vec::new(),
             netlists: Vec::new(),
+            phases: Vec::new(),
             watching: None,
         })
     }
@@ -404,6 +408,16 @@ impl Session {
         Ok(n)
     }
 
+    /// Notes that a write's phase `name` took `took` (#1050).
+    pub(crate) fn phase(&mut self, name: &'static str, took: std::time::Duration) {
+        self.phases.push((name, took));
+    }
+
+    /// The phases noted since the last call.
+    pub(crate) fn take_phases(&mut self) -> Vec<(&'static str, std::time::Duration)> {
+        std::mem::take(&mut self.phases)
+    }
+
     /// The project read again: what was derived from the old one goes.
     /// The session, watching its folder for file events with its markers
     /// in `markers` (outside the project): a daemon's. A folder that can't
@@ -502,7 +516,14 @@ impl Session {
     /// Brings the session up to date with the files, returning those that
     /// changed (relative, with `/`) and how.
     pub fn refresh_changes(&mut self) -> Result<Vec<(String, &'static str)>> {
+        // The scan (the watch's named files, or every file with its walk)
+        // and how many files it read, apart (#1050).
+        let t = std::time::Instant::now();
         let changes = self.scan()?;
+        self.phase("refresh.scan", t.elapsed());
+        for _ in 0..self.stamps.last_reads() {
+            self.phase("refresh.reads", std::time::Duration::ZERO);
+        }
         if !changes.is_empty() {
             self.set_project(load(&self.root, &self.stamps, &*self.pins)?);
             self.pins_key = pins_key(&self.root, &self.project.manifest);

@@ -328,6 +328,7 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("eco", Str, "The ECO whose file is at fault."),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -662,6 +663,7 @@ details! {
     DocumentMissing => [
         key("item", Str, "The item whose record names the document."),
         key("document", Str, "The document named, which the catalogue doesn't have."),
+        key("eco", Str, "The ECO whose file names the document."),
     ],
     DocumentUnresolved => [
         key("item", Str, "The item whose record names the document."),
@@ -678,6 +680,45 @@ details! {
     DocumentUnreleased => [
         key("item", Str, "The item whose record names the document."),
         key("document", Str, "The document with no release of its current content."),
+    ],
+    EcoNotFound => [
+        key("eco", Str, "The ECO asked for, by ID or number."),
+    ],
+    EcoUncovered => [
+        key("item", Str, "The item changed, when it is an item."),
+        key("document", Str, "The document changed, when it is a document."),
+        key("number", Str, "The part's number now, or at the base when it is gone."),
+        key("changes", Arr, "What changed: file, bom, release, obsolete, deleted."),
+        key("rows", Arr, "The BOM rows changed, by key."),
+        key("base", Str, "The base commit coverage was judged against."),
+    ],
+    EcoAffectedMissing => [
+        key("eco", Str, "The ECO at fault."),
+        key("part", Str, "The item or document it names."),
+    ],
+    EcoAffectedUnchanged => [
+        key("eco", Str, "The ECO at fault."),
+        key("part", Str, "The item or document it names."),
+    ],
+    EcoDispositionMissing => [
+        key("eco", Str, "The ECO at fault."),
+        key("item", Str, "The item whose entry is incomplete."),
+        key("missing", Arr, "What it lacks: stock, wip, field, effectivity."),
+    ],
+    EcoRowUnknown => [
+        key("eco", Str, "The ECO at fault."),
+        key("item", Str, "The item whose entry names the row."),
+        key("row", Str, "The row key named."),
+    ],
+    EcoNumberDuplicate => [
+        key("eco", Str, "The ECO at fault."),
+        key("value", Str, "The number."),
+        key("others", Arr, "The other ECOs with it."),
+    ],
+    EcoImplementedChanged => [
+        key("eco", Str, "The ECO at fault."),
+        key("tip", Str, "The release branch's tip, which holds it."),
+        key("deleted", Bool, "Whether it was deleted rather than changed."),
     ],
     ComplianceRegulationUnknown => [
         key("item", Str, "The item whose file declares it."),
@@ -735,6 +776,7 @@ const WORDS: &[(&str, &str)] = &[
     ("odb", "ODB++"),
     ("kicad", "KiCad"),
     ("eda", "EDA"),
+    ("eco", "ECO"),
     ("step", "STEP"),
     ("git", "Git"),
     ("github", "GitHub"),
@@ -1214,6 +1256,14 @@ mod tests {
             Code::DocumentNotUploaded,
             Code::DriveNotConnected,
             Code::DriveFileUnavailable,
+            Code::EcoNotFound,
+            Code::EcoUncovered,
+            Code::EcoAffectedMissing,
+            Code::EcoAffectedUnchanged,
+            Code::EcoDispositionMissing,
+            Code::EcoRowUnknown,
+            Code::EcoNumberDuplicate,
+            Code::EcoImplementedChanged,
             Code::ComplianceRegulationUnknown,
             Code::ComplianceRegulationInUse,
             Code::ComplianceConflict,

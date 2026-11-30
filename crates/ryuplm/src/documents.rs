@@ -411,7 +411,7 @@ pub fn add(
     set_type(&mut d, fields.doc_type)?;
     set_validity(&mut d, fields.valid_from, fields.valid_until)?;
     let id = crate::ids::random(|s| {
-        Id::parse(s, "document").is_ok_and(|i| session.catalogue().holds(&i))
+        Id::parse(s, "document").is_ok_and(|i| session.catalogue().taken(&i))
     })?;
     let text = text_of(&id, &d)?;
     let bytes = git_bytes
@@ -1023,7 +1023,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
             }
         }
     }
-    Ok(json!({
+    let mut v = json!({
         "schema": 1,
         "document": id,
         "number": cat.documents[&id].number,
@@ -1033,7 +1033,24 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         "released": released_rows,
         "problems": problems,
         "searched": searched,
-    }))
+    });
+    // ECOs of this catalogue naming it, affected or supporting.
+    let ecos: Vec<Value> = cat
+        .ecos
+        .iter()
+        .flat_map(|(eid, e)| {
+            let affected = e.lists(&id).then_some("affected");
+            let supporting = e.documents.contains(&id).then_some("supporting");
+            [affected, supporting]
+                .into_iter()
+                .flatten()
+                .map(move |r#as| json!({"eco": eid, "number": e.number, "as": r#as}))
+        })
+        .collect();
+    if !ecos.is_empty() {
+        v["ecos"] = json!(ecos);
+    }
+    Ok(v)
 }
 
 /// `document_unresolved` for each item's reference to another catalogue's

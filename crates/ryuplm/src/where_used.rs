@@ -47,16 +47,46 @@ pub fn rows<'a>(
     at: &At,
     problems: &mut Vec<Value>,
 ) -> Vec<Value> {
-    let mut out = Vec::new();
+    rows_of(own, items, std::slice::from_ref(t), reps, at, problems)
+        .pop()
+        .unwrap_or_default()
+}
+
+/// [`rows`] for each of `ts` in one pass over `items`, each target's rows
+/// in the order [`rows`] gives them: what `eco impact` asks of many
+/// items at once. Representations are read once an item, when any
+/// target has any.
+pub fn rows_of<'a>(
+    own: &ProjectId,
+    items: impl Iterator<Item = (&'a Id, &'a Item)>,
+    ts: &[Target],
+    reps: &mut dyn Reps,
+    at: &At,
+    problems: &mut Vec<Value>,
+) -> Vec<Vec<Value>> {
+    let mut out: Vec<Vec<Value>> = ts.iter().map(|_| Vec::new()).collect();
+    let mut by_item: std::collections::HashMap<(&ProjectId, &Id), Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut by_link: std::collections::HashMap<(&str, &ProjectId, &Id), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (k, t) in ts.iter().enumerate() {
+        by_item.entry((&t.catalogue, &t.item)).or_default().push(k);
+        for (pr, pj, pt) in &t.links {
+            let v = by_link.entry((pr.as_str(), pj, pt)).or_default();
+            if !v.contains(&k) {
+                v.push(k);
+            }
+        }
+    }
     for (id, item) in items {
         for l in &item.bom {
             let p = l.item.catalogue.as_ref().unwrap_or(own);
-            if *p == t.catalogue && l.item.item == t.item {
-                out.push(json!({"item": id, "number": item.number, "via": "own",
+            for &k in by_item.get(&(p, &l.item.item)).into_iter().flatten() {
+                out[k].push(json!({"item": id, "number": item.number, "via": "own",
                     "line": l.line, "quantity": l.quantity}));
             }
         }
-        if t.links.is_empty() {
+        if by_link.is_empty() {
             continue;
         }
         for link in &item.links {
@@ -64,13 +94,12 @@ pub fn rows<'a>(
                 Err(e) => problems.push(json!(e.with("item", id))),
                 Ok(read) => {
                     for rl in &read.lines {
-                        let names_t = rl.project.as_ref().is_some_and(|p| {
-                            t.links.iter().any(|(pr, pj, pt)| {
-                                *pr == link.product && pj == p && *pt == rl.part
-                            })
-                        });
-                        if names_t {
-                            out.push(json!({"item": id, "number": item.number, "via": link.product,
+                        let Some(p) = rl.project.as_ref() else {
+                            continue;
+                        };
+                        let key = (link.product.as_str(), p, &rl.part);
+                        for &k in by_link.get(&key).into_iter().flatten() {
+                            out[k].push(json!({"item": id, "number": item.number, "via": link.product,
                                 "key": rl.key, "quantity": rl.quantity.to_string(), "rev": read.rev}));
                         }
                     }
@@ -79,6 +108,24 @@ pub fn rows<'a>(
         }
     }
     out
+}
+
+/// [`rows_of`] over every item of `cat`.
+fn rows_in_of(
+    cat: &Catalogue,
+    ts: &[Target],
+    reps: &mut dyn Reps,
+    at: &At,
+    problems: &mut Vec<Value>,
+) -> Vec<Vec<Value>> {
+    rows_of(
+        &cat.manifest.project,
+        cat.items.iter(),
+        ts,
+        reps,
+        at,
+        problems,
+    )
 }
 
 /// [`rows`] over every item of `cat`.
@@ -99,25 +146,25 @@ pub fn rows_in(
     )
 }
 
-/// The rows of each official release of the items naming `t`, read at
-/// the commit that made it official: [`rows`] plus `{release, state,
-/// commit}`, from `history` (the release branch of the catalogue whose
+/// The rows of each official release of the items naming each of `ts`,
+/// read at the commit that made it official: [`rows`] plus `{release,
+/// state, commit}`, one list a target, from `history` (the release branch of the catalogue whose
 /// working files are `files`). None outside a repository; a commit that
 /// can't be read is a problem.
 fn released_rows(
     history: Result<(ryu_git::Repo<crate::Plm>, ryupdm::history::Releases)>,
     files: &ryu_session::fresh::Files,
-    t: &Target,
+    ts: &[Target],
     reps: &mut dyn Reps,
     problems: &mut Vec<Value>,
     shown: &str,
-) -> Vec<Value> {
+) -> Vec<Vec<Value>> {
+    let mut out: Vec<Vec<Value>> = ts.iter().map(|_| Vec::new()).collect();
     let Ok((repo, releases)) = history else {
-        return Vec::new();
+        return out;
     };
     let config = ryupdm::config::Config::read_in(files, crate::catalogue::NAME).unwrap_or_default();
     let mut at_commit: BTreeMap<String, Option<Catalogue>> = BTreeMap::new();
-    let mut out = Vec::new();
     for (part, labels) in ryupdm::deps::parts::released(&releases, config.revisions) {
         for r in labels {
             if !at_commit.contains_key(&r.commit) {
@@ -137,19 +184,21 @@ fn released_rows(
                 continue;
             };
             let at = At::Commit(r.commit.clone());
-            let found = rows(
+            let found = rows_of(
                 &cat.manifest.project,
                 cat.items.get_key_value(&part).into_iter(),
-                t,
+                ts,
                 reps,
                 &at,
                 problems,
             );
-            for mut row in found {
-                row["release"] = json!(r.label);
-                row["state"] = json!(r.state);
-                row["commit"] = json!(r.commit);
-                out.push(row);
+            for (k, rows) in found.into_iter().enumerate() {
+                for mut row in rows {
+                    row["release"] = json!(r.label);
+                    row["state"] = json!(r.state);
+                    row["commit"] = json!(r.commit);
+                    out[k].push(row);
+                }
             }
         }
     }
@@ -183,7 +232,7 @@ pub struct Ask<'a> {
 /// opening it, and its problems.
 type Searched = (
     String,
-    std::result::Result<(Option<ProjectId>, Vec<Value>, Vec<Value>), Value>,
+    std::result::Result<(Option<ProjectId>, Vec<Vec<Value>>, Vec<Vec<Value>>), Value>,
     Vec<Value>,
 );
 
@@ -225,7 +274,7 @@ pub(crate) fn each_of<T: Send>(dirs: &[PathBuf], f: impl Fn(&Path) -> T + Sync) 
 /// `working_only`, its official releases' rows.
 fn search(
     dir: &Path,
-    t: &Target,
+    ts: &[Target],
     folders: &[PathBuf],
     working_only: bool,
     scans: &crate::reps::Scans,
@@ -242,21 +291,24 @@ fn search(
             );
         }
     };
-    if c.manifest.project == t.catalogue {
+    if ts
+        .first()
+        .is_some_and(|t| c.manifest.project == t.catalogue)
+    {
         return (shown, Ok((None, Vec::new(), Vec::new())), problems);
     }
     let mut r = crate::reps::Disk::new(
         crate::reps::Index::scan_with(&crate::reps::tops(dir, folders), scans),
         dir,
     );
-    let w = rows_in(&c, t, &mut r, &At::Working, &mut problems);
+    let w = rows_in_of(&c, ts, &mut r, &At::Working, &mut problems);
     let rel = if working_only {
-        Vec::new()
+        ts.iter().map(|_| Vec::new()).collect()
     } else {
         released_rows(
             crate::release::history_in(dir, &files),
             &files,
-            t,
+            ts,
             &mut r,
             &mut problems,
             &shown,
@@ -273,10 +325,21 @@ fn search(
 /// released, problems, searched}`, rows from this catalogue then each
 /// other catalogue found, each row with its `catalogue` and `folder`.
 pub fn answer(session: &mut Session, ask: &Ask) -> Result<Value> {
-    let cat = session.catalogue().clone();
-    let id = cat.find(ask.item)?;
-    let t = target(&cat, &id);
-    let folders = folders(session.root(), ask.within, ask.no_dependents);
+    let id = session.catalogue().find(ask.item)?;
+    let mut v = answers(session, &[id], ask.within, ask.no_dependents, ask.working)?;
+    Ok(v.pop().expect("one answer an item"))
+}
+
+/// [`answer`] for each of `ids` (items of this catalogue), every
+/// catalogue read and walked once for all of them: `eco impact`'s many
+/// parts. Problems are the search's, shared by every answer.
+pub fn answers(
+    session: &mut Session,
+    ids: &[Id],
+    within: &[String],
+    no_dependents: bool,
+    working_only: bool,
+) -> Result<Vec<Value>> {
     let tag = |rows: Vec<Value>, project: &ProjectId, folder: &str| -> Vec<Value> {
         rows.into_iter()
             .map(|mut r| {
@@ -286,33 +349,34 @@ pub fn answer(session: &mut Session, ask: &Ask) -> Result<Value> {
             })
             .collect()
     };
+    let history = (!working_only).then(|| crate::release::history(session));
+    let snapshot = session.snapshot();
+    let root = session.root().to_path_buf();
+    let cat = session.catalogue();
+    let ts: Vec<Target> = ids.iter().map(|id| target(cat, id)).collect();
+    let folders = folders(&root, within, no_dependents);
     let mut problems = Vec::new();
-    let here = session.root().display().to_string();
+    let here = root.display().to_string();
     // The folders' projects walked once, here, and shared with every other
     // checkout's scan below (#1044).
     let scans = crate::reps::Scans::default();
     let mut reps = crate::reps::Disk::new(
-        crate::reps::Index::scan_with(&crate::reps::tops(session.root(), &folders), &scans),
-        session.root(),
+        crate::reps::Index::scan_with(&crate::reps::tops(&root, &folders), &scans),
+        &root,
     );
-    let mut working = tag(
-        rows_in(&cat, &t, &mut reps, &At::Working, &mut problems),
-        &cat.manifest.project,
-        &here,
-    );
-    let mut released = Vec::new();
-    if !ask.working {
-        let r = released_rows(
-            crate::release::history(session),
-            &session.snapshot(),
-            &t,
-            &mut reps,
-            &mut problems,
-            &here,
-        );
-        released.extend(tag(r, &cat.manifest.project, &here));
-    }
-    let others = crate::numbers::others(session.root(), &folders);
+    let project = cat.manifest.project.clone();
+    let mut working: Vec<Vec<Value>> = rows_in_of(cat, &ts, &mut reps, &At::Working, &mut problems)
+        .into_iter()
+        .map(|r| tag(r, &project, &here))
+        .collect();
+    let mut released: Vec<Vec<Value>> = match history {
+        Some(h) => released_rows(h, &snapshot, &ts, &mut reps, &mut problems, &here)
+            .into_iter()
+            .map(|r| tag(r, &project, &here))
+            .collect(),
+        None => ts.iter().map(|_| Vec::new()).collect(),
+    };
+    let others = crate::numbers::others(&root, &folders);
     let mut searched = Vec::new();
     // Other checkouts read once (no session, so no freshness stamps:
     // nothing here outlives the answer) and searched on up to eight
@@ -321,30 +385,40 @@ pub fn answer(session: &mut Session, ask: &Ask) -> Result<Value> {
     // bar: ten checkouts of 10,000 items in a second; #1044). The answer
     // keeps the folders' order.
     let results = each_of(&others, |dir| {
-        search(dir, &t, &folders, ask.working, &scans)
+        search(dir, &ts, &folders, working_only, &scans)
     });
     for (shown, r, mut p) in results {
         problems.append(&mut p);
         match r {
             Err(e) => problems.push(e),
             Ok((None, _, _)) => {}
-            Ok((Some(project), w, rel)) => {
+            Ok((Some(other), w, rel)) => {
                 searched.push(shown.clone());
-                working.extend(tag(w, &project, &shown));
-                released.extend(tag(rel, &project, &shown));
+                for (k, rows) in w.into_iter().enumerate() {
+                    working[k].extend(tag(rows, &other, &shown));
+                }
+                for (k, rows) in rel.into_iter().enumerate() {
+                    released[k].extend(tag(rows, &other, &shown));
+                }
             }
         }
     }
-    Ok(json!({
-        "schema": crate::bom::SCHEMA,
-        "item": id,
-        "number": cat.items[&id].number,
-        "catalogue": t.catalogue,
-        "working": working,
-        "released": released,
-        "problems": problems,
-        "searched": searched,
-    }))
+    Ok(ts
+        .iter()
+        .zip(working.into_iter().zip(released))
+        .map(|(t, (w, r))| {
+            json!({
+                "schema": crate::bom::SCHEMA,
+                "item": t.item,
+                "number": cat.items[&t.item].number,
+                "catalogue": t.catalogue,
+                "working": w,
+                "released": r,
+                "problems": problems,
+                "searched": searched,
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]

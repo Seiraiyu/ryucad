@@ -38,6 +38,10 @@ pub struct Change {
     /// design 936).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<bool>,
+    /// Whether a change to a released part needs an ECO (`eco.required`,
+    /// design 1027), read at the base of each change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eco_required: Option<bool>,
     /// New documents' storage: `git` or `service` (design 937).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_storage: Option<String>,
@@ -92,6 +96,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         change.scheme.is_some(),
         change.property.is_some(),
         change.ledger.is_some(),
+        change.eco_required.is_some(),
         change.document_storage.is_some(),
         change.regulation.is_some(),
         change.compliance_warn_days.is_some(),
@@ -102,7 +107,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     if picked != 1 {
         return Err(Error::new(
             Code::Usage,
-            "change one of --class, --scheme, --property, --ledger, --document-storage, --regulation or --compliance-warn-days at a time",
+            "change one of --class, --scheme, --property, --ledger, --eco-required, --document-storage, --regulation or --compliance-warn-days at a time",
         ));
     }
     let mut manifest = session.catalogue().manifest.clone();
@@ -151,9 +156,10 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
                 kind: match change.scheme_kind.as_deref() {
                     None | Some("item") => ryupdm::config::SchemeKind::Item,
                     Some("document") => ryupdm::config::SchemeKind::Document,
+                    Some("eco") => ryupdm::config::SchemeKind::Eco,
                     Some(o) => {
                         return Err(bad(&format!(
-                            "a scheme's kind is item or document, not {o:?}"
+                            "a scheme's kind is item, document or eco, not {o:?}"
                         )));
                     }
                 },
@@ -186,6 +192,9 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     }
     if let Some(on) = change.ledger {
         config.ledger = on;
+    }
+    if let Some(on) = change.eco_required {
+        config.eco_required = on;
     }
     if let Some(s) = &change.document_storage {
         manifest.document_storage = crate::document::Storage::parse(s)
@@ -284,11 +293,16 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     use crate::proto::Request;
     use crate::server::tests::{ask, catalogue};
     use serde_json::json;
 
-    fn edit(root: &std::path::Path, c: super::Change) -> crate::error::Result<serde_json::Value> {
+    fn ask_edit(
+        root: &std::path::Path,
+        c: super::Change,
+    ) -> crate::error::Result<serde_json::Value> {
         ask(
             root,
             Request::SettingsEdit {
@@ -299,6 +313,47 @@ mod tests {
     }
 
     #[test]
+    fn eco_required_and_eco_schemes_are_settings() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = Session::open(d.path()).unwrap();
+        let v = edit(
+            &mut s,
+            Change {
+                eco_required: Some(true),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["ryupdm"]["eco"], json!({"required": true}));
+        assert_eq!(v["ryupdm"]["format"], 8);
+        let v = edit(
+            &mut s,
+            Change {
+                scheme: Some("chg".into()),
+                scheme_kind: Some("eco".into()),
+                pattern: Some("CHG-\\d{4}".into()),
+                next_template: Some("CHG-{seq:4}".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["ryupdm"]["part_number"]["schemes"][0]["kind"], "eco");
+        let v = edit(
+            &mut s,
+            Change {
+                eco_required: Some(false),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(v["ryupdm"].get("eco").is_none());
+    }
+
+    #[test]
     fn regulations_are_set_edited_and_removed() {
         let (_d, root) = catalogue();
         let mut c = super::Change {
@@ -306,20 +361,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            edit(&root, c.clone()).unwrap_err().code,
+            ask_edit(&root, c.clone()).unwrap_err().code,
             crate::error::Code::InvalidParam,
             "a new one needs a title"
         );
         c.regulation_title = Some("EU RoHS".into());
         c.regulation_required = Some(true);
-        let v = edit(&root, c).unwrap();
+        let v = ask_edit(&root, c).unwrap();
         assert_eq!(
             v["catalogue"]["compliance"]["regulations"]["rohs"],
             json!({"title": "EU RoHS", "required": true})
         );
         assert_eq!(v["catalogue"]["format"], 2);
         // An edit keeps what it doesn't name.
-        let v = edit(
+        let v = ask_edit(
             &root,
             super::Change {
                 regulation: Some("rohs".into()),
@@ -332,7 +387,7 @@ mod tests {
             v["catalogue"]["compliance"]["regulations"]["rohs"]["required"],
             true
         );
-        let v = edit(
+        let v = ask_edit(
             &root,
             super::Change {
                 compliance_warn_days: Some(45),
@@ -357,7 +412,7 @@ mod tests {
             },
         )
         .unwrap();
-        let e = edit(
+        let e = ask_edit(
             &root,
             super::Change {
                 regulation: Some("rohs".into()),

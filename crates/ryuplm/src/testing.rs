@@ -961,3 +961,85 @@ fn compliance_with(
     }
     (f, reps)
 }
+
+/// [`structure`]'s catalogue of `n` items with `m` seeded ECOs: each lists
+/// up to four of the items (some with a row override, every fifth a
+/// document entry when there are documents), a priority, type and reason
+/// by turns, every seventh resolved; the settings at format 8 with an ECO
+/// scheme and `eco.required`. Also the representations' reader.
+pub fn ecos(seed: &str, n: usize, m: usize) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    use crate::eco::{
+        Affected, Category, ChangeType, Dispose, Disposition, Eco, Effectivity, Priority, Reason,
+        Resolution, Resolved, Row,
+    };
+    use crate::id::Id;
+    let (mut f, reps) = structure(seed, n);
+    let mut config: serde_json::Value =
+        crate::canonical::parse(std::str::from_utf8(&f["ryupdm.json"]).unwrap()).unwrap();
+    config["format"] = json!(8);
+    config["eco"] = json!({"required": true});
+    if let Some(s) = config["part_number"]["schemes"].as_array_mut() {
+        s.push(
+            json!({"name": "eco", "kind": "eco", "pattern": "ECO-\\d{5}", "next": "ECO-{seq:5}"}),
+        );
+    }
+    f.insert(
+        "ryupdm.json".into(),
+        crate::canonical::to_string(&config).into_bytes(),
+    );
+    let cat = crate::load::Catalogue::load(&f).expect("the seeded catalogue reads");
+    let items: Vec<&Id> = cat.items.keys().collect();
+    let eco_seed = format!("{seed}.ecos");
+    let mut seeded = crate::ids::Seeded::new(&eco_seed);
+    for k in 0..m {
+        let id = seeded.next().expect("IDs never run out");
+        let bits = crate::ids::seeded_bits(&eco_seed, k as u64);
+        let mut e = Eco::new(&format!("ECO-{:05}", k + 1), &format!("Change {k}"));
+        e.priority = Priority::ALL[(bits % 4) as usize];
+        e.change_type = Some(ChangeType::ALL[((bits >> 2) % 6) as usize]);
+        e.reason = Some(Reason {
+            category: Category::ALL[((bits >> 5) % 7) as usize],
+            text: Some(format!("Reason {k}")),
+        });
+        for j in 0..(1 + (bits >> 8) % 4) as usize {
+            let item = items[((bits >> (12 + j * 8)) as usize) % items.len()];
+            let d = Disposition {
+                stock: Dispose::ALL[j % 3],
+                wip: Dispose::ALL[(j + 1) % 3],
+                field: Dispose::UseAsIs,
+            };
+            let eff = match k % 4 {
+                0 => Effectivity::Immediate,
+                1 => Effectivity::Date("2026-12-01".into()),
+                2 => Effectivity::Serial(format!("SN{k}")),
+                _ => Effectivity::Lot(format!("L{k}")),
+            };
+            let rows = match cat.items[item].bom.first() {
+                Some(l) if k % 3 == 0 => vec![Row {
+                    row: format!("own:{}", l.line),
+                    disposition: Disposition::all(Dispose::Scrap),
+                    effectivity: None,
+                }],
+                _ => Vec::new(),
+            };
+            e.put(Affected::Item {
+                item: item.clone(),
+                disposition: Some(d),
+                effectivity: Some(eff),
+                rows,
+                notes: None,
+            });
+        }
+        if k % 7 == 6 {
+            e.resolution = Some(Resolution {
+                status: Resolved::ALL[k % 2],
+                text: "Not done".into(),
+            });
+        }
+        if k % 5 == 0 {
+            e.closes.push(format!("#{}", k + 1));
+        }
+        f.insert(crate::ids::eco_path(&id), e.to_text().into_bytes());
+    }
+    (f, reps)
+}

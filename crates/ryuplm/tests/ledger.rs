@@ -124,6 +124,28 @@ fn item_create_next_reserves_from_the_ledger_through_the_daemon_and_in_process()
 }
 
 #[test]
+fn an_eco_takes_its_number_from_the_ledger() {
+    let c = catalogue(true);
+    let (fake, state) = Ledger::start("acme/widgets");
+    state
+        .lock()
+        .unwrap()
+        .sequences
+        .insert("ECO-{seq:5}".into(), 410);
+    let v = ok(
+        &c,
+        &fake.url,
+        &["--no-daemon", "eco", "create", "--title", "T", "--next"],
+    );
+    assert_eq!(v["result"]["eco"]["number"], "ECO-00410");
+    assert_eq!(v["result"]["ledger"]["reserved"], true);
+    let seen = fake.seen.lock().unwrap();
+    let asked: Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(asked["template"], "ECO-{seq:5}");
+    assert_eq!(asked["floor"], 0);
+}
+
+#[test]
 fn offline_the_local_number_with_a_warning() {
     let c = catalogue(true);
     let v = ok(&c, OFFLINE, &["item", "create", "--next"]);

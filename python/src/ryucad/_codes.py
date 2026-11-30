@@ -446,6 +446,14 @@ class Code(str, Enum):
     ITEM_HISTORY_LABEL_FOREIGN = "item_history_label_foreign"
     PART_NUMBER_TAKEN = "part_number_taken"
     LEDGER_UNAVAILABLE = "ledger_unavailable"
+    ECO_NOT_FOUND = "eco_not_found"
+    ECO_UNCOVERED = "eco_uncovered"
+    ECO_AFFECTED_MISSING = "eco_affected_missing"
+    ECO_AFFECTED_UNCHANGED = "eco_affected_unchanged"
+    ECO_DISPOSITION_MISSING = "eco_disposition_missing"
+    ECO_ROW_UNKNOWN = "eco_row_unknown"
+    ECO_NUMBER_DUPLICATE = "eco_number_duplicate"
+    ECO_IMPLEMENTED_CHANGED = "eco_implemented_changed"
     COMPLIANCE_REGULATION_UNKNOWN = "compliance_regulation_unknown"
     COMPLIANCE_REGULATION_IN_USE = "compliance_regulation_in_use"
     COMPLIANCE_CONFLICT = "compliance_conflict"
@@ -892,6 +900,14 @@ EXIT: dict[Code, int] = {
     Code.ITEM_HISTORY_LABEL_FOREIGN: 1,
     Code.PART_NUMBER_TAKEN: 1,
     Code.LEDGER_UNAVAILABLE: 4,
+    Code.ECO_NOT_FOUND: 1,
+    Code.ECO_UNCOVERED: 1,
+    Code.ECO_AFFECTED_MISSING: 1,
+    Code.ECO_AFFECTED_UNCHANGED: 1,
+    Code.ECO_DISPOSITION_MISSING: 1,
+    Code.ECO_ROW_UNKNOWN: 1,
+    Code.ECO_NUMBER_DUPLICATE: 1,
+    Code.ECO_IMPLEMENTED_CHANGED: 1,
     Code.COMPLIANCE_REGULATION_UNKNOWN: 1,
     Code.COMPLIANCE_REGULATION_IN_USE: 1,
     Code.COMPLIANCE_CONFLICT: 1,
