@@ -467,6 +467,13 @@ class Code(str, Enum):
     COMPLIANCE_EVIDENCE_EXPIRING = "compliance_evidence_expiring"
     COMPLIANCE_EVIDENCE_MISSING = "compliance_evidence_missing"
     COST_CURRENCY_MISSING = "cost_currency_missing"
+    ECO_UNAPPROVED = "eco_unapproved"
+    ECO_ATTESTATION_INVALID = "eco_attestation_invalid"
+    ECO_ATTESTATION_MISSING = "eco_attestation_missing"
+    ECO_ATTESTATION_REVOKED = "eco_attestation_revoked"
+    ECO_ATTESTATION_UNKNOWN = "eco_attestation_unknown"
+    REVIEW_ECO_NOT_AUTHOR = "review_eco_not_author"
+    REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
 
 
 #: Each code's exit class.
@@ -927,4 +934,11 @@ EXIT: dict[Code, int] = {
     Code.COMPLIANCE_EVIDENCE_EXPIRING: 1,
     Code.COMPLIANCE_EVIDENCE_MISSING: 1,
     Code.COST_CURRENCY_MISSING: 1,
+    Code.ECO_UNAPPROVED: 1,
+    Code.ECO_ATTESTATION_INVALID: 1,
+    Code.ECO_ATTESTATION_MISSING: 1,
+    Code.ECO_ATTESTATION_REVOKED: 1,
+    Code.ECO_ATTESTATION_UNKNOWN: 1,
+    Code.REVIEW_ECO_NOT_AUTHOR: 1,
+    Code.REVIEW_SELF_NOT_ALLOWED: 1,
 }

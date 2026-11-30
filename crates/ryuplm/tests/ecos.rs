@@ -321,3 +321,37 @@ fn work_before_the_first_release_needs_no_eco() {
     assert_eq!(c["errors"], 0, "{c}");
     assert_eq!(c["eco"]["changes"], 0);
 }
+
+/// A catalogue whose settings hold what only ryuplm reads (eco.required,
+/// a rule with priority) still has its release rules read at the tip:
+/// ryupdm's history reads ryupdm.json as ryuplm, not as ryucad (plan 4.B,
+/// Task 6).
+#[test]
+fn ryuplms_own_settings_keep_release_rules_read() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    released(&root);
+    let rules = json!({"rules": [
+        {"count": 1, "from": ["alice"], "parts": ["*"]},
+        {"count": 1, "from": ["alice"], "parts": ["*"], "priority": ["*"]}]});
+    ok(
+        &root,
+        Request::SettingsEdit {
+            change: ryuplm::settings::Change {
+                approvals: Some(rules),
+                ..Default::default()
+            },
+            expected_revision: None,
+        },
+    );
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "rules"]);
+    let mut s = ryuplm::session::Session::open(&root).unwrap();
+    let (_, r) = ryuplm::release::history(&mut s).unwrap();
+    let a = r
+        .tip_approvals
+        .expect("the tip's settings read as ryuplm reads them");
+    assert_eq!(a.rules.len(), 2);
+    let part = ryuplm::id::Id::parse("p", "part").unwrap();
+    assert_eq!(a.applicable(&part).len(), 1, "the release rule only");
+}

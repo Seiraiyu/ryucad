@@ -1064,6 +1064,15 @@ enum SettingsCmd {
         /// Whether a change to a released part needs an ECO.
         #[arg(long, value_name = "true|false")]
         eco_required: Option<bool>,
+        /// Who must approve releases and ECOs, as ryupdm.json holds it:
+        /// '{"rules":[{"count":1,"from":["alice"],"parts":["*"],"priority":["*"]}],"self":true}'.
+        /// A rule with "priority" judges ECOs of those priorities, one without
+        /// judges releases.
+        #[arg(long, value_name = "JSON", conflicts_with = "no_approvals")]
+        approvals: Option<String>,
+        /// Remove the approval rules.
+        #[arg(long)]
+        no_approvals: bool,
         /// Set or edit (or with --remove remove) a regulation the catalogue
         /// tracks; a new one needs --title.
         #[arg(long)]
@@ -1308,6 +1317,33 @@ enum ReviewCmd {
     /// What the release records the pull request proposes still need,
     /// and what blocks them.
     Approvals { pr: Option<u64> },
+    /// An ECO as the service has it, or a pull request's ECOs: their
+    /// rules, approvals, who is still needed and what blocks them.
+    Eco {
+        /// An ECO of this catalogue (ID or number), or a pull request (the
+        /// branch's own by default).
+        target: Option<String>,
+    },
+    /// The ECOs the service has indexed: this repository's, or with --org
+    /// its organization's.
+    Changes {
+        /// draft, approved, implemented, rejected or cancelled.
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        org: bool,
+    },
+    /// Approve the pull request's ECOs as their proposer, where the
+    /// catalogue's approvals.self allows it. Everyone else approves with
+    /// GitHub's own review.
+    Approve {
+        pr: Option<u64>,
+        /// As the proposer (required: other approvals are GitHub reviews).
+        #[arg(long = "self")]
+        by_self: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2011,6 +2047,8 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             remove,
             ledger,
             eco_required,
+            approvals,
+            no_approvals,
             regulation,
             title,
             classes,
@@ -2026,6 +2064,14 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 .as_deref()
                 .map(ryuplm::canonical::parse)
                 .transpose()?;
+            let approvals = if *no_approvals {
+                Some(Value::Bool(false))
+            } else {
+                approvals
+                    .as_deref()
+                    .map(ryuplm::canonical::parse)
+                    .transpose()?
+            };
             (
                 root()?,
                 Request::SettingsEdit {
@@ -2043,6 +2089,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                         remove: *remove,
                         ledger: *ledger,
                         eco_required: *eco_required,
+                        approvals,
                         regulation: regulation.clone(),
                         regulation_title: title.clone(),
                         regulation_classes: classes
@@ -2476,6 +2523,23 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::WhereUsed {
             item, org: true, ..
         } => ryuplm::review::where_used_org(&find_root(&here)?, item),
+        Command::Review(ReviewCmd::Eco { target }) => {
+            ryuplm::review::eco(&here, find_root(&here).ok().as_deref(), target.as_deref())
+        }
+        Command::Review(ReviewCmd::Changes {
+            state,
+            priority,
+            org,
+        }) => ryuplm::review::changes(&here, state.as_deref(), priority.as_deref(), *org),
+        Command::Review(ReviewCmd::Approve { pr, by_self }) => {
+            if !*by_self {
+                return Err(Error::new(
+                    Code::Usage,
+                    "approve takes --self: other people approve with GitHub's own review",
+                ));
+            }
+            ryuplm::review::approve_self(&here, *pr)
+        }
         Command::Review(cmd) => {
             use ryu_review::Action;
             let action = match cmd {
@@ -2507,6 +2571,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 },
                 ReviewCmd::Update { pr } => Action::Update { pr: *pr },
                 ReviewCmd::Approvals { pr } => Action::Approvals { pr: *pr },
+                ReviewCmd::Eco { .. } | ReviewCmd::Changes { .. } | ReviewCmd::Approve { .. } => {
+                    unreachable!("answered above")
+                }
             };
             ryuplm::review::run(&here, action)
         }

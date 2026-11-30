@@ -791,6 +791,67 @@ details! {
         key("items", Arr, "Removing the currency: the items relying on it (the first 100)."),
         key("count", Num, "Removing the currency: how many items rely on it."),
     ],
+    EcoUnapproved => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The key that signed it."),
+        key("approvers", Arr, "Who approved, by login."),
+        key("missing", Arr, "Each rule not met, with how many more it needed."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationInvalid => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("clause", Str, "Why it doesn't hold."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationMissing => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "The tag looked for."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("fetch", Str, "The command that fetches ryupdm's tags."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationRevoked => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The revoked key."),
+        key("revoked", Str, "The day it was revoked."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationUnknown => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The key that signed it."),
+        key("format", Num, "Its format."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    // The service's self-approval refusals (ryuplm 4.B), mapped by
+    // ryu-review's `refusal`.
+    ReviewEcoNotAuthor => [
+        key("status", Num, "The HTTP status the service answered."),
+        key("service_code", Str, "The service's own code."),
+        key("service", Any, "The service's details."),
+    ],
+    ReviewSelfNotAllowed => [
+        key("status", Num, "The HTTP status the service answered."),
+        key("service_code", Str, "The service's own code."),
+        key("service", Any, "The service's details."),
+    ],
 }
 
 /// Words written their own way in titles.
@@ -1299,6 +1360,13 @@ mod tests {
             Code::ComplianceEvidenceExpiring,
             Code::ComplianceEvidenceMissing,
             Code::CostCurrencyMissing,
+            Code::EcoUnapproved,
+            Code::EcoAttestationInvalid,
+            Code::EcoAttestationMissing,
+            Code::EcoAttestationRevoked,
+            Code::EcoAttestationUnknown,
+            Code::ReviewEcoNotAuthor,
+            Code::ReviewSelfNotAllowed,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

@@ -26,14 +26,14 @@ use crate::doc::id::Id;
 use crate::doc::project::{Part, Project};
 use crate::error::{Error, Result};
 use crate::rebuild::PartResult;
-use ryu_session::fresh::{Bytes, Changes, Stamps, Watch, WatchStats, read_dir};
+use ryu_session::fresh::{Bytes, Fresh, Stamps, read_dir};
 use ryu_session::job::Job;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod caches;
 
@@ -50,7 +50,9 @@ pub const REVISIONS: usize = 4;
 
 pub struct Session {
     project: Project,
-    stamps: Stamps,
+    /// The files as last read and, in a daemon, the watch that narrows
+    /// their checks (design 192; ryu-session's `Fresh` since ryucad 34.B).
+    fresh: Fresh,
     /// Each part's rebuild, and its results by feature keyed by their
     /// inputs' hash, so a rebuild reuses every feature whose inputs haven't
     /// changed; the same for parts read at release labels.
@@ -89,9 +91,6 @@ pub struct Session {
     /// The revisions requests have named, by the project folder's tree,
     /// most recently used first.
     revisions: Vec<(String, Session)>,
-    /// A daemon's watch of the folder: `None` checks every file on
-    /// every request.
-    watching: Option<Watching>,
     /// Counts the times the files changed: what subscribers were told is
     /// still news while it hasn't moved.
     epoch: u64,
@@ -162,15 +161,6 @@ enum Sink {
     },
 }
 
-/// A daemon's watch of its project, or why it has none, and what it
-/// counted.
-struct Watching {
-    watch: std::result::Result<Watch, String>,
-    last_full: Instant,
-    every: Duration,
-    stats: WatchStats,
-}
-
 impl Session {
     /// Takes a new `heal.budget`. Parts' and models' results are kept by
     /// the files' revisions, which the budget doesn't change, so a new one
@@ -214,22 +204,22 @@ impl Session {
         // loaded from what they hold: loading from the folder and then
         // scanning it read the benchmark's 107,500 files twice (#238,
         // where a file costs more to open than on Linux).
-        let mut stamps = Stamps::default();
-        if root.join(crate::doc::project::MANIFEST).is_file() {
-            // Every file is read anyway: drop what this process noted.
-            let _ = crate::doc::source::take_written(&[root.to_path_buf()]);
-            stamps.scan(root, listed(root)?)?;
-        }
+        let fresh = if root.join(crate::doc::project::MANIFEST).is_file() {
+            Fresh::open::<crate::Cad>(root)?
+        } else {
+            // No project: the load says so, having read nothing.
+            Fresh::frozen(root, Default::default())
+        };
         let project = Project::load_par(
             root,
             &Held {
                 root,
-                stamps: &stamps,
+                stamps: fresh.stamps(),
             },
         )?;
         let s = Session {
             project,
-            stamps,
+            fresh,
             store: Store::default(),
             pinned_parts: BTreeMap::new(),
             deps_cache: None,
@@ -240,7 +230,6 @@ impl Session {
             caches: Caches::default(),
             frozen: false,
             revisions: Vec::new(),
-            watching: None,
             epoch: 0,
             labels: None,
             cycles: None,
@@ -259,32 +248,18 @@ impl Session {
     /// A folder that can't be watched is checked whole on every request,
     /// and the reason (`watch_unavailable`) is logged and given in
     /// `daemon status`.
-    pub fn with_watch(self, markers: &Path) -> Session {
-        let watch = match std::env::var_os(NO_WATCH_VAR) {
-            Some(_) => Err(format!("{NO_WATCH_VAR} is set")),
-            None => Watch::start(self.root(), markers, tracked),
-        };
-        self.watched(watch)
+    pub fn with_watch(mut self, markers: &Path) -> Session {
+        self.fresh.watch::<crate::Cad>(markers, rescan_every());
+        self
     }
 
-    /// The session with `watch`, or why it has none.
-    pub(crate) fn watched(mut self, watch: std::result::Result<Watch, String>) -> Session {
-        if let Err(why) = &watch {
-            eprintln!(
-                "ryucad: watch_unavailable: can't watch {} ({why}); checking every file on \
-                 every request",
-                self.root().display()
-            );
-        }
-        let every = crate::config::user("daemon.rescan_s")
-            .as_u64()
-            .map_or(ryu_session::fresh::RESCAN, Duration::from_secs);
-        self.watching = Some(Watching {
-            watch,
-            last_full: Instant::now(),
-            every,
-            stats: WatchStats::default(),
-        });
+    /// The session with `watch`, or why it has none (tests).
+    #[cfg(test)]
+    pub(crate) fn watched(
+        mut self,
+        watch: std::result::Result<ryu_session::fresh::Watch, String>,
+    ) -> Session {
+        self.fresh.set_watch::<crate::Cad>(watch, rescan_every());
         self
     }
 
@@ -337,7 +312,8 @@ impl Session {
             return;
         }
         let (file_bytes, import_bytes) =
-            self.stamps
+            self.fresh
+                .stamps()
                 .snapshot()
                 .iter()
                 .fold((0, 0), |(f, i), (p, b)| {
@@ -384,8 +360,7 @@ impl Session {
 
     /// The watch's state for `daemon status`, if this session watches.
     pub fn watch_status(&self) -> Option<Value> {
-        let w = self.watching.as_ref()?;
-        Some(w.stats.to_json(w.watch.as_ref().err().map(String::as_str)))
+        self.fresh.status()
     }
 
     /// The session with `disk` beneath its caches: results it doesn't
@@ -406,10 +381,10 @@ impl Session {
     fn frozen(from: &Session, files: Files) -> Result<Session> {
         let root = from.root().to_path_buf();
         let project = Project::load_from(&root, &files)?;
-        let stamps = Stamps::frozen(&root, files);
+        let fresh = Fresh::frozen(&root, files);
         Ok(Session {
             project,
-            stamps,
+            fresh,
             store: Store {
                 results: BTreeMap::new(),
                 caches: from.store.caches.clone(),
@@ -435,7 +410,6 @@ impl Session {
             caches: from.caches.for_revision(from.store.disk.clone()),
             frozen: true,
             revisions: Vec::new(),
-            watching: None,
             epoch: 0,
             labels: None,
             cycles: None,
@@ -710,7 +684,7 @@ impl Session {
         {
             return w.clone();
         }
-        self.stamps.shared(path)
+        self.fresh.stamps().shared(path)
     }
 
     /// [`Session::read_file`] as text; `io` naming the path when there is
@@ -841,7 +815,7 @@ impl Session {
             }
             paths.sort();
             paths.dedup();
-            let mut files = self.stamps.snapshot().as_ref().clone();
+            let mut files = self.fresh.stamps().snapshot().as_ref().clone();
             let mut changes = Vec::new();
             for p in &paths {
                 match &writes[p] {
@@ -861,7 +835,7 @@ impl Session {
                     }
                 }
             }
-            self.stamps = Stamps::frozen(&self.project.root, files.clone());
+            self.fresh.freeze(files.clone());
             self.project.reload_from(&files, &paths)?;
             self.after_change();
             return Ok(changes);
@@ -869,12 +843,12 @@ impl Session {
         if self.frozen {
             return Ok(Vec::new());
         }
-        let changes = self.scan()?;
+        let changes = self.fresh.check::<crate::Cad>(false)?;
         if !changes.is_empty() {
             let paths: Vec<String> = changes.iter().map(|(p, _)| p.clone()).collect();
             let held = Held {
                 root: &self.project.root.clone(),
-                stamps: &self.stamps,
+                stamps: self.fresh.stamps(),
             };
             self.project.reload_from(&held, &paths)?;
             self.after_change();
@@ -891,14 +865,12 @@ impl Session {
             return self.refresh_changes();
         }
         let root = self.project.root.clone();
-        // Every file is read anyway: drop what this process noted.
-        let _ = crate::doc::source::take_written(std::slice::from_ref(&root));
-        let changes = self.stamps.scan(&root, listed(&root)?)?;
+        let changes = self.fresh.check_all::<crate::Cad>()?;
         if !changes.is_empty() {
             let paths: Vec<String> = changes.iter().map(|(p, _)| p.clone()).collect();
             let held = Held {
                 root: &root,
-                stamps: &self.stamps,
+                stamps: self.fresh.stamps(),
             };
             self.project.reload_from(&held, &paths)?;
             self.after_change();
@@ -1051,18 +1023,18 @@ impl Session {
     /// Every file the project's state depends on, as last read: what the
     /// activity log keeps of a change.
     pub fn snapshot(&self) -> Files {
-        Files::clone(&self.stamps.snapshot())
+        Files::clone(&self.fresh.stamps().snapshot())
     }
 
     /// [`Self::snapshot`], shared: a pointer, where the caller only reads
     /// it (a write's files before and after, for the activity log).
     pub fn files(&self) -> std::sync::Arc<Files> {
-        self.stamps.snapshot()
+        self.fresh.stamps().snapshot()
     }
 
     /// A hash of every file the project's state depends on, as last read.
     pub fn digest(&self) -> String {
-        self.stamps.digest()
+        self.fresh.stamps().digest()
     }
 
     /// The rebuild of `part`, from the cache when nothing it reads has
@@ -1750,67 +1722,6 @@ impl Session {
             }
         }
     }
-
-    /// Checks the files against their stamps, reading only those whose
-    /// size or time moved or whose time is too recent to trust: those file
-    /// events named when the session watches (every file when they can't
-    /// say, and every `daemon.rescan_s`), else every file. Returns what
-    /// changed, sorted.
-    fn scan(&mut self) -> Result<Vec<(String, &'static str)>> {
-        let root = self.project.root.clone();
-        let Some(Watching {
-            watch: Ok(watch),
-            last_full,
-            every,
-            stats,
-        }) = &mut self.watching
-        else {
-            // Every file is read anyway: drop what this process noted.
-            let _ = crate::doc::source::take_written(std::slice::from_ref(&root));
-            return self.stamps.scan(&root, listed(&root)?);
-        };
-        let named = match watch.changes() {
-            Changes::All(why) => {
-                stats.full += 1;
-                stats.last_full = Some(why);
-                *last_full = Instant::now();
-                return self.stamps.scan(&root, listed(&root)?);
-            }
-            Changes::Paths(p) => p,
-        };
-        stats.narrowed += 1;
-        let mut files = Vec::new();
-        let mut under = Vec::new();
-        for rel in &named {
-            files.extend(listed_at(&root, rel)?);
-            under.push(rel.split('/').fold(root.clone(), |p, s| p.join(s)));
-        }
-        let mut changes = self.stamps.scan_under(&root, files, &under)?;
-        if last_full.elapsed() >= *every {
-            // The safety net: what events missed, which a platform whose
-            // events lie would show here, not as stale answers.
-            *last_full = Instant::now();
-            stats.full += 1;
-            stats.last_full = Some("the time came to check every file");
-            let missed = self.stamps.scan(&root, listed(&root)?)?;
-            if !missed.is_empty() {
-                if stats.missed == 0 {
-                    eprintln!(
-                        "ryucad: file events missed {} change(s) in {}, first {}; a full \
-                         check found them",
-                        missed.len(),
-                        root.display(),
-                        missed[0].0
-                    );
-                }
-                stats.missed += missed.len() as u64;
-                changes.extend(missed);
-                changes.sort();
-                changes.dedup();
-            }
-        }
-        Ok(changes)
-    }
 }
 
 /// What a name was, as a session learnt it: its kind and, where known,
@@ -1877,6 +1788,14 @@ pub(crate) fn names_of(part: &Id, result: &PartResult) -> Vec<Name> {
     out
 }
 
+/// How often a watched session checks every file: `daemon.rescan_s`, or
+/// [`ryu_session::fresh::RESCAN`].
+fn rescan_every() -> Duration {
+    crate::config::user("daemon.rescan_s")
+        .as_u64()
+        .map_or(ryu_session::fresh::RESCAN, Duration::from_secs)
+}
+
 /// [`names_of`] for each of `parts`, side by side, in their order.
 pub(crate) fn names_of_all(parts: &[(&Id, &PartResult)]) -> Vec<Vec<Name>> {
     use rayon::prelude::*;
@@ -1895,6 +1814,53 @@ pub(crate) fn tracked(rel: &str) -> bool {
         || first == crate::doc::project::IMPORTS
         || first == crate::doc::annotation::ANNOTATIONS
         || first == crate::doc::drawing_template::TEMPLATES
+}
+
+/// Whether `rel` has the shape of a file [`listed`] gives: a root file, a
+/// part's file or one a folder below it (`parts/<p>/<f>`,
+/// `parts/<p>/<d>/<f>`), a release record (`releases/<p>/<f>`), and a
+/// file directly in `imports/`, `annotations/` or `templates/`.
+pub(crate) fn tracks(rel: &str) -> bool {
+    use crate::doc::project::{IMPORTS, RELEASES, ROOT_FILES};
+    let p: Vec<&str> = rel.split('/').collect();
+    if p.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    match p.as_slice() {
+        [f] => ROOT_FILES.contains(f),
+        ["parts", _, _] | ["parts", _, _, _] => true,
+        [r, _, _] => *r == RELEASES,
+        [d, _] => {
+            *d == IMPORTS
+                || *d == crate::doc::annotation::ANNOTATIONS
+                || *d == crate::doc::drawing_template::TEMPLATES
+        }
+        _ => false,
+    }
+}
+
+/// What a project's session tracks, for the daemon's file events
+/// (design 192's, on ryu-session's `Fresh` since ryucad 34.B): [`listed`]'s
+/// files, [`tracks`]'s shapes, [`tracked`]'s events, and [`listed_at`],
+/// the same structured walk from a named path.
+impl ryu_session::fresh::Tracked for crate::Cad {
+    const NAME: &'static str = <crate::Cad as ryu_session::Product>::NAME;
+
+    fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+        listed(root)
+    }
+
+    fn tracks(rel: &str) -> bool {
+        tracks(rel)
+    }
+
+    fn keep(rel: &str) -> bool {
+        tracked(rel)
+    }
+
+    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+        listed_at(root, rel)
+    }
 }
 
 /// The project's folders as they are on disk, and its files' bytes as
@@ -1942,7 +1908,7 @@ impl crate::doc::source::Source for Session {
         // every `<name>/…` and before any other name. Listing `parts`
         // walked every file of every part (107,500 at design 192's
         // benchmark, issue #235).
-        let files = self.stamps.snapshot();
+        let files = self.fresh.stamps().snapshot();
         let mut from: std::ops::Bound<String> = Included(prefix.clone());
         let mut out: Vec<(String, Kind)> = Vec::new();
         loop {
@@ -1973,7 +1939,7 @@ impl crate::doc::source::Source for Session {
             .split('/')
             .filter(|s| !s.is_empty())
             .fold(self.root().to_path_buf(), |p, s| p.join(s));
-        Ok(self.stamps.bytes(&path).map(<[u8]>::to_vec))
+        Ok(self.fresh.stamps().bytes(&path).map(<[u8]>::to_vec))
     }
 
     fn read_shared(&self, rel: &str) -> Result<Option<Arc<[u8]>>> {
@@ -1981,7 +1947,7 @@ impl crate::doc::source::Source for Session {
             .split('/')
             .filter(|s| !s.is_empty())
             .fold(self.root().to_path_buf(), |p, s| p.join(s));
-        Ok(self.stamps.shared(&path))
+        Ok(self.fresh.stamps().shared(&path))
     }
 }
 
@@ -2473,6 +2439,53 @@ mod tests {
         let w = s.watch_status().unwrap();
         assert_eq!(w["watching"], false);
         assert_eq!(w["unavailable"], "RYUCAD_NO_WATCH is set");
+        // The variable `Fresh` reads is the one ryucad has always named.
+        assert_eq!(
+            NO_WATCH_VAR,
+            ryu_session::fresh::no_watch_var(<crate::Cad as ryu_session::Product>::NAME)
+        );
+    }
+
+    #[test]
+    fn tracks_and_keep_agree_with_what_a_session_lists() {
+        use crate::doc::annotation::ANNOTATIONS;
+        use crate::doc::drawing_template::TEMPLATES;
+        let dir = project();
+        let root = dir.path();
+        let mut rels: Vec<String> = [
+            "ryupdm.json",
+            "parts/p/properties.json",
+            "releases/p/A.json",
+            "imports/x.step",
+            // Not listed.
+            "README.md",
+            "parts/x.json",
+            "parts/p/a/b/c.json",
+            "releases/x.json",
+            "imports/d/x.step",
+            "other/z.json",
+        ]
+        .map(String::from)
+        .to_vec();
+        rels.push(format!("{ANNOTATIONS}/a.json"));
+        rels.push(format!("{TEMPLATES}/t.json"));
+        for rel in &rels {
+            let p = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "x").unwrap();
+        }
+        assert_eq!(
+            ryu_session::fresh::disagreements::<crate::Cad>(root).unwrap(),
+            Vec::<String>::new()
+        );
+        for (rel, want) in [
+            ("parts/p/features/a.json", true),
+            ("parts/p/a/b/c.json", false),
+            ("releases/x.json", false),
+            ("imports/d/x.step", false),
+        ] {
+            assert_eq!(tracks(rel), want, "{rel}");
+        }
     }
 
     #[test]

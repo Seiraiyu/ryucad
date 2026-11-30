@@ -89,10 +89,49 @@ pub fn trusted(extra: &BTreeMap<String, [u8; 32]>) -> BTreeMap<String, [u8; 32]>
 }
 
 pub const KIND: &str = "ryupdm.attestation";
-/// The newest format this build reads: 2 added an approval's `via`. An
-/// attestation is written at the lowest format holding it, so one with
-/// no team reads in any ryucad that reads attestations.
-pub const FORMAT: u64 = 2;
+/// The newest format this build reads: 2 added an approval's `via`, 3 an
+/// ECO's attestation (`record_kind: eco`, an approval's `self`, design
+/// 1027). An attestation is written at the lowest format holding it, so
+/// one with no team reads in any ryucad that reads attestations.
+pub const FORMAT: u64 = 3;
+
+/// What an attestation attests: a release or obsolete record, or an ECO
+/// (format 3, design 1027).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordKind {
+    Release,
+    Obsolete,
+    Eco,
+}
+
+impl RecordKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecordKind::Release => "release",
+            RecordKind::Obsolete => "obsolete",
+            RecordKind::Eco => "eco",
+        }
+    }
+}
+
+impl From<Kind> for RecordKind {
+    fn from(k: Kind) -> RecordKind {
+        match k {
+            Kind::Release => RecordKind::Release,
+            Kind::Obsolete => RecordKind::Obsolete,
+        }
+    }
+}
+
+/// Whether `s` is an ECO's number as a label: 1 to 200 characters, no
+/// control character, no space at either end (ryuplm's `item::number_ok`).
+fn number_ok(s: &str) -> bool {
+    let n = s.chars().count();
+    (1..=200).contains(&n)
+        && !s.chars().any(char::is_control)
+        && !s.starts_with(' ')
+        && !s.ends_with(' ')
+}
 
 /// A GitHub account, by its numeric ID and the login it had then.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +154,9 @@ pub struct Approval {
     /// rules write them, sorted; empty for a login the rules name
     /// directly (format 2).
     pub via: Vec<String>,
+    /// The proposer's own approval of an ECO under `approvals.self`
+    /// (format 3).
+    pub by_self: bool,
 }
 
 /// The pull request that brought the record.
@@ -162,7 +204,7 @@ pub struct Attestation {
     pub pull: Option<Pull>,
     /// BLAKE3 (64 hex) of the record file's bytes at the official commit.
     pub record: String,
-    pub record_kind: Kind,
+    pub record_kind: RecordKind,
     /// The rules that applied, read at `rules_at`.
     pub rules: Vec<Rule>,
     /// The official commit's first parent.
@@ -234,7 +276,9 @@ fn user_from(v: &Value, at: &str) -> Result<User> {
 impl Attestation {
     /// The lowest format that holds it: 2 when an approval has a `via`.
     pub fn format(&self) -> u64 {
-        if self.approvals.iter().any(|a| !a.via.is_empty()) {
+        if self.record_kind == RecordKind::Eco {
+            3
+        } else if self.approvals.iter().any(|a| !a.via.is_empty()) {
             2
         } else {
             1
@@ -250,6 +294,9 @@ impl Attestation {
                             "review": a.review});
                 if !a.via.is_empty() {
                     v["via"] = json!(a.via);
+                }
+                if a.by_self {
+                    v["self"] = json!(true);
                 }
                 v
             })
@@ -329,19 +376,20 @@ impl Attestation {
                                 })?
                         }
                     },
+                    by_self: match a.take_opt("self") {
+                        None => false,
+                        Some(Value::Bool(true)) => true,
+                        Some(_) => {
+                            return Err(invalid(&format!("{at}/self"), "self must be true"));
+                        }
+                    },
                 };
                 a.finish()?;
                 Ok(out)
             })
             .collect::<Result<Vec<_>>>()?;
         let commit = take_str(&mut o, "commit", "", |s| is_hex(s, 40), "40 hex")?;
-        let label = take_str(
-            &mut o,
-            "label",
-            "",
-            |s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric()),
-            "a label",
-        )?;
+        let label = take_str(&mut o, "label", "", |s| !s.is_empty(), "a label")?;
         let missing = match o.take_opt("missing") {
             None => Vec::new(),
             Some(m) => m
@@ -385,15 +433,34 @@ impl Attestation {
         };
         let record = take_str(&mut o, "record", "", |s| is_hex(s, 64), "64 hex")?;
         let record_kind = match o.take("record_kind")?.as_str() {
-            Some("release") => Kind::Release,
-            Some("obsolete") => Kind::Obsolete,
+            Some("release") => RecordKind::Release,
+            Some("obsolete") => RecordKind::Obsolete,
+            Some("eco") => RecordKind::Eco,
             _ => {
                 return Err(invalid(
                     "/record_kind",
-                    "record_kind must be release or obsolete",
+                    "record_kind must be release, obsolete or eco",
                 ));
             }
         };
+        let label_ok = match record_kind {
+            RecordKind::Eco => number_ok(&label),
+            _ => label.bytes().all(|c| c.is_ascii_alphanumeric()),
+        };
+        if !label_ok {
+            return Err(invalid(
+                "/label",
+                "label must be the record's label, or an ECO's number",
+            ));
+        }
+        if record_kind != RecordKind::Eco
+            && let Some(i) = approvals.iter().position(|a| a.by_self)
+        {
+            return Err(invalid(
+                &format!("/approvals/{i}/self"),
+                "self approvals are an ECO's",
+            ));
+        }
         let rules = list(&mut o, "rules")?
             .iter()
             .enumerate()
@@ -476,6 +543,10 @@ pub enum Clause {
     ProposerApproved,
     /// An approval's `via` names a team its rules don't (the team).
     Via(String),
+    /// A `self` approval from someone who didn't propose the ECO.
+    SelfNotProposer,
+    /// The proposer's own approval where `approvals.self` was off.
+    SelfNotAllowed,
 }
 
 impl Clause {
@@ -491,6 +562,8 @@ impl Clause {
             Clause::NotMet => "not_met",
             Clause::ProposerApproved => "proposer_approved",
             Clause::Via(_) => "via",
+            Clause::SelfNotProposer => "self_not_proposer",
+            Clause::SelfNotAllowed => "self_not_allowed",
         }
     }
 
@@ -513,6 +586,10 @@ impl Clause {
             Clause::Via(t) => {
                 format!("counts an approval through {t}, a team its rules don't name")
             }
+            Clause::SelfNotProposer => {
+                "counts a self approval from someone who didn't propose it".into()
+            }
+            Clause::SelfNotAllowed => "counts the proposer's own approval, which approvals.self didn't allow where the rules were read".into(),
         }
     }
 }
@@ -604,7 +681,7 @@ pub struct Expect<'a> {
     pub project: &'a ProjectId,
     pub part: &'a Id,
     pub label: &'a str,
-    pub kind: Kind,
+    pub kind: RecordKind,
     /// The official commit.
     pub commit: &'a str,
     /// BLAKE3 (64 hex) of the record's bytes at the official commit.
@@ -618,6 +695,9 @@ pub struct Expect<'a> {
     /// The keys revoked, with their days: [`revoked`] of `approvals.keys`'
     /// revoked entries at `rules_at`.
     pub revoked: &'a BTreeMap<String, String>,
+    /// `approvals.self` at `rules_at`: an ECO's proposer may approve it.
+    /// Releases ignore it.
+    pub allow_self: bool,
 }
 
 /// How an official record's attestation stands.
@@ -715,10 +795,20 @@ pub fn verify_message(message: &[u8], expect: &Expect) -> Verdict {
         },
         Outcome::Approved => {
             let proposer = &a.proposed_by;
-            if a.approvals.iter().any(|x| {
+            let is_proposer = |x: &Approval| {
                 x.github.id == proposer.id || x.github.login.eq_ignore_ascii_case(&proposer.login)
-            }) {
-                return Verdict::Invalid(Clause::ProposerApproved);
+            };
+            // `by_self` is only ever an ECO's: `from_json` refuses it
+            // elsewhere.
+            for x in &a.approvals {
+                match (is_proposer(x), x.by_self) {
+                    (true, false) => return Verdict::Invalid(Clause::ProposerApproved),
+                    (false, true) => return Verdict::Invalid(Clause::SelfNotProposer),
+                    (true, true) if !expect.allow_self => {
+                        return Verdict::Invalid(Clause::SelfNotAllowed);
+                    }
+                    _ => {}
+                }
             }
             // A `via` vouches for membership (the signature does); it must
             // name a team the rules name.
@@ -749,7 +839,19 @@ pub fn verify_message(message: &[u8], expect: &Expect) -> Verdict {
                     crate::approvals::Membership::NotMember
                 }
             };
-            if !crate::approvals::judge_with(&a.rules, &reviews, &proposer.login, &via).met {
+            let met = if a.record_kind == RecordKind::Eco {
+                crate::approvals::judge_eco_with(
+                    &a.rules,
+                    &reviews,
+                    &proposer.login,
+                    expect.allow_self,
+                    &via,
+                )
+                .met
+            } else {
+                crate::approvals::judge_with(&a.rules, &reviews, &proposer.login, &via).met
+            };
+            if !met {
                 return Verdict::Invalid(Clause::NotMet);
             }
             Verdict::Approved {
@@ -801,9 +903,156 @@ pub fn sign(attestation: &Attestation, seed: &[u8; 32]) -> String {
     message(attestation, &signature)
 }
 
+/// An ECO's attestation as the service signs one: ECO-00042, affecting
+/// what a critical rule naming alice covers, self-approved by alice, its
+/// proposer, under `approvals.self`.
+#[cfg(any(test, feature = "testing"))]
+pub fn testing_eco_sample() -> Attestation {
+    let alice = User {
+        id: 1234567,
+        login: "alice".into(),
+    };
+    Attestation {
+        approvals: vec![Approval {
+            at: "2026-11-02T09:14:03Z".into(),
+            commit: "1".repeat(40),
+            github: alice.clone(),
+            review: 2154874321,
+            via: vec![],
+            by_self: true,
+        }],
+        commit: "2".repeat(40),
+        label: "ECO-00042".into(),
+        missing: vec![],
+        outcome: Outcome::Approved,
+        part: Id::parse("k3v9q2m8x4c1p", "part").expect("an ID"),
+        project: ProjectId::parse("0123456789abcdef0123456789abcdef").expect("a project ID"),
+        proposed_by: alice,
+        pull: Some(Pull {
+            number: 42,
+            repo: "acme/widgets".into(),
+        }),
+        record: "3".repeat(64),
+        record_kind: RecordKind::Eco,
+        rules: vec![Rule {
+            parts: vec!["*".into()],
+            count: 1,
+            from: vec!["alice".into(), "bob".into()],
+            priority: vec!["critical".into()],
+        }],
+        rules_at: "4".repeat(40),
+        signed_at: "2026-11-02T09:20:11Z".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ecos_self_approval_holds_only_where_allowed() {
+        let a = testing_eco_sample();
+        let keys = BTreeMap::from([(test_key_id(), public_key(&TEST_SEED))]);
+        let revoked = BTreeMap::new();
+        let verdict = |x: &Attestation, kind: RecordKind, allow_self: bool| {
+            verify_message(
+                sign(x, &TEST_SEED).as_bytes(),
+                &Expect {
+                    project: &x.project,
+                    part: &x.part,
+                    label: &x.label,
+                    kind,
+                    commit: &x.commit,
+                    record: &x.record,
+                    rules: &x.rules,
+                    rules_at: &x.rules_at,
+                    keys: &keys,
+                    revoked: &revoked,
+                    allow_self,
+                },
+            )
+        };
+        let name = |v: Verdict| match v {
+            Verdict::Invalid(c) => c.name(),
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(verdict(&a, RecordKind::Eco, true).status(), "approved");
+        assert_eq!(
+            name(verdict(&a, RecordKind::Eco, false)),
+            "self_not_allowed"
+        );
+        // The proposer's approval not marked self.
+        let mut b = a.clone();
+        b.approvals[0].by_self = false;
+        assert_eq!(
+            name(verdict(&b, RecordKind::Eco, true)),
+            "proposer_approved"
+        );
+        // A self approval from someone else.
+        let mut c = a.clone();
+        c.proposed_by = User {
+            id: 1,
+            login: "erin".into(),
+        };
+        assert_eq!(
+            name(verdict(&c, RecordKind::Eco, true)),
+            "self_not_proposer"
+        );
+        // The rules not admitting the proposer.
+        let mut d = a.clone();
+        d.rules[0].from = vec!["bob".into()];
+        assert_eq!(name(verdict(&d, RecordKind::Eco, true)), "not_met");
+        // An ECO's attestation is never a release's.
+        assert_eq!(name(verdict(&a, RecordKind::Release, true)), "record_kind");
+    }
+
+    #[test]
+    fn an_ecos_attestation_is_format_3() {
+        let a = testing_eco_sample();
+        assert_eq!(a.format(), 3);
+        let v = a.to_json();
+        assert_eq!(
+            (&v["format"], &v["record_kind"], &v["approvals"][0]["self"]),
+            (&json!(3), &json!("eco"), &json!(true))
+        );
+        assert_eq!(Attestation::from_json(&v).unwrap(), a);
+        // Canonical bytes and a signature that never move.
+        let m = sign(&a, &TEST_SEED);
+        assert_eq!(parse_message(m.as_bytes()).unwrap().0, a);
+        assert_eq!(
+            &blake3::hash(m.as_bytes()).to_hex()[..16],
+            "4ec5a56be44f65cb"
+        );
+        // Releases stay at 1 or 2.
+        assert_eq!(sample().format(), 1);
+        assert!(sample().to_json()["approvals"][0].get("self").is_none());
+        // An ECO at format 2, self on a release, a release's label rule.
+        let mut two = v.clone();
+        two["format"] = json!(2);
+        assert_eq!(
+            Attestation::from_json(&two).unwrap_err().details["pointer"],
+            "/format"
+        );
+        let mut rel = sample().to_json();
+        rel["format"] = json!(3);
+        rel["approvals"][0]["self"] = json!(true);
+        assert_eq!(
+            Attestation::from_json(&rel).unwrap_err().details["pointer"],
+            "/approvals/0/self"
+        );
+        let mut lbl = sample().to_json();
+        lbl["label"] = json!("ECO-1");
+        assert_eq!(
+            Attestation::from_json(&lbl).unwrap_err().details["pointer"],
+            "/label"
+        );
+        let mut sp = v.clone();
+        sp["label"] = json!(" ECO-1");
+        assert_eq!(
+            Attestation::from_json(&sp).unwrap_err().details["pointer"],
+            "/label"
+        );
+    }
 
     #[test]
     fn hex_round_trips_lower_case_only() {
@@ -847,6 +1096,7 @@ mod tests {
                 },
                 review: 2154874321,
                 via: vec![],
+                by_self: false,
             }],
             commit: "2".repeat(40),
             label: "B".into(),
@@ -863,8 +1113,9 @@ mod tests {
                 repo: "acme/widgets".into(),
             }),
             record: "3".repeat(64),
-            record_kind: Kind::Release,
+            record_kind: RecordKind::Release,
             rules: vec![Rule {
+                priority: vec![],
                 parts: vec!["*".into()],
                 count: 1,
                 from: vec!["alice".into(), "bob".into()],
@@ -890,7 +1141,7 @@ mod tests {
         u.outcome = Outcome::Unapproved;
         u.approvals.clear();
         u.pull = None;
-        u.record_kind = Kind::Obsolete;
+        u.record_kind = RecordKind::Obsolete;
         u.missing = vec![Unmet {
             rule: u.rules[0].clone(),
             needed: 1,
@@ -1009,6 +1260,7 @@ mod tests {
                     rules_at: &e.rules_at,
                     keys: &self.keys,
                     revoked: &self.revoked,
+                    allow_self: false,
                 },
             )
         }
@@ -1049,7 +1301,7 @@ mod tests {
             }),
             ("part", |a| a.part = Id::parse("other", "part").unwrap()),
             ("label", |a| a.label = "C".into()),
-            ("record_kind", |a| a.record_kind = Kind::Obsolete),
+            ("record_kind", |a| a.record_kind = RecordKind::Obsolete),
             ("commit", |a| a.commit = "5".repeat(40)),
             ("record", |a| a.record = "6".repeat(64)),
             ("rules", |a| a.rules[0].count = 2),
@@ -1132,6 +1384,7 @@ mod tests {
                     rules_at: &e.rules_at,
                     keys: &c.keys,
                     revoked: &c.revoked,
+                    allow_self: false,
                 },
             )
         };
@@ -1176,9 +1429,9 @@ mod tests {
     #[test]
     fn a_newer_attestation_is_unknown_not_invalid() {
         let c = Case::new();
-        // A format 3 a later ryupdm might write, signed properly.
+        // A format 4 a later ryupdm might write, signed properly.
         let mut v = ryu_doc::canonical::parse(&c.a.canonical()).unwrap();
-        v["format"] = json!(3);
+        v["format"] = json!(4);
         v["new_field"] = json!(true);
         let text = ryu_doc::canonical::to_string(&v);
         let mut signed = DOMAIN.to_vec();
@@ -1196,7 +1449,7 @@ mod tests {
             c.verdict(&m),
             Verdict::Unknown {
                 key: test_key_id(),
-                format: 3
+                format: 4
             }
         );
         // Signed by a key this build doesn't trust, it is still invalid.

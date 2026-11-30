@@ -21,6 +21,8 @@ pub struct Session {
     pub pdm: Option<(String, ryupdm::history::Releases)>,
     /// The release branch as ECOs read it, by its tip's key.
     pub eco_history: Option<(String, std::sync::Arc<crate::eco_history::History>)>,
+    /// Implemented ECOs' approvals, by the refs' key (plan 4.B).
+    pub eco_approvals: Option<(String, std::sync::Arc<crate::eco_approvals::Judgements>)>,
     /// Set by [`Session::opened_now`]: the next refresh is skipped, since
     /// opening has just read every file (at 100,000 items a second scan
     /// costs as much as the answer).
@@ -275,9 +277,11 @@ pub fn tracks(rel: &str) -> bool {
 
 /// What a catalogue's session tracks, for the daemon's file events
 /// (ryucad 34.A): [`tracked`]'s files, [`tracks`]'s shapes, and events
-/// kept for the root files and anything under the catalogue's folders.
+/// kept for the root files (read through their links) and anything
+/// under the catalogue's folders.
 impl ryu_session::fresh::Tracked for crate::Plm {
     const NAME: &'static str = crate::catalogue::NAME;
+    const ROOT_FILES: &'static [&'static str] = &crate::pdm::ROOT_FILES;
 
     fn listed(root: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
         Ok(listed(root))
@@ -290,21 +294,6 @@ impl ryu_session::fresh::Tracked for crate::Plm {
     fn keep(rel: &str) -> bool {
         let first = rel.split('/').next().unwrap_or_default();
         crate::pdm::ROOT_FILES.contains(&rel) || crate::pdm::FOLDERS.contains(&first)
-    }
-
-    /// A root file through its link, as [`tracked`] lists it (#1177's
-    /// review: a linked manifest was otherwise called deleted); anything
-    /// else by the shapes, following no link.
-    fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
-        if crate::pdm::ROOT_FILES.contains(&rel) {
-            let path = path_of(root, rel);
-            return Ok(std::fs::metadata(&path)
-                .ok()
-                .filter(|m| m.is_file())
-                .map(|m| vec![(path, m)])
-                .unwrap_or_default());
-        }
-        ryu_session::fresh::walk_at::<Self>(root, rel)
     }
 }
 
@@ -330,6 +319,7 @@ impl Session {
             fresh,
             pdm: None,
             eco_history: None,
+            eco_approvals: None,
             just_opened: false,
             generation: 0,
             listing: None,

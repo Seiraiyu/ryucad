@@ -373,6 +373,15 @@ pub fn symbol_list(p: &Project, library: Option<&str>) -> Result<Value> {
     Ok(json!({"library": lib.alias, "revision": lib.revision, "symbols": list}))
 }
 
+/// Deletes the library file at `path`, noted for a daemon's watch as
+/// writes are (`ryu_doc::source`), so the next narrowed check takes it
+/// whatever events say (#263, #1221's review). Its folder stays.
+fn delete(path: &std::path::Path) -> Result<()> {
+    std::fs::remove_file(path).map_err(|e| Error::io(path, &e))?;
+    crate::source::note_written(path);
+    Ok(())
+}
+
 /// `symbol.delete`: refused while a library component places it.
 pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>) -> Result<Value> {
     let p = session.project();
@@ -397,7 +406,7 @@ pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>
         .with("dependents", &users));
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Symbol, &id));
-    std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    delete(&path)?;
     session.reload()?;
     Ok(json!({
         "deleted": at,
@@ -408,6 +417,23 @@ pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A library file deleted is noted for the watch, as a file written
+    /// is (#263, #1221's review).
+    #[test]
+    fn a_deleted_library_file_is_noted_for_the_watch() {
+        crate::source::note_writes();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sym = root.join("library/symbols/r.json");
+        std::fs::create_dir_all(sym.parent().unwrap()).unwrap();
+        std::fs::write(&sym, "{}").unwrap();
+        delete(&sym).unwrap();
+        assert!(!sym.exists());
+        assert!(root.join("library/symbols").exists(), "the folder stays");
+        let noted = crate::source::take_written(std::slice::from_ref(&root));
+        assert!(noted.contains(&sym), "{noted:?}");
+    }
 
     #[test]
     fn targets_are_ids_or_references() {
@@ -782,7 +808,7 @@ pub fn footprint_delete(
         .with("dependents", &users));
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Footprint, &id));
-    std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    delete(&path)?;
     session.reload()?;
     Ok(json!({"deleted": at, "revision": session.project().library(SELF)?.revision}))
 }
@@ -1520,7 +1546,7 @@ pub fn libcomp_delete(
         .with("dependents", &placed));
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Libcomp, &id));
-    std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    delete(&path)?;
     session.reload()?;
     Ok(json!({
         "deleted": at,

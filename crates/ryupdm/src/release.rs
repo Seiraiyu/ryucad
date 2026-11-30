@@ -226,6 +226,9 @@ pub fn approval(a: &Approval) -> Value {
                     if !x.via.is_empty() {
                         a["via"] = json!(x.via);
                     }
+                    if x.by_self {
+                        a["self"] = json!(true);
+                    }
                     a
                 })
                 .collect::<Vec<_>>()
@@ -434,6 +437,24 @@ mod tests {
     use super::*;
     use crate::history::tests::{commit, git, put};
     use crate::testing::{Toy, id, project, record};
+
+    #[test]
+    fn an_approval_says_self_only_when_it_was() {
+        let mut at = crate::attest::testing_eco_sample();
+        let of = |at: &crate::attest::Attestation| {
+            approval(&Approval {
+                rules: at.rules.clone(),
+                rules_at: at.rules_at.clone(),
+                verdict: Some(Verdict::Approved {
+                    attestation: at.clone(),
+                    key: "k".into(),
+                }),
+            })
+        };
+        assert_eq!(of(&at)["approvers"][0]["self"], true);
+        at.approvals[0].by_self = false;
+        assert!(of(&at)["approvers"][0].get("self").is_none());
+    }
 
     fn toy(dir: &std::path::Path) {
         git(dir, &["init", "-q", "-b", "main"]);
