@@ -467,6 +467,134 @@ impl Cut {
     }
 }
 
+/// The order picking prefers kinds in: a pad over the via, track or part
+/// around it, and so on to the outline; a kind not listed ranks last.
+const PICK_RANKS: [&str; 9] = [
+    "pad", "via", "track", "part", "pour", "drawing", "keepout", "hole", "outline",
+];
+
+fn pick_rank(kind: &str) -> usize {
+    PICK_RANKS
+        .iter()
+        .position(|k| *k == kind)
+        .unwrap_or(PICK_RANKS.len())
+}
+
+/// Whether `p` is inside a polygon's rings under the even-odd rule: a
+/// ray to +x crossing an odd number of edges. Exact: the crossing test is
+/// in `i128`.
+fn contains(rings: &[Ring], p: [i64; 2]) -> bool {
+    let mut odd = false;
+    for ring in rings {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            if (a[1] > p[1]) == (b[1] > p[1]) {
+                continue;
+            }
+            // Where the edge meets y = p.y, is it right of p? The sign of
+            // (b - a) × (p - a), turned by the edge's direction in y.
+            let cross = i128::from(b[0] - a[0]) * i128::from(p[1] - a[1])
+                - i128::from(p[0] - a[0]) * i128::from(b[1] - a[1]);
+            if (cross > 0) == (b[1] > a[1]) {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
+/// The squared distance from `p` to the segment `a`–`b`, in nm²: exact
+/// integers but for the one division of a point off the segment's ends.
+fn segment_distance2(p: [i64; 2], a: [i64; 2], b: [i64; 2]) -> f64 {
+    let d = [i128::from(b[0] - a[0]), i128::from(b[1] - a[1])];
+    let ap = [i128::from(p[0] - a[0]), i128::from(p[1] - a[1])];
+    let bp = [i128::from(p[0] - b[0]), i128::from(p[1] - b[1])];
+    let l2 = d[0] * d[0] + d[1] * d[1];
+    let t = ap[0] * d[0] + ap[1] * d[1];
+    if l2 == 0 || t <= 0 {
+        (ap[0] * ap[0] + ap[1] * ap[1]) as f64
+    } else if t >= l2 {
+        (bp[0] * bp[0] + bp[1] * bp[1]) as f64
+    } else {
+        let cross = d[0] * ap[1] - d[1] * ap[0];
+        let c = cross as f64;
+        c * c / l2 as f64
+    }
+}
+
+/// The squared distance from `p` to a polygon: 0 inside it, else to its
+/// nearest edge.
+fn polygon_distance2(rings: &[Ring], p: [i64; 2]) -> f64 {
+    if contains(rings, p) {
+        return 0.0;
+    }
+    let mut best = f64::INFINITY;
+    for ring in rings {
+        for i in 0..ring.len() {
+            best = best.min(segment_distance2(p, ring[i], ring[(i + 1) % ring.len()]));
+        }
+    }
+    best
+}
+
+/// The frontmost owner at `p` (nm) on the `visible` layers, within
+/// `reach` nm: by kind (a pad first, then a via, track, part, pour,
+/// drawing, keepout, hole and the outline), then the owner `p` is inside
+/// or whose edge is nearest, then by reference. Only the owner's polygons
+/// on a visible layer count.
+pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Option<String> {
+    let reach2 = (i128::from(reach) * i128::from(reach)) as f64;
+    let mut best: Option<(usize, f64, &str)> = None;
+    for o in board.owners.values() {
+        let b = o.bbox;
+        // An owner's box, when it has one, rules it out cheaply.
+        if b != [0; 4]
+            && (p[0] < b[0].saturating_sub(reach)
+                || p[0] > b[2].saturating_add(reach)
+                || p[1] < b[1].saturating_sub(reach)
+                || p[1] > b[3].saturating_add(reach))
+        {
+            continue;
+        }
+        let rank = pick_rank(&o.kind);
+        if best.is_some_and(|(r, _, _)| r < rank) {
+            continue;
+        }
+        let mut d = f64::INFINITY;
+        for (layer, polys) in o.layers.iter() {
+            if !visible.iter().any(|v| v == layer) {
+                continue;
+            }
+            for poly in polys {
+                d = d.min(polygon_distance2(poly, p));
+            }
+        }
+        if d > reach2 {
+            continue;
+        }
+        let key = (rank, d, o.reference.as_str());
+        if best.is_none_or(|b| {
+            (key.0, key.1) < (b.0, b.1) || ((key.0, key.1) == (b.0, b.1) && key.2 < b.2)
+        }) {
+            best = Some(key);
+        }
+    }
+    best.map(|(_, _, r)| r.to_string())
+}
+
+/// What Alt picks instead of `reference`: a pad's net, as `net:<name>`
+/// (the reference the netlist and `board show --pads` use); anything else
+/// is itself.
+pub fn alt_pick(board: &Board, reference: String) -> String {
+    match board.owners.get(&reference) {
+        Some(o) if o.kind == "pad" => match &o.net {
+            Some(n) => format!("net:{n}"),
+            None => reference,
+        },
+        _ => reference,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -781,5 +909,106 @@ pub(crate) mod tests {
         // A preset starts afresh.
         side.choose(Preset::Side);
         assert!(!side.shows(bottom, Side::Top));
+    }
+
+    /// A 10 mm pour on `copper.top` with a 2 mm hole round (5, 5) mm, and
+    /// a 1 mm pad of R1 at (2, 2) mm on it; `silk.top` is a layer too.
+    fn pad_in_pour_fixture() -> Board {
+        let sq = |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let mut hole = sq(4_000_000, 4_000_000, 6_000_000, 6_000_000);
+        hole.reverse();
+        let pour = Owner {
+            reference: "b:pour/p".into(),
+            kind: "pour".into(),
+            net: Some("gnd".into()),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            hash: "h1".into(),
+            layers: Arc::new(
+                [(
+                    "copper.top".to_string(),
+                    vec![vec![sq(0, 0, 10_000_000, 10_000_000), hole]],
+                )]
+                .into(),
+            ),
+        };
+        let pad = Owner {
+            reference: "b:R1/1".into(),
+            kind: "pad".into(),
+            net: Some("gnd".into()),
+            bbox: [1_500_000, 1_500_000, 2_500_000, 2_500_000],
+            hash: "h2".into(),
+            layers: Arc::new(
+                [(
+                    "copper.top".to_string(),
+                    vec![vec![sq(1_500_000, 1_500_000, 2_500_000, 2_500_000)]],
+                )]
+                .into(),
+            ),
+        };
+        let layer = |name: &str| Layer {
+            name: name.into(),
+            side: "top".into(),
+            colour: [1, 2, 3],
+            alpha: 255,
+            cut: false,
+        };
+        Board {
+            id: "b".into(),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            layers: vec![layer("copper.top"), layer("silk.top")],
+            owners: [(pour.reference.clone(), pour), (pad.reference.clone(), pad)].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_pad_is_picked_over_the_pour_around_it_and_a_hole_misses_the_pour() {
+        let b = pad_in_pour_fixture();
+        let all = b.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            pick(&b, &all, [2_000_000, 2_000_000], 10_000).as_deref(),
+            Some("b:R1/1")
+        );
+        assert_eq!(
+            pick(&b, &all, [8_000_000, 8_000_000], 10_000).as_deref(),
+            Some("b:pour/p")
+        );
+        assert_eq!(
+            pick(&b, &all, [5_000_000, 5_000_000], 10_000),
+            None,
+            "inside the pour's hole"
+        );
+        let only_silk = vec!["silk.top".to_string()];
+        assert_eq!(
+            pick(&b, &only_silk, [2_000_000, 2_000_000], 10_000),
+            None,
+            "a hidden layer isn't picked"
+        );
+    }
+
+    #[test]
+    fn near_an_edge_within_reach_picks_and_alt_on_a_pad_gives_its_net() {
+        let b = pad_in_pour_fixture();
+        let all = b.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        // 5 µm inside the hole, off its edge: the pour within 10 µm.
+        assert_eq!(
+            pick(&b, &all, [4_005_000, 5_000_000], 10_000).as_deref(),
+            Some("b:pour/p")
+        );
+        assert_eq!(pick(&b, &all, [4_005_000, 5_000_000], 1_000), None);
+        // Just off the pad but in the pour: the pad, being within reach,
+        // is still frontmost.
+        assert_eq!(
+            pick(&b, &all, [2_505_000, 2_000_000], 10_000).as_deref(),
+            Some("b:R1/1")
+        );
+        // Off the board's corner, diagonally: 3 and 4 µm off, 5 µm away.
+        assert_eq!(
+            pick(&b, &all, [-3_000, -4_000], 5_000).as_deref(),
+            Some("b:pour/p")
+        );
+        assert_eq!(pick(&b, &all, [-3_000, -4_000], 4_999), None);
+        assert_eq!(alt_pick(&b, "b:R1/1".into()), "net:gnd");
+        assert_eq!(alt_pick(&b, "b:pour/p".into()), "b:pour/p");
     }
 }
