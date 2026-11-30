@@ -3,7 +3,7 @@
 //! is known here: the spellings are generic words.
 
 use super::mapping::{Bom, Case, Field, Mapping, Numbers, Reader, ReaderKind};
-use super::rows::Table;
+use super::rows::{Raw, Table};
 use super::text::Encoding;
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
@@ -266,6 +266,25 @@ pub fn propose(
     (m, verdicts)
 }
 
+/// The column names' row when the first filled row is a title (#1168):
+/// one filled cell, then a row of two or more distinct names with no gap
+/// before the last, none a number.
+fn title_row(raw: &[Raw]) -> Option<u64> {
+    let filled = |c: &[String]| c.iter().filter(|x| !x.trim().is_empty()).count();
+    let mut it = raw.iter().filter(|(_, c)| filled(c) > 0);
+    let (_, first) = it.next()?;
+    let (at, next) = it.next()?;
+    let names: Vec<&str> = next.iter().map(|x| x.trim()).collect();
+    let last = names.iter().rposition(|x| !x.is_empty())?;
+    let names = &names[..=last];
+    let distinct: BTreeSet<&str> = names.iter().copied().collect();
+    (filled(first) == 1
+        && names.len() >= 2
+        && distinct.len() == names.len()
+        && !distinct.contains("")
+        && names.iter().all(|n| n.parse::<f64>().is_err()))
+    .then_some(*at)
+}
 /// The column a BOM's parent column refers to, when it isn't `key`: the
 /// first other column whose values are filled, distinct, and hold every
 /// parent. `None` with no parents, when `key` holds them, or when no
@@ -355,11 +374,26 @@ pub fn todo(m: &Mapping, table: &Table) -> Vec<String> {
             ));
         }
     }
+    // A header of one name, the rest blank: likely a title (#1168).
+    let n = table.columns.len();
+    let blank = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| **c == format!("#{}", i + 1))
+        .count();
+    if !m.reader.kind.tree() && n >= 2 && blank == n - 1 {
+        out.push(format!(
+            "the header (row {}) names one column of {n}; if the column names are on a later row, guess again with --header-row",
+            m.reader.header_row
+        ));
+    }
     out
 }
 
 /// `import.guess`: the proposal for the file at `file`, saved as
 /// `imports/<save>.json` when asked.
+#[allow(clippy::too_many_arguments)]
 pub fn answer(
     session: &mut Session,
     file: &Path,
@@ -367,6 +401,7 @@ pub fn answer(
     delimiter: Option<String>,
     encoding: Option<String>,
     records: Option<String>,
+    header_row: Option<u64>,
     save: Option<String>,
 ) -> Result<Value> {
     let bytes = super::read_file(file)?;
@@ -383,10 +418,15 @@ pub fn answer(
         _ => (ReaderKind::Csv, false),
     };
     let usage = |m: &str| Error::new(Code::Usage, m);
-    if kind.tree() && (sheet.is_some() || delimiter.is_some() || encoding.is_some()) {
+    if kind.tree()
+        && (sheet.is_some() || delimiter.is_some() || encoding.is_some() || header_row.is_some())
+    {
         return Err(usage(
-            "--sheet, --delimiter and --encoding are for CSV and XLSX files",
+            "--sheet, --delimiter, --encoding and --header-row are for CSV and XLSX files",
         ));
+    }
+    if header_row.is_some_and(|h| !(1..=1_000_000).contains(&h)) {
+        return Err(usage("--header-row is a row number from 1"));
     }
     if !kind.tree() && records.is_some() {
         return Err(usage("--records is for JSON and XML files"));
@@ -457,6 +497,26 @@ pub fn answer(
             let (r, c) = super::xml::survey(&bytes, records.as_deref()).map_err(Error::from)?;
             reader.records = Some(r);
             reader.children = c;
+        }
+    }
+    // A title above the column names (Numbers' `Table 1`) is skipped
+    // unless the row is given (#1168).
+    if let Some(h) = header_row {
+        reader.header_row = h;
+    } else if !kind.tree() {
+        let raw = match kind {
+            ReaderKind::Xlsx => super::xlsx::read(&bytes, reader.sheet.as_deref()),
+            _ => super::text::decode(
+                &bytes,
+                reader.encoding.expect("CSV's encoding is set above"),
+            )
+            .and_then(|t| {
+                super::csv::parse(&t, reader.delimiter.expect("CSV's delimiter is set above"))
+            }),
+        }
+        .map_err(Error::from)?;
+        if let Some(h) = title_row(&raw) {
+            reader.header_row = h;
         }
     }
     let table = super::read_table(&bytes, &reader).map_err(Error::from)?;
@@ -572,6 +632,7 @@ pub(crate) mod tests {
                 delimiter: None,
                 encoding: None,
                 records: None,
+                header_row: None,
                 save: save.map(str::to_owned),
             },
         )
@@ -758,6 +819,7 @@ pub(crate) mod tests {
                     delimiter: None,
                     encoding: None,
                     records: records.map(str::to_owned),
+                    header_row: None,
                     save: None,
                 },
             )
@@ -888,5 +950,76 @@ pub(crate) mod tests {
             (json!(12), json!(8)),
             "{r}"
         );
+    }
+
+    /// #1168: a Numbers export's table title above the column names is
+    /// skipped; --header-row says otherwise; a header of one name is left
+    /// to do.
+    #[test]
+    fn a_title_row_above_the_names_is_skipped() {
+        use crate::testing::{Cell, xlsx};
+        let (_d, root) = crate::server::tests::catalogue();
+        let rows: Vec<Vec<String>> = crate::import::csv::parse(LAMP_CSV, ',')
+            .unwrap()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        let mut sheet: Vec<Vec<Cell>> = vec![
+            std::iter::once(Cell::Inline("Table 1"))
+                .chain(std::iter::repeat_n(Cell::Inline(""), 7))
+                .collect(),
+        ];
+        sheet.extend(rows.iter().map(|r| {
+            r.iter()
+                .map(|c| {
+                    if c.is_empty() {
+                        Cell::Skip
+                    } else {
+                        Cell::Inline(c)
+                    }
+                })
+                .collect()
+        }));
+        let book = root.join("parts.xlsx");
+        std::fs::write(&book, xlsx(&[("Parts", sheet)])).unwrap();
+        let guess = |file: &Path, sheet: Option<&str>, header_row: Option<u64>| {
+            crate::server::tests::ask(
+                &root,
+                crate::proto::Request::ImportGuess {
+                    file: file.display().to_string(),
+                    sheet: sheet.map(str::to_owned),
+                    delimiter: None,
+                    encoding: None,
+                    records: None,
+                    header_row,
+                    save: None,
+                },
+            )
+        };
+        let v = guess(&book, Some("Parts"), None).unwrap();
+        assert_eq!(v["mapping"]["reader"]["header_row"], 2, "{v}");
+        assert_eq!(v["mapping"]["fields"]["number"]["from"], "Part Number");
+        assert_eq!(
+            (v["rows"].clone(), v["todo"].clone()),
+            (json!(12), json!([]))
+        );
+        // Told row 1, it takes row 1, and says the header names one column.
+        let v = guess(&book, Some("Parts"), Some(1)).unwrap();
+        assert_eq!(v["columns"][1]["column"], "#2");
+        let todo = v["todo"].as_array().unwrap();
+        assert_eq!(todo.len(), 1, "{v}");
+        assert!(todo[0].as_str().unwrap().contains("--header-row"), "{v}");
+        // A CSV with a title line too; and a plain one keeps row 1.
+        let titled = root.join("titled.csv");
+        std::fs::write(&titled, format!("Parts list\n{LAMP_CSV}")).unwrap();
+        let v = guess(&titled, None, None).unwrap();
+        assert_eq!(v["mapping"]["reader"]["header_row"], 2, "{v}");
+        let v = guess_csv(&root, LAMP_CSV, None).unwrap();
+        assert!(v["mapping"]["reader"].get("header_row").is_none(), "{v}");
+        // --header-row is for tables, from 1.
+        let j = root.join("x.json");
+        std::fs::write(&j, r#"{"items": [{"id": "1"}]}"#).unwrap();
+        assert_eq!(guess(&j, None, Some(2)).unwrap_err().code, Code::Usage);
+        assert_eq!(guess(&book, None, Some(0)).unwrap_err().code, Code::Usage);
     }
 }

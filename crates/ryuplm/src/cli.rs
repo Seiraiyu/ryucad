@@ -267,6 +267,11 @@ enum ImportCmd {
         /// instead of the proposed one.
         #[arg(long)]
         records: Option<String>,
+        /// CSV and XLSX: the row the column names are on (from 1), when
+        /// rows above them are a title; guessed when not given. Saved as
+        /// the mapping's reader.header_row.
+        #[arg(long, value_name = "ROW")]
+        header_row: Option<u64>,
         /// Save the proposal as imports/NAME.json.
         #[arg(long, value_name = "NAME")]
         save: Option<String>,
@@ -811,6 +816,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         }) => (
             root()?,
@@ -820,6 +826,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 delimiter: delimiter.clone(),
                 encoding: encoding.clone(),
                 records: records.clone(),
+                header_row: *header_row,
                 save: save.clone(),
             },
         ),

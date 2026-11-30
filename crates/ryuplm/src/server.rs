@@ -386,6 +386,7 @@ fn dispatch(
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         } => crate::import::guess::answer(
             session,
@@ -394,6 +395,7 @@ fn dispatch(
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         )?,
         Request::ImportList {} => crate::import::list(session)?,
