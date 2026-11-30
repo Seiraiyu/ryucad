@@ -63,7 +63,7 @@ The design is document 734 in the Coxswain planning project `ryucad-ryukei`; thi
   - Targets are `compliance.<reg>.<part>`, `aml.<n>.compliance.<reg>.<part>` and `cost.<part>`. A row's parts form one value (`compliance.<reg>`, `cost`, or inside the AML entry) that must read on its own. Otherwise the row is refused at the failing part's column.
   - `split` (1 to 4 characters) runs after `trim` and `regex`, with each piece trimmed and empty pieces dropped. On a list part the pieces are the list; on any other target several pieces are a refusal. `substance: "name|cas|fraction"` says how a substance piece reads.
   - The three-way rule compares the catalogue's value as the import sees it: only mapped parts, never evidence or notes. Taking the source's value keeps the catalogue's other parts.
-  - A source that stops declaring clears the declaration, unless the catalogue's cites evidence or carries notes. Then it is an `import_conflict`, unless `--prefer source`.
+  - A source that stops declaring clears the declaration, unless the catalogue's cites evidence or carries notes. Then it is an `import_conflict`; `--prefer source` clears it and `--prefer catalogue` keeps it.
   - `import guess` spells declared regulations' keys and titles, and generic cost words.
 
 ## Imports II: JSON and XML (decided in ryuplm 8.A, design 935)
@@ -242,7 +242,7 @@ The design is document 1028 in the Coxswain planning project `ryucad-ryukei`; th
   - `--sort cost` sorts by currency, then unit cost, with no cost last. It uses the recorded cost only, never a rolled one.
   - `bom diff --cost`: a line whose extended cost changed is changed, and every item listed gains `sum: {from, to}`. An item whose sum alone changed is listed with no lines, so a price change shows its effect. ECO coverage is unchanged.
   - `index`, only when costs are in use: the header's `currency`, and each line's `cost: {recorded?, unit_cost?, rolled?}`.
-- **Bars.** `bom show --cost --rolled` of `testing::cost_tree` (10,010 lines, ten levels) warm in 200 ms, on a watched session; it took 10 ms on cox-worker-2 (load 3.9, so the loose run).
+- **Bars.** `bom show --cost --rolled` of `testing::cost_tree` (10,010 lines, ten levels) warm in 200 ms, on a watched session; it took 9 to 12 ms on bc2 (load above 2, so loose runs).
 
 ## Releases (decided in ryuplm 0.A)
 
