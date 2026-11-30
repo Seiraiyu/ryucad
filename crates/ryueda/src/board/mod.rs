@@ -5,6 +5,7 @@
 pub mod assembly;
 pub mod cmd;
 pub mod connect;
+pub mod controlled;
 pub mod courtyard;
 pub mod drawcmd;
 pub mod drawing;
