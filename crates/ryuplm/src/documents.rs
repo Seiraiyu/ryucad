@@ -164,6 +164,40 @@ pub struct New {
     /// `add` only: the media type, else the one the name gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_type: Option<String>,
+    /// The first and last days it is valid (design 1028), `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+}
+
+/// Sets `d`'s validity from `from` and `until` where given: each a day,
+/// `valid_from` not after `valid_until` (`invalid_param` otherwise).
+fn set_validity(d: &mut Document, from: Option<String>, until: Option<String>) -> Result<()> {
+    let day = |s: String, param: &str| {
+        crate::day::Day::parse(&s).ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!("{param} {s:?} isn't a day, YYYY-MM-DD"),
+            )
+            .with("param", param)
+        })
+    };
+    if let Some(f) = from {
+        d.valid_from = Some(day(f, "valid_from")?);
+    }
+    if let Some(u) = until {
+        d.valid_until = Some(day(u, "valid_until")?);
+    }
+    if let (Some(f), Some(u)) = (&d.valid_from, &d.valid_until)
+        && f > u
+    {
+        return Err(
+            Error::new(Code::InvalidParam, "valid_until is on or after valid_from")
+                .with("param", "valid_until"),
+        );
+    }
+    Ok(())
 }
 
 /// The source file `path`: its name made safe and its bytes. Refused
@@ -375,6 +409,7 @@ pub fn add(
     });
     d.description = fields.description;
     set_type(&mut d, fields.doc_type)?;
+    set_validity(&mut d, fields.valid_from, fields.valid_until)?;
     let id = crate::ids::random(|s| {
         Id::parse(s, "document").is_ok_and(|i| session.catalogue().taken(&i))
     })?;
@@ -424,6 +459,7 @@ pub fn show(session: &mut Session, document: &str) -> Result<Value> {
         .map(|(iid, i)| json!({"id": iid, "number": i.number}))
         .collect();
     v["items"] = json!(items);
+    v["evidence_for"] = json!(crate::compliance::naming(session.catalogue(), &own, &id));
     Ok(v)
 }
 
@@ -483,7 +519,13 @@ pub fn list(
             let mut v = json!({"id": id, "number": d.number, "title": d.title, "type": d.doc_type,
                                "size": d.file.size, "storage": d.storage.as_str(),
                                "file": full["file"]});
-            for k in ["description", "pin", "previous_numbers"] {
+            for k in [
+                "description",
+                "pin",
+                "previous_numbers",
+                "valid_from",
+                "valid_until",
+            ] {
                 if let Some(x) = full.get(k) {
                     v[k] = x.clone();
                 }
@@ -508,10 +550,12 @@ pub fn edit(
     for u in &unset {
         match u.as_str() {
             "description" => d.description = None,
+            "valid_from" => d.valid_from = None,
+            "valid_until" => d.valid_until = None,
             other => {
                 return Err(Error::new(
                     Code::InvalidParam,
-                    format!("can't unset {other:?}: description"),
+                    format!("can't unset {other:?}: description, valid_from, valid_until"),
                 )
                 .with("field", other));
             }
@@ -530,6 +574,7 @@ pub fn edit(
         d.description = fields.description;
     }
     set_type(&mut d, fields.doc_type)?;
+    set_validity(&mut d, fields.valid_from, fields.valid_until)?;
     let text = text_of(&id, &d)?;
     commit(
         session,
@@ -901,6 +946,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
     };
     let mut problems = Vec::new();
     let mut working = tag(naming(&cat, &of, &id), &of, &here);
+    let mut evidence = tag(crate::compliance::naming(&cat, &of, &id), &of, &here);
     let mut released_rows = Vec::new();
     if !ask.working {
         let r = released(
@@ -921,7 +967,10 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
     // folders' order.
     type Found = (
         String,
-        std::result::Result<Option<(crate::id::ProjectId, Vec<Value>, Vec<Value>)>, Value>,
+        std::result::Result<
+            Option<(crate::id::ProjectId, Vec<Value>, Vec<Value>, Vec<Value>)>,
+            Value,
+        >,
         Vec<Value>,
     );
     let others = crate::numbers::others(session.root(), &folders);
@@ -942,6 +991,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
             return (shown, Ok(None), problems);
         }
         let w = naming(&c, &of, &id);
+        let e = crate::compliance::naming(&c, &of, &id);
         let r = if ask.working {
             Vec::new()
         } else {
@@ -956,7 +1006,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         };
         (
             shown,
-            Ok(Some((c.manifest.project.clone(), w, r))),
+            Ok(Some((c.manifest.project.clone(), w, r, e))),
             problems,
         )
     });
@@ -965,9 +1015,10 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         match r {
             Err(e) => problems.push(e),
             Ok(None) => {}
-            Ok(Some((project, w, rel))) => {
+            Ok(Some((project, w, rel, e))) => {
                 searched.push(shown.clone());
                 working.extend(tag(w, &project, &shown));
+                evidence.extend(tag(e, &project, &shown));
                 released_rows.extend(tag(rel, &project, &shown));
             }
         }
@@ -978,6 +1029,7 @@ pub fn where_used(session: &mut Session, ask: &Ask) -> Result<Value> {
         "number": cat.documents[&id].number,
         "catalogue": of,
         "working": working,
+        "evidence_for": evidence,
         "released": released_rows,
         "problems": problems,
         "searched": searched,
@@ -1244,6 +1296,57 @@ pub(crate) mod tests {
     use super::*;
     use crate::document::{Document, File, Storage};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_document_says_what_it_is_evidence_for() {
+        let (_d, root) = crate::complying::tests::declared();
+        let file = root.join("cert.pdf");
+        std::fs::write(&file, b"%PDF cert").unwrap();
+        let added = ask(
+            &root,
+            Request::DocumentAdd {
+                file: Some(file.display().to_string()),
+                number: Some("CERT-1".into()),
+                next: None,
+                fields: New {
+                    title: Some("RoHS CoC".into()),
+                    doc_type: Some("certificate".into()),
+                    ..Default::default()
+                },
+                storage: None,
+                drive: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let doc = added["document"]["id"].as_str().unwrap().to_owned();
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["A-1".into()],
+                regulation: "rohs".into(),
+                declaration: crate::complying::Declare {
+                    status: "compliant".into(),
+                    evidence: vec![doc.clone()],
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let v = ask(
+            &root,
+            Request::DocumentShow {
+                document: doc.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            v["evidence_for"],
+            json!([{"item": v["evidence_for"][0]["item"], "number": "A-1", "regulation": "rohs"}])
+        );
+    }
 
     pub(crate) fn did(s: &str) -> Id {
         Id::parse(s, "document").unwrap()
@@ -1762,6 +1865,7 @@ pub(crate) mod tests {
             Request::Check {
                 within: vec![top.display().to_string()],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap();
@@ -2018,6 +2122,7 @@ pub(crate) mod tests {
             Request::Check {
                 within: vec![],
                 against: None,
+                as_of: None,
             },
         )
         .unwrap();

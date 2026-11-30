@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 pub const MANIFEST: &str = "ryuplm.json";
 pub const KIND: &str = "ryuplm.catalogue";
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 /// The product's name in messages.
 pub const NAME: &str = "ryuplm";
 
@@ -39,6 +39,9 @@ pub struct Manifest {
     /// New documents' storage unless `--storage` says (design 937): Git by
     /// default, written only when `service`.
     pub document_storage: crate::document::Storage,
+    /// The regulations it tracks (design 1028): manifest format 2 when
+    /// any is declared.
+    pub compliance: crate::regulation::Compliance,
 }
 
 impl Manifest {
@@ -49,13 +52,20 @@ impl Manifest {
             default_unit,
             classes: BTreeMap::new(),
             document_storage: crate::document::Storage::Git,
+            compliance: Default::default(),
         }
+    }
+
+    /// The format this manifest is written at: 2 when it declares
+    /// compliance (design 1028), else 1, byte for byte as before.
+    pub fn format(&self) -> u64 {
+        if self.compliance.is_empty() { 1 } else { 2 }
     }
 
     pub fn to_json(&self) -> Value {
         let mut v = json!({
             "default_unit": self.default_unit.as_str(),
-            "format": FORMAT,
+            "format": self.format(),
             "kind": KIND,
             "project": self.project.as_str(),
         });
@@ -78,6 +88,9 @@ impl Manifest {
         }
         if self.document_storage != crate::document::Storage::Git {
             v["documents"] = json!({"storage": self.document_storage.as_str()});
+        }
+        if !self.compliance.is_empty() {
+            v["compliance"] = self.compliance.to_json();
         }
         v
     }
@@ -159,8 +172,13 @@ impl Manifest {
             }
             d_o.finish()?;
         }
+        let compliance = match o.take_opt("compliance") {
+            None => Default::default(),
+            Some(c) => crate::regulation::Compliance::from_json(&c)?,
+        };
         o.finish()?;
         Ok(Manifest {
+            compliance,
             document_storage,
             project,
             forked_from,
@@ -235,7 +253,7 @@ pub(crate) mod tests {
             let e = Manifest::read(crate::canonical::to_string(&v).as_bytes()).unwrap_err();
             assert_eq!(e.details["pointer"], at, "{e:?}");
         }
-        let newer = json!({"format": 2, "kind": "ryuplm.catalogue"});
+        let newer = json!({"format": 3, "kind": "ryuplm.catalogue"});
         let e = Manifest::read(crate::canonical::to_string(&newer).as_bytes()).unwrap_err();
         assert_eq!(e.code, crate::error::Code::FormatTooNew);
         assert!(e.message.contains("Upgrade ryuplm"), "{}", e.message);
@@ -258,5 +276,61 @@ pub(crate) mod tests {
             Manifest::from_json(&bad).unwrap_err().details["pointer"],
             "/documents/storage"
         );
+    }
+
+    #[test]
+    fn regulations_need_format_2_and_write_it() {
+        let mut m = Manifest::new(pid(1), Unit::Mm);
+        assert_eq!(m.to_json()["format"], 1);
+        m.compliance.regulations.insert(
+            "rohs".into(),
+            crate::regulation::Regulation {
+                title: "EU RoHS".into(),
+                required: true,
+                evidence: true,
+                ..Default::default()
+            },
+        );
+        m.compliance.regulations.insert(
+            "reach".into(),
+            crate::regulation::Regulation {
+                title: "EU REACH Article 33".into(),
+                classes: Some(vec!["fastener".into()]),
+                make_buy: Some("buy".into()),
+                revising: true,
+                ..Default::default()
+            },
+        );
+        m.compliance.warn_days = Some(45);
+        let v = m.to_json();
+        assert_eq!(v["format"], 2);
+        assert_eq!(
+            v["compliance"],
+            json!({
+            "regulations": {
+                "reach": {"title": "EU REACH Article 33", "classes": ["fastener"], "make_buy": "buy", "revising": true},
+                "rohs": {"title": "EU RoHS", "required": true, "evidence": true}},
+            "warn_days": 45})
+        );
+        assert_eq!(Manifest::read(m.to_text().as_bytes()).unwrap(), m);
+        for (bad, at) in [
+            (
+                json!({"regulations": {"RoHS": {"title": "x"}}}),
+                "/compliance/regulations/RoHS",
+            ),
+            (
+                json!({"regulations": {"rohs": {}}}),
+                "/compliance/regulations/rohs/title",
+            ),
+            (
+                json!({"regulations": {"rohs": {"title": "x", "make_buy": "both"}}}),
+                "/compliance/regulations/rohs/make_buy",
+            ),
+            (json!({"warn_days": 0}), "/compliance/warn_days"),
+        ] {
+            let mut x = v.clone();
+            x["compliance"] = bad;
+            assert_eq!(Manifest::from_json(&x).unwrap_err().details["pointer"], at);
+        }
     }
 }

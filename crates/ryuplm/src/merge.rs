@@ -8,9 +8,18 @@ use serde_json::{Map, Value};
 
 /// `previous_numbers` is one value (two sides renumbering is a conflict on
 /// `number`); so are a document's `file` and `pin`: a name, size and hash
-/// belong together (Decision 11).
+/// belong together (Decision 11); and each compliance declaration, an
+/// item's own or an AML entry's (design 1028): a status, its exemptions
+/// and its evidence belong together.
 fn atom(at: &str) -> bool {
-    matches!(at, "/previous_numbers" | "/file" | "/pin")
+    if matches!(at, "/previous_numbers" | "/file" | "/pin") {
+        return true;
+    }
+    let parts: Vec<&str> = at.split('/').collect();
+    matches!(
+        parts.as_slice(),
+        ["", "compliance", _] | ["", "aml", _, "compliance", _]
+    )
 }
 
 /// An item's `documents` as a set: an object keyed by reference, for the
@@ -283,6 +292,27 @@ pub fn unresolved(root: &std::path::Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn declarations_merge_per_regulation_and_whole() {
+        let base = json!({"format": 2, "kind": "ryuplm.item", "number": "A-1",
+            "compliance": {"rohs": {"status": "compliant"}, "reach": {"status": "compliant"}}});
+        let mut ours = base.clone();
+        ours["compliance"]["rohs"] = json!({"status": "exempt", "exemptions": ["7(a)"]});
+        let mut theirs = base.clone();
+        theirs["compliance"]["reach"] =
+            json!({"status": "contains", "substances": [{"name": "Lead"}]});
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(m.value["compliance"]["rohs"]["status"], "exempt");
+        assert_eq!(m.value["compliance"]["reach"]["status"], "contains");
+        // Two sides changing one declaration: one conflict, at the declaration.
+        let mut theirs = base.clone();
+        theirs["compliance"]["rohs"] = json!({"status": "compliant", "as_of": "2026-01-01"});
+        let m = merge(Some(&base), &ours, &theirs);
+        let at: Vec<&str> = m.conflicts.keys().map(String::as_str).collect();
+        assert_eq!(at, ["/compliance/rohs"]);
+    }
+
     use super::*;
     use serde_json::json;
 

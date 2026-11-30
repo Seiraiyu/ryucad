@@ -30,6 +30,9 @@ pub struct Row {
     pub warnings: u32,
     /// The import mappings its provenance names (`item.source`'s keys).
     pub sources: Vec<String>,
+    /// Its effective status under each regulation, in the catalogue's
+    /// order (design 1028).
+    pub compliance: Vec<crate::compliance::Status>,
     /// What `--text` searches, lower-cased: the number, previous numbers,
     /// name and description, each on its own line.
     pub hay: String,
@@ -125,6 +128,15 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
             }
         }
     }
+    // No regulation, no rollup: the walk reads every item and its
+    // representations, which a catalogue without compliance never needs.
+    let rolled = (!session
+        .catalogue()
+        .manifest
+        .compliance
+        .regulations
+        .is_empty())
+    .then(|| session.rollup(&[]));
     let rows = session
         .catalogue()
         .items
@@ -161,6 +173,14 @@ fn build(session: &mut Session, key: Key, built: u64) -> Listing {
                 errors,
                 warnings,
                 sources: i.source.keys().cloned().collect(),
+                compliance: rolled
+                    .as_ref()
+                    .map(|r| {
+                        (0..r.regulations.len())
+                            .map(|k| r.standing(id, k).effective)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 hay,
             }
         })
@@ -203,6 +223,22 @@ mod tests {
     use crate::server::tests::{ask, catalogue};
     use crate::session::Session;
     use serde_json::json;
+
+    #[test]
+    fn a_catalogue_with_no_regulations_never_rolls_up() {
+        let (_d, root) = crate::server::tests::catalogue();
+        crate::server::tests::create(&root, "A-1");
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let rows = super::of(&mut s);
+        assert!(rows.rows()[0].compliance.is_empty());
+        assert_eq!(s.rollups_built(), 0, "no regulation, no walk");
+        // With one, the listing's build walks once.
+        let (_d2, root2) = crate::complying::tests::declared();
+        let mut s2 = crate::session::Session::open(&root2).unwrap();
+        let rows = super::of(&mut s2);
+        assert_eq!(rows.rows()[0].compliance.len(), 2);
+        assert_eq!(s2.rollups_built(), 1);
+    }
 
     fn make(root: &std::path::Path, number: &str, fields: serde_json::Value) -> String {
         ask(

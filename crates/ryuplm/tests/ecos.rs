@@ -39,6 +39,7 @@ fn check(root: &Path) -> Value {
         Request::Check {
             within: vec![],
             against: None,
+            as_of: None,
         },
     ) {
         Ok(v) => v,
