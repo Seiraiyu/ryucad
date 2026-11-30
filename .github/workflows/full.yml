@@ -559,6 +559,9 @@ jobs:
             export CARGO_BUILD_JOBS=2
             export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
             df -h / && free -m
+            # The pinned STEP corpus the projection test reads (RYUCAD_REQUIRE_CORPUS=1):
+            # the devcontainer job fetched it before the split (#1211), this job fetches its own.
+            sh scripts/fetch-corpus.sh
             cargo clippy -p ryukei-bench --features occt,smlib,formats,usd --all-targets -- -D warnings
             cargo test -p ryukei-bench --features occt,smlib --release --test kernels -- --nocapture
             cargo test -p ryukei-bench --features occt,formats --release --test formats -- --nocapture
