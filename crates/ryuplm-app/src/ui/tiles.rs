@@ -727,6 +727,7 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
         }
         compliance_section(ui, w);
         cost_section(ui, w, &c);
+        history_section(ui, w);
         ui.strong("Representations");
         if c.links.is_empty() {
             ui.weak("Not linked to a ryucad part or a ryueda design");
@@ -888,6 +889,33 @@ fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
     }
     if let Some(d) = open_doc {
         w.open_document(&d);
+    }
+}
+
+/// The open item's ECOs (design 1027, The window): implemented newest
+/// first with their day and the labels they made official, then the
+/// open ones; each with Show. Drawn only when there are any.
+fn history_section(ui: &mut egui::Ui, w: &mut Window) {
+    let Some(rows) = w.history.value.clone() else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    ui.strong("History");
+    let mut show = None;
+    for (k, r) in rows.iter().enumerate() {
+        ui.push_id(("history", k), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if named_show(ui, true, &format!("Show {}", r.number)) {
+                    show = Some(r.reference());
+                }
+                ui.label(r.text());
+            });
+        });
+    }
+    if let Some(r) = show {
+        w.go_to(&r);
     }
 }
 
