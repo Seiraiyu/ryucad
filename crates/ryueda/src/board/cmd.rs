@@ -349,6 +349,14 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
     if session.project().boards[&id].rules.is_some() {
         v["board_rules"] = c.rules.to_json();
     }
+    // ryueda 8.A (#1170): counts and the first five, when asked.
+    if session.brief {
+        let counts = v["counts"].clone();
+        let incomplete = v["incomplete"].clone();
+        v = super::drc::brief(&v);
+        v["counts"] = counts;
+        v["incomplete"] = incomplete;
+    }
     if errors > 0 {
         return Err(Error::new(
             Code::CheckFailed,

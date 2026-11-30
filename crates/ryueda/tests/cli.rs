@@ -5348,6 +5348,98 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
     assert!(!p.direct.join("board/boards/main").exists());
 }
 
+/// A dry run (ryueda 8.A, #1172) answers what the write answers, with
+/// `dry_run: true`, and writes nothing; undo then undoes the real write.
+#[test]
+fn a_dry_run_answers_what_the_write_answers_and_writes_nothing() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads[0]["net"].as_str().unwrap().to_owned();
+    let tracks = |top: &Path| {
+        let d = top.join("board/boards");
+        if d.is_dir() {
+            tree(&d)
+        } else {
+            Default::default()
+        }
+    };
+    let (direct, daemon) = (tracks(&p.direct), tracks(&p.daemon));
+    let add = [
+        "board", "track", "add", "main", "--net", &net, "--layer", "top", "--path", "1,1", "2,1",
+        "--id", "tz",
+    ];
+    let mut dry_args = add.to_vec();
+    dry_args.push("--dry-run");
+    let mut dry = p.ok(&dry_args);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(tracks(&p.direct), direct, "nothing written in process");
+    assert_eq!(tracks(&p.daemon), daemon, "nothing written by the daemon");
+    // A dry run that a real write would refuse is refused alike.
+    p.fails(
+        &[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            "nope",
+            "--layer",
+            "top",
+            "--path",
+            "1,1",
+            "2,1",
+            "--dry-run",
+        ],
+        "board_net_not_found",
+        1,
+    );
+    let real = p.ok(&add);
+    dry.as_object_mut().unwrap().remove("dry_run");
+    assert_eq!(dry, real);
+    // Undo undoes the real write, not the dry one.
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    assert_eq!(tracks(&p.daemon), daemon);
+    // A read is no dry run.
+    p.fails(&["board", "show", "main", "--dry-run"], "invalid_param", 1);
+}
+
+/// Brief answers (ryueda 8.A, #1170): counts by code and the first five.
+#[test]
+fn brief_answers_count_by_code_and_show_five() {
+    let p = Pair::breakout();
+    let b = p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        "--brief",
+    ]);
+    let d = &b["drc"];
+    let unplaced = d["by_code"]["board_unplaced"].as_u64().unwrap();
+    assert!(unplaced >= 1, "{d}");
+    assert_eq!(d["added_count"].as_u64().unwrap(), unplaced, "{d}");
+    assert_eq!(
+        d["added"].as_array().unwrap().len() as u64,
+        unplaced.min(5),
+        "{d}"
+    );
+    assert!(d["added"][0].get("details").is_none(), "{d}");
+    // Unplaced parts are errors: `board drc` answers through check_failed.
+    let full = p.fails(&["board", "drc", "main"], "check_failed", 1)["details"]["report"].clone();
+    let short =
+        p.fails(&["board", "drc", "main", "--brief"], "check_failed", 1)["details"]["report"]
+            .clone();
+    assert_eq!(
+        short["findings_count"],
+        json!(full["findings"].as_array().unwrap().len())
+    );
+    assert!(short["findings"].as_array().unwrap().len() <= 5);
+    assert_eq!(short["counts"], full["counts"]);
+}
+
 #[test]
 fn a_boards_drc_and_status_say_what_is_left() {
     let p = Pair::breakout();

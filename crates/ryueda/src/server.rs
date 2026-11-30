@@ -262,9 +262,13 @@ pub fn answer(
     // A daemon keeps what its writes change, for the log and for undo;
     // undo and redo log themselves.
     let (method, params) = (req.method(), req.params());
-    let writes = req.mutates();
+    // A dry run (ryueda 8.A) writes nothing, so it logs nothing and is
+    // never undone: it is judged and answered like the write, then the
+    // session is put back as it was before the answer is published.
+    let (dry, brief) = req.preview();
+    let writes = req.mutates() && !dry;
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
-    let files_before = match (&live, req.mutates() && !logs_itself) {
+    let files_before = match (&live, writes && !logs_itself) {
         (Some(_), true) => {
             let _s = crate::profile::stage("files_before");
             Some(session.files())
@@ -291,7 +295,23 @@ pub fn answer(
         },
         None => {
             let _s = crate::profile::stage("dispatch");
-            working(session, live.as_deref_mut(), me, req, job)
+            if dry {
+                session.begin_dry();
+            }
+            session.brief = brief;
+            let r = working(session, live.as_deref_mut(), me, req, job);
+            session.brief = false;
+            if dry {
+                session.end_dry();
+                r.map(|mut a| {
+                    if let Some(o) = a.result.as_object_mut() {
+                        o.insert("dry_run".into(), json!(true));
+                    }
+                    a
+                })
+            } else {
+                r
+            }
         }
     };
     // A write's phases (#1050), in the daemon's timings beside the method.
@@ -1326,20 +1346,28 @@ fn dispatch(
         Request::PresetList {} => Ok(crate::board::presetcmd::list(session.project())),
         Request::PresetShow { name } => crate::board::presetcmd::show(session.project(), &name),
         Request::PresetCreate {
+            dry_run: _,
+            brief: _,
             name,
             from,
             expected_revision,
         } => crate::board::presetcmd::create(session, &name, &from, expected_revision.as_deref()),
         Request::PresetEdit {
+            dry_run: _,
+            brief: _,
             name,
             set,
             expected_revision,
         } => crate::board::presetcmd::edit(session, &name, &set, expected_revision.as_deref()),
         Request::PresetDelete {
+            dry_run: _,
+            brief: _,
             name,
             expected_revision,
         } => crate::board::presetcmd::delete(session, &name, expected_revision.as_deref()),
         Request::BoardCreate {
+            dry_run: _,
+            brief: _,
             name,
             design,
             rect,
@@ -1360,6 +1388,8 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardEdit {
+            dry_run: _,
+            brief: _,
             board,
             name,
             outline,
@@ -1378,10 +1408,14 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDelete {
+            dry_run: _,
+            brief: _,
             board,
             expected_revision,
         } => crate::board::cmd::delete(session, &board, expected_revision.as_deref()),
         Request::BoardPlace {
+            dry_run: _,
+            brief: _,
             board,
             r#ref,
             at,
@@ -1416,11 +1450,15 @@ fn dispatch(
             crate::board::cmd::place(session, &board, asks, expected_revision.as_deref())
         }
         Request::BoardUnplace {
+            dry_run: _,
+            brief: _,
             board,
             r#ref,
             expected_revision,
         } => crate::board::cmd::unplace(session, &board, &r#ref, expected_revision.as_deref()),
         Request::BoardTrackAdd {
+            dry_run: _,
+            brief: _,
             board,
             net,
             layer,
@@ -1439,6 +1477,8 @@ fn dispatch(
             )
         }
         Request::BoardTrackEdit {
+            dry_run: _,
+            brief: _,
             board,
             track,
             net,
@@ -1459,6 +1499,8 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardTrackDelete {
+            dry_run: _,
+            brief: _,
             board,
             tracks,
             expected_revision,
@@ -1469,6 +1511,8 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardViaAdd {
+            dry_run: _,
+            brief: _,
             board,
             net,
             at,
@@ -1489,6 +1533,8 @@ fn dispatch(
             )
         }
         Request::BoardViaEdit {
+            dry_run: _,
+            brief: _,
             board,
             via,
             lock,
@@ -1497,11 +1543,15 @@ fn dispatch(
             crate::board::route::via_edit(session, &board, &via, lock, expected_revision.as_deref())
         }
         Request::BoardViaDelete {
+            dry_run: _,
+            brief: _,
             board,
             vias,
             expected_revision,
         } => crate::board::route::via_delete(session, &board, &vias, expected_revision.as_deref()),
         Request::BoardHoleAdd {
+            dry_run: _,
+            brief: _,
             board,
             at,
             drill,
@@ -1518,16 +1568,20 @@ fn dispatch(
             )
         }
         Request::BoardHoleDelete {
+            dry_run: _,
+            brief: _,
             board,
             holes,
             expected_revision,
         } => {
             crate::board::route::hole_delete(session, &board, &holes, expected_revision.as_deref())
         }
-        Request::BoardDrc { board, codes } => crate::board::cmd::drc(session, &board, &codes),
+        Request::BoardDrc { board, codes, .. } => crate::board::cmd::drc(session, &board, &codes),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
         Request::BoardRulesSet {
+            dry_run: _,
+            brief: _,
             board,
             class,
             set,
@@ -1541,6 +1595,8 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardRulesUnset {
+            dry_run: _,
+            brief: _,
             board,
             class,
             keys,
@@ -1565,6 +1621,8 @@ fn dispatch(
             crate::board::cmd::measure(session, &board, &a, &b, layer.as_deref())
         }
         Request::BoardTextAdd {
+            dry_run: _,
+            brief: _,
             board,
             layer,
             at,
@@ -1589,6 +1647,8 @@ fn dispatch(
             crate::board::drawcmd::add(session, &board, vec![op], expected_revision.as_deref())
         }
         Request::BoardDrawingAdd {
+            dry_run: _,
+            brief: _,
             board,
             ops,
             expected_revision,
@@ -1599,6 +1659,8 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingEdit {
+            dry_run: _,
+            brief: _,
             board,
             drawing,
             ops,
@@ -1611,6 +1673,8 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingDelete {
+            dry_run: _,
+            brief: _,
             board,
             drawings,
             expected_revision,
@@ -1618,6 +1682,8 @@ fn dispatch(
             crate::board::drawcmd::delete(session, &board, &drawings, expected_revision.as_deref())
         }
         Request::BoardKeepoutAdd {
+            dry_run: _,
+            brief: _,
             board,
             contour,
             rect,
@@ -1637,6 +1703,8 @@ fn dispatch(
             )
         }
         Request::BoardKeepoutEdit {
+            dry_run: _,
+            brief: _,
             board,
             keepout,
             contour,
@@ -1649,6 +1717,8 @@ fn dispatch(
             crate::board::keepcmd::edit(session, &board, &keepout, &a, expected_revision.as_deref())
         }
         Request::BoardKeepoutDelete {
+            dry_run: _,
+            brief: _,
             board,
             keepouts,
             expected_revision,
@@ -1656,6 +1726,8 @@ fn dispatch(
             crate::board::keepcmd::delete(session, &board, &keepouts, expected_revision.as_deref())
         }
         Request::BoardPourAdd {
+            dry_run: _,
+            brief: _,
             board,
             net,
             layer,
@@ -1684,6 +1756,8 @@ fn dispatch(
             )
         }
         Request::BoardPourEdit {
+            dry_run: _,
+            brief: _,
             board,
             pour,
             layer,
@@ -1706,12 +1780,16 @@ fn dispatch(
             crate::board::pourcmd::edit(session, &board, &pour, &a, expected_revision.as_deref())
         }
         Request::BoardPourDelete {
+            dry_run: _,
+            brief: _,
             board,
             pours,
             expected_revision,
         } => crate::board::pourcmd::delete(session, &board, &pours, expected_revision.as_deref()),
         Request::BoardGroupList { board } => crate::board::group::list(session.project(), &board),
         Request::BoardGroupMove {
+            dry_run: _,
+            brief: _,
             board,
             group,
             by,
@@ -1745,6 +1823,8 @@ fn dispatch(
             )
         }
         Request::BoardGroupFlip {
+            dry_run: _,
+            brief: _,
             board,
             group,
             expected_revision,
@@ -1757,6 +1837,8 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardWaive {
+            dry_run: _,
+            brief: _,
             board,
             finding,
             reason,
