@@ -1446,6 +1446,9 @@ pub enum Code {
     /// The review service refused a self-approval: `approvals.self` is off
     /// at the base.
     ReviewSelfNotAllowed,
+    /// `ryuplm request template --write` found a different file at
+    /// `.github/ISSUE_TEMPLATE/change-request.yml`; `--force` replaces it.
+    RequestTemplateDiffers,
 }
 
 impl Code {
@@ -1931,6 +1934,7 @@ impl Code {
         Code::EcoAttestationUnknown,
         Code::ReviewEcoNotAuthor,
         Code::ReviewSelfNotAllowed,
+        Code::RequestTemplateDiffers,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2103,6 +2107,15 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
+    }
+
+    #[test]
+    fn request_codes() {
+        let c = Code::RequestTemplateDiffers;
+        assert_eq!(json!(c), json!("request_template_differs"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
     }
 
     #[test]

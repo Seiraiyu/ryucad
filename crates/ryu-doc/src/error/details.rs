@@ -945,6 +945,9 @@ details! {
         key("service_code", Str, "The service's own code."),
         key("service", Any, "The service's details."),
     ],
+    // ryuplm's change requests (design 1063).
+    // `path` (a common key) names the form's file.
+    RequestTemplateDiffers => [],
 }
 
 /// Words written their own way in titles.
@@ -1460,6 +1463,7 @@ mod tests {
             Code::EcoAttestationUnknown,
             Code::ReviewEcoNotAuthor,
             Code::ReviewSelfNotAllowed,
+            Code::RequestTemplateDiffers,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }
