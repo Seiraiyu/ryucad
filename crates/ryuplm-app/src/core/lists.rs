@@ -259,6 +259,13 @@ pub struct BomLine {
     pub refdes: Option<String>,
     /// `bom_unlinked` or `bom_line_twice`, on the row that has it.
     pub problem: Option<String>,
+    /// The child's unit cost as shown (`0.125 USD`, `≈…` rounded,
+    /// `(rolled)` when its own BOM's sum), or why it has none.
+    pub unit_cost: String,
+    /// Quantity times it, as shown; empty without a cost.
+    pub extended: String,
+    /// Whether it has a cost at all.
+    pub priced: bool,
 }
 
 impl BomLine {
@@ -284,6 +291,66 @@ impl BomLine {
 /// `bom.get`'s lines, one level, with `bom_unlinked` on each
 /// representation line whose child no item links and `bom_line_twice`
 /// on each own line whose child a representation also places.
+/// A line's `unit_cost` or `extended` as a person reads it: one currency
+/// or each of a rolled child's, `≈` when rounded, `(rolled)` after a
+/// rolled unit cost; `no cost: <why>` for the unit cost of a line without
+/// one, and nothing for its extended.
+fn line_cost(l: &Value, field: &str) -> String {
+    if let Some(why) = l["no_cost"].as_str() {
+        return if field == "unit_cost" {
+            format!("no cost: {why}")
+        } else {
+            String::new()
+        };
+    }
+    let approx = if l["rounded"] == true { "≈" } else { "" };
+    let mut parts: Vec<String> = Vec::new();
+    if let (Some(x), Some(c)) = (l[field].as_str(), l["currency"].as_str()) {
+        parts.push(format!("{approx}{x} {c}"));
+    }
+    for c in l["costs"].as_array().into_iter().flatten() {
+        if let (Some(x), Some(cur)) = (c[field].as_str(), c["currency"].as_str()) {
+            parts.push(format!("{approx}{x} {cur}"));
+        }
+    }
+    let mut s = parts.join(", ");
+    if field == "unit_cost" && l["rolled"] == true && !s.is_empty() {
+        s.push_str(" (rolled)");
+    }
+    s
+}
+
+/// A BOM's sum (`bom.get --cost`'s `sum`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CostSum {
+    /// `(currency, amount)`, in currency order.
+    pub currencies: Vec<(String, String)>,
+    pub no_cost: u64,
+    pub rounded: bool,
+}
+
+impl CostSum {
+    /// Whether any line was costed.
+    pub fn priced(&self) -> bool {
+        !self.currencies.is_empty()
+    }
+}
+
+/// The answer's sum, when it was asked with costs.
+pub fn cost_sum(v: &Value) -> Option<CostSum> {
+    let s = v.get("sum")?;
+    Some(CostSum {
+        currencies: s["currencies"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(c, x)| Some((c.clone(), x.as_str()?.to_owned())))
+            .collect(),
+        no_cost: s["no_cost"].as_u64().unwrap_or(0),
+        rounded: s["rounded"] == true,
+    })
+}
+
 pub fn bom(v: &Value) -> Vec<BomLine> {
     let mut out: Vec<BomLine> = v["lines"]
         .as_array()
@@ -318,6 +385,10 @@ pub fn bom(v: &Value) -> Vec<BomLine> {
                 find: text(&l["find"]),
                 refdes: text(&l["refdes"]),
                 problem: None,
+                unit_cost: line_cost(l, "unit_cost"),
+                extended: line_cost(l, "extended"),
+                priced: l.get("no_cost").is_none()
+                    && (l.get("currency").is_some() || l.get("costs").is_some()),
             }
         })
         .collect();
@@ -585,6 +656,43 @@ mod tests {
                 "source": {"erp": {"key": "42", "digest": "ab"}}},
             "faults": [{"code": "item_link_unresolved", "severity": "warning", "message": "not found",
                         "details": {"item": "k3v9q2m8x4c1p"}}]})
+    }
+
+    #[test]
+    fn bom_lines_say_their_costs_and_the_sum() {
+        let v = json!({"lines": [
+            {"from": "own", "line": "0000000000001", "item": "0000000000002", "number": "SCREW", "quantity": "4",
+             "unit_cost": "0.125", "extended": "0.5", "currency": "USD"},
+            {"from": "own", "line": "0000000000003", "item": "0000000000004", "number": "SUB", "quantity": "2",
+             "costs": [{"currency": "EUR", "unit_cost": "0.333333333333", "extended": "0.666666666666"},
+                       {"currency": "USD", "unit_cost": "0.375", "extended": "0.75"}],
+             "rounded": true, "rolled": true, "no_cost_below": 1},
+            {"from": "own", "line": "0000000000005", "item": "0000000000006", "number": "NUT", "quantity": "1",
+             "no_cost": "unrecorded"}],
+            "sum": {"currencies": {"EUR": "0.666666666666", "USD": "1.25"}, "no_cost": 2, "rounded": true}});
+        let lines = bom(&v);
+        assert_eq!(
+            (lines[0].unit_cost.as_str(), lines[0].extended.as_str()),
+            ("0.125 USD", "0.5 USD")
+        );
+        assert_eq!(
+            lines[1].unit_cost,
+            "≈0.333333333333 EUR, ≈0.375 USD (rolled)"
+        );
+        assert_eq!(lines[1].extended, "≈0.666666666666 EUR, ≈0.75 USD");
+        assert_eq!(lines[2].unit_cost, "no cost: unrecorded");
+        assert!(lines[2].extended.is_empty());
+        let s = cost_sum(&v).unwrap();
+        assert_eq!(
+            s.currencies,
+            [
+                ("EUR".to_owned(), "0.666666666666".to_owned()),
+                ("USD".to_owned(), "1.25".to_owned())
+            ]
+        );
+        assert_eq!((s.no_cost, s.rounded), (2, true));
+        assert!(s.priced());
+        assert!(cost_sum(&json!({"lines": []})).is_none());
     }
 
     #[test]
