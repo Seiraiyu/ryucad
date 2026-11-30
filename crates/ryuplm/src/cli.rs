@@ -214,7 +214,7 @@ enum Command {
         entry: Option<u64>,
     },
     /// Select references (item/<id or number>, item/<id>/line/<line>,
-    /// import/<name>), replacing your selection, or with --add or
+    /// eco/<id or number>, eco/<eco>/affected/<part>, import/<name>), replacing your selection, or with --add or
     /// --remove changing it; --clear empties it. Through the daemon.
     Select {
         refs: Vec<String>,
@@ -264,7 +264,8 @@ enum Command {
     },
     /// Show a reference to a participant (every person attached by
     /// default): an item opens, a line opens its item's BOM, an import
-    /// the Imports tab, and it is selected. Through the daemon.
+    /// the Imports tab, an ECO (eco/<id or number>) the ECOs tab, and it
+    /// is selected. Through the daemon.
     Show {
         #[arg(value_name = "REF")]
         reference: String,

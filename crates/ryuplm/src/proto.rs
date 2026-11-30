@@ -743,7 +743,8 @@ pub enum Request {
         participant: Option<String>,
     },
     /// The caller's selection: `refs` (`item/<id or number>`,
-    /// `item/<id>/line/<line>`, `import/<name>`) replace it, or with
+    /// `item/<id>/line/<line>`, `eco/<id or number>`,
+    /// `eco/<eco>/affected/<part>`, `import/<name>`) replace it, or with
     /// `mode` are added or taken out; none clears it. Needs the daemon.
     #[serde(rename = "selection.set")]
     SelectionSet {
