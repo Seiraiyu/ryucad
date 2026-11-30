@@ -248,9 +248,12 @@ pub fn read(input: &crate::input::Input, id: &str, step: &str) -> Result<Board> 
 }
 
 /// Deletes the file at `path`, and the folders under `root` that leaves
-/// empty: undoing an import takes its board's folder too.
+/// empty: undoing an import takes its board's folder too. The delete is
+/// noted for a daemon's watch, as writes are (`ryu_doc::source`), so the
+/// next narrowed check takes it whatever events say (#263, #1221).
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
     std::fs::remove_file(path).map_err(|e| Error::io(path, &e))?;
+    crate::source::note_written(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
@@ -411,6 +414,44 @@ mod tests {
         assert!(s.refresh_changes().unwrap().is_empty());
         assert!(s.files().contains_key(GITATTRIBUTES));
         assert_eq!(s.watch_status().unwrap()["narrowed_checks"], 1);
+    }
+
+    /// A file removed is noted for the watch, as a file written is: on
+    /// macOS FSEvents may hand over the next request's marker before the
+    /// delete's event (#263), and a narrowed check would keep its stamp
+    /// (#1221's review).
+    #[test]
+    fn a_removed_file_is_noted_for_the_watch() {
+        crate::source::note_writes();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("boards/b/board.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        remove_file(&root, &file).unwrap();
+        let noted = crate::source::take_written(std::slice::from_ref(&root));
+        assert!(noted.contains(&file), "{noted:?}");
+    }
+
+    /// A watched session whose events name nothing still sees a board
+    /// this process removed: the delete is noted, and the narrowed check
+    /// takes it.
+    #[test]
+    fn a_board_removed_is_gone_without_file_events() {
+        let (_d, root, marks) = bare();
+        let file = root.join("boards/b/board.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        let blind = ryu_session::fresh::Watch::start(&root, &marks.path().join("m"), |_| false);
+        let mut s = Session::open(&root).unwrap().watched(blind);
+        let _ = s.refresh_changes();
+        assert!(s.files().contains_key("boards/b/board.json"));
+        remove_file(&root, &file).unwrap();
+        let _ = s.refresh_changes();
+        assert!(
+            !s.files().contains_key("boards/b/board.json"),
+            "the removed board is still stamped"
+        );
     }
 
     #[test]
