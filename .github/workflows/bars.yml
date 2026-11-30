@@ -34,6 +34,9 @@ jobs:
   bars:
     runs-on: windows-latest
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     env:
       CRATE: ${{ inputs.crate }}
       TEST: ${{ inputs.test }}
