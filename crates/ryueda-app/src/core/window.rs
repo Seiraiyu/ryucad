@@ -873,7 +873,10 @@ impl Window {
         match parsed {
             Ok(scene) => {
                 if b.cut.as_ref().is_none_or(|c| c.revision != scene.revision) {
-                    b.cut = Some(Cut::of(&scene));
+                    b.cut = Some(match (b.cut.as_ref(), b.scene.as_ref()) {
+                        (Some(cut), Some(held)) => cut.updated(held, &scene),
+                        _ => Cut::of(&scene),
+                    });
                 }
                 b.scene = Some(scene);
                 b.error = None;
@@ -1578,6 +1581,19 @@ impl Window {
         match method {
             "project.changed" => {
                 let changed = &params["changed"];
+                // The shown board's scene first: the daemon answers a
+                // window's requests in order, and the others (the ERC, the
+                // design list) cost a scale design's write 180 ms before
+                // its board was redrawn (ryueda 14.A's bar).
+                if let Some(id) = self.board.as_ref().map(|b| format!("board/{}", b.id))
+                    && changed
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|k| k.as_str() == Some(id.as_str()))
+                {
+                    self.board_moved_to(params["revisions"][&id].as_str());
+                }
                 if self.scene.as_ref().is_some_and(|s| s.moved_by(changed)) {
                     self.ask_scene();
                 }
@@ -1609,15 +1625,6 @@ impl Window {
                     .any(|k| k.as_str().is_some_and(|k| k.starts_with("board/")))
                 {
                     self.send(req("board.list", json!({})), Why::Boards);
-                }
-                if let Some(id) = self.board.as_ref().map(|b| format!("board/{}", b.id))
-                    && changed
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|k| k.as_str() == Some(id.as_str()))
-                {
-                    self.board_moved_to(params["revisions"][&id].as_str());
                 }
             }
             "participant.changed" => {

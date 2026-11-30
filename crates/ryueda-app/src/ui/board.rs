@@ -10,10 +10,11 @@
 //! give each sample on a shared edge to exactly one of them, so the rays
 //! from the anchor leave no seam.
 
-use crate::core::board::{Board, Cut, Layers, OVERLAYS, Side};
+use crate::core::board::{Board, Cut, Fans, Layers, OVERLAYS, Side};
 use eframe::wgpu;
 use ryu_app::canvas::Camera;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -157,8 +158,10 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     /// One uniform buffer and bind group per draw, grown as needed.
     uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
-    /// The fans uploaded, by (revision, layer), and their vertex count.
-    buffers: BTreeMap<(String, String), (wgpu::Buffer, u32)>,
+    /// The fans uploaded, by layer: the layer's fans they hold (kept, so
+    /// a later cut that shares them is known by pointer), and their vertex
+    /// count. A write re-uploads only the layers it changed.
+    buffers: BTreeMap<String, (Arc<Fans>, wgpu::Buffer, u32)>,
     /// All of clip space, for the covers.
     quad: wgpu::Buffer,
     /// The overlays' triangles, rewritten every frame, and its capacity
@@ -340,13 +343,14 @@ impl Gpu {
         self.samples
     }
 
-    /// Uploads `cut`'s fans not yet uploaded, dropping any other
-    /// revision's (one board at a time).
+    /// Uploads `cut`'s fans not yet uploaded, dropping any others (one
+    /// board at a time).
     fn upload(&mut self, device: &wgpu::Device, cut: &Cut) {
-        self.buffers.retain(|(rev, _), _| *rev == cut.revision);
+        self.buffers.retain(|layer, (fans, _, _)| {
+            cut.layers.get(layer).is_some_and(|f| Arc::ptr_eq(f, fans))
+        });
         for (layer, fans) in &cut.layers {
-            let key = (cut.revision.clone(), layer.clone());
-            if fans.is_empty() || self.buffers.contains_key(&key) {
+            if fans.is_empty() || self.buffers.contains_key(layer) {
                 continue;
             }
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -354,7 +358,8 @@ impl Gpu {
                 contents: bytemuck::cast_slice(&fans.vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            self.buffers.insert(key, (buffer, fans.len() as u32));
+            self.buffers
+                .insert(layer.clone(), (Arc::clone(fans), buffer, fans.len() as u32));
         }
     }
 
@@ -477,10 +482,7 @@ impl Gpu {
             colour,
         };
         for (name, colour, alpha, cuts) in &frame.layers {
-            let Some((_, n)) = self
-                .buffers
-                .get(&(frame.cut.revision.clone(), name.clone()))
-            else {
+            let Some((_, _, n)) = self.buffers.get(name) else {
                 continue;
             };
             let ink = if *cuts {
@@ -563,8 +565,7 @@ impl Gpu {
                 pass.set_stencil_reference(u32::from(matches!(d, Draw::Fill(_))));
                 match d {
                     Draw::Mark(layer, r) => {
-                        let (buffer, _) =
-                            &self.buffers[&(frame.cut.revision.clone(), layer.clone())];
+                        let (_, buffer, _) = &self.buffers[layer];
                         pass.set_pipeline(&self.mark);
                         pass.set_vertex_buffer(0, buffer.slice(..));
                         pass.draw(r.clone(), 0..1);

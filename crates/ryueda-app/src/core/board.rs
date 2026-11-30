@@ -588,15 +588,22 @@ fn quad(v: &Value) -> [i64; 4] {
 /// A board's fans for the GPU (stencil and cover): per layer, triangles
 /// of `[x, y]` in mm from the bbox's centre, and where each owner's lie.
 ///
-/// Every ring of a polygon fans from one anchor, the polygon's first
-/// outer point, so under the even-odd rule a point is covered an odd
-/// number of times exactly when it is inside the polygon.
+/// Every ring fans from its own first point: the triangles' cover counts
+/// a point's crossings of that ring, so under the even-odd rule a point
+/// is covered an odd number of times exactly when it is inside the
+/// polygon, whichever point each ring fans from. Each ring's own point
+/// keeps its triangles inside its own box: a plane's holes fanned from
+/// the plane's anchor were slivers across the whole board, thousands of
+/// them, which cost the scale board's frame 200 ms of fill (ryueda 14.A's
+/// bar).
 #[derive(Clone, Debug, Default)]
 pub struct Cut {
     pub revision: String,
     /// The bbox's centre, in nanometres.
     pub centre: [i64; 2],
-    pub layers: BTreeMap<String, Fans>,
+    /// Shared, so a later scene's cut keeps the layers it didn't change
+    /// (and the GPU their buffers).
+    pub layers: BTreeMap<String, Arc<Fans>>,
     /// The ratsnest and findings ([`overlays`]), drawn over everything.
     pub overlays: Fans,
 }
@@ -626,42 +633,164 @@ impl Fans {
 
 impl Cut {
     pub fn of(b: &Board) -> Cut {
+        Cut::kept(b, None)
+    }
+
+    /// The cut of `after`, a later scene of the board this was cut from
+    /// (`before`): an owner whose hash `before` held already keeps its
+    /// triangles, copied, and only the others are fanned. The same as
+    /// [`Cut::of`]`(after)`; a write's scene on the scale board is cut in
+    /// a few milliseconds, not a hundred (ryueda 14.A's bar).
+    pub fn updated(&self, before: &Board, after: &Board) -> Cut {
+        if before.revision != self.revision || before.centre() != after.centre() {
+            return Cut::of(after);
+        }
+        Cut::kept(after, Some((self, before)))
+    }
+
+    /// `b`'s cut, an owner's triangles taken from `kept`'s cut when its
+    /// board held that owner with the same hash, and a layer none of whose
+    /// owners changed shared whole. Owners, the held board's and each held
+    /// layer's, are walked side by side in reference order, each layer's
+    /// vertices counted before its buffer is made, and its owners built at
+    /// once from that order: on the scale board, lookups one at a time,
+    /// a buffer grown as it filled and 15 million vertices copied when
+    /// one track changed cost a write's redraw 100 ms.
+    fn kept(b: &Board, kept: Option<(&Cut, &Board)>) -> Cut {
+        struct Count<'a> {
+            name: &'a str,
+            vertices: usize,
+            owners: usize,
+            changed: bool,
+        }
         let centre = b.centre();
         let mm = |p: [i64; 2]| mm_from(centre, p);
-        let mut layers: BTreeMap<String, Fans> = BTreeMap::new();
+        // Which owners the held board had as they are, and each layer's
+        // size and whether any of its owners changed.
+        let mut held = kept.map(|(_, before)| before.owners.iter().peekable());
+        let mut same = Vec::with_capacity(b.owners.len());
+        let mut counts: Vec<Count> = Vec::new();
         for o in b.owners.values() {
+            let s = held.as_mut().is_some_and(|it| {
+                while it
+                    .next_if(|(r, _)| r.as_str() < o.reference.as_str())
+                    .is_some()
+                {}
+                it.peek()
+                    .is_some_and(|(r, h)| **r == o.reference && h.hash == o.hash)
+            });
+            same.push(s);
             for (l, polys) in o.layers.iter() {
-                let f = layers.entry(l.clone()).or_default();
-                let start = f.vertices.len();
-                for poly in polys {
-                    let Some(anchor) = poly.first().and_then(|r| r.first()).copied() else {
+                let n: usize = polys
+                    .iter()
+                    .flatten()
+                    .map(|r| 3 * r.len().saturating_sub(2))
+                    .sum();
+                let i = match counts.iter().position(|c| c.name == l.as_str()) {
+                    Some(i) => i,
+                    None => {
+                        counts.push(Count {
+                            name: l.as_str(),
+                            vertices: 0,
+                            owners: 0,
+                            changed: false,
+                        });
+                        counts.len() - 1
+                    }
+                };
+                let c = &mut counts[i];
+                c.vertices += n;
+                c.owners += 1;
+                c.changed |= !s;
+            }
+        }
+        // A layer whose owners are all held as they were, and no more of
+        // them, is the held layer.
+        let shared = |c: &Count| -> Option<Arc<Fans>> {
+            let f = kept?.0.layers.get(c.name)?;
+            (!c.changed && f.owners.len() == c.owners).then(|| Arc::clone(f))
+        };
+        struct Building<'a> {
+            name: &'a str,
+            fans: Fans,
+            owners: Vec<(String, Range<usize>)>,
+            /// The held layer, and where its owners' walk is.
+            held: Option<(&'a Fans, Walk<'a>)>,
+        }
+        let mut done: Vec<(&str, Arc<Fans>)> = Vec::new();
+        let mut building: Vec<Building> = Vec::new();
+        for c in &counts {
+            match shared(c) {
+                Some(f) => done.push((c.name, f)),
+                None => building.push(Building {
+                    name: c.name,
+                    fans: Fans {
+                        vertices: Vec::with_capacity(c.vertices),
+                        owners: BTreeMap::new(),
+                    },
+                    owners: Vec::with_capacity(c.owners),
+                    held: kept
+                        .and_then(|(cut, _)| cut.layers.get(c.name))
+                        .map(|f| (&**f, f.owners.iter().peekable())),
+                }),
+            }
+        }
+        if !building.is_empty() {
+            for (o, s) in b.owners.values().zip(same) {
+                for (l, polys) in o.layers.iter() {
+                    let Some(at) = building.iter_mut().find(|x| x.name == l.as_str()) else {
                         continue;
                     };
-                    let a = mm(anchor);
-                    for ring in poly {
-                        // Rings are closed implicitly; the edges at the
-                        // anchor give degenerate triangles, which draw
-                        // nothing.
-                        for i in 0..ring.len() {
-                            let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
-                            f.vertices.extend([a, mm(p), mm(q)]);
+                    let start = at.fans.vertices.len();
+                    let old = match (&mut at.held, s) {
+                        (Some((fans, it)), true) => {
+                            while it
+                                .next_if(|(r, _)| r.as_str() < o.reference.as_str())
+                                .is_some()
+                            {}
+                            it.peek()
+                                .filter(|(r, _)| **r == o.reference)
+                                .map(|(_, range)| &fans.vertices[(*range).clone()])
+                        }
+                        _ => None,
+                    };
+                    match old {
+                        Some(v) => at.fans.vertices.extend_from_slice(v),
+                        None => {
+                            for ring in polys.iter().flatten() {
+                                // Rings are closed implicitly; the two
+                                // edges at the anchor would give degenerate
+                                // triangles, so the fan is the ring's n - 2
+                                // others.
+                                let Some(&anchor) = ring.first() else {
+                                    continue;
+                                };
+                                let a = mm(anchor);
+                                for w in ring[1..].windows(2) {
+                                    at.fans.vertices.extend([a, mm(w[0]), mm(w[1])]);
+                                }
+                            }
                         }
                     }
+                    at.owners
+                        .push((o.reference.clone(), start..at.fans.vertices.len()));
                 }
-                f.owners
-                    .insert(o.reference.clone(), start..f.vertices.len());
             }
+        }
+        for mut x in building {
+            x.fans.owners = x.owners.into_iter().collect();
+            done.push((x.name, Arc::new(x.fans)));
         }
         Cut {
             revision: b.revision.clone(),
             centre,
-            layers,
+            layers: done.into_iter().map(|(l, f)| (l.to_owned(), f)).collect(),
             overlays: overlays(b),
         }
     }
 
     pub fn layer(&self, l: &str) -> Option<&Fans> {
-        self.layers.get(l)
+        self.layers.get(l).map(|f| &**f)
     }
 
     /// The vertices one owner draws on a layer.
@@ -669,6 +798,9 @@ impl Cut {
         self.layers.get(l)?.owners.get(owner).cloned()
     }
 }
+
+/// A held layer's owners walked in reference order.
+type Walk<'a> = std::iter::Peekable<std::collections::btree_map::Iter<'a, String, Range<usize>>>;
 
 /// `p` (nm) in millimetres from `centre` (nm), as the GPU takes it.
 fn mm_from(centre: [i64; 2], p: [i64; 2]) -> [f32; 2] {
@@ -851,28 +983,38 @@ fn polygon_distance2(rings: &[Ring], p: [i64; 2]) -> f64 {
 /// on a visible layer count.
 pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Option<String> {
     let reach2 = (i128::from(reach) * i128::from(reach)) as f64;
+    let near = |b: [i64; 4]| {
+        p[0] >= b[0].saturating_sub(reach)
+            && p[0] <= b[2].saturating_add(reach)
+            && p[1] >= b[1].saturating_sub(reach)
+            && p[1] <= b[3].saturating_add(reach)
+    };
+    // An owner's box, when it has one, rules it out cheaply; the rest
+    // are measured by rank, and a rank that has an owner in reach ends
+    // the search (a pour's thousands of rings are measured only when
+    // nothing ranked before it is in reach).
+    let mut near_owners: Vec<(usize, &Owner)> = board
+        .owners
+        .values()
+        .filter(|o| o.bbox == [0; 4] || near(o.bbox))
+        .map(|o| (pick_rank(&o.kind), o))
+        .collect();
+    near_owners.sort_by_key(|(rank, _)| *rank);
     let mut best: Option<(usize, f64, &str)> = None;
-    for o in board.owners.values() {
-        let b = o.bbox;
-        // An owner's box, when it has one, rules it out cheaply.
-        if b != [0; 4]
-            && (p[0] < b[0].saturating_sub(reach)
-                || p[0] > b[2].saturating_add(reach)
-                || p[1] < b[1].saturating_sub(reach)
-                || p[1] > b[3].saturating_add(reach))
-        {
-            continue;
-        }
-        let rank = pick_rank(&o.kind);
+    for (rank, o) in near_owners {
         if best.is_some_and(|(r, _, _)| r < rank) {
-            continue;
+            break;
         }
         let mut d = f64::INFINITY;
         for (layer, polys) in o.layers.iter() {
             if !visible.iter().any(|v| v == layer) {
                 continue;
             }
-            for poly in polys {
+            // A polygon whose outer ring's box is out of reach is.
+            for poly in polys
+                .iter()
+                .filter(|poly| poly.first().is_some_and(|r| near(ring_box(r))))
+            {
                 d = d.min(polygon_distance2(poly, p));
             }
         }
@@ -887,6 +1029,19 @@ pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Optio
         }
     }
     best.map(|(_, _, r)| r.to_string())
+}
+
+/// A ring's box, `[x0, y0, x1, y1]`.
+fn ring_box(r: &Ring) -> [i64; 4] {
+    r.iter()
+        .fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, q| {
+            [
+                b[0].min(q[0]),
+                b[1].min(q[1]),
+                b[2].max(q[0]),
+                b[3].max(q[1]),
+            ]
+        })
 }
 
 /// What Alt picks instead of `reference`: a pad's net, as
@@ -1184,18 +1339,117 @@ pub(crate) mod tests {
         let cut = Cut::of(&board);
         let tris = cut.layer("copper.top").unwrap();
         let covers = |x: f32, y: f32| tris.triangles().filter(|t| inside_tri(*t, [x, y])).count();
-        // Off the rays from the anchor (-5, -5) through the rings' points,
-        // which are the fans' own edges.
+        // Off the rays from the anchors, (-5, -5) and the hole's (-1, 1),
+        // through their rings' points, which are the fans' own edges.
         for (x, y) in [(-3.0, -1.0), (-1.0, -3.0), (4.0, 2.5), (2.5, 4.5)] {
             assert_eq!(covers(x, y) % 2, 1, "inside the ring at ({x}, {y})");
         }
-        for (x, y) in [(0.5, -0.5), (-0.5, 0.7), (0.9, 0.2)] {
+        for (x, y) in [(0.5, -0.3), (-0.5, 0.7), (0.9, 0.2), (-0.4, -0.7)] {
             assert_eq!(covers(x, y) % 2, 0, "inside the hole at ({x}, {y})");
         }
         for (x, y) in [(9.0, 8.0), (-6.0, 0.5), (5.5, -2.0)] {
             assert_eq!(covers(x, y) % 2, 0, "outside at ({x}, {y})");
         }
         assert_eq!(cut.range("copper.top", "b:pour/p"), Some(0..tris.len()));
+    }
+
+    #[test]
+    fn a_cut_updated_from_the_last_equals_a_new_one() {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        let mut kept = owner("b:pour/p", "copper.top", vec![vec![sq(0, 10_000_000)]]);
+        kept.hash = "p".into();
+        let mut moved = owner(
+            "b:track/t",
+            "copper.top",
+            vec![vec![sq(1_000_000, 2_000_000)]],
+        );
+        moved.hash = "t1".into();
+        let mut gone = owner(
+            "b:via/v",
+            "copper.bottom",
+            vec![vec![sq(3_000_000, 4_000_000)]],
+        );
+        gone.hash = "v".into();
+        let mut silk = owner("b:R9", "silk.top", vec![vec![sq(8_000_000, 9_000_000)]]);
+        silk.hash = "s".into();
+        let mut silk2 = owner("b:R8", "silk.top", vec![vec![sq(7_000_000, 9_000_000)]]);
+        silk2.hash = "s2".into();
+        let before = Board {
+            revision: "r1".into(),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            owners: [&kept, &moved, &gone, &silk, &silk2]
+                .into_iter()
+                .map(|o| (o.reference.clone(), o.clone()))
+                .collect(),
+            ..Default::default()
+        };
+        let cut = Cut::of(&before);
+        let mut after = before.clone();
+        after.revision = "r2".into();
+        after.owners.remove("b:via/v");
+        let mut t = owner(
+            "b:track/t",
+            "copper.top",
+            vec![
+                vec![sq(1_000_000, 3_000_000)],
+                vec![sq(5_000_000, 6_000_000)],
+            ],
+        );
+        t.hash = "t2".into();
+        after.owners.insert(t.reference.clone(), t);
+        let mut added = owner("b:R1/1", "copper.top", vec![vec![sq(7_000_000, 8_000_000)]]);
+        added.hash = "r".into();
+        after.owners.insert(added.reference.clone(), added);
+        // The pour's polygons changed under the same hash: kept, so the
+        // copy (and not a new fan) is what the updated cut holds.
+        let mut stale = after.clone();
+        stale.owners.get_mut("b:pour/p").unwrap().layers =
+            Arc::new([("copper.top".to_string(), vec![vec![sq(0, 1)]])].into());
+        let updated = cut.updated(&before, &stale);
+        let fresh = Cut::of(&after);
+        assert_eq!(updated.revision, "r2");
+        assert_eq!(
+            updated.layers.keys().collect::<Vec<_>>(),
+            ["copper.top", "silk.top"]
+        );
+        for (l, f) in &fresh.layers {
+            assert_eq!(updated.layers[l].vertices, f.vertices, "{l}");
+            assert_eq!(updated.layers[l].owners, f.owners, "{l}");
+        }
+        // A layer none of whose owners changed is the held one, shared.
+        assert!(Arc::ptr_eq(
+            &updated.layers["silk.top"],
+            &cut.layers["silk.top"]
+        ));
+        assert!(!Arc::ptr_eq(
+            &updated.layers["copper.top"],
+            &cut.layers["copper.top"]
+        ));
+        // One of its owners gone and none changed, it is cut again.
+        let mut fewer = after.clone();
+        fewer.owners.remove("b:R9");
+        let again = cut.updated(&before, &fewer);
+        assert_eq!(
+            again.layers["silk.top"].vertices,
+            Cut::of(&fewer).layers["silk.top"].vertices
+        );
+        assert_eq!(
+            again.layers["silk.top"].owners,
+            Cut::of(&fewer).layers["silk.top"].owners
+        );
+        // Another revision's cut, or a moved centre, is cut anew.
+        let mut wider = after.clone();
+        wider.bbox = [0, 0, 20_000_000, 10_000_000];
+        assert_eq!(
+            cut.updated(&before, &wider).layers["copper.top"].vertices,
+            Cut::of(&wider).layers["copper.top"].vertices
+        );
+        let mut other = before.clone();
+        other.revision = "r0".into();
+        assert_eq!(
+            cut.updated(&other, &stale).layers["copper.top"].vertices,
+            Cut::of(&stale).layers["copper.top"].vertices
+        );
     }
 
     /// Four copper layers, both sides' masks and silks, the drill and

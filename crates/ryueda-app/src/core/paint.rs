@@ -159,21 +159,29 @@ pub fn marks(
 
 /// The board owners a reference marks: its own owner, and for
 /// `<board>:net:<name>` every owner of that board on that net.
-fn board_owners_of<'a>(board: &'a Board, r: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+fn board_owners_of<'a>(board: &'a Board, r: &'a str) -> Vec<&'a str> {
     let net = crate::core::board::net_of(r)
         .zip(r.split_once(':'))
         .map(|(n, (b, _))| (n, b));
-    board
-        .owners
-        .values()
-        .filter(move |o| match net {
-            Some((n, b)) => {
+    match net {
+        Some((n, b)) => board
+            .owners
+            .values()
+            .filter(|o| {
                 o.net.as_deref() == Some(n)
                     && o.reference.split_once(':').is_some_and(|(ob, _)| ob == b)
-            }
-            None => o.reference == r,
-        })
-        .map(|o| o.reference.as_str())
+            })
+            .map(|o| o.reference.as_str())
+            .collect(),
+        // An owner by its reference: a lookup, not a walk of the scale
+        // board's 60,000 owners every frame.
+        None => board
+            .owners
+            .get_key_value(r)
+            .map(|(k, _)| k.as_str())
+            .into_iter()
+            .collect(),
+    }
 }
 
 /// The board's marks as `(owner, colour)`, lowest first (a later one for
@@ -192,7 +200,11 @@ pub fn board_marks(
     let paper = board.paper();
     let mut m = Vec::new();
     let mut paint = |r: &str, c: Color32| {
-        m.extend(board_owners_of(board, r).map(|o| (o.to_owned(), c)));
+        m.extend(
+            board_owners_of(board, r)
+                .into_iter()
+                .map(|o| (o.to_owned(), c)),
+        );
     };
     let others: Vec<_> = people.others(me).collect();
     for p in &others {

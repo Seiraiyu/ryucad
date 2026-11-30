@@ -301,23 +301,75 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
                     egui::RichText::new(format!("The design doesn't flatten: {why}")).weak(),
                 ));
             }
-            for row in w.nav.components(&design, &local.component_filter) {
+            let mut go = None;
+            let components = w.nav.components(&design, &local.component_filter);
+            rows(ui, "components", &components, |ui, row| {
                 let text = format!("{}  {}  {}", row.refdes, row.value, row.mpn);
                 let on = w.selection.contains(&row.reference);
-                if ui.selectable_label(on, text).clicked() {
-                    w.go_to(&row.reference);
+                let r = ui.selectable_label(on, text);
+                if r.clicked() {
+                    go = Some(row.reference.clone());
                 }
-            }
+                r
+            });
             ui.separator();
             ui.add(egui::TextEdit::singleline(&mut local.net_filter).hint_text("Nets"));
             let block = w.shown.block.clone().unwrap_or_default();
-            for row in w.nav.nets(&block, &local.net_filter) {
+            let nets = w.nav.nets(&block, &local.net_filter);
+            rows(ui, "nets", &nets, |ui, row| {
                 let on = w.selection.contains(&row.reference);
-                if ui.selectable_label(on, &row.name).clicked() {
-                    w.go_to(&row.reference);
+                let r = ui.selectable_label(on, &row.name);
+                if r.clicked() {
+                    go = Some(row.reference.clone());
                 }
+                r
+            });
+            if let Some(r) = go {
+                w.go_to(&r);
             }
         });
+}
+
+/// One-line rows of a scroll area, laid out only where they show: the
+/// others take the height the last laid-out row took (kept in the
+/// context's memory; all are laid out until one has been), so the scroll
+/// is as long as before. A design's thousands of components laid out
+/// every frame cost the scale board's frame 6 ms (ryueda 14.A's bar).
+fn rows<T>(
+    ui: &mut egui::Ui,
+    salt: &str,
+    items: &[T],
+    mut row: impl FnMut(&mut egui::Ui, &T) -> egui::Response,
+) {
+    let id = ui.make_persistent_id(("rows", salt));
+    let known: Option<f32> = ui.data(|d| d.get_temp(id));
+    let gap = ui.spacing().item_spacing.y;
+    let skip = |ui: &mut egui::Ui, n: &mut usize, h: f32| {
+        if *n > 0 {
+            ui.allocate_space(egui::vec2(0.0, *n as f32 * (h + gap) - gap));
+            *n = 0;
+        }
+    };
+    let mut skipped = 0;
+    let mut height = None;
+    for it in items {
+        if let Some(h) = known {
+            let at = ui.cursor().min + egui::vec2(0.0, skipped as f32 * (h + gap));
+            let rect = egui::Rect::from_min_size(at, egui::vec2(ui.available_width().max(1.0), h));
+            if !ui.is_rect_visible(rect) {
+                skipped += 1;
+                continue;
+            }
+            skip(ui, &mut skipped, h);
+        }
+        height = Some(row(ui, it).rect.height());
+    }
+    if let Some(h) = known {
+        skip(ui, &mut skipped, h);
+    }
+    if let Some(h) = height.filter(|h| known != Some(*h)) {
+        ui.data_mut(|d| d.insert_temp(id, h));
+    }
 }
 
 /// The boards of `design`, under it: a click shows one in the Board
