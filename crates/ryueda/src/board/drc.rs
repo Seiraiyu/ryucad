@@ -1482,11 +1482,13 @@ struct Ctx<'a> {
     incomplete: bool,
     /// Which objects the scoped rules judge (ryueda 7.E).
     scope: Scope<'a>,
+    /// The board's stackup (ryueda 8.C's lengths read its barrels).
+    stackup: super::stackup::Stackup,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 17] = [
+const RULES: [Rule; 20] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -1504,6 +1506,9 @@ const RULES: [Rule; 17] = [
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::pour::findings(c.shapes, c.board),
     |c| empty_layers(c.conn, c.board, c.incomplete),
+    |c| super::pairs::judge(c.shapes, c.board, c.rules),
+    |c| super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
+    |c| super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
 ];
 
 /// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with
@@ -1562,11 +1567,13 @@ pub fn check_with(
     let preset =
         preset::resolve(p, &file.preset).unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
+    let stackup = super::stackup::of(file);
     let rules = Rules::new(
         preset.clone(),
         b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
         &netlist,
-    );
+    )
+    .with_stackup(&stackup);
     let board = b.id.to_string();
     let incomplete = shapes
         .notices
@@ -1582,6 +1589,7 @@ pub fn check_with(
         rules: &rules,
         incomplete,
         scope: prev.map_or(Scope::All, |(_, d)| Scope::Dirty(d)),
+        stackup,
     };
     let mut raw: Vec<Finding> = RULES.par_iter().flat_map_iter(|r| r(&ctx)).collect();
     if let Some((old, d)) = prev {

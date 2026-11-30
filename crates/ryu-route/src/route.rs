@@ -23,7 +23,7 @@ pub enum Mode {
 }
 
 /// A world's fixed items alone: what shove mode walks round.
-struct FixedOnly<'a, O>(&'a O);
+pub(crate) struct FixedOnly<'a, O>(pub(crate) &'a O);
 
 impl<K: Clone, O: Obstacles<K>> Obstacles<K> for FixedOnly<'_, O> {
     fn near(&self, layer: usize, body: &Body, d: Nm) -> Vec<Item<K>> {
@@ -257,7 +257,7 @@ fn runs<K: Clone + Ord>(
 
 /// Whether every edge (arcs judged as their exact strokes) clears the
 /// other nets.
-fn edges_clear<K: Clone>(
+pub fn edges_clear<K: Clone>(
     edges: &[Edge],
     layer: usize,
     net: u32,

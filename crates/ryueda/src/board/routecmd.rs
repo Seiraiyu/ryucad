@@ -34,7 +34,7 @@ pub const VIA_SEARCH_NM: i64 = 2_000_000;
 /// A run may be at most this many times its straight length.
 pub const DETOUR_FACTOR: i64 = 3;
 
-fn invalid(msg: impl Into<String>, param: &str) -> Error {
+pub(crate) fn invalid(msg: impl Into<String>, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.into()).with("param", param)
 }
 
@@ -167,7 +167,7 @@ fn anchor(
     .with("anchor", text))
 }
 
-fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
+pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
     match r {
         Refusal::Blocked { by } => Error::new(
             Code::RouteBlocked,
@@ -228,23 +228,155 @@ fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
             "fix",
             "change layer before it with a via step (--via X,Y --to-layer L)",
         ),
+        Refusal::Crossed { at } => Error::new(
+            Code::PairCrossed,
+            "the pair's pads are crossed at the far end: one half must change layer to swap sides",
+        )
+        .with("at", [at.x, at.y])
+        .with(
+            "fix",
+            "route the swap by hand: board route one half with a via near at onto another layer and back, then board pair the rest",
+        ),
+        Refusal::Unsettled { at } => Error::new(
+            Code::RouteAmbiguous,
+            "the pair's sides aren't settled: its pads lie in line with its first or last leg, or a via was asked near a reference",
+        )
+        .with("by", "")
+        .with("at", [at.x, at.y])
+        .with(
+            "fix",
+            "give a waypoint (--through) that turns the pair off the line of its pads; give pair vias as X,Y",
+        ),
+        Refusal::NoTurn { at } => Error::new(
+            Code::RouteBlocked,
+            "the pair's inside half has no room to turn here",
+        )
+        .with("by", "")
+        .with("at", [at.x, at.y])
+        .with(
+            "fix",
+            "move the waypoint so each leg is longer than the pair is wide",
+        ),
     }
 }
 
-/// A run's length: segments exactly, arcs as radius times angle, in path
-/// order, rounded once to the nanometre.
-fn run_length(edges: &[Edge]) -> i64 {
-    let mut sum = 0.0;
-    for e in edges {
-        sum += match e {
-            Edge::Segment(s) => {
-                let (dx, dy) = ((s.b.x - s.a.x) as f64, (s.b.y - s.a.y) as f64);
-                ryu_math::sqrt(dx * dx + dy * dy)
+/// Steps, each via's span, and the layer the last leg is on.
+pub(crate) type Steps = (Vec<Step>, Vec<(usize, usize)>, usize);
+
+/// The steps of a route's or pair's `ask` from `layer`: waypoints and
+/// vias (a span the preset can't make refused at once), each via's span,
+/// and the layer the last leg is on.
+pub(crate) fn steps_of(
+    ask: &Value,
+    unit: crate::units::Unit,
+    board_s: &str,
+    check: &super::drc::BoardCheck,
+    n: usize,
+    layer: usize,
+) -> Result<Steps> {
+    let mut steps = Vec::new();
+    let mut spans = Vec::new();
+    let mut cur = layer;
+    for (i, s) in field(ask, "steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        let posture = match field(s, "posture").and_then(Value::as_str) {
+            None => None,
+            Some("straight") => Some(Posture::Straight),
+            Some("diagonal") => Some(Posture::Diagonal),
+            Some(o) => {
+                return Err(invalid(
+                    format!("step {i}'s posture is straight or diagonal, not {o}"),
+                    "steps",
+                ));
             }
-            Edge::Arc(a) => a.radius() * a.sweep().abs(),
         };
+        if let Some(t) = field(s, "through") {
+            steps.push(Step::Through {
+                at: pt(coord::point(t, unit)?),
+                posture,
+            });
+        } else if let Some(v) = field(s, "via") {
+            let to_layer = field(s, "to_layer")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid(format!("step {i}'s via needs to_layer"), "steps"))?;
+            let to_layer = named_layer(to_layer, n, "to_layer")?
+                .index(n)
+                .expect("a named layer");
+            if to_layer == cur {
+                return Err(invalid(
+                    format!("step {i}'s via goes nowhere: the route is on that layer"),
+                    "steps",
+                ));
+            }
+            let (lo, hi) = (cur.min(to_layer), cur.max(to_layer));
+            if (lo, hi) != (0, n - 1) && !check.preset.blind_vias {
+                return Err(Error::new(
+                    Code::DrcViaSpan,
+                    format!(
+                        "preset {} makes through vias only; a via from {} to {} would be blind or buried",
+                        check.preset.name,
+                        CopperLayer::at(lo, n).short(),
+                        CopperLayer::at(hi, n).short()
+                    ),
+                ));
+            }
+            let (at, near) = match v.as_str().and_then(|t| t.strip_prefix("near:")) {
+                Some(r) => (anchor(&json!(r), unit, board_s, check, n)?.at, true),
+                None => (pt(coord::point(v, unit)?), false),
+            };
+            spans.push((lo, hi));
+            steps.push(Step::Via {
+                at,
+                near,
+                layer: to_layer,
+            });
+            cur = to_layer;
+        } else {
+            return Err(invalid(
+                format!("step {i} is {{through}} or {{via, to_layer}}"),
+                "steps",
+            ));
+        }
     }
-    (sum + 0.5) as i64
+    Ok((steps, spans, cur))
+}
+
+/// `--corners`: 45 (the default), 90, arc or any.
+pub(crate) fn corners_of(ask: &Value) -> Result<Corners> {
+    match field(ask, "corners")
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|i| i.to_string()))
+        })
+        .as_deref()
+    {
+        None | Some("45") => Ok(Corners::Deg45),
+        Some("90") => Ok(Corners::Deg90),
+        Some("arc") => Ok(Corners::Arc),
+        Some("any") => Ok(Corners::Any),
+        Some(o) => Err(invalid(
+            format!("--corners is 45, 90, arc or any, not {o}"),
+            "corners",
+        )),
+    }
+}
+
+/// `--posture`: straight (the default) or diagonal.
+pub(crate) fn posture_of(ask: &Value) -> Result<Posture> {
+    match field(ask, "posture").and_then(Value::as_str) {
+        None | Some("straight") => Ok(Posture::Straight),
+        Some("diagonal") => Ok(Posture::Diagonal),
+        Some(o) => Err(invalid(
+            format!("--posture is straight or diagonal, not {o}"),
+            "posture",
+        )),
+    }
 }
 
 /// `board route`: one connection, legal or refused.
@@ -381,75 +513,7 @@ pub fn route(
         ));
     }
     // The steps.
-    let mut steps = Vec::new();
-    let mut spans = Vec::new();
-    let mut cur = layer;
-    for (i, s) in field(ask, "steps")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
-        let posture = match field(s, "posture").and_then(Value::as_str) {
-            None => None,
-            Some("straight") => Some(Posture::Straight),
-            Some("diagonal") => Some(Posture::Diagonal),
-            Some(o) => {
-                return Err(invalid(
-                    format!("step {i}'s posture is straight or diagonal, not {o}"),
-                    "steps",
-                ));
-            }
-        };
-        if let Some(t) = field(s, "through") {
-            steps.push(Step::Through {
-                at: pt(coord::point(t, unit)?),
-                posture,
-            });
-        } else if let Some(v) = field(s, "via") {
-            let to_layer = field(s, "to_layer")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid(format!("step {i}'s via needs to_layer"), "steps"))?;
-            let to_layer = named_layer(to_layer, n, "to_layer")?
-                .index(n)
-                .expect("a named layer");
-            if to_layer == cur {
-                return Err(invalid(
-                    format!("step {i}'s via goes nowhere: the route is on that layer"),
-                    "steps",
-                ));
-            }
-            let (lo, hi) = (cur.min(to_layer), cur.max(to_layer));
-            if (lo, hi) != (0, n - 1) && !check.preset.blind_vias {
-                return Err(Error::new(
-                    Code::DrcViaSpan,
-                    format!(
-                        "preset {} makes through vias only; a via from {} to {} would be blind or buried",
-                        check.preset.name,
-                        CopperLayer::at(lo, n).short(),
-                        CopperLayer::at(hi, n).short()
-                    ),
-                ));
-            }
-            let (at, near) = match v.as_str().and_then(|t| t.strip_prefix("near:")) {
-                Some(r) => (anchor(&json!(r), unit, &board_s, &check, n)?.at, true),
-                None => (pt(coord::point(v, unit)?), false),
-            };
-            spans.push((lo, hi));
-            steps.push(Step::Via {
-                at,
-                near,
-                layer: to_layer,
-            });
-            cur = to_layer;
-        } else {
-            return Err(invalid(
-                format!("step {i} is {{through}} or {{via, to_layer}}"),
-                "steps",
-            ));
-        }
-    }
+    let (steps, spans, cur) = steps_of(ask, unit, &board_s, &check, n, layer)?;
     if !to.layers.is_empty() && !to.layers.contains(&cur) {
         return Err(invalid(
             format!(
@@ -461,40 +525,19 @@ pub fn route(
         ));
     }
     let rules = &check.rules;
-    let width = match field(ask, "width") {
-        Some(v) => super::route::positive(v, unit, "width")?,
-        None => rules.track_width_default(Some(net.as_str())).value,
-    };
+    // Each layer's width: the one given, else the net's resolved width on
+    // that layer (a class's per-layer width, or one solved from its
+    // impedance target; ryueda 8.C).
+    let given = field(ask, "width")
+        .map(|v| super::route::positive(v, unit, "width"))
+        .transpose()?;
+    let widths: Vec<i64> = (0..n)
+        .map(|l| given.unwrap_or_else(|| rules.track_width_on(Some(net.as_str()), l).value))
+        .collect();
+    let width = widths[layer];
     let (via, _) = rules.via_default(Some(net.as_str()));
-    let corners = match field(ask, "corners")
-        .and_then(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .or_else(|| v.as_i64().map(|i| i.to_string()))
-        })
-        .as_deref()
-    {
-        None | Some("45") => Corners::Deg45,
-        Some("90") => Corners::Deg90,
-        Some("arc") => Corners::Arc,
-        Some("any") => Corners::Any,
-        Some(o) => {
-            return Err(invalid(
-                format!("--corners is 45, 90, arc or any, not {o}"),
-                "corners",
-            ));
-        }
-    };
-    let posture = match field(ask, "posture").and_then(Value::as_str) {
-        None | Some("straight") => Posture::Straight,
-        Some("diagonal") => Posture::Diagonal,
-        Some(o) => {
-            return Err(invalid(
-                format!("--posture is straight or diagonal, not {o}"),
-                "posture",
-            ));
-        }
-    };
+    let corners = corners_of(ask)?;
+    let posture = posture_of(ask)?;
     let radius = match field(ask, "radius") {
         Some(v) => super::route::positive(v, unit, "radius")?,
         None => 3 * width,
@@ -514,7 +557,7 @@ pub fn route(
             corners,
             posture,
             radius,
-            width: vec![width; n],
+            width: widths,
             via_diameter: via.diameter_nm,
             grid: ROUTING_GRID_NM,
             via_search: VIA_SEARCH_NM,
@@ -546,7 +589,7 @@ pub fn route(
         made_t.insert(tid.to_string());
         let lname = CopperLayer::at(run.layer, n);
         let t = track_file(&net, lname, run.width, run.start, &run.ops, false);
-        let len = run_length(&run.edges);
+        let len = ryu_route::length::edges(&run.edges);
         let e = lengths.entry(lname.short()).or_insert(json!(0));
         *e = json!(e.as_i64().unwrap_or(0) + len);
         w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
@@ -590,6 +633,19 @@ pub fn route(
     Ok(answer(session, &id, made, before))
 }
 
+/// Findings a route, pair, tune, drag or via move doesn't settle by
+/// itself (design 1036: "pairs and length rules aren't legality"): they
+/// show in the answer's delta, and the agent tunes.
+pub(crate) const NOT_LEGALITY: [Code; 7] = [
+    Code::NetOpen,
+    Code::DrcLength,
+    Code::DrcPairSkew,
+    Code::DrcPairUncoupled,
+    Code::DrcPairGap,
+    Code::DrcImpedance,
+    Code::DrcReferenceVoid,
+];
+
 /// The certificate (ryueda 8.A, shared in 8.B): the would-be write
 /// judged by DRC in a dry run; refused with `route_blocked` and DRC's
 /// findings when it adds an error naming anything written, else kept as
@@ -616,7 +672,9 @@ pub(crate) fn certify(
             after
                 .findings
                 .iter()
-                .filter(|f| f.is_error() && f.code != Code::NetOpen && !old.contains(f.id.as_str()))
+                .filter(|f| {
+                    f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str())
+                })
                 .filter(|f| f.refs.iter().any(|r| ours.contains(r)))
                 .cloned()
                 .collect()

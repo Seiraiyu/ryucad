@@ -4,6 +4,16 @@
 
 #[path = "support/board_gen.rs"]
 mod board_gen;
+#[path = "support/breakout.rs"]
+mod breakout;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
+#[path = "support/draw.rs"]
+mod draw;
 
 use board_gen::{Fault, Spec};
 use ryueda::board::drc;
@@ -1426,4 +1436,232 @@ fn parallel_pours_equal_sequential() {
     }
     println!("{filled} pours over 16 boards");
     assert!(filled > 0);
+}
+
+/// The buck's project in `dir/board`, BOOT and PH paired at 90 Ω (PH out
+/// of `power`, whose 1 mm width would make the pair 1 mm wide), BOOT's
+/// track deleted: by the CLI in process, no daemon.
+fn buck_paired(dir: &std::path::Path) -> std::path::PathBuf {
+    let board = dir.join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = assert_cmd::Command::cargo_bin("ryueda").unwrap();
+        cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .current_dir(&board)
+            .env("RYUEDA_NO_DAEMON", "1")
+            .env("RYUEDA_ID_SEED", "props")
+            .env("RYUEDA_CONFIG_DIR", dir.join("config"))
+            .env("RYUEDA_CACHE_DIR", dir.join("cache"));
+        let out = cmd.args(args).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+    };
+    run(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run(&args);
+    }
+    run(&[
+        "net",
+        "edit",
+        "buck/boot",
+        "--pair-with",
+        "ph",
+        "--polarity",
+        "p",
+        "--impedance",
+        "90 Ohm",
+    ]);
+    run(&[
+        "net",
+        "edit",
+        "buck/ph",
+        "--impedance",
+        "90 Ohm",
+        "--class",
+        "",
+    ]);
+    run(&["board", "track", "delete", buck_board::BOARD, "bjp6knfuuh"]);
+    board
+}
+
+/// Design 1036's legality for pairs and tunes (ryueda 8.C): on the buck
+/// with BOOT and PH paired, 16 seeds of `board pair` (random waypoints
+/// between C7 and U1, corners and mode) and `board tune` (one half by a
+/// random length) either refuse or add no DRC error but the signal
+/// findings they don't settle (routecmd's NOT_LEGALITY); a dry run
+/// answers what its write then answers; Live equals a rebuild. The
+/// generated boards have no pair (their nets are a chain), hence the buck.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test board_props"
+)]
+fn pairs_and_tunes_add_no_drc_error() {
+    use serde_json::{Value, json};
+    let mut rng = {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        }
+    };
+    let d = tempfile::tempdir().unwrap();
+    let pristine = buck_paired(d.path());
+    let bid = buck_board::BOARD;
+    let id = ryueda::id::Id::parse(bid, "board").unwrap();
+    let legality = [
+        Code::NetOpen,
+        Code::DrcLength,
+        Code::DrcPairSkew,
+        Code::DrcPairUncoupled,
+        Code::DrcPairGap,
+        Code::DrcImpedance,
+        Code::DrcReferenceVoid,
+    ];
+    let (mut wrote, mut refused) = (0, 0);
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    for seed in 0..16u64 {
+        // Each seed on its own copy of the board as set up.
+        let w = tempfile::tempdir().unwrap();
+        let board = w.path().join("board");
+        copy_tree(&pristine, &board);
+        let mut s = ryueda::session::Session::open(&board).unwrap();
+        let errors = |s: &mut ryueda::session::Session| -> std::collections::BTreeSet<String> {
+            s.board_check(&id)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|f| f.is_error())
+                .map(|f| f.id.clone())
+                .collect()
+        };
+        // Waypoints below C7 (y 12.3 mm) and above U1's pins (10.9 mm).
+        let mm = |v: u64| format!("{}", v as f64 / 1000.0);
+        let x = 13_400 + rng() % 1_200;
+        let y0 = 11_500 + rng() % 400;
+        let y1 = 11_000 + rng() % 300;
+        let steps = json!([{"through": [mm(x), mm(y0)]}, {"through": [mm(x), mm(y1)]}]);
+        let corners = ["45", "arc"][(rng() % 2) as usize];
+        let mode = ["shove", "walkaround", "strict"][(rng() % 3) as usize];
+        let pair = json!({"net": "boot", "from": "C7", "to": "U1", "steps": steps,
+                          "corners": corners, "radius": "1.2mm", "mode": mode, "id": format!("s{seed}")});
+        let before = errors(&mut s);
+        // The dry run first, then the write: the same answer but dry_run.
+        s.begin_dry();
+        let dry = ryueda::board::paircmd::pair(&mut s, bid, &pair, None);
+        s.end_dry();
+        let got = ryueda::board::paircmd::pair(&mut s, bid, &pair, None);
+        match (&dry, &got) {
+            (Ok(a), Ok(b)) => {
+                let strip = |v: &Value| {
+                    let mut v = v.clone();
+                    for k in ["dry_run", "revision"] {
+                        v.as_object_mut().unwrap().remove(k);
+                    }
+                    v
+                };
+                assert_eq!(strip(a), strip(b), "seed {seed}: dry run against write");
+            }
+            (Err(a), Err(b)) => assert_eq!(a.code, b.code, "seed {seed}"),
+            _ => panic!("seed {seed}: dry {dry:?} against write {got:?}"),
+        }
+        let check = |s: &mut ryueda::session::Session, what: &str, ask: &Value| {
+            let c = s.board_check(&id).unwrap();
+            let added: Vec<_> = c
+                .findings
+                .iter()
+                .filter(|f| f.is_error() && !before.contains(&f.id) && !legality.contains(&f.code))
+                .collect();
+            assert!(added.is_empty(), "seed {seed} {what} {ask}: {added:?}");
+            let disk = ryueda::project::Project::load(&board).unwrap();
+            let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+            assert_eq!(
+                ryueda::board::live::said(&c),
+                ryueda::board::live::said(&fresh),
+                "seed {seed} {what}: kept vs rebuilt"
+            );
+        };
+        match got {
+            Ok(v) => {
+                wrote += 1;
+                *kinds.entry(format!("pair {mode}")).or_default() += 1;
+                check(&mut s, "pair", &pair);
+                // Tune BOOT's half by 0.2 to 2 mm.
+                let t = v["tracks"][0]["id"].as_str().unwrap().to_owned();
+                let now = ryueda::board::length::of_net(
+                    &s.board_check(&id).unwrap().shapes,
+                    &ryueda::board::preset::jlc_4l_stackup(),
+                    "boot",
+                )
+                .length_nm
+                .unwrap();
+                let by = 200_000 + (rng() % 1_800_000) as i64;
+                let side = ["left", "right", "both"][(rng() % 3) as usize];
+                let tune = json!({"net": "boot", "track": t, "target": now + by, "side": side});
+                match ryueda::board::tunecmd::tune(&mut s, bid, &tune, None) {
+                    Ok(_) => {
+                        wrote += 1;
+                        *kinds.entry("tune".into()).or_default() += 1;
+                        check(&mut s, "tune", &tune);
+                    }
+                    Err(e) => {
+                        refused += 1;
+                        *kinds.entry(format!("tune {:?}", e.code)).or_default() += 1;
+                        assert!(
+                            matches!(
+                                e.code,
+                                Code::TuneNoRoom
+                                    | Code::TuneShort
+                                    | Code::InvalidParam
+                                    | Code::RouteBlocked
+                            ),
+                            "seed {seed} tune: {e:?}"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                refused += 1;
+                *kinds.entry(format!("pair {:?}", e.code)).or_default() += 1;
+                assert!(
+                    matches!(
+                        e.code,
+                        Code::RouteBlocked
+                            | Code::RouteAmbiguous
+                            | Code::RouteCrosses
+                            | Code::RouteNoRoom
+                            | Code::PairCrossed
+                            | Code::InvalidParam
+                    ),
+                    "seed {seed} pair: {e:?}"
+                );
+            }
+        }
+    }
+    println!("pairs and tunes: {wrote} written, {refused} refused: {kinds:?}");
+    assert!(wrote >= 8, "{wrote} written, {refused} refused: {kinds:?}");
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (a, b) = (e.path(), to.join(e.file_name()));
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&a, &b);
+        } else {
+            std::fs::copy(&a, &b).unwrap();
+        }
+    }
 }

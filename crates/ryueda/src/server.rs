@@ -1462,6 +1462,18 @@ fn dispatch(
             expected_revision,
             ..
         } => crate::board::routecmd::route(session, &board, &ask, expected_revision.as_deref()),
+        Request::BoardTune {
+            board,
+            ask,
+            expected_revision,
+            ..
+        } => crate::board::tunecmd::tune(session, &board, &ask, expected_revision.as_deref()),
+        Request::BoardPair {
+            board,
+            ask,
+            expected_revision,
+            ..
+        } => crate::board::paircmd::pair(session, &board, &ask, expected_revision.as_deref()),
         Request::BoardTrackDrag {
             board,
             ask,
@@ -1635,6 +1647,12 @@ fn dispatch(
             net,
             reference,
         } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        Request::BoardLength { board, net, class } => {
+            crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
+        }
+        Request::BoardImpedance { board, ask } => {
+            crate::board::zcmd::impedance(session, &board, &ask)
+        }
         Request::BoardMeasure { board, a, b, layer } => {
             crate::board::cmd::measure(session, &board, &a, &b, layer.as_deref())
         }

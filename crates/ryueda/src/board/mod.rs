@@ -5,6 +5,7 @@
 pub mod assembly;
 pub mod cmd;
 pub mod connect;
+pub mod controlled;
 pub mod courtyard;
 pub mod drawcmd;
 pub mod drawing;
@@ -17,6 +18,8 @@ pub mod group;
 pub mod keepcmd;
 pub mod keepout;
 pub mod layout;
+pub mod length;
+pub mod lengthcmd;
 pub mod live;
 pub mod load;
 pub mod measure;
@@ -24,6 +27,8 @@ pub mod occ;
 pub mod opening;
 pub mod outline;
 pub mod pad;
+pub mod paircmd;
+pub mod pairs;
 pub mod place;
 pub mod pour;
 pub mod pourcmd;
@@ -40,6 +45,8 @@ pub mod stackup;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod text;
+pub mod tunecmd;
+pub mod zcmd;
 
 pub use file::{
     BOARD_FILE, BOARD_KIND, BOARDS, FORMAT, HOLE_KIND, HOLES, PLACEMENT_KIND, PLACEMENTS,

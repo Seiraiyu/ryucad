@@ -791,6 +791,33 @@ fn pair_checks(f: &mut Found, p: &Project, n: &Netlist) {
         let matched = back
             .as_ref()
             .is_some_and(|b| &b.with == nid && b.polarity != pair.polarity);
+        // A matched pair's halves carry one impedance target (design
+        // 1036), judged once, from the half whose ID sorts first.
+        if matched
+            && net.id < other
+            && let Some(o) = ids.get(other.as_str())
+        {
+            let z = |x: &FlatNet| {
+                x.impedance
+                    .as_deref()
+                    .and_then(|v| exact_value(v, Dim::RESISTANCE))
+            };
+            if (net.impedance.is_some() || o.impedance.is_some()) && z(net) != z(o) {
+                f.add(
+                    Code::IntentConflict,
+                    None,
+                    vec![net.id.clone(), other.clone()],
+                    format!(
+                        "pair {} and {} carry different impedance: {} and {}",
+                        net.name,
+                        o.name,
+                        net.impedance.as_deref().unwrap_or("none"),
+                        o.impedance.as_deref().unwrap_or("none")
+                    ),
+                    json!({"net": net.name, "with": o.name, "impedance": [net.impedance, o.impedance]}),
+                );
+            }
+        }
         // A pair that matches, or one already reported from its other half.
         if matched || (back.as_ref().is_some_and(|b| &b.with == nid) && other < net.id) {
             continue;
@@ -1584,6 +1611,35 @@ mod tests {
         let (_dir, p) = project(&[
             ("blocks/s/block.json", s),
             ("blocks/top/nets/sda.json", sda),
+        ]);
+        assert!(of(&check_design(&p, &id("d")).unwrap(), Code::IntentConflict).is_empty());
+    }
+
+    #[test]
+    fn a_pairs_halves_with_different_targets_conflict() {
+        let net = |name: &str, with: &str, pol: &str, z: &str| {
+            json!({"kind": "ryueda.net", "format": 1, "name": name, "impedance": z,
+                   "pair": {"with": with, "polarity": pol}})
+        };
+        let (_dir, p) = project(&[
+            ("blocks/top/nets/dp.json", net("D_P", "dn", "p", "90 Ohm")),
+            ("blocks/top/nets/dn.json", net("D_N", "dp", "n", "100 Ohm")),
+        ]);
+        let found = check_design(&p, &id("d")).unwrap();
+        let c: Vec<&Finding> = found
+            .iter()
+            .filter(|f| f.code == Code::IntentConflict)
+            .collect();
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!(c[0].message.contains("impedance"), "{}", c[0].message);
+        assert_eq!(c[0].refs, ["d:dn", "d:dp"]);
+        // 90 Ohm and 0.09 kOhm agree.
+        let (_dir, p) = project(&[
+            ("blocks/top/nets/dp.json", net("D_P", "dn", "p", "90 Ohm")),
+            (
+                "blocks/top/nets/dn.json",
+                net("D_N", "dp", "n", "0.09 kOhm"),
+            ),
         ]);
         assert!(of(&check_design(&p, &id("d")).unwrap(), Code::IntentConflict).is_empty());
     }

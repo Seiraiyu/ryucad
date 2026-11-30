@@ -416,6 +416,19 @@ class Code(str, Enum):
     ROUTE_NET_MISMATCH = "route_net_mismatch"
     ROUTE_CROSSES = "route_crosses"
     BOARD_LAYER_EMPTY = "board_layer_empty"
+    PAIR_CROSSED = "pair_crossed"
+    PAIR_NOT_FOUND = "pair_not_found"
+    TUNE_NO_ROOM = "tune_no_room"
+    TUNE_SHORT = "tune_short"
+    DRC_PAIR_GAP = "drc_pair_gap"
+    DRC_PAIR_UNCOUPLED = "drc_pair_uncoupled"
+    DRC_PAIR_SKEW = "drc_pair_skew"
+    DRC_LENGTH = "drc_length"
+    DRC_IMPEDANCE = "drc_impedance"
+    DRC_REFERENCE_VOID = "drc_reference_void"
+    IMPEDANCE_UNREACHABLE = "impedance_unreachable"
+    IMPEDANCE_NO_DATA = "impedance_no_data"
+    IMPEDANCE_OUT_OF_RANGE = "impedance_out_of_range"
     FOOTPRINT_PADS_OVERLAP = "footprint_pads_overlap"
     FOOTPRINT_PAD_NUMBER_REPEATED = "footprint_pad_number_repeated"
     FOOTPRINT_COURTYARD_OPEN = "footprint_courtyard_open"
@@ -884,6 +897,19 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_NET_MISMATCH: 1,
     Code.ROUTE_CROSSES: 1,
     Code.BOARD_LAYER_EMPTY: 1,
+    Code.PAIR_CROSSED: 1,
+    Code.PAIR_NOT_FOUND: 1,
+    Code.TUNE_NO_ROOM: 1,
+    Code.TUNE_SHORT: 1,
+    Code.DRC_PAIR_GAP: 1,
+    Code.DRC_PAIR_UNCOUPLED: 1,
+    Code.DRC_PAIR_SKEW: 1,
+    Code.DRC_LENGTH: 1,
+    Code.DRC_IMPEDANCE: 1,
+    Code.DRC_REFERENCE_VOID: 1,
+    Code.IMPEDANCE_UNREACHABLE: 1,
+    Code.IMPEDANCE_NO_DATA: 1,
+    Code.IMPEDANCE_OUT_OF_RANGE: 1,
     Code.FOOTPRINT_PADS_OVERLAP: 1,
     Code.FOOTPRINT_PAD_NUMBER_REPEATED: 1,
     Code.FOOTPRINT_COURTYARD_OPEN: 1,

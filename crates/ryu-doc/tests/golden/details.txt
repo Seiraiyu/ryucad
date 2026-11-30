@@ -388,11 +388,13 @@ route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
   findings arr DRC's findings against the would-be route, when DRC refused it.
   chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
+  at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
   sides arr The two equally short ways round it, as point lists.
+  at arr Where the choice is, [x, y] nm.
   fix str What settles it.
 
 route_no_room exit 1 "Route no room"
@@ -410,6 +412,89 @@ route_crosses exit 1 "Route crosses"
 
 board_layer_empty exit 1 "Board layer empty"
   layer str The empty copper layer.
+
+pair_crossed exit 1 "Pair crossed"
+  nets arr The pair's two nets.
+  at arr Where one half can change layer to swap sides, [x, y] nm.
+  fix str What would resolve it.
+
+pair_not_found exit 1 "Pair not found"
+  net str The net named.
+  fix str How to declare the pair.
+
+tune_no_room exit 1 "Tune no room"
+  track str The track, by its board reference.
+  segment num The segment's index.
+  available_nm num The length the legal meanders could add.
+  by str What blocked the next meander, by its board reference.
+
+tune_short exit 1 "Tune short"
+  track str The track, by its board reference.
+  segment num The segment's index.
+  target_nm num The length asked for.
+  reached_nm num The longest the segment reaches.
+
+drc_pair_gap exit 1 "DRC pair gap"
+  nets arr The pair's two nets.
+  layer str The layer.
+  gap_nm num The coupled gap found.
+  rule_nm num The gap the rules ask.
+  wide bool Whether the gap is wider than the rule (else narrower).
+  rule str The rule's source.
+
+drc_pair_uncoupled exit 1 "DRC pair uncoupled"
+  nets arr The pair's two nets.
+  uncoupled_nm num The longer half's uncoupled length.
+  rule_nm num The most the rules allow.
+  rule str The rule's source.
+
+drc_pair_skew exit 1 "DRC pair skew"
+  nets arr The pair's two nets.
+  skew_nm num The difference of their routed lengths.
+  rule_nm num The most the rules allow.
+  rule str The rule's source.
+
+drc_length exit 1 "DRC length"
+  net str The net.
+  length_nm num Its routed length.
+  bound str min, max or match: the bound it breaks.
+  target_nm num The bound's length (for match, the class's longest less match_nm).
+  gap_nm num How far it is from the bound.
+  rule str The rule's source.
+
+drc_impedance exit 1 "DRC impedance"
+  net str The net.
+  layer str The layer.
+  segment num The worst segment's index.
+  impedance_mohm num The worst segment's impedance, milliohms.
+  target_mohm num The target, milliohms.
+  tolerance_ppm num The tolerance, millionths.
+  high bool Whether it is over the target (else under).
+  model str The line model.
+
+drc_reference_void exit 1 "DRC reference void"
+  net str The net.
+  layer str The track's layer.
+  reference str The reference layer that doesn't cover it.
+  uncertain bool Whether the cover is within the fill's error bound.
+
+impedance_unreachable exit 1 "Impedance unreachable"
+  net str The net.
+  layer str The layer.
+  target_mohm num The target, milliohms.
+  closest_mohm num The closest the floor allows, milliohms.
+  at_nm num The width or gap that gives it.
+
+impedance_no_data exit 1 "Impedance no data"
+  net str The net.
+  layer str The layer.
+  entry num The stackup entry without er_ppm, by index.
+
+impedance_out_of_range exit 1 "Impedance out of range"
+  net str The net.
+  layer str The layer.
+  model str The line model.
+  range str The model's published range, as text.
 
 footprint_pads_overlap exit 1 "Footprint pads overlap"
   pads arr The two pads, by ID.

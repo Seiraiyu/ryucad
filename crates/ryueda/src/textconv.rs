@@ -279,6 +279,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn board_rules_show_8c_fields_as_values() {
+        let v = serde_json::json!({"kind": "ryueda.board-rules", "format": 1,
+            "classes": {"hs": {"pair": {"gap_nm": 150000, "skew_max_nm": 50000},
+                               "length": {"match_nm": 1000000}, "tune": {"amplitude_nm": 600000},
+                               "layers": {"top": {"track_width_nm": 300000}},
+                               "impedance_tolerance_ppm": 50000}}});
+        let text = String::from_utf8(textconv(crate::canonical::to_string(&v).as_bytes())).unwrap();
+        for want in [
+            "pair.gap_nm",
+            "pair.skew_max_nm",
+            "length.match_nm",
+            "tune.amplitude_nm",
+            "layers.top.track_width_nm",
+            "impedance_tolerance_ppm",
+        ] {
+            assert!(text.contains(want), "{want} in {text}");
+        }
+    }
+
+    #[test]
     fn a_lock_reads_label_by_label() {
         let t = conv(
             r#"{"format": 1, "kind": "ryueda.lock", "projects": {"11111111111111111111111111111111":

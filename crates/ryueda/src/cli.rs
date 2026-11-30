@@ -1658,7 +1658,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke), lengths. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width), lengths; impedance_tolerance as 10% or ppm. length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -1992,6 +1992,114 @@ enum BoardCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Route a differential pair as one coupled path (ryueda 8.C).
+    ///
+    /// NET is either half of a pair the schematic declares (`net edit
+    /// --pair-with`). --from and --to are parts (C7) or pads of them
+    /// (U1/7): each half takes its pad on that part. The centreline runs
+    /// from the midpoint of the two pads at --from, through each --through
+    /// and --via, to the midpoint at --to, built and walked as `board
+    /// route` builds a route, as one track of the pair's whole width; each
+    /// half is offset from it by half the pitch, mitred at 45° corners so
+    /// the gap holds on every straight, or on concentric arcs with
+    /// --corners arc. Let the first leg run along the line of the pads so
+    /// the halves leave them side by side. A --via places two vias across
+    /// the pair at the rules' pair.via_pitch. Each pad joins its half by a
+    /// fan-out leg: the uncoupled length. Width and gap come from the
+    /// rules, solved from the nets' impedance target when they have one
+    /// (`board rules explain` says which). The half whose pad lies left of
+    /// the first leg takes the left; pads crossed at the far end are
+    /// pair_crossed (one half must change layer: route that with `board
+    /// route`). Skew, uncoupled length, gap and impedance aren't refusals:
+    /// they show in the answer's drc delta, and `board tune --pair --skew`
+    /// evens the halves.
+    Pair {
+        board: String,
+        /// Either half: usb_dp, s1/<net>.
+        net: String,
+        /// A part (C7) or a pad of it (U1/7).
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        /// top, in1 … or bottom: where the pair starts (top by default).
+        #[arg(long)]
+        layer: Option<String>,
+        /// A waypoint on the centreline, X,Y; repeat for several.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        through: Vec<String>,
+        /// A via pair at X,Y on the centreline; repeat, each with its --to-layer.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        via: Vec<String>,
+        /// The layer each --via goes on to, in order.
+        #[arg(long = "to-layer", value_name = "L")]
+        to_layer: Vec<String>,
+        /// 45 (the default), 90 or arc.
+        #[arg(long)]
+        corners: Option<String>,
+        /// The centreline's corner radius (a length).
+        #[arg(long)]
+        radius: Option<String>,
+        /// straight (the default: along the axis first) or diagonal.
+        #[arg(long)]
+        posture: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 ….
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Tune a net's length with meanders (ryueda 8.C).
+    ///
+    /// Replaces one straight segment of --track (--segment K, counted from
+    /// 0 along the track, else its longest) with trombones of --amplitude
+    /// and --spacing (the rules' tune.amplitude and tune.spacing, else
+    /// three and two track widths) on --side left, right or both (looking
+    /// along the track), fitted from the segment's start: whole meanders,
+    /// then the last one lower, to land on --target (a length) or --match
+    /// (the class's longest net, or a pair's other half) within a couple
+    /// of nanometres. Corners follow the track: arcs if it has arcs, else
+    /// 45°. Tuning never shoves: meanders that aren't legal where they'd
+    /// go are tune_no_room (with what fits), a target the segment can't
+    /// reach is tune_short, and tuning only adds length. --pair --skew
+    /// tunes a pair's shorter half, on the side away from its partner, to
+    /// its partner's length.
+    Tune {
+        board: String,
+        /// The net; with --pair, either half.
+        net: String,
+        #[arg(long)]
+        track: Option<String>,
+        #[arg(long)]
+        segment: Option<u64>,
+        /// A length.
+        #[arg(long, conflicts_with = "match_")]
+        target: Option<String>,
+        #[arg(long = "match")]
+        match_: bool,
+        #[arg(long)]
+        amplitude: Option<String>,
+        #[arg(long)]
+        spacing: Option<String>,
+        /// left (the default), right or both.
+        #[arg(long)]
+        side: Option<String>,
+        /// With --skew: tune the pair NET is a half of.
+        #[arg(long, requires = "skew")]
+        pair: bool,
+        #[arg(long, requires = "pair")]
+        skew: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Tracks: add, edit, delete, drag.
     #[command(subcommand)]
     Track(TrackCmd),
@@ -2033,6 +2141,47 @@ enum BoardCmd {
     /// rectangles, arcs, circles, polygons, Béziers, text.
     #[command(subcommand)]
     Drawing(DrawingCmd),
+    /// Routed lengths (ryueda 8.C).
+    ///
+    /// Each net's longest pad-to-pad path along its tracks' centrelines,
+    /// plus via barrels between the layers they join (from the stackup);
+    /// per layer and through vias; every pad pair's path; and its class's
+    /// length rule with its source and how far it is from it. A net joined
+    /// only through a pour has no length (through_pour); an open one has
+    /// none either (see net_open). --net for one net, --class for a class
+    /// (with the class's longest), else every routed net.
+    Length {
+        board: String,
+        #[arg(long, conflicts_with = "class")]
+        net: Option<String>,
+        #[arg(long)]
+        class: Option<String>,
+    },
+    /// A net's impedance, layer by layer, or the calculator (ryueda 8.C).
+    ///
+    /// With --net: the net's target (the schematic's `impedance` intent),
+    /// each layer's line (microstrip on an outer layer, stripline on an
+    /// inner one, from the stackup), the width and gap solved from the
+    /// target with their sources, the impedance of each routed segment (a
+    /// pair's half where it runs coupled), and its impedance findings.
+    /// With --calc --layer L --width W [--gap G]: the line alone, for
+    /// choosing a class's numbers. Values are the uncoated, static,
+    /// lossless line's (solder mask isn't modelled), by closed-form models
+    /// cited in the answer with their ranges and accuracy (about 1 % to
+    /// 3 %).
+    Impedance {
+        board: String,
+        #[arg(long, conflicts_with = "calc")]
+        net: Option<String>,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long)]
+        calc: bool,
+        #[arg(long, requires = "calc")]
+        width: Option<String>,
+        #[arg(long, requires = "calc")]
+        gap: Option<String>,
+    },
     /// The exact distance between two items (R1/1, track/t1, via/v1,
     /// hole/h1, R1/1#hole, R1 by its courtyard, net:NAME) on each copper
     /// layer they share, with the clearance the rules ask of them.
@@ -4855,6 +5004,46 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 expected_revision: expect.expect.clone(),
             }
         }
+        Command::Board(BoardCmd::Tune {
+            board, net, track, segment, target, match_, amplitude, spacing, side, pair, skew, expect,
+        }) => Request::BoardTune {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({
+                "net": net, "track": track, "segment": segment, "target": target,
+                "match": match_, "amplitude": amplitude, "spacing": spacing, "side": side,
+                "pair": pair, "skew": skew,
+            }),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Pair {
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect,
+        }) => {
+            let mut ask = match ops {
+                Some(o) => json_arg("--ops", o)?,
+                None => {
+                    if via.len() != to_layer.len() {
+                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
+                    }
+                    let mut steps: Vec<serde_json::Value> = through
+                        .iter()
+                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
+                        .collect::<Result<_>>()?;
+                    for (v, l) in via.iter().zip(to_layer) {
+                        steps.push(serde_json::json!({"via": point_arg("--via", v)?, "to_layer": l}));
+                    }
+                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+                    serde_json::json!({
+                        "from": opt(from), "to": opt(to), "layer": opt(layer), "steps": steps,
+                        "corners": opt(corners), "radius": opt(radius), "posture": opt(posture),
+                        "mode": opt(mode), "id": opt(id),
+                    })
+                }
+            };
+            ask["net"] = serde_json::json!(net);
+            Request::BoardPair { dry_run: false, brief: false, board: board.clone(), ask, expected_revision: expect.expect.clone() }
+        }
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
@@ -4959,6 +5148,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             net: net.clone(),
             reference: reference.clone(),
+        },
+        Command::Board(BoardCmd::Length { board, net, class }) => Request::BoardLength {
+            board: board.clone(),
+            net: net.clone(),
+            class: class.clone(),
+        },
+        Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
+            board: board.clone(),
+            ask: serde_json::json!({"net": net, "layer": layer, "calc": calc, "width": width, "gap": gap}),
         },
         Command::Board(BoardCmd::Measure { board, a, b, layer }) => Request::BoardMeasure {
             board: board.clone(),

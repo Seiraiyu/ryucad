@@ -109,7 +109,15 @@ board.pour.show 68e2bd99bbc15cc9f10f2b6fae8aca3f
 board.route.arcs bfedae31c16a5e1dcac9c1bcc0ee81ef
 board.route.copper-top.gbr 6b3b637fbab53a40d7c5bc294fce3dd9
 board.route.drag be2902b83f59d407c3a7cad9692f570c
+board.route.impedance 11339281d6325681be705a9e4d8eb4e1
+board.route.impedance.calc d1d03326174b0df74e73511a2c60d168
+board.route.length a009ee2c6cdc26f664885d9486edded9
+board.route.pair 9e62d36fd13b9924241fd8b2e1ad82ea
+board.route.pair.copper-top.gbr 247d07588c8df63e5b797fe922fb5d9a
+board.route.pair.drc d08a88d46e5aa95588586680f9225d65
 board.route.shove e2a99c67f4416e9d275cdcc46da572fe
+board.route.tune 3093367cb7876db3abac3a575fbbf98d
+board.route.tune.skew fb6a96080d7555c876019e0c6199823d
 board.route.via-move 1ca27c84213b6d6eb6ff4015e80a983b
 board.route.vias 2e639cf69a85f233afa18a4df98bdb65
 board.route.walkaround 09c9b426340ace463e39f3224ae40057
@@ -127,6 +135,7 @@ footprint.authored.lint 446e3b6f00ce554fa35726df0575181f
 footprint.authored.svg 48f29687e0c495373c0597dc2d1bf2c9
 generated.erc 78239ee711bef7fca90a828cc74caab3
 generated.netlist 5320f73be71d1afe60130384cd00fcea
+impedance.grid ca718394b4e38644ec21784780de5c8c
 kicad.library 9acdf4c928678cfba0ea7435e1848d06
 merge.breakout.clashes 62c1ecb50166ce5cebf422481a3c91b0
 merge.breakout.clashes.files 41151161eead7118410be1521513b6e2

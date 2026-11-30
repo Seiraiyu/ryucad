@@ -902,6 +902,8 @@ fn every_protocol_method_has_a_command() {
         ("board.unplace", &["board", "unplace"]),
         ("board.render", &["board", "render"]),
         ("board.route", &["board", "route"]),
+        ("board.pair", &["board", "pair"]),
+        ("board.tune", &["board", "tune"]),
         ("board.track.add", &["board", "track", "add"]),
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
@@ -920,6 +922,8 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
+        ("board.impedance", &["board", "impedance"]),
+        ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
@@ -5989,6 +5993,42 @@ fn board_route_from_the_cli() {
     assert!(errors(&v).is_empty(), "{v}");
     assert_eq!(v["tracks"].as_array().unwrap().len(), 3, "{v}");
     assert_eq!(v["vias"].as_array().unwrap().len(), 2, "{v}");
+    // Each layer's run takes that layer's resolved width (ryueda 8.C):
+    // the class's per-layer width on the bottom, the default elsewhere.
+    assert_eq!(v33, "rail:v3v3");
+    p.ok(&["class", "add", "Power", "--id", "power"]);
+    p.ok(&["rail", "edit", "v3v3", "--class", "power"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        "main",
+        "--class",
+        "power",
+        "layer.bottom.track_width=0.3mm",
+    ]);
+    for t in ["r3-0", "r3-1", "r3-2"] {
+        p.ok(&["board", "track", "delete", "main", t]);
+    }
+    p.ok(&["board", "via", "delete", "main", "r3-v0", "r3-v1"]);
+    let w = p.ok(&[
+        "board", "route", "main", "--ops",
+        &format!(r#"{{"net":"{v33}","from":"R1/2","to":"R2/2","layer":"top","id":"r4","steps":[{{"via":["12","13"],"to_layer":"bottom"}},{{"via":["15.5","13"],"to_layer":"top"}}]}}"#),
+    ]);
+    let widths: Vec<(String, i64)> = w["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["track"]["layer"].as_str().unwrap().to_owned(),
+                t["track"]["width_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(widths[1], ("bottom".to_owned(), 300_000), "{w}");
+    assert_ne!(widths[0].1, 300_000, "{w}");
+    assert_eq!(widths[0].1, widths[2].1, "{w}");
 }
 
 /// An empty copper layer (ryueda 8.A, #1173) is a `board_layer_empty`
@@ -6103,6 +6143,38 @@ fn a_dry_run_answers_what_the_write_answers_and_writes_nothing() {
     assert_eq!(tracks(&p.daemon), daemon);
     // A read is no dry run.
     p.fails(&["board", "show", "main", "--dry-run"], "invalid_param", 1);
+}
+
+/// `board place --dry-run` (#1172, shipped by 8.A's global flag): the
+/// would-be courtyard overlap and DRC delta, answered as the write then
+/// answers, nothing written.
+#[test]
+fn a_board_place_dry_run_answers_its_overlaps_as_the_write_does() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let mut dry = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "10.5,10",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true);
+    let codes: Vec<&str> = dry["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"drc_courtyard_overlap"), "{codes:?}");
+    let real = p.ok(&["board", "place", "main", "R2", "--at", "10.5,10"]);
+    dry.as_object_mut().unwrap().remove("dry_run");
+    assert_eq!(dry, real);
 }
 
 /// Brief answers (ryueda 8.A, #1170): counts by code and the first five.
@@ -6496,6 +6568,377 @@ fn the_buck_is_ready_for_its_board() {
 /// layer, `power`'s own width and clearance, R8, R9 and C7 placed near
 /// and J4 on an edge, no waiver; every part placed, every net routed,
 /// nothing found, and the package written without `--allow-errors`.
+impl Pair {
+    /// The buck's board with BOOT and PH paired at 90 Ω (they meet at C7
+    /// and U1), PH out of the `power` class (whose 1 mm width would make
+    /// the pair 1 mm wide), and BOOT's track deleted (ryueda 8.C).
+    fn buck_paired() -> Pair {
+        let p = Pair::buck();
+        for args in buck_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p.ok(&[
+            "net",
+            "edit",
+            "buck/boot",
+            "--pair-with",
+            "ph",
+            "--polarity",
+            "p",
+            "--impedance",
+            "90 Ohm",
+        ]);
+        p.ok(&[
+            "net",
+            "edit",
+            "buck/ph",
+            "--impedance",
+            "90 Ohm",
+            "--class",
+            "",
+        ]);
+        p.ok(&["board", "track", "delete", buck_board::BOARD, "bjp6knfuuh"]);
+        p
+    }
+}
+
+/// `board pair`'s waypoints on the buck: down from C7, the pads at U1
+/// too far apart for a midpoint (its exposed pad lies between them).
+const BUCK_PAIR: &[&str] = &[
+    "--from",
+    "C7",
+    "--to",
+    "U1",
+    "--through",
+    "14,11.7",
+    "--through",
+    "14,11.1",
+];
+
+#[test]
+fn a_pair_is_routed_coupled_with_its_fan_outs() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let mut args = vec!["board", "pair", id, "boot"];
+    args.extend(BUCK_PAIR);
+    let dry = {
+        let mut a = args.clone();
+        a.push("--dry-run");
+        p.ok(&a)
+    };
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    let v = p.ok(&args);
+    let tracks = v["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 2, "{v}");
+    assert_eq!(tracks[0]["track"]["net"], "boot");
+    assert_eq!(tracks[1]["track"]["net"], "ph");
+    assert_eq!(v["pair"], json!(["boot", "ph"]));
+    assert!(v["uncoupled_nm"]["boot"].as_i64().unwrap() > 0, "{v}");
+    assert_eq!(v["drc"]["errors"], 0, "{v}");
+    // The dry run answered what the write did.
+    let mut d = dry.clone();
+    d.as_object_mut().unwrap().remove("dry_run");
+    let mut w = v.clone();
+    for x in [&mut d, &mut w] {
+        x.as_object_mut().unwrap().remove("revision");
+    }
+    assert_eq!(d, w);
+    // Corners as arcs need room for the inside half.
+    let mut tight = args.clone();
+    tight.extend(["--corners", "arc", "--radius", "0.1mm", "--dry-run"]);
+    let e = p.fails(&tight, "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "radius", "{e}");
+}
+
+#[test]
+fn board_impedance_answers_a_nets_lines_and_the_calculator() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let c = p.ok(&[
+        "board",
+        "impedance",
+        id,
+        "--calc",
+        "--layer",
+        "top",
+        "--width",
+        "0.2mm",
+    ]);
+    assert_eq!(c["single"]["model"], "microstrip", "{c}");
+    assert_eq!(c["single"]["impedance_mohm"], 67_941, "{c}");
+    assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
+    let c = p.ok(&[
+        "board",
+        "impedance",
+        id,
+        "--calc",
+        "--layer",
+        "in1",
+        "--width",
+        "0.15mm",
+        "--gap",
+        "0.15mm",
+    ]);
+    assert_eq!(c["single"]["model"], "offset-stripline", "{c}");
+    assert_eq!(c["pair"]["model"], "offset-coupled-stripline", "{c}");
+    assert!(c["pair"]["diff_mohm"].as_i64().unwrap() > 0, "{c}");
+    let mut args = vec!["board", "pair", id, "boot"];
+    args.extend(BUCK_PAIR);
+    p.ok(&args);
+    let v = p.ok(&["board", "impedance", id, "--net", "boot"]);
+    assert_eq!(v["target_mohm"], 90_000, "{v}");
+    assert_eq!(v["pair"]["with"], "ph", "{v}");
+    let top = &v["layers"][0];
+    assert_eq!(top["layer"], "top");
+    assert_eq!(top["tracks"].as_array().unwrap().len(), 1, "{v}");
+    // A two-layer board's FR-4 has no εr.
+    let q = Pair::breakout();
+    q.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    let e = q.fails(
+        &[
+            "board",
+            "impedance",
+            "main",
+            "--calc",
+            "--layer",
+            "top",
+            "--width",
+            "0.2mm",
+        ],
+        "impedance_no_data",
+        1,
+    );
+    assert_eq!(e["details"]["entry"], 1, "{e}");
+}
+
+#[test]
+fn board_length_answers_routed_lengths_and_their_rules() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let r = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--connection",
+        "ratsnest:n_r7_1:0",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rt",
+    ]);
+    let routed = r["length_nm"]["top"].as_i64().unwrap();
+    let v = p.ok(&["board", "length", id, "--net", "n_r7_1"]);
+    let n = &v["nets"][0];
+    assert_eq!(n["through_pour"], false, "{v}");
+    assert_eq!(n["pairs"].as_array().unwrap().len(), 1, "{v}");
+    // The path runs from where the track meets each pad.
+    let len = n["length_nm"].as_i64().unwrap();
+    assert!(len > 0 && len <= routed, "{len} of {routed}: {v}");
+    assert!(n.get("rule").is_none(), "{v}");
+    // GND reaches its pads through the planes.
+    let g = p.ok(&["board", "length", id, "--net", "rail:gnd"]);
+    assert_eq!(g["nets"][0]["length_nm"], Value::Null, "{g}");
+    assert_eq!(g["nets"][0]["through_pour"], true, "{g}");
+    // A class's length rule, with its source and how far past it.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "length.max=1mm",
+    ]);
+    let c = p.ok(&["board", "length", id, "--class", "power"]);
+    let rail = c["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["rule"]["max_nm"]["source"] == "class:power")
+        .unwrap()
+        .clone();
+    assert_eq!(rail["rule"]["max_nm"]["value"], 1_000_000, "{c}");
+    assert!(c.get("longest_nm").is_some(), "{c}");
+}
+
+#[test]
+fn a_net_is_tuned_to_its_target_and_refused_when_it_cant_be() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--connection",
+        "ratsnest:n_r7_1:0",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rt",
+    ]);
+    let length = |p: &Pair| {
+        p.ok(&["board", "length", id, "--net", "n_r7_1"])["nets"][0]["length_nm"]
+            .as_i64()
+            .unwrap()
+    };
+    let before = length(&p);
+    let target = format!("{}nm", before + 400_000);
+    let v = p.ok(&[
+        "board", "tune", id, "n_r7_1", "--track", "rt-0", "--target", &target,
+    ]);
+    let got = v["length_nm"].as_i64().unwrap();
+    assert!(
+        (got - before - 400_000).abs() <= ryu_route::meander::LANDING_NM,
+        "{v}"
+    );
+    assert!(v["meanders"].as_i64().unwrap() >= 1, "{v}");
+    assert_eq!(length(&p), got);
+    // Already there: refused, nothing moves.
+    let again = p.fails(
+        &[
+            "board", "tune", id, "n_r7_1", "--track", "rt-0", "--target", &target,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(again["details"]["param"], "target", "{again}");
+    // Far past what the segment holds.
+    let far = p.fails(
+        &[
+            "board", "tune", id, "n_r7_1", "--track", "rt-0", "--target", "500mm",
+        ],
+        "tune_short",
+        1,
+    );
+    assert!(
+        far["details"]["reached_nm"].as_i64().unwrap() >= got,
+        "{far}"
+    );
+}
+
+#[test]
+fn a_pairs_skew_is_tuned_away_from_its_partner() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let mut args = vec!["board", "pair", id, "boot"];
+    args.extend(BUCK_PAIR);
+    let v = p.ok(&args);
+    let boot_track = v["tracks"][0]["id"].as_str().unwrap().to_owned();
+    // Lengthen BOOT by half a millimetre, then tune the skew back.
+    // A half's length is the path among the pads its tracks reach (PH's
+    // other pads meet through its pour).
+    let len = |p: &Pair, n: &str| {
+        p.ok(&["board", "length", id, "--net", n])["nets"][0]["pair"]["reached_nm"]
+            .as_i64()
+            .unwrap()
+    };
+    let (b0, p0) = (len(&p, "boot"), len(&p, "ph"));
+    let target = format!("{}nm", b0 + 500_000);
+    p.ok(&[
+        "board",
+        "tune",
+        id,
+        "boot",
+        "--track",
+        &boot_track,
+        "--target",
+        &target,
+        "--side",
+        "right",
+    ]);
+    p.ok(&["board", "rules", "set", id, "pair.skew_max=0.05mm"]);
+    let d = p.fails(&["board", "drc", id], "check_failed", 1)["details"]["report"].clone();
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_pair_skew"),
+        "{d}"
+    );
+    let t = p.ok(&["board", "tune", id, "boot", "--pair", "--skew"]);
+    assert_eq!(t["net"], "ph", "the shorter half: {t}");
+    let (b1, p1) = (len(&p, "boot"), len(&p, "ph"));
+    assert!(
+        (b1 - b0 - 500_000).abs() <= ryu_route::meander::LANDING_NM,
+        "boot untouched by the skew tune: {b0} -> {b1}"
+    );
+    assert!(p1 > p0, "{p0} -> {p1}");
+    assert!((b1 - p1).abs() <= 50_000, "skew {} after: {t}", b1 - p1);
+}
+
+#[test]
+fn a_net_without_a_pair_intent_is_pair_not_found() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let e = p.fails(
+        &[
+            "board",
+            "pair",
+            buck_board::BOARD,
+            "ss",
+            "--from",
+            "C4",
+            "--to",
+            "U1",
+        ],
+        "pair_not_found",
+        1,
+    );
+    assert!(
+        e["details"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("--pair-with"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_pair_intent_reaches_the_netlist() {
+    let p = Pair::buck();
+    p.ok(&[
+        "net",
+        "edit",
+        "buck/boot",
+        "--pair-with",
+        "ph",
+        "--polarity",
+        "p",
+        "--impedance",
+        "90 Ohm",
+    ]);
+    p.ok(&["net", "edit", "buck/ph", "--impedance", "90 Ohm"]);
+    let v = p.ok(&["netlist"]);
+    let nets = v["nets"].as_array().unwrap();
+    let boot = nets.iter().find(|n| n["name"] == "BOOT").unwrap();
+    let ph = nets.iter().find(|n| n["name"] == "PH").unwrap();
+    assert_eq!(boot["pair"]["polarity"], "p", "{boot}");
+    assert_eq!(boot["pair"]["with"], ph["id"], "{boot}");
+    assert_eq!(ph["pair"]["polarity"], "n", "{ph}");
+    assert!(boot.get("impedance").is_none(), "{boot}");
+}
+
 #[test]
 fn the_buck_board_is_four_layers_clean_and_exports() {
     use ryueda::board::file::{Constraint, CopperLayer};
@@ -7115,6 +7558,49 @@ fn board_rules_from_the_cli() {
         "invalid_param",
         1,
     );
+    // 8.C's keys: a pair's, a class's length and meanders, per-layer
+    // widths and the impedance tolerance; unset takes each back off.
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "pair.gap=0.15mm",
+        "length.max=50mm",
+        "tune.amplitude=0.6mm",
+        "layer.top.track_width=0.3mm",
+        "layer.top.pair.gap=0.14mm",
+        "impedance_tolerance=5%",
+    ]);
+    let c = &s["file"]["classes"]["power"];
+    assert_eq!(c["pair"]["gap_nm"], 150_000, "{s}");
+    assert_eq!(c["length"]["max_nm"], 50_000_000, "{s}");
+    assert_eq!(c["tune"]["amplitude_nm"], 600_000, "{s}");
+    assert_eq!(c["layers"]["top"]["track_width_nm"], 300_000, "{s}");
+    assert_eq!(c["layers"]["top"]["pair"]["gap_nm"], 140_000, "{s}");
+    assert_eq!(c["impedance_tolerance_ppm"], 50_000, "{s}");
+    p.fails(
+        &["board", "rules", "set", id, "length.max=50mm"],
+        "invalid_document",
+        1,
+    );
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "unset",
+        id,
+        "--class",
+        "power",
+        "pair.gap",
+        "length.max",
+        "tune.amplitude",
+        "layer.top.track_width",
+        "layer.top.pair.gap",
+        "impedance_tolerance",
+    ]);
+    assert!(s["file"]["classes"]["power"].is_null(), "{s}");
     p.ok(&[
         "board",
         "rules",
