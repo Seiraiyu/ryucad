@@ -234,8 +234,11 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
     egui::ScrollArea::vertical()
         .id_salt("navigator")
         .show(ui, |ui| {
-            let all =
-                f.class.is_none() && f.state.is_none() && f.faults.is_none() && f.source.is_none();
+            let all = f.class.is_none()
+                && f.state.is_none()
+                && f.faults.is_none()
+                && f.source.is_none()
+                && f.compliance.is_none();
             if ui
                 .selectable_label(all, format!("All items ({})", count(w, "count:all")))
                 .clicked()
@@ -284,6 +287,24 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
                 let on = f.source.as_deref() == Some(i.name.as_str());
                 let t = format!("{} ({} items)", i.name, i.items);
                 pick(ui, on, t, &|g| g.source = (!on).then(|| i.name.clone()));
+            }
+            let regs = crate::core::window::regulations(&w.counts);
+            if !regs.is_empty() {
+                ui.strong("Compliance");
+            }
+            for reg in regs {
+                ui.label(&reg);
+                for (status, n) in crate::core::window::statuses(&w.counts, &reg) {
+                    let key = format!("{reg}:{status}");
+                    let on = f.compliance.as_deref() == Some(key.as_str());
+                    let t = format!("{} ({n})", status.replace('_', " "));
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        paint_status(ui, rect, &status);
+                        pick(ui, on, t, &|g| g.compliance = (!on).then(|| key.clone()));
+                    });
+                }
             }
         });
     if let Some(g) = chosen {
