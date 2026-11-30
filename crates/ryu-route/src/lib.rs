@@ -7,9 +7,11 @@
 pub mod corner;
 pub mod hull;
 pub mod leg;
+pub mod route;
 pub mod smooth;
 pub mod via;
 pub mod walk;
 pub mod world;
+
 #[cfg(test)]
 pub(crate) mod testing;
