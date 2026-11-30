@@ -46,6 +46,22 @@ fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
     (out.status.code().unwrap(), json)
 }
 
+/// `ryuplm ARGS --help` as one line of words, however clap wraps it.
+fn help(args: &[&str]) -> String {
+    let out = Command::cargo_bin("ryuplm")
+        .unwrap()
+        .args(args)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "ryuplm {args:?} --help");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Two identical catalogue folders `p`: one served in process, one by a
 /// daemon.
 struct Pair {
@@ -413,6 +429,31 @@ fn every_protocol_method_has_a_command() {
             .unwrap();
         assert!(out.status.success(), "ryuplm {args:?} --help");
     }
+}
+
+/// #1080: what the help says each flag takes.
+#[test]
+fn the_help_says_what_each_flag_takes() {
+    let settings = help(&["settings", "edit"]);
+    for want in [
+        "regular expression",
+        "{seq:N}",
+        "MECH-{seq:5}",
+        "--scheme-class",
+    ] {
+        assert!(settings.contains(want), "{want}: {settings}");
+    }
+    let edit = help(&["bom", "edit"]);
+    assert!(edit.contains("not its find number"), "{edit}");
+    let propose = help(&["release", "propose"]);
+    assert!(propose.contains("BOM children"), "{propose}");
+    let release = help(&["release"]);
+    for want in ["release branch", "sync"] {
+        assert!(release.contains(want), "{want}: {release}");
+    }
+    assert!(help(&["history"]).contains("oldest first"));
+    let import = help(&["import", "run"]);
+    assert!(import.contains("imports/<NAME>.json"), "{import}");
 }
 
 #[test]
