@@ -921,6 +921,7 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
+        ("board.impedance", &["board", "impedance"]),
         ("board.ratsnest", &["board", "ratsnest"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
@@ -6554,6 +6555,42 @@ fn a_pair_is_routed_coupled_with_its_fan_outs() {
     tight.extend(["--corners", "arc", "--radius", "0.1mm", "--dry-run"]);
     let e = p.fails(&tight, "invalid_param", 1);
     assert_eq!(e["details"]["param"], "radius", "{e}");
+}
+
+#[test]
+fn board_impedance_answers_a_nets_lines_and_the_calculator() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let c = p.ok(&["board", "impedance", id, "--calc", "--layer", "top", "--width", "0.2mm"]);
+    assert_eq!(c["single"]["model"], "microstrip", "{c}");
+    assert_eq!(c["single"]["impedance_mohm"], 67_941, "{c}");
+    assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
+    let c = p.ok(&[
+        "board", "impedance", id, "--calc", "--layer", "in1", "--width", "0.15mm", "--gap", "0.15mm",
+    ]);
+    assert_eq!(c["single"]["model"], "offset-stripline", "{c}");
+    assert_eq!(c["pair"]["model"], "offset-coupled-stripline", "{c}");
+    assert!(c["pair"]["diff_mohm"].as_i64().unwrap() > 0, "{c}");
+    let mut args = vec!["board", "pair", id, "boot"];
+    args.extend(BUCK_PAIR);
+    p.ok(&args);
+    let v = p.ok(&["board", "impedance", id, "--net", "boot"]);
+    assert_eq!(v["target_mohm"], 90_000, "{v}");
+    assert_eq!(v["pair"]["with"], "ph", "{v}");
+    let top = &v["layers"][0];
+    assert_eq!(top["layer"], "top");
+    assert_eq!(top["tracks"].as_array().unwrap().len(), 1, "{v}");
+    // A two-layer board's FR-4 has no εr.
+    let q = Pair::breakout();
+    q.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    let e = q.fails(
+        &["board", "impedance", "main", "--calc", "--layer", "top", "--width", "0.2mm"],
+        "impedance_no_data",
+        1,
+    );
+    assert_eq!(e["details"]["entry"], 1, "{e}");
 }
 
 #[test]

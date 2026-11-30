@@ -1641,6 +1641,9 @@ fn dispatch(
             net,
             reference,
         } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        Request::BoardImpedance { board, ask } => {
+            crate::board::zcmd::impedance(session, &board, &ask)
+        }
         Request::BoardMeasure { board, a, b, layer } => {
             crate::board::cmd::measure(session, &board, &a, &b, layer.as_deref())
         }

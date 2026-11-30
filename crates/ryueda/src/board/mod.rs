@@ -43,6 +43,7 @@ pub mod stackup;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod text;
+pub mod zcmd;
 
 pub use file::{
     BOARD_FILE, BOARD_KIND, BOARDS, FORMAT, HOLE_KIND, HOLES, PLACEMENT_KIND, PLACEMENTS,

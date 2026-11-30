@@ -2079,6 +2079,31 @@ enum BoardCmd {
     /// rectangles, arcs, circles, polygons, Béziers, text.
     #[command(subcommand)]
     Drawing(DrawingCmd),
+    /// A net's impedance, layer by layer, or the calculator (ryueda 8.C).
+    ///
+    /// With --net: the net's target (the schematic's `impedance` intent),
+    /// each layer's line (microstrip on an outer layer, stripline on an
+    /// inner one, from the stackup), the width and gap solved from the
+    /// target with their sources, the impedance of each routed segment (a
+    /// pair's half where it runs coupled), and its impedance findings.
+    /// With --calc --layer L --width W [--gap G]: the line alone, for
+    /// choosing a class's numbers. Values are the uncoated, static,
+    /// lossless line's (solder mask isn't modelled), by closed-form models
+    /// cited in the answer with their ranges and accuracy (about 1 % to
+    /// 3 %).
+    Impedance {
+        board: String,
+        #[arg(long, conflicts_with = "calc")]
+        net: Option<String>,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long)]
+        calc: bool,
+        #[arg(long, requires = "calc")]
+        width: Option<String>,
+        #[arg(long, requires = "calc")]
+        gap: Option<String>,
+    },
     /// The exact distance between two items (R1/1, track/t1, via/v1,
     /// hole/h1, R1/1#hole, R1 by its courtyard, net:NAME) on each copper
     /// layer they share, with the clearance the rules ask of them.
@@ -4954,6 +4979,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             net: net.clone(),
             reference: reference.clone(),
+        },
+        Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
+            board: board.clone(),
+            ask: serde_json::json!({"net": net, "layer": layer, "calc": calc, "width": width, "gap": gap}),
         },
         Command::Board(BoardCmd::Measure { board, a, b, layer }) => Request::BoardMeasure {
             board: board.clone(),

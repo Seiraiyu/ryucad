@@ -1422,6 +1422,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
     },
+    /// A net's impedance, layer by layer, or the calculator (ryueda 8.C):
+    /// `ask` is `{net?, layer?, calc?, width?, gap?}`.
+    #[serde(rename = "board.impedance")]
+    BoardImpedance { board: String, ask: Value },
     /// The exact distance between two items of a board, per copper layer.
     #[serde(rename = "board.measure")]
     BoardMeasure {
