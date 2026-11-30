@@ -347,7 +347,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             .with("ref", x)
         })?;
         let class = net.as_ref().and_then(|n| r.class_of.get(n)).cloned();
-        items.push(json!({
+        let mut item = json!({
             "reference": full,
             "net": net,
             "class": class,
@@ -355,7 +355,31 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             "track_width_nm": r.track_width_min(net.as_deref()),
             "edge_clearance_nm": r.edge_clearance(net.as_deref()),
             "hole_clearance_nm": r.hole_clearance(net.as_deref()),
-        }));
+        });
+        // 8.C: a controlled or paired net's widths (and gaps) per layer,
+        // with their sources; only for such nets, so no answer moves.
+        if let Some(n) = net.as_deref()
+            && (r.target_of.contains_key(n) || r.pair_of.contains_key(n))
+        {
+            item["impedance_mohm"] = json!(r.target_of.get(n));
+            let layers: serde_json::Map<String, Value> = (0..r.copper)
+                .map(|l| {
+                    let name = super::file::CopperLayer::at(l, r.copper).short();
+                    let v = if let Some((q, pol)) = r.pair_of.get(n) {
+                        let pr = r.pair_on(n, l);
+                        json!({"pair": {"with": q, "polarity": pol}, "width_nm": pr.width,
+                               "gap_nm": pr.gap, "via_pitch_nm": pr.via_pitch,
+                               "uncoupled_max_nm": pr.uncoupled_max, "skew_max_nm": pr.skew_max})
+                    } else {
+                        json!({"width_nm": r.track_width_on(Some(n), l)})
+                    };
+                    (name, v)
+                })
+                .collect();
+            item["layers"] = Value::Object(layers);
+            item["impedance_tolerance_ppm"] = json!(r.impedance_tolerance(Some(n)));
+        }
+        items.push(item);
         nets.push(net);
     }
     let mut v = json!({"board": format!("board/{id}"), "preset": r.preset.name, "items": items});

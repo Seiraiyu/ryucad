@@ -476,6 +476,41 @@ pub struct Resolved {
     pub source: String,
 }
 
+/// What a target asks of a net on one layer (ryueda 8.C): the width (and
+/// a pair's gap) and the model, or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Solved {
+    Single {
+        width: i64,
+        model: &'static str,
+    },
+    Pair {
+        width: Resolved,
+        gap: Resolved,
+        model: &'static str,
+    },
+    Unreachable {
+        closest_mohm: i64,
+        at_nm: i64,
+        model: &'static str,
+    },
+    NoData {
+        entry: usize,
+    },
+}
+
+/// A pair's resolved rules on one layer (ryueda 8.C).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairResolved {
+    pub width: Resolved,
+    pub gap: Resolved,
+    /// Whether DRC judges the gap: a rule sets it or a target solves it.
+    pub judged_gap: bool,
+    pub uncoupled_max: Option<Resolved>,
+    pub skew_max: Option<Resolved>,
+    pub via_pitch: Resolved,
+}
+
 /// A board's rules resolved against its preset and its design's classes.
 #[derive(Clone, Debug)]
 pub struct Rules {
@@ -484,6 +519,19 @@ pub struct Rules {
     /// Each board net (as the board names it: `sda`, `rail:gnd`) that has a
     /// class, with it.
     pub class_of: BTreeMap<String, Id>,
+    /// Each net with a matched pair partner: the partner (as the board
+    /// names it) and this half's polarity (ryueda 8.C).
+    pub pair_of: BTreeMap<String, (String, crate::conn::Polarity)>,
+    /// Each controlled net's impedance target, milliohms: single-ended
+    /// for an unpaired net, differential for a pair's half.
+    pub target_of: BTreeMap<String, i64>,
+    /// How many copper layers the board has (2 until [`Rules::with_stackup`]).
+    pub copper: usize,
+    /// Each copper layer's line, from the stackup: only when some net is
+    /// controlled.
+    pub lines: Vec<Result<ryu_board::impedance::Geometry, super::stackup::NoData>>,
+    /// Each controlled net's solve on each layer.
+    pub solved: BTreeMap<(String, usize), Solved>,
 }
 
 /// The placement grid when the rules give none: 0.1 mm.
@@ -504,6 +552,11 @@ impl Rules {
             preset,
             file: file.unwrap_or_default(),
             class_of,
+            pair_of: BTreeMap::new(),
+            target_of: BTreeMap::new(),
+            copper: 2,
+            lines: Vec::new(),
+            solved: BTreeMap::new(),
         }
     }
 
@@ -513,12 +566,255 @@ impl Rules {
         file: Option<&RulesFile>,
         n: &crate::netlist::Netlist,
     ) -> Rules {
+        let local = |id: &str| super::occ::local(&n.design, id);
         let class_of = n
             .nets
             .iter()
-            .filter_map(|x| Some((super::occ::local(&n.design, &x.id), x.class.clone()?)))
+            .filter_map(|x| Some((local(&x.id), x.class.clone()?)))
             .collect();
-        Rules::from_parts(preset, file.cloned(), class_of)
+        let mut r = Rules::from_parts(preset, file.cloned(), class_of);
+        let mut by_id: Option<BTreeMap<&str, &crate::netlist::FlatNet>> = None;
+        for x in &n.nets {
+            if let Some(p) = &x.pair {
+                let ids = by_id
+                    .get_or_insert_with(|| n.nets.iter().map(|y| (y.id.as_str(), y)).collect());
+                if let Some(o) = ids.get(p.with.as_str())
+                    && o.pair
+                        .as_ref()
+                        .is_some_and(|b| b.with == x.id && b.polarity != p.polarity)
+                {
+                    r.pair_of.insert(local(&x.id), (local(&o.id), p.polarity));
+                }
+            }
+            if let Some(t) = &x.impedance
+                && let Ok(q) = crate::units::Quantity::electrical(t, crate::units::Dim::RESISTANCE)
+                && q.si() > 0.0
+            {
+                r.target_of
+                    .insert(local(&x.id), (q.si() * 1000.0 + 0.5) as i64);
+            }
+        }
+        r
+    }
+
+    /// The stackup's lines and every controlled net's solve (ryueda 8.C);
+    /// on a board without targets, only its copper count.
+    pub fn with_stackup(mut self, s: &super::stackup::Stackup) -> Rules {
+        self.lines.clear();
+        self.solved.clear();
+        let valid = super::stackup::judge(s).is_empty();
+        self.copper = if valid { s.copper() } else { 2 };
+        if self.target_of.is_empty() || !valid {
+            return self;
+        }
+        self.lines = (0..s.copper())
+            .map(|l| super::stackup::line(s, l))
+            .collect();
+        let nets: Vec<(String, i64)> = self
+            .target_of
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        for (net, target) in nets {
+            for l in 0..self.lines.len() {
+                let solved = self.solve(&net, target, l);
+                self.solved.insert((net.clone(), l), solved);
+            }
+        }
+        self
+    }
+
+    fn solve(&self, net: &str, target: i64, l: usize) -> Solved {
+        use ryu_board::impedance::{self as z, Solve};
+        let g = match &self.lines[l] {
+            Ok(g) => *g,
+            Err(e) => return Solved::NoData { entry: e.entry },
+        };
+        let floor_w = self.track_width_min(Some(net)).value;
+        let floor_g = self.clearance(Some(net)).value;
+        let unreachable = |at: i64, closest_mohm: i64, model: &'static str| Solved::Unreachable {
+            closest_mohm,
+            at_nm: at,
+            model,
+        };
+        if !self.pair_of.contains_key(net) {
+            let model = g.single(floor_w as f64).0.name();
+            return match z::solve_width(&g, target, floor_w) {
+                Solve::Found(width) => Solved::Single { width, model },
+                Solve::Unreachable { at, closest_mohm } => unreachable(at, closest_mohm, model),
+            };
+        }
+        let model = g.diff(floor_w as f64, floor_g as f64).0.name();
+        let src = || format!("impedance:{model}");
+        match (
+            self.pair_gap_rule(Some(net), l),
+            self.pair_width_rule(Some(net), l),
+        ) {
+            (Some(gap), _) => match z::solve_pair_width(&g, target, gap.value, floor_w) {
+                Solve::Found(w) => Solved::Pair {
+                    width: Resolved {
+                        value: w,
+                        source: src(),
+                    },
+                    gap,
+                    model,
+                },
+                Solve::Unreachable { at, closest_mohm } => unreachable(at, closest_mohm, model),
+            },
+            (None, width) => {
+                let width = width.unwrap_or_else(|| self.track_width_default(Some(net)));
+                match z::solve_pair_gap(&g, target, width.value, floor_g) {
+                    Solve::Found(s) => Solved::Pair {
+                        width,
+                        gap: Resolved {
+                            value: s,
+                            source: src(),
+                        },
+                        model,
+                    },
+                    Solve::Unreachable { at, closest_mohm } => unreachable(at, closest_mohm, model),
+                }
+            }
+        }
+    }
+
+    /// A class's layer rule for `net` on layer `l`, with the class.
+    fn layer_rule(&self, net: Option<&str>, l: usize) -> Option<(Id, LayerRule)> {
+        let (id, s) = self.class_set(net)?;
+        if s.layers.is_empty() {
+            return None;
+        }
+        let name = super::file::CopperLayer::at(l, self.copper.max(2)).short();
+        s.layers.get(&name).map(|r| (id.clone(), *r))
+    }
+
+    /// A rule's value without the preset's fallback: `None` when neither
+    /// the class nor the board sets it.
+    fn set_by_rule(
+        &self,
+        net: Option<&str>,
+        get: impl Fn(&RuleSet) -> Option<i64>,
+    ) -> Option<Resolved> {
+        let r = self.pick(net, get, 0, i64::MIN);
+        (!r.source.starts_with("preset:")).then_some(r)
+    }
+
+    /// The pair's gap a rule sets on layer `l`: the class's layer
+    /// override, else the class's or the board's `pair.gap_nm`.
+    fn pair_gap_rule(&self, net: Option<&str>, l: usize) -> Option<Resolved> {
+        if let Some((id, r)) = self.layer_rule(net, l)
+            && let Some(g) = r.pair.and_then(|p| p.gap_nm)
+        {
+            return Some(Resolved {
+                value: g,
+                source: format!("class:{id}"),
+            });
+        }
+        self.set_by_rule(net, |s| s.pair.and_then(|p| p.gap_nm))
+    }
+
+    fn pair_width_rule(&self, net: Option<&str>, l: usize) -> Option<Resolved> {
+        if let Some((id, r)) = self.layer_rule(net, l)
+            && let Some(w) = r.pair.and_then(|p| p.width_nm)
+        {
+            return Some(Resolved {
+                value: w,
+                source: format!("class:{id}"),
+            });
+        }
+        self.set_by_rule(net, |s| s.pair.and_then(|p| p.width_nm))
+    }
+
+    /// The width a track of `net` takes on layer `l` (ryueda 8.C): the
+    /// class's per-layer width, else the solve for a controlled unpaired
+    /// net, else [`Rules::track_width_default`].
+    pub fn track_width_on(&self, net: Option<&str>, l: usize) -> Resolved {
+        if let Some((id, r)) = self.layer_rule(net, l)
+            && let Some(w) = r.track_width_nm
+        {
+            return Resolved {
+                value: w,
+                source: format!("class:{id}"),
+            };
+        }
+        if let Some(n) = net
+            && let Some(Solved::Single { width, model }) = self.solved.get(&(n.to_owned(), l))
+        {
+            return Resolved {
+                value: *width,
+                source: format!("impedance:{model}"),
+            };
+        }
+        self.track_width_default(net)
+    }
+
+    /// A pair's rules on layer `l`, for either half (ryueda 8.C).
+    pub fn pair_on(&self, net: &str, l: usize) -> PairResolved {
+        let solved = self.solved.get(&(net.to_owned(), l));
+        let (width, gap) = match solved {
+            Some(Solved::Pair { width, gap, .. }) => (width.clone(), gap.clone()),
+            _ => (
+                self.pair_width_rule(Some(net), l)
+                    .unwrap_or_else(|| self.track_width_default(Some(net))),
+                self.pair_gap_rule(Some(net), l)
+                    .unwrap_or_else(|| self.clearance(Some(net))),
+            ),
+        };
+        let (via, _) = self.via_default(Some(net));
+        let via_pitch = self
+            .set_by_rule(Some(net), |s| s.pair.and_then(|p| p.via_pitch_nm))
+            .unwrap_or(Resolved {
+                value: via.diameter_nm + gap.value,
+                source: "ryueda".into(),
+            });
+        let judged_gap = self.pair_gap_rule(Some(net), l).is_some()
+            || matches!(solved, Some(Solved::Pair { .. }));
+        PairResolved {
+            width,
+            gap,
+            judged_gap,
+            uncoupled_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.uncoupled_max_nm)),
+            skew_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.skew_max_nm)),
+            via_pitch,
+        }
+    }
+
+    /// How far off its target a controlled track may be, millionths
+    /// (default 10 %).
+    pub fn impedance_tolerance(&self, net: Option<&str>) -> Resolved {
+        self.set_by_rule(net, |s| s.impedance_tolerance_ppm)
+            .unwrap_or(Resolved {
+                value: 100_000,
+                source: "ryueda".into(),
+            })
+    }
+
+    /// A class's length rule, with its class.
+    pub fn length_of(&self, net: &str) -> Option<(Id, LengthRule)> {
+        let (id, s) = self.class_set(Some(net))?;
+        s.length.map(|l| (id.clone(), l))
+    }
+
+    pub fn has_length_rules(&self) -> bool {
+        self.file.classes.values().any(|s| s.length.is_some())
+    }
+
+    /// Meanders' amplitude and spacing for `net` of width `w`: the rules',
+    /// else three and two widths.
+    pub fn tune_of(&self, net: &str, w: i64) -> (Resolved, Resolved) {
+        let a = self
+            .set_by_rule(Some(net), |s| s.tune.and_then(|t| t.amplitude_nm))
+            .unwrap_or(Resolved {
+                value: 3 * w,
+                source: "ryueda".into(),
+            });
+        let s = self
+            .set_by_rule(Some(net), |s| s.tune.and_then(|t| t.spacing_nm))
+            .unwrap_or(Resolved {
+                value: 2 * w,
+                source: "ryueda".into(),
+            });
+        (a, s)
     }
 
     fn class_set(&self, net: Option<&str>) -> Option<(&Id, &RuleSet)> {
@@ -701,6 +997,28 @@ impl Rules {
         if let Some(h) = self.hole_clearance(net) {
             v["hole_clearance_nm"] = serde_json::json!(h);
         }
+        // 8.C's fields, only where the set has them.
+        let set = match net {
+            Some(n) => self.class_set(Some(n)).map(|(_, s)| s),
+            None => Some(&self.file.defaults),
+        };
+        if let Some(s) = set {
+            if let Some(x) = s.pair {
+                v["pair"] = serde_json::json!(x);
+            }
+            if let Some(x) = s.length {
+                v["length"] = serde_json::json!(x);
+            }
+            if let Some(x) = s.tune {
+                v["tune"] = serde_json::json!(x);
+            }
+            if !s.layers.is_empty() {
+                v["layers"] = serde_json::json!(s.layers);
+            }
+            if let Some(x) = s.impedance_tolerance_ppm {
+                v["impedance_tolerance_ppm"] = serde_json::json!(x);
+            }
+        }
         v
     }
 
@@ -732,12 +1050,52 @@ impl Rules {
                 )
             })
             .collect();
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "preset": self.preset.name,
             "board": board,
             "classes": classes,
             "nets": self.class_of,
-        })
+        });
+        // 8.C's, only when there are any, so no earlier answer moves.
+        if !self.pair_of.is_empty() {
+            v["pairs"] = serde_json::json!(
+                self.pair_of
+                    .iter()
+                    .map(|(n, (q, pol))| (
+                        n.clone(),
+                        serde_json::json!({"with": q, "polarity": pol})
+                    ))
+                    .collect::<serde_json::Map<String, serde_json::Value>>()
+            );
+        }
+        if !self.target_of.is_empty() {
+            v["targets_mohm"] = serde_json::json!(self.target_of);
+            let mut solved = serde_json::Map::new();
+            for ((net, l), x) in &self.solved {
+                let name = super::file::CopperLayer::at(*l, self.copper).short();
+                let x = match x {
+                    Solved::Single { width, model } => {
+                        serde_json::json!({"width_nm": width, "source": format!("impedance:{model}")})
+                    }
+                    Solved::Pair { width, gap, .. } => {
+                        serde_json::json!({"width_nm": width, "gap_nm": gap})
+                    }
+                    Solved::Unreachable {
+                        closest_mohm,
+                        at_nm,
+                        model,
+                    } => {
+                        serde_json::json!({"unreachable": {"closest_mohm": closest_mohm, "at_nm": at_nm, "model": model}})
+                    }
+                    Solved::NoData { entry } => serde_json::json!({"no_data": {"entry": entry}}),
+                };
+                solved
+                    .entry(net.clone())
+                    .or_insert_with(|| serde_json::json!({}))[name] = x;
+            }
+            v["solved"] = serde_json::Value::Object(solved);
+        }
+        v
     }
 }
 
@@ -749,7 +1107,7 @@ pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::er
         .unwrap_or_else(|| std::sync::Arc::new(super::preset::DEFAULT.clone()));
     let n = crate::netlist::flatten(p, &file.design)?;
     let rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
-    Ok(Rules::new(preset, rules, &n))
+    Ok(Rules::new(preset, rules, &n).with_stackup(&super::stackup::of(file)))
 }
 
 /// Codes a waiver can't waive: a short is a different circuit from the
@@ -929,6 +1287,117 @@ mod tests {
     use super::*;
     use crate::board::preset::JLC_2L;
     use std::collections::BTreeSet;
+
+    fn controlled() -> Rules {
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+            None,
+            BTreeMap::new(),
+        );
+        r.target_of.insert("sig".into(), 50_000);
+        r.target_of.insert("dp".into(), 100_000);
+        r.target_of.insert("dn".into(), 100_000);
+        r.pair_of
+            .insert("dp".into(), ("dn".into(), crate::conn::Polarity::P));
+        r.pair_of
+            .insert("dn".into(), ("dp".into(), crate::conn::Polarity::N));
+        r
+    }
+
+    fn stack() -> super::super::stackup::Stackup {
+        crate::board::preset::jlc_4l_stackup()
+    }
+
+    #[test]
+    fn a_controlled_nets_width_is_solved_per_layer() {
+        let r = controlled().with_stackup(&stack());
+        let top = r.track_width_on(Some("sig"), 0);
+        assert_eq!(top.value, 372_000);
+        assert_eq!(top.source, "impedance:microstrip");
+        assert_eq!(
+            r.track_width_on(Some("sig"), 1).source,
+            "impedance:offset-stripline"
+        );
+        // An uncontrolled net keeps the rules' width.
+        assert_eq!(
+            r.track_width_on(Some("other"), 0),
+            r.track_width_default(Some("other"))
+        );
+    }
+
+    #[test]
+    fn a_pairs_width_is_solved_at_its_gap_else_its_gap_at_its_width() {
+        let r = controlled().with_stackup(&stack());
+        // No pair rules: the width held at the track width (jlc-4l's
+        // 0.2 mm), the gap solved: 100 Ω lies between 97.8 Ω at the 90 µm
+        // floor and 108.1 Ω at 150 µm.
+        let p = r.pair_on("dp", 0);
+        assert_eq!(p.width.value, 200_000);
+        assert_eq!(p.gap.source, "impedance:coupled-microstrip");
+        assert!((90_000..150_000).contains(&p.gap.value), "{p:?}");
+        assert!(p.judged_gap);
+        // 90 Ω at 0.2 mm would need a gap under the floor: unreachable,
+        // and the pair keeps the clearance, its gap not judged.
+        let mut low = controlled();
+        low.target_of.insert("dp".into(), 90_000);
+        let low = low.with_stackup(&stack());
+        assert!(matches!(
+            low.solved[&("dp".to_owned(), 0)],
+            Solved::Unreachable { at_nm: 90_000, .. }
+        ));
+        let p = low.pair_on("dp", 0);
+        assert_eq!(p.gap.value, 90_000);
+        assert!(!p.judged_gap);
+        // A gap rule: the width solved at it (311 µm at 150 µm).
+        let mut r2 = controlled();
+        r2.target_of.insert("dp".into(), 90_000);
+        r2.file.defaults.pair = Some(PairRule {
+            gap_nm: Some(150_000),
+            ..Default::default()
+        });
+        let r2 = r2.with_stackup(&stack());
+        let p = r2.pair_on("dp", 0);
+        assert_eq!((p.gap.value, p.gap.source.as_str()), (150_000, "board"));
+        assert_eq!(
+            (p.width.value, p.width.source.as_str()),
+            (311_000, "impedance:coupled-microstrip")
+        );
+        assert_eq!(p.via_pitch.value, 600_000 + 150_000);
+        assert!(p.uncoupled_max.is_none() && p.skew_max.is_none());
+    }
+
+    #[test]
+    fn a_class_layer_override_wins_over_the_solve() {
+        let mut r = controlled();
+        let rf = Id::parse("rf", "t").unwrap();
+        r.class_of.insert("sig".into(), rf.clone());
+        let mut set = RuleSet::default();
+        set.layers.insert(
+            "top".into(),
+            LayerRule {
+                track_width_nm: Some(400_000),
+                pair: None,
+            },
+        );
+        r.file.classes.insert(rf, set);
+        let r = r.with_stackup(&stack());
+        assert_eq!(
+            r.track_width_on(Some("sig"), 0),
+            Resolved {
+                value: 400_000,
+                source: "class:rf".into()
+            }
+        );
+        assert_eq!(r.track_width_on(Some("sig"), 3).value, 372_000);
+    }
+
+    #[test]
+    fn a_board_without_targets_solves_nothing() {
+        let r = Rules::plain(&crate::board::preset::JLC_4L).with_stackup(&stack());
+        assert!(r.lines.is_empty() && r.solved.is_empty());
+        assert_eq!(r.copper, 4);
+        assert_eq!(r.impedance_tolerance(None).value, 100_000);
+    }
 
     #[test]
     fn stage_8c_rules_read_write_and_judge() {
