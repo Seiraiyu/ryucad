@@ -5,6 +5,34 @@
 use ryu_board::geom::Nm;
 use ryu_copper::measure::Body;
 
+/// What is being placed: a track's stroke or a via's disc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placing {
+    Track,
+    Via,
+}
+
+/// What an item keeps out (#1231): copper of every kind, or only tracks
+/// or only vias (a keepout that keeps one but not the other).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Blocks {
+    #[default]
+    All,
+    Tracks,
+    Vias,
+}
+
+impl Blocks {
+    /// Whether it stops copper of kind `what`.
+    pub fn stops(self, what: Placing) -> bool {
+        match self {
+            Blocks::All => true,
+            Blocks::Tracks => what == Placing::Track,
+            Blocks::Vias => what == Placing::Via,
+        }
+    }
+}
+
 /// One piece of the board on one layer.
 #[derive(Clone, Debug)]
 pub struct Item<K> {
@@ -16,6 +44,8 @@ pub struct Item<K> {
     /// Never moved: pads, holes, keepouts, the outline, locked items, and
     /// every other-net item in walkaround mode.
     pub fixed: bool,
+    /// What it keeps out; copper keeps out everything.
+    pub blocks: Blocks,
 }
 
 /// The caller's rules.

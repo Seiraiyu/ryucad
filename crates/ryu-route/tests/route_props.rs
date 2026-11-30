@@ -54,6 +54,7 @@ fn world(seed: u64) -> W {
                 net: Some(9),
                 layer: 0,
                 fixed: true,
+                blocks: Blocks::All,
                 body: Body::stroke(P::new(x - 300_000, y), P::new(x + 300_000, y), 600_000),
             }
         })

@@ -205,6 +205,7 @@ fn edges_clear<K: Clone>(
             .near(layer, &body, clearances.reach())
             .into_iter()
             .filter(|i| i.net != Some(net))
+            .filter(|i| i.blocks.stops(crate::world::Placing::Track))
             .all(|i| {
                 measure::closer(&body, &i.body, clearances.need(net, &i, layer)) == Verdict::No
             })

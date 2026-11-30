@@ -10,7 +10,7 @@ use ryu_board::shape::Shape;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 
 use crate::hull;
-use crate::world::{Clearances, Item, Obstacles};
+use crate::world::{Clearances, Item, Obstacles, Placing};
 
 /// Why a route can't be made legal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +56,7 @@ pub(crate) fn collisions<K: Clone>(
         .near(layer, &body, clearances.reach())
         .into_iter()
         .filter(|i| i.net != Some(net))
+        .filter(|i| i.blocks.stops(Placing::Track))
         .filter_map(|i| {
             let need = clearances.need(net, &i, layer);
             (measure::closer(&body, &i.body, need) != Verdict::No).then_some((i, need))
@@ -152,7 +153,11 @@ fn gathered<K: Clone + Ord>(
         let probe = box_body(rb);
         let mut joined = false;
         for it in obstacles.near(layer, &probe, clearances.reach() + g) {
-            if it.net == Some(net) || keys.contains(&it.key) || keys.len() >= MAX_MERGED {
+            if it.net == Some(net)
+                || !it.blocks.stops(Placing::Track)
+                || keys.contains(&it.key)
+                || keys.len() >= MAX_MERGED
+            {
                 continue;
             }
             let Some(ib) = it.body.bounds() else { continue };
@@ -337,6 +342,25 @@ mod tests {
                 && rb.max.y >= p2.max.y,
             "pad 2 {p2:?} outside the hull's box {rb:?}"
         );
+    }
+
+    #[test]
+    fn a_keepout_of_vias_alone_lets_a_track_through() {
+        let mut k = pad(1, 5_000_000, 0);
+        k.net = None;
+        k.blocks = crate::world::Blocks::Vias;
+        let w = Pads(vec![k]);
+        let pts = walk(
+            &[P::new(0, 0), P::new(10_000_000, 0)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(0),
+            i64::MAX,
+        )
+        .unwrap();
+        assert_eq!(pts.len(), 2, "{pts:?}");
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub fn pad(key: u32, x: i64, y: i64) -> Item<u32> {
         net: Some(9),
         layer: 0,
         fixed: true,
+        blocks: crate::world::Blocks::All,
         body: Body::stroke(
             Point::new(x - 250_000, y),
             Point::new(x + 250_000, y),

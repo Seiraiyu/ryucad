@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use ryu_board::geom::Nm;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
-use ryu_route::world::{Clearances, Item, Obstacles};
+use ryu_route::world::{Blocks, Clearances, Item, Obstacles};
 
 use super::drc::BoardCheck;
 use super::layout::Key;
@@ -144,6 +144,7 @@ impl<'a> RouteWorld<'a> {
                         layer,
                         body: body.clone(),
                         fixed: true,
+                        blocks: Blocks::All,
                     },
                     kind,
                 ));
@@ -152,13 +153,19 @@ impl<'a> RouteWorld<'a> {
         let shapes = &self.check.shapes;
         for k in &shapes.keepouts {
             use crate::footprint::Keep;
-            if !k
-                .keeps
-                .iter()
-                .any(|x| matches!(x, Keep::Copper | Keep::Tracks | Keep::Vias))
-            {
-                continue;
-            }
+            // What it keeps (#1231): a keepout of vias alone lets tracks
+            // through, and one of tracks alone lets vias in.
+            let (copper, tracks, vias) = (
+                k.keeps.contains(&Keep::Copper),
+                k.keeps.contains(&Keep::Tracks),
+                k.keeps.contains(&Keep::Vias),
+            );
+            let blocks = match (copper || (tracks && vias), tracks, vias) {
+                (true, _, _) => Blocks::All,
+                (false, true, false) => Blocks::Tracks,
+                (false, false, true) => Blocks::Vias,
+                _ => continue,
+            };
             let body = Body::of_shape(&k.shape, &opts);
             for &layer in &k.layers {
                 out.push((
@@ -168,6 +175,7 @@ impl<'a> RouteWorld<'a> {
                         layer,
                         body: body.clone(),
                         fixed: true,
+                        blocks,
                     },
                     Kind::Keepout,
                 ));
@@ -183,6 +191,7 @@ impl<'a> RouteWorld<'a> {
                         layer,
                         body: edge.clone(),
                         fixed: true,
+                        blocks: Blocks::All,
                     },
                     Kind::Edge,
                 ));
@@ -233,6 +242,7 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
                     layer,
                     body: b,
                     fixed: true,
+                    blocks: Blocks::All,
                 })
             })
             .collect();

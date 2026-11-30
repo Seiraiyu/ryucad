@@ -2245,7 +2245,10 @@ mod tests {
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
         let keys = Code::RouteBlocked.keys().unwrap();
-        assert!(keys.iter().any(|k| k.name == "chain"), "route_blocked names its chain");
+        assert!(
+            keys.iter().any(|k| k.name == "chain"),
+            "route_blocked names its chain"
+        );
     }
 
     #[test]
