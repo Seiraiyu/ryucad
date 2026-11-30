@@ -43,6 +43,53 @@ pub fn history_in(root: &std::path::Path, files: &Files) -> Result<(Repo, Releas
     Ok((repo, releases))
 }
 
+/// The commit `rev` names (#1081). A Git revision, as ryupdm reads one
+/// (`rev_not_found`), or a release: `label:<L>` is `item`'s release L,
+/// and `label:<item>/<L>` names the item (ID or number; the label is
+/// after the last `/`), at the commit where its record became official.
+/// `label_not_official` while only the working files hold the record,
+/// `label_not_found` otherwise, and `usage` for `label:<L>` where the
+/// command names no item. ryueda's `pdm::bom::commit_of` is the same rule.
+pub fn commit_of(session: &mut Session, rev: &str, item: Option<&str>) -> Result<String> {
+    let Some(rest) = rev.strip_prefix("label:") else {
+        let (repo, _) = history(session)?;
+        return crate::reps::commit_hex(repo.gix(), rev);
+    };
+    let (named, label) = match rest.rsplit_once('/') {
+        Some((i, l)) => (Some(i), l),
+        None => (item, rest),
+    };
+    let Some(named) = named else {
+        return Err(Error::new(
+            Code::Usage,
+            format!("{rev} is an item's release, and this command names no item: write label:<item>/{rest}"),
+        )
+        .with("param", "rev")
+        .with("rev", rev));
+    };
+    let id = session
+        .catalogue()
+        .find_part(named)
+        .or_else(|e| Id::parse(named, "item").map_err(|_| e))?;
+    let path = ryupdm::record::path(&id, label, ryupdm::record::Kind::Release);
+    let (_, releases) = history(session)?;
+    if let Some(o) = releases.official.get(&path) {
+        return Ok(o.commit.clone());
+    }
+    let code = if session.files().contains_key(&path) {
+        Code::LabelNotOfficial
+    } else {
+        Code::LabelNotFound
+    };
+    let kind = kind_of(session, &id);
+    Err(
+        Error::new(code, format!("{kind} {id} has no official release {label}"))
+            .with(kind, &id)
+            .with("label", label)
+            .with("rev", rev),
+    )
+}
+
 /// The release branch, or nothing official outside a repository.
 pub fn releases_or_none(session: &mut Session) -> Releases {
     history(session).map(|(_, r)| r).unwrap_or_default()

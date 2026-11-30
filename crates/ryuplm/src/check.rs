@@ -46,8 +46,8 @@ fn key(f: &crate::fault::Fault) -> Key {
 /// The catalogue's faults at `rev`, by [`key`], and the commit `rev`
 /// names; `None` for the faults when that commit holds no catalogue here.
 fn base(session: &mut Session, rev: &str, within: &[String]) -> Result<(String, Option<Keys>)> {
+    let commit = crate::release::commit_of(session, rev, None)?;
     let (repo, _) = crate::release::history(session)?;
-    let commit = crate::reps::commit_hex(repo.gix(), rev)?;
     let files: std::collections::BTreeMap<String, Vec<u8>> =
         ryupdm::history::files_for::<crate::Plm>(repo.gix(), &commit, repo.prefix())?;
     if !files.contains_key(crate::catalogue::MANIFEST) {

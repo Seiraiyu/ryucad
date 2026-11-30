@@ -815,3 +815,172 @@ fn the_release_branch_is_the_branch_the_catalogue_was_made_on() {
         ryuplm::error::Code::InvalidParam
     );
 }
+
+/// #1081: `label:<L>` (the command's item) and `label:<item>/<L>` read the
+/// catalogue where that release became official, in every revision a
+/// command takes.
+#[test]
+fn a_label_is_a_revision_everywhere() {
+    use ryuplm::error::Code;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    ryuplm::server::init(&root, None).unwrap();
+    let create = |n: &str| {
+        ask(
+            &root,
+            Request::ItemCreate {
+                fields: serde_json::from_value(json!({"name": n})).unwrap(),
+                number: Some(n.into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap()["item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    create("C-1");
+    let id = create("P-1");
+    let added = ask(
+        &root,
+        Request::BomAdd {
+            item: "P-1".into(),
+            fields: serde_json::from_value(json!({"child": "C-1", "quantity": "2"})).unwrap(),
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    let line = added["line"].as_str().unwrap().to_owned();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "items"]);
+    git(&root, &["checkout", "-q", "-b", "rel"]);
+    ask(
+        &root,
+        Request::ReleasePropose {
+            items: vec![id.clone()],
+            all: false,
+            dry_run: false,
+            note: None,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "release A"]);
+    git(&root, &["checkout", "-q", "main"]);
+    git(&root, &["merge", "-q", "--no-ff", "rel", "-m", "merge"]);
+    let synced = ask(&root, Request::ReleaseSync {}).unwrap();
+    let official = synced["created"][0]["at"].as_str().unwrap().to_owned();
+    // Work towards B, committed: HEAD is no longer A.
+    ask(
+        &root,
+        Request::BomEdit {
+            item: "P-1".into(),
+            line,
+            fields: serde_json::from_value(json!({"quantity": "3"})).unwrap(),
+            unset: vec![],
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    git(&root, &["commit", "-q", "-am", "towards B"]);
+    let tag = format!("ryupdm/{id}/A");
+    let bom = |rev: &str| {
+        ask(
+            &root,
+            Request::BomGet {
+                item: "P-1".into(),
+                rev: Some(rev.into()),
+                depth: None,
+                within: vec![],
+            },
+        )
+    };
+    let at_tag = bom(&tag).unwrap();
+    let at_label = bom("label:A").unwrap();
+    assert_eq!(at_label["lines"], at_tag["lines"], "{at_label}");
+    assert_eq!(at_label["rev"], "label:A");
+    assert_ne!(at_label["lines"], bom("HEAD").unwrap()["lines"]);
+    assert_eq!(bom("label:P-1/A").unwrap()["lines"], at_tag["lines"]);
+    assert_eq!(
+        bom(&format!("label:{id}/A")).unwrap()["lines"],
+        at_tag["lines"]
+    );
+    assert_eq!(bom("label:B").unwrap_err().code, Code::LabelNotFound);
+    // bom diff, with and without the item.
+    let bom_diff = |item: Option<&str>, from: &str| {
+        ask(
+            &root,
+            Request::BomDiff {
+                item: item.map(str::to_owned),
+                from: Some(from.into()),
+                to: None,
+                within: vec![],
+            },
+        )
+    };
+    let by_tag = bom_diff(Some("P-1"), &tag).unwrap();
+    assert_eq!(
+        bom_diff(Some("P-1"), "label:A").unwrap()["items"],
+        by_tag["items"]
+    );
+    assert_eq!(
+        bom_diff(None, "label:P-1/A").unwrap()["items"],
+        by_tag["items"]
+    );
+    assert_eq!(bom_diff(None, "label:A").unwrap_err().code, Code::Usage);
+    // diff, check --against and resolve name no item: label:<item>/<L>.
+    let diff = |from: &str| {
+        ask(
+            &root,
+            Request::Diff {
+                from: Some(from.into()),
+                to: None,
+            },
+        )
+    };
+    assert_eq!(
+        diff("label:P-1/A").unwrap()["changed"],
+        diff(&tag).unwrap()["changed"]
+    );
+    let usage = diff("label:A").unwrap_err();
+    assert_eq!(usage.code, Code::Usage, "{usage:?}");
+    assert!(
+        usage.message.contains("label:<item>/A"),
+        "{}",
+        usage.message
+    );
+    let c = ask(
+        &root,
+        Request::Check {
+            within: vec![],
+            against: Some("label:P-1/A".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(c["against"]["commit"], official, "{c}");
+    let r = ask(
+        &root,
+        Request::Resolve {
+            refs: vec![format!("item/{id}")],
+            rev: Some("label:A".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(r["commit"], official, "{r}");
+    // Proposed, not official: label_not_official.
+    ask(
+        &root,
+        Request::ReleasePropose {
+            items: vec![id.clone()],
+            all: false,
+            dry_run: false,
+            note: None,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(bom("label:B").unwrap_err().code, Code::LabelNotOfficial);
+}

@@ -270,6 +270,7 @@ pub enum Request {
     #[serde(rename = "bom.get")]
     BomGet {
         item: String,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,6 +284,7 @@ pub enum Request {
     BomDiff {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<String>,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -438,6 +440,7 @@ pub enum Request {
     Resolve {
         /// `item/<id>` or `item/<id>/line/<line>`.
         refs: Vec<String>,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },

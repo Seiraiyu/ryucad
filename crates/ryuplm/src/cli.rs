@@ -86,7 +86,8 @@ enum Command {
         #[arg(long = "in", value_name = "DIR")]
         within: Vec<String>,
         /// Compare with this Git revision: faults say whether they are
-        /// new since then, and the report lists what changed.
+        /// new since then, and the report lists what changed. Or
+        /// label:<item>/<L>.
         #[arg(long, value_name = "REV")]
         against: Option<String>,
     },
@@ -127,7 +128,7 @@ enum Command {
     /// ryucad or ryueda project its links name, each other catalogue its
     /// lines name, and the folder each was found in.
     Reps {
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<item>/<L> for an item's release: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
         /// Also look under this folder.
@@ -140,7 +141,7 @@ enum Command {
     Index {
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<item>/<L> for an item's release: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
         /// Also look for representations under this folder.
@@ -149,7 +150,9 @@ enum Command {
     },
     /// Items added, removed and changed between two revisions.
     Diff {
+        /// HEAD, or a Git revision, or label:<item>/<L>.
         from: Option<String>,
+        /// The working files, or as FROM.
         to: Option<String>,
     },
     /// Whether references (item/<id>, item/<id>/line/<line>) still stand
@@ -157,7 +160,7 @@ enum Command {
     Resolve {
         #[arg(value_name = "REF", required = true)]
         refs: Vec<String>,
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<item>/<L> for an item's release: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
     },
@@ -349,7 +352,7 @@ enum BomCmd {
     /// child resolved to an item; --depth follows child items deeper.
     Show {
         item: String,
-        /// A Git revision of the catalogue: the working files by default.
+        /// A Git revision of the catalogue, or label:<L> for the item's release L: the working files by default.
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
         #[arg(long)]
@@ -362,8 +365,12 @@ enum BomCmd {
     /// files by default; every item, or ITEM's.
     Diff {
         item: Option<String>,
+        /// A Git revision, or label:<L> (the item's release L;
+        /// label:<item>/<L> without ITEM).
         #[arg(long, value_name = "REV")]
         from: Option<String>,
+        /// A Git revision, or label:<L> (the item's release L;
+        /// label:<item>/<L> without ITEM).
         #[arg(long, value_name = "REV")]
         to: Option<String>,
         #[arg(long = "in", value_name = "DIR")]

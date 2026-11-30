@@ -568,13 +568,17 @@ pub fn line_json(cat: &Catalogue, j: &Joined) -> Value {
 }
 
 /// The catalogue at `rev` (`None` for the working files) and what its
-/// representations are read at.
-pub fn at_rev(session: &mut Session, rev: Option<&str>) -> Result<(Catalogue, At)> {
+/// representations are read at; `item` is whose release `label:<L>` is.
+pub fn at_rev(
+    session: &mut Session,
+    rev: Option<&str>,
+    item: Option<&str>,
+) -> Result<(Catalogue, At)> {
     match rev {
         None => Ok((session.catalogue().clone(), At::Working)),
         Some(r) => {
+            let commit = crate::release::commit_of(session, r, item)?;
             let (repo, _) = crate::release::history(session)?;
-            let commit = crate::reps::commit_hex(repo.gix(), r)?;
             let files =
                 ryupdm::history::files_for::<crate::Plm>(repo.gix(), &commit, repo.prefix())?;
             Ok((Catalogue::load(&files)?, At::Commit(commit)))
@@ -636,7 +640,7 @@ pub fn show(
     depth: Option<usize>,
     within: &[String],
 ) -> Result<Value> {
-    let (cat, at) = at_rev(session, rev)?;
+    let (cat, at) = at_rev(session, rev, Some(item))?;
     let id = cat.find(item)?;
     let mut reps = disk(session, within);
     let linked = crate::links::linked(&cat);
