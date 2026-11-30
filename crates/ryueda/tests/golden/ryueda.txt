@@ -44,6 +44,8 @@ board.buck.islands 7942396de91e5cf72683bd6f8d94da07
 board.buck.layout f3fdad51f23fadd06a5a96cc9dd5e984
 board.buck.pours 75e58890607af835d474f336a2baa709
 board.buck.rules fe7a56bda482307276b853507fad2c5b
+board.buck.scene 069abcfddbfe8919d30965fe0e648d21
+board.buck.scene.copper 2e383203c80131d2dc6f04962e497b98
 board.buck.show f44815a04ede5d6b02f559bf6bcbec91
 board.buck.top.png 774db4aaabefa06171995b4acf61c43b
 board.four.drc 1d364924f058cbfc1a796826f4b8990f
