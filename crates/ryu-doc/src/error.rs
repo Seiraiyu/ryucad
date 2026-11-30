@@ -1217,6 +1217,45 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a copper layer of the stackup with
     /// nothing on it (`details.layer`).
     BoardLayerEmpty,
+    /// `board pair` (ryueda 8.C): the pair's pads are crossed at the far
+    /// end (`details.at`: where one half can change layer to swap).
+    PairCrossed,
+    /// `board pair` named a net with no `pair` intent in the schematic.
+    PairNotFound,
+    /// `board tune`: meanders aren't legal where they are asked
+    /// (`details.available_nm`: what the segment could give).
+    TuneNoRoom,
+    /// `board tune`: the segment can't reach the target
+    /// (`details.reached_nm`).
+    TuneShort,
+    /// ryueda DRC finding: a pair's coupled gap is off its rule by more
+    /// than the routing grid (`details.gap_nm`).
+    DrcPairGap,
+    /// ryueda DRC finding: a pair's uncoupled length is over its rule
+    /// (`details.uncoupled_nm`).
+    DrcPairUncoupled,
+    /// ryueda DRC finding: a pair's halves differ in length by more than
+    /// its rule (`details.skew_nm`).
+    DrcPairSkew,
+    /// ryueda DRC finding: a net under or over its class's length, or
+    /// shorter than its class's longest by more than the match
+    /// (`details.length_nm`).
+    DrcLength,
+    /// ryueda DRC finding: a controlled track off its impedance target by
+    /// more than the tolerance (`details.impedance_mohm`).
+    DrcImpedance,
+    /// ryueda DRC finding: a controlled track's reference copper doesn't
+    /// cover it (`details.reference`).
+    DrcReferenceVoid,
+    /// ryueda DRC finding (a warning): no width or gap on a layer meets
+    /// a net's impedance target (`details.closest_mohm`).
+    ImpedanceUnreachable,
+    /// ryueda DRC finding (a warning): a dielectric without `er_ppm`
+    /// under a controlled track (`details.entry`).
+    ImpedanceNoData,
+    /// ryueda DRC finding (a warning): a controlled track's geometry is
+    /// outside its model's range (`details.model`, `details.range`).
+    ImpedanceOutOfRange,
     /// Footprint lint (ryueda 7.F, a warning): two pads of different
     /// numbers whose copper touches on a layer both are on.
     FootprintPadsOverlap,
@@ -1820,6 +1859,19 @@ impl Code {
         Code::RouteNetMismatch,
         Code::RouteCrosses,
         Code::BoardLayerEmpty,
+        Code::PairCrossed,
+        Code::PairNotFound,
+        Code::TuneNoRoom,
+        Code::TuneShort,
+        Code::DrcPairGap,
+        Code::DrcPairUncoupled,
+        Code::DrcPairSkew,
+        Code::DrcLength,
+        Code::DrcImpedance,
+        Code::DrcReferenceVoid,
+        Code::ImpedanceUnreachable,
+        Code::ImpedanceNoData,
+        Code::ImpedanceOutOfRange,
         Code::FootprintPadsOverlap,
         Code::FootprintPadNumberRepeated,
         Code::FootprintCourtyardOpen,
@@ -2249,6 +2301,38 @@ mod tests {
             keys.iter().any(|k| k.name == "chain"),
             "route_blocked names its chain"
         );
+    }
+
+    #[test]
+    fn pair_length_and_impedance_codes() {
+        for (c, s) in [
+            (Code::PairCrossed, "pair_crossed"),
+            (Code::PairNotFound, "pair_not_found"),
+            (Code::TuneNoRoom, "tune_no_room"),
+            (Code::TuneShort, "tune_short"),
+            (Code::DrcPairGap, "drc_pair_gap"),
+            (Code::DrcPairUncoupled, "drc_pair_uncoupled"),
+            (Code::DrcPairSkew, "drc_pair_skew"),
+            (Code::DrcLength, "drc_length"),
+            (Code::DrcImpedance, "drc_impedance"),
+            (Code::DrcReferenceVoid, "drc_reference_void"),
+            (Code::ImpedanceUnreachable, "impedance_unreachable"),
+            (Code::ImpedanceNoData, "impedance_no_data"),
+            (Code::ImpedanceOutOfRange, "impedance_out_of_range"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        assert!(has(Code::DrcPairGap, "gap_nm"));
+        assert!(has(Code::DrcPairUncoupled, "uncoupled_nm"));
+        assert!(has(Code::DrcPairSkew, "skew_nm"));
+        assert!(has(Code::DrcLength, "length_nm"));
+        assert!(has(Code::DrcImpedance, "impedance_mohm"));
+        assert!(has(Code::RouteBlocked, "at"));
+        assert!(has(Code::RouteAmbiguous, "at"));
     }
 
     #[test]
