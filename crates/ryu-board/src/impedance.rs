@@ -152,6 +152,114 @@ pub fn offset_stripline(w: f64, h1: f64, h2: f64, t: f64, er: f64) -> Line {
     }
 }
 
+/// An edge-coupled pair's even and odd modes, ohms, and their effective
+/// permittivities.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coupled {
+    pub even: f64,
+    pub odd: f64,
+    pub eeff_even: f64,
+    pub eeff_odd: f64,
+}
+
+impl Coupled {
+    /// The differential impedance: twice the odd mode's.
+    pub fn diff(&self) -> f64 {
+        2.0 * self.odd
+    }
+}
+
+/// Two microstrips of width `w`, `s` apart, over a reference `h` away:
+/// Kirschning and Jansen, "Accurate Wide-Range Design Equations for the
+/// Frequency-Dependent Characteristic of Parallel Coupled Microstrip
+/// Lines", IEEE MTT-32, 1984, their static (zero-frequency) equations for
+/// εeff,e, εeff,o, Z0e and Z0o with Q1-Q10. Stated for 0.1 ≤ u ≤ 10,
+/// 0.1 ≤ g ≤ 10, 1 ≤ εr ≤ 18. Copper thickness enters as Hammerstad
+/// and Jensen's single-line correction (the corrected u and the single
+/// line's Z0 and εeff): an approximation, stated.
+pub fn coupled_microstrip(w: f64, s: f64, h: f64, t: f64, er: f64) -> Coupled {
+    let single = microstrip(w, h, t, er);
+    let (z0, ee) = (single.z0, single.eeff);
+    let u = thick_u(w / h, t / h, er).1;
+    let g = s / h;
+    let g2 = g * g;
+    // Even mode's permittivity.
+    let v = u * (20.0 + g2) / (10.0 + g2) + g * exp(-g);
+    let v2 = v * v;
+    let v4 = v2 * v2;
+    let (r, q) = (v / 52.0, v / 18.1);
+    let ae = 1.0 + ln((v4 + r * r) / (v4 + 0.432)) / 49.0 + ln(1.0 + q * q * q) / 18.7;
+    let be = 0.564 * pow((er - 0.9) / (er + 3.0), 0.053);
+    let eeff_even = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * pow(1.0 + 10.0 / v, -ae * be);
+    // Odd mode's.
+    let ao = 0.7287 * (ee - (er + 1.0) / 2.0) * (1.0 - exp(-0.179 * u));
+    let bo = 0.747 * er / (0.15 + er);
+    let co = bo - (bo - 0.207) * exp(-0.414 * u);
+    let d_o = 0.593 + 0.694 * exp(-0.562 * u);
+    let eeff_odd = ((er + 1.0) / 2.0 + ao - ee) * exp(-co * pow(g, d_o)) + ee;
+    // Impedances, with Q1-Q10.
+    let g10 = pow(g, 10.0);
+    let q1 = 0.8695 * pow(u, 0.194);
+    let q2 = 1.0 + 0.7519 * g + 0.189 * pow(g, 2.31);
+    let q3 = 0.1975
+        + pow(16.6 + pow(8.4 / g, 6.0), -0.387)
+        + ln(g10 / (1.0 + pow(g / 3.4, 10.0))) / 241.0;
+    let q4 = 2.0 * q1 / q2 / (exp(-g) * pow(u, q3) + (2.0 - exp(-g)) * pow(u, -q3));
+    let q5 = 1.794 + 1.14 * ln(1.0 + 0.638 / (g + 0.517 * pow(g, 2.43)));
+    let q6 = 0.2305
+        + ln(g10 / (1.0 + pow(g / 5.8, 10.0))) / 281.3
+        + ln(1.0 + 0.598 * pow(g, 1.154)) / 5.1;
+    let q7 = (10.0 + 190.0 * g2) / (1.0 + 82.3 * g2 * g);
+    let q8 = exp(-6.5 - 0.95 * ln(g) - pow(g / 0.15, 5.0));
+    let q9 = ln(q7) * (q8 + 1.0 / 16.5);
+    let q10 = q4 - q5 / q2 * exp(q6 * ln(u) / pow(u, q9));
+    let se = sqrt(ee);
+    Coupled {
+        even: z0 * sqrt(ee / eeff_even) / (1.0 - q4 * se * z0 / ETA0),
+        odd: z0 * sqrt(ee / eeff_odd) / (1.0 - q10 * se * z0 / ETA0),
+        eeff_even,
+        eeff_odd,
+    }
+}
+
+/// Two striplines of width `w`, `s` apart, centred between planes `b`
+/// apart: Cohn, "Shielded Coupled-Strip Transmission Line", IRE MTT-3,
+/// 1955, exact for zero thickness (Z0e = 30π/√εr · K(k′e)/K(ke) with
+/// ke = tanh(πw/2b)·tanh(π(w+s)/2b), Z0o likewise with
+/// ko = tanh(πw/2b)·coth(π(w+s)/2b)). Thickness widens each strip by
+/// Wheeler's Δw and narrows the gap by as much, the centres kept: an
+/// approximation, stated for t/b ≤ 0.1.
+pub fn coupled_stripline(w: f64, s: f64, b: f64, t: f64, er: f64) -> Coupled {
+    let dw = wheeler_dw(w, b, t);
+    let (we, se) = (w + dw, s - dw);
+    let a = tanh(PI * we / (2.0 * b));
+    let c = PI * (we + se) / (2.0 * b);
+    let ke = a * tanh(c);
+    let ko = a * coth(c);
+    let k = 30.0 * PI / sqrt(er);
+    Coupled {
+        even: k / kratio(ke),
+        odd: k / kratio(ko),
+        eeff_even: er,
+        eeff_odd: er,
+    }
+}
+
+/// An offset edge-coupled stripline: each mode the parallel combination
+/// of the two symmetric pairs (as [`offset_stripline`]): an
+/// approximation, stated.
+pub fn offset_coupled_stripline(w: f64, s: f64, h1: f64, h2: f64, t: f64, er: f64) -> Coupled {
+    let a = coupled_stripline(w, s, 2.0 * h1 + t, t, er);
+    let b = coupled_stripline(w, s, 2.0 * h2 + t, t, er);
+    let par = |x: f64, y: f64| 2.0 * x * y / (x + y);
+    Coupled {
+        even: par(a.even, b.even),
+        odd: par(a.odd, b.odd),
+        eeff_even: er,
+        eeff_odd: er,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,4 +345,41 @@ mod tests {
         assert!(nearer < s, "nearer one plane is lower: {nearer} < {s}");
     }
 
+    /// The formula's own values (Python transcription, 2026-11-30).
+    #[test]
+    fn coupled_microstrip_modes() {
+        let c = coupled_microstrip(1.0, 1.0, 1.0, 0.0, 10.0);
+        near(c.even, 55.17869, 1e-5);
+        near(c.odd, 42.04994, 1e-5);
+        near(c.eeff_even, 7.271459, 1e-5);
+        near(c.eeff_odd, 5.984036, 1e-5);
+        let j = coupled_microstrip(150_000.0, 150_000.0, 210_400.0, 0.0, 4.4);
+        near(j.diff(), 131.0447, 1e-5);
+    }
+
+    /// Far apart, both modes are the single line's (within 0.5 %).
+    #[test]
+    fn far_apart_halves_are_single_lines() {
+        let c = coupled_microstrip(1.0, 20.0, 1.0, 0.0, 4.4);
+        let s = microstrip(1.0, 1.0, 0.0, 4.4).z0;
+        near(c.even, s, 5e-3);
+        near(c.odd, s, 5e-3);
+        let cs = coupled_stripline(1.0, 50.0, 1.0, 0.0, 1.0);
+        near(cs.even, 65.39887, 1e-5);
+        near(cs.odd, 65.39887, 1e-5);
+    }
+
+    #[test]
+    fn edge_coupled_stripline_modes() {
+        let c = coupled_stripline(0.2, 0.2, 1.0, 0.0, 4.0);
+        near(c.even, 94.63296, 1e-5);
+        near(c.odd, 57.15802, 1e-5);
+    }
+
+    #[test]
+    fn a_wider_gap_raises_the_differential_impedance() {
+        let a = coupled_microstrip(150_000.0, 100_000.0, 210_400.0, 35_000.0, 4.4).diff();
+        let b = coupled_microstrip(150_000.0, 200_000.0, 210_400.0, 35_000.0, 4.4).diff();
+        assert!(b > a, "{b} > {a}");
+    }
 }
