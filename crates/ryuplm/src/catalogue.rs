@@ -42,6 +42,9 @@ pub struct Manifest {
     /// The regulations it tracks (design 1028): manifest format 2 when
     /// any is declared.
     pub compliance: crate::regulation::Compliance,
+    /// The currency costs take when they name none (design 1028):
+    /// manifest format 2 when set.
+    pub cost: crate::cost::Settings,
 }
 
 impl Manifest {
@@ -53,13 +56,19 @@ impl Manifest {
             classes: BTreeMap::new(),
             document_storage: crate::document::Storage::Git,
             compliance: Default::default(),
+            cost: Default::default(),
         }
     }
 
     /// The format this manifest is written at: 2 when it declares
-    /// compliance (design 1028), else 1, byte for byte as before.
+    /// compliance or a currency (design 1028), else 1, byte for byte as
+    /// before.
     pub fn format(&self) -> u64 {
-        if self.compliance.is_empty() { 1 } else { 2 }
+        if self.compliance.is_empty() && self.cost.is_empty() {
+            1
+        } else {
+            2
+        }
     }
 
     pub fn to_json(&self) -> Value {
@@ -91,6 +100,9 @@ impl Manifest {
         }
         if !self.compliance.is_empty() {
             v["compliance"] = self.compliance.to_json();
+        }
+        if !self.cost.is_empty() {
+            v["cost"] = self.cost.to_json();
         }
         v
     }
@@ -176,9 +188,14 @@ impl Manifest {
             None => Default::default(),
             Some(c) => crate::regulation::Compliance::from_json(&c)?,
         };
+        let cost = match o.take_opt("cost") {
+            None => Default::default(),
+            Some(c) => crate::cost::Settings::from_json(&c)?,
+        };
         o.finish()?;
         Ok(Manifest {
             compliance,
+            cost,
             document_storage,
             project,
             forked_from,
@@ -275,6 +292,30 @@ pub(crate) mod tests {
         assert_eq!(
             Manifest::from_json(&bad).unwrap_err().details["pointer"],
             "/documents/storage"
+        );
+    }
+
+    #[test]
+    fn a_currency_needs_format_2_and_writes_it() {
+        let mut m = Manifest::new(pid(1), Unit::Mm);
+        assert_eq!(m.to_json()["format"], 1);
+        m.cost.currency = Some("EUR".into());
+        let v = m.to_json();
+        assert_eq!(
+            (v["format"].clone(), v["cost"].clone()),
+            (json!(2), json!({"currency": "EUR"}))
+        );
+        assert_eq!(Manifest::from_json(&v).unwrap(), m);
+        let mut bad = v.clone();
+        bad["cost"] = json!({"currency": "eur"});
+        assert_eq!(
+            Manifest::from_json(&bad).unwrap_err().details["pointer"],
+            "/cost/currency"
+        );
+        bad["cost"] = json!({"currency": "EUR", "rates": {}});
+        assert_eq!(
+            Manifest::from_json(&bad).unwrap_err().details["pointer"],
+            "/cost/rates"
         );
     }
 
