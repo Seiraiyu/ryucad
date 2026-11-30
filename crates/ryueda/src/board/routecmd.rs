@@ -533,7 +533,12 @@ pub fn route(
             grid: ROUTING_GRID_NM,
             via_search: VIA_SEARCH_NM,
             detour_factor: DETOUR_FACTOR,
-            strict,
+            mode: if strict {
+                ryu_route::route::Mode::Strict
+            } else {
+                ryu_route::route::Mode::Walkaround
+            },
+            caps: ryu_route::shove::Caps::DEFAULT,
         },
         &world,
         &world,

@@ -4,11 +4,36 @@
 //! points and judges the result with its own DRC.
 
 use ryu_board::geom::{Edge, Nm, Point};
-use ryu_copper::measure::{self, Verdict};
+use ryu_copper::measure::{self, Body, Verdict};
 
 use crate::leg::{Corners, Posture, leg};
+use crate::shove::{Caps, Pusher};
 use crate::walk::{Refusal, collisions, seg_len, walk};
-use crate::world::{Clearances, Obstacles};
+use crate::world::{Clearances, Item, Movable, Obstacles, Placing};
+
+/// How other nets' copper is met (design 1036).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Movable copper is pushed aside; fixed copper is walked round.
+    Shove,
+    /// Everything is walked round.
+    Walkaround,
+    /// Anything in the way refuses.
+    Strict,
+}
+
+/// A world's fixed items alone: what shove mode walks round.
+struct FixedOnly<'a, O>(&'a O);
+
+impl<K: Clone, O: Obstacles<K>> Obstacles<K> for FixedOnly<'_, O> {
+    fn near(&self, layer: usize, body: &Body, d: Nm) -> Vec<Item<K>> {
+        self.0
+            .near(layer, body, d)
+            .into_iter()
+            .filter(|i| i.fixed)
+            .collect()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum Step {
@@ -36,8 +61,9 @@ pub struct Ask {
     pub via_search: Nm,
     /// A run may be at most this many times its straight length.
     pub detour_factor: i64,
-    /// Any obstacle at all refuses; nothing is walked round.
-    pub strict: bool,
+    pub mode: Mode,
+    /// How much a shove may do.
+    pub caps: Caps,
 }
 
 /// A run of track on one layer: its steps from `start` as a file stores
@@ -49,13 +75,18 @@ pub struct Run {
     pub start: Point,
     pub ops: Vec<crate::corner::Op>,
     pub edges: Vec<Edge>,
+    /// Its corner points before any corner is rounded: what a shove
+    /// pushes with (an arc lies in the triangle of its tangents).
+    pub pts: Vec<Point>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Routed {
+pub struct Routed<K> {
     pub runs: Vec<Run>,
     /// Each via: where, and its span's first and last layers.
     pub vias: Vec<(Point, usize, usize)>,
+    /// Each object a shove moved: as the world has it, and now (ryueda 8.B).
+    pub shoved: Vec<(Movable<K>, Movable<K>)>,
 }
 
 struct Leg {
@@ -70,8 +101,7 @@ pub fn route<K: Clone + Ord>(
     ask: &Ask,
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
-) -> Result<Routed, Refusal<K>> {
-    let width = |l: usize| ask.width.get(l).copied().unwrap_or(ask.width[0]);
+) -> Result<Routed<K>, Refusal<K>> {
     let mut runs_pts: Vec<Leg> = Vec::new();
     let mut vias = Vec::new();
     let mut cur = Leg {
@@ -122,10 +152,55 @@ pub fn route<K: Clone + Ord>(
     add(&mut cur, ask.to, ask.posture);
     runs_pts.push(cur);
 
+    let runs = match ask.mode {
+        Mode::Shove => runs(ask, runs_pts, &FixedOnly(obstacles), clearances)?,
+        _ => runs(ask, runs_pts, obstacles, clearances)?,
+    };
+    let mut shoved = Vec::new();
+    if ask.mode == Mode::Shove {
+        let mut placed: Vec<Pusher> = runs
+            .iter()
+            .map(|r| Pusher {
+                net: ask.net,
+                layer: r.layer,
+                segs: r.pts.windows(2).map(|s| (s[0], s[1])).collect(),
+                half: (r.width + 1) / 2,
+                body: crate::world::stroke_body(&r.edges, r.width),
+                what: Placing::Track,
+            })
+            .collect();
+        for &(at, lo, hi) in &vias {
+            for l in lo..=hi {
+                placed.push(Pusher {
+                    net: ask.net,
+                    layer: l,
+                    segs: vec![(at, at)],
+                    half: (ask.via_diameter + 1) / 2,
+                    body: Body::stroke(at, at, ask.via_diameter),
+                    what: Placing::Via,
+                });
+            }
+        }
+        let mut trial = crate::trial::Trial::new(obstacles);
+        crate::shove::shove(placed, &mut trial, clearances, ask.caps)?;
+        shoved = trial.moved();
+    }
+    Ok(Routed { runs, vias, shoved })
+}
+
+/// Each leg's run: walked round what `view` holds (or refused at it in
+/// strict mode), smoothed, cornered.
+fn runs<K: Clone + Ord>(
+    ask: &Ask,
+    legs: Vec<Leg>,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+) -> Result<Vec<Run>, Refusal<K>> {
+    let width = |l: usize| ask.width.get(l).copied().unwrap_or(ask.width[0]);
     let mut runs = Vec::new();
-    for r in runs_pts {
+    for r in legs {
         let w = width(r.layer);
-        let pts = if ask.strict {
+        let pts = if ask.mode == Mode::Strict {
             for s in r.pts.windows(2) {
                 if let Some((it, _)) =
                     collisions(s[0], s[1], r.layer, ask.net, w, obstacles, clearances)
@@ -174,9 +249,10 @@ pub fn route<K: Clone + Ord>(
             start: pts[0],
             edges: crate::corner::edges(pts[0], &ops),
             ops,
+            pts,
         });
     }
-    Ok(Routed { runs, vias })
+    Ok(runs)
 }
 
 /// Whether every edge (arcs judged as their exact strokes) clears the
@@ -205,7 +281,7 @@ fn edges_clear<K: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Flat, Pads, pad};
+    use crate::testing::{Flat, Pads, Tracks, flat_track, pad};
     use ryu_board::geom::Point as P;
 
     fn ask(strict: bool, steps: Vec<Step>, to: P) -> Ask {
@@ -223,7 +299,12 @@ mod tests {
             grid: 50_000,
             via_search: 2_000_000,
             detour_factor: 3,
-            strict,
+            mode: if strict {
+                Mode::Strict
+            } else {
+                Mode::Walkaround
+            },
+            caps: Caps::DEFAULT,
         }
     }
 
@@ -247,6 +328,38 @@ mod tests {
             P::new(10_000_000, 5_000_000)
         );
         assert_eq!(r.runs[0].edges.first().unwrap().start(), P::new(0, 0));
+    }
+
+    #[test]
+    fn shove_mode_pushes_what_walkaround_cant_pass() {
+        // Another net's track runs past both ends of the route, 0.3 mm
+        // off: walkaround can't go round it, shove pushes it up.
+        let w = Tracks(vec![flat_track(1, 2, 300_000)], vec![]);
+        let mut a = ask(false, vec![], P::new(9_000_000, 0));
+        a.from = P::new(1_000_000, 0);
+        a.mode = Mode::Walkaround;
+        assert!(
+            matches!(
+                route(&a, &w, &Flat(150_000)),
+                Err(Refusal::Blocked { by: 1 })
+            ),
+            "{:?}",
+            route(&a, &w, &Flat(150_000))
+        );
+        a.mode = Mode::Shove;
+        let shoved = route(&a, &w, &Flat(150_000)).unwrap();
+        assert_eq!(
+            shoved.runs[0].edges.len(),
+            1,
+            "straight through: {:?}",
+            shoved.runs[0].edges
+        );
+        assert_eq!(shoved.shoved.len(), 1);
+        let (_, now) = &shoved.shoved[0];
+        let Movable::Track { pts, .. } = now else {
+            unreachable!()
+        };
+        assert!(pts.iter().all(|p| p.y >= 300_000), "pushed up: {pts:?}");
     }
 
     #[test]

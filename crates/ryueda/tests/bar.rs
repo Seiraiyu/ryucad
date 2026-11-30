@@ -1425,7 +1425,8 @@ fn the_router_alone_is_within_its_bar() {
         grid: ROUTING_GRID_NM,
         via_search: VIA_SEARCH_NM,
         detour_factor: DETOUR_FACTOR,
-        strict: false,
+        mode: ryu_route::route::Mode::Walkaround,
+        caps: ryu_route::shove::Caps::DEFAULT,
     };
     let mut worst = Duration::ZERO;
     for _ in 0..5 {
