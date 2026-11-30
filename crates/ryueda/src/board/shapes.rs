@@ -185,6 +185,9 @@ pub struct BoardShapes {
     /// How many copper layers the board has; 0 in shapes made by hand,
     /// read through [`BoardShapes::n`].
     pub copper_layers: usize,
+    /// The board's name, for messages (#1169); empty in shapes made by
+    /// hand.
+    pub name: String,
 }
 
 impl BoardShapes {
@@ -994,6 +997,7 @@ pub fn assemble(
     let board = b.id.to_string();
     let mut out = BoardShapes {
         copper_layers: n,
+        name: file.name.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();

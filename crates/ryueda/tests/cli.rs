@@ -2751,6 +2751,66 @@ fn standards_from_the_cli() {
     assert!(!p.direct.join("board/library/standards.json").exists());
 }
 
+/// #1196: a JSON-valued flag takes @FILE (here UTF-16 with its byte order
+/// mark, as Windows PowerShell 5.1's `>` writes it) and `-` (stdin), in
+/// process and through the daemon alike; only one flag of a command reads
+/// stdin, and a missing file is refused naming it.
+#[test]
+fn json_flags_take_a_file_and_stdin() {
+    let p = Pair::projects();
+    let patch = r#"{"shapes": "iec", "classes": {"ic": {"max_pins_per_unit": 100}}}"#;
+    let mut utf16 = vec![0xFF, 0xFE];
+    for u in patch.encode_utf16() {
+        utf16.extend(u.to_le_bytes());
+    }
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("board/patch.json"), &utf16).unwrap();
+    }
+    let set = p.ok(&["standards", "set", "@patch.json"]);
+    assert_eq!(set["standards"]["shapes"], "iec", "{set}");
+    assert_eq!(set["standards"]["classes"]["ic"]["max_pins_per_unit"], 100);
+    // Stdin, a space inside a value.
+    for top in [&p.direct, &p.daemon] {
+        let out = p
+            .command_in(top, "board", &["standards", "set", "-"])
+            .write_stdin(r#"{"shapes": "ansi"}"#)
+            .output()
+            .unwrap();
+        let (code, v) = parse(out, top);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["result"]["standards"]["shapes"], "ansi", "{v}");
+    }
+    // A missing file: a value parser's refusal is a usage error.
+    let e = p.fails(&["standards", "set", "@nope.json"], "usage", 2);
+    assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+    // Two flags of one command can't both read stdin.
+    for top in [&p.direct, &p.daemon] {
+        let out = p
+            .command_in(
+                top,
+                "board",
+                &["board", "edit", "x", "--outline", "-", "--stackup", "-"],
+            )
+            .write_stdin(r#"{"start": ["0", "0"], "edges": []}"#)
+            .output()
+            .unwrap();
+        let (code, v) = parse(out, top);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (1, Some("invalid_param")),
+            "{v}"
+        );
+        assert_eq!(v["error"]["details"]["flag"], "--stackup", "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("only one flag"),
+            "{v}"
+        );
+    }
+}
+
 /// A symbol's class: given, changed, taken off; a symbol with none stays
 /// format 1.
 #[test]
@@ -6944,8 +7004,22 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
             serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(m["allow_errors"], false, "{m}");
         assert_eq!(m["left_out"], json!([]), "{m}");
-        for f in ["copper-in1.g2", "copper-in2.g3"] {
-            assert!(dir.join(format!("{id}-{f}")).is_file(), "{f}");
+        // Files are named for the board, not its ID (#1169).
+        let names: Vec<&str> = m["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| n.starts_with("buck-")), "{names:?}");
+        for f in [
+            "copper-top.gtl",
+            "pth.drl",
+            "bom.csv",
+            "copper-in1.g2",
+            "copper-in2.g3",
+        ] {
+            assert!(dir.join(format!("buck-{f}")).is_file(), "{f}");
         }
         let empty: Vec<&Value> = m["files"]
             .as_array()
@@ -7258,14 +7332,8 @@ fn a_four_layer_board_exports_layer_by_layer() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert!(
-        names.contains(&format!("{id}-copper-in1.g2").as_str()),
-        "{names:?}"
-    );
-    assert!(
-        names.contains(&format!("{id}-copper-in2.g3").as_str()),
-        "{names:?}"
-    );
+    assert!(names.contains(&"breakout-copper-in1.g2"), "{names:?}");
+    assert!(names.contains(&"breakout-copper-in2.g3"), "{names:?}");
     assert!(names.len() >= 16, "{names:?}");
     for top in [&p.direct, &p.daemon] {
         let m: Value = serde_json::from_str(
@@ -7347,7 +7415,7 @@ fn parts_on_the_bottom_from_the_cli() {
         "{pad}"
     );
     p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
-    let text = fs::read_to_string(p.direct.join(format!("board/fabb/{id}-pos.csv"))).unwrap();
+    let text = fs::read_to_string(p.direct.join("board/fabb/breakout-pos.csv")).unwrap();
     let line = text
         .lines()
         .find(|l| l.starts_with(&format!("{r},")))

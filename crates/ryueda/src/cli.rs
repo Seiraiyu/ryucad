@@ -839,6 +839,7 @@ enum SymbolCmd {
         /// A JSON list of ops: {"op": "add", "pin": "1", "type": "passive",
         /// "at": ["0", "3.81 mm"], "side": "down"}, {"op": "add", "graphic":
         /// "rect", "start": [...], "end": [...]}, ...
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         /// The class of part it draws: resistor, capacitor, inductor,
@@ -855,6 +856,7 @@ enum SymbolCmd {
         /// A box's or op-amp's pins, as JSON: [{"number": "1", "name":
         /// "VDD", "type": "power_in"}, ...]; an op-amp's amplifier pins
         /// name their "unit" when there are several, its supplies none.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = pin_specs, default_value = "[]")]
         pins: PinSpecs,
         #[command(flatten)]
@@ -868,6 +870,7 @@ enum SymbolCmd {
         name: Option<String>,
         #[arg(long)]
         units: Option<u32>,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         /// The class of part it draws: resistor, capacitor, inductor,
@@ -919,6 +922,7 @@ enum FootprintCmd {
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         #[command(flatten)]
@@ -950,6 +954,7 @@ enum FootprintCmd {
         /// No flags.
         #[arg(long)]
         no_flags: bool,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         #[command(flatten)]
@@ -1041,6 +1046,7 @@ struct CompArgs {
     footprint: Vec<String>,
     /// The whole footprint list as JSON, with pin maps:
     /// [{"footprint": "sot23", "pins": {"1": ["3"]}}].
+    /// @FILE reads it from FILE, - from stdin.
     #[arg(long, conflicts_with = "footprint")]
     footprints: Option<String>,
 }
@@ -1055,12 +1061,16 @@ impl CompArgs {
             params.insert(k.clone(), Value::Null);
         }
         let footprints = match (&self.footprints, self.footprint.is_empty()) {
-            (Some(text), _) => Some(serde_json::from_str(text).map_err(|e| {
-                Error::new(
-                    Code::Usage,
-                    format!("--footprints isn't a list of {{footprint, pins}}: {e}"),
-                )
-            })?),
+            (Some(text), _) => {
+                let text = json_text(text)
+                    .map_err(|e| Error::new(Code::Usage, format!("--footprints: {e}")))?;
+                Some(serde_json::from_str(&text).map_err(|e| {
+                    Error::new(
+                        Code::Usage,
+                        format!("--footprints isn't a list of {{footprint, pins}}: {e}"),
+                    )
+                })?)
+            }
             (None, false) => Some(
                 self.footprint
                     .iter()
@@ -1172,6 +1182,7 @@ enum PdmCmd {
         /// text, integer, number, quantity (with "dim"), boolean, enum
         /// (with "values"); "required" (false) and "revising" (true) are
         /// optional.
+        /// NAME=@FILE and NAME=- read the JSON from FILE or stdin.
         #[arg(long = "property", value_name = "NAME=JSON", value_parser = declaration)]
         properties: Vec<(String, Value)>,
         /// Remove a custom property's declaration.
@@ -1179,6 +1190,7 @@ enum PdmCmd {
         remove: Vec<String>,
         /// Who must approve releases, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice","bob"],"parts":["*"]}]}'.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_object, conflicts_with = "no_approvals")]
         approvals: Option<Value>,
         /// Remove the approval rules.
@@ -1721,6 +1733,7 @@ enum BoardCmd {
         /// The outline as JSON: {start: [x, y], edges: [{type: line, to: [x, y]} |
         /// {type: arc, mid: [x, y], to: [x, y]}]}; integers are nanometres, strings
         /// lengths ("10 mm", or "10" in the project's unit).
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         outline: Option<String>,
         /// Copper layers (the preset's by default): N of the preset's copper
@@ -1742,9 +1755,11 @@ enum BoardCmd {
         #[arg(long)]
         name: Option<String>,
         /// The outline as JSON, as `board create --outline` takes it.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         outline: Option<String>,
         /// A JSON list of contours; [] clears them.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         cutouts: Option<String>,
         /// Copper layers: N of the preset's copper with equal FR-4 between,
@@ -1754,6 +1769,7 @@ enum BoardCmd {
         /// The stackup as JSON: {layers: [{kind: copper, thickness_nm} | {kind:
         /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?}]}, top to
         /// bottom; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         stackup: Option<String>,
         #[command(flatten)]
@@ -1834,6 +1850,7 @@ enum BoardCmd {
         /// a field's at and rotation in the part's frame, turned and mirrored with it;
         /// integers are nanometres (a rotation millidegrees), strings lengths
         /// (a rotation degrees): "90", not 90.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -1969,6 +1986,7 @@ enum BoardCmd {
         id: Option<String>,
         /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
         /// radius?, posture?, mode?, id?}; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2242,6 +2260,7 @@ enum TrackCmd {
         /// JSON: [{net, layer, width?, path: [[x, y] | "R1/1", ...] | {start, edges:
         /// [{type: line, to} | {type: arc, mid, to}]}, id?}]: a path with arcs is
         /// an object; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2262,6 +2281,7 @@ enum TrackCmd {
         /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
         /// edges: [{type: line, to} | {type: arc, mid, to}]}}, for points with a
         /// negative coordinate or arcs; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path"])]
         ops: Option<String>,
         /// Lock it: a shove never moves it.
@@ -2340,6 +2360,7 @@ enum ViaCmd {
         id: Option<String>,
         /// JSON: [{net, at, drill?, diameter?, from?, to?, id?}]; integers are
         /// nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2400,6 +2421,7 @@ enum HoleCmd {
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2452,6 +2474,7 @@ enum DrawingCmd {
         /// JSON: [{layer, type: line|rect|arc|circle|polygon|bezier|text, …,
         /// id?}] as a footprint's graphics; integers are nanometres, strings
         /// lengths; a text's rotation in degrees as "rotation".
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         ops: String,
         #[command(flatten)]
@@ -2461,6 +2484,7 @@ enum DrawingCmd {
     Edit {
         board: String,
         drawing: String,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         ops: String,
         #[command(flatten)]
@@ -2486,6 +2510,7 @@ enum KeepoutCmd {
     Add {
         board: String,
         /// JSON: {start: [x, y], edges: [{type: line, to} | {type: arc, mid, to}]}.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "rect")]
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
@@ -2497,6 +2522,7 @@ enum KeepoutCmd {
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..], id?}].
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["contour", "rect", "layers", "keeps", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2506,6 +2532,8 @@ enum KeepoutCmd {
     Edit {
         board: String,
         keepout: String,
+        /// The keepout's contour as JSON, as `keepout add --contour` takes it.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "rect")]
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
@@ -2548,6 +2576,7 @@ enum PourCmd {
         )]
         rect: Option<String>,
         /// JSON: {start: [x, y], edges: [{type: line, to} | {type: arc, mid, to}]}.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", group = "boundary")]
         contour: Option<String>,
         /// Higher pours fill first; a lower one clears them.
@@ -2573,6 +2602,7 @@ enum PourCmd {
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{net, layer, whole | rect | contour, priority?, clearance?, …, id?}].
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "whole", "rect", "contour", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2594,8 +2624,12 @@ enum PourCmd {
             group = "boundary"
         )]
         rect: Option<String>,
+        /// The pour's contour as JSON, as `pour add --contour` takes it.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", group = "boundary")]
         contour: Option<String>,
+        /// A JSON list of the pour's cutouts; [] clears them.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         cutouts: Option<String>,
         /// Higher pours fill first; a lower one clears them.
@@ -2736,11 +2770,70 @@ fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
     list.iter().map(|p| point_arg("--path", p)).collect()
 }
 
-/// JSON given on the command line, or `invalid_param` naming the flag.
+/// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
+/// or `invalid_param` naming the flag.
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
-    serde_json::from_str(text).map_err(|e| {
+    let text = json_text(text)
+        .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
+    serde_json::from_str(&text).map_err(|e| {
         Error::new(Code::InvalidParam, format!("{flag} isn't JSON: {e}")).with("flag", flag)
     })
+}
+
+/// Whether a flag of this command has read stdin (`-`): only one may.
+static STDIN_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A JSON-valued flag's text (#1196): `@FILE` reads FILE, relative to
+/// where ryueda runs (as ryucad's `--marks`); `-` reads stdin, for one
+/// flag a command; anything else is the text itself. So no shell's
+/// quoting matters: Windows PowerShell 5.1 drops a value's inner quotes
+/// and splits it at its spaces.
+fn json_text(given: &str) -> std::result::Result<String, String> {
+    let bytes = if given == "-" {
+        if STDIN_READ.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err("only one flag of a command can read stdin (-)".to_owned());
+        }
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut b)
+            .map_err(|e| format!("stdin: {e}"))?;
+        b
+    } else if let Some(path) = given.strip_prefix('@') {
+        std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
+    } else {
+        return Ok(given.to_owned());
+    };
+    decode(&bytes)
+}
+
+/// A file's or stdin's text: UTF-8, its byte order mark dropped, or
+/// UTF-16 with its byte order mark (Windows PowerShell 5.1's `>` and
+/// `Out-File` write UTF-16LE).
+fn decode(b: &[u8]) -> std::result::Result<String, String> {
+    fn utf16(b: &[u8], le: bool) -> std::result::Result<String, String> {
+        let (pairs, rest) = b.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err("UTF-16 text with an odd number of bytes".to_owned());
+        }
+        let units = pairs.iter().map(|&c| {
+            if le {
+                u16::from_le_bytes(c)
+            } else {
+                u16::from_be_bytes(c)
+            }
+        });
+        char::decode_utf16(units)
+            .collect::<std::result::Result<String, _>>()
+            .map_err(|e| format!("not UTF-16: {e}"))
+    }
+    match b {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => {
+            String::from_utf8(rest.to_vec()).map_err(|e| format!("not UTF-8: {e}"))
+        }
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        _ => String::from_utf8(b.to_vec())
+            .map_err(|e| format!("not UTF-8, nor UTF-16 with a byte order mark: {e}")),
+    }
 }
 
 /// `A,B` split once at the comma.
@@ -3009,6 +3102,8 @@ enum StandardsCmd {
     /// '{"shapes": "iec"}', '{"classes": {"ic": {"max_pins_per_unit": 100}}}';
     /// null puts a field back.
     Set {
+        /// The merge patch, as JSON.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(value_parser = json_value)]
         patch: Value,
         #[command(flatten)]
@@ -3311,6 +3406,7 @@ enum MergeCmd {
         #[arg(long, group = "how")]
         theirs: bool,
         /// A JSON value to put in place (text that isn't JSON is a string).
+        /// @FILE reads it from FILE, - from stdin (a string starting with @ is written as JSON, '"@x"').
         #[arg(long, group = "how", value_name = "JSON")]
         value: Option<String>,
         /// A planned repair's ID.
@@ -3348,14 +3444,14 @@ enum DaemonCmd {
 }
 
 fn json_value(s: &str) -> std::result::Result<Value, String> {
-    serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))
+    serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
 }
 
 #[derive(Clone)]
 struct PinSpecs(Vec<ryueda::template::PinSpec>);
 
 fn pin_specs(s: &str) -> std::result::Result<PinSpecs, String> {
-    serde_json::from_str(s)
+    serde_json::from_str(&json_text(s)?)
         .map(PinSpecs)
         .map_err(|e| format!("not a list of pins: {e}"))
 }
@@ -3365,22 +3461,22 @@ fn pin_specs(s: &str) -> std::result::Result<PinSpecs, String> {
 struct Ops(Vec<Value>);
 
 fn ops(s: &str) -> core::result::Result<Ops, String> {
-    match serde_json::from_str::<Value>(s) {
+    match serde_json::from_str::<Value>(&json_text(s)?) {
         Ok(Value::Array(list)) => Ok(Ops(list)),
         Ok(_) => Err("ops are a JSON list".into()),
         Err(e) => Err(format!("ops aren't JSON: {e}")),
     }
 }
 
-/// `NAME=JSON`, the JSON parsed.
+/// `NAME=JSON`, the JSON parsed; `NAME=@FILE` and `NAME=-` read it.
 fn declaration(s: &str) -> core::result::Result<(String, Value), String> {
     let (k, v) = pair(s)?;
-    let v = serde_json::from_str(&v).map_err(|e| format!("not JSON: {e}"))?;
+    let v = serde_json::from_str(&json_text(&v)?).map_err(|e| format!("not JSON: {e}"))?;
     Ok((k, v))
 }
 
 fn json_object(s: &str) -> core::result::Result<Value, String> {
-    match serde_json::from_str::<Value>(s) {
+    match serde_json::from_str::<Value>(&json_text(s)?) {
         Ok(v @ Value::Object(_)) => Ok(v),
         _ => Err("expected a JSON object".to_owned()),
     }
@@ -5336,9 +5432,23 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 (_, _, Some(_)) => "value",
                 _ => "repair",
             };
-            let value = value
-                .as_ref()
-                .map(|v| serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.clone())));
+            let value = match value.as_deref() {
+                None => None,
+                Some(v) => {
+                    let read = v == "-" || v.starts_with('@');
+                    let t = json_text(v).map_err(|e| {
+                        Error::new(Code::InvalidParam, format!("--value: {e}"))
+                            .with("flag", "--value")
+                    })?;
+                    // A file's last line ending isn't part of a string value.
+                    let t = if read {
+                        t.trim_end_matches(['\r', '\n']).to_owned()
+                    } else {
+                        t
+                    };
+                    Some(serde_json::from_str(&t).unwrap_or(Value::String(t)))
+                }
+            };
             let scope = ryueda::validate::scope(&conflicts[0]);
             Request::MergeResolve {
                 resolutions: conflicts
@@ -6006,6 +6116,93 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// #1196: a file's text is UTF-8 (its byte order mark dropped) or
+    /// UTF-16 with its byte order mark, as Windows PowerShell 5.1's `>`
+    /// writes it; anything else is refused.
+    #[test]
+    fn a_json_flags_file_is_utf8_or_utf16_with_a_bom() {
+        let text = r#"{"name": "Main board"}"#;
+        assert_eq!(decode(text.as_bytes()).unwrap(), text);
+        let mut bom8 = vec![0xEF, 0xBB, 0xBF];
+        bom8.extend(text.as_bytes());
+        assert_eq!(decode(&bom8).unwrap(), text);
+        let mut le = vec![0xFF, 0xFE];
+        let mut be = vec![0xFE, 0xFF];
+        for u in text.encode_utf16() {
+            le.extend(u.to_le_bytes());
+            be.extend(u.to_be_bytes());
+        }
+        assert_eq!(decode(&le).unwrap(), text);
+        assert_eq!(decode(&be).unwrap(), text);
+        assert!(decode(&[0xFF, 0xFE, 0x41]).unwrap_err().contains("odd"));
+        assert!(decode(&[0xC3, 0x28]).unwrap_err().contains("UTF-8"));
+    }
+
+    /// #1196: `@FILE` reads FILE, other text is itself; a missing file is
+    /// refused with its path.
+    #[test]
+    fn a_json_flags_text_is_itself_or_a_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ops.json");
+        std::fs::write(&f, "[{\"op\": \"add\"}]\n").unwrap();
+        assert_eq!(json_text("[1, 2]").unwrap(), "[1, 2]");
+        assert_eq!(
+            json_text(&format!("@{}", f.display())).unwrap(),
+            "[{\"op\": \"add\"}]\n"
+        );
+        let missing = dir.path().join("nope.json");
+        let e = json_text(&format!("@{}", missing.display())).unwrap_err();
+        assert!(e.contains("nope.json"), "{e}");
+    }
+
+    /// #1196: every JSON-valued flag's help names `@FILE` and `-`.
+    #[test]
+    fn every_json_flags_help_names_a_file_and_stdin() {
+        const LONGS: [&str; 8] = [
+            "ops",
+            "pins",
+            "footprints",
+            "outline",
+            "cutouts",
+            "stackup",
+            "contour",
+            "approvals",
+        ];
+        fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
+            for a in c.get_arguments() {
+                let id = a.get_id().as_str();
+                // `import kicad --footprints` is a folder, not JSON.
+                let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
+                    && !path.ends_with(" import kicad"))
+                    || (path.ends_with(" pdm configure") && id == "properties")
+                    || (path.ends_with(" standards set") && id == "patch")
+                    || (path.ends_with(" merge resolve") && id == "value");
+                if json {
+                    *seen += 1;
+                    let help = a.get_help().map(ToString::to_string).unwrap_or_default();
+                    if !(help.contains("@FILE") && help.contains("stdin")) {
+                        bad.push(format!("{path} {id}"));
+                    }
+                }
+            }
+            for s in c.get_subcommands() {
+                walk(s, &format!("{path} {}", s.get_name()), bad, seen);
+            }
+        }
+        let (bad, seen) = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let (mut bad, mut seen) = (Vec::new(), 0);
+                walk(&Cli::command(), "ryueda", &mut bad, &mut seen);
+                (bad, seen)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(seen >= 20, "only {seen} JSON flags found");
         assert!(bad.is_empty(), "{bad:#?}");
     }
 }
