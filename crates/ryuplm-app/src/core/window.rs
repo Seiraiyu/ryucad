@@ -121,8 +121,43 @@ pub fn counts_from(v: &Value) -> BTreeMap<String, usize> {
     for s in STATES {
         out.entry(format!("count:state:{s}")).or_insert(0);
     }
+    for (reg, by) in c["compliance"].as_object().into_iter().flatten() {
+        for (status, k) in by.as_object().into_iter().flatten() {
+            out.insert(format!("count:compliance:{reg}:{status}"), n(k));
+        }
+    }
     out.insert("count:faults:errors".to_owned(), n(&c["errors"]));
     out.insert("count:faults:warnings".to_owned(), n(&c["warnings"]));
+    out
+}
+
+/// The regulations the counts name, in key order.
+pub fn regulations(c: &BTreeMap<String, usize>) -> Vec<String> {
+    let mut out: Vec<String> = c
+        .keys()
+        .filter_map(|k| k.strip_prefix("count:compliance:"))
+        .filter_map(|k| k.split_once(':').map(|(r, _)| r.to_owned()))
+        .collect();
+    out.dedup();
+    out
+}
+
+/// Regulation `reg`'s statuses and counts, worst first.
+pub fn statuses(c: &BTreeMap<String, usize>, reg: &str) -> Vec<(String, usize)> {
+    const ORDER: [&str; 6] = [
+        "not_compliant",
+        "unknown",
+        "contains",
+        "exempt",
+        "compliant",
+        "not_applicable",
+    ];
+    let prefix = format!("count:compliance:{reg}:");
+    let mut out: Vec<(String, usize)> = c
+        .iter()
+        .filter_map(|(k, n)| k.strip_prefix(&prefix).map(|s| (s.to_owned(), *n)))
+        .collect();
+    out.sort_by_key(|(s, _)| ORDER.iter().position(|o| o == s).unwrap_or(ORDER.len()));
     out
 }
 
@@ -1162,6 +1197,21 @@ mod tests {
             (c["count:faults:errors"], c["count:faults:warnings"]),
             (1, 2)
         );
+    }
+
+    #[test]
+    fn compliance_counts_are_read_per_regulation_and_status() {
+        let c = counts_from(&json!({"counts": {"all": 5,
+            "compliance": {"rohs": {"compliant": 3, "unknown": 2}, "reach": {"not_applicable": 5}}}}));
+        assert_eq!(c["count:compliance:rohs:compliant"], 3);
+        assert_eq!(c["count:compliance:rohs:unknown"], 2);
+        assert_eq!(regulations(&c), ["reach", "rohs"]);
+        assert_eq!(
+            statuses(&c, "rohs"),
+            [("unknown".to_owned(), 2), ("compliant".to_owned(), 3)],
+            "worst first"
+        );
+        assert!(regulations(&counts_from(&json!({"counts": {"all": 0}}))).is_empty());
     }
 
     #[test]
