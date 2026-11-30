@@ -366,6 +366,16 @@ pub fn show(
         )
         .with("regulation", k));
     }
+    if cat.manifest.compliance.regulations.is_empty() {
+        // Nothing to roll up: no walk of every item (the window asks this
+        // whenever an item opens, regulations or not).
+        let item = &cat.items[&id];
+        return Ok(
+            json!({"schema": crate::OUTPUT_SCHEMA, "item": id, "number": item.number,
+            "as_of": day.as_str(), "regulations": [], "rev": rev.unwrap_or("working"),
+            "findings": []}),
+        );
+    }
     let mut reps = crate::bom::disk(session, within);
     let others = crate::numbers::others(session.root(), &crate::check::elsewhere(within));
     let world = crate::rollup::World::load(&cat, &others);
@@ -781,6 +791,29 @@ pub(crate) mod tests {
         let v = ask(&root, Request::ItemShow { item: "A-1".into() }).unwrap();
         assert!(v["item"].get("compliance").is_none(), "{v}");
         assert_eq!(v["item"]["format"], json!(null), "shown without its header");
+    }
+
+    #[test]
+    fn show_without_regulations_answers_none() {
+        let (_d, root) = catalogue();
+        crate::server::tests::create(&root, "A-1");
+        let v = ask(
+            &root,
+            Request::ComplianceShow {
+                item: "A-1".into(),
+                regulation: None,
+                rev: None,
+                as_of: Some("2026-06-15".into()),
+                within: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(v["regulations"], json!([]));
+        assert_eq!(
+            (v["number"].as_str(), v["as_of"].as_str()),
+            (Some("A-1"), Some("2026-06-15"))
+        );
+        assert_eq!(v["findings"], json!([]));
     }
 
     #[test]

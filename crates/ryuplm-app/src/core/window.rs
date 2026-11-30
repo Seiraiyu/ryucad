@@ -91,7 +91,7 @@ impl<T> Got<T> {
 pub fn keys_of(tile: &str) -> &'static [&'static str] {
     match tile {
         "navigator" => &["info", "imports", "counts"],
-        "item" => &["card", "settings", "reps"],
+        "item" => &["card", "settings", "reps", "compliance", "bom"],
         "bom" => &["bom"],
         "where_used" => &["used"],
         "findings" => &["check"],
@@ -129,6 +129,11 @@ pub fn counts_from(v: &Value) -> BTreeMap<String, usize> {
     out.insert("count:faults:errors".to_owned(), n(&c["errors"]));
     out.insert("count:faults:warnings".to_owned(), n(&c["warnings"]));
     out
+}
+
+/// `compliance.show`'s params for item `id` at `day`.
+pub fn compliance_params(id: &str, day: &str) -> Value {
+    json!({"item": id, "as_of": day})
 }
 
 /// The regulations the counts name, in key order.
@@ -253,6 +258,8 @@ pub struct Window {
     /// The day `check` and `compliance.show` judge evidence at.
     pub today: Today,
     pub card: Got<Card>,
+    /// The open item's compliance at [`Window::today`].
+    pub compliance: Got<crate::core::compliance::Standing>,
     settings: Option<Value>,
     reps: Option<Value>,
     pub bom: Got<Vec<BomLine>>,
@@ -336,6 +343,7 @@ impl Window {
             item: None,
             today: Today::new(ryuplm::day::today().as_str()),
             card: Got::default(),
+            compliance: Got::default(),
             settings: None,
             reps: None,
             bom: Got::default(),
@@ -398,7 +406,7 @@ impl Window {
 
     /// Asks every shown tile's readers again, and the opened BOM rows.
     fn refresh(&mut self) {
-        let keys: Vec<&'static str> = self
+        let keys: BTreeSet<&'static str> = self
             .shown
             .iter()
             .flat_map(|t| keys_of(t).iter().copied())
@@ -509,6 +517,13 @@ impl Window {
             "card" => of("item.show", item()?),
             "bom" => of("bom.get", item()?),
             "used" => of("bom.where_used", item()?),
+            "compliance" => {
+                let id = item()?;
+                (
+                    req("compliance.show", compliance_params(&id, &self.today.day)),
+                    Some(id),
+                )
+            }
             "releases" => match (self.releases_all, item()) {
                 (false, Some(id)) => of("release.list", id),
                 _ => (req("release.list", json!({})), None),
@@ -552,15 +567,17 @@ impl Window {
         }
         self.item = id;
         self.card.clear();
+        self.compliance.clear();
         self.bom.clear();
         self.used.clear();
         self.children.clear();
         self.doc_cards.clear();
-        let keys: Vec<&'static str> = ["item", "bom", "where_used", "releases"]
+        // A set: the Item tile and the BOM tab both read `bom`, asked once.
+        let keys: BTreeSet<&'static str> = ["item", "bom", "where_used", "releases"]
             .into_iter()
             .filter(|t| self.shown.contains(t))
             .flat_map(|t| keys_of(t).iter().copied())
-            .filter(|k| matches!(*k, "card" | "bom" | "used" | "releases"))
+            .filter(|k| matches!(*k, "card" | "bom" | "used" | "releases" | "compliance"))
             .collect();
         for k in keys {
             self.want(k);
@@ -865,6 +882,9 @@ impl Window {
             }
             "bom" => self.bom.set(a.map(|v| lists::bom(&v))),
             "used" => self.used.set(a.map(|v| lists::where_used(&v))),
+            "compliance" => self
+                .compliance
+                .set(a.map(|v| crate::core::compliance::read(&v))),
             "check" => {
                 // A check asked again meanwhile is still to come.
                 self.checking = self.readers.again("check");
@@ -1282,8 +1302,30 @@ mod tests {
     }
 
     #[test]
+    fn the_item_tile_reads_compliance_and_costs() {
+        assert_eq!(
+            keys_of("item"),
+            ["card", "settings", "reps", "compliance", "bom"]
+        );
+        assert!(
+            Request::from_rpc(
+                "compliance.show",
+                Some(compliance_params("k3v9q2m8x4c1p", "2026-06-15"))
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            compliance_params("k3v9q2m8x4c1p", "2026-06-15"),
+            json!({"item": "k3v9q2m8x4c1p", "as_of": "2026-06-15"})
+        );
+    }
+
+    #[test]
     fn a_tile_names_its_readers() {
-        assert_eq!(keys_of("item"), ["card", "settings", "reps"]);
+        assert_eq!(
+            keys_of("item"),
+            ["card", "settings", "reps", "compliance", "bom"]
+        );
         assert_eq!(keys_of("changes"), ["diff", "bom_diff"]);
         assert_eq!(keys_of("findings"), ["check"]);
         assert!(keys_of("items").is_empty(), "the list asks for itself");
