@@ -183,6 +183,23 @@ impl<T: Topics> Hub<T> {
         self.subscribers.iter().any(|s| s.topics.contains(&topic))
     }
 
+    /// The topics `participant`'s open subscriptions take, in
+    /// [`Topics::ALL`]'s order: empty while it has none. `daemon.status`
+    /// says it, so a client can wait until a watcher's subscription is
+    /// registered rather than only its participant (#1225).
+    pub fn topics_of(&self, participant: &str) -> Vec<T> {
+        let open: Vec<&Arc<Subscriber<T>>> = self
+            .subscribers
+            .iter()
+            .filter(|s| !s.is_closed() && s.participant == participant)
+            .collect();
+        T::ALL
+            .iter()
+            .filter(|t| open.iter().any(|s| s.topics.contains(t)))
+            .copied()
+            .collect()
+    }
+
     /// Whether anyone is subscribed.
     pub fn is_watched(&mut self) -> bool {
         self.subscribers.retain(|s| !s.is_closed());

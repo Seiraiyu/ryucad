@@ -214,6 +214,8 @@ fn watchers_hear_of_release_states() {
             "watch",
             "--topic",
             "pdm",
+            "--count",
+            "2",
             "--timeout",
             "20",
         ],
@@ -222,37 +224,51 @@ fn watchers_hear_of_release_states() {
         let mut watch = watch;
         watch.output().unwrap()
     });
-    let attached = || {
-        let v = ok(&lib, &run, true, &["participants"]);
-        v["participants"]
-            .as_array()
-            .is_some_and(|l| l.iter().any(|x| x["name"] == "watcher"))
+    // Wait until the watcher's `pdm` subscription is registered, not
+    // only its participant (#1225): `daemon status` says what each
+    // participant watches, and nothing a request does before then is
+    // news to it. `busy` (a request holds the session) says nothing.
+    let subscribed = || {
+        let v = ok(&lib, &run, true, &["daemon", "status"]);
+        v["participants"].as_array().is_some_and(|l| {
+            l.iter().any(|x| {
+                x["name"] == "watcher"
+                    && x["watching"]
+                        .as_array()
+                        .is_some_and(|t| t.iter().any(|t| t == "pdm"))
+            })
+        })
     };
-    for _ in 0..200 {
-        if attached() {
-            break;
-        }
+    let since = std::time::Instant::now();
+    while !subscribed() {
+        assert!(
+            !waiting.is_finished(),
+            "the watch ended before it subscribed"
+        );
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(15),
+            "the watcher never subscribed to pdm"
+        );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    // Nothing says when the watcher has subscribed: propose and undo
-    // until it has heard one change.
-    let mut proposed = false;
-    while !waiting.is_finished() {
-        let args: &[&str] = match proposed {
-            false => &["release", "propose", "r_4k7"],
-            true => &["undo"],
-        };
-        ok(&lib, &run, true, args);
-        proposed = !proposed;
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    // Subscribed: one proposal is news, and its undo is more. Each is
+    // told when its request is answered, from the files the daemon just
+    // wrote or removed, whatever file events say of them (#1225).
+    ok(&lib, &run, true, &["release", "propose", "r_4k7"]);
+    ok(&lib, &run, true, &["undo"]);
     let out = waiting.join().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let note = &v["result"]["notifications"][0];
-    assert_eq!(note["method"], "pdm.changed", "{v}");
-    let part = &note["params"]["parts"][0];
-    assert_eq!(part["part"], "r_4k7", "{v}");
-    assert_eq!(part["state"]["state"], "in_work", "{v}");
+    assert_eq!(v["result"]["timed_out"], false, "{v}");
+    // The proposal, then its undo: in work throughout, proposed only
+    // between.
+    for (i, proposed) in [(0, true), (1, false)] {
+        let note = &v["result"]["notifications"][i];
+        assert_eq!(note["method"], "pdm.changed", "{v}");
+        let part = &note["params"]["parts"][0];
+        assert_eq!(part["part"], "r_4k7", "{v}");
+        assert_eq!(part["state"]["state"], "in_work", "{v}");
+        assert_eq!(part["state"]["proposed"].is_object(), proposed, "{v}");
+    }
     ok(&lib, &run, true, &["daemon", "stop"]);
 }
 
