@@ -234,6 +234,7 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
         .map(|v| ryu_app::people::strings(&v["classes"]))
         .unwrap_or_default();
     let mut chosen = None;
+    let mut eco_chosen: Option<Option<String>> = None;
     egui::ScrollArea::vertical()
         .id_salt("navigator")
         .show(ui, |ui| {
@@ -291,6 +292,25 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
                 let t = format!("{} ({} items)", i.name, i.items);
                 pick(ui, on, t, &|g| g.source = (!on).then(|| i.name.clone()));
             }
+            let groups = w
+                .ecos
+                .value
+                .as_deref()
+                .map(crate::core::ecos::group_counts)
+                .unwrap_or_default();
+            // Drawn only when the catalogue has an ECO.
+            if groups.iter().any(|g| g.2 > 0) {
+                ui.strong("ECOs");
+                for (k, title, n) in groups {
+                    let on = w.eco_group.as_deref() == Some(k);
+                    if ui
+                        .selectable_label(on, format!("{title} ECOs ({n})"))
+                        .clicked()
+                    {
+                        eco_chosen = Some((!on).then(|| k.to_owned()));
+                    }
+                }
+            }
             let regs = crate::core::window::regulations(&w.counts);
             if !regs.is_empty() {
                 ui.strong("Compliance");
@@ -323,6 +343,10 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
         });
     if let Some(g) = chosen {
         w.set_filter(g);
+    }
+    if let Some(g) = eco_chosen {
+        w.eco_group = g;
+        w.open_tab = Some("ecos".to_owned());
     }
 }
 
