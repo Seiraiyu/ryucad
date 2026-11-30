@@ -302,7 +302,18 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                         paint_status(ui, rect, &status);
-                        pick(ui, on, t, &|g| g.compliance = (!on).then(|| key.clone()));
+                        let r = ui.selectable_label(on, t);
+                        // Named with its regulation: two regulations can
+                        // share a status and a count.
+                        let name = format!("{reg} {} ({n})", status.replace('_', " "));
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, on, &name)
+                        });
+                        if r.clicked() {
+                            let mut g = f.clone();
+                            g.compliance = (!on).then(|| key.clone());
+                            chosen = Some(g);
+                        }
                     });
                 }
             }

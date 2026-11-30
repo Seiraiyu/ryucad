@@ -1040,6 +1040,25 @@ fn costs_with(
     (f, reps)
 }
 
+/// [`compliance`]'s catalogue with [`costs`]' currency and recorded
+/// costs: both are [`structure`] of the same seed, so the item IDs agree.
+/// What the window's tests and snapshots draw.
+pub fn compliance_costs(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::reps::Fixed) {
+    let (mut f, reps) = compliance(seed, n);
+    let (priced, _) = costs(seed, n);
+    let mut m = Manifest::read(&f[MANIFEST]).expect("the seeded manifest");
+    m.cost.currency = Some("USD".into());
+    f.insert(MANIFEST.to_owned(), m.to_text().into_bytes());
+    let cat = crate::load::Catalogue::load(&f).expect("the seeded catalogue reads");
+    let costed = crate::load::Catalogue::load(&priced).expect("the priced catalogue reads");
+    for (id, item) in &cat.items {
+        let mut item = item.clone();
+        item.cost = costed.items.get(id).and_then(|i| i.cost.clone());
+        f.insert(crate::ids::item_path(id), item.to_text().into_bytes());
+    }
+    (f, reps)
+}
+
 /// A ten-level tree of 10,010 own lines (the bar's): root `T-0` with ten
 /// lines to level 1; levels 1 to 8 hold 125 items each, item j of a
 /// level with ten lines to items `(10 j + t) % 125` of the next; level 9

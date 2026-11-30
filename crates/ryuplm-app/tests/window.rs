@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{agent, catalogue, cli, daemon, gpu, one_at_a_time};
+use common::{agent, catalogue, cli, daemon, gpu, one_at_a_time, priced};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -554,4 +554,143 @@ fn a_bom_that_loops_opens_without_end() {
     }
     let c_title = bom(&h).unwrap()[0].title();
     assert!(h.query_by_label(&format!("Lines of {c_title}")).is_none());
+}
+
+#[test]
+fn the_compliance_navigator_filters_items() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("navigator-compliance", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    h.state_mut().opened_mut().unwrap().set_today("2026-06-15");
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| !ryuplm_app::core::window::regulations(&w.counts).is_empty())
+    });
+    h.step();
+    let n = {
+        let w = h.state().opened().unwrap();
+        ryuplm_app::core::window::statuses(&w.counts, "rohs")
+            .into_iter()
+            .find(|(s, _)| s == "unknown")
+            .expect("the seed leaves some rohs unknown")
+            .1
+    };
+    h.get_by_label(&format!("rohs unknown ({n})")).click();
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| {
+            w.rows.filter.compliance.as_deref() == Some("rohs:unknown")
+                && w.rows.current()
+                && w.rows.total == Some(n)
+        })
+    });
+    // The list's filter reached the daemon's view, as every filter does.
+    let me = h.state().opened().unwrap().me().to_owned();
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.step();
+        let p = agent(&root, "participant.list", json!({}));
+        if p["participants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["id"] == me.as_str() && p["list"]["compliance"] == "rohs:unknown")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the view never carried the filter: {p}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_compliance_finding_s_show_selects_its_item() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("finding-compliance", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    h.state_mut().opened_mut().unwrap().set_today("2026-06-15");
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "findings");
+    let ours = |f: &ryuplm_app::core::lists::Finding| {
+        f.code.starts_with("compliance_") && f.reference().is_some()
+    };
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.findings.value.as_ref())
+            .is_some_and(|f| f.iter().any(ours))
+    });
+    h.step();
+    let findings = h.state().opened().unwrap().findings.value.clone().unwrap();
+    // Every finding has its Show, enabled or not: the k-th is this one's.
+    let k = findings.iter().position(ours).unwrap();
+    let want = findings[k].reference().unwrap();
+    // Far down the list (the seed's other findings sort first): scrolled
+    // to, then clicked.
+    h.query_all_by_label("Show").nth(k).unwrap().scroll_to_me();
+    for _ in 0..4 {
+        h.step();
+    }
+    h.query_all_by_label("Show").nth(k).unwrap().click();
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| w.selection == [want.clone()])
+    });
+}
+
+#[test]
+fn the_bom_tab_sums_its_costs() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = priced("bom-costs", 200);
+    let mut h = window(&root);
+    loaded(&mut h, 200);
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "bom");
+    // An item whose BOM is priced, as an agent finds it.
+    let rows = agent(&root, "item.list", json!({"limit": 200}));
+    let parent = rows["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .find(|id| {
+            agent(
+                &root,
+                "bom.get",
+                json!({"item": id, "cost": true, "rolled": true}),
+            )["sum"]["currencies"]
+                .as_object()
+                .is_some_and(|c| !c.is_empty())
+        })
+        .expect("some item's BOM is priced");
+    h.state_mut().opened_mut().unwrap().open_item(Some(parent));
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.bom_sum.as_ref())
+            .is_some_and(|s| s.priced())
+    });
+    h.step();
+    h.step();
+    let cur = h
+        .state()
+        .opened()
+        .unwrap()
+        .bom_sum
+        .as_ref()
+        .unwrap()
+        .currencies[0]
+        .0
+        .clone();
+    h.get_by_label(&format!("Sum {cur}"));
 }
