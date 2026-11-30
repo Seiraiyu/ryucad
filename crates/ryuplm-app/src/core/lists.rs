@@ -72,6 +72,10 @@ pub struct Card {
     pub documents: Vec<String>,
     pub faults: Vec<Finding>,
     pub revision: Option<String>,
+    /// The recorded cost on one line (design 1028), as textconv gives it.
+    pub cost: Option<String>,
+    /// Its unit cost: `0.125 USD`.
+    pub unit_cost: Option<String>,
 }
 
 impl Card {
@@ -144,6 +148,10 @@ impl Card {
                 .filter_map(Finding::read)
                 .collect(),
             revision: text(&v["revision"]),
+            cost: ryuplm::cost::Cost::from_json(&i["cost"], "/cost")
+                .ok()
+                .map(|c| c.line()),
+            unit_cost: crate::core::rows::unit_cost(&v["unit_cost"]),
         })
     }
 
@@ -577,6 +585,21 @@ mod tests {
                 "source": {"erp": {"key": "42", "digest": "ab"}}},
             "faults": [{"code": "item_link_unresolved", "severity": "warning", "message": "not found",
                         "details": {"item": "k3v9q2m8x4c1p"}}]})
+    }
+
+    #[test]
+    fn a_card_says_its_cost() {
+        let v = json!({"item": {"id": "0000000000001", "number": "A-1",
+            "cost": {"amount": "12.50", "currency": "USD", "per": "100", "as_of": "2026-11-01", "source": "Quote Q-2291"}},
+            "unit_cost": {"amount": "0.125", "currency": "USD"}, "state": {"state": "in_work"}});
+        let c = Card::read(&v).unwrap();
+        assert_eq!(
+            c.cost.as_deref(),
+            Some("12.50 USD per 100 (2026-11-01, Quote Q-2291)")
+        );
+        assert_eq!(c.unit_cost.as_deref(), Some("0.125 USD"));
+        let bare = Card::read(&json!({"item": {"id": "0000000000002", "number": "A-2"}})).unwrap();
+        assert_eq!((bare.cost, bare.unit_cost), (None, None));
     }
 
     #[test]
