@@ -268,6 +268,34 @@ pub fn node_text(b: &Id, n: &Node) -> String {
     }
 }
 
+/// What a pin or an instance's port connects to, named as people read it
+/// (#1218): a net of the block by its name (`SDA`), `rail GND`, `port
+/// SDA`, `nc`; an ID where the object doesn't read.
+pub fn node_name(p: &Project, block: &Id, n: &Node) -> String {
+    let b = p.conn.blocks.get(block);
+    match n {
+        Node::Nc => "nc".into(),
+        Node::Net(id) => b
+            .and_then(|b| b.nets.get(id))
+            .and_then(|n| n.item.as_ref().ok())
+            .map_or_else(|| id.to_string(), |n| n.name.clone()),
+        Node::Rail(id) => format!(
+            "rail {}",
+            p.conn
+                .rails
+                .get(id)
+                .and_then(|r| r.item.as_ref().ok())
+                .map_or_else(|| id.to_string(), |r| r.name.clone())
+        ),
+        Node::Port(id) => format!(
+            "port {}",
+            b.and_then(|b| b.block.item.as_ref().ok())
+                .and_then(|x| x.ports.get(id))
+                .map_or_else(|| id.to_string(), |x| x.name.clone())
+        ),
+    }
+}
+
 /// An ID for a new object: the one asked for, if free, or a random one.
 pub fn new_id(asked: Option<&str>, what: &str, taken: impl Fn(&str) -> bool) -> Result<Id> {
     match asked {

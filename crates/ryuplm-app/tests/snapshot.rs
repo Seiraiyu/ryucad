@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{catalogue, daemon, gpu, one_at_a_time, priced};
+use common::{catalogue, daemon, ecos, gpu, one_at_a_time, priced};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -142,6 +142,51 @@ fn the_window_with_compliance_and_costs_looks_as_it_did() {
     }
 }
 
+/// [`loaded`] with the ECOs tab in front and the first ECO open, settled.
+fn with_an_eco(root: &Path, dark: bool) -> Harness<'static, App> {
+    let mut h = loaded(root, dark, None);
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "ecos");
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+        let w = h.state_mut().opened_mut().unwrap();
+        if w.eco.is_none()
+            && let Some(first) = w.ecos.value.as_ref().and_then(|e| e.first()).cloned()
+        {
+            w.open_eco(Some(first.id));
+        }
+        let w = h.state().opened().unwrap();
+        if w.eco_card.value.is_some()
+            && w.impact.value.is_some()
+            && w.coverage.value.is_some()
+            && w.idle()
+        {
+            break;
+        }
+        assert!(Instant::now() < end, "the ECO never settled");
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+#[test]
+fn the_window_with_ecos_looks_as_it_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = ecos("snapshot-ecos", 60, 12);
+    for (dark, name) in [(false, "ecos-light"), (true, "ecos-dark")] {
+        let mut h = with_an_eco(&root, dark);
+        let img = h.render().unwrap();
+        looks_as_it_did(&img, name);
+    }
+}
+
 #[test]
 fn every_control_is_named() {
     let _one = one_at_a_time();
@@ -162,6 +207,8 @@ fn every_control_is_named() {
         "Imports",
         "Documents",
         "Activity",
+        "ECOs",
+        "ECO",
         "Edit",
         "View",
         "Tools",
@@ -179,6 +226,11 @@ fn every_control_is_named() {
     let root = priced("names-compliance", 60);
     let h = loaded(&root, false, Some("2026-06-15"));
     assert_eq!(unnamed(&h), 0, "unnamed buttons with compliance");
+    // And with ECOs: the tab, the Navigator's groups, the ECO tile's
+    // Shows, Opens and Copies.
+    let root = ecos("names-ecos", 60, 12);
+    let h = with_an_eco(&root, false);
+    assert_eq!(unnamed(&h), 0, "unnamed buttons with ECOs");
 }
 
 fn unnamed(h: &Harness<'static, App>) -> usize {

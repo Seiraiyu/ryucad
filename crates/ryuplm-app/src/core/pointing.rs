@@ -73,8 +73,16 @@ pub struct Sent {
     views: Vec<ItemView>,
 }
 
-fn place(v: &ItemView) -> (Option<String>, Option<String>, ryuplm::view::List) {
-    (v.item.clone(), v.tab.clone(), v.list.clone())
+/// Where a view looks: item, ECO, tab and list.
+type Place = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    ryuplm::view::List,
+);
+
+fn place(v: &ItemView) -> Place {
+    (v.item.clone(), v.eco.clone(), v.tab.clone(), v.list.clone())
 }
 
 impl Sent {
@@ -137,6 +145,7 @@ mod tests {
     fn at(item: &str, tab: &str, by: Option<&str>) -> ItemView {
         ItemView {
             item: Some(item.into()),
+            eco: None,
             tab: Some(tab.into()),
             list: Default::default(),
             shown_by: by.map(str::to_owned),

@@ -311,3 +311,10 @@ The design is document 1027 in the Coxswain planning project `ryucad-ryukei`; th
 - **References.** `eco/<id>` and `eco/<id>/affected/<part>` in `refs::Ref`: `resolve` keeps their standing and `review comment` takes them; the window's live targets are 4.D's.
 - **Clients.** `review eco [<eco|PR>]` (a local ECO first, then digits as a pull request), `review changes [--state] [--priority] [--org]`, `review approve [<PR>] --self` (posts the checked-out head; `review_eco_not_author`, `review_self_not_allowed`, `review_head_moved`). Answers not at schema 1 are `review_failed`.
 - **Tests.** `tests/eco_approvals.rs` (approved through merge, squash and rebase; unapproved, forged, moved, revoked, missing; self with and without the setting; an open ECO's rules), `tests/review.rs`'s ECO cases, the `pdm` fuzz target's ECO rules and format 3.
+
+## ECOs in the session (decided in ryuplm 4.D, design 1027)
+
+- **Live targets.** `refs::target` takes `eco/<id or number>` and `eco/<eco>/affected/<part ID or number>`. An entry must name a part the ECO lists, but not one the catalogue still has. So `select`, `highlight`, `status` and `show` take ECOs, and a selection of one survives changes while the ECO stands.
+- **Views.** `View.eco` is the open ECO. `view.set --eco`, participant JSON and `view.get` carry it as `eco`. A show of an ECO or an entry opens the ECO at the `ecos` tab (`view::Shown`), and leaves the open item.
+- **Days.** An implemented ECO's arrival carries its committer day, UTC (`Arrival.date`). `eco show`'s and `eco list`'s `implemented`, and `item history`'s rows, give it as `date`.
+- **Cost without rules (#1222).** `eco list` and `eco show` read the session's files through its `Arc`, never a snapshot. An open ECO's file is read for its `approval` only when the tip holds an ECO rule. `eco_approvals::implemented` returns at once when the tip holds none, so a catalogue without ECO rules judges nothing and reads no settings at arrivals.

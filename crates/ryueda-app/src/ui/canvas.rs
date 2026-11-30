@@ -112,20 +112,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     }
     let rev = w.blink.of.clone().unwrap_or_else(|| "the revision".into());
     if let Some((h, ghost)) = &hovered_any {
-        let pin = sc.pins.iter().find(|p| &p.reference == h);
-        let tip = match pin {
-            _ if *ghost => format!("{h}\nremoved in working"),
-            _ if read_only => format!("{h}\nat {rev}, read only"),
-            Some(p) => format!(
-                "{}\n{} {} ({})\nnet {}",
-                p.reference,
-                p.number,
-                p.name,
-                p.kind,
-                p.net.as_deref().unwrap_or("none")
-            ),
-            None => h.clone(),
-        };
+        let tip = sc.tip(h, *ghost, read_only, &rev);
         // At the pointer: the canvas is one large widget, so a tooltip
         // placed by its rect lands at a corner, far from what it names.
         r.clone().on_hover_ui_at_pointer(|ui| {

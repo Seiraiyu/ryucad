@@ -90,8 +90,10 @@ impl<T> Got<T> {
 /// The readers a tile's answers come from.
 pub fn keys_of(tile: &str) -> &'static [&'static str] {
     match tile {
-        "navigator" => &["info", "imports", "counts"],
-        "item" => &["card", "settings", "reps", "compliance", "bom"],
+        "navigator" => &["info", "imports", "counts", "ecos"],
+        "item" => &["card", "settings", "reps", "compliance", "bom", "history"],
+        "ecos" => &["ecos", "coverage"],
+        "eco" => &["eco_card", "coverage", "impact"],
         "bom" => &["bom"],
         "where_used" => &["used"],
         "findings" => &["check"],
@@ -285,6 +287,22 @@ pub struct Window {
     pub releases_all: bool,
     pub imports: Got<Vec<Import>>,
     pub activity: Got<Vec<Entry>>,
+    /// Every ECO (`eco.list`): the ECOs tab and the Navigator's counts.
+    pub ecos: Got<Vec<crate::core::ecos::EcoRow>>,
+    /// The ECOs tab's Navigator group (`open`, `implemented`, `resolved`).
+    pub eco_group: Option<String>,
+    pub eco_sort: crate::core::ecos::Sort,
+    /// The open ECO's ID.
+    pub eco: Option<String>,
+    /// The ECO tile's answers.
+    pub eco_card: Got<crate::core::ecos::Card>,
+    pub impact: Got<Vec<crate::core::ecos::Impact>>,
+    /// The change's coverage (`eco.check`).
+    pub coverage: Got<crate::core::ecos::Coverage>,
+    /// The open item's ECOs (`item.history`).
+    pub history: Got<Vec<crate::core::ecos::HistoryRow>>,
+    /// An ECO was opened: the ECO tile comes to the front next frame.
+    pub eco_front: bool,
     /// The Documents tab: every document (`document.list`), when it lists
     /// them all or no item is open ([`Window::docs_listing`]).
     pub documents: Got<Vec<documents::Doc>>,
@@ -367,6 +385,15 @@ impl Window {
             releases_all: false,
             imports: Got::default(),
             activity: Got::default(),
+            ecos: Got::default(),
+            eco_group: None,
+            eco_sort: Default::default(),
+            eco: None,
+            eco_card: Got::default(),
+            impact: Got::default(),
+            coverage: Got::default(),
+            history: Got::default(),
+            eco_front: false,
             documents: Got::default(),
             doc_cards: BTreeMap::new(),
             docs_all: false,
@@ -560,6 +587,17 @@ impl Window {
                 (req("bom.get", bom_params(&id)), Some(id))
             }
             "counts" => (req("item.list", json!({"limit": 0, "counts": true})), None),
+            "ecos" => (req("eco.list", json!({})), None),
+            "coverage" => (req("eco.check", json!({})), None),
+            "history" => of("item.history", item()?),
+            "eco_card" => {
+                let e = self.eco.clone()?;
+                (req("eco.show", json!({"eco": e})), Some(e))
+            }
+            "impact" => {
+                let e = self.eco.clone()?;
+                (req("eco.impact", json!({"eco": e})), Some(e))
+            }
             _ => return None,
         })
     }
@@ -571,6 +609,31 @@ impl Window {
         }
     }
 
+    /// Opens ECO `id` (or none) in the ECO tile, and brings it forward.
+    pub fn open_eco(&mut self, id: Option<String>) {
+        if self.set_eco(id) {
+            self.view_due();
+        }
+    }
+
+    /// [`Window::open_eco`] without sending the view. Whether it moved.
+    fn set_eco(&mut self, id: Option<String>) -> bool {
+        if self.eco == id {
+            return false;
+        }
+        self.eco = id;
+        self.eco_card.clear();
+        self.impact.clear();
+        if self.eco.is_some() {
+            self.eco_front = true;
+        }
+        if self.shown.contains("eco") {
+            self.want("eco_card");
+            self.want("impact");
+        }
+        true
+    }
+
     /// [`Window::open_item`] without sending the view: what a show or a
     /// follow moved. Whether it moved.
     fn set_item(&mut self, id: Option<String>) -> bool {
@@ -580,6 +643,7 @@ impl Window {
         self.item = id;
         self.card.clear();
         self.compliance.clear();
+        self.history.clear();
         self.bom.clear();
         self.bom_sum = None;
         self.used.clear();
@@ -590,7 +654,12 @@ impl Window {
             .into_iter()
             .filter(|t| self.shown.contains(t))
             .flat_map(|t| keys_of(t).iter().copied())
-            .filter(|k| matches!(*k, "card" | "bom" | "used" | "releases" | "compliance"))
+            .filter(|k| {
+                matches!(
+                    *k,
+                    "card" | "bom" | "used" | "releases" | "compliance" | "history"
+                )
+            })
             .collect();
         for k in keys {
             self.want(k);
@@ -810,7 +879,13 @@ impl Window {
                 Err(_) => self.rows.failed(&ask),
             },
             Why::Read { key, item } => {
-                let current = item.is_none() || key.starts_with("child:") || item == self.item;
+                // An ECO's answers are about the open ECO, the rest about
+                // the open item.
+                let current = match key.as_str() {
+                    "eco_card" | "impact" => item == self.eco,
+                    k if k.starts_with("child:") => true,
+                    _ => item.is_none() || item == self.item,
+                };
                 if current {
                     self.read(&key, a);
                 }
@@ -954,6 +1029,23 @@ impl Window {
                 if let Ok(v) = a {
                     self.counts = counts_from(&v);
                 }
+            }
+            "ecos" => self.ecos.set(a.map(|v| crate::core::ecos::list(&v))),
+            "coverage" => self
+                .coverage
+                .set(a.map(|v| crate::core::ecos::Coverage::read(&v))),
+            "history" => self.history.set(a.map(|v| crate::core::ecos::history(&v))),
+            "impact" => self.impact.set(a.map(|v| crate::core::ecos::impact(&v))),
+            "eco_card" => {
+                if let Err(e) = &a
+                    && e.code == Code::EcoNotFound
+                {
+                    // Removed since it was opened.
+                    self.set_eco(None);
+                    return;
+                }
+                self.eco_card
+                    .set(a.and_then(|v| crate::core::ecos::Card::read(&v).ok_or_else(bad)));
             }
             _ => {}
         }
@@ -1105,6 +1197,10 @@ impl Window {
     /// Takes `v`'s item, tab and list.
     fn adopt(&mut self, v: &ItemView) {
         self.set_item(v.item.clone());
+        // A show of an item leaves the ECO open, as the session does.
+        if v.eco.is_some() {
+            self.set_eco(v.eco.clone());
+        }
         if v.tab.is_some() && v.tab != self.tab {
             self.tab = v.tab.clone();
             self.open_tab = v.tab.clone();
@@ -1115,6 +1211,7 @@ impl Window {
     fn view_now(&self) -> ItemView {
         ItemView {
             item: self.item.clone(),
+            eco: self.eco.clone(),
             tab: self.tab.clone(),
             list: self.rows.filter.clone(),
             shown_by: Some(self.me().to_owned()),
@@ -1163,6 +1260,9 @@ impl Window {
             let mut p = json!({"list": v.list});
             if let Some(i) = &v.item {
                 p["item"] = json!(i);
+            }
+            if let Some(e) = &v.eco {
+                p["eco"] = json!(e);
             }
             if let Some(t) = &v.tab {
                 p["tab"] = json!(t);
@@ -1264,6 +1364,15 @@ mod tests {
             ("undo", json!({})),
             ("redo", json!({"entry": 3})),
             ("participant.list", json!({})),
+            ("eco.list", json!({})),
+            ("eco.show", json!({"eco": "e000000000001"})),
+            ("eco.check", json!({})),
+            ("eco.impact", json!({"eco": "e000000000001"})),
+            ("item.history", json!({"item": "k3v9q2m8x4c1p"})),
+            (
+                "view.set",
+                json!({"eco": "e000000000001", "tab": "ecos", "list": {}}),
+            ),
             ("selection.set", json!({"refs": ["item/k3v9q2m8x4c1p"]})),
             (
                 "view.set",
@@ -1325,7 +1434,7 @@ mod tests {
     fn the_item_tile_reads_compliance_and_costs() {
         assert_eq!(
             keys_of("item"),
-            ["card", "settings", "reps", "compliance", "bom"]
+            ["card", "settings", "reps", "compliance", "bom", "history"]
         );
         assert!(
             Request::from_rpc(
@@ -1353,9 +1462,12 @@ mod tests {
     fn a_tile_names_its_readers() {
         assert_eq!(
             keys_of("item"),
-            ["card", "settings", "reps", "compliance", "bom"]
+            ["card", "settings", "reps", "compliance", "bom", "history"]
         );
         assert_eq!(keys_of("changes"), ["diff", "bom_diff"]);
+        assert_eq!(keys_of("ecos"), ["ecos", "coverage"]);
+        assert_eq!(keys_of("eco"), ["eco_card", "coverage", "impact"]);
+        assert_eq!(keys_of("navigator"), ["info", "imports", "counts", "ecos"]);
         assert_eq!(keys_of("findings"), ["check"]);
         assert!(keys_of("items").is_empty(), "the list asks for itself");
         for (id, _) in crate::core::tiles::TILES {

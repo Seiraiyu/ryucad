@@ -189,6 +189,10 @@ pub struct Finding {
     pub line: Option<String>,
     /// Not raised at the revision `check --against` compared with.
     pub new: bool,
+    /// The ECO it is about (`details.eco`).
+    pub eco: Option<String>,
+    /// The ECO's entry it is about (`details.part`, else `details.item`).
+    pub part: Option<String>,
 }
 
 impl Finding {
@@ -200,11 +204,20 @@ impl Finding {
             item: text(&v["details"]["item"]),
             line: text(&v["details"]["line"]),
             new: v["new"] == true,
+            eco: text(&v["details"]["eco"]),
+            part: text(&v["details"]["part"]).or_else(|| text(&v["details"]["item"])),
         })
     }
 
-    /// The live reference its Show selects: the line, else the item.
+    /// The live reference its Show selects: an ECO's entry or the ECO,
+    /// else the line, else the item.
     pub fn reference(&self) -> Option<String> {
+        if let Some(e) = &self.eco {
+            return Some(match &self.part {
+                Some(p) => format!("eco/{e}/affected/{p}"),
+                None => format!("eco/{e}"),
+            });
+        }
         let item = self.item.as_ref()?;
         Some(match &self.line {
             Some(l) => format!("item/{item}/line/{l}"),
@@ -642,6 +655,42 @@ mod tests {
     use super::*;
     use ryu_doc::error::{Code, Error};
     use serde_json::json;
+
+    #[test]
+    fn an_eco_s_finding_shows_the_eco_or_its_entry() {
+        let f = |d: Value| {
+            Finding::read(&json!({"severity": "error", "code": "x", "message": "m", "details": d}))
+                .unwrap()
+        };
+        assert_eq!(
+            f(json!({"eco": "e000000000001"})).reference().as_deref(),
+            Some("eco/e000000000001")
+        );
+        assert_eq!(
+            f(json!({"eco": "e000000000001", "part": "0000000000001"}))
+                .reference()
+                .as_deref(),
+            Some("eco/e000000000001/affected/0000000000001")
+        );
+        assert_eq!(
+            f(json!({"eco": "e000000000001", "item": "0000000000001", "row": "own:x"}))
+                .reference()
+                .as_deref(),
+            Some("eco/e000000000001/affected/0000000000001")
+        );
+        assert_eq!(
+            f(json!({"item": "0000000000001", "number": "BRK-1", "changes": ["file"]}))
+                .reference()
+                .as_deref(),
+            Some("item/0000000000001"),
+            "eco_uncovered shows its item"
+        );
+        assert_eq!(
+            f(json!({"document": "0000000000001"})).reference(),
+            None,
+            "an uncovered document has no Show"
+        );
+    }
 
     fn shown() -> Value {
         json!({"schema": 1, "path": "items/k3/k3v9q2m8x4c1p.json", "revision": "r1",

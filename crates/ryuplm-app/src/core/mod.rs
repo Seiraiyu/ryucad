@@ -4,6 +4,7 @@ pub mod activity;
 pub mod command;
 pub mod compliance;
 pub mod documents;
+pub mod ecos;
 pub mod flash;
 pub mod keys;
 pub mod launch;

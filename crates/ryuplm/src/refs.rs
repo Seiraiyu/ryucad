@@ -158,7 +158,7 @@ pub fn target(session: &Session, s: &str) -> Result<String> {
         Error::new(
             Code::InvalidParam,
             format!(
-                "{s:?} is no reference: item/<id or number>, item/<id>/line/<line> or import/<name>"
+                "{s:?} is no reference: item/<id or number>, item/<id>/line/<line>, eco/<id or number>, eco/<eco>/affected/<part> or import/<name>"
             ),
         )
         .with("param", "refs")
@@ -191,6 +191,26 @@ pub fn target(session: &Session, s: &str) -> Result<String> {
                     Error::new(Code::NotFound, format!("item {id} has no line {line}"))
                         .with("line", &line),
                 )
+            }
+        }
+        ["eco", e] if !e.is_empty() => Ok(Ref::Eco(cat.find_eco(e)?).text()),
+        ["eco", e, "affected", p] if !e.is_empty() && !p.is_empty() => {
+            let id = cat.find_eco(e)?;
+            let eco = &cat.ecos[&id];
+            // The part the ECO lists, by ID or by its number while the
+            // catalogue still has it: a finding may name a part since gone.
+            let part = Id::parse(p, "part")
+                .ok()
+                .filter(|x| eco.lists(x))
+                .or_else(|| cat.find_part(p).ok().filter(|x| eco.lists(x)));
+            match part {
+                Some(part) => Ok(Ref::Affected(id, part).text()),
+                None => Err(Error::new(
+                    Code::NotFound,
+                    format!("ECO {} doesn't list {p}", eco.number),
+                )
+                .with("eco", &id)
+                .with("part", p)),
             }
         }
         _ => Err(bad()),
@@ -226,6 +246,75 @@ mod tests {
     use crate::proto::Request;
     use crate::server::tests::{ask, catalogue};
     use serde_json::json;
+
+    #[test]
+    fn eco_references_are_live_targets() {
+        let (_d, root) = catalogue();
+        ask(
+            &root,
+            Request::ItemCreate {
+                fields: Default::default(),
+                number: Some("A-1".into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let e = ask(
+            &root,
+            Request::EcoCreate {
+                fields: crate::ecos::New {
+                    title: Some("Thicker".into()),
+                    ..Default::default()
+                },
+                number: Some("ECO-00001".into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        ask(
+            &root,
+            Request::EcoAffect {
+                eco: e.clone(),
+                parts: vec!["A-1".into()],
+                uncovered: false,
+                against: None,
+                dispositions: crate::ecos::Dispositions {
+                    stock: Some("use_as_is".into()),
+                    wip: Some("rework".into()),
+                    field: Some("use_as_is".into()),
+                    effectivity: Some("immediate".into()),
+                    notes: None,
+                },
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let a = ask(&root, Request::ItemShow { item: "A-1".into() }).unwrap()["item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let s = Session::open(&root).unwrap();
+        assert_eq!(target(&s, "eco/ECO-00001").unwrap(), format!("eco/{e}"));
+        assert_eq!(target(&s, &format!("eco/{e}")).unwrap(), format!("eco/{e}"));
+        assert_eq!(
+            target(&s, "eco/ECO-00001/affected/A-1").unwrap(),
+            format!("eco/{e}/affected/{a}")
+        );
+        assert!(stands(&s, &format!("eco/{e}/affected/{a}")));
+        assert_eq!(target(&s, "eco/ECO-9").unwrap_err().code, Code::EcoNotFound);
+        assert_eq!(
+            target(&s, "eco/ECO-00001/affected/0000000000009")
+                .unwrap_err()
+                .code,
+            Code::NotFound,
+            "a part the ECO doesn't list"
+        );
+    }
 
     #[test]
     fn eco_references_read_and_stand() {

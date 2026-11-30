@@ -261,7 +261,7 @@ enum Command {
         entry: Option<u64>,
     },
     /// Select references (item/<id or number>, item/<id>/line/<line>,
-    /// import/<name>), replacing your selection, or with --add or
+    /// eco/<id or number>, eco/<eco>/affected/<part>, import/<name>), replacing your selection, or with --add or
     /// --remove changing it; --clear empties it. Through the daemon.
     Select {
         /// References: item/<id or number>, item/<id>/line/<line> or
@@ -324,7 +324,8 @@ enum Command {
     },
     /// Show a reference to a participant (every person attached by
     /// default): an item opens, a line opens its item's BOM, an import
-    /// the Imports tab, and it is selected. Through the daemon.
+    /// the Imports tab, an ECO (eco/<id or number>) the ECOs tab, and it
+    /// is selected. Through the daemon.
     Show {
         /// The reference: item/<id or number>, item/<id>/line/<line> or
         /// import/<name>.
@@ -363,13 +364,16 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ViewCmd {
-    /// Set your window's view, whole: the open item, its tab and the
-    /// list's filter.
+    /// Set your window's view, whole: the open item and ECO, its tab and
+    /// the list's filter.
     Set {
         /// An item's ID or number.
         #[arg(long)]
         item: Option<String>,
-        /// bom, where_used, findings, changes, releases, imports,
+        /// The open ECO: its ID or number.
+        #[arg(long)]
+        eco: Option<String>,
+        /// bom, where_used, findings, changes, ecos, releases, imports,
         /// documents or activity.
         #[arg(long)]
         tab: Option<String>,
@@ -2793,6 +2797,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             cmd:
                 Some(ViewCmd::Set {
                     item,
+                    eco,
                     tab,
                     text,
                     class,
@@ -2818,6 +2823,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
                 root()?,
                 Request::ViewSet {
                     item: item.clone(),
+                    eco: eco.clone(),
                     tab: tab.clone(),
                     list,
                 },

@@ -44,16 +44,28 @@ pub type Judgements = BTreeMap<Id, Judged>;
 thread_local! {
     /// ECO files read for judging, for the cost tests.
     pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `ryupdm.json`s read at arrivals' parents, for the cost tests.
+    pub(crate) static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Every implemented ECO under rules, by ID; cached by the refs' key.
-/// Nothing is read when no ECO has arrived on the release branch.
+/// Nothing is read when no ECO has arrived on the release branch, nor
+/// when the release branch's tip holds no ECO rule.
 pub fn implemented(session: &mut Session) -> Result<Arc<Judgements>> {
     let h = crate::eco_history::history(session)?;
     if h.arrived.is_empty() {
         return Ok(Arc::default());
     }
     let (repo, releases) = crate::release::history(session)?;
+    // No ECO rule at the tip: nothing judged, nothing read (plan 1041's
+    // Decision 12, #1222).
+    if !releases
+        .tip_approvals
+        .as_ref()
+        .is_some_and(|a| a.rules.iter().any(Rule::is_eco))
+    {
+        return Ok(Arc::default());
+    }
     let key = session
         .pdm
         .as_ref()
@@ -106,6 +118,8 @@ fn judge_all(
         let approvals = configs
             .entry(parent.clone())
             .or_insert_with(|| {
+                #[cfg(test)]
+                CONFIG_READS.with(|r| r.set(r.get() + 1));
                 history::config_at_in(g, &parent, prefix, NAME)
                     .ok()
                     .and_then(|c| c.approvals)
@@ -320,6 +334,63 @@ mod tests {
         let a = implemented(&mut s).unwrap();
         assert!(a.is_empty());
         assert_eq!(READS.with(|r| r.get()), 0, "no ECO arrived: nothing read");
+    }
+
+    fn git(root: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn implemented_ecos_without_eco_rules_read_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        crate::server::init(&root, None).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "catalogue"]);
+        git(&root, &["checkout", "-q", "-b", "change"]);
+        let mut s = Session::open(&root).unwrap();
+        crate::ecos::create(
+            &mut s,
+            crate::ecos::New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "an ECO"]);
+        git(&root, &["checkout", "-q", "main"]);
+        git(&root, &["merge", "-q", "--no-ff", "change", "-m", "merge"]);
+        let mut s = Session::open(&root).unwrap();
+        assert!(
+            !crate::eco_history::history(&mut s)
+                .unwrap()
+                .arrived
+                .is_empty()
+        );
+        READS.with(|r| r.set(0));
+        CONFIG_READS.with(|r| r.set(0));
+        assert!(implemented(&mut s).unwrap().is_empty());
+        assert_eq!(
+            (READS.with(|r| r.get()), CONFIG_READS.with(|r| r.get())),
+            (0, 0),
+            "no ECO rule at the tip: nothing read (#1222)"
+        );
     }
 
     fn eco(priority: &str) -> Eco {
