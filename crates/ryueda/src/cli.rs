@@ -2051,6 +2051,7 @@ enum BoardCmd {
         id: Option<String>,
         /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
         /// integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
         ops: Option<String>,
         #[command(flatten)]
