@@ -62,6 +62,12 @@ pub fn edges(start: Point, ops: &[Op]) -> Vec<Edge> {
 /// radius `r` where both sides have room; sharp elsewhere. As steps from
 /// `pts[0]`.
 pub fn rounded_ops(pts: &[Point], r: i64) -> Vec<Op> {
+    rounded_ops_by(pts, |_| r)
+}
+
+/// [`rounded_ops`] with the corner at `pts[i]` taking `radius(i)` (ryueda
+/// 8.C: a pair's halves turn on concentric arcs, the inside one tighter).
+pub fn rounded_ops_by(pts: &[Point], radius: impl Fn(usize) -> i64) -> Vec<Op> {
     let n = pts.len();
     let mut out = Vec::new();
     if n < 2 {
@@ -78,6 +84,7 @@ pub fn rounded_ops(pts: &[Point], r: i64) -> Vec<Op> {
             }
             break;
         }
+        let r = radius(i);
         let (u, v) = (unit(pts[i - 1], c), unit(c, pts[i + 1]));
         let cos = (u.0 * v.0 + u.1 * v.1).clamp(-1.0, 1.0);
         // tan(θ/2) = √((1 − cos θ)/(1 + cos θ)) for the turn θ.
@@ -204,6 +211,22 @@ pub fn lines(pts: &[Point]) -> Vec<Op> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rounded_ops_by_one_radius_is_rounded_ops() {
+        let pts = [
+            Point::new(0, 0),
+            Point::new(2_000_000, 0),
+            Point::new(3_000_000, 1_000_000),
+            Point::new(3_000_000, 3_000_000),
+        ];
+        assert_eq!(
+            rounded_ops_by(&pts, |_| 400_000),
+            rounded_ops(&pts, 400_000)
+        );
+        let each = rounded_ops_by(&pts, |i| if i == 1 { 300_000 } else { 500_000 });
+        assert_ne!(each, rounded_ops(&pts, 400_000));
+    }
     use super::*;
     use ryu_board::geom::{Edge, Point as P};
 
