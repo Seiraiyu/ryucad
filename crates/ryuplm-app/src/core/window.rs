@@ -161,6 +161,38 @@ pub fn statuses(c: &BTreeMap<String, usize>, reg: &str) -> Vec<(String, usize)> 
     out
 }
 
+/// The day the window judges evidence at (design 1028: the window passes
+/// today, as the CLI does): the clock's, until fixed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Today {
+    pub day: String,
+    fixed: bool,
+}
+
+impl Today {
+    pub fn new(day: &str) -> Today {
+        Today {
+            day: day.to_owned(),
+            fixed: false,
+        }
+    }
+
+    /// The clock says `day`: whether that moved the window's day.
+    pub fn update(&mut self, day: &str) -> bool {
+        if self.fixed || self.day == day {
+            return false;
+        }
+        self.day = day.to_owned();
+        true
+    }
+
+    /// Holds the day at `day` from now on.
+    pub fn fix(&mut self, day: &str) {
+        self.day = day.to_owned();
+        self.fixed = true;
+    }
+}
+
 /// The view's new tab once a frame drew `drawn`: none while `tab` is
 /// among them (or nothing was drawn), else the first drawn.
 fn next_tab<'a>(tab: Option<&str>, drawn: &[&'a str]) -> Option<&'a str> {
@@ -218,6 +250,8 @@ pub struct Window {
     pub rows: Rows,
     /// The open item's ID.
     pub item: Option<String>,
+    /// The day `check` and `compliance.show` judge evidence at.
+    pub today: Today,
     pub card: Got<Card>,
     settings: Option<Value>,
     reps: Option<Value>,
@@ -300,6 +334,7 @@ impl Window {
             counts: BTreeMap::new(),
             rows: Rows::default(),
             item: None,
+            today: Today::new(ryuplm::day::today().as_str()),
             card: Got::default(),
             settings: None,
             reps: None,
@@ -415,6 +450,21 @@ impl Window {
         }
     }
 
+    /// Asks reader `key` when a tile drawn reads it.
+    fn want_shown(&mut self, key: &str) {
+        if self.shown.iter().any(|t| keys_of(t).contains(&key)) {
+            self.want(key);
+        }
+    }
+
+    /// Fixes the day evidence is judged at, and asks again (tests,
+    /// snapshots).
+    pub fn set_today(&mut self, day: &str) {
+        self.today.fix(day);
+        self.want_shown("check");
+        self.want_shown("compliance");
+    }
+
     /// The reader's request was answered: sends it again for what was
     /// asked meanwhile.
     fn done(&mut self, key: &str) {
@@ -452,7 +502,7 @@ impl Window {
             "settings" => (req("settings.show", json!({})), None),
             "reps" => (req("reps.list", json!({})), None),
             "imports" => (req("import.list", json!({})), None),
-            "check" => (req("check", json!({})), None),
+            "check" => (req("check", json!({"as_of": self.today.day})), None),
             "diff" => (req("diff", json!({})), None),
             "bom_diff" => (req("bom.diff", json!({})), None),
             "activity" => (req("activity.log", json!({"limit": ACTIVITY})), None),
@@ -1060,6 +1110,11 @@ impl Window {
         if let Some(a) = self.rows.ask_at(now) {
             self.send(req("item.list", Rows::params(&a)), Why::Rows(a));
         }
+        if self.today.update(ryuplm::day::today().as_str()) {
+            // A new day: evidence may have lapsed.
+            self.want_shown("check");
+            self.want_shown("compliance");
+        }
         // The first rows are asked before anything else, so they lead the
         // daemon's queue when the window opens.
         if !self.started {
@@ -1159,7 +1214,7 @@ mod tests {
             ("reps.list", json!({})),
             ("bom.get", json!({"item": "k3v9q2m8x4c1p"})),
             ("bom.where_used", json!({"item": "k3v9q2m8x4c1p"})),
-            ("check", json!({})),
+            ("check", json!({"as_of": "2026-06-15"})),
             ("diff", json!({})),
             ("bom.diff", json!({})),
             ("release.list", json!({})),
@@ -1212,6 +1267,18 @@ mod tests {
             "worst first"
         );
         assert!(regulations(&counts_from(&json!({"counts": {"all": 0}}))).is_empty());
+    }
+
+    #[test]
+    fn the_day_moves_with_the_clock_unless_fixed() {
+        let mut t = Today::new("2026-11-30");
+        assert!(!t.update("2026-11-30"));
+        assert!(t.update("2026-12-01"), "a new day asks again");
+        assert_eq!(t.day, "2026-12-01");
+        t.fix("2026-06-15");
+        assert!(!t.update("2026-12-02"), "a fixed day stays");
+        assert_eq!(t.day, "2026-06-15");
+        assert!(Request::from_rpc("check", Some(json!({"as_of": "2026-06-15"}))).is_ok());
     }
 
     #[test]
