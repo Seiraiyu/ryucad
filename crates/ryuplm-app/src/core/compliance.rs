@@ -9,7 +9,8 @@ fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
 
-/// A path below the item, as a person reads it.
+/// A path below the item, as a person reads it: where it ends, and how
+/// deep when below a child.
 fn path(v: &Value) -> String {
     let p: Vec<&str> = v
         .as_array()
@@ -17,10 +18,11 @@ fn path(v: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    if p.is_empty() {
-        "this item".to_owned()
-    } else {
-        p.join(" / ")
+    match p.as_slice() {
+        [] => "this item".to_owned(),
+        [one] => (*one).to_owned(),
+        // The whole chain floods the tile: where it ends, and how deep.
+        [.., last] => format!("{last}, {} levels down", p.len()),
     }
 }
 
@@ -190,6 +192,9 @@ mod tests {
         assert_eq!(r.substances[0].0, "Lead, 7439-92-1, 0.0012");
         assert_eq!(r.unknown[0].item.as_deref(), Some("item/0000000000003"));
         assert_eq!(r.unknown[1].item, None, "an AML entry, not an item");
+        assert_eq!(r.unknown[1].path, "aml:Acme/1, 2 levels down");
+        assert_eq!(r.substances[0].1, "0000000000002");
+        assert_eq!(r.exemptions[0].1, "this item");
         assert_eq!(r.evidence[0].document.as_deref(), Some("0000000000009"));
         assert_eq!(r.evidence[0].text, "CERT-1, valid until 2026-06-30");
         assert_eq!(r.evidence[1].document, None, "another catalogue's: no Open");

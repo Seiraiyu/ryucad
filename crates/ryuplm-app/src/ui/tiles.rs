@@ -370,16 +370,17 @@ const COLUMNS: [(&str, Option<&str>, f32); 9] = [
     ("Number", Some("number"), 130.0),
     ("Name", Some("name"), 170.0),
     ("Class", Some("class"), 100.0),
+    ("Compliance", Some("compliance"), 90.0),
+    ("Cost", Some("cost"), 120.0),
     ("State", None, 90.0),
     ("Unit", None, 50.0),
     ("Make or buy", None, 90.0),
     ("Findings", None, 70.0),
-    ("Compliance", Some("compliance"), 90.0),
-    ("Cost", Some("cost"), 120.0),
 ];
 
-/// Where the Compliance column is.
-const COMPLIANCE: usize = 7;
+/// Where the Compliance column is: beside Class, with Cost, so both show
+/// in the window's default Items tile.
+const COMPLIANCE: usize = 3;
 
 /// A row's columns; `regs`: whether the catalogue declares regulations
 /// (the Compliance column has no width without).
@@ -394,13 +395,13 @@ fn row_cols(r: &Row, regs: bool) -> Vec<(f32, String)> {
         (COLUMNS[0].2, r.number.clone()),
         (COLUMNS[1].2, r.name.clone().unwrap_or_default()),
         (COLUMNS[2].2, r.class.clone().unwrap_or_default()),
-        (COLUMNS[3].2, r.state.replace('_', " ")),
-        (COLUMNS[4].2, r.unit.clone()),
-        (COLUMNS[5].2, r.make_buy.clone().unwrap_or_default()),
-        (COLUMNS[6].2, findings),
         // The marks are painted, not written.
-        (if regs { COLUMNS[7].2 } else { 0.0 }, String::new()),
-        (COLUMNS[8].2, r.unit_cost.clone().unwrap_or_default()),
+        (if regs { COLUMNS[3].2 } else { 0.0 }, String::new()),
+        (COLUMNS[4].2, r.unit_cost.clone().unwrap_or_default()),
+        (COLUMNS[5].2, r.state.replace('_', " ")),
+        (COLUMNS[6].2, r.unit.clone()),
+        (COLUMNS[7].2, r.make_buy.clone().unwrap_or_default()),
+        (COLUMNS[8].2, findings),
     ]
 }
 
@@ -562,7 +563,8 @@ fn items(
                 if regs {
                     let x0 = resp.rect.left()
                         + 8.0
-                        + COLUMNS[..COMPLIANCE].iter().map(|c| c.2).sum::<f32>();
+                        + COLUMNS[..COMPLIANCE].iter().map(|c| c.2).sum::<f32>()
+                        + 4.0;
                     for (k, (_, s)) in r.compliance.iter().enumerate() {
                         let at = egui::Rect::from_min_size(
                             egui::pos2(x0 + 14.0 * k as f32, resp.rect.center().y - 5.0),
@@ -876,8 +878,9 @@ fn line_cols(l: &BomLine, depth: usize, priced: bool) -> Vec<(f32, String)> {
         (140.0, l.problem.clone().unwrap_or_default()),
     ];
     if priced {
-        cols.push((140.0, l.unit_cost.clone()));
-        cols.push((110.0, l.extended.clone()));
+        // After the unit, where the default BOM tab shows them.
+        cols.insert(3, (110.0, l.extended.clone()));
+        cols.insert(3, (140.0, l.unit_cost.clone()));
     }
     cols
 }
@@ -1431,7 +1434,7 @@ mod tests {
         let priced = line_cols(l, 0, true);
         assert_eq!(priced.len(), 9);
         assert_eq!(
-            (priced[7].1.as_str(), priced[8].1.as_str()),
+            (priced[3].1.as_str(), priced[4].1.as_str()),
             ("0.125 USD", "0.5 USD")
         );
     }
@@ -1465,7 +1468,7 @@ mod tests {
         r.unit_cost = Some("0.125 USD".into());
         let cols = row_cols(&r, true);
         assert_eq!(cols.len(), COLUMNS.len());
-        assert_eq!(cols[8].1, "0.125 USD");
+        assert_eq!(cols[COMPLIANCE + 1].1, "0.125 USD");
         assert_eq!(
             row_cols(&r, false)[COMPLIANCE].0,
             0.0,
