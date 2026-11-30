@@ -583,8 +583,11 @@ fn area_box(p: &Pour, outline: &Polygons) -> Option<Rect> {
 }
 
 /// Which earlier pours of its layer each pour waits for (#1189): those
-/// whose area box, grown by what the later keeps from it, the longer
-/// spoke and the later's thermal gap, meets its own.
+/// whose area box, grown by what the later keeps from it, meets its own.
+/// A higher pour touches a lower one only through the lower's cut: its
+/// fill grown by `reach(need)`, which lies inside its area box grown as
+/// much. (Design 1036 also named the longest spoke; spokes never leave
+/// the lower pour's own area, so they don't couple two pours.)
 fn deps(list: &[(usize, &Id, &Pour)], outline: &Polygons, rules: &Rules) -> Vec<Vec<usize>> {
     let boxes: Vec<Option<Rect>> = list.iter().map(|(_, _, p)| area_box(p, outline)).collect();
     (0..list.len())
@@ -603,9 +606,7 @@ fn deps(list: &[(usize, &Id, &Pour)], outline: &Polygons, rules: &Rules) -> Vec<
                         .pair_clearance(&[lower.net.as_str()], &[higher.net.as_str()])
                         .value
                         .max(r.clearance.value);
-                    let g = reach(need)
-                        + r.spoke.value.max(rules.pour(higher).spoke.value)
-                        + r.gap.value;
+                    let g = reach(need);
                     hb.min.x - g <= lb.max.x
                         && hb.max.x + g >= lb.min.x
                         && hb.min.y - g <= lb.max.y
@@ -644,6 +645,14 @@ pub fn fill_all(
     let mut done: Vec<Option<PourInfo>> = (0..list.len()).map(|_| None).collect();
     for w in 0..=wave.iter().copied().max().unwrap_or(0) {
         let now: Vec<usize> = (0..list.len()).filter(|&j| wave[j] == w).collect();
+        const WAVES: [&str; 5] = [
+            "pour.wave0",
+            "pour.wave1",
+            "pour.wave2",
+            "pour.wave3",
+            "pour.wave4+",
+        ];
+        let _wave = crate::profile::stage(WAVES[w.min(4)]);
         let filled: Vec<PourInfo> = now
             .par_iter()
             .map(|&j| {

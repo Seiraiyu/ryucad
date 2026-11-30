@@ -35,8 +35,15 @@ pub struct Live {
 
 impl Live {
     pub fn build(p: &Project, b: &BoardFiles) -> Result<Live> {
+        Live::build_over(p, b, &[])
+    }
+
+    /// [`Live::build`] reusing `prev`'s fills' tiles whose inputs held
+    /// (ryueda 8.B, #1189): a rule change rebuilds the board but most of
+    /// its pours' tiles see the same inputs.
+    fn build_over(p: &Project, b: &BoardFiles, prev: &[super::pour::PourInfo]) -> Result<Live> {
         let pieces = shapes::pieces(p, b, None)?;
-        let s = Arc::new(shapes::assemble(p, b, &pieces, &[])?);
+        let s = Arc::new(shapes::assemble(p, b, &pieces, prev)?);
         let check = Arc::new(drc::check_shapes(p, b, s)?);
         Ok(Live {
             pieces,
@@ -106,14 +113,16 @@ impl Live {
         let key = rules_key(p, b);
         drop(stage);
         if key != self.rules_key {
-            let old = std::mem::replace(self, Live::build(p, b)?);
+            let pours = self.check().shapes.pours.clone();
+            let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
         let stage = crate::profile::stage("live.pieces");
         let pieces = shapes::pieces(p, b, Some(&self.pieces))?;
         drop(stage);
         if pieces.base != self.pieces.base {
-            let old = std::mem::replace(self, Live::build(p, b)?);
+            let pours = self.check().shapes.pours.clone();
+            let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
         let stage = crate::profile::stage("live.assemble");
