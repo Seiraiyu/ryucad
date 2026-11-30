@@ -488,6 +488,7 @@ class Code(str, Enum):
     ECO_ATTESTATION_UNKNOWN = "eco_attestation_unknown"
     REVIEW_ECO_NOT_AUTHOR = "review_eco_not_author"
     REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
+    REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
 
 
 #: Each code's exit class.
@@ -969,4 +970,5 @@ EXIT: dict[Code, int] = {
     Code.ECO_ATTESTATION_UNKNOWN: 1,
     Code.REVIEW_ECO_NOT_AUTHOR: 1,
     Code.REVIEW_SELF_NOT_ALLOWED: 1,
+    Code.REQUEST_TEMPLATE_DIFFERS: 1,
 }
