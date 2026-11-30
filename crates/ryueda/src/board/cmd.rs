@@ -879,10 +879,24 @@ pub fn unplace(
 
 /// `board show`: the board's file and, per occurrence of its design with a
 /// footprint, its placement or none; how many are unplaced, and the
-/// placements whose occurrence is gone.
-pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> {
+/// placements whose occurrence is gone. Asked, its pads, pours, tracks
+/// and vias.
+pub fn show(
+    p: &Project,
+    board: &str,
+    pads: bool,
+    pours: bool,
+    tracks: bool,
+    vias: bool,
+) -> Result<Value> {
     let b = find(p, board)?;
     let mut v = answer(p, &b.id);
+    if tracks {
+        v["tracks"] = tracks_json(b);
+    }
+    if vias {
+        v["vias"] = vias_json(b);
+    }
     let Ok(file) = board_of(b) else {
         return Ok(v);
     };
@@ -935,7 +949,7 @@ pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> 
                         v["pads"] = super::shapes::pads_json(&s);
                     }
                     if pours {
-                        v["pours"] = pours_json(&s, &b.id);
+                        v["pours"] = pours_json(&s, b);
                     }
                 }
                 Err(e) => v["shapes_error"] = json!(e),
@@ -945,16 +959,74 @@ pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> 
     Ok(v)
 }
 
-/// `board show --pours`' list: each fill's net, layer, regions, area,
-/// islands removed, thermals and resolved rules. The area is a string:
-/// it can pass 2^53.
-pub fn pours_json(s: &super::shapes::BoardShapes, id: &crate::id::Id) -> Value {
+/// `board show --tracks`' list: each track's reference, net, layer,
+/// width and points; a track file that doesn't read, its error.
+pub fn tracks_json(b: &BoardFiles) -> Value {
+    let id = &b.id;
+    json!(
+        b.tracks
+            .iter()
+            .map(|(t, l)| {
+                let mut v = json!({"id": t, "reference": format!("{id}:track/{t}")});
+                match &l.item {
+                    Ok(x) => {
+                        v["net"] = json!(x.net);
+                        v["layer"] = json!(x.layer.name());
+                        v["width_nm"] = json!(x.width_nm);
+                        v["points"] = json!(x.points.len());
+                    }
+                    Err(e) => v["error"] = json!(e),
+                }
+                v
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// `board show --vias`' list: each via's reference, net, place, span
+/// (its first and last copper layers), drill and diameter; a via file
+/// that doesn't read, its error.
+pub fn vias_json(b: &BoardFiles) -> Value {
+    let id = &b.id;
+    json!(
+        b.vias
+            .iter()
+            .map(|(t, l)| {
+                let mut v = json!({"id": t, "reference": format!("{id}:via/{t}")});
+                match &l.item {
+                    Ok(x) => {
+                        v["net"] = json!(x.net);
+                        v["at"] = json!(x.at);
+                        v["from"] = json!(x.from.unwrap_or(CopperLayer::Top).name());
+                        v["to"] = json!(x.to.unwrap_or(CopperLayer::Bottom).name());
+                        v["drill_nm"] = json!(x.drill_nm);
+                        v["diameter_nm"] = json!(x.diameter_nm);
+                    }
+                    Err(e) => v["error"] = json!(e),
+                }
+                v
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// `board show --pours`' list: each fill's net, layer, priority,
+/// regions, area, islands removed, thermals and resolved rules. The
+/// area is a string: it can pass 2^53.
+pub fn pours_json(s: &super::shapes::BoardShapes, b: &BoardFiles) -> Value {
+    let id = &b.id;
     let names = super::stackup::names(s.n());
+    let priority = |f: &crate::id::Id| {
+        b.pours
+            .get(f)
+            .and_then(|l| l.item.as_ref().ok())
+            .map_or(0, |p| p.priority)
+    };
     json!(s
         .pours
         .iter()
         .map(|f| json!({"id": f.id, "reference": format!("{id}:pour/{}", f.id), "net": f.net,
-            "layer": names[f.layer],
+            "layer": names[f.layer], "priority": priority(&f.id),
             "regions": (0..f.regions.len()).map(|k| format!("{id}:pour/{}#{k}", f.id)).collect::<Vec<_>>(),
             "area_nm2": (f.polygons.area2() / 2).to_string(),
             "islands_removed": f.islands_removed,

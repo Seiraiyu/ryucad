@@ -1880,13 +1880,18 @@ enum BoardCmd {
         rev: Rev,
     },
     /// A board: its file, each occurrence's placement, with --pads every
-    /// pad, with --pours every pour as filled.
+    /// pad, with --pours every pour as filled, with --tracks every track
+    /// and with --vias every via.
     Show {
         board: String,
         #[arg(long)]
         pads: bool,
         #[arg(long)]
         pours: bool,
+        #[arg(long)]
+        tracks: bool,
+        #[arg(long)]
+        vias: bool,
         #[command(flatten)]
         rev: Rev,
     },
@@ -4579,11 +4584,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             pads,
             pours,
+            tracks,
+            vias,
             rev,
         }) => Request::BoardShow {
             board: board.clone(),
             pads: *pads,
             pours: *pours,
+            tracks: *tracks,
+            vias: *vias,
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {

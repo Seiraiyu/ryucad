@@ -676,8 +676,13 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         Request::NetShow { net, .. } => partcmd::net_show(p, &net).map(Answer::json),
         Request::BoardList { .. } => Ok(Answer::json(crate::board::cmd::list(p))),
         Request::BoardShow {
-            board, pads, pours, ..
-        } => crate::board::cmd::show(p, &board, pads, pours).map(Answer::json),
+            board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            ..
+        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias).map(Answer::json),
         Request::BoardScene {
             board,
             layers,
@@ -1862,8 +1867,13 @@ fn dispatch(
         }
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
-            board, pads, pours, ..
-        } => crate::board::cmd::show(session.project(), &board, pads, pours),
+            board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            ..
+        } => crate::board::cmd::show(session.project(), &board, pads, pours, tracks, vias),
         Request::BlockCreate {
             name,
             id,

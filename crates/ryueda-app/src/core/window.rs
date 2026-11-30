@@ -891,7 +891,7 @@ impl Window {
         self.send(
             req(
                 "board.show",
-                json!({"board": id, "pads": true, "pours": true}),
+                json!({"board": id, "pads": true, "pours": true, "tracks": true, "vias": true}),
             ),
             Why::BoardShow(r.to_owned()),
         );
@@ -2583,6 +2583,15 @@ pub(crate) mod tests {
         let show = sent.iter().find(|r| r.method == "board.show").unwrap();
         assert_eq!(show.params["board"], "b");
         assert_eq!(show.params["pads"], true);
+        assert_eq!(
+            (
+                &show.params["pours"],
+                &show.params["tracks"],
+                &show.params["vias"]
+            ),
+            (&json!(true), &json!(true), &json!(true))
+        );
+        assert!(Request::from_rpc("board.show", Some(show.params.clone())).is_ok());
         assert!(!sent.iter().any(|r| r.method == "component.show"));
         w.answer_for_test(
             "board.show",

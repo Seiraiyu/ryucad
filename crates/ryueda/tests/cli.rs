@@ -7051,6 +7051,47 @@ fn pours_from_the_cli() {
     );
     assert!(!gnd["regions"].as_array().unwrap().is_empty());
     assert_eq!(gnd["rules"]["clearance_nm"]["source"], "preset:jlc-2l");
+    assert_eq!(gnd["priority"], 0, "{gnd}");
+    assert!(
+        s.get("tracks").is_none() && s.get("vias").is_none(),
+        "asked only"
+    );
+    // Tracks and vias, asked (the Properties of ryueda-app's board owners).
+    let s = p.ok(&["board", "show", id, "--tracks", "--vias"]);
+    let track = s["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "gnd_bus")
+        .unwrap();
+    assert_eq!(track["reference"], format!("{id}:track/gnd_bus"), "{track}");
+    assert_eq!(
+        (&track["net"], &track["layer"]),
+        (&json!("rail:gnd"), &json!("copper.bottom")),
+        "{track}"
+    );
+    assert!(track["width_nm"].as_i64().unwrap() > 0, "{track}");
+    let via = s["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "g_u2")
+        .unwrap();
+    assert_eq!(via["reference"], format!("{id}:via/g_u2"), "{via}");
+    assert_eq!(
+        (&via["net"], &via["from"], &via["to"]),
+        (
+            &json!("rail:gnd"),
+            &json!("copper.top"),
+            &json!("copper.bottom")
+        ),
+        "{via}"
+    );
+    assert!(
+        via["drill_nm"].as_i64().unwrap() > 0
+            && via["diameter_nm"].as_i64().unwrap() > via["drill_nm"].as_i64().unwrap(),
+        "{via}"
+    );
     let e = p.ok(&[
         "board",
         "pour",

@@ -137,11 +137,13 @@ impl Properties {
             .collect();
     }
 
-    /// `board.show {pads, pours}` for a board owner: a part's side,
-    /// rotation, group and constraints (each held unless an unwaived
-    /// finding says it isn't), a pad's net and part, a pour's net, layer
-    /// and islands removed. A track's net and layer, and a via's net and
-    /// span, come from the scene's `owner` (the answer lists neither).
+    /// `board.show {pads, pours, tracks, vias}` for a board owner: a
+    /// part's side, rotation, group and constraints (each held unless an
+    /// unwaived finding says it isn't), a pad's net and part, a track's
+    /// net, layer and width, a via's net, span, drill and pad, a pour's
+    /// net, layer, priority and islands removed. One the answer doesn't
+    /// list (a file that doesn't read) shows what the scene's `owner`
+    /// says.
     pub fn board_owner(
         &mut self,
         v: &Value,
@@ -162,6 +164,13 @@ impl Properties {
                         .collect()
                 })
                 .unwrap_or_default()
+        };
+        let listed = |list: &str| {
+            v[list]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|t| t["reference"].as_str() == Some(&r) && t["error"].is_null())
         };
         match kind {
             "part" => {
@@ -212,6 +221,25 @@ impl Properties {
                 }
                 if let Some((part, _)) = r.rsplit_once('/') {
                     self.rows.push(("Part".into(), part.to_owned()));
+                }
+            }
+            "track" if let Some(t) = listed("tracks") => {
+                self.row("Net", &t["net"]);
+                self.row("Layer", &t["layer"]);
+                if let Some(w) = t["width_nm"].as_i64() {
+                    self.rows.push(("Width".into(), mm(w)));
+                }
+            }
+            "via" if let Some(t) = listed("vias") => {
+                self.row("Net", &t["net"]);
+                self.rows.push((
+                    "Span".into(),
+                    format!("{} to {}", s(&t["from"]), s(&t["to"])),
+                ));
+                for (k, f) in [("Drill", "drill_nm"), ("Pad", "diameter_nm")] {
+                    if let Some(n) = t[f].as_i64() {
+                        self.rows.push((k.into(), mm(n)));
+                    }
                 }
             }
             "track" => {
@@ -753,20 +781,50 @@ mod tests {
                 ("Constraint", "within 5 mm of U1: holds"),
             ]
         );
-        // A pour: its net, layer and islands removed.
+        let rows = |p: &Properties| -> Vec<(String, String)> { p.rows.clone() };
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        // A pour: its net, layer, priority and islands removed.
         let mut p = Properties::new("b:pour/p1#0");
         p.board_owner(
             &json!({"reference": "board/b", "pours": [{"reference": "b:pour/p1", "net": "gnd",
-                "layer": "copper.top", "islands_removed": 2}]}),
+                "layer": "copper.top", "priority": 3, "islands_removed": 2}]}),
             None,
             &[],
         );
         assert_eq!(
-            p.rows,
+            rows(&p),
             [
-                ("Net".to_string(), "gnd".to_string()),
-                ("Layer".into(), "copper.top".into()),
-                ("Islands removed".into(), "2".into())
+                pair("Net", "gnd"),
+                pair("Layer", "copper.top"),
+                pair("Priority", "3"),
+                pair("Islands removed", "2")
+            ]
+        );
+        // A track: its net, layer and width; a via: its net, span, drill
+        // and pad.
+        let answer = json!({"reference": "board/b",
+            "tracks": [{"reference": "b:track/t1", "net": "sda", "layer": "copper.bottom", "width_nm": 150_000}],
+            "vias": [{"reference": "b:via/v1", "net": "gnd", "from": "copper.top", "to": "copper.bottom",
+                "drill_nm": 300_000, "diameter_nm": 600_000}]});
+        let mut p = Properties::new("b:track/t1");
+        p.board_owner(&answer, None, &[]);
+        assert_eq!(
+            rows(&p),
+            [
+                pair("Net", "sda"),
+                pair("Layer", "copper.bottom"),
+                pair("Width", "0.15 mm")
+            ]
+        );
+        let mut p = Properties::new("b:via/v1");
+        p.board_owner(&answer, None, &[]);
+        assert_eq!(
+            rows(&p),
+            [
+                pair("Net", "gnd"),
+                pair("Span", "copper.top to copper.bottom"),
+                pair("Drill", "0.3 mm"),
+                pair("Pad", "0.6 mm")
             ]
         );
     }

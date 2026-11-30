@@ -853,6 +853,10 @@ pub enum Request {
         pads: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pours: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tracks: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vias: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -2197,6 +2201,8 @@ mod tests {
                 board: "main".into(),
                 pads: true,
                 pours: true,
+                tracks: true,
+                vias: true,
                 rev: None,
             },
             Request::BoardTrackAdd {
