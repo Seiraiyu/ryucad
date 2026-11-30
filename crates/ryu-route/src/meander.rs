@@ -115,7 +115,10 @@ fn cornered(t: &Tune, pts: &[Point]) -> (Vec<Point>, Vec<crate::corner::Op>) {
                 if i == 0 || i + 1 >= pts.len() {
                     r
                 } else {
-                    r.min(room(i) as i64).max(1)
+                    // 2 nm inside the room: off an axis, rounded points
+                    // turn a hair off 90°, and a tangent a fraction over
+                    // the room would leave the corner sharp.
+                    r.min(room(i) as i64 - 2).max(1)
                 }
             });
             (pts.to_vec(), ops)
@@ -259,6 +262,32 @@ mod tests {
         t.b = P::new(7_071_068, 7_071_068);
         let f = fit(&t, |_| true).unwrap();
         assert!((got(&t, &f) - t.extra).abs() <= 2, "{}", got(&t, &f));
+    }
+
+    /// The fuzzer's crash-5c0f3093 (ryueda 8.C): arcs on a low bump of an
+    /// off-axis segment.
+    #[test]
+    fn a_low_arc_bump_on_an_off_axis_segment_lands() {
+        let t = Tune {
+            a: P::new(1_900_000, 3_200_000),
+            b: P::new(100_000, 8_000_000),
+            width: 164_000,
+            amplitude: 100_000,
+            spacing: 540_000,
+            side: Side::Right,
+            extra: 300_000,
+            corners: Corners::Arc,
+            radius: 100_000,
+        };
+        // Added length grows with the last bump's amplitude, no jumps.
+        let mut last = 0;
+        for a in (0..=100_000).step_by(2_000) {
+            let now = added(&t, &build(&t, &[100_000, a]));
+            assert!(now >= last, "{a}: {now} after {last}");
+            last = now;
+        }
+        let f = fit(&t, |_| true).unwrap();
+        assert!((got(&t, &f) - t.extra).abs() <= 2, "added {}", got(&t, &f));
     }
 
     #[test]
