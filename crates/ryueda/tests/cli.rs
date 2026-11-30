@@ -6145,6 +6145,38 @@ fn a_dry_run_answers_what_the_write_answers_and_writes_nothing() {
     p.fails(&["board", "show", "main", "--dry-run"], "invalid_param", 1);
 }
 
+/// `board place --dry-run` (#1172, shipped by 8.A's global flag): the
+/// would-be courtyard overlap and DRC delta, answered as the write then
+/// answers, nothing written.
+#[test]
+fn a_board_place_dry_run_answers_its_overlaps_as_the_write_does() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let mut dry = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "10.5,10",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true);
+    let codes: Vec<&str> = dry["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"drc_courtyard_overlap"), "{codes:?}");
+    let real = p.ok(&["board", "place", "main", "R2", "--at", "10.5,10"]);
+    dry.as_object_mut().unwrap().remove("dry_run");
+    assert_eq!(dry, real);
+}
+
 /// Brief answers (ryueda 8.A, #1170): counts by code and the first five.
 #[test]
 fn brief_answers_count_by_code_and_show_five() {
