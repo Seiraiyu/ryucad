@@ -8,18 +8,22 @@ use std::collections::BTreeSet;
 
 use ryu_board::geom::{Edge, Point};
 use ryu_route::leg::{Corners, Posture};
-use ryu_route::route::{Ask, Step};
+use ryu_route::route::{Ask, Mode, Step};
+use ryu_route::shove::Caps;
 use ryu_route::walk::Refusal;
+use ryu_route::world::Movable;
 use serde_json::{Value, json};
 
 use super::cmd::board_of;
 use super::file::{
     Contour, CopperLayer, Op, TRACK_KIND, TRACKS, Track, VIA_KIND, VIAS, Via, route_path,
 };
-use super::route::{answer, field, named_layer, net_of, nets, start};
+use super::layout::Key;
+use super::route::{Before, answer, field, named_layer, net_of, nets, start};
 use super::routeworld::{RouteKey, RouteWorld};
 use crate::coord;
 use crate::error::{Code, Error, Result};
+use crate::id::Id;
 use crate::session::Session;
 use crate::write::{Writes, commit, new_id};
 
@@ -262,25 +266,7 @@ pub fn route(
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("a route needs --net", "net"))?;
     let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
-    let strict = match field(ask, "mode")
-        .and_then(Value::as_str)
-        .unwrap_or("walkaround")
-    {
-        "walkaround" => false,
-        "strict" => true,
-        "shove" => {
-            return Err(invalid(
-                "shove isn't available yet (ryueda 8.B); use --mode walkaround or strict",
-                "mode",
-            ));
-        }
-        m => {
-            return Err(invalid(
-                format!("--mode is walkaround or strict, not {m}"),
-                "mode",
-            ));
-        }
-    };
+    let mode = mode(ask)?;
     // The ends.
     let (from, to) = match field(ask, "connection").and_then(Value::as_str) {
         Some(c) => {
@@ -514,7 +500,7 @@ pub fn route(
         None => 3 * width,
     };
     let world_stage = crate::profile::stage("route.world");
-    let world = RouteWorld::new(&check);
+    let world = RouteWorld::new(&check).shoving(mode == Mode::Shove);
     drop(world_stage);
     let route_stage = crate::profile::stage("route.route");
     let rnet = world.net_or_new(&net);
@@ -533,19 +519,14 @@ pub fn route(
             grid: ROUTING_GRID_NM,
             via_search: VIA_SEARCH_NM,
             detour_factor: DETOUR_FACTOR,
-            mode: if strict {
-                ryu_route::route::Mode::Strict
-            } else {
-                ryu_route::route::Mode::Walkaround
-            },
-            caps: ryu_route::shove::Caps::DEFAULT,
+            mode,
+            caps: Caps::DEFAULT,
         },
         &world,
         &world,
     )
     .map_err(|r| refusal(&world, r))?;
     drop(route_stage);
-    drop(world);
     // The files.
     let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
     let taken_v: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
@@ -564,34 +545,7 @@ pub fn route(
         })?;
         made_t.insert(tid.to_string());
         let lname = CopperLayer::at(run.layer, n);
-        let all_lines = run
-            .ops
-            .iter()
-            .all(|o| matches!(o, ryu_route::corner::Op::Line(_)));
-        let mut t = Track::straight(net.clone(), lname, run.width, Vec::new());
-        if all_lines {
-            t.points = std::iter::once([run.start.x, run.start.y])
-                .chain(run.ops.iter().map(|o| match o {
-                    ryu_route::corner::Op::Line(p) => [p.x, p.y],
-                    ryu_route::corner::Op::Arc { to, .. } => [to.x, to.y],
-                }))
-                .collect();
-        } else {
-            t.path = Some(Contour {
-                start: [run.start.x, run.start.y],
-                edges: run
-                    .ops
-                    .iter()
-                    .map(|o| match *o {
-                        ryu_route::corner::Op::Line(p) => Op::Line { to: [p.x, p.y] },
-                        ryu_route::corner::Op::Arc { mid, to } => Op::Arc {
-                            mid: [mid.x, mid.y],
-                            to: [to.x, to.y],
-                        },
-                    })
-                    .collect(),
-            });
-        }
+        let t = track_file(&net, lname, run.width, run.start, &run.ops, false);
         let len = run_length(&run.edges);
         let e = lengths.entry(lname.short()).or_insert(json!(0));
         *e = json!(e.as_i64().unwrap_or(0) + len);
@@ -621,18 +575,40 @@ pub fn route(
         vias.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
     }
     let _ = spans;
+    let shoved = shoved_writes(b, &id, &routed.shoved, &mut w, &mut ours)?;
+    drop(world);
     let what = format!("board {id} route {net}");
     // Nothing may hold the board's check when a write updates it: the
     // kept copper is edited in place only when it is the sole holder,
     // and a held one costs a rebuild (every pour refilled).
     drop(check);
+    certify(session, &id, &what, w, &ours, &before)?;
+    let mut made = json!({"tracks": tracks, "vias": vias, "length_nm": lengths});
+    if !shoved.is_empty() {
+        made["shoved"] = json!(shoved);
+    }
+    Ok(answer(session, &id, made, before))
+}
+
+/// The certificate (ryueda 8.A, shared in 8.B): the would-be write
+/// judged by DRC in a dry run; refused with `route_blocked` and DRC's
+/// findings when it adds an error naming anything written, else kept as
+/// the write. The caller has dropped every hold on the board's check.
+pub(crate) fn certify(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<()> {
     // The certificate: the would-be write judged by DRC itself.
     let was_dry = session.is_dry();
     if !was_dry {
         session.begin_dry();
     }
     let certify = crate::profile::stage("route.certify");
-    let judged = commit(session, &what, w).and_then(|()| session.board_check(&id));
+    let judged = commit(session, what, w).and_then(|()| session.board_check(id));
     drop(certify);
     let violations: Vec<super::drc::Finding> = match &judged {
         Ok(after) => {
@@ -675,10 +651,117 @@ pub fn route(
         let _s = crate::profile::stage("route.commit");
         crate::write::keep(session)?;
     }
-    Ok(answer(
-        session,
-        &id,
-        json!({"tracks": tracks, "vias": vias, "length_nm": lengths}),
-        before,
-    ))
+    Ok(())
+}
+
+/// The mode `--mode` asks for: shove by default (ryueda 8.B).
+pub(crate) fn mode(ask: &Value) -> Result<Mode> {
+    match field(ask, "mode")
+        .and_then(Value::as_str)
+        .unwrap_or("shove")
+    {
+        "shove" => Ok(Mode::Shove),
+        "walkaround" => Ok(Mode::Walkaround),
+        "strict" => Ok(Mode::Strict),
+        m => Err(invalid(
+            format!("--mode is shove, walkaround or strict, not {m}"),
+            "mode",
+        )),
+    }
+}
+
+/// A track's file from a run's start and steps: `points` when every
+/// step is a line, else a `path`.
+pub(crate) fn track_file(
+    net: &str,
+    layer: CopperLayer,
+    width: i64,
+    start: Point,
+    ops: &[ryu_route::corner::Op],
+    locked: bool,
+) -> Track {
+    let mut t = Track::straight(net.to_owned(), layer, width, Vec::new());
+    t.locked = locked;
+    if ops
+        .iter()
+        .all(|o| matches!(o, ryu_route::corner::Op::Line(_)))
+    {
+        t.points = std::iter::once([start.x, start.y])
+            .chain(ops.iter().map(|o| match o {
+                ryu_route::corner::Op::Line(p) | ryu_route::corner::Op::Arc { to: p, .. } => {
+                    [p.x, p.y]
+                }
+            }))
+            .collect();
+    } else {
+        t.path = Some(Contour {
+            start: [start.x, start.y],
+            edges: ops
+                .iter()
+                .map(|o| match *o {
+                    ryu_route::corner::Op::Line(p) => Op::Line { to: [p.x, p.y] },
+                    ryu_route::corner::Op::Arc { mid, to } => Op::Arc {
+                        mid: [mid.x, mid.y],
+                        to: [to.x, to.y],
+                    },
+                })
+                .collect(),
+        });
+    }
+    t
+}
+
+/// The files of objects a shove moved, their references (into `ours`),
+/// and the answer's `shoved` entries (`reference`, `was`, `now`).
+pub(crate) fn shoved_writes(
+    b: &super::load::BoardFiles,
+    id: &Id,
+    moved: &[(Movable<RouteKey>, Movable<RouteKey>)],
+    w: &mut Writes,
+    ours: &mut BTreeSet<String>,
+) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for (_, now) in moved {
+        match now {
+            Movable::Track {
+                key: RouteKey::Copper(Key::Track(tid)),
+                pts,
+                radius,
+                ..
+            } => {
+                let tid = Id::parse(tid, "track")?;
+                let Some(Ok(was)) = b.tracks.get(&tid).map(|l| l.item.as_ref()) else {
+                    continue;
+                };
+                let ops = if *radius > 0 {
+                    ryu_route::corner::rounded_ops(pts, *radius)
+                } else {
+                    ryu_route::corner::lines(pts)
+                };
+                let t = track_file(&was.net, was.layer, was.width_nm, pts[0], &ops, false);
+                w.put(route_path(id, TRACKS, &tid), &t, TRACK_KIND);
+                let r = format!("{id}:track/{tid}");
+                ours.insert(r.clone());
+                out.push(json!({"reference": r, "was": super::file::value(was, TRACK_KIND), "now": super::file::value(&t, TRACK_KIND)}));
+            }
+            Movable::Via {
+                key: RouteKey::Copper(Key::ViaDrill(vid)),
+                at,
+                ..
+            } => {
+                let vid = Id::parse(vid, "via")?;
+                let Some(Ok(was)) = b.vias.get(&vid).map(|l| l.item.as_ref()) else {
+                    continue;
+                };
+                let mut v = was.clone();
+                v.at = [at.x, at.y];
+                w.put(route_path(id, VIAS, &vid), &v, VIA_KIND);
+                let r = format!("{id}:via/{vid}");
+                ours.insert(r.clone());
+                out.push(json!({"reference": r, "was": super::file::value(was, VIA_KIND), "now": super::file::value(&v, VIA_KIND)}));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }

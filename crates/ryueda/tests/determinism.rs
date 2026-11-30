@@ -1024,6 +1024,8 @@ fn routes(golden: &mut Golden, at: &Path) {
             "top",
             "--through",
             "13.5,9",
+            "--mode",
+            "walkaround",
             "--id",
             "w",
         ]);
@@ -1047,13 +1049,15 @@ fn routes(golden: &mut Golden, at: &Path) {
             "arc",
             "--radius",
             "0.3",
+            "--mode",
+            "walkaround",
             "--id",
             "a",
         ]);
         answers.push(kept(arc));
         run(&["board", "track", "delete", "main", "a-0"]);
         let ops = format!(
-            r#"{{"net":"{net}","from":"R1/2","to":"R2/2","layer":"top","id":"v","steps":[{{"via":["12","13"],"to_layer":"bottom"}},{{"via":["15.5","13"],"to_layer":"top"}}]}}"#
+            r#"{{"net":"{net}","from":"R1/2","to":"R2/2","layer":"top","mode":"walkaround","id":"v","steps":[{{"via":["12","13"],"to_layer":"bottom"}},{{"via":["15.5","13"],"to_layer":"top"}}]}}"#
         );
         let via = run(&["board", "route", "main", "--ops", &ops]);
         assert_eq!(via["vias"].as_array().map(Vec::len), Some(2), "{via}");

@@ -1910,10 +1910,14 @@ enum BoardCmd {
     /// (three track widths by default). Width and via size come from the
     /// rules unless given.
     ///
-    /// --mode walkaround (the default) goes round other nets' copper,
-    /// drills, keepouts and the outline's edge on the shorter side, and
-    /// refuses with route_ambiguous when both sides are as short (give a
-    /// waypoint). --mode strict refuses any obstacle. Pours are never
+    /// --mode shove (the default) pushes other nets' unlocked tracks and
+    /// vias aside on the side they lie on (each written with the route
+    /// and answered in shoved), and goes round pads, drills, keepouts,
+    /// locked copper and the outline's edge; crossing a track is
+    /// route_crosses (change layer). --mode walkaround goes round
+    /// everything on the shorter side, and refuses with route_ambiguous
+    /// when both sides are as short (give a waypoint). --mode strict
+    /// refuses any obstacle. Pours are never
     /// obstacles: they refill round the new copper. Whatever the router
     /// builds is then judged by DRC itself, and refused (route_blocked,
     /// with DRC's findings) if it would add an error. --dry-run answers
@@ -1957,7 +1961,7 @@ enum BoardCmd {
         /// straight (the default: along the axis first) or diagonal.
         #[arg(long)]
         posture: Option<String>,
-        /// walkaround (the default) or strict.
+        /// shove (the default), walkaround or strict.
         #[arg(long)]
         mode: Option<String>,
         /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 ….
