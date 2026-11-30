@@ -22,7 +22,11 @@ pub struct Kept {
 
 /// The whole board on a screen of `px` points, y up, in millimetres.
 fn fit(b: &Board, px: [f64; 2]) -> Camera {
-    let b = b.bbox;
+    fit_box(b.bbox, px)
+}
+
+/// A box (nm) on a screen of `px` points, y up, in millimetres.
+fn fit_box(b: [i64; 4], px: [f64; 2]) -> Camera {
     let mm = |nm: i64| nm as f64 / 1e6;
     let mut c = Camera::fit([mm(b[2] - b[0]), mm(b[3] - b[1])], px);
     c.centre = [mm(b[0] + b[2]) / 2.0, mm(b[1] + b[3]) / 2.0];
@@ -101,6 +105,9 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     let mut clicked: Option<(Option<String>, bool)> = None;
     if let (Some(scene), Some(cut)) = (b.scene.as_ref(), b.cut.as_ref()) {
         let mut cam = b.camera.unwrap_or_else(|| fit(scene, px));
+        if let Some(f) = b.frame.take() {
+            cam = fit_box(f, px);
+        }
         if r.double_clicked() {
             cam = fit(scene, px);
         }

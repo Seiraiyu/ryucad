@@ -137,6 +137,145 @@ impl Properties {
             .collect();
     }
 
+    /// `board.show {pads, pours}` for a board owner: a part's side,
+    /// rotation, group and constraints (each held unless an unwaived
+    /// finding says it isn't), a pad's net and part, a pour's net, layer
+    /// and islands removed. A track's net and layer, and a via's net and
+    /// span, come from the scene's `owner` (the answer lists neither).
+    pub fn board_owner(
+        &mut self,
+        v: &Value,
+        owner: Option<&crate::core::board::Owner>,
+        findings: &[crate::core::board::Finding],
+    ) {
+        let r = self.reference.clone();
+        let board = s(&v["reference"]);
+        let board = board.strip_prefix("board/").unwrap_or(&board).to_owned();
+        let kind = owner.map_or_else(|| board_kind(&r), |o| o.kind.as_str());
+        let copper = || -> Vec<String> {
+            owner
+                .map(|o| {
+                    o.layers
+                        .keys()
+                        .filter(|l| l.starts_with("copper."))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        match kind {
+            "part" => {
+                let local = r.split_once(':').map_or(r.as_str(), |(_, l)| l);
+                let Some(o) = v["occurrences"].as_array().into_iter().flatten().find(|o| {
+                    o["refdes"].as_str() == Some(local) || o["reference"].as_str() == Some(local)
+                }) else {
+                    return;
+                };
+                self.row("Value", &o["value"]);
+                self.row("Footprint", &o["footprint"]);
+                let pl = &o["placement"];
+                if pl.is_null() {
+                    self.rows.push(("Placed".into(), "no".into()));
+                    return;
+                }
+                let side = pl["side"].as_str().unwrap_or("top").to_owned();
+                self.rows.push(("Side".into(), side));
+                if let Some(m) = pl["rotation_mdeg"].as_i64() {
+                    self.rows
+                        .push(("Rotation".into(), format!("{}°", exact(m, 3))));
+                }
+                self.row("Group", &pl["group"]);
+                for c in pl["constraints"].as_array().into_iter().flatten() {
+                    let (words, other) = constraint(&board, c);
+                    let unmet = findings.iter().any(|f| {
+                        !f.waived
+                            && f.code == "placement_constraint_unmet"
+                            && f.refs.first() == Some(&r)
+                            && f.refs.get(1) == Some(&other)
+                    });
+                    let state = if unmet { "unmet" } else { "holds" };
+                    self.rows
+                        .push(("Constraint".into(), format!("{words}: {state}")));
+                }
+            }
+            "pad" => {
+                if let Some(p) = v["pads"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|p| p["reference"].as_str() == Some(&r))
+                {
+                    self.row("Net", &p["net"]);
+                    self.row("Number", &p["number"]);
+                } else if let Some(n) = owner.and_then(|o| o.net.clone()) {
+                    self.rows.push(("Net".into(), n));
+                }
+                if let Some((part, _)) = r.rsplit_once('/') {
+                    self.rows.push(("Part".into(), part.to_owned()));
+                }
+            }
+            "track" => {
+                if let Some(n) = owner.and_then(|o| o.net.clone()) {
+                    self.rows.push(("Net".into(), n));
+                }
+                let layers = copper();
+                if !layers.is_empty() {
+                    self.rows.push(("Layer".into(), layers.join(", ")));
+                }
+            }
+            "via" => {
+                if let Some(n) = owner.and_then(|o| o.net.clone()) {
+                    self.rows.push(("Net".into(), n));
+                }
+                // Copper layers by name: the span's ends are the first
+                // and last in the board's own order (`copper` lists it).
+                let layers = copper();
+                let order = strings(&v["copper"]);
+                let mut on: Vec<&String> = layers.iter().collect();
+                on.sort_by_key(|l| order.iter().position(|o| o == *l).unwrap_or(usize::MAX));
+                if let (Some(a), Some(b)) = (on.first(), on.last()) {
+                    self.rows.push(("Span".into(), format!("{a} to {b}")));
+                }
+            }
+            "pour" => {
+                let id = r.split('#').next().unwrap_or(&r);
+                if let Some(p) = v["pours"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|p| p["reference"].as_str() == Some(id))
+                {
+                    self.row("Net", &p["net"]);
+                    self.row("Layer", &p["layer"]);
+                    self.row("Priority", &p["priority"]);
+                    self.row("Islands removed", &p["islands_removed"]);
+                }
+            }
+            _ => {
+                if let Some(n) = owner.and_then(|o| o.net.clone()) {
+                    self.rows.push(("Net".into(), n));
+                }
+            }
+        }
+    }
+
+    /// `board.measure` of the two board owners selected: the closest
+    /// distance, the clearance the pair needs and the rule it comes from.
+    pub fn measured(&mut self, other: &str, v: &Value) {
+        let c = &v["closest"];
+        self.rows.push(("Measured to".into(), other.to_owned()));
+        if let Some(d) = c["distance_nm"].as_i64() {
+            self.rows.push(("Distance".into(), mm(d)));
+        }
+        if let Some(n) = c["clearance"]["value"].as_i64() {
+            self.rows.push(("Clearance".into(), mm(n)));
+        }
+        self.row("Rule", &c["clearance"]["source"]);
+        if c["under"] == true {
+            self.rows.push(("Under clearance".into(), "yes".into()));
+        }
+    }
+
     /// `layout.instructions` of its block: those naming it.
     pub fn instructions(&mut self, v: &Value) {
         let me = self.reference.clone();
@@ -151,6 +290,63 @@ impl Properties {
             })
             .map(|i| s(&i["text"]))
             .collect();
+    }
+}
+
+/// Nanometres as millimetres, exactly, trailing zeros dropped: `4 mm`,
+/// `0.2 mm`.
+pub fn mm(nm: i64) -> String {
+    format!("{} mm", exact(nm, 6))
+}
+
+/// `n` over `10^digits`, exactly, trailing zeros dropped.
+fn exact(n: i64, digits: u32) -> String {
+    let per = 10u64.pow(digits);
+    let sign = if n < 0 { "-" } else { "" };
+    let a = n.unsigned_abs();
+    let (whole, frac) = (a / per, a % per);
+    if frac == 0 {
+        return format!("{sign}{whole}");
+    }
+    let f = format!("{frac:0w$}", w = digits as usize);
+    format!("{sign}{whole}.{}", f.trim_end_matches('0'))
+}
+
+/// What kind of board owner a reference names, by its shape:
+/// `b:track/t1`, `b:via/v1`, `b:pour/p1#0`, `b:R1/1` (a pad), `b:R1`.
+pub fn board_kind(reference: &str) -> &'static str {
+    let rest = reference.split_once(':').map_or(reference, |(_, r)| r);
+    for k in ["track", "via", "hole", "pour", "drawing", "keepout"] {
+        if rest.starts_with(&format!("{k}/")) {
+            return k;
+        }
+    }
+    match rest {
+        "outline" => "outline",
+        r if r.contains('/') => "pad",
+        _ => "part",
+    }
+}
+
+/// A placement constraint as words, and the other reference a
+/// `placement_constraint_unmet` finding names beside its part.
+fn constraint(board: &str, c: &Value) -> (String, String) {
+    let within = c["within_nm"].as_i64().map(mm).unwrap_or_default();
+    if let Some(near) = c["near"].as_str() {
+        let other = if near.contains(':') {
+            near.to_owned()
+        } else {
+            format!("{board}:{near}")
+        };
+        (format!("within {within} of {near}"), other)
+    } else if let Some(edge) = c["edge"].as_str() {
+        (
+            format!("within {within} of the {edge} edge"),
+            format!("{board}:edge/{edge}"),
+        )
+    } else {
+        let side = s(&c["side"]);
+        (format!("on the {side}"), format!("{board}:side/{side}"))
     }
 }
 
@@ -262,6 +458,27 @@ impl Findings {
             })
             .collect()
     }
+}
+
+/// The Findings tab's group of the shown board: its title, and each
+/// finding with the words its row leads with (severity, code, and
+/// "waived").
+pub fn board_group(
+    b: &crate::core::board::Board,
+) -> (String, Vec<(String, crate::core::board::Finding)>) {
+    let name = if b.name.is_empty() { &b.id } else { &b.name };
+    let rows = b
+        .findings
+        .iter()
+        .map(|f| {
+            let mut head = format!("{} {}", f.severity, f.code);
+            if f.waived {
+                head.push_str(" waived");
+            }
+            (head, f.clone())
+        })
+        .collect();
+    (format!("Board {name}"), rows)
 }
 
 /// A lasting instruction as the Instructions tile lists it.
@@ -470,5 +687,87 @@ mod tests {
         assert_eq!(list[0].method, "merge.resolve");
         assert_eq!(list[0].text, "Dana settled");
         assert!(list[0].undo);
+    }
+
+    #[test]
+    fn board_findings_and_owners_in_words() {
+        assert_eq!(mm(4_000_000), "4 mm");
+        assert_eq!(mm(200_000), "0.2 mm");
+        assert_eq!(mm(-1_250_000), "-1.25 mm");
+        assert_eq!(board_kind("b:R1"), "part");
+        assert_eq!(board_kind("b:R1/1"), "pad");
+        assert_eq!(board_kind("b:track/t1"), "track");
+        assert_eq!(board_kind("b:pour/p1#0"), "pour");
+        let finding = |id: &str, code: &str, refs: &[&str], waived| crate::core::board::Finding {
+            id: id.into(),
+            code: code.into(),
+            severity: "error".into(),
+            message: "m".into(),
+            refs: refs.iter().map(|r| r.to_string()).collect(),
+            at: None,
+            waived,
+        };
+        let b = crate::core::board::Board {
+            id: "b".into(),
+            name: "buck".into(),
+            findings: vec![
+                finding("f1", "drc_clearance", &["b:R1/1"], false),
+                finding("f2", "drc_clearance", &["b:R2/1"], true),
+                finding(
+                    "f3",
+                    "placement_constraint_unmet",
+                    &["b:R1", "b:edge/left"],
+                    false,
+                ),
+            ],
+            ..Default::default()
+        };
+        let (title, rows) = board_group(&b);
+        assert_eq!(title, "Board buck");
+        assert_eq!(rows[0].0, "error drc_clearance");
+        assert_eq!(rows[1].0, "error drc_clearance waived");
+        // A part: its side, rotation, group, and each constraint held or not.
+        let mut p = Properties::new("b:R1");
+        p.board_owner(
+            &json!({"reference": "board/b", "occurrences": [{"reference": "s1/r1", "refdes": "R1",
+                "value": "10k", "placement": {"at": [0, 0], "rotation_mdeg": 90_500, "side": "bottom",
+                "group": "g1", "constraints": [
+                    {"edge": "left", "within_nm": 2_000_000},
+                    {"near": "U1", "within_nm": 5_000_000}]}}]}),
+            None,
+            &b.findings,
+        );
+        let rows: Vec<(&str, &str)> = p
+            .rows
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Value", "10k"),
+                ("Side", "bottom"),
+                ("Rotation", "90.5°"),
+                ("Group", "g1"),
+                ("Constraint", "within 2 mm of the left edge: unmet"),
+                ("Constraint", "within 5 mm of U1: holds"),
+            ]
+        );
+        // A pour: its net, layer and islands removed.
+        let mut p = Properties::new("b:pour/p1#0");
+        p.board_owner(
+            &json!({"reference": "board/b", "pours": [{"reference": "b:pour/p1", "net": "gnd",
+                "layer": "copper.top", "islands_removed": 2}]}),
+            None,
+            &[],
+        );
+        assert_eq!(
+            p.rows,
+            [
+                ("Net".to_string(), "gnd".to_string()),
+                ("Layer".into(), "copper.top".into()),
+                ("Islands removed".into(), "2".into())
+            ]
+        );
     }
 }

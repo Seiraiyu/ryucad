@@ -560,9 +560,35 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
         }
     });
     let all: Vec<Finding> = w.findings.all();
+    let board = w
+        .board
+        .as_ref()
+        .and_then(|b| b.scene.as_ref())
+        .map(crate::core::lists::board_group);
     egui::ScrollArea::vertical()
         .id_salt("findings")
         .show(ui, |ui| {
+            if let Some((title, rows)) = board {
+                ui.push_id("board", |ui| {
+                    ui.strong(title);
+                    if rows.is_empty() {
+                        ui.weak("No findings");
+                    }
+                    for (i, (head, f)) in rows.iter().enumerate() {
+                        ui.push_id(i, |ui| {
+                            ui.horizontal(|ui| {
+                                let b = ui.add(egui::Button::new("Show").small());
+                                if b.on_hover_text(&f.code).clicked() {
+                                    w.show_board_finding(f);
+                                }
+                                ui.strong(head);
+                                ui.label(&f.message);
+                            });
+                        });
+                    }
+                });
+                ui.separator();
+            }
             for (i, f) in all.iter().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal(|ui| {

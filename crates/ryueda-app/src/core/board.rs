@@ -340,7 +340,53 @@ impl Board {
         let b = self.bbox;
         [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
     }
+
+    /// `board.checked`'s `delta` applied: its `removed` IDs dropped, its
+    /// `added` findings appended (an ID held already replaced). Their
+    /// places come with the next scene.
+    pub fn checked(&mut self, delta: &Value) {
+        let removed = strings(&delta["removed"]);
+        let added = each(&delta["added"], parse_finding);
+        self.findings
+            .retain(|f| !removed.contains(&f.id) && !added.iter().any(|a| a.id == f.id));
+        self.findings.extend(added);
+    }
+
+    /// The box (nm) a finding's Show frames: a [`FRAME_MARGIN`] round its
+    /// place, or round its references' owners (an owner, or the owners
+    /// under it: `b:R1` holds `b:R1/1`); none when nothing is drawn.
+    pub fn finding_box(&self, f: &Finding) -> Option<[i64; 4]> {
+        let m = FRAME_MARGIN;
+        if let Some([x, y]) = f.at {
+            return Some([x - m, y - m, x + m, y + m]);
+        }
+        let mut b: Option<[i64; 4]> = None;
+        for r in &f.refs {
+            let r = r.split('#').next().unwrap_or(r);
+            let under = format!("{r}/");
+            for o in self
+                .owners
+                .values()
+                .filter(|o| o.reference == r || o.reference.starts_with(&under))
+                .filter(|o| o.bbox[0] <= o.bbox[2] && o.bbox != [0; 4])
+            {
+                let q = o.bbox;
+                b = Some(b.map_or(q, |a| {
+                    [
+                        a[0].min(q[0]),
+                        a[1].min(q[1]),
+                        a[2].max(q[2]),
+                        a[3].max(q[3]),
+                    ]
+                }));
+            }
+        }
+        b.map(|b| [b[0] - m, b[1] - m, b[2] + m, b[3] + m])
+    }
 }
+
+/// How far (nm) a finding's Show frames round it: 1 mm.
+pub const FRAME_MARGIN: i64 = 1_000_000;
 
 /// [`PLANES`]' bytes, read in order: unsigned LEB128 counts, and points
 /// as zigzag deltas of x then y from `(0, 0)` for a ring's first point
@@ -494,7 +540,13 @@ fn parse_finding(v: &Value) -> Finding {
         message: str_of(v, "message"),
         refs: strings(&v["refs"]),
         at: point(&v["at"]),
-        waived: v["waived"].as_bool().unwrap_or(false),
+        // The scene says true or false; `board.checked` carries the
+        // waiver itself, or nothing.
+        waived: match &v["waived"] {
+            Value::Bool(w) => *w,
+            Value::Null => false,
+            _ => true,
+        },
     }
 }
 

@@ -232,6 +232,13 @@ enum Why {
     Boards,
     /// `board.scene` of the board with this ID.
     Board(String),
+    /// `board.show` for Properties of this board owner.
+    BoardShow(String),
+    /// `board.measure` for Properties of the second owner, from the first.
+    BoardMeasure {
+        of: String,
+        from: String,
+    },
     Quiet,
 }
 
@@ -357,6 +364,8 @@ pub struct BoardShown {
     /// Whether the pointer was over the board at the last frame: `B`
     /// there flips the board's side even while comparing a sheet.
     pub hovered: bool,
+    /// A box (nm) to frame at the next frame: a finding's Show.
+    pub frame: Option<[i64; 4]>,
 }
 
 impl Window {
@@ -782,15 +791,21 @@ impl Window {
     }
 
     /// Asks the shown board's scene, if a board is shown: its polygons
-    /// as bytes, and only what changed since the scene held, if one is.
+    /// as bytes, and only what changed since the scene held: since its
+    /// token, or, a scene without one, by the hashes it holds (`have`).
+    /// After an answer that couldn't be read, whole.
     fn ask_board(&mut self) {
         let Some(b) = self.board.as_ref() else {
             return;
         };
         let id = b.id.clone();
         let mut p = json!({"board": id, "planes": "binary"});
-        if let Some(t) = b.scene.as_ref().and_then(|s| s.token.as_ref()) {
-            p["since"] = json!(t);
+        if let Some(s) = b.scene.as_ref() {
+            match &s.token {
+                Some(t) => p["since"] = json!(t),
+                None if b.error.is_none() => p["have"] = json!(s.have()),
+                None => {}
+            }
         }
         self.send(req("board.scene", p), Why::Board(id));
     }
@@ -829,6 +844,68 @@ impl Window {
                     s.token = None;
                 }
                 b.error = Some(e);
+            }
+        }
+    }
+
+    /// A board finding's Show: the Board tile frames its place (or its
+    /// references' owners) and its references are selected.
+    pub fn show_board_finding(&mut self, f: &crate::core::board::Finding) {
+        let Some(b) = self.board.as_mut() else {
+            return;
+        };
+        if let Some(scene) = b.scene.as_ref() {
+            b.frame = scene.finding_box(f);
+        }
+        self.open_board = true;
+        self.described = None;
+        self.selection = f.refs.clone();
+        self.select.due();
+        self.ask_props();
+    }
+
+    /// The shown board, when `reference` names one of its owners
+    /// (`<board>:…`).
+    fn board_of(&self, reference: &str) -> Option<&BoardShown> {
+        self.board.as_ref().filter(|b| {
+            reference
+                .strip_prefix(b.id.as_str())
+                .is_some_and(|r| r.starts_with(':'))
+        })
+    }
+
+    /// Properties of a board owner: its kind from the scene, the rest
+    /// from `board.show`; with another board owner selected before it,
+    /// measured from that one.
+    fn ask_board_props(&mut self, r: &str) {
+        let Some(b) = self.board_of(r) else { return };
+        let id = b.id.clone();
+        let kind = b
+            .scene
+            .as_ref()
+            .and_then(|s| s.owners.get(r))
+            .map_or_else(|| lists::board_kind(r).to_owned(), |o| o.kind.clone());
+        let mut props = Properties::new(r);
+        props.rows.push(("Kind".into(), kind));
+        self.props = Some(props);
+        self.send(
+            req(
+                "board.show",
+                json!({"board": id, "pads": true, "pours": true}),
+            ),
+            Why::BoardShow(r.to_owned()),
+        );
+        let n = self.selection.len();
+        if n >= 2 {
+            let from = self.selection[n - 2].clone();
+            if from != r && self.board_of(&from).is_some() {
+                self.send(
+                    req("board.measure", json!({"board": id, "a": from, "b": r})),
+                    Why::BoardMeasure {
+                        of: r.to_owned(),
+                        from,
+                    },
+                );
             }
         }
     }
@@ -1001,6 +1078,10 @@ impl Window {
             self.props = None;
             return;
         };
+        if self.board_of(&r).is_some() {
+            self.ask_board_props(&r);
+            return;
+        }
         let kind = self.kind_of(&r);
         let mut props = Properties::new(&r);
         props.rows.push(("Kind".into(), kind.clone()));
@@ -1218,6 +1299,12 @@ impl Window {
                     }
                     Why::ProjectInfo => self.revisions_read(),
                     Why::Netlist(d) => self.nav.netlist_refused(&d, &e.message),
+                    Why::BoardMeasure { of, from } => {
+                        if let Some(p) = self.props.as_mut().filter(|p| p.reference == of) {
+                            p.rows.push(("Measured to".into(), from));
+                            p.rows.push(("Distance".into(), e.message));
+                        }
+                    }
                     _ => {}
                 }
                 return;
@@ -1360,6 +1447,25 @@ impl Window {
                     p.instructions(&v);
                 }
             }
+            Why::BoardShow(r) => {
+                if let Some(p) = self.props.as_mut().filter(|p| p.reference == r) {
+                    let scene = self
+                        .board
+                        .as_ref()
+                        .filter(|b| v["reference"].as_str() == Some(&format!("board/{}", b.id)))
+                        .and_then(|b| b.scene.as_ref());
+                    p.board_owner(
+                        &v,
+                        scene.and_then(|s| s.owners.get(&r)),
+                        scene.map_or(&[], |s| &s.findings),
+                    );
+                }
+            }
+            Why::BoardMeasure { of, from } => {
+                if let Some(p) = self.props.as_mut().filter(|p| p.reference == of) {
+                    p.measured(&from, &v);
+                }
+            }
             Why::People => self.people.reset(&v["participants"]),
             Why::GoTo(r) => {
                 // The session selected it with the show: the window takes
@@ -1498,12 +1604,42 @@ impl Window {
             "merge.changed" => {
                 self.merge_now(Merge::noted(self.merge.as_ref(), params));
             }
+            "board.checked" => self.board_checked(params),
             "resync" => {
                 self.send(req("participant.list", json!({})), Why::People);
                 self.ask_all();
             }
             _ => {}
         }
+    }
+
+    /// `board.checked`: for the board shown, its findings moved by the
+    /// delta (the overlays cut again) and its scene asked, which brings
+    /// their places; an error greys the tile with it. Another board's is
+    /// read when that board is opened.
+    fn board_checked(&mut self, params: &Value) {
+        let Some(b) = self.board.as_mut().filter(|b| {
+            params["board"]
+                .as_str()
+                .and_then(|k| k.strip_prefix("board/"))
+                == Some(b.id.as_str())
+        }) else {
+            return;
+        };
+        if !params["error"].is_null() {
+            b.error = Some(
+                serde_json::from_value(params["error"].clone())
+                    .unwrap_or_else(|_| Error::new(Code::Daemon, params["error"].to_string())),
+            );
+            return;
+        }
+        if let Some(scene) = b.scene.as_mut() {
+            scene.checked(&params["delta"]);
+            if let Some(cut) = b.cut.as_mut() {
+                cut.overlays = crate::core::board::overlays(scene);
+            }
+        }
+        self.ask_board();
     }
 
     /// Takes `v`'s sheet and camera, and its board when it shows one:
@@ -2345,5 +2481,139 @@ pub(crate) mod tests {
         assert!(!sent.adopts(None, &board(BoardSide::Top, "me"), "me", true));
         assert!(sent.adopts(None, &board(BoardSide::Bottom, "me"), "me", false));
         assert!(sent.adopts(None, &board(BoardSide::Top, "agent"), "me", true));
+    }
+
+    /// A board scene (JSON planes, no token) of two pads, with findings
+    /// `ids` on them.
+    fn scene_with_findings(ids: &[&str]) -> Value {
+        let owner = |r: &str, x: i64| {
+            json!({"ref": r, "kind": "pad", "net": "n1", "bbox": [x, 0, x + 1_000_000, 1_000_000],
+                "hash": format!("h{x}"),
+                "layers": {"copper.top": [[[[x, 0], [x + 1_000_000, 0], [x + 1_000_000, 1_000_000]]]]}})
+        };
+        let findings: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"id": id, "code": "drc_clearance", "severity": "error",
+                "message": "m", "refs": ["b:R1/1", "b:R2/1"], "at": [500_000, 500_000], "waived": false}))
+            .collect();
+        json!({"id": "b", "name": "buck", "revision": "r1", "bbox": [0, 0, 6_000_000, 1_000_000],
+            "layers": [{"name": "copper.top", "side": "top", "colour": [1, 2, 3], "alpha": 200}],
+            "owners": [owner("b:R1/1", 0), owner("b:R2/1", 5_000_000)],
+            "ratsnest": [], "findings": findings, "unplaced": []})
+    }
+
+    #[test]
+    fn board_checked_updates_the_boards_findings_and_asks_the_scene() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&["f1", "f2"]));
+        w.note_for_test("board.checked", json!({"board": "board/b", "revision": "r2",
+            "delta": {"added": [{"id": "f3", "code": "drc_clearance", "severity": "error", "refs": ["b:R1/1"], "message": "m"}],
+                      "removed": ["f1"]}, "errors": 2, "warnings": 0, "waived": 0}));
+        let ids: Vec<_> = w
+            .board
+            .as_ref()
+            .unwrap()
+            .scene
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        assert_eq!(ids, ["f2", "f3"]);
+        assert!(
+            w.sent_for_test()
+                .iter()
+                .any(|r| r.method == "board.scene" && r.params["have"].is_array())
+        );
+    }
+
+    #[test]
+    fn another_boards_check_does_nothing_and_an_error_greys_the_tile() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&["f1"]));
+        w.sent_for_test();
+        w.note_for_test(
+            "board.checked",
+            json!({"board": "board/other", "revision": "r2",
+                "delta": {"added": [], "removed": ["f1"]}, "errors": 0, "warnings": 0, "waived": 0}),
+        );
+        assert!(w.sent_for_test().is_empty());
+        let b = w.board.as_ref().unwrap();
+        assert_eq!(b.scene.as_ref().unwrap().findings.len(), 1);
+        assert!(b.error.is_none());
+        w.note_for_test(
+            "board.checked",
+            json!({"board": "board/b", "revision": "r3",
+                "error": {"code": "board_not_found", "message": "gone"}}),
+        );
+        let b = w.board.as_ref().unwrap();
+        assert_eq!(b.error.as_ref().unwrap().message, "gone");
+        assert_eq!(b.scene.as_ref().unwrap().findings.len(), 1, "kept, greyed");
+    }
+
+    #[test]
+    fn a_board_finding_s_show_frames_it_and_selects_its_refs() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&["f1"]));
+        let f = w.board.as_ref().unwrap().scene.as_ref().unwrap().findings[0].clone();
+        w.show_board_finding(&f);
+        assert_eq!(w.selection, ["b:R1/1", "b:R2/1"]);
+        let frame = w.board.as_ref().unwrap().frame.unwrap();
+        assert!(frame[0] < 500_000 && frame[2] > 500_000, "{frame:?}");
+        // Without a point, its refs' boxes.
+        let mut g = f.clone();
+        g.at = None;
+        w.show_board_finding(&g);
+        let frame = w.board.as_ref().unwrap().frame.unwrap();
+        assert!(frame[0] <= 0 && frame[2] >= 6_000_000, "{frame:?}");
+    }
+
+    #[test]
+    fn a_board_owner_s_properties_come_from_board_show_and_two_are_measured() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&[]));
+        w.sent_for_test();
+        w.pick(Some("b:R1/1".into()), false);
+        let sent = w.sent_for_test();
+        let show = sent.iter().find(|r| r.method == "board.show").unwrap();
+        assert_eq!(show.params["board"], "b");
+        assert_eq!(show.params["pads"], true);
+        assert!(!sent.iter().any(|r| r.method == "component.show"));
+        w.answer_for_test(
+            "board.show",
+            json!({"reference": "board/b", "pads": [
+                {"reference": "b:R1/1", "occurrence": "r1", "number": "1", "net": "n1"}]}),
+        );
+        let rows = &w.props.as_ref().unwrap().rows;
+        assert!(rows.contains(&("Net".into(), "n1".into())), "{rows:?}");
+        assert!(rows.contains(&("Part".into(), "b:R1".into())), "{rows:?}");
+        w.pick(Some("b:R2/1".into()), true);
+        let sent = w.sent_for_test();
+        let m = sent.iter().find(|r| r.method == "board.measure").unwrap();
+        assert_eq!(
+            (m.params["a"].as_str(), m.params["b"].as_str()),
+            (Some("b:R1/1"), Some("b:R2/1"))
+        );
+        w.answer_for_test("board.show", json!({"reference": "board/b", "pads": []}));
+        w.answer_for_test(
+            "board.measure",
+            json!({"closest": {"distance_nm": 4_000_000, "layer": "copper.top",
+                "clearance": {"value": 200_000, "source": "preset"}, "under": false}}),
+        );
+        let rows = &w.props.as_ref().unwrap().rows;
+        assert!(
+            rows.contains(&("Distance".into(), "4 mm".into())),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("Clearance".into(), "0.2 mm".into())),
+            "{rows:?}"
+        );
+        assert!(rows.contains(&("Rule".into(), "preset".into())), "{rows:?}");
     }
 }
