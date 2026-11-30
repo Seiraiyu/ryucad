@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use ryu_board::geom::Nm;
+use ryu_board::geom::{Edge, Nm, Point};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
-use ryu_route::world::{Blocks, Clearances, Item, Obstacles};
+use ryu_route::world::{Blocks, Clearances, Item, Movable, Obstacles};
 
 use super::drc::BoardCheck;
 use super::layout::Key;
@@ -43,6 +43,19 @@ pub struct RouteWorld<'a> {
     /// Obstacles the copper index doesn't hold: drills, keepouts, the edge.
     extra: Vec<(Item<RouteKey>, Kind)>,
     copper_layers: usize,
+    /// Whether other nets' unlocked tracks and vias may be shoved
+    /// (ryueda 8.B).
+    shoving: bool,
+    /// The shapes' tracks and vias by ID, built when a shove first asks.
+    by_id: std::cell::OnceCell<(BTreeMap<String, usize>, BTreeMap<String, usize>)>,
+}
+
+/// A track shape's stroke edges.
+fn stroke_edges(s: &ryu_board::shape::Shape) -> Vec<Edge> {
+    match s.parts.first().map(|p| &p.piece) {
+        Some(ryu_board::shape::Piece::Stroke(st)) => st.path.clone(),
+        _ => Vec::new(),
+    }
 }
 
 impl<'a> RouteWorld<'a> {
@@ -69,9 +82,71 @@ impl<'a> RouteWorld<'a> {
             ids,
             extra: Vec::new(),
             copper_layers,
+            shoving: false,
+            by_id: std::cell::OnceCell::new(),
         };
         w.extra = w.extras();
         w
+    }
+
+    /// The same world with other nets' unlocked tracks and vias movable
+    /// (ryueda 8.B's shove).
+    pub fn shoving(mut self, on: bool) -> Self {
+        self.shoving = on;
+        self
+    }
+
+    fn ids(&self) -> &(BTreeMap<String, usize>, BTreeMap<String, usize>) {
+        self.by_id.get_or_init(|| {
+            let s = &self.check.shapes;
+            (
+                s.tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (t.id.to_string(), i))
+                    .collect(),
+                s.vias
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (v.id.to_string(), i))
+                    .collect(),
+            )
+        })
+    }
+
+    fn track_info(&self, id: &str) -> Option<&super::shapes::TrackInfo> {
+        self.ids().0.get(id).map(|&i| &self.check.shapes.tracks[i])
+    }
+
+    fn via_info(&self, id: &str) -> Option<&super::shapes::ViaInfo> {
+        self.ids().1.get(id).map(|&i| &self.check.shapes.vias[i])
+    }
+
+    /// Tracks of `net` with an end at `at` on a layer of `span`, locked
+    /// or not.
+    fn ending_at(
+        &self,
+        net: &str,
+        at: Point,
+        span: (usize, usize),
+    ) -> Vec<&super::shapes::TrackInfo> {
+        let copper = &self.check.conn.copper;
+        let probe = Body::stroke(at, at, 0);
+        let mut out: Vec<&super::shapes::TrackInfo> = Vec::new();
+        for l in span.0..=span.1 {
+            for n in copper.bodies().near_body(l, &probe, 0) {
+                let Key::Track(id) = &n.key else { continue };
+                let Some(t) = self.track_info(id) else {
+                    continue;
+                };
+                let edges = stroke_edges(&t.shape);
+                let ends = [edges.first().map(Edge::start), edges.last().map(Edge::end)];
+                if t.net == net && ends.contains(&Some(at)) && !out.iter().any(|x| x.id == t.id) {
+                    out.push(t);
+                }
+            }
+        }
+        out
     }
 
     /// A net's router number (new nets get none: nothing is on them).
@@ -236,23 +311,127 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
                     .item(&n.key)
                     .and_then(|it| it.net.as_deref())
                     .and_then(|x| self.net(x));
+                let key = RouteKey::Copper(n.key);
                 Some(Item {
-                    key: RouteKey::Copper(n.key),
+                    fixed: !(self.shoving && self.movable(&key).is_some()),
+                    key,
                     net,
                     layer,
                     body: b,
-                    fixed: true,
                     blocks: Blocks::All,
                 })
             })
             .collect();
-        for (it, _) in &self.extra {
+        for (it, kind) in &self.extra {
             if it.layer == layer && measure::within(body, &it.body, d) != Verdict::No {
-                out.push(it.clone());
+                let mut it = it.clone();
+                // A via's drill moves with its via.
+                if *kind == Kind::ViaHole && self.shoving {
+                    it.fixed = self.movable(&it.key).is_none();
+                }
+                out.push(it);
             }
         }
         out.sort_by(|a, b| a.key.cmp(&b.key));
         out
+    }
+
+    fn movable(&self, key: &RouteKey) -> Option<Movable<RouteKey>> {
+        if !self.shoving {
+            return None;
+        }
+        let n = self.copper_layers;
+        match key {
+            RouteKey::Copper(Key::Track(id)) => {
+                let t = self.track_info(id).filter(|t| !t.locked)?;
+                let (pts, radius) = ryu_route::corner::unround(&stroke_edges(&t.shape))?;
+                Some(Movable::Track {
+                    key: RouteKey::Copper(Key::Track(id.clone())),
+                    net: self.net(&t.net)?,
+                    layer: t.layer.index(n)?,
+                    pts,
+                    width: t.width_nm,
+                    radius,
+                })
+            }
+            RouteKey::Copper(Key::Via(id, _)) | RouteKey::Copper(Key::ViaDrill(id)) => {
+                let v = self.via_info(id).filter(|v| !v.locked)?;
+                // A locked track ending on it holds it.
+                if self
+                    .ending_at(&v.net, v.at, (v.from, v.to))
+                    .iter()
+                    .any(|t| t.locked)
+                {
+                    return None;
+                }
+                Some(Movable::Via {
+                    key: RouteKey::Copper(Key::ViaDrill(id.clone())),
+                    net: self.net(&v.net)?,
+                    at: v.at,
+                    diameter: v.diameter_nm,
+                    drill: v.drill_nm,
+                    span: (v.from, v.to),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<RouteKey>> {
+        let Some(name) = self.name(net) else {
+            return Vec::new();
+        };
+        self.ending_at(name, at, span)
+            .into_iter()
+            .filter_map(|t| self.movable(&RouteKey::Copper(Key::Track(t.id.to_string()))))
+            .collect()
+    }
+
+    fn items_of(&self, m: &Movable<RouteKey>) -> Vec<Item<RouteKey>> {
+        match m {
+            Movable::Track {
+                key, net, layer, ..
+            } => vec![Item {
+                key: key.clone(),
+                net: Some(*net),
+                layer: *layer,
+                body: m.body(*layer).expect("a track is on its layer"),
+                fixed: false,
+                blocks: Blocks::All,
+            }],
+            Movable::Via {
+                key,
+                net,
+                at,
+                drill,
+                span,
+                ..
+            } => {
+                let RouteKey::Copper(Key::ViaDrill(id)) = key else {
+                    return Vec::new();
+                };
+                let mut out = Vec::new();
+                for l in span.0..=span.1 {
+                    out.push(Item {
+                        key: RouteKey::Copper(Key::Via(id.clone(), l as u8)),
+                        net: Some(*net),
+                        layer: l,
+                        body: m.body(l).expect("a via is on its span"),
+                        fixed: false,
+                        blocks: Blocks::All,
+                    });
+                    out.push(Item {
+                        key: key.clone(),
+                        net: Some(*net),
+                        layer: l,
+                        body: Body::stroke(*at, *at, *drill),
+                        fixed: false,
+                        blocks: Blocks::All,
+                    });
+                }
+                out
+            }
+        }
     }
 }
 
@@ -312,5 +491,113 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         }))
         .max()
         .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::shapes::tests::{a_net, placed, placed_with};
+    use ryu_route::world::Placing;
+
+    fn track(net: &str, y: i64, locked: bool) -> String {
+        format!(
+            r#"{{"format":2,"kind":"ryueda.track","layer":"top",{}"net":"{net}","points":[[1000000,{y}],[4000000,{y}]],"width_nm":250000}}"#,
+            if locked { r#""locked":true,"# } else { "" }
+        )
+    }
+
+    fn probe(x: i64, y: i64) -> Body {
+        Body::stroke(Point::new(x, y), Point::new(x, y), 0)
+    }
+
+    #[test]
+    fn unlocked_tracks_move_only_when_shoving_and_locked_ones_never() {
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let (_d, p, id) = placed_with(&[
+            (
+                "boards/b/tracks/t1.json".into(),
+                track(&net, 1_000_000, false),
+            ),
+            (
+                "boards/b/tracks/t2.json".into(),
+                track(&net, 3_000_000, true),
+            ),
+        ]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let t1 = RouteKey::Copper(Key::Track("t1".into()));
+        let t2 = RouteKey::Copper(Key::Track("t2".into()));
+        let w = RouteWorld::new(&check);
+        assert!(w.movable(&t1).is_none(), "walkaround: nothing moves");
+        let near = w.near(0, &probe(2_000_000, 1_000_000), 0);
+        assert!(near.iter().find(|i| i.key == t1).unwrap().fixed);
+        let w = RouteWorld::new(&check).shoving(true);
+        let Some(Movable::Track { pts, width, .. }) = w.movable(&t1) else {
+            panic!("t1 moves")
+        };
+        assert_eq!(
+            (pts, width),
+            (
+                vec![
+                    Point::new(1_000_000, 1_000_000),
+                    Point::new(4_000_000, 1_000_000)
+                ],
+                250_000
+            )
+        );
+        assert!(w.movable(&t2).is_none(), "a locked track never moves");
+        let near = w.near(0, &probe(2_000_000, 1_000_000), 0);
+        assert!(!near.iter().find(|i| i.key == t1).unwrap().fixed);
+        let near = w.near(0, &probe(2_000_000, 3_000_000), 0);
+        assert!(near.iter().find(|i| i.key == t2).unwrap().fixed);
+    }
+
+    #[test]
+    fn a_keepout_of_vias_alone_blocks_vias_not_tracks() {
+        let keepout = r#"{"format":1,"kind":"ryueda.keepout","contour":{"start":[0,0],"edges":[{"type":"line","to":[2000000,0]},{"type":"line","to":[2000000,2000000]},{"type":"line","to":[0,2000000]},{"type":"line","to":[0,0]}]},"layers":["all"],"keeps":["vias"]}"#;
+        let (_d, p, id) = placed_with(&[("boards/b/keepouts/k1.json".into(), keepout.into())]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check);
+        let k = w
+            .near(0, &probe(1_000_000, 1_000_000), 0)
+            .into_iter()
+            .find(|i| matches!(i.key, RouteKey::Keepout(_)))
+            .expect("the keepout is an obstacle");
+        assert_eq!(k.blocks, Blocks::Vias);
+        assert!(k.blocks.stops(Placing::Via) && !k.blocks.stops(Placing::Track));
+    }
+
+    #[test]
+    fn a_vias_items_are_its_discs_and_drill_on_each_layer_and_its_tracks_follow() {
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = format!(
+            r#"{{"at":[4000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":1,"kind":"ryueda.via","net":"{net}"}}"#
+        );
+        let (_d, p, id) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via),
+            (
+                "boards/b/tracks/t1.json".into(),
+                track(&net, 1_000_000, false),
+            ),
+        ]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check).shoving(true);
+        let m = w
+            .movable(&RouteKey::Copper(Key::Via("v1".into(), 0)))
+            .expect("the via moves");
+        assert_eq!(m.key(), &RouteKey::Copper(Key::ViaDrill("v1".into())));
+        let keys: Vec<RouteKey> = w.items_of(&m).into_iter().map(|i| i.key).collect();
+        assert!(keys.contains(&RouteKey::Copper(Key::Via("v1".into(), 0))));
+        assert!(keys.contains(&RouteKey::Copper(Key::Via("v1".into(), 1))));
+        assert!(keys.contains(&RouteKey::Copper(Key::ViaDrill("v1".into()))));
+        let n = w.net(&net).unwrap();
+        let tracks = w.attached(n, Point::new(4_000_000, 1_000_000), (0, 1));
+        assert_eq!(tracks.len(), 1, "t1 ends on the via");
+        assert_eq!(
+            w.reference(m.key()),
+            format!("{}:via/v1", check.conn.built.board)
+        );
     }
 }
