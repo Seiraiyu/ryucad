@@ -161,19 +161,33 @@ impl Stamps {
             return Ok(created);
         }
         for (path, modified, len, bytes) in read {
+            let bytes: Arc<[u8]> = bytes?.into();
             let old = self.stamps.get(&path);
-            let stamp = Stamp {
-                modified,
-                len,
-                bytes: bytes?.into(),
+            let change = match old {
+                None => Some("created"),
+                Some(o) if o.bytes != bytes => Some("modified"),
+                Some(_) => None,
             };
-            match old {
-                None => changes.push((path.clone(), "created")),
-                Some(o) if o.bytes != stamp.bytes => changes.push((path.clone(), "modified")),
-                Some(_) => {}
+            // Read again but unchanged (a stamp too new to trust): the
+            // files already hold these bytes, so the map is left alone (a
+            // snapshot someone holds would be copied whole) and only the
+            // stamp moves on, keeping the bytes it had (#1158).
+            let bytes = match (change, old) {
+                (None, Some(o)) => Arc::clone(&o.bytes),
+                _ => bytes,
+            };
+            if let Some(c) = change {
+                changes.push((path.clone(), c));
+                Arc::make_mut(&mut self.files).insert(relative(root, &path), Arc::clone(&bytes));
             }
-            Arc::make_mut(&mut self.files).insert(relative(root, &path), Arc::clone(&stamp.bytes));
-            self.stamps.insert(path, stamp);
+            self.stamps.insert(
+                path,
+                Stamp {
+                    modified,
+                    len,
+                    bytes,
+                },
+            );
         }
         let mut gone = Vec::new();
         for u in under {
