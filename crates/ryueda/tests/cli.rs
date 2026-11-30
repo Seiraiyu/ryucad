@@ -901,6 +901,7 @@ fn every_protocol_method_has_a_command() {
         ("board.place", &["board", "place"]),
         ("board.unplace", &["board", "unplace"]),
         ("board.render", &["board", "render"]),
+        ("board.route", &["board", "route"]),
         ("board.track.add", &["board", "track", "add"]),
         ("board.track.edit", &["board", "track", "edit"]),
         ("board.track.delete", &["board", "track", "delete"]),
@@ -5346,6 +5347,174 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
     ]);
     p.ok(&["board", "delete", "main"]);
     assert!(!p.direct.join("board/boards/main").exists());
+}
+
+/// `board route` (ryueda 8.A): walks round another net's pad, writes
+/// what DRC accepts, refuses what it can't make legal, and closes the
+/// ratsnest's connection.
+#[test]
+fn board_route_from_the_cli() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()["net"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let v33 = net_of("main:R1/2");
+    let other = net_of("main:R2/1");
+    assert_ne!(v33, other);
+    let errors = |v: &Value| -> Vec<Value> {
+        v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+            .cloned()
+            .collect()
+    };
+    // R2/1 lies between R1/2 and R2/2: strict refuses, walkaround goes round.
+    let e = p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "R2/2", "--layer",
+            "top", "--mode", "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:R2/1", "{e}");
+    p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "R2/2", "--mode",
+            "shove",
+        ],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "R2/1", "--layer",
+            "top",
+        ],
+        "route_net_mismatch",
+        1,
+    );
+    let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
+    assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
+    let conn = format!("ratsnest:{v33}:0");
+    // R2/1 sits square on the line: both sides are as short, so the
+    // router asks for a waypoint rather than pick one.
+    let amb = p.fails(
+        &[
+            "board",
+            "route",
+            "main",
+            "--net",
+            &v33,
+            "--connection",
+            &conn,
+            "--layer",
+            "top",
+        ],
+        "route_ambiguous",
+        1,
+    );
+    assert_eq!(amb["details"]["by"], "main:R2/1", "{amb}");
+    let dry = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--connection",
+        &conn,
+        "--layer",
+        "top",
+        "--through",
+        "13.5,9",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true);
+    let r = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--connection",
+        &conn,
+        "--layer",
+        "top",
+        "--through",
+        "13.5,9",
+        "--id",
+        "r1",
+    ]);
+    assert!(errors(&r).is_empty(), "{r}");
+    let t = &r["tracks"][0]["track"];
+    assert!(
+        t["points"].as_array().unwrap().len() > 2,
+        "it went round R2/1: {r}"
+    );
+    assert!(r["length_nm"]["top"].as_i64().unwrap() > 4_000_000, "{r}");
+    assert!(
+        p.ok(&["board", "ratsnest", "main", "--net", &v33])["connections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    p.ok(&["board", "track", "delete", "main", "r1-0"]);
+    // With arc corners: a path, at format 2.
+    let a = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--from",
+        "R1/2",
+        "--to",
+        "R2/2",
+        "--layer",
+        "top",
+        "--through",
+        "13.5,9",
+        "--corners",
+        "arc",
+        "--radius",
+        "0.3",
+        "--id",
+        "r2",
+    ]);
+    assert!(errors(&a).is_empty(), "{a}");
+    assert_eq!(a["tracks"][0]["track"]["format"], 2, "{a}");
+    assert!(
+        a["tracks"][0]["track"]["path"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "arc"),
+        "{a}"
+    );
+    // A via to the bottom and back is two runs and two vias.
+    p.ok(&["board", "track", "delete", "main", "r2-0"]);
+    let v = p.ok(&[
+        "board", "route", "main", "--ops",
+        &format!(r#"{{"net":"{v33}","from":"R1/2","to":"R2/2","layer":"top","id":"r3","steps":[{{"via":["12","13"],"to_layer":"bottom"}},{{"via":["15.5","13"],"to_layer":"top"}}]}}"#),
+    ]);
+    assert!(errors(&v).is_empty(), "{v}");
+    assert_eq!(v["tracks"].as_array().unwrap().len(), 3, "{v}");
+    assert_eq!(v["vias"].as_array().unwrap().len(), 2, "{v}");
 }
 
 /// A dry run (ryueda 8.A, #1172) answers what the write answers, with

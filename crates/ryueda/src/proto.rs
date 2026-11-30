@@ -882,6 +882,22 @@ pub enum Request {
     /// Tracks (design 732): one (`net`, `layer`, `width`, `path`, `id`) or,
     /// with `ops`, several, all or nothing. A path point is `[x, y]`
     /// (lengths) or a pad's or via's reference.
+    /// Route a connection by intent (ryueda 8.A): `ask` is `{net, from, to
+    /// | connection, layer?, steps?, width?, corners?, radius?, posture?,
+    /// mode?, id?}`.
+    #[serde(rename = "board.route")]
+    BoardRoute {
+        board: String,
+        ask: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+    },
     #[serde(rename = "board.track.add")]
     BoardTrackAdd {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -2211,6 +2227,7 @@ impl Request {
             | Request::BoardRulesUnset { dry_run, brief, .. }
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
+            | Request::BoardRoute { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -2254,6 +2271,7 @@ impl Request {
             | Request::BoardRulesUnset { dry_run, brief, .. }
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
+            | Request::BoardRoute { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -2339,6 +2357,7 @@ impl Request {
                 | Request::BoardDelete { .. }
                 | Request::BoardPlace { .. }
                 | Request::BoardUnplace { .. }
+                | Request::BoardRoute { .. }
                 | Request::BoardTrackAdd { .. }
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }

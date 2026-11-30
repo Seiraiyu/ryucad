@@ -1456,6 +1456,12 @@ fn dispatch(
             r#ref,
             expected_revision,
         } => crate::board::cmd::unplace(session, &board, &r#ref, expected_revision.as_deref()),
+        Request::BoardRoute {
+            board,
+            ask,
+            expected_revision,
+            ..
+        } => crate::board::routecmd::route(session, &board, &ask, expected_revision.as_deref()),
         Request::BoardTrackAdd {
             dry_run: _,
             brief: _,

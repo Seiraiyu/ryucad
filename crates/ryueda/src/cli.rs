@@ -1897,6 +1897,79 @@ enum BoardCmd {
         #[command(flatten)]
         rev: Rev,
     },
+    /// Route a connection by intent (ryueda 8.A): legal or refused.
+    ///
+    /// The frame is the board's (x right, y up, millimetres unless a unit
+    /// is given). The route runs from --from to --to (or both ends of
+    /// --connection, from `board ratsnest`) on --layer, through each
+    /// --through waypoint, changing layer at each --via (X,Y, or near:REF
+    /// for the nearest legal place on the routing grid) onto its
+    /// --to-layer. Legs are an axis segment and a 45° one (--posture says
+    /// which first), or two axis segments (--corners 90), or straight
+    /// (--corners any); --corners arc rounds every corner with --radius
+    /// (three track widths by default). Width and via size come from the
+    /// rules unless given.
+    ///
+    /// --mode walkaround (the default) goes round other nets' copper,
+    /// drills, keepouts and the outline's edge on the shorter side, and
+    /// refuses with route_ambiguous when both sides are as short (give a
+    /// waypoint). --mode strict refuses any obstacle. Pours are never
+    /// obstacles: they refill round the new copper. Whatever the router
+    /// builds is then judged by DRC itself, and refused (route_blocked,
+    /// with DRC's findings) if it would add an error. --dry-run answers
+    /// without writing. Waypoints from --through come before vias from
+    /// --via; when their order matters, give --ops with "steps":
+    /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
+    Route {
+        board: String,
+        /// The net: sda, s1/<net>, rail:gnd.
+        #[arg(long)]
+        net: Option<String>,
+        /// A pad (R1/1), a via (via/<id>), a track's end (track/<id>:end) or point (track/<id>@X,Y), or X,Y.
+        #[arg(long, allow_hyphen_values = true)]
+        from: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        to: Option<String>,
+        /// Both ends of an unrouted connection: ratsnest:<net>:<n>, the n-th (from 0) of `board ratsnest --net <net>`.
+        #[arg(long, conflicts_with_all = ["from", "to"])]
+        connection: Option<String>,
+        /// top, in1 … or bottom: where the route starts.
+        #[arg(long)]
+        layer: Option<String>,
+        /// A waypoint, X,Y; repeat for several.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        through: Vec<String>,
+        /// A via: X,Y or near:REF; repeat, each with its --to-layer.
+        #[arg(long, value_name = "AT")]
+        via: Vec<String>,
+        /// The layer each --via goes on to, in order.
+        #[arg(long = "to-layer", value_name = "L")]
+        to_layer: Vec<String>,
+        /// A length; the rules' width when left out.
+        #[arg(long)]
+        width: Option<String>,
+        /// 45 (the default), 90, arc or any.
+        #[arg(long)]
+        corners: Option<String>,
+        /// An arc corner's radius (a length).
+        #[arg(long)]
+        radius: Option<String>,
+        /// straight (the default: along the axis first) or diagonal.
+        #[arg(long)]
+        posture: Option<String>,
+        /// walkaround (the default) or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 ….
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
+        /// radius?, posture?, mode?, id?}; integers are nanometres, strings lengths.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Tracks: add, edit, delete.
     #[command(subcommand)]
     Track(TrackCmd),
@@ -2406,6 +2479,15 @@ fn point_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
         Ok(serde_json::json!(pair_arg(flag, text)?))
     } else {
         Ok(serde_json::json!(text))
+    }
+}
+
+/// `--lock` and `--unlock` as the request's `lock`.
+fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
+    match (lock, unlock) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
     }
 }
 
@@ -4583,6 +4665,43 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pours: *pours,
             rev: rev.rev.clone(),
         },
+        Command::Board(BoardCmd::Route {
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, ops, expect,
+        }) => {
+            let ask = match ops {
+                Some(o) => json_arg("--ops", o)?,
+                None => {
+                    if via.len() != to_layer.len() {
+                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
+                    }
+                    let mut steps: Vec<serde_json::Value> = through
+                        .iter()
+                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
+                        .collect::<Result<_>>()?;
+                    for (v, l) in via.iter().zip(to_layer) {
+                        let at = if v.starts_with("near:") { serde_json::json!(v) } else { point_arg("--via", v)? };
+                        steps.push(serde_json::json!({"via": at, "to_layer": l}));
+                    }
+                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+                    let end = |x: &Option<String>| -> Result<serde_json::Value> {
+                        match x {
+                            Some(t) => point_arg("--from", t),
+                            None => Ok(serde_json::Value::Null),
+                        }
+                    };
+                    serde_json::json!({
+                        "net": opt(net), "from": end(from)?, "to": end(to)?, "connection": opt(connection),
+                        "layer": opt(layer), "steps": steps, "width": opt(width), "corners": opt(corners),
+                        "radius": opt(radius), "posture": opt(posture), "mode": opt(mode), "id": opt(id),
+                    })
+                }
+            };
+            Request::BoardRoute { dry_run: false, brief: false,
+                board: board.clone(),
+                ask,
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
@@ -5618,14 +5737,5 @@ mod tests {
             .join()
             .unwrap();
         assert!(bad.is_empty(), "{bad:#?}");
-    }
-}
-
-/// `--lock` and `--unlock` as the request's `lock`.
-fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
-    match (lock, unlock) {
-        (true, _) => Some(true),
-        (_, true) => Some(false),
-        _ => None,
     }
 }
