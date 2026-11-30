@@ -1113,6 +1113,8 @@ impl Releases {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_file_at_a_commit_is_read_below_a_prefix() {
@@ -1191,8 +1193,6 @@ pub(crate) mod tests {
             .unwrap_err()
         );
     }
-    use super::*;
-    use std::path::Path;
 
     /// Runs git in `dir` with a fixed identity, and returns what it printed.
     pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
