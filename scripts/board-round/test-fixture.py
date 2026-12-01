@@ -299,5 +299,52 @@ class Stage8(unittest.TestCase):
         self.assertIn("rp2040_parts::script()", text)
 
 
+class OpsFiles(unittest.TestCase):
+    """`--ops @FILE` (ryueda 8.D, round rp2040-2): the file is inlined."""
+
+    def call(self, args, answer, **extra):
+        e = {"args": args, "exit": 0, "answer": answer}
+        e.update(extra)
+        return json.dumps(e)
+
+    def test_a_logged_file_is_inlined(self):
+        ops = [{"ref": "J3", "at": ["1", "2"]}]
+        calls = [self.call(["board", "place", "b", "--ops", "@w/p1.json"], {"result": {}},
+                           ops_file=json.dumps(ops))]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(json.loads(applied[0][1][-1]), ops)
+
+    def test_a_via_add_is_rebuilt_from_its_answer(self):
+        answer = {"result": {"vias": [{"id": "ga", "via": {
+            "at": [19400000, 14600000], "diameter_nm": 600000, "drill_nm": 300000,
+            "net": "rail:gnd", "format": 1, "kind": "ryueda.via"}}]}}
+        calls = [self.call(["board", "via", "add", "b", "--ops", "@gone.json"], answer)]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(json.loads(applied[0][1][-1]), [{
+            "net": "rail:gnd", "at": [19400000, 14600000], "drill": 300000,
+            "diameter": 600000, "id": "ga"}])
+
+    def test_a_file_is_read_from_the_base(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "w"))
+            with open(os.path.join(d, "w", "p1.json"), "w") as f:
+                f.write('[{"ref":"J3","at":["1","2"]}]')
+            calls = [self.call(["board", "place", "b", "--ops", "@w/p1.json"], {"result": {}})]
+            applied, _ = fx.fixture(calls, base=d)
+            self.assertEqual(json.loads(applied[0][1][-1])[0]["ref"], "J3")
+
+    def test_a_missing_file_is_refused_by_name(self):
+        calls = [self.call(["board", "place", "b", "--ops", "@w/nope.json"], {"result": {}})]
+        with self.assertRaises(SystemExit) as e:
+            fx.fixture(calls, base="/nonexistent")
+        self.assertIn("w/nope.json", str(e.exception))
+
+    def test_a_brief_flag_before_the_verb_is_dropped(self):
+        args = ["--brief", "board", "via", "add", "b", "--net", "gnd", "--at", "1,1", "--id", "v"]
+        applied, _ = fx.fixture([self.call(args, {"result": {"vias": [{"id": "v"}]}})])
+        self.assertEqual(applied[0][1][0], "board")
+
+
 if __name__ == "__main__":
     unittest.main()

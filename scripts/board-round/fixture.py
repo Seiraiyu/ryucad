@@ -20,6 +20,7 @@ for the reader to confirm it wrote nothing.
 """
 
 import json
+import os
 import sys
 
 # Flags that take one value.
@@ -301,9 +302,56 @@ def routed(cmd, args, answer, n, ids):
     return args
 
 
-def fixture(lines):
+def via_ops(answer):
+    """A `via add`'s --ops rebuilt from the vias its answer made."""
+    out = []
+    for m in ((answer or {}).get("result") or {}).get("vias") or []:
+        v = m.get("via") or {}
+        ask = {"net": v.get("net"), "at": v.get("at"), "drill": v.get("drill_nm"),
+               "diameter": v.get("diameter_nm")}
+        for k in ("from", "to"):
+            if v.get(k) is not None:
+                ask[k] = v[k]
+        ask["id"] = m["id"]
+        out.append(ask)
+    return out
+
+
+def inlined(cmd, args, entry, base):
+    """`args` with an `--ops @FILE` replaced by the file's JSON: as the log
+    recorded it (`ops_file`), else a `via add`'s rebuilt from its answer,
+    else read from `base` (the round's project folder). Refused by name
+    when none can give it (ryueda 8.D, round rp2040-2)."""
+    for i, a in enumerate(args):
+        flag, inline = split(a)
+        if flag != "--ops":
+            continue
+        text = inline if inline is not None else (args[i + 1] if i + 1 < len(args) else "")
+        if not text.startswith("@"):
+            return args
+        path = text[1:]
+        if entry.get("ops_file") is not None:
+            ops = entry["ops_file"]
+        elif cmd == ("board", "via", "add") and via_ops(entry.get("answer")):
+            ops = json.dumps(via_ops(entry.get("answer")))
+        else:
+            try:
+                with open(os.path.join(base or ".", path), encoding="utf-8") as f:
+                    ops = f.read()
+            except OSError:
+                raise SystemExit(" ".join(args) + f": --ops @{path} is neither in the log nor readable")
+        ops = json.dumps(json.loads(ops), separators=(",", ":"))
+        if inline is not None:
+            return args[:i] + ["--ops=" + ops] + args[i + 1:]
+        return args[: i + 1] + [ops] + args[i + 2:]
+    return args
+
+
+def fixture(lines, base=None):
     """The writes a log's lines leave applied, as (command, args), and the
-    other calls that succeeded. A dry run is neither: it wrote nothing."""
+    other calls that succeeded. A dry run is neither: it wrote nothing.
+    `base` is the round's project folder, for `--ops @FILE` (see
+    `inlined`)."""
     kept, undone, other = [], [], []
     for line in lines:
         if not line.strip():
@@ -323,7 +371,8 @@ def fixture(lines):
             if undone:
                 kept.append(undone.pop())
         else:
-            kept.append((cmd, stripped(e["args"]), e.get("answer")))
+            args = inlined(cmd, stripped(e["args"]), e, base)
+            kept.append((cmd, args, e.get("answer")))
             undone.clear()
     # Pinned and renamed in the order that stays applied, so an undone
     # route's IDs never enter the map.
@@ -375,11 +424,12 @@ def render(applied, round_name, circuit="breakout"):
 
 
 def main():
-    if len(sys.argv) not in (3, 4):
-        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040]")
-    circuit = sys.argv[3] if len(sys.argv) == 4 else "breakout"
+    if len(sys.argv) not in (3, 4, 5):
+        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040] [<project folder>]")
+    circuit = sys.argv[3] if len(sys.argv) >= 4 else "breakout"
+    base = sys.argv[4] if len(sys.argv) == 5 else None
     with open(sys.argv[1], encoding="utf-8") as f:
-        applied, other = fixture(f)
+        applied, other = fixture(f, base)
     for args in other:
         print("not in the fixture: ryueda " + " ".join(args), file=sys.stderr)
     sys.stdout.write(render(applied, sys.argv[2], circuit))
