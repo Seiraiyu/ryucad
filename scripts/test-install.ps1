@@ -128,6 +128,14 @@ try {
     $r = Invoke-Installer 'fresh' $good $null
     $left = @(Get-ChildItem -Force (Split-Path $exe) | Where-Object { $_.Name -like '*.old' })
     Test-Case 'the next install removes every moved copy' ($r.Ok -and $left.Count -eq 0) $r
+    Test-Case 'an upgrade prints no moved copy''s path' ($r.Out -notmatch '\.old') $r
+    # An antivirus' block on the first run (#1157, #1197): an upgrade puts
+    # the previous binary back and says why.
+    $r = Invoke-Installer 'fresh' $good @{ RYUCAD_TEST_RUN_ERROR = '225' }
+    Test-Case 'a blocked upgrade fails' (-not $r.Ok) $r
+    Test-Case 'a blocked upgrade is named an antivirus block' ($r.Out -match 'antivirus' -and $r.Out -match '225') $r
+    $left = @(Get-ChildItem -Force (Split-Path $exe) | Where-Object { $_.Name -like '*.old' })
+    Test-Case 'a blocked upgrade puts the previous binary back' ((Test-Path $exe) -and $left.Count -eq 0 -and $r.Out -match 'was put back') $r
 
     foreach ($k in $menuKeys) { Remove-Item -Recurse -Force $k -ErrorAction SilentlyContinue }
     $r = Invoke-Installer 'noapp' $good @{ RYUCAD_NO_APP = '1' }
@@ -153,6 +161,18 @@ try {
 
     $r = Invoke-Installer 'arm' $good @{ PROCESSOR_ARCHITECTURE = 'ARM64' }
     Test-Case 'unsupported platform fails' ((-not $r.Ok) -and $r.Out -match 'no ryucad build for Windows ARM64') $r
+    # A first install blocked: no binary and no PATH entry are left.
+    $r = Invoke-Installer 'blocked' $good @{ RYUCAD_NO_MODIFY_PATH = ''; RYUCAD_TEST_RUN_ERROR = '225' }
+    $blockedBin = Join-Path $r.Home '.ryucad\bin'
+    Test-Case 'a blocked install fails' (-not $r.Ok) $r
+    Test-Case 'a blocked install says what blocked it' ($r.Out -match 'antivirus' -and $r.Out -match 'wdsi/filesubmission') $r
+    Test-Case 'a blocked install leaves no binary' (-not (Test-Path (Join-Path $blockedBin 'ryucad.exe'))) $r
+    Test-Case 'a blocked install leaves no PATH entry' (-not (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $blockedBin)) $r
+    Test-Case 'a blocked install leaves Git''s global config alone' (-not (Test-Path (Join-Path $r.Home '.gitconfig'))) $r
+    # Another failure to run isn't called a block.
+    $r = Invoke-Installer 'other' $good @{ RYUCAD_TEST_RUN_ERROR = '2' }
+    Test-Case 'another failure to run fails' (-not $r.Ok) $r
+    Test-Case 'another failure to run is not called an antivirus block' ($r.Out -notmatch 'antivirus') $r
 } finally {
     [Environment]::SetEnvironmentVariable('Path', $savedUserPath, 'User')
     foreach ($k in $menuKeys) { Remove-Item -Recurse -Force $k -ErrorAction SilentlyContinue }

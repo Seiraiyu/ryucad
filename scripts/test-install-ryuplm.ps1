@@ -135,6 +135,7 @@ try {
     $r = Invoke-Installer 'fresh' $good $null
     $left = @(Get-ChildItem -Force (Split-Path $exe) | Where-Object { $_.Name -like '*.old' })
     Test-Case 'the next install removes every moved copy' ($r.Ok -and $left.Count -eq 0) $r
+    Test-Case 'an upgrade prints no moved copy''s path' ($r.Out -notmatch '\.old') $r
     # An antivirus' block on the first run (#1157): an upgrade puts the
     # previous binary back and says why.
     $r = Invoke-Installer 'fresh' $good @{ RYUPLM_TEST_RUN_ERROR = '225' }

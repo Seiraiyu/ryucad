@@ -732,3 +732,83 @@ fn only_a_version_with_a_suffix_is_a_prerelease() {
         }
     }
 }
+
+/// Design 1068: every release line's Windows binaries are scanned by
+/// Defender after the smoke test and before they are packaged, so a
+/// detection stops a release before anything is published (#1157, #1197),
+/// and full.yml scans the release binaries it builds and runs the scan's
+/// own tests.
+#[test]
+fn every_release_scans_its_windows_binaries_before_packaging() {
+    let lines: [(&str, &[&str]); 4] = [
+        ("release.yml", &["ryucad.exe", "ryucad-app.exe"]),
+        ("ryueda-release.yml", &["ryueda.exe", "ryueda-app.exe"]),
+        ("ryudfm-release.yml", &["ryudfm.exe"]),
+        ("ryuplm-release.yml", &["ryuplm.exe", "ryuplm-app.exe"]),
+    ];
+    for (file, exes) in lines {
+        let build = job(&workflow(file), "build");
+        let at = |what: &str| {
+            build
+                .find(what)
+                .unwrap_or_else(|| panic!("{file}'s build job has no `{what}`"))
+        };
+        let smoke = at("- name: smoke test");
+        let scan = at("- name: Defender scan");
+        let package = at("- name: package (Windows)");
+        assert!(
+            smoke < scan && scan < package,
+            "{file} scans after the smoke test and before packaging"
+        );
+        let step = &build[scan..package];
+        assert!(
+            step.contains("if: runner.os == 'Windows'"),
+            "{file}'s scan runs on Windows only"
+        );
+        let run = step
+            .lines()
+            .find(|l| l.contains("scripts/defender-scan.ps1"))
+            .unwrap_or_else(|| panic!("{file}'s scan step never runs the script"));
+        for exe in exes {
+            assert!(
+                run.contains(&format!("\"dist/$env:NAME/{exe}\"")),
+                "{file} scans {exe} as staged"
+            );
+        }
+        assert!(
+            !step.contains("continue-on-error"),
+            "{file}: a detection stops the build"
+        );
+    }
+    let full = workflow("full.yml");
+    let scan = full
+        .lines()
+        .find(|l| l.contains("run: scripts/defender-scan.ps1"))
+        .expect("full.yml scans what it builds");
+    for exe in [
+        "ryucad.exe",
+        "ryucad-app.exe",
+        "ryueda.exe",
+        "ryueda-app.exe",
+        "ryudfm.exe",
+        "ryuplm.exe",
+        "ryuplm-app.exe",
+    ] {
+        assert!(
+            scan.contains(&format!("target/release/{exe}")),
+            "full.yml scans {exe}"
+        );
+    }
+    for shell in ["powershell", "pwsh"] {
+        assert!(
+            full.contains(&format!("scripts/test-defender-scan.ps1 -Shell {shell}")),
+            "full.yml runs the scan's tests in {shell}"
+        );
+    }
+    for script in [
+        "'scripts/defender-scan.ps1'",
+        "'scripts/test-defender-scan.ps1'",
+    ] {
+        assert!(full.contains(script), "PSScriptAnalyzer reads {script}");
+    }
+}

@@ -180,7 +180,7 @@ function Install-Ryuplm {
         } elseif (Test-Path $appSrc) {
             $app = Join-Path $bin 'ryuplm-app.exe'
             Clear-OldCopy $app
-            Move-Aside $app
+            $null = Move-Aside $app
             Copy-Item $appSrc $app
             Clear-OldCopy $app
             foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryuplm',
