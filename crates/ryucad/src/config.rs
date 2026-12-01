@@ -673,6 +673,7 @@ pub fn remember_project(root: &Path) -> Result<()> {
         prefs.set("app.recent_projects", json!(list))?;
         for p in gone.iter().filter_map(Value::as_str) {
             if let Ok(f) = local_path(Path::new(p)) {
+                // no session: a local preferences file in the user's config folder, never the project
                 let _ = std::fs::remove_file(f);
             }
         }
