@@ -325,7 +325,7 @@ fn contour_polys(c: &super::file::Contour) -> Option<Polygons> {
 }
 
 /// How far an obstacle grows: its rule, the bound and a nanometre.
-fn reach(rule: i64) -> i64 {
+pub(crate) fn reach(rule: i64) -> i64 {
     // The tiles' seams snap the fill's outline by a nanometre more.
     rule + BOUND + 1 + fill::TILE_SNAP
 }

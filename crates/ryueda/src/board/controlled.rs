@@ -76,8 +76,8 @@ fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons, extra: &[Shape
 /// The holes reference layer `r`'s copper leaves round net `net`'s own
 /// vias, as discs: each via's copper grown by the clearance a pour of
 /// another net keeps from it, or its drill by the hole clearance,
-/// whichever reaches further, as the fill cuts them (`pour.rs`), and a
-/// nanometre more. A track's own via voids nothing under it: else every
+/// whichever reaches further, as far as the fill cuts them (`pour::reach`
+/// and its outline's bound). A track's own via voids nothing under it: else every
 /// layer change of a controlled track would be `drc_reference_void`
 /// (ryueda 8.D, round 1's finding 3).
 fn own_via_holes(
@@ -118,7 +118,11 @@ fn own_via_holes(
         .iter()
         .filter(|v| v.net == net && v.from <= r && r <= v.to)
         .filter_map(|v| {
-            let reach = (v.diameter_nm / 2 + copper).max(v.drill_nm / 2 + hole) + 1;
+            // As far as the fill cuts: its reach past the rule (its bound
+            // and seam snap), and its grown outline's own bound
+            // (round rp2040-2).
+            let reach = super::pour::reach((v.diameter_nm / 2 + copper).max(v.drill_nm / 2 + hole))
+                + ryu_copper::fill::BOUND;
             let x = Rect::new(
                 Point::new(v.at.x - reach, v.at.y - reach),
                 Point::new(v.at.x + reach, v.at.y + reach),
@@ -484,6 +488,11 @@ pub(crate) mod tests {
             )
         };
         let f = judge_with(390_000);
+        assert!(f.is_empty(), "{f:?}");
+        // As the fill really cuts it: the rule, then its bound and seam
+        // snap, then its outline's own bound (round rp2040-2: every via on
+        // a controlled net was still an `uncertain` void).
+        let f = judge_with(390_000 + 2 * ryu_copper::fill::BOUND + 2);
         assert!(f.is_empty(), "{f:?}");
         let f = judge_with(700_000);
         assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
