@@ -658,6 +658,8 @@ pub struct State {
     /// View > Follow agents' work is on (`view.follow_work`).
     pub follow_work: bool,
     pub measuring: bool,
+    /// A rotation centre or axis is chosen (#1275): Esc clears it.
+    pub rotating: bool,
     /// The view selector, or Select other's list, is open.
     pub selector: bool,
     /// The window cuts with section planes.
@@ -795,6 +797,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
                 || s.chosen
                 || s.selector
                 || s.measuring
+                || s.rotating
                 || s.moving
                 || s.mating
                 || s.marking.is_some(),
@@ -1320,6 +1323,16 @@ mod tests {
         for t in Tool::ALL {
             assert!(tools.contains(&t.command()), "{t:?}");
         }
+    }
+
+    #[test]
+    fn esc_clears_a_rotation_centre_with_nothing_selected() {
+        assert!(enabled("edit.clear_selection", &State::default()).is_err());
+        let s = State {
+            rotating: true,
+            ..State::default()
+        };
+        assert_eq!(enabled("edit.clear_selection", &s), Ok(()));
     }
 
     #[test]

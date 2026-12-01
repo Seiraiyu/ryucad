@@ -592,6 +592,85 @@ fn rotation_is_free_about_the_middle_of_the_model_by_default() {
 }
 
 #[test]
+fn rotate_about_a_cylinder_turns_about_its_axis_until_esc() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // with_part's boss: radius 3 mm, 8 mm tall, its axis Z through (0, 0, 5 mm).
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        o.view.nav.camera = ryucad::view::frame(
+            [-0.01, -0.01, 0.0],
+            [0.02, 0.01, 0.015],
+            ryucad::view::StandardView::Front,
+            ryucad::view::DEFAULT_PROJECTION,
+        );
+    }
+    h.run_steps(2);
+    // The front of the boss, right-clicked: Rotate about.
+    let at = on_screen(&h, [0.0, -0.003, 0.009]);
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    let hover = h.state().opened().view.hover.clone().unwrap();
+    assert!(hover.entity.starts_with("p/boss/"), "{}", hover.entity);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    context_item(&mut h, "Rotate about");
+    frames(&mut h, |a| {
+        a.opened().view.nav.about.is_some_and(|b| b.axis.is_some())
+    });
+    h.run_steps(2);
+    h.get_by_label_contains("Rotating about p/boss/");
+    let axis = [[0.0, 0.0, 0.005], [0.0, 0.0, 0.013]];
+    let before = axis.map(|q| on_screen(&h, q));
+    let drag = |h: &mut Harness<'static, App>, d: egui::Vec2| {
+        let rect = h.state().opened().view.rect;
+        let start = rect.left_top() + egui::vec2(8.0, 8.0);
+        h.event(egui::Event::PointerMoved(start));
+        h.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for i in 1..8 {
+            h.event(egui::Event::PointerMoved(start + d * (i as f32 / 7.0)));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton {
+            pos: start + d,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(30);
+    };
+    // Up and down does nothing about an axis.
+    let camera = h.state().opened().view.nav.camera.clone();
+    drag(&mut h, egui::vec2(0.0, 120.0));
+    assert_eq!(h.state().opened().view.nav.camera, camera);
+    // Sideways turns about it: the axis's points stay put on screen.
+    drag(&mut h, egui::vec2(140.0, 0.0));
+    assert_ne!(h.state().opened().view.nav.camera, camera);
+    for (q, b) in axis.iter().zip(before) {
+        let a = on_screen(&h, *q);
+        assert!((a - b).length() < 0.5, "{q:?}: {b:?} → {a:?}");
+    }
+    // Esc clears it before anything else.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| a.opened().view.nav.about.is_none());
+}
+
+#[test]
 fn the_hover_goes_when_the_pointer_leaves_the_view() {
     let _one = one_at_a_time();
     if !gpu() {

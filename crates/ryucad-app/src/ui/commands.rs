@@ -46,6 +46,7 @@ pub fn state(o: &mut Opened) -> State {
         origin: o.view.origin,
         follow_work: o.ws.follows_work(),
         measuring: o.ws.view.measure.on,
+        rotating: o.ws.myself().is_some_and(|m| m.orbit_about.is_some()),
         selector: o.view.selector.is_some() || o.view.others.is_some(),
         sectioned: !o.ws.view.sections.planes.is_empty(),
         exploded: o.ws.assembly.explodes.shown.is_some(),
