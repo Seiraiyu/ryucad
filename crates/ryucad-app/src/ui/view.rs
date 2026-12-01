@@ -150,6 +150,10 @@ pub struct View {
     /// A row to bring into view when the tree is next drawn (its id): the
     /// palette's choice (#782).
     pub tree_reveal: Option<String>,
+    /// Find in tree's occurrence path (or `<part>/<feature>`) and when it
+    /// was asked, in seconds: sought each frame the tree is drawn until
+    /// its own row is there (#1272).
+    pub tree_seek: Option<(String, f64)>,
 }
 
 /// How long the pointer rests on an entity before its tooltip shows,
@@ -404,6 +408,7 @@ impl View {
             tree_menu_opening: false,
             tree_note: None,
             tree_reveal: None,
+            tree_seek: None,
         }
     }
 

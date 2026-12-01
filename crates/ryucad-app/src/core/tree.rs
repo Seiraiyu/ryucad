@@ -11,8 +11,8 @@ use crate::core::compare::{Change, Compare, Mark};
 use crate::core::model::{BodyKey, Feature, MateInfo, Model, Part, Solid};
 use crate::core::pdm::States;
 use crate::ui::style::{self, Rgb};
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// What colours an icon, a badge or a row's text: the look's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,7 +121,7 @@ impl Row {
             depth,
             parent: None,
             children: false,
-            open: true,
+            open: false,
             icon,
             tint: Tint::Plain,
             text,
@@ -668,8 +668,9 @@ pub struct Source<'a> {
     pub merge: Option<&'a Value>,
     /// Each part's PDM number and name, for search.
     pub pdm: &'a BTreeMap<String, String>,
-    /// The project is loaded whole: parts start open.
-    pub whole: bool,
+    /// The parts the window shows (`Model::shown`): their rows start
+    /// open, one level; every other row starts closed (#1271).
+    pub shown: &'a [String],
     /// Each part's drawings (`drawing.list`): ID, name, and whether its
     /// file doesn't read.
     pub drawings: &'a BTreeMap<String, Vec<(String, String, bool)>>,
@@ -1028,7 +1029,6 @@ impl Builder<'_> {
         }
         let text = format!("{} ({})", first.file_name(), words.join(", "));
         let mut row = Row::new(format!("file:{}/{file}", part.id), 1, "files", text);
-        row.open = false;
         if reference {
             row.badges.push(reference_badge());
         }
@@ -1059,13 +1059,12 @@ impl Builder<'_> {
                     let k = bodies.len();
                     let text =
                         format!("{id} ({name}, {k} bod{})", if k == 1 { "y" } else { "ies" });
-                    let mut r = Row::new(
+                    let r = Row::new(
                         format!("product:{}/{file}/{id}#{ordinal}", part.id),
                         2,
                         "package",
                         text,
                     );
-                    r.open = false;
                     (self.push(r, Some(me)), 3)
                 }
                 None => (me, 2),
@@ -1090,7 +1089,6 @@ impl Builder<'_> {
             );
             r.weak = true;
             r.tint = Tint::Weak;
-            r.open = false;
             r.load = Some(id.to_owned());
             let me = self.push(r, Some(parent));
             let mut l = Row::new(
@@ -1179,7 +1177,6 @@ impl Builder<'_> {
         let icon = if sheet { "sheet" } else { "cube-focus" };
         let mut row = Row::new(format!("solid:{reference}"), depth, icon, title);
         row.strong = !tool;
-        row.open = !tool;
         row.body = Some(key);
         if !tool {
             row.import = import;
@@ -1248,7 +1245,7 @@ impl Builder<'_> {
         let icon = if part.assembly { "assembly" } else { "cube" };
         let mut row = Row::new(format!("part:{}", part.id), 0, icon, String::new());
         row.tint = Tint::Accent;
-        row.open = src.whole;
+        row.open = src.shown.iter().any(|s| *s == part.id);
         row.reference = Some(part.id.clone());
         row.menu = Some(command::Row::Part);
         if let Some(n) = src.pdm.get(&part.id) {
@@ -1424,7 +1421,6 @@ pub fn rows(src: &Source<'_>) -> Vec<Row> {
         let icon = if l.assembly { "assembly" } else { "cube" };
         let mut r = Row::new(format!("part:{id}"), 0, icon, text);
         r.tint = Tint::Accent;
-        r.open = false;
         r.load = Some(id.clone());
         r.reference = Some(id.clone());
         r.menu = Some(command::Row::Part);
@@ -1466,6 +1462,28 @@ fn subtree(rows: &[Row], of: Option<&str>) -> Vec<bool> {
     inside
 }
 
+/// The deepest row for an occurrence's path (`frame/s1/r`) or a part's
+/// `<part>/<feature>`: of each prefix from the whole path down, an
+/// instance placed below (`placed:`), a pattern's copy (`copy:`), an
+/// instance or feature (`feature:`) or a part (`part:`). With whether it
+/// is the whole path's own row: a subassembly not loaded yet has only its
+/// own closed row (#1272).
+pub fn row_of_occurrence(rows: &[Row], path: &str) -> Option<(String, bool)> {
+    let ids: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let mut prefix = path;
+    let mut whole = true;
+    loop {
+        for kind in ["placed:", "copy:", "feature:", "part:"] {
+            let id = format!("{kind}{prefix}");
+            if ids.contains(id.as_str()) {
+                return Some((id, whole));
+            }
+        }
+        prefix = prefix.rsplit_once('/')?.0;
+        whole = false;
+    }
+}
+
 /// A row kept by [`Tree::shown`], with where the query is in its text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
@@ -1505,6 +1523,16 @@ pub enum Act {
     Drawing(String, String),
 }
 
+/// `ui.tree`'s format: `{format: 1, open: {row id: bool}}`.
+pub const TREE_FORMAT: u64 = 1;
+
+/// The part a row id names: the first segment after its kind
+/// (`feature:p/e1` names `p`, `placed:frame/s1/r` names `frame`).
+fn row_part(id: &str) -> Option<&str> {
+    id.split_once(':')
+        .and_then(|(_, rest)| rest.split('/').next())
+}
+
 /// The tile's state: what is searched for, the filters, the rows opened
 /// or closed by hand, and the keyboard's row.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1520,6 +1548,9 @@ pub struct Tree {
     open: HashMap<String, bool>,
     /// The keyboard's row, by id.
     pub cursor: Option<String>,
+    /// Rows were opened or closed by hand since the window last saved
+    /// them (`ui.tree`, #1271).
+    dirty: bool,
 }
 
 impl Tree {
@@ -1537,7 +1568,45 @@ impl Tree {
     }
 
     pub fn set_open(&mut self, id: &str, open: bool) {
-        self.open.insert(id.to_owned(), open);
+        if self.open.insert(id.to_owned(), open) != Some(open) {
+            self.dirty = true;
+        }
+    }
+
+    /// Whether rows were opened or closed by hand since this was last
+    /// asked: the window saves `ui.tree` then.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// `ui.tree`'s value: the rows opened or closed by hand. A loaded
+    /// part's row that no longer exists is dropped; a row of a part not
+    /// loaded is kept, since its rows aren't built (#1271). `{}` for none.
+    pub fn saved(&self, rows: &[Row], loaded: &dyn Fn(&str) -> bool) -> Value {
+        let ids: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let open: serde_json::Map<String, Value> = self
+            .open
+            .iter()
+            .filter(|(id, _)| ids.contains(id.as_str()) || !row_part(id).is_some_and(loaded))
+            .map(|(id, o)| (id.clone(), Value::Bool(*o)))
+            .collect();
+        if open.is_empty() {
+            return json!({});
+        }
+        json!({"format": TREE_FORMAT, "open": open})
+    }
+
+    /// Takes `ui.tree`'s value as the rows set by hand, as no change to
+    /// save; anything else (another format, `{}`) sets nothing.
+    pub fn restore(&mut self, v: &Value) {
+        if v["format"].as_u64() != Some(TREE_FORMAT) {
+            return;
+        }
+        for (id, o) in v["open"].as_object().into_iter().flatten() {
+            if let Some(o) = o.as_bool() {
+                self.open.insert(id.clone(), o);
+            }
+        }
     }
 
     /// Opens every row above the row `id` names, so it is drawn (#782):
@@ -1883,18 +1952,126 @@ mod tests {
             doctor: None,
             merge: None,
             pdm,
-            whole: true,
+            shown: &[],
             drawings: &NO_DRAWINGS,
         }
     }
 
     static NO_DRAWINGS: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
 
+    /// Every row opened by hand: what tests read nested rows through,
+    /// since rows start closed (#1271).
+    fn expanded(rows: &[Row]) -> Tree {
+        let mut t = Tree::default();
+        t.expand(rows, None, true);
+        t
+    }
+
     fn texts(rows: &[Row], tree: &Tree) -> Vec<String> {
         tree.shown(rows, &|_, _| false)
             .iter()
             .map(|s| format!("{}{}", "  ".repeat(rows[s.index].depth), rows[s.index].text))
             .collect()
+    }
+
+    #[test]
+    fn rows_start_closed_but_the_shown_part_s_first_level() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let shown = vec!["frame".to_owned()];
+        let src = Source {
+            shown: &shown,
+            ..source(&m, &states, &pdm)
+        };
+        let rows = rows(&src);
+        let t = Tree::default();
+        for r in &rows {
+            assert_eq!(t.is_open(r), r.id == "part:frame", "{}", r.id);
+        }
+        let seen: Vec<&Row> = t
+            .shown(&rows, &|_, _| false)
+            .iter()
+            .map(|s| &rows[s.index])
+            .collect();
+        // Every part's row, the frame's own rows, nothing deeper.
+        assert!(seen.iter().any(|r| r.id == "part:bracket"));
+        assert!(seen.iter().any(|r| r.id == "feature:frame/pin"));
+        assert!(seen.iter().all(|r| r.depth <= 1), "{seen:?}");
+        assert!(
+            !seen
+                .iter()
+                .any(|r| r.depth == 1 && r.id.contains("bracket"))
+        );
+    }
+
+    #[test]
+    fn hand_set_rows_are_saved_and_restored() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let rows = rows(&source(&m, &states, &pdm));
+        let mut t = Tree::default();
+        assert!(!t.take_changed());
+        t.set_open("part:frame", true);
+        t.set_open("feature:frame/ring", true);
+        // A loaded part's row that is gone, and a part not loaded.
+        t.set_open("feature:bracket/gone", true);
+        t.set_open("part:elsewhere", false);
+        assert!(t.take_changed() && !t.take_changed());
+        t.set_open("part:frame", true);
+        assert!(!t.take_changed(), "the same state again is no change");
+        let loaded = |p: &str| m.parts.contains_key(p);
+        let v = t.saved(&rows, &loaded);
+        assert_eq!(
+            v,
+            json!({"format": 1, "open": {
+                "feature:frame/ring": true, "part:elsewhere": false, "part:frame": true}})
+        );
+        let mut back = Tree::default();
+        back.restore(&v);
+        let frame = rows.iter().find(|r| r.id == "part:frame").unwrap();
+        assert!(back.is_open(frame));
+        assert!(!back.take_changed(), "restoring is no change to save");
+        // Another format, or nothing, restores nothing.
+        let mut other = Tree::default();
+        other.restore(&json!({"format": 2, "open": {"part:frame": true}}));
+        other.restore(&json!({}));
+        assert_eq!(other, Tree::default());
+        assert_eq!(Tree::default().saved(&rows, &loaded), json!({}));
+    }
+
+    #[test]
+    fn an_occurrence_finds_its_deepest_row() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let rows = rows(&source(&m, &states, &pdm));
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains(&"feature:frame/pin"), "{ids:?}");
+        assert_eq!(
+            row_of_occurrence(&rows, "frame/pin"),
+            Some(("feature:frame/pin".to_owned(), true))
+        );
+        // Deeper than the rows go: the deepest there is.
+        assert_eq!(
+            row_of_occurrence(&rows, "frame/pin/x/y"),
+            Some(("feature:frame/pin".to_owned(), false))
+        );
+        // A part's own entity: the feature that made it, else the part.
+        assert_eq!(
+            row_of_occurrence(&rows, "bracket/e1"),
+            Some(("feature:bracket/e1".to_owned(), true))
+        );
+        assert_eq!(
+            row_of_occurrence(&rows, "bracket/nothing"),
+            Some(("part:bracket".to_owned(), false))
+        );
+        // A pattern's copy is its own row.
+        if let Some(c) = ids.iter().find(|i| i.starts_with("copy:frame/")) {
+            assert_eq!(
+                row_of_occurrence(&rows, &c["copy:".len()..]),
+                Some(((*c).to_owned(), true))
+            );
+        }
+        assert_eq!(row_of_occurrence(&rows, "ghost/a"), None);
     }
 
     #[test]
@@ -1917,7 +2094,7 @@ mod tests {
         let pdm = BTreeMap::new();
         let rows = rows(&source(&m, &states, &pdm));
         assert_eq!(
-            texts(&rows, &Tree::default()),
+            texts(&rows, &expanded(&rows)),
             [
                 "e",
                 "  brd (insert of pcb @ label A, behind, 690 solids)",
@@ -1987,7 +2164,9 @@ mod tests {
         let product = rows.iter().find(|r| r.text.starts_with("U1")).unwrap();
         assert_eq!((product.icon, product.open), ("package", false));
         // Closed, the file shows its row alone.
-        let shown = texts(&rows, &Tree::default());
+        let mut part_open = Tree::default();
+        part_open.set_open("part:f", true);
+        let shown = texts(&rows, &part_open);
         assert!(shown.contains(&"  n.step (3 bodies, flattened, reference)".to_owned()));
         assert!(!shown.iter().any(|t| t.contains("U1 (")), "{shown:?}");
     }
@@ -2008,7 +2187,7 @@ mod tests {
         );
         let (states, pdm) = (States::default(), BTreeMap::new());
         let made = rows(&source(&m, &states, &pdm));
-        let shown = texts(&made, &Tree::default());
+        let shown = texts(&made, &expanded(&made));
         assert!(
             shown.contains(&"  screws (feature: lid/hole-pattern, 2 copies)".to_owned()),
             "{shown:?}"
@@ -2016,8 +2195,11 @@ mod tests {
         assert!(shown.contains(&"    screws:p5/s0".to_owned()), "{shown:?}");
         // A linear or circular pattern reads as it did.
         assert!(
-            texts(&rows(&source(&model(), &states, &pdm)), &Tree::default())
-                .contains(&"  ring (instance_pattern, 1 copies)".to_owned())
+            {
+                let r = rows(&source(&model(), &states, &pdm));
+                texts(&r, &expanded(&r))
+            }
+            .contains(&"  ring (instance_pattern, 1 copies)".to_owned())
         );
     }
 
@@ -2027,7 +2209,7 @@ mod tests {
         let (states, pdm) = (States::default(), BTreeMap::new());
         let rows = rows(&source(&m, &states, &pdm));
         assert_eq!(
-            texts(&rows, &Tree::default()),
+            texts(&rows, &expanded(&rows)),
             [
                 "bracket",
                 "  base (solid): failed (blend_failed), showing its last good state",
@@ -2198,7 +2380,7 @@ mod tests {
         let (states, pdm) = (States::default(), BTreeMap::new());
         let rows = rows(&source(&m, &states, &pdm));
         assert_eq!(
-            texts(&rows, &Tree::default()),
+            texts(&rows, &expanded(&rows)),
             [
                 "p",
                 "  d1 (plane)",
@@ -2307,7 +2489,7 @@ mod tests {
         unique.dedup();
         assert_eq!(ids.len(), unique.len(), "{ids:?}");
         assert_eq!(
-            texts(&rows, &Tree::default()),
+            texts(&rows, &expanded(&rows)),
             [
                 "p",
                 "  b (solid): failed (mirror_failed), showing its last good state",
@@ -2368,7 +2550,7 @@ mod tests {
         let bad = row("feature:p/r");
         assert!(bad.failed && bad.tint == Tint::Danger);
         assert!(bad.text.contains("tweak_failed"), "{}", bad.text);
-        let shown = texts(&rows, &Tree::default());
+        let shown = texts(&rows, &expanded(&rows));
         for line in ["    d (draft)", "      uses b, m", "    m (move_face)"] {
             assert!(shown.iter().any(|t| t == line), "{line:?} in {shown:#?}");
         }
@@ -2438,7 +2620,7 @@ mod tests {
         assert!(bad.failed && bad.tint == Tint::Danger);
         assert!(bad.text.contains("tweak_failed"), "{}", bad.text);
         assert!(tip("r").contains("not a blend"), "{}", tip("r"));
-        let shown = texts(&rows, &Tree::default());
+        let shown = texts(&rows, &expanded(&rows));
         for line in [
             "    x (delete_face)",
             "    db (delete_blend)",
@@ -2478,7 +2660,7 @@ mod tests {
         let bad = row("feature:p/r");
         assert!(bad.failed && bad.tint == Tint::Danger);
         assert!(bad.text.contains("sheet_metal_failed"), "{}", bad.text);
-        let shown = texts(&rows, &Tree::default());
+        let shown = texts(&rows, &expanded(&rows));
         for line in [
             "    plate (base_flange)",
             "      uses s",
@@ -2549,7 +2731,7 @@ mod tests {
                 .any(|b| b.icon == "intersect")
         );
         // The sheets a sew and a thicken consumed, under them, weak.
-        let shown = texts(&rows, &Tree::default());
+        let shown = texts(&rows, &expanded(&rows));
         for line in [
             "w (sheet, consumed)",
             "pl (sheet, consumed)",
@@ -2619,7 +2801,7 @@ mod tests {
         assert!(bad.failed && bad.tint == Tint::Danger, "{:?}", bad.text);
         assert!(bad.text.contains("loft_failed"), "{}", bad.text);
         // What each reads is listed under it.
-        let shown = texts(&rows, &Tree::default()).join("\n");
+        let shown = texts(&rows, &expanded(&rows)).join("\n");
         assert!(shown.contains("uses s1, s2"), "{shown}");
     }
 
@@ -2918,7 +3100,7 @@ mod tests {
         let m = model();
         let (states, pdm) = (States::default(), BTreeMap::new());
         let rows = rows(&source(&m, &states, &pdm));
-        let mut tree = Tree::default();
+        let mut tree = expanded(&rows);
         let none = |_: &BodyKey, _: &str| false;
         let shown = |t: &Tree| t.shown(&rows, &none);
         let press = |t: &mut Tree, k: Key| {
@@ -2968,7 +3150,7 @@ mod tests {
         let rows = super::rows(&source(&m, &states, &pdm));
         let mut tree = Tree {
             cursor: Some("feature:frame/pin".into()),
-            ..Tree::default()
+            ..expanded(&rows)
         };
         let s = tree.shown(&rows, &none);
         assert_eq!(

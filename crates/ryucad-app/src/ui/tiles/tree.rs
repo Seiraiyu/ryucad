@@ -16,6 +16,10 @@ use eframe::egui::{self, Color32, Sense, text::LayoutJob};
 pub const ROW: f32 = 20.0;
 /// An icon's size in a row.
 const ICON: f32 = 16.0;
+
+/// How long Find in tree waits for a part it opened to load before it
+/// settles on the deepest row there is, in seconds.
+const SEEK_FOR: f64 = 10.0;
 /// How far each level is indented.
 const INDENT: f32 = 16.0;
 
@@ -125,10 +129,10 @@ fn search(ui: &mut egui::Ui, view: &mut View, shown: usize) {
         // Room for the count and its clear button when searching.
         let room = if searching { 90.0 } else { 8.0 };
         let edit = egui::TextEdit::singleline(&mut tree.query)
-            .hint_text(format!("Find in tree  {keys}"))
+            .hint_text(format!("Search tree  {keys}"))
             .desired_width((ui.available_width() - room).max(60.0));
         let r = ui.add(edit);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Find in tree"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Search tree"));
         if std::mem::take(&mut view.tree_find) {
             r.request_focus();
         }
@@ -231,6 +235,7 @@ struct Did {
 pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
     let pdm = crate::core::palette::pdm_names(&ws.pdm.bom);
     let whole = ws.model.listed.len() <= crate::core::workspace::LOAD_WHOLE;
+    let shown: Vec<String> = ws.model.shown().into_iter().map(str::to_owned).collect();
     let src = Source {
         model: &ws.model,
         compare: ws.comparing.compare.as_ref(),
@@ -238,7 +243,7 @@ pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
         doctor: ws.session.doctor.as_ref(),
         merge: ws.branches.merge.as_ref().map(|m| &m.status),
         pdm: &pdm,
-        whole,
+        shown: &shown,
         drawings: &ws.drawings.drawing_rows,
     };
     (crate::core::tree::rows(&src), whole)
@@ -528,6 +533,27 @@ fn keys(ui: &egui::Ui) -> Vec<Key> {
 /// those only the other side has follow, to be chosen for their changes.
 pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     let (rows, _) = rows(ws);
+    // Find in tree (#1272): its own row once there; a subassembly not
+    // loaded yet is opened by hand, which loads it, and sought again.
+    if let Some((path, since)) = view.tree_seek.clone() {
+        let now = ui.input(|i| i.time);
+        match crate::core::tree::row_of_occurrence(&rows, &path) {
+            None => view.tree_seek = None,
+            Some((id, whole)) => {
+                let loads = rows.iter().any(|r| r.id == id && r.load.is_some());
+                if whole || !loads || now - since > SEEK_FOR {
+                    view.tree.cursor = Some(id.clone());
+                    view.tree_take_focus = true;
+                    view.tree_reveal = Some(id);
+                    view.tree_seek = None;
+                } else {
+                    view.tree.reveal(&rows, &id);
+                    view.tree.set_open(&id, true);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    }
     // A row the palette went to (#782): every row above it opened here,
     // and scrolled to as it is drawn below.
     let reveal = view
