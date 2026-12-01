@@ -182,6 +182,19 @@ pub struct Glide {
     pub last: f64,
 }
 
+/// What the status line says while a rotation centre or axis is chosen.
+pub fn about_text(a: &ryucad::live::OrbitAbout) -> String {
+    let what = match (&a.reference, a.axis) {
+        (Some(r), _) => r.clone(),
+        (None, Some([1.0, 0.0, 0.0])) => "the X axis".to_owned(),
+        (None, Some([0.0, 1.0, 0.0])) => "the Y axis".to_owned(),
+        (None, Some([0.0, 0.0, 1.0])) => "the Z axis".to_owned(),
+        (None, Some(_)) => "an axis".to_owned(),
+        (None, None) => "a point".to_owned(),
+    };
+    format!("Rotating about {what}")
+}
+
 /// A camera turning from `from` to `to`, begun at `start` (seconds, as
 /// the frame's input counts them).
 #[derive(Clone, Debug, PartialEq)]
@@ -960,6 +973,28 @@ mod tests {
         g.glides = false;
         g.let_go(Gesture::Orbit, [600.0, 0.0], 500.0, None, 0.0);
         assert!(!g.moving());
+    }
+
+    #[test]
+    fn the_status_line_names_what_the_view_turns_about() {
+        let a = |r: Option<&str>, axis: Option<[f64; 3]>| ryucad::live::OrbitAbout {
+            reference: r.map(str::to_owned),
+            point_m: [0.0; 3],
+            axis,
+        };
+        assert_eq!(
+            about_text(&a(Some("p/c/ab"), Some([0.0, 0.0, 1.0]))),
+            "Rotating about p/c/ab"
+        );
+        assert_eq!(
+            about_text(&a(None, Some([0.0, 1.0, 0.0]))),
+            "Rotating about the Y axis"
+        );
+        assert_eq!(
+            about_text(&a(None, Some([0.6, 0.8, 0.0]))),
+            "Rotating about an axis"
+        );
+        assert_eq!(about_text(&a(None, None)), "Rotating about a point");
     }
 
     #[test]

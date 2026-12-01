@@ -2083,6 +2083,12 @@ impl View {
                 );
             }
         }
+        // How far a rotation axis is drawn each way: the model's box's
+        // diagonal (#1275).
+        let reach = self.bounds(ws).map_or(0.05, |(lo, hi)| {
+            let e = [0, 1, 2].map(|k| hi[k] - lo[k]);
+            (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()
+        });
         let painter = ui.painter_at(rect);
         let to_screen = |p: [f64; 3]| {
             pr.ndc(p).map(|n| {
@@ -2201,6 +2207,24 @@ impl View {
                     egui::FontId::proportional(13.0),
                     accent,
                 );
+            }
+        }
+        // The rotation centre or axis (#1275): a dashed line across the
+        // model's box, or a small ring, in the measure lines' accent.
+        if let Some(a) = ws.orbit_about().cloned() {
+            let stroke = egui::Stroke::new(1.5, accent);
+            match a.axis {
+                Some(d) => {
+                    let end = |s: f64| [0, 1, 2].map(|k| a.point_m[k] + d[k] * s * reach);
+                    if let (Some(p), Some(q)) = (to_screen(end(-1.0)), to_screen(end(1.0))) {
+                        painter.extend(egui::Shape::dashed_line(&[p, q], stroke, 8.0, 5.0));
+                    }
+                }
+                None => {
+                    if let Some(s) = to_screen(a.point_m) {
+                        painter.circle_stroke(s, 6.0, stroke);
+                    }
+                }
             }
         }
         if let Some(c) = ws.view.mass.as_ref().and_then(|m| m.centre)
