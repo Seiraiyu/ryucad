@@ -3614,7 +3614,7 @@ fn hello_registers_a_participant() {
         json!([{"id": id, "kind": "human", "name": "Dana", "status": null, "selection": [],
                 "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
-                "following": null}])
+                "following": null, "orbit_about": null}])
     );
     let list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
     assert_eq!(list, r["session"]);
@@ -3938,6 +3938,7 @@ fn a_participant_rotates_about_what_it_names() {
         .as_str()
         .unwrap()
         .to_owned();
+    let me_id = me.clone();
     let me = Some(me.as_str());
     let set = |s: &mut Session, live: &mut Live, p: Value| call_live(s, live, me, "camera.set", p);
     let faces = call(&mut s, "inspect", json!({"part": "p", "feature": "c"})).unwrap()["bodies"][0]
@@ -4023,7 +4024,7 @@ fn a_participant_rotates_about_what_it_names() {
         &mut live,
         me,
         "camera.get",
-        json!({"participant": me.unwrap()}),
+        json!({"participant": me_id}),
     )
     .unwrap();
     let a = &r["orbit_about"];
@@ -4041,7 +4042,7 @@ fn a_participant_rotates_about_what_it_names() {
         &mut live,
         me,
         "camera.get",
-        json!({"participant": me.unwrap()}),
+        json!({"participant": me_id}),
     )
     .unwrap();
     assert_eq!(r["orbit_about"], Value::Null, "{r}");
@@ -4151,7 +4152,10 @@ fn cameras_highlights_and_status() {
         assert_eq!(e.code, Code::NoLiveSession, "{method}");
     }
     let r = call(&mut s, "camera.get", json!({})).unwrap();
-    assert_eq!(r, json!({"participant": null, "camera": null}));
+    assert_eq!(
+        r,
+        json!({"participant": null, "camera": null, "orbit_about": null})
+    );
 }
 
 #[test]

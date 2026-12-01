@@ -315,7 +315,12 @@ pub fn settings(ctx: &egui::Context, ws: &mut Workspace, open: &mut bool, view: 
 
 /// This user's preferences, on this machine.
 pub fn preferences(ctx: &egui::Context, ws: &mut Workspace, open: &mut bool, view: egui::Rect) {
+    // Near the window's top, not the viewport's: it is the tallest
+    // dialog, and below the toolbar its last rows ran past a 1000-point
+    // window once rotation's preferences joined it (35.B).
+    let top = ctx.content_rect().top() + 40.0;
     window("Preferences", view)
+        .default_pos(egui::pos2(view.center().x, top))
         .open(open)
         .resizable(false)
         .show(ctx, |ui| {
