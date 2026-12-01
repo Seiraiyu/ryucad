@@ -4007,6 +4007,44 @@ fn a_participant_rotates_about_what_it_names() {
     // null clears it.
     let r = set(&mut s, &mut live, json!({"orbit_about": null})).unwrap();
     assert_eq!(r["orbit_about"], Value::Null);
+    // Taken from an entity, it follows it through an agent's rebuild,
+    // and goes when the entity does, as a selection's entries do.
+    set(&mut s, &mut live, json!({"orbit_about": top})).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.edit",
+        json!({"part": "p", "id": "c", "params": {"height": 12}}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        me,
+        "camera.get",
+        json!({"participant": me.unwrap()}),
+    )
+    .unwrap();
+    let a = &r["orbit_about"];
+    assert!(close(&a["point_m"], [0.01, 0.0, 0.012]), "{r}");
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.delete",
+        json!({"part": "p", "id": "c"}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        me,
+        "camera.get",
+        json!({"participant": me.unwrap()}),
+    )
+    .unwrap();
+    assert_eq!(r["orbit_about"], Value::Null, "{r}");
 }
 
 #[test]
