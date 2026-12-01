@@ -158,22 +158,35 @@ pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) 
             if let Some(Solved::Unreachable {
                 closest_mohm,
                 at_nm,
+                solved,
+                held,
                 ..
             }) = rules.solved.get(&(net.clone(), l))
                 && warned.insert(("unreachable", l))
             {
+                let mut details = json!({"net": net, "layer": lname, "target_mohm": target,
+                                         "closest_mohm": closest_mohm, "at_nm": at_nm,
+                                         "solved": solved});
+                if let Some(h) = held {
+                    details["held"] = json!(super::rules::other_of(solved));
+                    details["held_nm"] = json!(h.value);
+                    details["held_source"] = json!(h.source);
+                }
                 out.push(finding(
                     Code::ImpedanceUnreachable,
                     Severity::Warning,
                     board,
                     vec![me.clone()],
-                    format!(
-                        "no width or gap on {lname} meets net {net}'s {:.3} Ω: the closest the rules allow is {:.3} Ω at {at_nm} nm",
-                        target as f64 / 1000.0,
-                        *closest_mohm as f64 / 1000.0
+                    unreachable_message(
+                        &lname,
+                        net,
+                        target,
+                        *closest_mohm,
+                        *at_nm,
+                        solved,
+                        held.as_ref(),
                     ),
-                    json!({"net": net, "layer": lname, "target_mohm": target,
-                           "closest_mohm": closest_mohm, "at_nm": at_nm}),
+                    details,
                 ));
             }
             // The worst judged segment of this track.
@@ -253,6 +266,39 @@ pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) 
     out
 }
 
+/// `impedance_unreachable`'s message (#1284): what the solve searched,
+/// what it held and at what, the closest it came, and for a pair the way
+/// out.
+fn unreachable_message(
+    lname: &str,
+    net: &str,
+    target: i64,
+    closest_mohm: i64,
+    at_nm: i64,
+    solved: &str,
+    held: Option<&super::rules::Resolved>,
+) -> String {
+    let ohm = |m: i64| format!("{:.3} Ω", m as f64 / 1000.0);
+    let mm = |nm: i64| format!("{} mm", nm as f64 / 1_000_000.0);
+    match held {
+        None => format!(
+            "no {solved} on {lname} meets net {net}'s {}: the closest the rules allow is {} at a {solved} of {}",
+            ohm(target),
+            ohm(closest_mohm),
+            mm(at_nm)
+        ),
+        Some(h) => format!(
+            "no {solved} on {lname} meets net {net}'s {} with the {} held at {} ({}): the closest is {} at a {solved} of {}; set pair.width or pair.gap for its class to hold the other",
+            ohm(target),
+            super::rules::other_of(solved),
+            mm(h.value),
+            h.source,
+            ohm(closest_mohm),
+            mm(at_nm)
+        ),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -269,6 +315,26 @@ pub(crate) mod tests {
         );
         r.target_of.insert("sig".into(), 50_000);
         r.with_stackup(s)
+    }
+
+    #[test]
+    fn an_unreachable_message_names_what_was_held_and_what_was_searched() {
+        // #1284: the buck's BOOT/PH pair at 90 Ω.
+        let held = super::super::rules::Resolved {
+            value: 200_000,
+            source: "preset:jlc-4l".into(),
+        };
+        assert_eq!(
+            unreachable_message("top", "boot", 90_000, 97_792, 90_000, "gap", Some(&held)),
+            "no gap on top meets net boot's 90.000 Ω with the width held at 0.2 mm \
+             (preset:jlc-4l): the closest is 97.792 Ω at a gap of 0.09 mm; set \
+             pair.width or pair.gap for its class to hold the other"
+        );
+        assert_eq!(
+            unreachable_message("top", "sig", 5_000, 20_000, 3_000_000, "width", None),
+            "no width on top meets net sig's 5.000 Ω: the closest the rules allow \
+             is 20.000 Ω at a width of 3 mm"
+        );
     }
 
     fn controlled() -> Rules {
