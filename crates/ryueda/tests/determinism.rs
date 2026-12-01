@@ -30,6 +30,10 @@ mod generated;
 mod parts;
 #[path = "support/rp2040.rs"]
 mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
+#[path = "support/rp2040_parts.rs"]
+mod rp2040_parts;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -648,6 +652,142 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.islands", &islands);
     for (name, hash) in exported {
         golden.got.insert(format!("board.buck.export.{name}"), hash);
+    }
+}
+
+/// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it
+/// (`support/rp2040_board.rs`): its pads, pours as filled, rules as
+/// resolved, renders, DRC (clean), copper, `board length --class qspi`,
+/// `board impedance` for both USB pairs, and every exported file, alike
+/// on one thread and eight.
+fn rp2040_board(golden: &mut Golden, at: &Path) {
+    type Got = (
+        Value,
+        Value,
+        Value,
+        BTreeMap<String, String>,
+        Value,
+        Value,
+        Value,
+        BTreeMap<String, String>,
+        Value,
+    );
+    let id = rp2040_board::BOARD;
+    let mut first: Option<Got> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in rp2040_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in rp2040::script()
+            .into_iter()
+            .chain(rp2040_parts::script())
+            .chain(rp2040_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+                o.remove("schema");
+            }
+            v
+        };
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        assert_eq!(show["unplaced"], 0, "{show}");
+        let pours =
+            strip(ryueda(&board, threads, &["board", "show", id, "--pours"]))["pours"].clone();
+        let rules = strip(ryueda(&board, threads, &["board", "rules", "show", id]));
+        let mut renders = BTreeMap::new();
+        for (name, extra) in [
+            ("top.png", &[][..]),
+            ("bottom.svg", &["--side", "bottom"][..]),
+            (
+                "in1.svg",
+                &["--layer", "copper.in1", "--layer", "outline"][..],
+            ),
+        ] {
+            let mut args = vec!["board", "render", id, "--out", name];
+            args.extend_from_slice(extra);
+            ryueda(&board, threads, &args);
+            renders.insert(
+                name.to_owned(),
+                blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned(),
+            );
+        }
+        let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        let extra = serde_json::json!({
+            "length": strip(ryueda(&board, threads, &["board", "length", id, "--class", "qspi"])),
+            "pairs": {
+                "usb": strip(ryueda(&board, threads, &["board", "impedance", id, "--net", "usb_dp"])),
+                "rp": strip(ryueda(&board, threads, &["board", "impedance", id, "--net", "n_r5_2"])),
+            },
+        });
+        ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
+        let mut exported = BTreeMap::new();
+        for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            exported.insert(
+                name.clone(),
+                export_hash(&name, &std::fs::read(e.path()).unwrap()),
+            );
+        }
+        let p = ryueda::project::Project::load(&board).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let c = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| ryueda::board::drc::check(&p, &p.boards[&bid]).unwrap());
+        let layout = serde_json::json!({
+            "items": c.conn.built.layout.items.iter().map(|(k, it)| serde_json::json!([c.conn.built.reference(k), it.layer, it.net])).collect::<Vec<_>>(),
+            "holes": c.conn.built.layout.holes.iter().map(|(k, h)| serde_json::json!([c.conn.built.reference(k), h.plated])).collect::<Vec<_>>(),
+        });
+        let islands: Vec<Vec<String>> = c
+            .conn
+            .copper
+            .islands()
+            .iter()
+            .map(|i| i.items.iter().map(|k| c.conn.built.reference(k)).collect())
+            .collect();
+        let got = (
+            show,
+            pours,
+            rules,
+            renders,
+            drc,
+            layout,
+            serde_json::json!(islands),
+            exported,
+            extra,
+        );
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (show, pours, rules, renders, drc, layout, islands, exported, extra) = first.unwrap();
+    golden.json("board.rp2040.show", &show);
+    golden.json("board.rp2040.pours", &pours);
+    golden.json("board.rp2040.rules", &rules);
+    for (name, hash) in renders {
+        golden.got.insert(format!("board.rp2040.{name}"), hash);
+    }
+    golden.json("board.rp2040.drc", &drc);
+    golden.json("board.rp2040.layout", &layout);
+    golden.json("board.rp2040.islands", &islands);
+    golden.json("board.rp2040.length", &extra["length"]);
+    golden.json("board.rp2040.pairs", &extra["pairs"]);
+    for (name, hash) in exported {
+        golden
+            .got
+            .insert(format!("board.rp2040.export.{name}"), hash);
     }
 }
 
@@ -1679,6 +1819,7 @@ fn netlists_and_erc_are_bit_exact() {
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
+    rp2040_board(&mut golden, &dir.path().join("rp2040"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
