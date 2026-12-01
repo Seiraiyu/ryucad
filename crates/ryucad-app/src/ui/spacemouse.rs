@@ -241,6 +241,127 @@ pub mod spnav {
     }
 }
 
+/// Raw HID through hidapi (Windows and macOS).
+#[cfg(any(windows, target_os = "macos"))]
+pub mod hid {
+    use super::*;
+
+    const B: &str = "HID";
+    /// 3Dconnexion's vendor IDs: Logitech's for the older models, its own
+    /// since.
+    pub const VENDORS: [u16; 2] = [0x046d, 0x256f];
+    /// HID's Generic Desktop page and its Multi-axis Controller usage.
+    const PAGE: u16 = 0x01;
+    const MULTI_AXIS: u16 = 0x08;
+
+    /// Finds a device every [`RETRY`] until one opens, reads it until it
+    /// fails, and looks again, until `stop`.
+    pub fn run(
+        tx: &Sender<Event>,
+        status: &Mutex<Status>,
+        stop: &AtomicBool,
+        wake: &(dyn Fn() + Send + Sync),
+    ) {
+        let mut api = match hidapi::HidApi::new() {
+            Ok(a) => a,
+            Err(e) => {
+                set(
+                    status,
+                    Status::Searching {
+                        backend: B,
+                        why: e.to_string(),
+                    },
+                );
+                return;
+            }
+        };
+        while !stop.load(Ordering::Relaxed) {
+            let _ = api.refresh_devices();
+            let found = api
+                .device_list()
+                .find(|d| {
+                    VENDORS.contains(&d.vendor_id())
+                        && d.usage_page() == PAGE
+                        && d.usage() == MULTI_AXIS
+                })
+                .map(|d| {
+                    (
+                        d.path().to_owned(),
+                        d.product_string().unwrap_or("SpaceMouse").to_owned(),
+                    )
+                });
+            let Some((path, name)) = found else {
+                set(
+                    status,
+                    Status::Searching {
+                        backend: B,
+                        why: "no 3Dconnexion device".into(),
+                    },
+                );
+                std::thread::sleep(RETRY);
+                continue;
+            };
+            let dev = match api.open_path(&path) {
+                Ok(d) => d,
+                Err(e) => {
+                    set(
+                        status,
+                        Status::Unreadable {
+                            backend: B,
+                            name,
+                            why: e.to_string(),
+                        },
+                    );
+                    std::thread::sleep(RETRY);
+                    continue;
+                }
+            };
+            set(
+                status,
+                Status::Found {
+                    backend: B,
+                    name: name.clone(),
+                },
+            );
+            let mut decoder = crate::core::spacemouse::Hid::default();
+            let mut buf = [0u8; 64];
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                match dev.read_timeout(&mut buf, 500) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        for ev in decoder.report(&buf[..n]) {
+                            if tx.send(ev).is_err() {
+                                return;
+                            }
+                        }
+                        wake();
+                    }
+                    Err(e) => {
+                        set(
+                            status,
+                            Status::Unreadable {
+                                backend: B,
+                                name: name.clone(),
+                                why: e.to_string(),
+                            },
+                        );
+                        break;
+                    }
+                }
+            }
+            // Motion stops with the device.
+            if tx.send(Event::Motion(Default::default())).is_err() {
+                return;
+            }
+            wake();
+            std::thread::sleep(RETRY);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
