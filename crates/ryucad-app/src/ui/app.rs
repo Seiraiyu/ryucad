@@ -163,6 +163,8 @@ pub struct Opened {
     /// `ui.tree`, this project's own preference, at most once a second.
     tree_dirty: bool,
     tree_saved: Option<Instant>,
+    /// A SpaceMouse's events, motion and status (#1276).
+    pub device: crate::core::spacemouse::Held,
     /// Why the saved layout wasn't used, said once in the status line.
     pub layout_note: Option<String>,
     pub dialogs: menu::Dialogs,
@@ -231,9 +233,19 @@ pub struct App {
     size: Option<(egui::Vec2, f32)>,
     /// The window's size, saved in `app.window` once it settles.
     geometry: Tracker,
+    /// The SpaceMouse backend (#1276): running unless `input.spacemouse`
+    /// is `off`, across projects.
+    spacemouse: Option<crate::ui::spacemouse::Devices>,
+    /// A device that can't be read was said.
+    spacemouse_said: bool,
 }
 
 impl App {
+    /// Uses `d` for the SpaceMouse (tests' fake devices).
+    pub fn use_devices(&mut self, d: crate::ui::spacemouse::Devices) {
+        self.spacemouse = Some(d);
+    }
+
     /// The app on the project in or above `dir`, or the start window with
     /// none. It repaints whenever anything arrives.
     pub fn open(ctx: &egui::Context, dir: Option<&Path>, daemon: &Daemon) -> App {
@@ -245,6 +257,8 @@ impl App {
         apply_scale(ctx, scale_of(&ryucad::config::user("ui.scale")));
         let ctx = ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
+        let spacemouse = (ryucad::config::user("input.spacemouse") != "off")
+            .then(|| crate::ui::spacemouse::Devices::start(wake.clone()));
         let mut app = App {
             screen: Screen::Start(Box::default()),
             daemon: daemon.clone(),
@@ -256,6 +270,8 @@ impl App {
             size: None,
             ctrl_click: false,
             geometry: Tracker::new(saved_geometry()),
+            spacemouse,
+            spacemouse_said: false,
         };
         if let Some(dir) = dir {
             app.go(dir);
@@ -393,6 +409,30 @@ impl App {
                 }
             }
         }
+        // The SpaceMouse (#1276): started or stopped as its preference
+        // says, its events and status handed to the open project.
+        if let Screen::Opened(o) = &mut self.screen {
+            let on = o.ws.session.settings.text("input.spacemouse", "auto") != "off";
+            if on && self.spacemouse.is_none() {
+                self.spacemouse = Some(crate::ui::spacemouse::Devices::start(self.wake.clone()));
+            } else if !on {
+                self.spacemouse = None;
+            }
+            match &self.spacemouse {
+                Some(d) => {
+                    o.device.events.extend(d.take());
+                    let status = d.status();
+                    o.device.status = status.text();
+                    if matches!(status, crate::ui::spacemouse::Status::Unreadable { .. })
+                        && !self.spacemouse_said
+                    {
+                        self.spacemouse_said = true;
+                        o.device.note = Some(format!("SpaceMouse: {}", status.text()));
+                    }
+                }
+                None => o.device.status = crate::ui::spacemouse::Status::Off.text(),
+            }
+        }
         let mut go = None;
         match &mut self.screen {
             Screen::Start(s) => match start::show(ui, s) {
@@ -448,6 +488,7 @@ impl Opened {
             layout_saved: None,
             tree_dirty: false,
             tree_saved: None,
+            device: Default::default(),
             layout_note: None,
             dialogs: menu::Dialogs::default(),
             doctor: doctor::State::default(),
@@ -654,6 +695,7 @@ impl Opened {
             Some((id, target)) => action.or(commands::run(self, &ctx, id, target.as_deref())),
             None => action,
         };
+        let action = action.or(self.spacemouse(&ctx));
         // Closing the dialog ends what it paints (#138).
         if !self.dialogs.interference {
             self.ws.assembly.interference = None;
@@ -726,6 +768,50 @@ impl Opened {
         }
         self.layout_dirty = false;
         self.layout_saved = Some(Instant::now());
+    }
+
+    /// A SpaceMouse's events this frame (#1276): a button runs its
+    /// command; the cap's motion moves the camera, shaped by the
+    /// preferences, at the frame's rate, through `Nav::device`, shared like
+    /// any camera move (and pausing following the agents' work).
+    fn spacemouse(&mut self, ctx: &egui::Context) -> Option<menu::Action> {
+        use crate::core::spacemouse::{self as sm, Event};
+        let settings = sm::Settings::read(&|k| self.ws.session.settings.get(k).cloned());
+        let mut action = None;
+        for e in std::mem::take(&mut self.device.events) {
+            match e {
+                Event::Motion(m) => self.device.motion = m,
+                Event::Button { n, pressed: true } => {
+                    if let Some(id) = settings.buttons.get(&n).cloned() {
+                        action = action.or(commands::run(self, ctx, &id, None));
+                    }
+                }
+                Event::Button { .. } => {}
+            }
+        }
+        if let Some(n) = self.device.note.take() {
+            self.ws.toasts.note(&n, false, Instant::now());
+        }
+        let m = sm::shape(self.device.motion, &settings);
+        if m.is_still() || self.view.nav.locked {
+            self.device.at = None;
+            return action;
+        }
+        let now = ctx.input(|i| i.time);
+        let dt = self.device.at.map_or(0.0, |t| (now - t).clamp(0.0, 0.1));
+        self.device.at = Some(now);
+        let target = self.view.nav.camera.target;
+        let pivot = match self.view.nav.pivot {
+            crate::core::nav::Pivot::Centre => self
+                .view
+                .bounds(&self.ws)
+                .map_or(target, |(lo, hi)| [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0)),
+            crate::core::nav::Pivot::Cursor => target,
+        };
+        self.view.nav.device(&sm::step(m, dt), pivot);
+        self.view.moved(&mut self.ws);
+        ctx.request_repaint();
+        action
     }
 
     /// Saves the tree's hand-set rows to `ui.tree` once they changed, at
