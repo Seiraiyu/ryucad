@@ -671,6 +671,60 @@ fn rotate_about_a_cylinder_turns_about_its_axis_until_esc() {
 }
 
 #[test]
+fn a_spacemouse_turns_the_view_and_its_buttons_run_commands() {
+    use ryucad_app::core::spacemouse::{Event, Motion};
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    let (devices, tx) = ryucad_app::ui::spacemouse::Devices::fake();
+    h.state_mut().use_devices(devices);
+    h.run_steps(2);
+    let o = h.state().opened();
+    assert_eq!(o.device.status, "Test SpaceMouse (fake)");
+    let (lo, hi) = ryucad_app::core::pick::Picker::new(&o.ws.model)
+        .bounds()
+        .unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let (at, camera) = (on_screen(&h, centre), o.view.nav.camera.clone());
+    // Twisted halfway for a few frames: the view turns about the model's
+    // middle, which keeps its place on screen.
+    tx.send(Event::Motion(Motion {
+        t: [0.0; 3],
+        r: [0.0, 175.0, 0.0],
+    }))
+    .unwrap();
+    h.run_steps(10);
+    tx.send(Event::Motion(Motion::default())).unwrap();
+    h.run_steps(3);
+    assert_ne!(h.state().opened().view.nav.camera, camera);
+    let moved = on_screen(&h, centre);
+    assert!((moved - at).length() < 0.5, "{at:?} → {moved:?}");
+    // Let go, it stops.
+    let still = h.state().opened().view.nav.camera.clone();
+    h.run_steps(3);
+    assert_eq!(h.state().opened().view.nav.camera, still);
+    // Its Top button (2, by default) turns to the top view.
+    tx.send(Event::Button {
+        n: 2,
+        pressed: true,
+    })
+    .unwrap();
+    tx.send(Event::Button {
+        n: 2,
+        pressed: false,
+    })
+    .unwrap();
+    frames(&mut h, |a| {
+        let n = &a.opened().view.nav;
+        !n.moving() && (n.camera.basis().2[2] + 1.0).abs() < 1e-9
+    });
+}
+
+#[test]
 fn the_hover_goes_when_the_pointer_leaves_the_view() {
     let _one = one_at_a_time();
     if !gpu() {
