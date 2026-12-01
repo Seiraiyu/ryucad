@@ -797,8 +797,9 @@ fn gerbv_reads_the_rp2040s_package() {
     let id = rp2040_board::BOARD;
     ryueda(&root, &["board", "export", id, "--out", "fab"]);
     let fab = root.join("fab");
+    // Named for the board's name, "pico", not its ID (#1169).
     for f in ["copper-in1.g2", "copper-in2.g3"] {
-        assert!(fab.join(format!("{id}-{f}")).is_file(), "{f}");
+        assert!(fab.join(format!("pico-{f}")).is_file(), "{f}");
     }
     check_package(&root, id, &fab);
 }
