@@ -2872,14 +2872,9 @@ fn the_measure_tool_measures_two_faces_and_esc_leaves_it() {
     assert!(h.query_by_label("8 mm (exact)").is_none());
 }
 
-/// #1053: Measure on two holes' bores reads the distance between their
-/// centres and draws it as a second dimension line.
-#[test]
-fn the_measure_tool_reads_two_holes_centres() {
-    let _one = one_at_a_time();
-    if !gpu() {
-        return;
-    }
+/// A part with two ⌀2 mm bores 12 mm apart in line along x, measured
+/// bore to bore: the window, with the reading's centre line come.
+fn two_bores_measured() -> (Project, Harness<'static, App>) {
     let p = Project::new().with_part();
     for (id, at) in [("h1", "4,5,0"), ("h2", "16,5,0")] {
         p.ok(&[
@@ -2928,10 +2923,56 @@ fn the_measure_tool_reads_two_holes_centres() {
             .as_ref()
             .is_some_and(|r| r.centre_line.is_some())
     });
+    (p, h)
+}
+
+/// #1053: Measure on two holes' bores reads the distance between their
+/// centres and draws it as a second dimension line.
+#[test]
+fn the_measure_tool_reads_two_holes_centres() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = two_bores_measured();
     let r = h.state().opened().ws.view.measure.reading.clone().unwrap();
     assert_eq!(r.centre_label.as_deref(), Some("12 mm"), "{r:?}");
     shown(&mut h, "Centres");
     shown(&mut h, "12 mm (exact)");
+}
+
+/// #1252: two bores in line give two colinear dimension lines sharing a
+/// midpoint; their labels (nearest and centres) are drawn apart.
+#[test]
+fn two_in_line_bores_labels_do_not_overlap() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = two_bores_measured();
+    // Seen from the top, the lines lie along the screen's x.
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        o.view.nav.camera = ryucad::view::frame(
+            [0.0, 0.0, 0.0],
+            [0.02, 0.01, 0.005],
+            ryucad::view::StandardView::Top,
+            ryucad::view::DEFAULT_PROJECTION,
+        );
+    }
+    h.run_steps(3);
+    let r = h.state().opened().ws.view.measure.reading.clone().unwrap();
+    let ((a, b), (c, d)) = (r.line.unwrap(), r.centre_line.unwrap());
+    // The overprinting case: the two lines' midpoints a few points apart
+    // on screen, where the same offset put both labels.
+    let mid = |p: [f64; 3], q: [f64; 3]| on_screen(&h, p).lerp(on_screen(&h, q), 0.5);
+    let (m1, m2) = (mid(a, b), mid(c, d));
+    assert!((m1 - m2).length() < 4.0, "{m1:?} {m2:?}");
+    let labels = h.state().opened().view.dimension_labels.clone();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    let texts: Vec<&str> = labels.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(texts, [r.label.as_deref().unwrap(), "12 mm"], "{labels:?}");
+    let (one, two) = (labels[0].1, labels[1].1);
+    assert!(!one.intersects(two), "{labels:?}");
 }
 
 #[test]
