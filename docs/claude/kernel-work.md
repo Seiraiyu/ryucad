@@ -25,7 +25,4 @@ Design 919, plan 23.B (#658).
 - **`GAP`** is `1 << 26`: four times the largest ladder that builds across ryukei's suites, `edit_props`, both STEP corpora and ryucad's `direct_edits`, rounded up to a power of two. The largest is 9,871,261 units, the bent rod's rim of plan 19.A (census VIII on cox-worker-2, 2026-11-18, main `ede45371`). It is a work bound, not a tolerance. It sits above every refused ladder in those suites (largest 27,459,995, linkrods #11), so today it refuses nothing sooner. The owner chose the rule's figure over a margin under four (2026-11-18). A later plan that makes a bigger set build, or makes refusing builds cheaper, measures it again.
 - **`Meter::exhausted`** says the innermost cap is spent (`spent > cap`). Read at a ladder's level between builds, it is the gap's. Under no cap it is never true.
 
-## ryucad's default edit budget (0.10.0 burn-down, #1251)
-
-- ryucad's `edit.budget` default, `tweak::DEFAULT_EDIT_BUDGET`, is `1 << 27`: four times its largest building edit, CTC 02 with PMI #295's one-operation blend delete (ryukei 24.D), 30,297,917 units, rounded up to a power of two. Under it every NIST refusal measured stops typed at the kernel's own caps (`Scope::Gap`, `Scope::Rung`), not at the budget; see `ryucad-direct-editing.md` for the measurements.
-
+ryucad's `edit.budget` default, which wraps these caps, is ryucad's: see `ryucad-direct-editing.md` (#1251).
