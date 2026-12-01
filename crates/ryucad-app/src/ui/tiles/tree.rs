@@ -125,10 +125,10 @@ fn search(ui: &mut egui::Ui, view: &mut View, shown: usize) {
         // Room for the count and its clear button when searching.
         let room = if searching { 90.0 } else { 8.0 };
         let edit = egui::TextEdit::singleline(&mut tree.query)
-            .hint_text(format!("Find in tree  {keys}"))
+            .hint_text(format!("Search tree  {keys}"))
             .desired_width((ui.available_width() - room).max(60.0));
         let r = ui.add(edit);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Find in tree"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Search tree"));
         if std::mem::take(&mut view.tree_find) {
             r.request_focus();
         }
@@ -231,6 +231,7 @@ struct Did {
 pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
     let pdm = crate::core::palette::pdm_names(&ws.pdm.bom);
     let whole = ws.model.listed.len() <= crate::core::workspace::LOAD_WHOLE;
+    let shown: Vec<String> = ws.model.shown().into_iter().map(str::to_owned).collect();
     let src = Source {
         model: &ws.model,
         compare: ws.comparing.compare.as_ref(),
@@ -238,7 +239,7 @@ pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
         doctor: ws.session.doctor.as_ref(),
         merge: ws.branches.merge.as_ref().map(|m| &m.status),
         pdm: &pdm,
-        whole,
+        shown: &shown,
         drawings: &ws.drawings.drawing_rows,
     };
     (crate::core::tree::rows(&src), whole)
@@ -528,6 +529,20 @@ fn keys(ui: &egui::Ui) -> Vec<Key> {
 /// those only the other side has follow, to be chosen for their changes.
 pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     let (rows, _) = rows(ws);
+    // Find in tree (#1272): its own row once there; a subassembly not
+    // loaded yet is opened by hand, which loads it, and sought again.
+    if let Some((path, since)) = view.tree_seek.clone() {
+        let waited = ui.input(|i| i.time) - since;
+        match view.tree.seek(&rows, &path, waited) {
+            crate::core::tree::Seek::Found(id) => {
+                view.tree_take_focus = true;
+                view.tree_reveal = Some(id);
+                view.tree_seek = None;
+            }
+            crate::core::tree::Seek::Waiting => ui.ctx().request_repaint(),
+            crate::core::tree::Seek::Gone => view.tree_seek = None,
+        }
+    }
     // A row the palette went to (#782): every row above it opened here,
     // and scrolled to as it is drawn below.
     let reveal = view

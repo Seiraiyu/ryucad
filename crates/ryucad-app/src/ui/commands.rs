@@ -598,6 +598,27 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             }
             o.view.tree_find = true;
         }
+        // Find in tree (#1272): the deepest instance the entity is in,
+        // selected so tree and viewport agree, its row sought in the tree
+        // (opened, scrolled to, given the keyboard); a part's own entity
+        // goes to the feature that made it.
+        "tree.reveal_pick" => {
+            if let Some(t) = target {
+                let path = match o.ws.model.occurrence_path(t) {
+                    Some((asm, path)) => {
+                        let occ = format!("{asm}/{path}");
+                        o.ws.select(vec![occ.clone()], SelectMode::Replace);
+                        occ
+                    }
+                    None => t.split('/').take(2).collect::<Vec<_>>().join("/"),
+                };
+                o.view.tree_seek = Some((path, ctx.input(|i| i.time)));
+                if !crate::ui::shell::is_open(&o.tiles, "tree") {
+                    crate::ui::shell::open(&mut o.tiles, "tree");
+                    o.layout_dirty = true;
+                }
+            }
+        }
         "help.agents" => o.dialogs.agents = true,
         "help.about" => o.dialogs.about = true,
         _ => {}

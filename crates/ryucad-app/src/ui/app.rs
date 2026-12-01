@@ -159,6 +159,10 @@ pub struct Opened {
     /// The tiles changed: saved at most once a second (`LAYOUT_EVERY`).
     pub layout_dirty: bool,
     layout_saved: Option<Instant>,
+    /// The tree's rows opened or closed by hand changed: saved to
+    /// `ui.tree`, this project's own preference, at most once a second.
+    tree_dirty: bool,
+    tree_saved: Option<Instant>,
     /// Why the saved layout wasn't used, said once in the status line.
     pub layout_note: Option<String>,
     pub dialogs: menu::Dialogs,
@@ -266,6 +270,7 @@ impl App {
         // would leave it.
         if let Screen::Opened(o) = &mut self.screen {
             o.save_layout_before_closing();
+            o.save_tree_before_closing();
             o.thumbnail_before_closing();
         }
         let failed =
@@ -415,6 +420,7 @@ impl App {
             Some(menu::Action::Close) => {
                 if let Screen::Opened(o) = &mut self.screen {
                     o.save_layout_before_closing();
+                    o.save_tree_before_closing();
                     o.thumbnail_before_closing();
                 }
                 self.screen = Screen::Start(Box::default());
@@ -440,6 +446,8 @@ impl Opened {
             tiles: egui_tiles::Tree::empty(crate::ui::shell::tree_id()),
             layout_dirty: false,
             layout_saved: None,
+            tree_dirty: false,
+            tree_saved: None,
             layout_note: None,
             dialogs: menu::Dialogs::default(),
             doctor: doctor::State::default(),
@@ -462,6 +470,9 @@ impl Opened {
         let read = crate::core::layout::read(&ryucad::config::user("ui.layout"));
         o.tiles = crate::ui::shell::tree(&read.root);
         o.layout_note = read.note;
+        o.view
+            .tree
+            .restore(&ryucad::config::local(&o.ws.root, "ui.tree"));
         // Damage that doesn't stop the project opening shows as badges.
         o.ws.diagnose();
         o
@@ -586,6 +597,7 @@ impl Opened {
             });
         self.view.focused = self.focus.has("viewport");
         self.save_layout(&ctx, false);
+        self.save_tree(&ctx, false);
         self.follow_merge();
         crate::ui::feedback::card(&ctx, self);
         crate::ui::feedback::toasts(&ctx, self);
@@ -714,6 +726,42 @@ impl Opened {
         }
         self.layout_dirty = false;
         self.layout_saved = Some(Instant::now());
+    }
+
+    /// Saves the tree's hand-set rows to `ui.tree` once they changed, at
+    /// most once a second, or at once with `now` (#1271).
+    pub fn save_tree(&mut self, ctx: &egui::Context, now: bool) {
+        self.tree_dirty |= self.view.tree.take_changed();
+        if !self.tree_dirty {
+            return;
+        }
+        let due = self.tree_saved.is_none_or(|t| t.elapsed() >= LAYOUT_EVERY);
+        if !(due || now) {
+            ctx.request_repaint_after(LAYOUT_EVERY);
+            return;
+        }
+        let v = self.tree_value();
+        self.ws.set_config("ui.tree", v);
+        self.tree_dirty = false;
+        self.tree_saved = Some(Instant::now());
+    }
+
+    /// `ui.tree` as the tree is now.
+    fn tree_value(&self) -> serde_json::Value {
+        let (rows, _) = crate::ui::tiles::tree::rows(&self.ws);
+        self.view.tree.saved(&rows)
+    }
+
+    /// The tree as it was left, saved before the window closes and waited
+    /// for (at most `LAYOUT_CLOSE_WAIT`), as the layout is.
+    pub fn save_tree_before_closing(&mut self) {
+        self.tree_dirty |= self.view.tree.take_changed();
+        if !self.tree_dirty {
+            return;
+        }
+        let v = self.tree_value();
+        self.ws.set_config_waiting("ui.tree", v, LAYOUT_CLOSE_WAIT);
+        self.tree_dirty = false;
     }
 
     /// Asks for the project's thumbnail once its first full rebuild is in:
@@ -934,6 +982,7 @@ impl eframe::App for App {
         crate::ui::exits::closing();
         if let Screen::Opened(o) = &mut self.screen {
             o.save_layout_before_closing();
+            o.save_tree_before_closing();
             o.thumbnail_before_closing();
         }
     }
