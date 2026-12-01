@@ -725,6 +725,18 @@ details! {
         key("target_mohm", Num, "The target, milliohms."),
         key("closest_mohm", Num, "The closest the floor allows, milliohms."),
         key("at_nm", Num, "The width or gap that gives it."),
+        key("solved", Str, "What the solve searched: width or gap."),
+        key(
+            "held",
+            Str,
+            "A pair's other quantity, held while it searched: width or gap.",
+        ),
+        key("held_nm", Num, "The held quantity's value."),
+        key(
+            "held_source",
+            Str,
+            "Where the held value comes from (preset:<name>, class:<id>, board).",
+        ),
     ],
     ImpedanceNoData => [
         key("net", Str, "The net."),
