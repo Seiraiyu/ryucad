@@ -1276,3 +1276,14 @@ pub fn release_again(lib: &Project) {
 fn ops_text(ops: &[Value]) -> String {
     serde_json::to_string(ops).unwrap()
 }
+
+/// Opens every row of the window's tree, as Edit > Expand all does: for
+/// tests that click rows below the first level, which start closed since
+/// #1271. Call it once what the test clicks has loaded.
+pub fn expand_all(h: &mut egui_kittest::Harness<'static, ryucad_app::ui::app::App>) {
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        let (rows, _) = ryucad_app::ui::tiles::tree::rows(&o.ws);
+        o.view.tree.expand(&rows, None, true);
+    }
+    h.step();
+}
