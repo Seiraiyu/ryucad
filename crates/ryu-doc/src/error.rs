@@ -1217,6 +1217,10 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a copper layer of the stackup with
     /// nothing on it (`details.layer`).
     BoardLayerEmpty,
+    /// ryueda DRC finding (a warning, #1280): board text or a designator
+    /// that crosses the board's outline or lies outside it
+    /// (`details.layer`, `details.outside`).
+    SilkOffBoard,
     /// `board pair` (ryueda 8.C): the pair's pads are crossed at the far
     /// end (`details.at`: where one half can change layer to swap).
     PairCrossed,
@@ -1871,6 +1875,7 @@ impl Code {
         Code::RouteNetMismatch,
         Code::RouteCrosses,
         Code::BoardLayerEmpty,
+        Code::SilkOffBoard,
         Code::PairCrossed,
         Code::PairNotFound,
         Code::TuneNoRoom,
@@ -2322,6 +2327,7 @@ mod tests {
             (Code::RouteNetMismatch, "route_net_mismatch"),
             (Code::RouteCrosses, "route_crosses"),
             (Code::BoardLayerEmpty, "board_layer_empty"),
+            (Code::SilkOffBoard, "silk_off_board"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

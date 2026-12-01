@@ -413,6 +413,11 @@ route_crosses exit 1 "Route crosses"
 board_layer_empty exit 1 "Board layer empty"
   layer str The empty copper layer.
 
+silk_off_board exit 1 "Silk off board"
+  layer str The silk layer it's on.
+  outside bool Whether it lies wholly outside the outline, rather than across it.
+  uncertain bool Whether the verdict is uncertain.
+
 pair_crossed exit 1 "Pair crossed"
   nets arr The pair's two nets.
   at arr Where one half can change layer to swap sides, [x, y] nm.
@@ -484,6 +489,10 @@ impedance_unreachable exit 1 "Impedance unreachable"
   target_mohm num The target, milliohms.
   closest_mohm num The closest the floor allows, milliohms.
   at_nm num The width or gap that gives it.
+  solved str What the solve searched: width or gap.
+  held str A pair's other quantity, held while it searched: width or gap.
+  held_nm num The held quantity's value.
+  held_source str Where the held value comes from (preset:<name>, class:<id>, board).
 
 impedance_no_data exit 1 "Impedance no data"
   net str The net.

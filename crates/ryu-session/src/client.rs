@@ -469,6 +469,22 @@ fn ready<P: Serve>(root: &Path, endpoint: &Endpoint<P>, daemon: &Daemon<P>) -> R
             .call(&daemon_status(false))
             .map_err(unavailable)?
             .map_err(unavailable)?;
+        // A daemon whose folder was deleted and made again at its path
+        // (#1288) answers for the old folder: replace it, once.
+        if let Some(was) = status.get("folder").and_then(Value::as_str)
+            && crate::daemon::folder_id(root).as_deref() != Some(was)
+        {
+            if restarted {
+                return Err(unavailable(
+                    "a daemon for a replaced folder keeps answering",
+                ));
+            }
+            let _ = conn.call(&daemon_shutdown());
+            drop(conn);
+            wait_gone(endpoint, START_WAIT);
+            restarted = true;
+            continue;
+        }
         let version = &status["version"];
         // Another product's daemon is never replaced: it isn't this
         // one's to stop.
