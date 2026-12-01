@@ -167,8 +167,12 @@ fn listing<T: Send>(
             .flatten()
             .flatten()
             .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if crate::source::is_temporary(&name) {
+                    return None;
+                }
                 let m = entry(&e)?;
-                Some((format!("{rel}/{}", e.file_name().to_string_lossy()), m))
+                Some((format!("{rel}/{name}"), m))
             })
             .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
@@ -257,13 +261,18 @@ fn listed(root: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
 /// `releases/`, `documents/`, `imports/` or `changes/`; any file one
 /// folder below `items/`, `releases/`, `documents/` or `changes/`; any file two folders below
 /// `documents/` (a document's bytes). Misplaced files are tracked so
-/// that `check` reports them.
+/// that `check` reports them. A `write_atomic` temporary (`.<name>.tmp`)
+/// is never tracked.
 pub fn tracks(rel: &str) -> bool {
     use crate::ids::{CHANGES, DOCUMENTS, ITEMS};
     use crate::import::IMPORTS;
     use ryupdm::RELEASES;
     let p: Vec<&str> = rel.split('/').collect();
     if p.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    // A write's temporary is never a catalogue's file (#1279).
+    if p.last().is_some_and(|n| crate::source::is_temporary(n)) {
         return false;
     }
     match p.as_slice() {
@@ -635,6 +644,15 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
         every_kind(&root, outside.path());
+        // #1279: a write's temporary, mid-write, is neither listed nor
+        // tracked.
+        let tmp = format!(
+            "items/ab/{}",
+            ryu_doc::source::temporary_name("abcdefghijklm.json")
+        );
+        std::fs::create_dir_all(root.join("items/ab")).unwrap();
+        std::fs::write(root.join(&tmp), "{").unwrap();
+        assert!(!tracks(&tmp), "{tmp}");
         assert_eq!(
             ryu_session::fresh::disagreements::<crate::Plm>(&root).unwrap(),
             Vec::<String>::new()
@@ -651,13 +669,18 @@ mod tests {
         assert!(rels.contains(&ryupdm::PDM_CONFIG.to_owned()), "{rels:?}");
         #[cfg(unix)]
         assert!(!rels.contains(&"items/ab/link.json".to_owned()), "{rels:?}");
-        for f in [
+        let not: Vec<String> = [
             "README.md",
             "items/ab/deep/x.json",
             "imports/x/y.json",
             "other/z.json",
-        ] {
-            assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain([tmp.clone()])
+        .collect();
+        for f in &not {
+            assert!(!rels.contains(f), "{f}: {rels:?}");
         }
     }
 
