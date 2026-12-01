@@ -23,6 +23,7 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
   - first rows 1.48-1.67 s (bar 2 s), a scrolled frame's median 320-325 µs (bar 16.7 ms): met strict;
   - a search's rows 911-934 ms: within the loose 1 s, nine times the strict 100 ms;
   - a pick seen by an agent 0.61-1.16 s: within the loose 2 s; the strict 200 ms is unmeasured, since a strict run stops at the search first.
+  - At v0.2.0 (ryuplm-release 2.A, design 1091), same box and adapter (the RTX 5060; `frames` skips a software adapter), load 1.31-1.69, five strict runs at b9d2f3876: first rows 70.6-80.4 ms, a scrolled frame's median 340-351 µs, a search's rows 18.9-44.5 ms, a pick seen by an agent 19.1-78.1 ms. All four met strict, round 6's two misses included (#1018, the freshness scan behind them, is closed).
 
   Both strict misses are ryu-session's freshness scan (#1018), 250-470 ms a request at 100,000 items, while every request and every 250 ms poll pays one: a search is one request, a pick two (the window's `selection.set`, the agent's `selection.get`). What the window could do it does: the rows first, readers and pointing aside, one request for the Navigator's counts, a scrolled list asking once it rests (80 ms), a pick sent at once on the list's idle connection, and ryuplm's `publish` hashing revisions once per generation.
 - **Shipping.** See `ryuplm.md`'s live session section: ryuplm's archives carry the app from v0.2.0 (question 1219).
