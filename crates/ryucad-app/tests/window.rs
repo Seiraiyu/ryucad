@@ -23,6 +23,27 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A user preference set for one test and put back when it ends, even
+/// when it fails: window tests share one config folder.
+struct Pref<'a> {
+    p: &'a Project,
+    key: &'static str,
+    back: &'static str,
+}
+
+impl<'a> Pref<'a> {
+    fn set(p: &'a Project, key: &'static str, value: &str, back: &'static str) -> Pref<'a> {
+        p.ok(&["config", "set", key, value]);
+        Pref { p, key, back }
+    }
+}
+
+impl Drop for Pref<'_> {
+    fn drop(&mut self) {
+        self.p.cli(&["config", "set", self.key, self.back]);
+    }
+}
+
 /// A window the mockups' size: 1600×1000, where the default tiles give
 /// the tree, the right tabs and the bottom tabs room.
 fn window(p: &Project) -> Harness<'static, App> {
@@ -449,8 +470,14 @@ fn orbiting_from_the_background_keeps_the_model_in_view() {
         return;
     }
     let p = Project::new().with_part();
+    // The point under the press (the middle of the view from the
+    // background): `ui.orbit_pivot`'s `cursor`, no longer the default.
+    let _pivot = Pref::set(&p, "ui.orbit_pivot", "cursor", "centre");
     let mut h = window(&p);
     frames(&mut h, loaded);
+    frames(&mut h, |a| {
+        a.opened().view.nav.pivot == ryucad_app::core::nav::Pivot::Cursor
+    });
     h.step();
     let rect = h.state().opened().view.rect;
     // Zoom in towards a corner of the model, well off the middle.
@@ -508,6 +535,139 @@ fn orbiting_from_the_background_keeps_the_model_in_view() {
         under_middle(&h),
         "the orbit swung the model out of the middle"
     );
+}
+
+#[test]
+fn rotation_is_free_about_the_middle_of_the_model_by_default() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    h.step();
+    let o = h.state().opened();
+    assert_eq!(o.view.nav.orbit, ryucad_app::core::nav::Orbit::Free);
+    assert_eq!(o.view.nav.pivot, ryucad_app::core::nav::Pivot::Centre);
+    let (lo, hi) = ryucad_app::core::pick::Picker::new(&o.ws.model)
+        .bounds()
+        .unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let (at, up) = (on_screen(&h, centre), o.view.nav.camera.basis().1);
+    // A sideways drag from the background turns about the screen's up
+    // through the model's middle: the middle stays put, up is kept.
+    let rect = o.view.rect;
+    let start = rect.left_top() + egui::vec2(8.0, 8.0);
+    h.event(egui::Event::PointerMoved(start));
+    h.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for i in 1..8 {
+        h.event(egui::Event::PointerMoved(
+            start + egui::vec2(20.0 * i as f32, 0.0),
+        ));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton {
+        pos: start + egui::vec2(140.0, 0.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let o = h.state().opened();
+    assert!(!o.view.nav.moving());
+    assert_ne!(o.view.nav.camera.basis().2, [0.0; 3]);
+    let moved = on_screen(&h, centre);
+    assert!((moved - at).length() < 0.5, "{at:?} → {moved:?}");
+    let now = o.view.nav.camera.basis().1;
+    assert!(
+        (0..3).all(|k| (now[k] - up[k]).abs() < 1e-9),
+        "{up:?} → {now:?}"
+    );
+}
+
+#[test]
+fn rotate_about_a_cylinder_turns_about_its_axis_until_esc() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // with_part's boss: radius 3 mm, 8 mm tall, its axis Z through (0, 0, 5 mm).
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        o.view.nav.camera = ryucad::view::frame(
+            [-0.01, -0.01, 0.0],
+            [0.02, 0.01, 0.015],
+            ryucad::view::StandardView::Front,
+            ryucad::view::DEFAULT_PROJECTION,
+        );
+    }
+    h.run_steps(2);
+    // The front of the boss, right-clicked: Rotate about.
+    let at = on_screen(&h, [0.0, -0.003, 0.009]);
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    let hover = h.state().opened().view.hover.clone().unwrap();
+    assert!(hover.entity.starts_with("p/boss/"), "{}", hover.entity);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    context_item(&mut h, "Rotate about");
+    frames(&mut h, |a| {
+        a.opened().view.nav.about.is_some_and(|b| b.axis.is_some())
+    });
+    h.run_steps(2);
+    h.get_by_label_contains("Rotating about p/boss/");
+    let axis = [[0.0, 0.0, 0.005], [0.0, 0.0, 0.013]];
+    let before = axis.map(|q| on_screen(&h, q));
+    let drag = |h: &mut Harness<'static, App>, d: egui::Vec2| {
+        let rect = h.state().opened().view.rect;
+        let start = rect.left_top() + egui::vec2(8.0, 8.0);
+        h.event(egui::Event::PointerMoved(start));
+        h.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for i in 1..8 {
+            h.event(egui::Event::PointerMoved(start + d * (i as f32 / 7.0)));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton {
+            pos: start + d,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(30);
+    };
+    // Up and down does nothing about an axis.
+    let camera = h.state().opened().view.nav.camera.clone();
+    drag(&mut h, egui::vec2(0.0, 120.0));
+    assert_eq!(h.state().opened().view.nav.camera, camera);
+    // Sideways turns about it: the axis's points stay put on screen.
+    drag(&mut h, egui::vec2(140.0, 0.0));
+    assert_ne!(h.state().opened().view.nav.camera, camera);
+    for (q, b) in axis.iter().zip(before) {
+        let a = on_screen(&h, *q);
+        assert!((a - b).length() < 0.5, "{q:?}: {b:?} → {a:?}");
+    }
+    // Esc clears it before anything else.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| a.opened().view.nav.about.is_none());
 }
 
 #[test]

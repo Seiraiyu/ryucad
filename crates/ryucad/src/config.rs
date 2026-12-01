@@ -176,7 +176,35 @@ const KEYS: &[Key] = &[
         scope: Scope::User,
         rule: Rule::OneOf(&["animate", "reduce"]),
         default: || json!("animate"),
-        about: "whether the app's camera eases to new views and glides after a drag",
+        about: "whether the app's camera eases to new views and glides after a drag (reduce turns both off)",
+    },
+    Key {
+        name: "ui.orbit",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["free", "turntable"]),
+        default: || json!("free"),
+        about: "how the app's orbit turns: freely about the screen's axes, or as a turntable about ui.orbit_up",
+    },
+    Key {
+        name: "ui.orbit_up",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["z", "y"]),
+        default: || json!("z"),
+        about: "the model axis a turntable orbit turns about",
+    },
+    Key {
+        name: "ui.orbit_pivot",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["centre", "cursor"]),
+        default: || json!("centre"),
+        about: "what an orbit turns about: the centre of what the view shows, or the model under the pointer",
+    },
+    Key {
+        name: "ui.glide",
+        scope: Scope::User,
+        rule: Rule::Bool,
+        default: || json!(true),
+        about: "whether an orbit or pan glides on after a quick drag (ui.motion reduce turns it off too)",
     },
     Key {
         name: "ui.scale",
@@ -862,6 +890,36 @@ pub(crate) mod tests {
 
     /// #812: following the agents' work is a person's choice, off until
     /// they choose it, the same in every window.
+    #[test]
+    fn rotation_is_free_about_the_centre_by_default() {
+        for (name, default, ok, bad) in [
+            (
+                "ui.orbit",
+                json!("free"),
+                json!("turntable"),
+                json!("tumble"),
+            ),
+            ("ui.orbit_up", json!("z"), json!("y"), json!("x")),
+            (
+                "ui.orbit_pivot",
+                json!("centre"),
+                json!("cursor"),
+                json!("center"),
+            ),
+            ("ui.glide", json!(true), json!(false), json!("yes")),
+        ] {
+            let k = key(name).unwrap();
+            assert_eq!((k.default)(), default, "{name}");
+            assert_eq!(k.scope, Scope::User, "{name}");
+            assert!(k.check(&ok).is_ok(), "{name}");
+            assert_eq!(
+                k.check(&bad).unwrap_err().code,
+                Code::InvalidSetting,
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn following_the_agents_work_is_off_by_default() {
         let k = key("view.follow_work").unwrap();

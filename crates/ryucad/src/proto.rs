@@ -11,7 +11,32 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// The protocol version. A CLI and a daemon talk only when theirs match.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// 5 is ryucad phase 35's (`orbit_about` first, 35.B).
+pub const PROTOCOL_VERSION: u32 = 5;
+
+/// `camera.set`'s `orbit_about` (#1275): an entity's reference, or a
+/// point given as quantities (as a camera's points are) and an optional
+/// axis direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OrbitArg {
+    Entity(String),
+    Free {
+        at: [Value; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<[f64; 3]>,
+    },
+}
+
+/// A field given, even as `null`: `Some(None)` where `null` clears and an
+/// absent field (`None`, by `default`) keeps.
+fn present<'de, D, T>(d: D) -> core::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
 
 /// What `ryucad version` reports. Future cache keys are built from it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1956,6 +1981,8 @@ pub enum Request {
     /// in `fit` (the whole model when empty). A `view` that names no
     /// standard view is a named view of `part` (else the caller's focus,
     /// else the project's model when it is one part), restored as saved.
+    /// With `orbit_about` alone, it sets the caller's rotation centre or
+    /// axis (or with `null` clears it) and leaves the camera where it is.
     #[serde(rename = "camera.set")]
     CameraSet {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1968,6 +1995,12 @@ pub enum Request {
         normal_to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        orbit_about: Option<Option<OrbitArg>>,
     },
     /// The named views of `part`, or of every part, with each listed
     /// part's revision.
@@ -2955,7 +2988,33 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidDocument);
-        assert_eq!(PROTOCOL_VERSION, 4);
+        assert_eq!(PROTOCOL_VERSION, 5);
+    }
+
+    /// #1275: `orbit_about` absent keeps, `null` clears, a reference or a
+    /// point (and axis) sets.
+    #[test]
+    fn camera_set_takes_orbit_about() {
+        let of = |p: Value| match Request::from_rpc("camera.set", Some(p)).unwrap() {
+            Request::CameraSet { orbit_about, .. } => orbit_about,
+            r => panic!("{r:?}"),
+        };
+        assert_eq!(of(json!({})), None);
+        assert_eq!(of(json!({"orbit_about": null})), Some(None));
+        assert_eq!(
+            of(json!({"orbit_about": "p/c/ab"})),
+            Some(Some(OrbitArg::Entity("p/c/ab".into())))
+        );
+        assert_eq!(
+            of(json!({"orbit_about": {"at": ["1 mm", 0, 0]}})),
+            Some(Some(OrbitArg::Free {
+                at: [json!("1 mm"), json!(0), json!(0)],
+                axis: None
+            }))
+        );
+        let r = Request::from_rpc("camera.set", Some(json!({"orbit_about": null}))).unwrap();
+        assert_eq!(r.params(), json!({"orbit_about": null}));
+        assert_eq!(PROTOCOL_VERSION, 5);
     }
 
     /// #812: whom a window follows, or off; no write, no mode needed. The
@@ -2980,7 +3039,7 @@ mod tests {
         assert_eq!(r.needs(), None);
         let off = Request::from_rpc("view.follow", Some(json!({"off": true}))).unwrap();
         assert_eq!(off.params(), json!({"off": true}));
-        assert_eq!(PROTOCOL_VERSION, 4);
+        assert_eq!(PROTOCOL_VERSION, 5);
     }
 
     #[test]

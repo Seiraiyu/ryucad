@@ -3614,7 +3614,7 @@ fn hello_registers_a_participant() {
         json!([{"id": id, "kind": "human", "name": "Dana", "status": null, "selection": [],
                 "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
-                "following": null}])
+                "following": null, "orbit_about": null}])
     );
     let list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
     assert_eq!(list, r["session"]);
@@ -3915,6 +3915,139 @@ fn cameras_restore_named_views_and_look_normal_to_faces() {
     );
 }
 
+/// #1275: a participant turns about what it names, resolved by the daemon.
+#[test]
+fn a_participant_rotates_about_what_it_names() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "cylinder", "id": "c", "params": {"radius": 3, "height": 8},
+               "placement": {"origin": [10, 0, 0]}}),
+    )
+    .unwrap();
+    let mut live = Live::new();
+    let me = call_live(
+        &mut s,
+        &mut live,
+        None,
+        "session.hello",
+        json!({"kind": "human"}),
+    )
+    .unwrap()["participant"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let me_id = me.clone();
+    let me = Some(me.as_str());
+    let set = |s: &mut Session, live: &mut Live, p: Value| call_live(s, live, me, "camera.set", p);
+    let faces = call(&mut s, "inspect", json!({"part": "p", "feature": "c"})).unwrap()["bodies"][0]
+        ["faces"]
+        .clone();
+    let face = |ty: &str, z: Option<f64>| {
+        let f = faces
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["surface"]["type"] == ty
+                    && z.is_none_or(|z| f["surface"]["frame"]["origin"][2].as_f64() == Some(z))
+            })
+            .unwrap();
+        format!("p/c/{}", f["name"].as_str().unwrap())
+    };
+    let camera = json!({"eye": ["0 mm", "-100 mm", "50 mm"], "target": [0, 0, 0],
+                        "up": [0, 0, 1], "projection": {"perspective": {"fov_deg": 30}}});
+    let held = set(&mut s, &mut live, json!({"camera": camera})).unwrap()["camera"].clone();
+    // The cylinder's side: its axis through its centre. Alone, the camera
+    // stays where it was.
+    let side = face("cylinder", None);
+    let r = set(&mut s, &mut live, json!({"orbit_about": side})).unwrap();
+    assert_eq!(r["camera"], held);
+    let a = &r["orbit_about"];
+    assert_eq!(a["ref"], side.as_str());
+    let close =
+        |v: &Value, w: [f64; 3]| (0..3).all(|k| (v[k].as_f64().unwrap() - w[k]).abs() < 1e-12);
+    assert!(
+        close(&a["point_m"], [0.01, 0.0, 0.0]) && close(&a["axis"], [0.0, 0.0, 1.0]),
+        "{a}"
+    );
+    // Everyone sees it.
+    let p = call_live(&mut s, &mut live, None, "participant.list", json!({})).unwrap();
+    assert!(p.to_string().contains("orbit_about"), "{p}");
+    // The top: its box's middle as a point.
+    let top = face("plane", Some(0.008));
+    let a = set(&mut s, &mut live, json!({"orbit_about": top})).unwrap()["orbit_about"].clone();
+    assert!(
+        close(&a["point_m"], [0.01, 0.0, 0.008]) && a.get("axis").is_none(),
+        "{a}"
+    );
+    // A world axis through a point given as quantities.
+    let a = set(
+        &mut s,
+        &mut live,
+        json!({"orbit_about": {"at": ["5 mm", 0, 0], "axis": [0, 2, 0]}}),
+    )
+    .unwrap()["orbit_about"]
+        .clone();
+    assert!(
+        close(&a["point_m"], [0.005, 0.0, 0.0]) && close(&a["axis"], [0.0, 1.0, 0.0]),
+        "{a}"
+    );
+    assert!(a.get("ref").is_none());
+    // Refusals change nothing: a whole solid, a zero axis.
+    for bad in [json!("p/c"), json!({"at": [0, 0, 0], "axis": [0, 0, 0]})] {
+        let e = set(&mut s, &mut live, json!({"orbit_about": bad})).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{bad}");
+    }
+    let r = set(&mut s, &mut live, json!({"view": "front"})).unwrap();
+    assert!(
+        close(&r["orbit_about"]["point_m"], [0.005, 0.0, 0.0]),
+        "absent keeps it"
+    );
+    // null clears it.
+    let r = set(&mut s, &mut live, json!({"orbit_about": null})).unwrap();
+    assert_eq!(r["orbit_about"], Value::Null);
+    // Taken from an entity, it follows it through an agent's rebuild,
+    // and goes when the entity does, as a selection's entries do.
+    set(&mut s, &mut live, json!({"orbit_about": top})).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.edit",
+        json!({"part": "p", "id": "c", "params": {"height": 12}}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        me,
+        "camera.get",
+        json!({"participant": me_id}),
+    )
+    .unwrap();
+    let a = &r["orbit_about"];
+    assert!(close(&a["point_m"], [0.01, 0.0, 0.012]), "{r}");
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.delete",
+        json!({"part": "p", "id": "c"}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        me,
+        "camera.get",
+        json!({"participant": me_id}),
+    )
+    .unwrap();
+    assert_eq!(r["orbit_about"], Value::Null, "{r}");
+}
+
 #[test]
 fn cameras_highlights_and_status() {
     let (_dir, mut s) = with_part();
@@ -4019,7 +4152,10 @@ fn cameras_highlights_and_status() {
         assert_eq!(e.code, Code::NoLiveSession, "{method}");
     }
     let r = call(&mut s, "camera.get", json!({})).unwrap();
-    assert_eq!(r, json!({"participant": null, "camera": null}));
+    assert_eq!(
+        r,
+        json!({"participant": null, "camera": null, "orbit_about": null})
+    );
 }
 
 #[test]
