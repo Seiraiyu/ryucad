@@ -413,6 +413,11 @@ route_crosses exit 1 "Route crosses"
 board_layer_empty exit 1 "Board layer empty"
   layer str The empty copper layer.
 
+silk_off_board exit 1 "Silk off board"
+  layer str The silk layer it's on.
+  outside bool Whether it lies wholly outside the outline, rather than across it.
+  uncertain bool Whether the verdict is uncertain.
+
 pair_crossed exit 1 "Pair crossed"
   nets arr The pair's two nets.
   at arr Where one half can change layer to swap sides, [x, y] nm.

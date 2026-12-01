@@ -620,6 +620,15 @@ details! {
         key("layer", Str, "The silk layer the two designators overlap on."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
     ],
+    SilkOffBoard => [
+        key("layer", Str, "The silk layer it's on."),
+        key(
+            "outside",
+            Bool,
+            "Whether it lies wholly outside the outline, rather than across it.",
+        ),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+    ],
     BoardContourInvalid => [],
     PourEmpty => [
         key("net", Str, "The pour's net."),
