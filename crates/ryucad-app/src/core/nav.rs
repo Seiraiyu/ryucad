@@ -63,6 +63,60 @@ pub enum Gesture {
     None,
 }
 
+/// How an orbit turns (`ui.orbit`, `ui.orbit_up`, #1275).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Orbit {
+    /// About the screen's up and right axes, as SolidWorks's Rotate View.
+    #[default]
+    Free,
+    /// About the model's `up` axis, then the screen's right.
+    Turntable { up: [f64; 3] },
+}
+
+impl Orbit {
+    pub fn parse(orbit: &str, up: &str) -> Orbit {
+        match (orbit, up) {
+            ("turntable", "y") => Orbit::Turntable {
+                up: [0.0, 1.0, 0.0],
+            },
+            ("turntable", _) => Orbit::Turntable {
+                up: [0.0, 0.0, 1.0],
+            },
+            _ => Orbit::Free,
+        }
+    }
+}
+
+/// What a drag's orbit turns about when nothing is chosen
+/// (`ui.orbit_pivot`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pivot {
+    /// The middle of the box of what the view shows (SolidWorks's).
+    #[default]
+    Centre,
+    /// The model under the press, else the middle of the view.
+    Cursor,
+}
+
+impl Pivot {
+    pub fn parse(s: &str) -> Pivot {
+        if s == "cursor" {
+            Pivot::Cursor
+        } else {
+            Pivot::Centre
+        }
+    }
+}
+
+/// A chosen rotation centre or axis (a participant's `orbit_about`): an
+/// orbit turns about the axis only (sideways motion), or freely about the
+/// point, whatever pivot the drag has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct About {
+    pub point: [f64; 3],
+    pub axis: Option<[f64; 3]>,
+}
+
 /// How far a drag across the viewport's height turns the view: half a
 /// turn.
 const ORBIT_PER_HEIGHT: f64 = core::f64::consts::PI;
@@ -92,6 +146,16 @@ pub struct Nav {
     /// The camera is held where it is (the Markup bar, design 423): no
     /// drag, key, scroll, pinch, turn or framing moves it.
     pub locked: bool,
+    /// How an orbit turns (`ui.orbit`, `ui.orbit_up`).
+    pub orbit: Orbit,
+    /// What an orbit turns about (`ui.orbit_pivot`): the caller of
+    /// `drag` works it out, this says which.
+    pub pivot: Pivot,
+    /// A chosen rotation centre or axis, over the pivot.
+    pub about: Option<About>,
+    /// Whether drags glide on after a quick let-go (`ui.glide`), as well
+    /// as `animate`.
+    pub glides: bool,
 }
 
 /// How long a turn to a view takes, in seconds.
@@ -235,6 +299,36 @@ pub fn between(a: &Camera, b: &Camera, t: f64) -> Camera {
 }
 
 impl Nav {
+    /// `c` orbited by `yaw` and `pitch` radians about `pivot`, as the
+    /// style and a chosen centre or axis say. About an axis only the yaw
+    /// turns, signed so the model follows the pointer while the axis
+    /// points up the screen.
+    fn turned(&self, c: &Camera, pivot: [f64; 3], yaw: f64, pitch: f64) -> Camera {
+        match (self.about, self.orbit) {
+            (
+                Some(About {
+                    point,
+                    axis: Some(a),
+                }),
+                _,
+            ) => {
+                if yaw == 0.0 {
+                    return c.clone();
+                }
+                let up = c.basis().1;
+                let s = if a[0] * up[0] + a[1] * up[1] + a[2] * up[2] < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                view::orbit_axis(c, point, a, s * yaw)
+            }
+            (Some(About { point, axis: None }), _) => view::orbit_free(c, point, yaw, pitch),
+            (None, Orbit::Free) => view::orbit_free(c, pivot, yaw, pitch),
+            (None, Orbit::Turntable { up }) => view::turntable(c, pivot, up, yaw, pitch),
+        }
+    }
+
     pub fn new(camera: Camera) -> Nav {
         Nav {
             camera,
@@ -243,6 +337,10 @@ impl Nav {
             glide: None,
             animate: true,
             locked: false,
+            orbit: Orbit::Free,
+            pivot: Pivot::Centre,
+            about: None,
+            glides: true,
         }
     }
 
@@ -295,7 +393,12 @@ impl Nav {
         now: f64,
     ) {
         let speed = (velocity[0] * velocity[0] + velocity[1] * velocity[1]).sqrt();
-        if self.locked || !self.animate || gesture == Gesture::None || speed < GLIDE_FROM {
+        if self.locked
+            || !self.animate
+            || !self.glides
+            || gesture == Gesture::None
+            || speed < GLIDE_FROM
+        {
             return;
         }
         self.glide = Some(Glide {
@@ -377,7 +480,7 @@ impl Nav {
         self.camera = match gesture {
             Gesture::Orbit => {
                 let pivot = pivot.unwrap_or(self.camera.target);
-                view::orbit(
+                self.turned(
                     &self.camera,
                     pivot,
                     -dx * ORBIT_PER_HEIGHT,
@@ -400,12 +503,12 @@ impl Nav {
             return false;
         }
         let turn = KEY_TURN;
-        let c = &self.camera;
+        let c = &self.camera.clone();
         let camera = match id {
-            "view.orbit_left" => view::orbit(c, c.target, turn, 0.0),
-            "view.orbit_right" => view::orbit(c, c.target, -turn, 0.0),
-            "view.orbit_up" => view::orbit(c, c.target, 0.0, turn),
-            "view.orbit_down" => view::orbit(c, c.target, 0.0, -turn),
+            "view.orbit_left" => self.turned(c, c.target, turn, 0.0),
+            "view.orbit_right" => self.turned(c, c.target, -turn, 0.0),
+            "view.orbit_up" => self.turned(c, c.target, 0.0, turn),
+            "view.orbit_down" => self.turned(c, c.target, 0.0, -turn),
             // The model moves the way the arrow points, as it follows a pan.
             "view.pan_left" => view::pan(c, KEY_PAN, 0.0),
             "view.pan_right" => view::pan(c, -KEY_PAN, 0.0),
@@ -793,6 +896,70 @@ mod tests {
         n.turn_to(iso(), 0.0);
         n.key("view.orbit_left");
         assert!(!n.moving());
+    }
+
+    #[test]
+    fn orbits_follow_the_style_and_a_chosen_centre_or_axis() {
+        let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9);
+        let dist = |c: &Camera, q: [f64; 3]| dot(sub(q, c.eye), sub(q, c.eye)).sqrt();
+        // Free about the centre by default: a sideways drag keeps up.
+        let mut n = Nav::new(iso());
+        assert_eq!(
+            (n.orbit, n.pivot, n.about, n.glides),
+            (Orbit::Free, Pivot::Centre, None, true)
+        );
+        let up = n.camera.basis().1;
+        n.drag(Gesture::Orbit, [50.0, 0.0], 500.0, None);
+        assert!(close(n.camera.basis().1, up));
+        // A turntable about Z keeps the eye's height over the pivot.
+        let mut t = Nav::new(iso());
+        t.orbit = Orbit::parse("turntable", "z");
+        let h = t.camera.eye[2] - t.camera.target[2];
+        t.drag(Gesture::Orbit, [50.0, 0.0], 500.0, None);
+        assert!((t.camera.eye[2] - t.camera.target[2] - h).abs() < 1e-12);
+        assert_eq!(
+            Orbit::parse("turntable", "y"),
+            Orbit::Turntable {
+                up: [0.0, 1.0, 0.0]
+            }
+        );
+        assert_eq!(Orbit::parse("free", "y"), Orbit::Free);
+        assert_eq!(
+            (Pivot::parse("cursor"), Pivot::parse("centre")),
+            (Pivot::Cursor, Pivot::Centre)
+        );
+        // About an axis: up and down does nothing; sideways turns about
+        // it, whatever pivot the drag gives, keeping its points' places.
+        let mut a = Nav::new(iso());
+        a.about = Some(About {
+            point: [0.01, 0.0, 0.0],
+            axis: Some([0.0, 0.0, 1.0]),
+        });
+        let before = a.camera.clone();
+        a.drag(Gesture::Orbit, [0.0, 60.0], 500.0, None);
+        assert_eq!(a.camera, before);
+        a.drag(Gesture::Orbit, [60.0, 0.0], 500.0, Some([1.0, 1.0, 1.0]));
+        assert_ne!(a.camera, before);
+        let q = [0.01, 0.0, 0.004];
+        assert!((dist(&a.camera, q) - dist(&before, q)).abs() < 1e-12);
+        // A key turns about it too.
+        let k = a.camera.clone();
+        assert!(a.key("view.orbit_left"));
+        assert!((dist(&a.camera, q) - dist(&k, q)).abs() < 1e-12);
+        // About a point: freely about it.
+        let mut p = Nav::new(iso());
+        p.about = Some(About {
+            point: [0.01, 0.0, 0.0],
+            axis: None,
+        });
+        let d = dist(&p.camera, [0.01, 0.0, 0.0]);
+        p.drag(Gesture::Orbit, [40.0, 30.0], 500.0, Some([1.0, 1.0, 1.0]));
+        assert!((dist(&p.camera, [0.01, 0.0, 0.0]) - d).abs() < 1e-12);
+        // Glides off: a quick let-go stops at once.
+        let mut g = Nav::new(iso());
+        g.glides = false;
+        g.let_go(Gesture::Orbit, [600.0, 0.0], 500.0, None, 0.0);
+        assert!(!g.moving());
     }
 
     #[test]
