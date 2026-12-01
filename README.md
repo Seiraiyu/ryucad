@@ -231,7 +231,7 @@ Each release is tested end to end on a Mac, Linux and Windows before it is tagge
 | ryupdm | | Teams and hosting (6), release packages (7) |
 | ryueda | The board (7) | Routing, outputs and MCAD, design import, verification |
 | ryudfm | The copper engine (1) | Rules and waivers, fabrication and assembly checks |
-| ryuplm | Its first release (ryuplm-release 1) | Items in the app and the hosted pages (1), part numbers from a ledger (2), documents (3), ECOs (4) |
+| ryuplm | v0.2.0 (ryuplm-release 2): items in the app and the hosted pages (1) | Part numbers from a ledger (2), documents (3), ECOs (4) |
 
 Roadmaps are plans, not commitments, and versions aren't assigned ahead of time.
 
