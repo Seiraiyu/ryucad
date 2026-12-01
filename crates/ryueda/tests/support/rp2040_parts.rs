@@ -6,7 +6,9 @@
 //! exception, named in NOTICE; no KiCad file is committed), transcribed
 //! in micrometres with y up (KiCad's y points down, so its y's are
 //! negated). Each footprint names its library and file. Paste-only
-//! windows and graphics are left out.
+//! windows and graphics are left out. One departure: the USB-C
+//! receptacle's four outer GND pads are 20 µm shorter on its pegs' side,
+//! to keep jlc-4l's hole clearance (see `usb_c_4105`).
 
 #![allow(dead_code)]
 
@@ -264,22 +266,28 @@ pub fn tables() -> Vec<(&'static str, &'static str, Vec<P>)> {
             vec![
                 ("", K::Npth { drill: 650 }, -2_890, 2_605, 650, 650),
                 ("", K::Npth { drill: 650 }, 2_890, 2_605, 650, 650),
-                ("A1", RR, -3_200, 3_680, 600, 1_150),
+                // Departs from KiCad's: A1, A12, B1 and B12 are 20 µm shorter
+                // on the pegs' side (1150 → 1130 µm, centre 3680 → 3690,
+                // the outer edge kept), so their rounded corners keep
+                // jlc-4l's 200 µm from the pegs' holes: 213.8 µm against
+                // KiCad's 194.4 µm (ryueda 8.D; the owner: "a drc is a
+                // drc", so the footprint passes and DRC isn't relaxed).
+                ("A1", RR, -3_200, 3_690, 600, 1_130),
                 ("A4", RR, -2_400, 3_680, 600, 1_150),
                 ("A5", RR, -1_250, 3_680, 300, 1_150),
                 ("A6", RR, -250, 3_680, 300, 1_150),
                 ("A7", RR, 250, 3_680, 300, 1_150),
                 ("A8", RR, 1_250, 3_680, 300, 1_150),
                 ("A9", RR, 2_400, 3_680, 600, 1_150),
-                ("A12", RR, 3_200, 3_680, 600, 1_150),
-                ("B1", RR, 3_200, 3_680, 600, 1_150),
+                ("A12", RR, 3_200, 3_690, 600, 1_130),
+                ("B1", RR, 3_200, 3_690, 600, 1_130),
                 ("B4", RR, 2_400, 3_680, 600, 1_150),
                 ("B5", RR, 1_750, 3_680, 300, 1_150),
                 ("B6", RR, 750, 3_680, 300, 1_150),
                 ("B7", RR, -750, 3_680, 300, 1_150),
                 ("B8", RR, -1_750, 3_680, 300, 1_150),
                 ("B9", RR, -2_400, 3_680, 600, 1_150),
-                ("B12", RR, -3_200, 3_680, 600, 1_150),
+                ("B12", RR, -3_200, 3_690, 600, 1_130),
                 (
                     "S1",
                     K::Slot { w: 600, h: 1_700 },

@@ -6830,6 +6830,38 @@ fn a_route_starts_at_a_point_on_a_track() {
     );
 }
 
+/// The RP2040's USB-C receptacle meets jlc-4l's 200 µm hole clearance on
+/// its own: its outer GND pads, as transcribed, keep clear of its own
+/// locating pegs (ryueda 8.D, round 1's finding 9; the owner: "a drc is a
+/// drc", so the footprint passes, DRC isn't relaxed).
+#[test]
+fn the_usb_c_footprint_keeps_its_own_hole_clearance() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "b",
+        "J2",
+        "--at",
+        "3,11",
+        "--rotation",
+        "270",
+    ]);
+    let (_, v) = p.both_in("board", &["board", "drc", "b"]);
+    let d = &v["error"]["details"]["report"];
+    let bad: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "drc_hole_clearance")
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 /// A pour keeps the hole clearance from a footprint's unplated holes on
 /// every copper layer (ryueda 8.D, round 1's finding 4: the in1 plane
 /// filled over the USB-C receptacle's two locating pegs).
