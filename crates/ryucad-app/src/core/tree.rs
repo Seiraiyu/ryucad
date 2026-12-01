@@ -1245,7 +1245,7 @@ impl Builder<'_> {
         let icon = if part.assembly { "assembly" } else { "cube" };
         let mut row = Row::new(format!("part:{}", part.id), 0, icon, String::new());
         row.tint = Tint::Accent;
-        row.open = src.shown.iter().any(|s| *s == part.id);
+        row.open = src.shown.contains(&part.id);
         row.reference = Some(part.id.clone());
         row.menu = Some(command::Row::Part);
         if let Some(n) = src.pdm.get(&part.id) {

@@ -16,12 +16,12 @@ use eframe::egui::{self, Color32, Sense, text::LayoutJob};
 pub const ROW: f32 = 20.0;
 /// An icon's size in a row.
 const ICON: f32 = 16.0;
+/// How far each level is indented.
+const INDENT: f32 = 16.0;
 
 /// How long Find in tree waits for a part it opened to load before it
 /// settles on the deepest row there is, in seconds.
 const SEEK_FOR: f64 = 10.0;
-/// How far each level is indented.
-const INDENT: f32 = 16.0;
 
 /// The colour a tint is in this look.
 pub fn tint(p: &Palette, t: Tint) -> Color32 {
