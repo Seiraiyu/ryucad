@@ -506,6 +506,50 @@ impl Nav {
         };
     }
 
+    /// A SpaceMouse's step (#1276), the model following the cap
+    /// (3Dconnexion's object mode): `turn` about the screen's axes through
+    /// `pivot`, or about a chosen centre, or only its part along a chosen
+    /// axis; then `pan` and `zoom`. A hand's move: a turn or glide under
+    /// way stops.
+    pub fn device(&mut self, step: &crate::core::spacemouse::Step, pivot: [f64; 3]) {
+        if self.locked {
+            return;
+        }
+        self.turn = None;
+        self.glide = None;
+        let mut c = self.camera.clone();
+        let (r, u, f) = c.basis();
+        // The turn as a vector in the model's frame (towards the person is
+        // back, against the view direction).
+        let w: [f64; 3] =
+            [0, 1, 2].map(|k| r[k] * step.turn[0] + u[k] * step.turn[1] - f[k] * step.turn[2]);
+        let len = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        // The model turns with the cap, so the camera turns the other way.
+        c = match self.about {
+            Some(About {
+                point,
+                axis: Some(a),
+            }) => {
+                let along = w[0] * a[0] + w[1] * a[1] + w[2] * a[2];
+                if along == 0.0 {
+                    c
+                } else {
+                    view::orbit_axis(&c, point, a, -along)
+                }
+            }
+            _ if len == 0.0 => c,
+            Some(About { point, axis: None }) => view::orbit_axis(&c, point, w, -len),
+            None => view::orbit_axis(&c, pivot, w, -len),
+        };
+        if step.pan != [0.0; 2] {
+            c = view::pan(&c, -step.pan[0], -step.pan[1]);
+        }
+        if step.zoom != 0.0 {
+            c = view::zoom(&c, ryu_math::exp(-step.zoom), None);
+        }
+        self.camera = c;
+    }
+
     /// A viewport key with the viewport's keyboard (`view.orbit_left`,
     /// `view.pan_up`, `view.closer`, …): a fifteenth of a half turn, a
     /// tenth of the view, a step of a quarter closer or away, each about
@@ -995,6 +1039,98 @@ mod tests {
             "Rotating about an axis"
         );
         assert_eq!(about_text(&a(None, None)), "Rotating about a point");
+    }
+
+    #[test]
+    fn a_spacemouse_turns_pans_and_zooms_as_the_cap_moves() {
+        use crate::core::spacemouse::Step;
+        let dist = |c: &Camera, q: [f64; 3]| dot(sub(q, c.eye), sub(q, c.eye)).sqrt();
+        let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9);
+        let front = Camera {
+            eye: [0.0, -5.0, 0.0],
+            target: [0.0; 3],
+            up: [0.0, 0.0, 1.0],
+            projection: view::DEFAULT_PROJECTION,
+        };
+        // A twist left about the screen's up through the pivot: up and the
+        // pivot's place are kept, and the model turns left, so the eye
+        // goes round to its left (−x).
+        let mut n = Nav::new(front.clone());
+        n.device(
+            &Step {
+                turn: [0.0, 0.3, 0.0],
+                ..Step::default()
+            },
+            [0.0; 3],
+        );
+        assert!(close(n.camera.up, [0.0, 0.0, 1.0]));
+        assert!((dist(&n.camera, [0.0; 3]) - 5.0).abs() < 1e-12);
+        assert!(n.camera.eye[0] < 0.0, "{:?}", n.camera.eye);
+        // Pushed right, the model goes right: the view moves left.
+        let mut p = Nav::new(front.clone());
+        p.device(
+            &Step {
+                pan: [0.1, 0.0],
+                ..Step::default()
+            },
+            [0.0; 3],
+        );
+        assert!(p.camera.target[0] < 0.0);
+        // Pulled towards you, it comes closer.
+        let mut z = Nav::new(front.clone());
+        z.device(
+            &Step {
+                zoom: 0.2,
+                ..Step::default()
+            },
+            [0.0; 3],
+        );
+        assert!(z.camera.distance() < 5.0);
+        // About a chosen axis, only the turn along it counts.
+        let mut a = Nav::new(front.clone());
+        a.about = Some(About {
+            point: [0.01, 0.0, 0.0],
+            axis: Some([0.0, 0.0, 1.0]),
+        });
+        a.device(
+            &Step {
+                turn: [0.3, 0.0, 0.0],
+                ..Step::default()
+            },
+            [0.0; 3],
+        );
+        assert_eq!(a.camera, front);
+        a.device(
+            &Step {
+                turn: [0.0, 0.3, 0.0],
+                ..Step::default()
+            },
+            [0.0; 3],
+        );
+        let q = [0.01, 0.0, 0.004];
+        assert!((dist(&a.camera, q) - dist(&front, q)).abs() < 1e-12);
+        assert_ne!(a.camera, front);
+        // A held camera doesn't move; a hand stops a turn under way.
+        let mut l = Nav::new(front.clone());
+        l.lock(front.clone());
+        l.device(
+            &Step {
+                turn: [0.0, 0.3, 0.0],
+                ..Step::default()
+            },
+            [0.0; 3],
+        );
+        assert_eq!(l.camera, front);
+        let mut t = Nav::new(front.clone());
+        t.turn_to(iso(), 0.0);
+        t.device(
+            &Step {
+                pan: [0.1, 0.0],
+                ..Step::default()
+            },
+            [0.0; 3],
+        );
+        assert!(!t.moving());
     }
 
     #[test]
