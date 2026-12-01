@@ -143,6 +143,12 @@ jobs:
           cp crates/ryu-app/fonts/LICENSES.md crates/ryu-app/fonts/Inter-LICENSE.txt \
             crates/ryu-app/fonts/JetBrainsMono-OFL.txt crates/ryu-app/fonts/Phosphor-LICENSE.txt \
             "dist/$NAME/licenses/"
+          # The SpaceMouse's HID libraries, built into the app on Windows
+          # and macOS only (35.C).
+          case "$RUNNER_OS" in
+            Windows|macOS) cp crates/ryucad-app/licenses/hidapi-rs-LICENSE.txt \
+              crates/ryucad-app/licenses/HIDAPI-LICENSE-bsd.txt "dist/$NAME/licenses/" ;;
+          esac
           case "$RUNNER_OS" in
             Linux) mkdir -p "dist/$NAME/share" && cp packaging/linux/ryucad.desktop packaging/linux/ryucad.xml "dist/$NAME/share/" ;;
             macOS) mkdir -p "dist/$NAME/share" && cp packaging/macos/Info.plist "dist/$NAME/share/" ;;
