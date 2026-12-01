@@ -502,6 +502,9 @@ jobs:
             df -h / && free -m
             sh scripts/fetch-corpus.sh
             RAYON_NUM_THREADS=2 RYUCAD_REQUIRE_CORPUS=1 cargo test -p ryucad --release --test corpus pinned -- --nocapture
+            # CTC 02 with PMI #295's blends deleted under the default edit.budget
+            # (#1251): it reads the pinned corpus fetched above.
+            RAYON_NUM_THREADS=2 RYUCAD_REQUIRE_CORPUS=1 cargo test -p ryucad --release --test corpus ctc_02 -- --nocapture
             df -h / && free -m
           push: never
 
