@@ -855,6 +855,15 @@ impl Opened {
             Navigation::parse(self.ws.session.settings.text("ui.navigation", "ryucad"));
         // Turns and glides, unless motion is reduced.
         self.view.nav.animate = self.ws.session.settings.text("ui.motion", "animate") != "reduce";
+        // How an orbit turns, about what, and whether drags glide (#1275).
+        let s = &self.ws.session.settings;
+        self.view.nav.orbit =
+            crate::core::nav::Orbit::parse(s.text("ui.orbit", "free"), s.text("ui.orbit_up", "z"));
+        self.view.nav.pivot = crate::core::nav::Pivot::parse(s.text("ui.orbit_pivot", "centre"));
+        self.view.nav.glides = s
+            .get("ui.glide")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
         // Which toasts show.
         let notify = self
             .ws

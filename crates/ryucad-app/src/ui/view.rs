@@ -1660,19 +1660,24 @@ impl View {
                 i.zoom_delta(),
             )
         });
-        // Turn about the model under `at`; from the background, about what
-        // is in the middle of the view (the target may be well off the
-        // model after zooming towards a point), else the model's middle.
+        // Turn about the centre of what the view shows (`ui.orbit_pivot`
+        // `centre`, as SolidWorks's); with `cursor`, about the model under
+        // `at`, from the background about what is in the middle of the
+        // view (the target may be well off the model after zooming
+        // towards a point), else the model's middle.
         let pivot = |view: &mut View, ws: &Workspace, at: Option<egui::Pos2>| {
+            let centre = view
+                .bounds(ws)
+                .map(|(lo, hi)| [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0));
+            if view.nav.pivot == crate::core::nav::Pivot::Centre {
+                return centre;
+            }
             let middle = [size[0] / 2.0, size[1] / 2.0];
             let picked = at
                 .and_then(|p| view.picker(ws).pick(&pr, size, local(p)))
                 .or_else(|| view.picker(ws).pick(&pr, size, middle))
                 .map(|h| h.point);
-            picked.or_else(|| {
-                view.bounds(ws)
-                    .map(|(lo, hi)| [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0))
-            })
+            picked.or(centre)
         };
         let length = self.handle_length(ws);
         // While the Markup bar is open the left button draws marks: it

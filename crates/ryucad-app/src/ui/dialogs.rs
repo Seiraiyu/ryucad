@@ -343,7 +343,11 @@ pub fn preferences(ctx: &egui::Context, ws: &mut Workspace, open: &mut bool, vie
                         "Mouse navigation",
                         &["ryucad", "solidworks", "onshape"],
                     );
+                    choice(ui, ws, "ui.orbit", "Rotation", &["free", "turntable"]);
+                    choice(ui, ws, "ui.orbit_up", "Turntable axis", &["z", "y"]);
+                    choice(ui, ws, "ui.orbit_pivot", "Rotation centre", &["centre", "cursor"]);
                     choice(ui, ws, "ui.motion", "Camera motion", &["animate", "reduce"]);
+                    toggle(ui, ws, "ui.glide", "Glide after a drag");
                     toggle(ui, ws, "view.follow_work", "Follow agents' work");
                     choice(
                         ui,
