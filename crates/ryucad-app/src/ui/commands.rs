@@ -167,6 +167,19 @@ pub fn choices(o: &Opened, id: &str) -> Vec<Choice> {
             }));
             out
         }
+        "view.orbit_axis" => {
+            let now = o.ws.orbit_about().cloned();
+            let axis = |d: [f64; 3]| {
+                now.as_ref()
+                    .is_some_and(|a| a.reference.is_none() && a.axis == Some(d))
+            };
+            vec![
+                choice("free", "Free", now.is_none()),
+                choice("x", "X", axis([1.0, 0.0, 0.0])),
+                choice("y", "Y", axis([0.0, 1.0, 0.0])),
+                choice("z", "Z", axis([0.0, 0.0, 1.0])),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -182,6 +195,25 @@ pub fn choose(o: &mut Opened, id: &str, key: &str) -> Option<Action> {
             }
         }
         "view.show" => o.ws.set_focus((!key.is_empty()).then(|| key.to_owned())),
+        // A world axis through the middle of what the view shows.
+        "view.orbit_axis" => {
+            let axis = match key {
+                "x" => Some([1.0, 0.0, 0.0]),
+                "y" => Some([0.0, 1.0, 0.0]),
+                "z" => Some([0.0, 0.0, 1.0]),
+                _ => None,
+            };
+            let about = axis.and_then(|axis| {
+                let (lo, hi) = o.view.bounds(&o.ws)?;
+                let at = [0, 1, 2].map(|k| json!(format!("{} m", (lo[k] + hi[k]) / 2.0)));
+                Some(ryucad::proto::OrbitArg::Free {
+                    at,
+                    axis: Some(axis),
+                })
+            });
+            o.ws.rotate_about(about);
+        }
+
         // A check per tile: closes an open one, opens a closed one at its
         // default place.
         "view.panels" => {
@@ -323,6 +355,9 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                 o.view.selector = None;
             } else if o.ws.view.measure.on {
                 o.ws.view.measure.set(false);
+            } else if o.ws.myself().is_some_and(|m| m.orbit_about.is_some()) {
+                // A rotation centre or axis goes before the selection.
+                o.ws.rotate_about(None);
             } else {
                 if o.ws.myself().is_some_and(|m| !m.selection.is_empty()) {
                     o.ws.select(Vec::new(), SelectMode::Replace);
@@ -617,6 +652,12 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                     crate::ui::shell::open(&mut o.tiles, "tree");
                     o.layout_dirty = true;
                 }
+            }
+        }
+        // Rotate about (#1275): the entity right-clicked.
+        "view.rotate_about" => {
+            if let Some(t) = target {
+                o.ws.rotate_about(Some(ryucad::proto::OrbitArg::Entity(t.to_owned())));
             }
         }
         "help.agents" => o.dialogs.agents = true,

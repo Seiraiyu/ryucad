@@ -145,6 +145,15 @@ const PLACED: [Context; 3] = [
     Context::Entity(Pick::Vertex),
 ];
 
+/// What a rotation can be about (#1275): faces, edges and vertices, and
+/// datums (their axes and points).
+const ROTATABLE: [Context; 4] = [
+    Context::Entity(Pick::Face),
+    Context::Entity(Pick::Edge),
+    Context::Entity(Pick::Vertex),
+    Context::Entity(Pick::Datum),
+];
+
 /// Every row, every entity and a ghost: what has a reference to copy.
 const REFERENCED: [Context; 14] = [
     Context::Row(Row::Part),
@@ -254,6 +263,10 @@ pub const COMMANDS: &[Command] = &[
         .icon("tree-structure")
         .context(&PLACED)
         .hidden(),
+    cmd("view.rotate_about", "Rotate about", View)
+        .icon("arrows-clockwise")
+        .context(&ROTATABLE)
+        .hidden(),
     cmd("edit.clear_selection", "Clear selection", Edit).keys(&["Escape"]),
     cmd("tree.find", "Search tree", Edit)
         .icon("magnifying-glass")
@@ -339,6 +352,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.triad", "Axis triad", View).toggle(),
     cmd("view.origin", "Origin", View).toggle(),
     cmd("view.show", "Show", View).choices(),
+    cmd("view.orbit_axis", "Orbit axis", View).choices(),
     // Every row of the tree opened or closed by hand (#540): in the Edit
     // menu beside Search tree, listed here for the rows' menus' order.
     cmd("tree.expand_all", "Expand all", Edit)
@@ -936,6 +950,15 @@ mod tests {
     use crate::core::keys::Chord;
 
     #[test]
+    fn rotate_about_is_an_entity_s_and_orbit_axis_a_choice() {
+        let c = |id: &str| COMMANDS.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(c("view.rotate_about").title, "Rotate about");
+        assert_eq!(c("view.rotate_about").icon, Some("arrows-clockwise"));
+        assert_eq!(c("view.orbit_axis").title, "Orbit axis");
+        assert!(c("view.orbit_axis").keys.is_empty());
+    }
+
+    #[test]
     fn find_in_tree_is_the_viewport_s_and_search_keeps_mod_f() {
         let c = |id: &str| COMMANDS.iter().find(|c| c.id == id).unwrap();
         assert_eq!(c("tree.reveal_pick").title, "Find in tree");
@@ -1399,6 +1422,9 @@ mod tests {
             }
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
                 want.push("tree.reveal_pick");
+            }
+            if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex | Pick::Datum) {
+                want.push("view.rotate_about");
             }
             want.push("annotation.add");
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {

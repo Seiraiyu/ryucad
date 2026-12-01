@@ -1938,6 +1938,17 @@ impl View {
             }
             clicked = false;
         }
+        // R held (#1275): the click sets the rotation centre or axis to
+        // what is under it, or on empty space clears it; it never picks.
+        if clicked && ui.input(|i| i.key_down(egui::Key::R)) {
+            let about = self
+                .hover
+                .as_ref()
+                .filter(|h| h.rev.is_none())
+                .map(|h| ryucad::proto::OrbitArg::Entity(h.entity.clone()));
+            ws.rotate_about(about);
+            clicked = false;
+        }
         // The Move tool previews its value as it changes.
         if ws.assembly.mover.is_some() {
             ws.preview_move();
