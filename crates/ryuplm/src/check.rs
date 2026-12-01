@@ -51,8 +51,8 @@ fn base(
     within: &[String],
     day: &crate::day::Day,
 ) -> Result<(String, Option<Keys>)> {
+    let commit = crate::release::commit_of(session, rev, None)?;
     let (repo, _) = crate::release::history(session)?;
-    let commit = crate::reps::commit_hex(repo.gix(), rev)?;
     let files: std::collections::BTreeMap<String, Vec<u8>> =
         ryupdm::history::files_for::<crate::Plm>(repo.gix(), &commit, repo.prefix())?;
     if !files.contains_key(crate::catalogue::MANIFEST) {
@@ -100,7 +100,10 @@ pub fn report(
         elsewhere: elsewhere(within),
         here: Some(session.root().to_path_buf()),
     };
-    let mut faults = crate::judge::all(&session.snapshot(), session.catalogue(), &cx);
+    // The shared files, not a copy: 100,000 paths copied and dropped
+    // were a few percent of check (#1158).
+    let files = session.files();
+    let mut faults = crate::judge::all(&*files, session.catalogue(), &cx);
     let mut reps = crate::bom::disk(session, within);
     let index = reps.index.clone();
     let others = crate::numbers::others(session.root(), &cx.elsewhere);
@@ -157,6 +160,13 @@ pub fn report(
             eco_block = Some(json!({"required": false, "base": null, "why": why}));
         }
         crate::coverage::Found::None(_) => {}
+    }
+    // ECO attestations (plan 4.B): nothing is read without an implemented
+    // ECO under rules. Outside Git there is no history to judge.
+    match crate::eco_approvals::findings(session) {
+        Ok(f) => faults.extend(f),
+        Err(e) if e.code == Code::NotAGitRepo => {}
+        Err(e) => return Err(e),
     }
     let release = crate::release::findings(session)?;
     let errors = faults.iter().filter(|f| f.is_error()).count()

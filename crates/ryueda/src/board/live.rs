@@ -35,8 +35,15 @@ pub struct Live {
 
 impl Live {
     pub fn build(p: &Project, b: &BoardFiles) -> Result<Live> {
+        Live::build_over(p, b, &[])
+    }
+
+    /// [`Live::build`] reusing `prev`'s fills' tiles whose inputs held
+    /// (ryueda 8.B, #1189): a rule change rebuilds the board but most of
+    /// its pours' tiles see the same inputs.
+    fn build_over(p: &Project, b: &BoardFiles, prev: &[super::pour::PourInfo]) -> Result<Live> {
         let pieces = shapes::pieces(p, b, None)?;
-        let s = Arc::new(shapes::assemble(p, b, &pieces, &[])?);
+        let s = Arc::new(shapes::assemble(p, b, &pieces, prev)?);
         let check = Arc::new(drc::check_shapes(p, b, s)?);
         Ok(Live {
             pieces,
@@ -46,6 +53,27 @@ impl Live {
         })
     }
 
+    /// A copy whose updates leave this one as it is (ryueda 8.A's dry
+    /// runs): its own check and copper, so an update edits them in place.
+    pub fn fork(&self) -> Live {
+        let c = self.check();
+        let check = BoardCheck {
+            shapes: c.shapes.clone(),
+            conn: Arc::new((*c.conn).clone()),
+            preset: c.preset.clone(),
+            rules: c.rules.clone(),
+            findings: c.findings.clone(),
+            incomplete: c.incomplete,
+            raw: c.raw.clone(),
+        };
+        Live {
+            pieces: self.pieces.clone(),
+            check: Some(Arc::new(check)),
+            rules_key: self.rules_key,
+            dirty: self.dirty.clone(),
+        }
+    }
+
     /// The board's check as it stands.
     pub fn check(&self) -> &Arc<BoardCheck> {
         self.check.as_ref().expect("a live board has its check")
@@ -53,19 +81,49 @@ impl Live {
 
     /// Carries the state to `b` as `p` has it now.
     pub fn update(&mut self, p: &Project, b: &BoardFiles) -> Result<Update> {
+        self.update_keeping(p, b).map(|(u, _)| u)
+    }
+
+    /// About how many bytes the state holds: a deliberate over-estimate
+    /// of 2 KiB a copper item or hole and 48 bytes a pour vertex, for the
+    /// session's keep limit (ryueda 8.B).
+    pub fn weight(&self) -> usize {
+        let c = self.check();
+        let layout = &c.conn.built.layout;
+        let items = layout.items.len() + layout.holes.len();
+        let vertices: usize = c
+            .shapes
+            .pours
+            .iter()
+            .flat_map(|p| p.polygons.polygons.iter())
+            .map(|g| g.outer.len() + g.holes.iter().map(Vec::len).sum::<usize>())
+            .sum();
+        items * 2048 + vertices * 48
+    }
+
+    /// [`Live::update`], giving back the state a rebuild replaced (ryueda
+    /// 8.B): kept, an undo back to it needs no rebuild. An in-place edit
+    /// gives none (its old state was edited).
+    pub fn update_keeping(
+        &mut self,
+        p: &Project,
+        b: &BoardFiles,
+    ) -> Result<(Update, Option<Live>)> {
         let stage = crate::profile::stage("live.rules_key");
         let key = rules_key(p, b);
         drop(stage);
         if key != self.rules_key {
-            *self = Live::build(p, b)?;
-            return Ok(Update::Rebuilt);
+            let pours = self.check().shapes.pours.clone();
+            let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
+            return Ok((Update::Rebuilt, Some(old)));
         }
         let stage = crate::profile::stage("live.pieces");
         let pieces = shapes::pieces(p, b, Some(&self.pieces))?;
         drop(stage);
         if pieces.base != self.pieces.base {
-            *self = Live::build(p, b)?;
-            return Ok(Update::Rebuilt);
+            let pours = self.check().shapes.pours.clone();
+            let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
+            return Ok((Update::Rebuilt, Some(old)));
         }
         let stage = crate::profile::stage("live.assemble");
         let s = Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?);
@@ -96,7 +154,7 @@ impl Live {
             self.check = Some(Arc::new(c));
             self.pieces = pieces;
             self.dirty = Some(dirty);
-            return Ok(if moved { Update::Edited } else { Update::Same });
+            return Ok((if moved { Update::Edited } else { Update::Same }, None));
         }
         let board = b.id.to_string();
         let old_shapes = self.check().shapes.clone();
@@ -138,11 +196,11 @@ impl Live {
                 self.check = Some(Arc::new(drc::check_with(p, b, s, Arc::new(conn), prev)?));
                 self.pieces = pieces;
                 self.dirty = Some(dirty);
-                Ok(Update::Edited)
+                Ok((Update::Edited, None))
             }
             None => {
                 *self = Live::build(p, b)?;
-                Ok(Update::Rebuilt)
+                Ok((Update::Rebuilt, None))
             }
         }
     }
@@ -299,6 +357,41 @@ mod tests {
     use crate::board::shapes::tests::{placed, placed_with};
 
     #[test]
+    fn a_rebuild_gives_back_the_state_it_replaced() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let before = Arc::as_ptr(live.check());
+        // A rule change rebuilds.
+        let rules =
+            r#"{"defaults":{"clearance_nm":200000},"format":1,"kind":"ryueda.board-rules"}"#;
+        let (_d2, p2, _) = crate::board::shapes::tests::placed_with(&[(
+            "boards/b/rules.json".into(),
+            rules.into(),
+        )]);
+        let (how, old) = live.update_keeping(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(how, Update::Rebuilt);
+        let old = old.expect("a rebuild gives back the old state");
+        assert_eq!(
+            Arc::as_ptr(old.check()),
+            before,
+            "the very state, not a copy"
+        );
+        assert!(old.weight() > 0);
+        // An in-place edit gives none back.
+        let net = crate::board::shapes::tests::a_net(&p2);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+        );
+        let (_d3, p3, _) = crate::board::shapes::tests::placed_with(&[
+            ("boards/b/rules.json".into(), rules.into()),
+            ("boards/b/tracks/t9.json".into(), track),
+        ]);
+        let (how, old) = live.update_keeping(&p3, &p3.boards[&id]).unwrap();
+        assert_eq!(how, Update::Edited);
+        assert!(old.is_none());
+    }
+
+    #[test]
     fn an_updated_live_is_a_rebuild() {
         let (_d, p, id) = placed();
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
@@ -317,6 +410,27 @@ mod tests {
             said(live.check()),
             said(&crate::board::drc::check(&p, &p.boards[&id]).unwrap())
         );
+    }
+
+    #[test]
+    fn a_fork_updated_leaves_the_original_as_it_was() {
+        let (_d, p, id) = placed();
+        let live = Live::build(&p, &p.boards[&id]).unwrap();
+        let before = said(live.check());
+        let net = crate::board::shapes::tests::a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[4000000,1000000]],"width_nm":250000}}"#
+        );
+        let (_d2, p2, _) = placed_with(&[("boards/b/tracks/t1.json".into(), track)]);
+        let mut f = live.fork();
+        // The fork edits in place: its copper is its own.
+        assert_eq!(f.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        assert_eq!(
+            said(f.check()),
+            said(&crate::board::drc::check(&p2, &p2.boards[&id]).unwrap())
+        );
+        assert_ne!(said(f.check()), before);
+        assert_eq!(said(live.check()), before);
     }
 
     #[test]

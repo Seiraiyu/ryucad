@@ -42,6 +42,11 @@ pub struct Change {
     /// design 1027), read at the base of each change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eco_required: Option<bool>,
+    /// `approvals` whole, as ryupdm.json holds it, or `false` to remove
+    /// them: release rules, ECO rules by `priority` and `self` (design
+    /// 1027).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<Value>,
     /// New documents' storage: `git` or `service` (design 937).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_storage: Option<String>,
@@ -68,6 +73,9 @@ pub struct Change {
     /// `none` to remove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    /// The branch whose history makes records official (#1167).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_branch: Option<String>,
     /// Remove the named class, scheme or property instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remove: bool,
@@ -101,10 +109,12 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         change.property.is_some(),
         change.ledger.is_some(),
         change.eco_required.is_some(),
+        change.approvals.is_some(),
         change.document_storage.is_some(),
         change.regulation.is_some(),
         change.compliance_warn_days.is_some(),
         change.currency.is_some(),
+        change.release_branch.is_some(),
     ]
     .iter()
     .filter(|b| **b)
@@ -112,7 +122,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     if picked != 1 {
         return Err(Error::new(
             Code::Usage,
-            "change one of --class, --scheme, --property, --ledger, --eco-required, --document-storage, --regulation, --compliance-warn-days or --currency at a time",
+            "change one of --class, --scheme, --property, --ledger, --eco-required, --approvals, --document-storage, --regulation, --compliance-warn-days, --currency or --release-branch at a time",
         ));
     }
     let mut manifest = session.catalogue().manifest.clone();
@@ -200,6 +210,30 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     }
     if let Some(on) = change.eco_required {
         config.eco_required = on;
+    }
+    if let Some(a) = &change.approvals {
+        config.approvals = match a {
+            Value::Bool(false) => None,
+            v => {
+                let a = ryupdm::approvals::Approvals::from_json_in(
+                    v,
+                    "/approvals",
+                    crate::catalogue::NAME,
+                )?;
+                // Teams are the repository owner's: refused here where the
+                // clone's origin says who that is, and by the service always.
+                if let Some((owner, _)) = ryu_git::repo::Repo::<crate::Plm>::open(session.root())
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.origin_url())
+                    .as_deref()
+                    .and_then(ryupdm::approvals::github_repo)
+                {
+                    a.check_owner(&owner, "/approvals")?;
+                }
+                Some(a)
+            }
+        };
     }
     if let Some(s) = &change.document_storage {
         manifest.document_storage = crate::document::Storage::parse(s)
@@ -310,6 +344,12 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
             manifest.cost.currency = Some(c.clone());
         }
     }
+    if let Some(b) = &change.release_branch {
+        if !ryupdm::config::branch_name(b) {
+            return Err(bad(&format!("{b:?} isn't a branch name Git takes")));
+        }
+        config.release_branch = b.clone();
+    }
 
     // The settings must read back as written.
     let config_text = crate::canonical::to_string(&config.to_json());
@@ -344,6 +384,53 @@ mod tests {
                 expected_revision: None,
             },
         )
+    }
+
+    #[test]
+    fn approvals_are_set_and_removed() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = Session::open(d.path()).unwrap();
+        let rules = json!({"self": true, "rules": [
+            {"count": 1, "from": ["alice"], "parts": ["*"], "priority": ["*"]}]});
+        let v = edit(
+            &mut s,
+            Change {
+                approvals: Some(rules.clone()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["ryupdm"]["approvals"], rules, "{v}");
+        assert_eq!(v["ryupdm"]["format"], 8);
+        let bad = json!({"rules": [{"count": 1, "from": ["alice"], "parts": ["*"], "priority": ["soon"]}]});
+        let e = edit(
+            &mut s,
+            Change {
+                approvals: Some(bad),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (
+                Code::ApprovalRuleInvalid,
+                Some("/approvals/rules/0/priority/0")
+            )
+        );
+        let v = edit(
+            &mut s,
+            Change {
+                approvals: Some(json!(false)),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(v["ryupdm"].get("approvals").is_none(), "{v}");
     }
 
     #[test]

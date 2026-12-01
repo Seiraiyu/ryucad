@@ -52,6 +52,13 @@ pub fn mark_item(id: &str, k: &Marking) -> Option<Mark> {
     marked(|x| x == me || x.starts_with(&line), &me, k)
 }
 
+/// The mark of ECO `id`'s row: the ECO, or any of its entries.
+pub fn mark_eco(id: &str, k: &Marking) -> Option<Mark> {
+    let me = format!("eco/{id}");
+    let entry = format!("{me}/affected/");
+    marked(|x| x == me || x.starts_with(&entry), &me, k)
+}
+
 fn marked(hit: impl Fn(&str) -> bool, flash_ref: &str, k: &Marking) -> Option<Mark> {
     let bg = k.background;
     if k.mine.iter().any(|s| hit(s)) {
@@ -105,6 +112,24 @@ mod tests {
     use eframe::egui::Color32;
     use serde_json::json;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_eco_s_row_is_marked_by_it_or_its_entries() {
+        let people = People::default();
+        let flash = Flash::default();
+        let mine = vec!["eco/e000000000001/affected/0000000000001".to_owned()];
+        let k = Marking {
+            me: "p-1",
+            mine: &mine,
+            hover: None,
+            people: &people,
+            flash: &flash,
+            now: Instant::now(),
+            background: Color32::WHITE,
+        };
+        assert_eq!(mark_eco("e000000000001", &k).map(|m| m.who), Some(Who::Me));
+        assert!(mark_eco("e000000000002", &k).is_none());
+    }
 
     #[test]
     fn a_row_takes_the_strongest_mark_held_to_the_background() {

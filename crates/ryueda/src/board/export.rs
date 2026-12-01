@@ -181,7 +181,19 @@ pub fn package(
             text: assembly::pos_form(&rows, form),
         });
     }
-    let listed = |f: &File| json!({"name": f.name, "function": f.function, "blake3": hash(&f.text), "bytes": f.text.len()});
+    // ryueda 8.A: a copper file of an empty layer says so, only then.
+    let empty: std::collections::BTreeSet<String> =
+        super::drc::empty_layers(&check.conn, id.as_str(), check.incomplete)
+            .iter()
+            .filter_map(|f| f.details["layer"].as_str().map(|l| format!("copper-{l}")))
+            .collect();
+    let listed = |f: &File| {
+        let mut v = json!({"name": f.name, "function": f.function, "blake3": hash(&f.text), "bytes": f.text.len()});
+        if empty.contains(&f.function) {
+            v["empty"] = json!(true);
+        }
+        v
+    };
     let mut manifest = json!({
         "schema": 1,
         "board": format!("board/{id}"),

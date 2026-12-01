@@ -1,0 +1,148 @@
+//! The via legaliser (design 1036): the routing grid's points round a
+//! target, nearest first, then by x, then by y; the first where a via's
+//! disc clears every other net on every layer of its span is taken. Like
+//! placement's legaliser, a stated rule, never a guess.
+
+use ryu_board::geom::{Nm, Point};
+use ryu_copper::measure::{self, Body, Verdict};
+
+use crate::walk::Refusal;
+use crate::world::{Clearances, Obstacles};
+
+/// The most candidates one search tries.
+pub const MAX_CANDIDATES: usize = 250_000;
+
+/// A via of `diameter` for `net` on every layer of `span`, on the `grid`
+/// within `search` of `target`.
+#[allow(clippy::too_many_arguments)]
+pub fn place_via<K: Clone>(
+    target: Point,
+    grid: Nm,
+    search: Nm,
+    diameter: Nm,
+    span: &[usize],
+    net: u32,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+) -> Result<Point, Refusal<K>> {
+    let grid = grid.max(1);
+    let lo = |v: Nm| (v - search).div_euclid(grid);
+    let hi = |v: Nm| (v + search).div_euclid(grid);
+    let mut cands: Vec<(i128, Nm, Nm)> = Vec::new();
+    for gx in lo(target.x)..=hi(target.x) {
+        for gy in lo(target.y)..=hi(target.y) {
+            let (x, y) = (gx * grid, gy * grid);
+            if (x - target.x).abs() > search || (y - target.y).abs() > search {
+                continue;
+            }
+            let dx = (x - target.x) as i128;
+            let dy = (y - target.y) as i128;
+            cands.push((dx * dx + dy * dy, x, y));
+        }
+    }
+    cands.sort();
+    cands.truncate(MAX_CANDIDATES);
+    let mut nearest_blocked_by = None;
+    for (n, (_, x, y)) in cands.into_iter().enumerate() {
+        let p = Point::new(x, y);
+        let disc = Body::stroke(p, p, diameter);
+        let blocker = span.iter().find_map(|&layer| {
+            obstacles
+                .near(layer, &disc, clearances.reach())
+                .into_iter()
+                .filter(|i| i.net != Some(net))
+                .filter(|i| i.blocks.stops(crate::world::Placing::Via))
+                .find(|i| {
+                    measure::closer(&disc, &i.body, clearances.need(net, i, layer)) != Verdict::No
+                })
+                .map(|i| i.key)
+        });
+        match blocker {
+            None => return Ok(p),
+            Some(k) if n == 0 => nearest_blocked_by = Some(k),
+            Some(_) => {}
+        }
+    }
+    Err(Refusal::NoRoom {
+        nearest_blocked_by,
+        searched_nm: search,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Flat, Pads, pad};
+    use ryu_board::geom::Point as P;
+
+    #[test]
+    fn a_keepout_of_tracks_alone_lets_a_via_in() {
+        let mut k = pad(1, 0, 0);
+        k.net = None;
+        k.blocks = crate::world::Blocks::Tracks;
+        let w = Pads(vec![k]);
+        let p = place_via(
+            P::new(0, 0),
+            50_000,
+            2_000_000,
+            600_000,
+            &[0],
+            1,
+            &w,
+            &Flat(0),
+        )
+        .unwrap();
+        assert_eq!(p, P::new(0, 0));
+    }
+
+    #[test]
+    fn a_via_lands_on_the_nearest_clear_grid_point() {
+        let w = Pads(vec![pad(1, 0, 0)]);
+        let p = place_via(
+            P::new(0, 0),
+            50_000,
+            2_000_000,
+            600_000,
+            &[0],
+            1,
+            &w,
+            &Flat(150_000),
+        )
+        .unwrap();
+        assert!(p.x % 50_000 == 0 && p.y % 50_000 == 0);
+        let disc = Body::stroke(p, p, 600_000);
+        assert_eq!(measure::closer(&disc, &w.0[0].body, 150_000), Verdict::No);
+        let again = place_via(
+            P::new(0, 0),
+            50_000,
+            2_000_000,
+            600_000,
+            &[0],
+            1,
+            &w,
+            &Flat(150_000),
+        )
+        .unwrap();
+        assert_eq!(p, again);
+        let r = place_via(
+            P::new(0, 0),
+            50_000,
+            100_000,
+            600_000,
+            &[0],
+            1,
+            &w,
+            &Flat(150_000),
+        );
+        assert!(
+            matches!(
+                r,
+                Err(Refusal::NoRoom {
+                    nearest_blocked_by: Some(1),
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+    }
+}

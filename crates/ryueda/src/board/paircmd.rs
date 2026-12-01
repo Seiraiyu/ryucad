@@ -1,0 +1,274 @@
+//! `board pair` (ryueda 8.C, design 1036): a differential pair routed as
+//! one coupled path from the schematic's `pair` intent. The agent names
+//! either half, the parts at each end, the layers, the vias and the
+//! waypoints; `ryu_route::pair` builds the centreline and both halves;
+//! the would-be write is judged by DRC through the shared certificate.
+
+use std::collections::BTreeSet;
+
+use ryu_board::geom::Point;
+use ryu_route::pair::{PairAsk, route_pair};
+use ryu_route::shove::Caps;
+use serde_json::{Value, json};
+
+use super::cmd::board_of;
+use super::file::{CopperLayer, TRACK_KIND, TRACKS, VIA_KIND, VIAS, Via, route_path};
+use super::route::{answer, field, named_layer, net_of, nets, positive, start};
+use super::routecmd::{
+    DETOUR_FACTOR, certify, corners_of, invalid, mode, posture_of, refusal, shoved_writes,
+    steps_of, track_file,
+};
+use super::routeworld::RouteWorld;
+use crate::error::{Code, Error, Result};
+use crate::session::Session;
+use crate::write::{Writes, new_id};
+
+/// Each half's pad on part `text` (`U1`, or a pad `U1/7` whose part is
+/// taken): exactly one pad of each net there, else `invalid_param`.
+fn pads_on(
+    check: &super::drc::BoardCheck,
+    board: &str,
+    text: &str,
+    nets: [&str; 2],
+    param: &str,
+) -> Result<([Point; 2], Vec<usize>, Vec<usize>)> {
+    let part = text.split('/').next().unwrap_or(text).to_lowercase();
+    let prefix = format!("{board}:{part}/").to_lowercase();
+    let n = check.shapes.n();
+    let mut at = [Point::new(0, 0); 2];
+    let mut layers: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (k, net) in nets.iter().enumerate() {
+        let found: Vec<&super::shapes::PadInfo> = check
+            .shapes
+            .pads
+            .iter()
+            .filter(|p| {
+                p.reference.to_lowercase().starts_with(&prefix) && p.net.as_deref() == Some(*net)
+            })
+            .collect();
+        match found.as_slice() {
+            [one] => {
+                at[k] = one.at;
+                layers[k] = (0..n).filter(|l| one.on(*l, n)).collect();
+            }
+            [] => return Err(invalid(format!("{text} has no pad of net {net}"), param)),
+            many => {
+                return Err(invalid(
+                    format!(
+                        "{text} has {} pads of net {net}: name one ({})",
+                        many.len(),
+                        many.iter()
+                            .map(|p| p.reference.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    param,
+                ));
+            }
+        }
+    }
+    let [a, b] = layers;
+    Ok((at, a, b))
+}
+
+/// `board pair`: both halves of a pair, legal or refused.
+pub fn pair(
+    session: &mut Session,
+    board: &str,
+    ask: &Value,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, before) = start(session, board, expected)?;
+    let check = session.board_check(&id)?;
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[&id];
+    let file = board_of(b)?;
+    let n = super::stackup::copper_count(file);
+    let board_s = id.to_string();
+    let net_text = field(ask, "net")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("a pair needs its net", "net"))?;
+    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let rules = &check.rules;
+    let Some((other, pol)) = rules.pair_of.get(&net).cloned() else {
+        return Err(
+            Error::new(Code::PairNotFound, format!("net {net} has no pair intent"))
+                .with("net", net.as_str())
+                .with(
+                    "fix",
+                    format!(
+                        "ryueda net edit <block>/{net} --pair-with <other> --polarity p (the other half takes n)"
+                    ),
+                ),
+        );
+    };
+    // P first, then N.
+    let halves: [String; 2] = if pol == crate::conn::Polarity::P {
+        [net.clone(), other]
+    } else {
+        [other, net.clone()]
+    };
+    let names = [halves[0].as_str(), halves[1].as_str()];
+    let need = |k: &str| {
+        field(ask, k)
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(format!("a pair needs --{k}"), k))
+    };
+    let (from, from_a, from_b) = pads_on(&check, &board_s, need("from")?, names, "from")?;
+    let (to, to_a, to_b) = pads_on(&check, &board_s, need("to")?, names, "to")?;
+    let layer = match field(ask, "layer").and_then(Value::as_str) {
+        Some(l) => named_layer(l, n, "layer")?.index(n).expect("a named layer"),
+        None => 0,
+    };
+    if !from_a.contains(&layer) || !from_b.contains(&layer) {
+        return Err(invalid(
+            format!(
+                "the pair starts on {} but a pad at {} isn't on it; give --layer as one both are on",
+                CopperLayer::at(layer, n).short(),
+                need("from")?
+            ),
+            "layer",
+        ));
+    }
+    let (steps, _spans, last) = steps_of(ask, unit, &board_s, &check, n, layer)?;
+    if !to_a.contains(&last) || !to_b.contains(&last) {
+        return Err(invalid(
+            format!(
+                "the pair ends on {} but a pad at {} isn't on it; add a via step",
+                CopperLayer::at(last, n).short(),
+                need("to")?
+            ),
+            "to",
+        ));
+    }
+    let mode = mode(ask)?;
+    let corners = corners_of(ask)?;
+    if corners == ryu_route::leg::Corners::Any {
+        return Err(invalid(
+            "a pair's corners are 45, 90 or arc: any-angle legs can't hold a gap",
+            "corners",
+        ));
+    }
+    let posture = posture_of(ask)?;
+    let per: Vec<super::rules::PairResolved> = (0..n).map(|l| rules.pair_on(&net, l)).collect();
+    let width: Vec<i64> = per.iter().map(|r| r.width.value).collect();
+    let gap: Vec<i64> = per.iter().map(|r| r.gap.value).collect();
+    let (via, _) = rules.via_default(Some(net.as_str()));
+    let pitch = width[layer] + gap[layer];
+    let radius = match field(ask, "radius") {
+        Some(v) => positive(v, unit, "radius")?,
+        None => 3 * pitch,
+    };
+    let least = width[layer] + pitch / 2;
+    if corners == ryu_route::leg::Corners::Arc && radius < least {
+        return Err(invalid(
+            format!(
+                "--radius must be at least {least} nm: the inside half's arc keeps a width's room"
+            ),
+            "radius",
+        ));
+    }
+    let world_stage = crate::profile::stage("pair.world");
+    let world = RouteWorld::new(&check).shoving(mode == ryu_route::route::Mode::Shove);
+    drop(world_stage);
+    let rnets = [world.net_or_new(&halves[0]), world.net_or_new(&halves[1])];
+    let route_stage = crate::profile::stage("pair.route");
+    let routed = route_pair(
+        &PairAsk {
+            nets: rnets,
+            from,
+            to,
+            layer,
+            steps,
+            corners,
+            posture,
+            radius,
+            width,
+            gap,
+            via_diameter: via.diameter_nm,
+            via_pitch: per[layer].via_pitch.value,
+            detour_factor: DETOUR_FACTOR,
+            mode,
+            caps: Caps::DEFAULT,
+        },
+        &world,
+        &world,
+    )
+    .map_err(|r| {
+        let e = refusal(&world, r);
+        if e.code == Code::PairCrossed {
+            e.with("nets", [&halves[0], &halves[1]])
+        } else {
+            e
+        }
+    })?;
+    drop(route_stage);
+    // The files: one track per half and layer run, two vias per via step.
+    let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
+    let taken_v: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
+    let prefix = field(ask, "id").and_then(Value::as_str);
+    let (mut made_t, mut made_v) = (BTreeSet::new(), BTreeSet::new());
+    let mut w = Writes::default();
+    let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let mut lengths = serde_json::Map::new();
+    for (h, runs) in routed.halves.iter().enumerate() {
+        let tag = if h == 0 { "p" } else { "n" };
+        let mut per_layer = serde_json::Map::new();
+        for (k, run) in runs.iter().enumerate() {
+            if run.ops.is_empty() {
+                continue;
+            }
+            let asked = prefix.map(|x| format!("{x}-{tag}{k}"));
+            let tid = new_id(asked.as_deref(), "track", |s| {
+                taken_t.contains(s) || made_t.contains(s)
+            })?;
+            made_t.insert(tid.to_string());
+            let lname = CopperLayer::at(run.layer, n);
+            let t = track_file(&halves[h], lname, run.width, run.start, &run.ops, false);
+            let len = ryu_route::length::edges(&run.edges);
+            let e = per_layer.entry(lname.short()).or_insert(json!(0));
+            *e = json!(e.as_i64().unwrap_or(0) + len);
+            w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
+            ours.insert(format!("{id}:track/{tid}"));
+            tracks.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND), "length_nm": len}));
+        }
+        lengths.insert(halves[h].clone(), Value::Object(per_layer));
+        for (k, (at, lo, hi)) in routed.vias[h].iter().enumerate() {
+            let asked = prefix.map(|x| format!("{x}-{tag}v{k}"));
+            let vid = new_id(asked.as_deref(), "via", |s| {
+                taken_v.contains(s) || made_v.contains(s)
+            })?;
+            made_v.insert(vid.to_string());
+            let through = (*lo, *hi) == (0, n - 1);
+            let v = Via {
+                net: halves[h].clone(),
+                at: [at.x, at.y],
+                drill_nm: via.drill_nm,
+                diameter_nm: via.diameter_nm,
+                from: (!through).then(|| CopperLayer::at(*lo, n)),
+                to: (!through).then(|| CopperLayer::at(*hi, n)),
+                locked: false,
+            };
+            w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
+            ours.insert(format!("{id}:via/{vid}"));
+            vias.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
+        }
+    }
+    let shoved = shoved_writes(b, &id, &routed.shoved, &mut w, &mut ours)?;
+    drop(world);
+    let what = format!("board {id} pair {} {}", halves[0], halves[1]);
+    drop(check);
+    certify(session, &id, &what, w, &ours, &before)?;
+    let mut made = json!({
+        "pair": halves,
+        "tracks": tracks,
+        "vias": vias,
+        "length_nm": lengths,
+        "uncoupled_nm": {halves[0].clone(): routed.uncoupled[0], halves[1].clone(): routed.uncoupled[1]},
+    });
+    if !shoved.is_empty() {
+        made["shoved"] = json!(shoved);
+    }
+    Ok(answer(session, &id, made, before))
+}

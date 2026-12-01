@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// The files a write changes: each path's new text, or `None` to delete
 /// it.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Writes(pub Vec<(String, Option<String>)>);
 
 impl Writes {
@@ -126,6 +126,13 @@ pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<(
         return Err(refused(what, &added));
     }
     session.phase("write.prepare", t.elapsed());
+    // A dry run (ryueda 8.A): judged as a real write, then taken as the
+    // session's project without touching disk; the server restores it.
+    if session.is_dry() {
+        let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
+        session.preview(after, &written, writes.0);
+        return Ok(());
+    }
     let t = std::time::Instant::now();
     let root = session.root().to_path_buf();
     let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
@@ -145,6 +152,37 @@ pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<(
     let adopted = {
         let _s = crate::profile::stage("adopt");
         session.adopt(after, &written)
+    };
+    session.phase("write.adopt", t.elapsed());
+    adopted
+}
+
+/// Makes the session's dry run real (ryueda 8.A): the writes it judged
+/// put on disk, its proposed project and its checked boards kept, so the
+/// write is neither judged nor checked twice. Nothing when no dry write
+/// was previewed.
+pub fn keep(session: &mut Session) -> Result<()> {
+    let Some(writes) = session.keep_dry() else {
+        return Ok(());
+    };
+    let t = std::time::Instant::now();
+    let root = session.root().to_path_buf();
+    let written: Vec<String> = writes.iter().map(|(p, _)| p.clone()).collect();
+    let writing = crate::profile::stage("write_files");
+    for (path, text) in writes {
+        let at = path_of(&root, &path);
+        match text {
+            Some(t) => write_atomic(&at, t)?,
+            None if at.exists() => crate::activity::remove_file(&root, &at)?,
+            None => {}
+        }
+    }
+    drop(writing);
+    session.phase("write.files", t.elapsed());
+    let t = std::time::Instant::now();
+    let adopted = {
+        let _s = crate::profile::stage("adopt");
+        session.adopt_kept(&written)
     };
     session.phase("write.adopt", t.elapsed());
     adopted
@@ -227,6 +265,34 @@ pub fn node_text(b: &Id, n: &Node) -> String {
         Node::Rail(id) => format!("rail/{id}"),
         Node::Port(id) => format!("{b}/port:{id}"),
         Node::Nc => NC.to_owned(),
+    }
+}
+
+/// What a pin or an instance's port connects to, named as people read it
+/// (#1218): a net of the block by its name (`SDA`), `rail GND`, `port
+/// SDA`, `nc`; an ID where the object doesn't read.
+pub fn node_name(p: &Project, block: &Id, n: &Node) -> String {
+    let b = p.conn.blocks.get(block);
+    match n {
+        Node::Nc => "nc".into(),
+        Node::Net(id) => b
+            .and_then(|b| b.nets.get(id))
+            .and_then(|n| n.item.as_ref().ok())
+            .map_or_else(|| id.to_string(), |n| n.name.clone()),
+        Node::Rail(id) => format!(
+            "rail {}",
+            p.conn
+                .rails
+                .get(id)
+                .and_then(|r| r.item.as_ref().ok())
+                .map_or_else(|| id.to_string(), |r| r.name.clone())
+        ),
+        Node::Port(id) => format!(
+            "port {}",
+            b.and_then(|b| b.block.item.as_ref().ok())
+                .and_then(|x| x.ports.get(id))
+                .map_or_else(|| id.to_string(), |x| x.name.clone())
+        ),
     }
 }
 

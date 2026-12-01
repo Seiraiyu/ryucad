@@ -15,6 +15,10 @@ pub enum Ref {
     Item(Id),
     /// An item's own line: the item, then the line.
     Line(Id, Id),
+    /// An ECO (design 1027, plan 4.B).
+    Eco(Id),
+    /// An ECO's entry for a part: the ECO, then the item or document.
+    Affected(Id, Id),
 }
 
 impl Ref {
@@ -26,6 +30,11 @@ impl Ref {
                 Id::parse(i, "item").ok()?,
                 Id::parse(l, "line").ok()?,
             )),
+            ["eco", e] => Some(Ref::Eco(Id::parse(e, "eco").ok()?)),
+            ["eco", e, "affected", p] => Some(Ref::Affected(
+                Id::parse(e, "eco").ok()?,
+                Id::parse(p, "part").ok()?,
+            )),
             _ => None,
         }
     }
@@ -34,13 +43,16 @@ impl Ref {
         match self {
             Ref::Item(i) => format!("item/{i}"),
             Ref::Line(i, l) => format!("item/{i}/line/{l}"),
+            Ref::Eco(e) => format!("eco/{e}"),
+            Ref::Affected(e, p) => format!("eco/{e}/affected/{p}"),
         }
     }
 
-    /// The item it is, or is a line of.
-    pub fn item(&self) -> &Id {
+    /// The item it is, or is a line of; `None` for an ECO's.
+    pub fn item(&self) -> Option<&Id> {
         match self {
-            Ref::Item(i) | Ref::Line(i, _) => i,
+            Ref::Item(i) | Ref::Line(i, _) => Some(i),
+            Ref::Eco(_) | Ref::Affected(..) => None,
         }
     }
 }
@@ -49,17 +61,42 @@ impl Ref {
 /// its item for a line the item no longer has, or `gone`.
 pub fn standing(cat: &Catalogue, r: &Ref) -> Value {
     let mut v = json!({"ref": r.text()});
-    let Some(item) = cat.items.get(r.item()) else {
+    if let Ref::Eco(e) | Ref::Affected(e, _) = r {
+        let Some(eco) = cat.ecos.get(e) else {
+            v["standing"] = json!("gone");
+            return v;
+        };
+        v["eco"] = json!(e);
+        v["number"] = json!(eco.number);
+        v["title"] = json!(eco.title);
+        match r {
+            Ref::Affected(_, p) if !eco.lists(p) => {
+                v["standing"] = json!("removed_in");
+                v["removed_in"] = json!(Ref::Eco(e.clone()).text());
+            }
+            Ref::Affected(_, p) => {
+                v["standing"] = json!("here");
+                v["part"] = json!(p);
+            }
+            _ => v["standing"] = json!("here"),
+        }
+        return v;
+    }
+    let Some(id) = r.item() else {
         v["standing"] = json!("gone");
         return v;
     };
-    v["item"] = json!(r.item());
+    let Some(item) = cat.items.get(id) else {
+        v["standing"] = json!("gone");
+        return v;
+    };
+    v["item"] = json!(id);
     v["number"] = json!(item.number);
     if let Some(n) = &item.name {
         v["name"] = json!(n);
     }
     match r {
-        Ref::Item(_) => v["standing"] = json!("here"),
+        Ref::Item(_) | Ref::Eco(_) | Ref::Affected(..) => v["standing"] = json!("here"),
         Ref::Line(i, l) => match item.bom.iter().find(|x| &x.line == l) {
             Some(line) => {
                 v["standing"] = json!("here");
@@ -86,14 +123,18 @@ pub fn resolve(session: &mut Session, refs: &[String], rev: Option<&str>) -> Res
             Ref::parse(s).ok_or_else(|| {
                 Error::new(
                     Code::InvalidParam,
-                    format!("{s:?} is no reference: item/<id> or item/<id>/line/<line>"),
+                    format!("{s:?} is no reference: item/<id>, item/<id>/line/<line>, eco/<id> or eco/<id>/affected/<part>"),
                 )
                 .with("param", "refs")
                 .with("ref", s)
             })
         })
         .collect::<Result<_>>()?;
-    let (cat, at) = crate::bom::at_rev(session, rev)?;
+    // label:<L> is the one item every reference names, when they do.
+    let mut items = parsed.iter().map(|r| r.item().map(|i| i.as_str()));
+    let first = items.next().flatten();
+    let one = first.filter(|f| items.all(|i| i == Some(*f)));
+    let (cat, at) = crate::bom::at_rev(session, rev, one)?;
     let mut v = json!({
         "schema": crate::OUTPUT_SCHEMA,
         "rev": rev.unwrap_or("working"),
@@ -117,7 +158,7 @@ pub fn target(session: &Session, s: &str) -> Result<String> {
         Error::new(
             Code::InvalidParam,
             format!(
-                "{s:?} is no reference: item/<id or number>, item/<id>/line/<line> or import/<name>"
+                "{s:?} is no reference: item/<id or number>, item/<id>/line/<line>, eco/<id or number>, eco/<eco>/affected/<part> or import/<name>"
             ),
         )
         .with("param", "refs")
@@ -150,6 +191,26 @@ pub fn target(session: &Session, s: &str) -> Result<String> {
                     Error::new(Code::NotFound, format!("item {id} has no line {line}"))
                         .with("line", &line),
                 )
+            }
+        }
+        ["eco", e] if !e.is_empty() => Ok(Ref::Eco(cat.find_eco(e)?).text()),
+        ["eco", e, "affected", p] if !e.is_empty() && !p.is_empty() => {
+            let id = cat.find_eco(e)?;
+            let eco = &cat.ecos[&id];
+            // The part the ECO lists, by ID or by its number while the
+            // catalogue still has it: a finding may name a part since gone.
+            let part = Id::parse(p, "part")
+                .ok()
+                .filter(|x| eco.lists(x))
+                .or_else(|| cat.find_part(p).ok().filter(|x| eco.lists(x)));
+            match part {
+                Some(part) => Ok(Ref::Affected(id, part).text()),
+                None => Err(Error::new(
+                    Code::NotFound,
+                    format!("ECO {} doesn't list {p}", eco.number),
+                )
+                .with("eco", &id)
+                .with("part", p)),
             }
         }
         _ => Err(bad()),
@@ -185,6 +246,106 @@ mod tests {
     use crate::proto::Request;
     use crate::server::tests::{ask, catalogue};
     use serde_json::json;
+
+    #[test]
+    fn eco_references_are_live_targets() {
+        let (_d, root) = catalogue();
+        ask(
+            &root,
+            Request::ItemCreate {
+                fields: Default::default(),
+                number: Some("A-1".into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let e = ask(
+            &root,
+            Request::EcoCreate {
+                fields: crate::ecos::New {
+                    title: Some("Thicker".into()),
+                    ..Default::default()
+                },
+                number: Some("ECO-00001".into()),
+                next: None,
+                request: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        ask(
+            &root,
+            Request::EcoAffect {
+                eco: e.clone(),
+                parts: vec!["A-1".into()],
+                uncovered: false,
+                against: None,
+                dispositions: crate::ecos::Dispositions {
+                    stock: Some("use_as_is".into()),
+                    wip: Some("rework".into()),
+                    field: Some("use_as_is".into()),
+                    effectivity: Some("immediate".into()),
+                    notes: None,
+                },
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let a = ask(&root, Request::ItemShow { item: "A-1".into() }).unwrap()["item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let s = Session::open(&root).unwrap();
+        assert_eq!(target(&s, "eco/ECO-00001").unwrap(), format!("eco/{e}"));
+        assert_eq!(target(&s, &format!("eco/{e}")).unwrap(), format!("eco/{e}"));
+        assert_eq!(
+            target(&s, "eco/ECO-00001/affected/A-1").unwrap(),
+            format!("eco/{e}/affected/{a}")
+        );
+        assert!(stands(&s, &format!("eco/{e}/affected/{a}")));
+        assert_eq!(target(&s, "eco/ECO-9").unwrap_err().code, Code::EcoNotFound);
+        assert_eq!(
+            target(&s, "eco/ECO-00001/affected/0000000000009")
+                .unwrap_err()
+                .code,
+            Code::NotFound,
+            "a part the ECO doesn't list"
+        );
+    }
+
+    #[test]
+    fn eco_references_read_and_stand() {
+        let e = Id::parse("k3v9q2m8x4c1p", "eco").unwrap();
+        let p = Id::parse("p4c1k3v9q2m8x", "item").unwrap();
+        assert_eq!(Ref::parse("eco/k3v9q2m8x4c1p"), Some(Ref::Eco(e.clone())));
+        let a = Ref::parse("eco/k3v9q2m8x4c1p/affected/p4c1k3v9q2m8x").unwrap();
+        assert_eq!(a, Ref::Affected(e.clone(), p.clone()));
+        assert_eq!(a.text(), "eco/k3v9q2m8x4c1p/affected/p4c1k3v9q2m8x");
+        assert_eq!(Ref::parse("eco/k3v9q2m8x4c1p/line/p4c1k3v9q2m8x"), None);
+        assert_eq!(a.item(), None);
+        let (_d, root) = catalogue();
+        let mut cat = crate::load::Catalogue::load(&crate::source::Folder(&root)).unwrap();
+        let mut eco = crate::eco::Eco::new("ECO-00001", "Thicker");
+        eco.affected = vec![crate::eco::Affected::Document {
+            document: p.clone(),
+            notes: None,
+        }];
+        cat.ecos.insert(e.clone(), eco);
+        assert_eq!(standing(&cat, &a)["standing"], "here");
+        assert_eq!(standing(&cat, &Ref::Eco(e.clone()))["number"], "ECO-00001");
+        cat.ecos.get_mut(&e).unwrap().affected.clear();
+        let s = standing(&cat, &a);
+        assert_eq!(
+            (&s["standing"], &s["removed_in"]),
+            (&json!("removed_in"), &json!("eco/k3v9q2m8x4c1p"))
+        );
+        cat.ecos.clear();
+        assert_eq!(standing(&cat, &a)["standing"], "gone");
+    }
 
     #[test]
     fn references_parse_and_print() {

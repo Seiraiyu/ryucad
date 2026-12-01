@@ -395,10 +395,61 @@ fn read(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Option<Value> {
 /// One edit to the board's files: a track added, moved or removed; a
 /// placement moved or turned; a via added or removed; a pour's
 /// `min_width_nm` changed; or the design alone edited, a component on N1
-/// added unplaced or removed.
+/// added unplaced or removed; or what a shove writes (ryueda 8.B): a
+/// track's middle pushed across, its ends kept, or a via moved with the
+/// tracks ending on it following.
 fn edit(files: &mut BTreeMap<String, Vec<u8>>, b: &mut Bytes, nets: &[String]) {
     const LAYERS: [&str; 3] = ["top", "bottom", "in1"];
-    match b.next() % 5 {
+    match b.next() % 7 {
+        5 => {
+            let path = format!("boards/f/tracks/t{}.json", b.next() % 9);
+            if let Some(mut t) = read(files, &path)
+                && let Some(ps) = t["points"].as_array_mut()
+                && ps.len() >= 2
+            {
+                let across = (b.next() as i64 % 5 + 1) * 100_000;
+                let (a, z) = (ps[0].clone(), ps[ps.len() - 1].clone());
+                let mid = |q: &Value, r: &Value| {
+                    json!([
+                        q[0].as_i64().unwrap_or(0) / 2 + r[0].as_i64().unwrap_or(0) / 2,
+                        (q[1].as_i64().unwrap_or(0) / 2 + r[1].as_i64().unwrap_or(0) / 2)
+                            .saturating_add(across)
+                    ])
+                };
+                let m = mid(&a, &z);
+                *ps = vec![a, m, z];
+                put(files, &path, "ryueda.track", t);
+            }
+        }
+        6 => {
+            let path = format!("boards/f/vias/v{}.json", b.next() % 5);
+            if let Some(mut v) = read(files, &path) {
+                let old = v["at"].clone();
+                let new = json!([
+                    old[0].as_i64().unwrap_or(0).saturating_add(b.coord() / 8),
+                    old[1].as_i64().unwrap_or(0)
+                ]);
+                v["at"] = new.clone();
+                put(files, &path, "ryueda.via", v);
+                for k in 0..9 {
+                    let tp = format!("boards/f/tracks/t{k}.json");
+                    if let Some(mut t) = read(files, &tp) {
+                        let mut moved = false;
+                        if let Some(ps) = t["points"].as_array_mut() {
+                            for q in ps.iter_mut() {
+                                if *q == old {
+                                    *q = new.clone();
+                                    moved = true;
+                                }
+                            }
+                        }
+                        if moved {
+                            put(files, &tp, "ryueda.track", t);
+                        }
+                    }
+                }
+            }
+        }
         0 => {
             let path = format!("boards/f/tracks/t{}.json", b.next() % 9);
             match (read(files, &path), b.next() % 3) {

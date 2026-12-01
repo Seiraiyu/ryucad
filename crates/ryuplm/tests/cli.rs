@@ -463,6 +463,14 @@ fn every_protocol_method_has_a_command() {
         ("eco.check", &["eco", "check"]),
         ("eco.impact", &["eco", "impact", "ECO-00001"]),
         ("item.history", &["item", "history", "A-1"]),
+        (
+            "change_request.read",
+            &["request", "read", "ryuplm.json", "--body"],
+        ),
+        (
+            "change_request.write",
+            &["request", "write", "--item", "A-1"],
+        ),
     ];
     let methods = protocol_methods();
     assert_eq!(methods.len(), commands.len(), "{methods:?}");
@@ -690,13 +698,13 @@ fn imports_from_the_cli() {
         2,
     );
     assert_eq!(p.files(&p.direct), p.files(&p.daemon));
-    // A quantity column alone: a BOM with no parent, level or root. The
+    // A quantity column alone, and an MPN with no manufacturer: the
     // proposal says what to finish, and refuses to be saved unfinished.
     for top in [&p.direct, &p.daemon] {
         fs::write(top.join("p/bom.csv"), "MPN,Qty\nX-1,2\n").unwrap();
     }
     let g = p.ok(&["import", "guess", "bom.csv"]);
-    assert_eq!(g["todo"].as_array().unwrap().len(), 1);
+    assert_eq!(g["todo"].as_array().unwrap().len(), 2, "{g}");
     p.fails(
         &["import", "guess", "bom.csv", "--save", "bom"],
         "invalid_param",
@@ -1071,7 +1079,12 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         let app = p.run.with_file_name("fake-app");
         fs::write(
             &app,
-            format!("#!/bin/sh\necho \"$1\" > '{}'\n", said.display()),
+            // Written aside and renamed in, so a reader never sees it empty:
+            // `>` creates the file before echo fills it (#1227).
+            format!(
+                "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+                said.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1082,11 +1095,17 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
         let (code, v) = parse(cmd.output().unwrap(), &p.direct);
         assert_eq!((code, &v["result"]["opened"]), (0, &json!("new")), "{v}");
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !said.exists() {
-            assert!(std::time::Instant::now() < end, "the app never ran");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let dir = fs::read_to_string(&said).unwrap();
+        // The shell creates the file before `echo` writes to it: wait for
+        // the whole line, not just the file.
+        let dir = loop {
+            match fs::read_to_string(&said) {
+                Ok(t) if t.ends_with('\n') => break t,
+                _ => {
+                    assert!(std::time::Instant::now() < end, "the app never ran");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        };
         assert_eq!(Path::new(dir.trim()), p.direct.join("p"));
     }
 }
@@ -1311,4 +1330,561 @@ fn a_daemon_watches_its_catalogue() {
     let w = &v["result"]["session"]["watch"];
     assert_eq!(w["watching"], true, "{v}");
     assert_eq!(w["full_checks"], 1, "{v}");
+}
+
+#[test]
+fn request_template_prints_and_writes_the_form() {
+    let p = Pair::project();
+    let v = p.ok(&["request", "template"]);
+    assert_eq!(v["path"], ".github/ISSUE_TEMPLATE/change-request.yml");
+    assert_eq!(v["label"], "change-request");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("name: Change request\n")
+    );
+    assert!(v.get("written").is_none());
+
+    // The catalogue sits in <top>/p: the form goes at the repository's root.
+    let top = &p.direct;
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(top)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let write = |more: &[&str]| {
+        let mut args = vec!["request", "template", "--write"];
+        args.extend_from_slice(more);
+        p.run_in(top, &args)
+    };
+    let (code, v) = write(&[]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(true)), "{v}");
+    let at = top.join(".github/ISSUE_TEMPLATE/change-request.yml");
+    assert_eq!(
+        fs::read_to_string(&at).unwrap(),
+        v["result"]["text"].as_str().unwrap()
+    );
+    // Again: nothing to write.
+    let (code, v) = write(&[]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(false)), "{v}");
+    // A different file is kept, unless forced.
+    fs::write(&at, "name: Ours\n").unwrap();
+    let (code, v) = write(&[]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("request_template_differs")),
+        "{v}"
+    );
+    assert_eq!(fs::read_to_string(&at).unwrap(), "name: Ours\n");
+    let (code, v) = write(&["--force"]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(true)), "{v}");
+    // The same text with CRLF line ends is the same form.
+    let crlf = fs::read_to_string(&at).unwrap().replace('\n', "\r\n");
+    fs::write(&at, crlf).unwrap();
+    let (code, v) = write(&[]);
+    assert_eq!((code, &v["result"]["written"]), (0, &json!(false)), "{v}");
+}
+
+/// Runs `args` in `dir`, a folder with no catalogue, with `stdin`.
+fn outside(dir: &Path, args: &[&str], stdin: &str) -> Value {
+    let out = ryuplm(&dir.join("run"))
+        .current_dir(dir)
+        .env("RYUPLM_NO_DAEMON", "1")
+        .args(args)
+        .write_stdin(stdin)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn request_template_needs_no_catalogue_but_a_repository_to_write() {
+    let dir = tempfile::tempdir().unwrap();
+    // Not below this checkout's own repository: /tmp may be, on a worker.
+    if dir.path().ancestors().any(|d| d.join(".git").exists()) {
+        return;
+    }
+    let v = outside(dir.path(), &["request", "template"], "");
+    assert_eq!(v["ok"], true, "{v}");
+    let v = outside(dir.path(), &["request", "template", "--write"], "");
+    assert_eq!(v["error"]["code"], "not_a_git_repo", "{v}");
+}
+
+#[test]
+fn requests_are_written_and_read_from_the_cli() {
+    let p = Pair::project();
+    p.ok(&["item", "create", "A-1", "--name", "Bracket"]);
+    p.ok(&["item", "create", "A-2"]);
+    let w = p.ok(&[
+        "request",
+        "write",
+        "--item",
+        "A-1",
+        "--item",
+        "A-2",
+        "--reason",
+        "defect",
+        "--priority",
+        "high",
+        "--description",
+        "It cracks.",
+    ]);
+    assert_eq!(w["label"], "change-request");
+    let body = w["body"].as_str().unwrap().to_owned();
+    assert!(body.starts_with("### Items\n\nA-1\nA-2\n"), "{body}");
+    p.fails(&["request", "write", "--item", "NOPE"], "item_not_found", 1);
+
+    // --out writes the body as a file, the same in both.
+    for top in [&p.direct, &p.daemon] {
+        let (code, v) = p.run_in(
+            top,
+            &["request", "write", "--item", "A-1", "--out", "body.md"],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(
+            fs::read_to_string(top.join("p/body.md")).unwrap(),
+            v["result"]["body"].as_str().unwrap()
+        );
+        fs::remove_file(top.join("p/body.md")).unwrap();
+        fs::write(
+            top.join("issue.json"),
+            json!({"number": 7, "title": "Cracks", "body": body,
+                   "labels": [{"name": "change-request"}]})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(top.join("bare.md"), &body).unwrap();
+    }
+    let r = p.ok(&["request", "read", "../issue.json"]);
+    assert_eq!(
+        (&r["closes"], &r["labelled"], &r["priority"], &r["reason"]),
+        (&json!("#7"), &json!(true), &json!("high"), &json!("defect"))
+    );
+    assert_eq!(
+        (&r["parts"][0]["number"], &r["parts"][0]["name"]),
+        (&json!("A-1"), &json!("Bracket"))
+    );
+    let r = p.ok(&["request", "read", "../bare.md", "--body"]);
+    assert_eq!(r["parts"].as_array().unwrap().len(), 2);
+    assert_eq!(r["description"], "It cracks.");
+    p.fails(&["request", "read", "../bare.md"], "invalid_param", 1);
+}
+
+#[test]
+fn request_read_outside_a_catalogue_reads_without_resolving() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = outside(
+        dir.path(),
+        &["request", "read", "--body"],
+        "### Items\n\nA-1\n\n### Priority\n\nLow\n",
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["result"]["parts"], json!([{"as_written": "A-1"}]));
+    assert_eq!(v["result"]["priority"], "low");
+    // An empty body answers: the service's probe.
+    let v = outside(dir.path(), &["request", "read", "--body"], "");
+    assert_eq!(v["result"]["parts"], json!([]), "{v}");
+    // --in must name a catalogue.
+    let v = outside(
+        dir.path(),
+        &["request", "read", "--body", "--in", "nowhere"],
+        "",
+    );
+    assert_eq!(v["error"]["code"], "project_not_found", "{v}");
+}
+
+#[test]
+fn an_eco_starts_from_a_request() {
+    let p = Pair::project();
+    p.ok(&["item", "create", "A-1"]);
+    for top in [&p.direct, &p.daemon] {
+        fs::write(
+            top.join("issue.json"),
+            json!({"number": 12, "title": "Bracket cracks",
+                   "body": "### Items\n\nA-1\n\n### Reason\n\nDefect\n\n### Priority\n\nHigh\n"})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(top.join("words.txt"), "not json").unwrap();
+    }
+    let e = p.ok(&["eco", "create", "--next", "--request", "../issue.json"]);
+    assert_eq!(
+        (
+            &e["eco"]["title"],
+            &e["eco"]["priority"],
+            &e["eco"]["closes"]
+        ),
+        (&json!("Bracket cracks"), &json!("high"), &json!(["#12"]))
+    );
+    assert_eq!(e["eco"]["reason"]["category"], "defect");
+    assert_eq!(e["eco"].get("affected"), None, "no entries are copied");
+    assert_eq!(
+        (&e["request"]["closes"], &e["request"]["parts"][0]["number"]),
+        (&json!("#12"), &json!("A-1"))
+    );
+    // Flags win over the request's.
+    let e = p.ok(&[
+        "eco",
+        "create",
+        "--next",
+        "--request",
+        "../issue.json",
+        "--title",
+        "Thicker bracket",
+        "--priority",
+        "low",
+    ]);
+    assert_eq!(
+        (
+            &e["eco"]["title"],
+            &e["eco"]["priority"],
+            &e["eco"]["closes"]
+        ),
+        (&json!("Thicker bracket"), &json!("low"), &json!(["#12"]))
+    );
+    // Undone as one change (undo is the daemon's).
+    let (code, v) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = p.run_in(&p.daemon, &["eco", "list"]);
+    assert_eq!(v["result"]["count"], 1, "{v}");
+    let (code, v) = p.run_in(&p.daemon, &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["eco", "create", "--next", "--request", "../words.txt"],
+        "invalid_param",
+        1,
+    );
+    // Without a request a title is still needed.
+    p.fails(&["eco", "create", "--next"], "usage", 2);
+}
+
+/// `ryuplm ARGS --help` as one line of words, however clap wraps it.
+fn help(args: &[&str]) -> String {
+    let out = Command::cargo_bin("ryuplm")
+        .unwrap()
+        .args(args)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "ryuplm {args:?} --help");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// #1166: an item counted in metres with no amount is a warning in
+/// `check`, before a release refuses it; setting the amount clears it.
+#[test]
+fn check_warns_of_an_amount_a_release_needs() {
+    let p = Pair::project();
+    let id = p.ok(&["item", "create", "W-1", "--unit", "m"])["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let c = p.ok(&["check"]);
+    assert_eq!(
+        (&c["errors"], &c["warnings"]),
+        (&json!(0), &json!(1)),
+        "{c}"
+    );
+    let f = &c["faults"][0];
+    assert_eq!(
+        (&f["code"], &f["severity"], &f["details"]["item"]),
+        (&json!("bom_amount_missing"), &json!("warning"), &json!(id)),
+        "{c}"
+    );
+    // An item counted each needs none.
+    p.ok(&["item", "create", "S-1"]);
+    p.ok(&["item", "edit", "W-1", "--property", "amount=600 mm"]);
+    assert_eq!(p.ok(&["check"])["warnings"], 0);
+}
+
+/// #1193: JSON-valued flags read @FILE (relative to where ryuplm runs)
+/// and stdin (`-`), so no shell's quoting matters. A file in UTF-8 with its BOM,
+/// or in UTF-16LE (what Windows PowerShell 5.1's `>` writes), reads the
+/// same.
+#[test]
+fn json_flags_take_a_file_or_stdin() {
+    let p = Pair::project();
+    let utf16 = |s: &str| -> Vec<u8> {
+        let mut b = vec![0xFF, 0xFE];
+        for u in s.encode_utf16() {
+            b.extend(u.to_le_bytes());
+        }
+        b
+    };
+    let aml = r#"[{"manufacturer": "Mean Well", "mpn": "LRS-50-24", "status": "active", "preferred": true}]"#;
+    for top in [&p.direct, &p.daemon] {
+        fs::write(
+            top.join("aml.json"),
+            [&[0xEF, 0xBB, 0xBF][..], aml.as_bytes()].concat(),
+        )
+        .unwrap();
+        fs::write(top.join("decl.json"), utf16(r#"{"type": "string"}"#)).unwrap();
+        fs::write(top.join("finish.json"), "\"anodized black\"\n").unwrap();
+    }
+    p.ok(&[
+        "settings",
+        "edit",
+        "--property",
+        "finish",
+        "--declaration",
+        "@../decl.json",
+    ]);
+    let made = p.ok(&[
+        "item",
+        "create",
+        "Q-1",
+        "--aml",
+        "@../aml.json",
+        "--property",
+        "finish=@../finish.json",
+    ]);
+    assert_eq!(
+        made["item"]["aml"][0]["manufacturer"], "Mean Well",
+        "{made}"
+    );
+    assert_eq!(
+        made["item"]["properties"]["finish"], "anodized black",
+        "{made}"
+    );
+    // From stdin, in process and through the daemon alike.
+    let piped = |top: &Path, args: &[&str], input: &str| {
+        let mut cmd = ryuplm(&p.run);
+        cmd.current_dir(top.join("p"))
+            .args(args)
+            .write_stdin(input.to_owned());
+        if top == p.direct {
+            cmd.env("RYUPLM_NO_DAEMON", "1");
+        }
+        parse(cmd.output().unwrap(), top)
+    };
+    let one = r#"[{"manufacturer": "Diodes Incorporated", "mpn": "BAT54", "status": "nrnd"}]"#;
+    let edit = ["item", "edit", "Q-1", "--aml", "-"];
+    let a = piped(&p.direct, &edit, one);
+    assert_eq!(a, piped(&p.daemon, &edit, one));
+    assert_eq!(
+        (a.0, &a.1["result"]["item"]["aml"][0]["manufacturer"]),
+        (0, &json!("Diodes Incorporated")),
+        "{}",
+        a.1
+    );
+    // One flag a command reads stdin.
+    let two = piped(
+        &p.direct,
+        &[
+            "item",
+            "edit",
+            "Q-1",
+            "--aml",
+            "-",
+            "--property",
+            "finish=-",
+        ],
+        one,
+    );
+    assert_eq!(
+        (two.0, &two.1["error"]["code"]),
+        (2, &json!("usage")),
+        "{}",
+        two.1
+    );
+    // A file that isn't there names itself.
+    let e = p.fails(&["item", "edit", "Q-1", "--aml", "@../nope.json"], "io", 4);
+    assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+    // The help says so.
+    for (args, flag) in [
+        (&["item", "create"][..], "--aml"),
+        (&["settings", "edit"][..], "--declaration"),
+    ] {
+        let h = help(args);
+        assert!(h.contains("@FILE") && h.contains("stdin"), "{flag}: {h}");
+    }
+}
+
+/// #1165: undo never takes back an official release record (committed on
+/// the release branch, tagged by sync); one deleted by hand fails
+/// `release check` and `check`.
+#[test]
+fn an_official_release_record_is_never_undone() {
+    let p = Pair::project();
+    let root = p.daemon.join("p");
+    git(&root, &["init", "-q", "-b", "main"]);
+    let run = |args: &[&str]| {
+        let (code, v) = p.run_in(&p.daemon, args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    let id = run(&["item", "create", "P-1", "--name", "part"])["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "items"]);
+    // Committed on main, the record is official at once.
+    run(&["release", "propose", "P-1"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "release"]);
+    let synced = run(&["release", "sync"]);
+    assert_eq!(synced["created"].as_array().unwrap().len(), 1, "{synced}");
+    let path = format!("releases/{id}/A.json");
+    let record = root.join(&path);
+    let (code, v) = p.run_in(&p.daemon, &["undo"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("undo_released")),
+        "{v}"
+    );
+    assert_eq!(v["error"]["details"]["files"], json!([path]), "{v}");
+    assert!(record.is_file(), "the official record stays");
+    assert_eq!(run(&["item", "show", "P-1"])["state"]["state"], "released");
+    // Deleted by hand, both checks fail.
+    fs::remove_file(&record).unwrap();
+    let (code, v) = p.run_in(&p.daemon, &["release", "check"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("check_failed")),
+        "{v}"
+    );
+    let f = &v["error"]["details"]["findings"][0];
+    assert_eq!(
+        (
+            f["code"].clone(),
+            f["details"]["deleted"].clone(),
+            f["details"]["working"].clone(),
+            f["details"]["path"].clone()
+        ),
+        (
+            json!("release_modified"),
+            json!(true),
+            json!(true),
+            json!(path)
+        ),
+        "{v}"
+    );
+    let (code, v) = p.run_in(&p.daemon, &["check"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("check_failed")),
+        "{v}"
+    );
+    assert_eq!(
+        v["error"]["details"]["report"]["release"][0]["code"], "release_modified",
+        "{v}"
+    );
+}
+
+/// #1080: what the help says each flag takes.
+#[test]
+fn the_help_says_what_each_flag_takes() {
+    let settings = help(&["settings", "edit"]);
+    for want in [
+        "regular expression",
+        "{seq:N}",
+        "MECH-{seq:5}",
+        "--scheme-class",
+    ] {
+        assert!(settings.contains(want), "{want}: {settings}");
+    }
+    let edit = help(&["bom", "edit"]);
+    assert!(edit.contains("not its find number"), "{edit}");
+    let propose = help(&["release", "propose"]);
+    assert!(propose.contains("BOM children"), "{propose}");
+    let release = help(&["release"]);
+    for want in ["release branch", "sync"] {
+        assert!(release.contains(want), "{want}: {release}");
+    }
+    assert!(help(&["history"]).contains("oldest first"));
+    let import = help(&["import", "run"]);
+    assert!(import.contains("imports/<NAME>.json"), "{import}");
+}
+
+/// #1166: the AML's shape, amount and a mapping's class rules are in the
+/// help an agent reads.
+#[test]
+fn the_help_gives_the_amls_shape_amount_and_class_rules() {
+    for cmd in ["create", "edit"] {
+        let h = help(&["item", cmd]);
+        for want in [
+            "\"manufacturer\"",
+            "\"mpn\"",
+            "\"status\"",
+            "active, nrnd, obsolete or unknown",
+            "\"preferred\": true",
+            "alternates",
+            "amount",
+            "600 mm",
+        ] {
+            assert!(h.contains(want), "item {cmd}: {want}: {h}");
+        }
+    }
+    let import = help(&["import"]);
+    for want in ["\"when\"", "\"class\"", "first rule"] {
+        assert!(import.contains(want), "{want}: {import}");
+    }
+}
+
+/// #1082: `ryuplm config` reads and writes this machine's preferences, no
+/// catalogue needed; pdm.dependents' folders are made absolute.
+#[test]
+fn config_gets_and_sets_a_preference() {
+    let d = tempfile::tempdir().unwrap();
+    let top = d.path().canonicalize().unwrap();
+    fs::create_dir(top.join("boards")).unwrap();
+    let run = top.join("run");
+    let config = |args: &[&str]| {
+        parse(
+            ryuplm(&run)
+                .current_dir(&top)
+                .arg("config")
+                .args(args)
+                .output()
+                .unwrap(),
+            &top,
+        )
+    };
+    let (code, v) = config(&["get", "pdm.dependents"]);
+    assert_eq!(
+        (code, &v["result"]["value"], &v["result"]["default"]),
+        (0, &json!([]), &json!(true)),
+        "{v}"
+    );
+    let (code, v) = config(&["set", "pdm.dependents", r#"["boards"]"#]);
+    assert_eq!(code, 0, "{v}");
+    let set = v["result"]["value"][0].as_str().unwrap().replace('\\', "/");
+    assert_eq!(set, "<root>/boards", "{v}");
+    let file = fs::read_to_string(top.join("config/preferences.json")).unwrap();
+    assert!(file.contains("\"pdm.dependents\""), "{file}");
+    let (_, v) = config(&["get"]);
+    let keys: Vec<&str> = v["result"]["preferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ryuplm::PREFERENCE_KEYS, "{v}");
+    let (code, v) = config(&["set", "daemon.poll_ms", "5"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("invalid_setting")),
+        "{v}"
+    );
+    let (code, v) = config(&["get", "no.such"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("unknown_setting")),
+        "{v}"
+    );
+    // Set to its default, it is removed.
+    assert_eq!(config(&["set", "pdm.dependents", "[]"]).0, 0);
+    assert_eq!(
+        config(&["get", "pdm.dependents"]).1["result"]["default"],
+        true
+    );
 }

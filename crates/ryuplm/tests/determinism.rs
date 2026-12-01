@@ -99,6 +99,7 @@ fn structure_answers_the_same_everywhere() {
             commit: None,
             rollup: None,
             costs: None,
+            line_costs: None,
         },
         &mut reps,
         &at,
@@ -452,5 +453,42 @@ fn ecos_answer_the_same_everywhere() {
                 .join(","),
         )
         .str(&c.uncovered().to_string());
+    g.finish();
+}
+
+#[test]
+fn requests_read_the_same_everywhere() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut g = Golden::new(dir.join("tests/golden/requests.txt"));
+    g.section("template").str(&ryuplm::request::template());
+    let (files, _) = ryuplm::testing::structure("golden", 300);
+    let cat = Catalogue::load(&files).unwrap();
+    let other = Catalogue::load(&ryuplm::testing::documents("golden-docs", 40, 12)).unwrap();
+    for (name, body) in ryuplm::testing::requests("golden", &cat, &other, 40) {
+        let v = ryuplm::request::read(&body, true, &[&cat], &[&other]).unwrap();
+        g.section("read")
+            .str(&name)
+            .str(&body)
+            .str(&serde_json::to_string(&v).unwrap());
+        let bare = ryuplm::request::read(&body, true, &[], &[]).unwrap();
+        g.section("unresolved")
+            .str(&name)
+            .str(&serde_json::to_string(&bare).unwrap());
+    }
+    let parts: Vec<String> = cat
+        .items
+        .values()
+        .take(5)
+        .map(|i| i.number.clone())
+        .collect();
+    let w = ryuplm::request::write(
+        &cat,
+        &parts,
+        Some("supplier"),
+        Some("critical"),
+        Some("Seeded."),
+    )
+    .unwrap();
+    g.section("write").str(&serde_json::to_string(&w).unwrap());
     g.finish();
 }

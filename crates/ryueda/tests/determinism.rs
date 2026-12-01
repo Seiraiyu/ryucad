@@ -1007,6 +1007,396 @@ fn pours(golden: &mut Golden, at: &Path) {
     }
 }
 
+/// Routes (ryueda 8.A) on a board drawn by hand: the breakout's R1 and
+/// R2 side by side, R2/1 between R1/2 and R2/2. A walkaround at 45°
+/// through a waypoint, one with arc corners, and one by two vias to the
+/// bottom and back: each answer's tracks, vias and lengths, and the
+/// copper-top Gerber of the last, alike on one thread and eight. Then
+/// (ryueda 8.B) a route that shoves two tracks in a cascade, a drag of
+/// the first, and a via moved with its tracks: their answers.
+fn routes(golden: &mut Golden, at: &Path) {
+    use serde_json::json;
+    type Got = (Vec<Value>, String);
+    let mut first: Option<Got> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        breakout_at(&board);
+        let run = |args: &[&str]| ryueda(&board, threads, args);
+        run(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        run(&["board", "place", "main", "R1", "--at", "10,10"]);
+        run(&["board", "place", "main", "R2", "--at", "14,10"]);
+        let pads = run(&["board", "show", "main", "--pads"])["pads"].clone();
+        let net = pads
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == "main:R1/2")
+            .unwrap()["net"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let kept = |v: Value| json!({"tracks": v["tracks"], "vias": v["vias"], "length_nm": v["length_nm"]});
+        let mut answers = Vec::new();
+        let walk = run(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            &net,
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--through",
+            "13.5,9",
+            "--mode",
+            "walkaround",
+            "--id",
+            "w",
+        ]);
+        answers.push(kept(walk));
+        run(&["board", "track", "delete", "main", "w-0"]);
+        let arc = run(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            &net,
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--through",
+            "13.5,9",
+            "--corners",
+            "arc",
+            "--radius",
+            "0.3",
+            "--mode",
+            "walkaround",
+            "--id",
+            "a",
+        ]);
+        answers.push(kept(arc));
+        run(&["board", "track", "delete", "main", "a-0"]);
+        let ops = format!(
+            r#"{{"net":"{net}","from":"R1/2","to":"R2/2","layer":"top","mode":"walkaround","id":"v","steps":[{{"via":["12","13"],"to_layer":"bottom"}},{{"via":["15.5","13"],"to_layer":"top"}}]}}"#
+        );
+        let via = run(&["board", "route", "main", "--ops", &ops]);
+        assert_eq!(via["vias"].as_array().map(Vec::len), Some(2), "{via}");
+        answers.push(kept(via));
+        run(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+        let top = std::fs::read_dir(board.join("fab"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().contains("copper-top"))
+            .unwrap();
+        let name = top.file_name().to_string_lossy().into_owned();
+        let gerber = export_hash(&name, &std::fs::read(top.path()).unwrap());
+        // Shoves (ryueda 8.B): two other nets' tracks below the board's
+        // middle, 0.32 mm apart; a route 0.25 mm above the first pushes
+        // it into the second, which is pushed in turn. Then the first
+        // dragged down again, and the first via moved with its tracks.
+        let net_at = |r: &str| {
+            pads.as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["reference"] == r)
+                .unwrap()["net"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (n1, n2) = (net_at("main:R2/1"), net_at("main:R1/1"));
+        assert!(n1 != net && n2 != net && n1 != n2, "three nets");
+        run(&[
+            "board", "track", "add", "main", "--net", &n1, "--layer", "top", "--path", "2,5",
+            "28,5", "--id", "s1",
+        ]);
+        run(&[
+            "board", "track", "add", "main", "--net", &n2, "--layer", "top", "--path", "1,4.68",
+            "29,4.68", "--id", "s2",
+        ]);
+        let shoved = |v: &Value| json!({"tracks": v["tracks"], "track": v["track"], "via": v["via"], "shoved": v["shoved"], "length_nm": v["length_nm"]});
+        let shove = run(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            &net,
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--through",
+            "8,5.25",
+            "--through",
+            "16,5.25",
+            "--id",
+            "s",
+        ]);
+        assert_eq!(shove["shoved"].as_array().map(Vec::len), Some(2), "{shove}");
+        answers.push(shoved(&shove));
+        let drag = run(&["board", "track", "drag", "main", "s1", "--by", "0,-0.1"]);
+        answers.push(shoved(&drag));
+        let moved = run(&["board", "via", "move", "main", "v-v0", "--to", "12.3,13"]);
+        answers.push(shoved(&moved));
+        let got = (answers, gerber);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (answers, gerber) = first.unwrap();
+    for (name, v) in ["walkaround", "arcs", "vias", "shove", "drag", "via-move"]
+        .iter()
+        .zip(&answers)
+    {
+        golden.json(&format!("board.route.{name}"), v);
+    }
+    golden
+        .got
+        .insert("board.route.copper-top.gbr".into(), gerber);
+}
+
+/// Design 1036's pairs, lengths and impedance on the buck (ryueda 8.C):
+/// BOOT and PH paired at 90 Ω, a pair routed with arc corners, its DRC
+/// under pair rules, a net tuned and the pair's skew tuned, `board
+/// length` and `board impedance` answers, and the top copper exported;
+/// one thread and eight alike.
+fn pairs_and_lengths(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let mut first: Option<(Vec<Value>, String)> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = |args: &[&str]| ryueda(&board, threads, args);
+        run(&["init"]);
+        for (path, text) in buck_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            run(&args);
+        }
+        run(&[
+            "net",
+            "edit",
+            "buck/boot",
+            "--pair-with",
+            "ph",
+            "--polarity",
+            "p",
+            "--impedance",
+            "90 Ohm",
+        ]);
+        run(&[
+            "net",
+            "edit",
+            "buck/ph",
+            "--impedance",
+            "90 Ohm",
+            "--class",
+            "",
+        ]);
+        run(&["board", "track", "delete", id, "bjp6knfuuh"]);
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+            }
+            v
+        };
+        let mut answers = Vec::new();
+        answers.push(strip(run(&[
+            "board",
+            "pair",
+            id,
+            "boot",
+            "--from",
+            "C7",
+            "--to",
+            "U1",
+            "--through",
+            "14,11.7",
+            "--through",
+            "14,11.1",
+            "--corners",
+            "arc",
+            "--radius",
+            "0.6mm",
+            "--id",
+            "dp",
+        ])));
+        run(&[
+            "board",
+            "rules",
+            "set",
+            id,
+            "pair.gap=0.09mm",
+            "pair.skew_max=0.05mm",
+            "pair.uncoupled_max=2mm",
+        ]);
+        let drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        answers.push(drc);
+        run(&["board", "track", "delete", id, "m4nmut3ikf"]);
+        run(&[
+            "board",
+            "route",
+            id,
+            "--net",
+            "n_r7_1",
+            "--connection",
+            "ratsnest:n_r7_1:0",
+            "--mode",
+            "walkaround",
+            "--id",
+            "rt",
+        ]);
+        let before = run(&["board", "length", id, "--net", "n_r7_1"])["nets"][0]["length_nm"]
+            .as_i64()
+            .unwrap();
+        answers.push(strip(run(&[
+            "board",
+            "tune",
+            id,
+            "n_r7_1",
+            "--track",
+            "rt-0",
+            "--target",
+            &format!("{}nm", before + 400_000),
+        ])));
+        let boot = run(&["board", "length", id, "--net", "boot"]);
+        let b0 = boot["nets"][0]["pair"]["reached_nm"].as_i64().unwrap();
+        run(&[
+            "board",
+            "tune",
+            id,
+            "boot",
+            "--track",
+            "dp-p0",
+            "--target",
+            &format!("{}nm", b0 + 300_000),
+            "--side",
+            "right",
+        ]);
+        answers.push(strip(run(&[
+            "board", "tune", id, "boot", "--pair", "--skew",
+        ])));
+        answers.push(run(&["board", "length", id]));
+        answers.push(run(&["board", "impedance", id, "--net", "boot"]));
+        answers.push(run(&[
+            "board",
+            "impedance",
+            id,
+            "--calc",
+            "--layer",
+            "in1",
+            "--width",
+            "0.15mm",
+            "--gap",
+            "0.15mm",
+        ]));
+        run(&["board", "export", id, "--out", "fab", "--allow-errors"]);
+        let gbr = std::fs::read_dir(board.join("fab"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with("-copper-top.gtl"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .unwrap();
+        let gerber = export_hash("copper-top.gtl", &gbr);
+        let got = (answers, gerber);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (answers, gerber) = first.unwrap();
+    for (name, v) in [
+        "pair",
+        "pair.drc",
+        "tune",
+        "tune.skew",
+        "length",
+        "impedance",
+        "impedance.calc",
+    ]
+    .iter()
+    .zip(&answers)
+    {
+        golden.json(&format!("board.route.{name}"), v);
+    }
+    golden
+        .got
+        .insert("board.route.pair.copper-top.gbr".into(), gerber);
+}
+
+/// `ryu_board::impedance` on a fixed grid of inputs, bit for bit (design
+/// 1036, ryueda 8.C).
+fn impedance_grid(golden: &mut Golden) {
+    use ryu_board::impedance::*;
+    let ms = Geometry::Microstrip {
+        h: 210_400.0,
+        t: 35_000.0,
+        er: 4.4,
+    };
+    let mut rows = Vec::new();
+    for w in [50_000.0, 100_000.0, 200_000.0, 400_000.0, 800_000.0] {
+        for (name, g) in [
+            ("ms", ms),
+            (
+                "sl",
+                Geometry::Stripline {
+                    h1: 210_400.0,
+                    h2: 210_400.0,
+                    t: 15_200.0,
+                    er: 4.4,
+                },
+            ),
+            (
+                "osl",
+                Geometry::Stripline {
+                    h1: 210_400.0,
+                    h2: 1_065_000.0,
+                    t: 15_200.0,
+                    er: 4.517,
+                },
+            ),
+        ] {
+            let (m, z) = g.single(w);
+            let (dm, dz) = g.diff(w, 150_000.0);
+            rows.push(serde_json::json!({
+                "g": name, "w": w, "model": m.name(), "z": format!("{:016x}", z.to_bits()),
+                "diff_model": dm.name(), "diff": format!("{:016x}", dz.to_bits()),
+            }));
+        }
+    }
+    let solved = serde_json::json!({
+        "w50": format!("{:?}", solve_width(&ms, 50_000, 90_000)),
+        "pair90": format!("{:?}", solve_pair_width(&ms, 90_000, 150_000, 90_000)),
+        "gap90": format!("{:?}", solve_pair_gap(&ms, 90_000, 200_000, 90_000)),
+    });
+    golden.json(
+        "impedance.grid",
+        &serde_json::json!({"rows": rows, "solved": solved}),
+    );
+}
+
 /// What makes the breakout's board four layers: the stackup, and a track
 /// on `in1` between two of its ground vias.
 const FOUR: &[&[&str]] = &[
@@ -1308,6 +1698,9 @@ fn netlists_and_erc_are_bit_exact() {
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
+    routes(&mut golden, &dir.path().join("routes"));
+    impedance_grid(&mut golden);
+    pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
     footprint_section(&mut golden, &dir.path().join("footprints"));
     golden.finish();
 }

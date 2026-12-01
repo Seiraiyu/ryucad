@@ -197,6 +197,7 @@ fn the_tree_lists_features_and_frames_a_chosen_one() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     h.get_by_label("base (box)");
     let before = h.state().opened().view.nav.camera.clone();
     h.get_by_label("boss (cylinder)").click();
@@ -236,6 +237,7 @@ fn the_tree_lists_features_and_frames_a_chosen_one() {
             .is_some_and(|p| p.feature("ring").is_some())
     });
     h.step();
+    common::expand_all(&mut h);
     h.get_by_label("ring (torus): failed (rebuild_failed)");
 }
 
@@ -248,6 +250,7 @@ fn the_trees_choice_follows_what_is_picked_and_cleared() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     let choose = |h: &mut Harness<'static, App>| {
         h.get_by_label("boss (cylinder)").click();
         frames(h, |a| a.opened().view.chosen.is_some());
@@ -363,6 +366,7 @@ fn the_tree_groups_features_by_solid() {
     // The base's solid, its chain, and the boss it consumed under the
     // boolean.
     h.get_by_label("base (solid)");
+    common::expand_all(&mut h);
     h.get_by_label("base (box)");
     h.get_by_label("whole (boolean, unite)");
     h.get_by_label("boss (tool, consumed)");
@@ -846,6 +850,7 @@ fn the_property_panel_follows_the_shown_part() {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("p")
     });
     h.run_steps(2);
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.run_steps(2);
@@ -974,6 +979,7 @@ fn a_parameter_is_edited_in_the_property_panel() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.step();
@@ -1022,6 +1028,7 @@ fn a_fillets_radius_is_edited_in_the_property_panel() {
     ]);
     let mut h = window(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     h.get_by_label("round (fillet)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.step();
@@ -1091,6 +1098,7 @@ fn a_patterns_count_is_edited_in_the_property_panel() {
     ]);
     let mut h = window(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     h.get_by_label("row (pattern, cut)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.step();
@@ -2022,6 +2030,7 @@ fn the_tree_shows_sketches_and_what_features_read() {
     });
     h.step();
     h.get_by_label("s (sketch, well)");
+    common::expand_all(&mut h);
     h.get_by_label("e (extrude)");
     h.get_by_label("uses s");
     // A sketch that can't hold fails what reads it.
@@ -2169,6 +2178,7 @@ fn a_compare_marks_the_tree_and_shows_what_changed() {
     menu(&mut h, "View", "Compare with HEAD");
     frames(&mut h, compared);
     h.step();
+    common::expand_all(&mut h);
     h.get_by_label("base (box) [changed]");
     h.get_by_label("1 removed");
     // A removed feature is chosen for its changes.
@@ -2392,6 +2402,7 @@ fn parts_show_their_release_state_and_a_compare_marks_proposals() {
     });
     h.step();
     h.get_by_label("p (in work, A proposed) [proposes A]");
+    common::expand_all(&mut h);
     h.get_by_label("base (box)").click();
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     h.step();
@@ -2535,6 +2546,7 @@ fn a_release_approved_by_the_services_tag_says_who_approved_it() {
             },
             review: 1,
             via: vec![],
+            by_self: false,
         }],
         commit: commit.clone(),
         label: "A".into(),
@@ -2551,8 +2563,9 @@ fn a_release_approved_by_the_services_tag_says_who_approved_it() {
             repo: "acme/widgets".into(),
         }),
         record: blake3::hash(&bytes).to_hex().to_string(),
-        record_kind: ryupdm::record::Kind::Release,
+        record_kind: ryupdm::attest::RecordKind::Release,
         rules: vec![ryupdm::approvals::Rule {
+            priority: vec![],
             parts: vec!["*".into()],
             count: 1,
             from: vec!["alice".into()],
@@ -2628,6 +2641,7 @@ fn an_assembly_lists_its_instances_and_offers_what_to_show() {
     });
     h.get_by_label("p1 (pair @ working, fixed)");
     // The pair's own instance, under the one that places it.
+    common::expand_all(&mut h);
     let under = h.get_all_by_label("left (bolt @ working)").count();
     assert_eq!(under, 2, "in the frame, and in the pair itself");
     // View > Show offers the project's model and each part.
@@ -2698,14 +2712,9 @@ fn the_measure_tool_measures_two_faces_and_esc_leaves_it() {
     assert!(h.query_by_label("8 mm (exact)").is_none());
 }
 
-/// #1053: Measure on two holes' bores reads the distance between their
-/// centres and draws it as a second dimension line.
-#[test]
-fn the_measure_tool_reads_two_holes_centres() {
-    let _one = one_at_a_time();
-    if !gpu() {
-        return;
-    }
+/// A part with two ⌀2 mm bores 12 mm apart in line along x, measured
+/// bore to bore: the window, with the reading's centre line come.
+fn two_bores_measured() -> (Project, Harness<'static, App>) {
     let p = Project::new().with_part();
     for (id, at) in [("h1", "4,5,0"), ("h2", "16,5,0")] {
         p.ok(&[
@@ -2754,10 +2763,56 @@ fn the_measure_tool_reads_two_holes_centres() {
             .as_ref()
             .is_some_and(|r| r.centre_line.is_some())
     });
+    (p, h)
+}
+
+/// #1053: Measure on two holes' bores reads the distance between their
+/// centres and draws it as a second dimension line.
+#[test]
+fn the_measure_tool_reads_two_holes_centres() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = two_bores_measured();
     let r = h.state().opened().ws.view.measure.reading.clone().unwrap();
     assert_eq!(r.centre_label.as_deref(), Some("12 mm"), "{r:?}");
     shown(&mut h, "Centres");
     shown(&mut h, "12 mm (exact)");
+}
+
+/// #1252: two bores in line give two colinear dimension lines sharing a
+/// midpoint; their labels (nearest and centres) are drawn apart.
+#[test]
+fn two_in_line_bores_labels_do_not_overlap() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = two_bores_measured();
+    // Seen from the top, the lines lie along the screen's x.
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        o.view.nav.camera = ryucad::view::frame(
+            [0.0, 0.0, 0.0],
+            [0.02, 0.01, 0.005],
+            ryucad::view::StandardView::Top,
+            ryucad::view::DEFAULT_PROJECTION,
+        );
+    }
+    h.run_steps(3);
+    let r = h.state().opened().ws.view.measure.reading.clone().unwrap();
+    let ((a, b), (c, d)) = (r.line.unwrap(), r.centre_line.unwrap());
+    // The overprinting case: the two lines' midpoints a few points apart
+    // on screen, where the same offset put both labels.
+    let mid = |p: [f64; 3], q: [f64; 3]| on_screen(&h, p).lerp(on_screen(&h, q), 0.5);
+    let (m1, m2) = (mid(a, b), mid(c, d));
+    assert!((m1 - m2).length() < 4.0, "{m1:?} {m2:?}");
+    let labels = h.state().opened().view.dimension_labels.clone();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    let texts: Vec<&str> = labels.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(texts, [r.label.as_deref().unwrap(), "12 mm"], "{labels:?}");
+    let (one, two) = (labels[0].1, labels[1].1);
+    assert!(!one.intersects(two), "{labels:?}");
 }
 
 #[test]
@@ -3057,6 +3112,135 @@ fn choosing_a_subassembly_frames_everything_it_places() {
 }
 
 #[test]
+fn find_in_tree_goes_to_the_deepest_instance_clicked() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // frame places a pair (s1) of bolts, l and r, 80 mm apart.
+    let p = Project::new();
+    p.ok(&["part", "create", "bolt"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "bolt",
+        "cylinder",
+        "--id",
+        "shank",
+        "--param",
+        "radius=3",
+        "--param",
+        "height=20",
+    ]);
+    p.ok(&["part", "create", "pair", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "pair", "instance", "--id", "l", "--of", "bolt",
+    ]);
+    p.ok(&[
+        "feature", "add", "pair", "instance", "--id", "r", "--of", "bolt", "--origin", "80,0,0",
+    ]);
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "s1", "--of", "pair", "--fixed",
+    ]);
+    let mut h = window(&p);
+    frames(&mut h, |a| match &a.screen {
+        ryucad_app::ui::app::Screen::Opened(o) => {
+            o.ws.idle()
+                && o.ws
+                    .model
+                    .meshes
+                    .contains_key(&("frame".into(), "s1/r/shank".into()))
+        }
+        _ => false,
+    });
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        o.view.nav.camera = ryucad::view::frame(
+            [-0.005, -0.005, 0.0],
+            [0.085, 0.005, 0.02],
+            ryucad::view::StandardView::Front,
+            ryucad::view::DEFAULT_PROJECTION,
+        );
+    }
+    h.run_steps(2);
+    // The front of bolt r's shank, right-clicked.
+    let at = on_screen(&h, [0.08, -0.003, 0.01]);
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    let hover = h.state().opened().view.hover.clone().unwrap();
+    assert!(hover.entity.starts_with("frame/s1/r/"), "{}", hover.entity);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    context_item(&mut h, "Find in tree");
+    // Its row: the keyboard's, its parents opened; the instance selected.
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.view.tree.cursor.as_deref() == Some("placed:frame/s1/r")
+            && o.ws
+                .myself()
+                .is_some_and(|m| m.selection == ["frame/s1/r".to_owned()])
+    });
+    let o = h.state().opened();
+    let rows = ryucad_app::ui::tiles::tree::rows(&o.ws).0;
+    let s1 = rows.iter().find(|r| r.id == "feature:frame/s1").unwrap();
+    assert!(o.view.tree.is_open(s1));
+    assert!(
+        h.query_by_label("Search tree").is_some(),
+        "the tree is open"
+    );
+}
+
+#[test]
+fn rows_opened_in_the_tree_are_remembered_when_the_project_opens_again() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    h.step();
+    let rows =
+        |h: &Harness<'static, App>| ryucad_app::ui::tiles::tree::rows(&h.state().opened().ws).0;
+    let open = |h: &Harness<'static, App>, id: &str| {
+        let rows = rows(h);
+        let r = rows.iter().find(|r| r.id == id).unwrap().clone();
+        h.state().opened().view.tree.is_open(&r)
+    };
+    // The shown part opens one level; its solid starts closed.
+    assert!(open(&h, "part:p") && !open(&h, "solid:p/base"));
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Expand base")))
+        .click();
+    frames(&mut h, |a| {
+        let o = a.opened();
+        let rows = ryucad_app::ui::tiles::tree::rows(&o.ws).0;
+        rows.iter()
+            .find(|r| r.id == "solid:p/base")
+            .is_some_and(|r| o.view.tree.is_open(r))
+    });
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        o.save_tree_before_closing();
+    }
+    drop(h);
+    // In the user's config folder for this project, not in the project.
+    assert!(
+        !std::fs::read_to_string(p.root.join("ryucad.json"))
+            .unwrap()
+            .contains("ui.tree")
+    );
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    h.step();
+    assert!(open(&h, "solid:p/base"), "remembered");
+}
+
+#[test]
 fn a_mates_angle_is_edited_in_the_property_panel() {
     let _one = one_at_a_time();
     if !gpu() {
@@ -3085,6 +3269,7 @@ fn a_mates_angle_is_edited_in_the_property_panel() {
     h.get_by_label("pin (bolt @ working, 0 dof)");
     h.get_by_label("base (plate @ working, fixed)");
     h.get_by_label("ring (instance_pattern, 3 copies)");
+    common::expand_all(&mut h);
     h.get_by_label("ring:2/pin");
     // The tree says where its value stands (ryucad 26.C).
     h.get_by_label("m1 (revolute: base → pin, 30.0°)").click();
@@ -3860,6 +4045,7 @@ fn file_import_step_plans_then_imports() {
             .and_then(|p| p.feature("body"))
             .is_some_and(|f| f.import.is_some())
     });
+    common::expand_all(&mut h);
     shown(&mut h, "body (import: box_ap214.step / part 2)");
     // Chosen, the import offers its update, for its own file.
     h.get_by_label("body (import: box_ap214.step / part 2)")
@@ -3929,10 +4115,12 @@ fn a_step_file_imports_as_a_reference_and_its_row_converts_it() {
     // The dialog's, past the tiles' tabs' close buttons.
     h.get_all_by_label("Close").last().unwrap().click();
     h.step();
+    common::expand_all(&mut h);
     shown(&mut h, "body (import: box_ap214.step / part 2, reference)");
     h.get_by_label("body (solid, reference)").click_secondary();
     context_item(&mut h, "Convert to solid");
     frames(&mut h, |a| mode(a) == Some(false));
+    common::expand_all(&mut h);
     shown(&mut h, "body (import: box_ap214.step / part 2)");
     h.get_by_label("body (solid)").click_secondary();
     context_item(&mut h, "Keep as reference");
@@ -3973,6 +4161,7 @@ fn converting_an_import_is_gated_by_mode() {
     };
     frames(&mut h, |a| mode(a) == Some(true));
     let row = "body (import: box_ap214.step / part 2, reference)";
+    common::expand_all(&mut h);
     h.get_by_label(row).click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.run_steps(2);
@@ -4190,6 +4379,7 @@ fn where_used_shows_an_assembly() {
     let mut h = window(&p);
     frames(&mut h, bolts_drawn);
     // The bolt chosen in the tree: the Part section says where it is used.
+    common::expand_all(&mut h);
     h.get_by_label("shank (cylinder)").click();
     show_tab(&mut h, "part");
     frames(&mut h, |a| {
@@ -5003,7 +5193,7 @@ fn at_twice_the_scale_the_tree_and_dependencies_fit() {
             );
         }
     };
-    for label in ["Failing", "Changed", "Hidden", "Find in tree"] {
+    for label in ["Failing", "Changed", "Hidden", "Search tree"] {
         inside(&h, "tree", label);
     }
     for label in ["Git URL", "Folder in the repository"] {
@@ -5210,6 +5400,7 @@ fn context_menus_follow_what_was_right_clicked() {
     frames(&mut h, loaded);
     // A feature's row frames what it made.
     let before = h.state().opened().view.nav.camera.clone();
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click_secondary();
     context_item(&mut h, "Zoom to fit");
     frames(&mut h, |a| a.opened().view.nav.camera != before);
@@ -5248,6 +5439,7 @@ fn the_tree_expands_and_collapses_all_and_below_a_row() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     h.get_by_label("base (box)");
     // The space under the rows collapses the whole tree...
     h.get_by_label("Space under the tree's rows")
@@ -5841,7 +6033,7 @@ fn the_tree_is_searched_filtered_and_driven_from_the_keyboard() {
     // what matches and what holds it.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
     h.step();
-    h.get_by_label("Find in tree").type_text("boss");
+    h.get_by_label("Search tree").type_text("boss");
     h.run_steps(2);
     h.get_by_label("boss (cylinder)");
     h.get_by_label("boss (solid)");
@@ -5866,6 +6058,7 @@ fn the_tree_is_searched_filtered_and_driven_from_the_keyboard() {
     // Cleared, every row is back; Left on a solid closes it.
     h.get_by_label("Clear search").click();
     h.run_steps(2);
+    common::expand_all(&mut h);
     h.get_by_label("base (box)").click();
     h.run_steps(2);
     h.key_press(egui::Key::ArrowUp);
@@ -5894,6 +6087,7 @@ fn a_clicked_row_keeps_plain_keys_and_leaves_the_windows_modified_ones() {
     let mut h = window(&p);
     frames(&mut h, loaded);
     // The window's own change, for its Mod+Z to undo.
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.step();
@@ -5961,6 +6155,7 @@ fn a_form_marks_checks_applies_on_enter_and_reverts_on_esc() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.step();
@@ -6487,7 +6682,7 @@ fn f6_moves_the_keyboard_between_tiles_and_the_viewport_takes_its_keys() {
     let _ = to_tree;
     hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
     h.run_steps(2);
-    let field = h.get_by_label("Find in tree");
+    let field = h.get_by_label("Search tree");
     assert!(field.is_focused(), "the tree's search has the keyboard");
     // F6 leaves a text field for the next tile.
     h.key_press(egui::Key::F6);
@@ -6692,6 +6887,7 @@ fn a_lofts_weight_and_a_sweeps_twist_are_edited_from_their_forms() {
             })
     });
     h.step();
+    common::expand_all(&mut h);
     h.get_by_label("l (loft)").click();
     frames(&mut h, |a| {
         let ws = &a.opened().ws;
@@ -6757,6 +6953,7 @@ fn a_shells_thickness_and_a_splits_flip_are_edited_from_their_forms() {
             })
     });
     h.step();
+    common::expand_all(&mut h);
     h.get_by_label("sh (shell)").click();
     frames(&mut h, |a| {
         a.opened()
@@ -6850,6 +7047,7 @@ fn a_thickens_front_and_a_fills_tolerance_are_edited_from_their_forms() {
                 .is_some_and(|f| !f.saving && !f.dirty())
         });
     };
+    common::expand_all(&mut h);
     h.get_by_label("t (thicken)").click();
     frames(&mut h, |a| {
         a.opened()
@@ -6917,6 +7115,7 @@ fn a_flanges_angle_and_a_base_flanges_k_factor_are_edited_and_the_part_laid_flat
                 .is_some_and(|f| !f.saving && !f.dirty())
         });
     };
+    common::expand_all(&mut h);
     h.get_by_label("f (flange)").click();
     frames(&mut h, |a| {
         a.opened()
@@ -6999,6 +7198,7 @@ fn a_drafts_angle_and_a_moves_distance_are_edited_from_their_forms() {
                 .is_some_and(|f| !f.saving && !f.dirty())
         });
     };
+    common::expand_all(&mut h);
     h.get_by_label("d (draft)").click();
     frames(&mut h, |a| {
         a.opened()
@@ -7066,6 +7266,7 @@ fn a_deletes_heal_and_a_resizes_radius_are_edited_from_their_forms() {
                 .is_some_and(|f| !f.saving && !f.dirty())
         });
     };
+    common::expand_all(&mut h);
     h.get_by_label("x (delete_face)").click();
     frames(&mut h, |a| {
         a.opened().ws.forms.form.as_ref().is_some_and(|f| {
@@ -7618,6 +7819,7 @@ fn the_tree_shows_the_part_of_a_feature_row_it_chooses() {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("far")
     });
     h.step();
+    common::expand_all(&mut h);
     h.get_by_label("nb (box)").click();
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("near")
@@ -7687,7 +7889,7 @@ fn a_search_after_scrolling_the_tree_shows_its_rows() {
     );
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
     h.step();
-    h.get_by_label("Find in tree").type_text("q01");
+    h.get_by_label("Search tree").type_text("q01");
     h.run_steps(3);
     let row = h.get_by_label("q01 (point)").rect();
     // Inside the tree top to bottom: a search starts at its first row.
@@ -7963,6 +8165,7 @@ fn view_disables_editing_and_says_which_mode_enables_it() {
     let p = Project::new().with_part();
     let mut h = viewing(&p);
     frames(&mut h, loaded);
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.run_steps(2);
@@ -7987,6 +8190,7 @@ fn annotate_shows_its_bar_and_the_form_suggests() {
     h.run_steps(2);
     h.get_by_label("Annotating:");
     h.get_by_label("Stop annotating");
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.step();
@@ -8026,6 +8230,7 @@ fn direct_edit_shows_its_bar_and_writes() {
     });
     h.run_steps(2);
     h.get_by_label("Direct edit:");
+    common::expand_all(&mut h);
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.step();

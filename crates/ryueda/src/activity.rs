@@ -43,9 +43,12 @@ impl ryu_session::activity::Project for Undone<'_> {
 }
 
 /// Deletes the file at `path`, and the folders under `root` that leaves
-/// empty: undoing a block's creation takes its folder too.
+/// empty: undoing a block's creation takes its folder too. The delete is
+/// noted for a daemon's watch, as writes are (`ryu_doc::source`), so the
+/// next narrowed check takes it whatever events say (#263, #1221).
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
     std::fs::remove_file(path).map_err(|e| crate::error::Error::io(path, &e))?;
+    crate::source::note_written(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
@@ -76,6 +79,21 @@ pub fn undo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file removed is noted for the watch, as a file written is
+    /// (#263, #1221's review).
+    #[test]
+    fn a_removed_file_is_noted_for_the_watch() {
+        crate::source::note_writes();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let comp = root.join("blocks/b/components/r1.json");
+        std::fs::create_dir_all(comp.parent().unwrap()).unwrap();
+        std::fs::write(&comp, "{}").unwrap();
+        remove_file(&root, &comp).unwrap();
+        let noted = crate::source::take_written(std::slice::from_ref(&root));
+        assert!(noted.contains(&comp), "{noted:?}");
+    }
 
     #[test]
     fn removing_a_file_takes_the_folders_it_empties() {

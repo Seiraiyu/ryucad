@@ -14,7 +14,9 @@
 //! where-used across 10 checkouts in 1 s. Design 1027's: 10,000 ECOs
 //! beside 100,000 items loaded by a cold daemon in 2.5 s; `eco list` in
 //! 100 ms warm; coverage of a change touching 1,000 controlled items in
-//! 2 s; `eco impact` of 100 items in 1 s. With
+//! 2 s; `eco impact` of 100 items in 1 s. Design 1063's: a change
+//! request's body of 65,536 characters and 1,000 references read and
+//! resolved against 100,000 items in 50 ms warm. With
 //! `RYUPLM_BARS=1` the bars are asserted as they are, else ten times
 //! looser (a shared CI runner is no measuring instrument). Run with
 //! `--nocapture` to see the times.
@@ -41,25 +43,6 @@ fn within(what: &str, took: Duration, limit: Duration) {
         "{what} took {took:?}, over {:?}",
         bar(limit)
     );
-}
-
-/// [`within`] for a first import's bar. Windows syncs each of a first
-/// import's 100,000 files with `FlushFileBuffers`, and has no one flush of
-/// a whole volume without admin rights. So on hosted windows-latest a
-/// first import took 192 to 253 s against its loose 200 s, every file kept
-/// as durable as on the other platforms. There the loose bar is half as
-/// large again, 300 s, until it is measured how much of it is the flushes
-/// and how much the writes (#1054; #1044, the owner's decision,
-/// 2026-11-24, keeping full durability). Strict bars stay as they are,
-/// and no other bar moves.
-fn within_first_import(what: &str, took: Duration, limit: Duration) {
-    let allowed = if cfg!(windows) && !strict() {
-        bar(limit) * 3 / 2
-    } else {
-        bar(limit)
-    };
-    println!("{what}: {took:?} (bar {allowed:?})");
-    assert!(took <= allowed, "{what} took {took:?}, over {allowed:?}");
 }
 
 /// `n` items written to `root` as a catalogue: `ryuplm init`'s manifest,
@@ -196,7 +179,7 @@ fn a_hundred_thousand_row_import() {
     };
     let t = Instant::now();
     let first = ask(&mut slot, &root, req());
-    within_first_import(
+    within(
         "first import of 100,000 rows",
         t.elapsed(),
         Duration::from_secs(20),
@@ -435,7 +418,7 @@ fn a_hundred_thousand_tree_records() {
                 expected_revision: None,
             },
         );
-        within_first_import(
+        within(
             &format!("first import of 100,000 {ext} records"),
             t.elapsed(),
             Duration::from_secs(20),
@@ -676,7 +659,7 @@ fn a_hundred_thousand_numbers_from_the_ledger() {
     };
     let t = Instant::now();
     let v = ryuplm::ledger::import_run(&mut send, &open, req, &mut Vec::new()).unwrap();
-    within_first_import(
+    within(
         "first import of 100,000 rows, numbers from the ledger",
         t.elapsed(),
         Duration::from_secs(20),
@@ -1014,6 +997,7 @@ fn ten_thousand_ecos() {
             },
             number: Some("ECO-99999".into()),
             next: None,
+            request: None,
             expected_revision: None,
         },
     )["eco"]["id"]
@@ -1268,4 +1252,57 @@ fn a_rolled_bom_of_ten_thousand_lines() {
         w["watching"], true,
         "the bar measures a watched session: {w}"
     );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: the bars time a release build"
+)]
+fn a_long_request_is_read() {
+    // Design 1063: a 65,536-character body with 1,000 references read and
+    // resolved against 100,000 items in 50 ms warm.
+    let cat = ryuplm::load::Catalogue::load(&ryuplm::testing::catalogue("bar", 100_000)).unwrap();
+    let max = ryuplm::request::MAX_REFS;
+    let mut body = String::from("### Items\n\n");
+    // The seeded catalogue repeats some numbers, and holds some as previous
+    // ones: a number is written only when it names one item.
+    let mut held: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for i in cat.items.values() {
+        *held.entry(i.number.as_str()).or_default() += 1;
+        for p in &i.previous_numbers {
+            *held.entry(p.as_str()).or_default() += 1;
+        }
+    }
+    for (k, (id, item)) in cat.items.iter().step_by(100).take(max).enumerate() {
+        // A third by reference, the rest by number.
+        if k % 3 == 0 || held[item.number.as_str()] > 1 {
+            body.push_str(&format!("item/{id}\n"));
+        } else {
+            body.push_str(&item.number);
+            body.push('\n');
+        }
+    }
+    body.push_str("\n### Priority\n\nHigh\n\n### Description\n\n");
+    while body.chars().count() < ryuplm::request::MAX_BODY {
+        body.push_str("The bracket cracks at the bend under load. ");
+    }
+    let body: String = body.chars().take(ryuplm::request::MAX_BODY).collect();
+    let read = || ryuplm::request::read(&body, true, &[&cat], &[]).unwrap();
+    let first = read();
+    let parts = first["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), max);
+    assert!(
+        parts.iter().all(|p| p.get("id").is_some()),
+        "every one resolves"
+    );
+    assert_eq!(first["truncated"], false);
+    let t = Instant::now();
+    let again = read();
+    within(
+        "a long request read",
+        t.elapsed(),
+        Duration::from_millis(50),
+    );
+    assert_eq!(first, again);
 }

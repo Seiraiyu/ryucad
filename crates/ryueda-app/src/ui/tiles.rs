@@ -400,7 +400,19 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
     };
     // The reference wraps, and its button sits under it, so neither is
     // cut off in a narrow tile.
-    ui.add(egui::Label::new(egui::RichText::new(&p.reference).monospace()).wrap());
+    // A name people read heads it, its reference under it (#1218).
+    match &p.title {
+        Some(t) => {
+            ui.add(egui::Label::new(egui::RichText::new(t).strong()).wrap());
+            ui.add(
+                egui::Label::new(egui::RichText::new(&p.reference).monospace().small().weak())
+                    .wrap(),
+            );
+        }
+        None => {
+            ui.add(egui::Label::new(egui::RichText::new(&p.reference).monospace()).wrap());
+        }
+    }
     if ui.button("Copy reference").clicked() {
         *copy = Some(p.reference.clone());
     }

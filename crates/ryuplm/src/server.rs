@@ -41,8 +41,23 @@ pub fn init(root: &Path, unit: Option<Unit>) -> Result<Value> {
     let m = Manifest::new(ProjectId::from_bytes(bytes), unit.unwrap_or(Unit::Mm));
     let missing = crate::drivers::write_attributes(root)?;
     write_atomic(&root.join(MANIFEST), m.to_text())?;
+    // The release branch is the branch the catalogue is made on, when it
+    // isn't ryupdm's default (#1167): plain `git init` makes `master`
+    // where `init.defaultBranch` isn't set.
+    let branch = ryu_git::Repo::<crate::Plm>::open(root)?
+        .and_then(|r| r.branch().ok().flatten())
+        .filter(|b| ryupdm::config::branch_name(b));
+    let mut config = ryupdm::config::Config::default();
+    if let Some(b) = branch.as_ref().filter(|b| **b != config.release_branch) {
+        config.release_branch = b.clone();
+        write_atomic(
+            &root.join(ryupdm::PDM_CONFIG),
+            crate::canonical::to_string(&config.to_json()),
+        )?;
+    }
     Ok(
-        json!({"root": root, "project": m.project, "default_unit": m.default_unit, "gitattributes": missing}),
+        json!({"root": root, "project": m.project, "default_unit": m.default_unit,
+               "gitattributes": missing, "release_branch": config.release_branch}),
     )
 }
 
@@ -300,8 +315,16 @@ fn dispatch(
             fields,
             number,
             next,
+            request,
             expected_revision,
-        } => crate::ecos::create(session, fields, number, next, expected_revision.as_deref())?,
+        } => crate::ecos::create_from(
+            session,
+            fields,
+            number,
+            next,
+            request.as_ref(),
+            expected_revision.as_deref(),
+        )?,
         Request::EcoEdit {
             eco,
             fields,
@@ -411,6 +434,23 @@ fn dispatch(
             no_dependents,
         } => crate::ecos::impact(session, &eco, &within, no_dependents)?,
         Request::ItemHistory { item } => crate::items::history(session, &item)?,
+        Request::ChangeRequestRead {
+            input,
+            bare,
+            within,
+        } => crate::request::answer(session, &input, bare, &within)?,
+        Request::ChangeRequestWrite {
+            parts,
+            reason,
+            priority,
+            description,
+        } => crate::request::write(
+            session.catalogue(),
+            &parts,
+            reason.as_deref(),
+            priority.as_deref(),
+            description.as_deref(),
+        )?,
         Request::DocumentShow { document } => crate::documents::show(session, &document)?,
         Request::DocumentList {
             doc_type,
@@ -577,6 +617,7 @@ fn dispatch(
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         } => crate::import::guess::answer(
             session,
@@ -585,6 +626,7 @@ fn dispatch(
             delimiter,
             encoding,
             records,
+            header_row,
             save,
         )?,
         Request::ImportList {} => crate::import::list(session)?,
@@ -841,9 +883,15 @@ fn dispatch(
                 None => json!({"participant": null, "view": null}),
             }
         }
-        Request::ViewSet { item, tab, list } => {
+        Request::ViewSet {
+            item,
+            eco,
+            tab,
+            list,
+        } => {
             let live = live.ok_or_else(|| live::no_live_session("view.set"))?;
             let item = item.map(|i| session.catalogue().find(&i)).transpose()?;
+            let eco = eco.map(|e| session.catalogue().find_eco(&e)).transpose()?;
             if let Some(t) = &tab {
                 crate::view::check_tab(t)?;
             }
@@ -852,6 +900,7 @@ fn dispatch(
             let id = live.caller(me);
             let v = &mut live.get_mut(&id)?.view;
             v.item = item.map(|i| i.to_string());
+            v.eco = eco.map(|e| e.to_string());
             v.tab = tab;
             v.list = list;
             v.shown_by = Some(id.clone());
@@ -868,20 +917,23 @@ fn dispatch(
                 Some(p) => vec![live.get(p)?.id.clone()],
                 None => live.humans().map(|h| h.id.clone()).collect(),
             };
-            let (item, tab) = crate::view::shown_at(&r);
+            let shown = crate::view::shown_at(&r);
             for id in &who {
                 live.select(id, vec![r.clone()], SelectMode::Replace)?;
                 let v = &mut live.get_mut(id)?.view;
-                if item.is_some() {
-                    v.item = item.clone();
+                if shown.item.is_some() {
+                    v.item = shown.item.clone();
                 }
-                if let Some(t) = tab {
+                if shown.eco.is_some() {
+                    v.eco = shown.eco.clone();
+                }
+                if let Some(t) = shown.tab {
                     v.tab = Some(t.to_owned());
                 }
                 v.shown_by = Some(by.clone());
             }
             let object = crate::refs::objects(session, std::slice::from_ref(&r)).remove(0);
-            json!({"ref": r, "shown": who, "item": item, "tab": tab, "object": object})
+            json!({"ref": r, "shown": who, "item": shown.item, "eco": shown.eco, "tab": shown.tab, "object": object})
         }
         // In process there is nothing running to cancel; the daemon's
         // loop answers it there.
@@ -1106,6 +1158,7 @@ pub(crate) mod tests {
             Some(&dana),
             Request::ViewSet {
                 item: None,
+                eco: None,
                 tab: Some("scene".into()),
                 list: None,
             },
@@ -1117,6 +1170,7 @@ pub(crate) mod tests {
             Some(&dana),
             Request::ViewSet {
                 item: Some("B-1".into()),
+                eco: None,
                 tab: Some("findings".into()),
                 list: Some(crate::view::List {
                     sort: Some("number".into()),
@@ -1154,6 +1208,53 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // An ECO shown opens it at the ECOs tab; a person's view names it.
+        let e = at(
+            &mut live,
+            None,
+            Request::EcoCreate {
+                fields: crate::ecos::New {
+                    title: Some("Thicker".into()),
+                    ..Default::default()
+                },
+                number: Some("ECO-00001".into()),
+                next: None,
+                request: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let v = at(
+            &mut live,
+            None,
+            Request::ViewShow {
+                reference: "eco/ECO-00001".into(),
+                participant: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (v["eco"].clone(), v["tab"].clone()),
+            (json!(e), json!("ecos"))
+        );
+        let view = at(&mut live, None, Request::ViewGet { participant: None }).unwrap();
+        assert_eq!(view["view"]["eco"], json!(e));
+        assert_eq!(live.get(&dana).unwrap().selection, [format!("eco/{e}")]);
+        let mine = at(
+            &mut live,
+            Some(&dana),
+            Request::ViewSet {
+                item: None,
+                eco: Some("ECO-00001".into()),
+                tab: Some("ecos".into()),
+                list: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(mine["view"]["eco"], json!(e), "kept by ID");
         // Nothing of it in process.
         for r in [
             Request::SelectionGet { participant: None },

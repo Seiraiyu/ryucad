@@ -502,3 +502,187 @@ fn every_committed_feature_file_writes_back_byte_for_byte() {
     }
     assert!(seen > 0);
 }
+
+/// What `delete_blend --below 2mm` makes of each solid of the STEP file at
+/// `path`, imported into a project of its own under edit budget `budget`
+/// (the default when `None`): per solid with blends below 2 mm, its
+/// solid, faces before, and the outcome (`Ok((faces after, spent))`, or
+/// the refusal's code and reason), with the seconds the delete took; or
+/// the import's refusal. `named` gives the import's part and the delete's feature their IDs
+/// (else the import's own, and `defeature<k>`): the kernel's operation
+/// keys follow them, so a delete may build under one name and not another.
+#[allow(clippy::type_complexity)]
+fn defeature(
+    path: &Path,
+    budget: Option<u64>,
+    named: Option<(&str, &str)>,
+) -> Result<Vec<(String, usize, Result<(usize, u64), String>, f64)>, String> {
+    use ryucad::doc::id::Id;
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    if let Some(b) = budget {
+        s.set_edit_budget(b);
+    }
+    let mut import = json!({"path": path, "solid": true});
+    if let Some((part, _)) = named {
+        import["part"] = json!(part);
+    }
+    let v = call(&mut s, "import", import).map_err(|e| format!("{:?}", e.code))?;
+    let mut out = Vec::new();
+    for part in v["parts"].as_array().unwrap() {
+        if part["kind"] != "part" {
+            continue;
+        }
+        let pid = part["part"].as_str().unwrap().to_owned();
+        let p = Id::parse(&pid, "part").unwrap();
+        let bodies = call(&mut s, "inspect", json!({"part": pid})).unwrap()["bodies"].clone();
+        for (k, b) in bodies.as_array().into_iter().flatten().enumerate() {
+            let solid = b["solid"].as_str().unwrap().to_owned();
+            let listed = call(
+                &mut s,
+                "blends.get",
+                json!({"part": pid, "solid": solid, "below": "2 mm"}),
+            );
+            if listed.map_or(true, |l| l["blends"].as_array().is_none_or(Vec::is_empty)) {
+                continue;
+            }
+            let faces = |s: &mut Session, upto: &str| {
+                let r = s.rebuilt(&p).unwrap();
+                let (_, o) = r.features.iter().find(|(i, _)| i.as_str() == upto).unwrap();
+                o.as_ref().ok().map(|o| {
+                    o.solids()
+                        .iter()
+                        .find(|(i, _)| i.as_str() == solid)
+                        .map_or(0, |(_, b)| b.body.faces().count())
+                })
+            };
+            let before = b["counts"]["faces"].as_u64().unwrap_or(0) as usize;
+            let id = named.map_or_else(|| format!("defeature{k}"), |(_, f)| f.to_owned());
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": pid, "type": "delete_blend",
+                    "id": id, "target": solid, "below": "2 mm"}),
+            )
+            .unwrap();
+            let t = std::time::Instant::now();
+            let r = s.rebuilt(&p).unwrap();
+            let secs = t.elapsed().as_secs_f64();
+            let (_, o) = r.features.iter().find(|(i, _)| i.as_str() == id).unwrap();
+            let outcome = match o {
+                Ok(o) => {
+                    for (_, b) in o.solids() {
+                        assert!(ryukei::check::check(&b.body).is_empty(), "{path:?} {solid}");
+                    }
+                    let spent = match o {
+                        ryucad::rebuild::Output::Solids(m) => m
+                            .report
+                            .as_ref()
+                            .and_then(|r| r["spent"].as_u64())
+                            .unwrap_or(0),
+                        _ => 0,
+                    };
+                    Ok(spent)
+                }
+                Err(e) => Err(match e.details["reason"].as_str() {
+                    Some(r) => format!("{:?} {r}", e.code),
+                    None => format!("{:?} spent {}", e.code, e.details["spent"]),
+                }),
+            };
+            let outcome = outcome.map(|spent| (faces(&mut s, &id).unwrap_or(0), spent));
+            out.push((format!("{pid}/{solid}"), before, outcome, secs));
+        }
+    }
+    Ok(out)
+}
+
+/// #1251: CTC 02 with PMI's (#295) three blends below 2 mm, which ryukei
+/// 24.D deletes as one operation, delete under the default `edit.budget`
+/// (as the issue's repro names them: part `ctc02`, feature `flat`),
+/// 487 faces to 484, spending no more than `tweak::LARGEST_EDIT` (it set
+/// it: 30,297,917 units; under the `1 << 24` default of before it halted
+/// at 20,534,653). Under the part's default ID it refuses (#1255). Skipped
+/// (with a note) when the pinned corpus hasn't been fetched, unless
+/// `RYUCAD_REQUIRE_CORPUS` is set.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: a minute in a release build")]
+fn ctc_02_with_pmis_blends_delete_under_the_default_budget() {
+    let file = "NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_02_asme1_ap203.stp";
+    let path = fetched().join(file);
+    if !path.exists() {
+        assert!(
+            std::env::var_os("RYUCAD_REQUIRE_CORPUS").is_none(),
+            "{} is missing: run scripts/fetch-corpus.sh",
+            path.display()
+        );
+        eprintln!("skipped {file}: not fetched (scripts/fetch-corpus.sh)");
+        return;
+    }
+    let made = defeature(&path, None, Some(("ctc02", "flat"))).unwrap();
+    println!("{made:?}");
+    let [(solid, before, outcome, _)] = made.as_slice() else {
+        panic!("one solid with blends below 2 mm: {made:?}");
+    };
+    let (after, spent) = outcome.as_ref().unwrap_or_else(|e| panic!("{solid}: {e}"));
+    assert_eq!((*before, *after), (487, 484), "{solid}");
+    assert!(
+        *spent > 0 && *spent <= ryucad::tweak::LARGEST_EDIT,
+        "{solid}: spent {spent}, LARGEST_EDIT {}",
+        ryucad::tweak::LARGEST_EDIT
+    );
+}
+
+/// Each NIST file, committed (ryustep's `tests/corpus`) and pinned (after
+/// `scripts/fetch-corpus.sh`), each solid's `delete_blend --below 2mm`,
+/// under `RYUCAD_EDIT_BUDGET` units or the default: prints each outcome,
+/// its spent units and seconds, for measuring the default budget (#1251).
+/// Run by name:
+/// `cargo test -p ryucad --release --test corpus -- --ignored nist_blend_deletes --nocapture`.
+#[test]
+#[ignore = "an hour or more: run by name"]
+fn nist_blend_deletes_under_a_budget() {
+    let budget = std::env::var("RYUCAD_EDIT_BUDGET")
+        .ok()
+        .map(|b| b.parse::<u64>().unwrap());
+    let only = std::env::var("RYUCAD_PINNED").unwrap_or_default();
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryustep/tests/corpus");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&committed)
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .collect();
+    let pinned = fetched().join("NIST-PMI-STEP-Files");
+    for dir in [
+        pinned.clone(),
+        pinned.join("AP203 geometry only"),
+        pinned.join("AP203 with PMI"),
+    ] {
+        files.extend(
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some(e.ok()?.path())),
+        );
+    }
+    files.retain(|p| {
+        p.extension().is_some_and(|e| e == "stp") && p.to_string_lossy().contains(only.as_str())
+    });
+    files.sort();
+    println!("budget {budget:?}");
+    for f in files {
+        let made = match defeature(&f, budget, None) {
+            Ok(made) => made,
+            Err(e) => {
+                println!("{} not imported: {e}", f.display());
+                continue;
+            }
+        };
+        for (solid, before, outcome, secs) in made {
+            let what = match outcome {
+                Ok((after, spent)) => format!("built {before} -> {after} faces, spent {spent}"),
+                Err(e) => format!("refused {e}"),
+            };
+            println!("{} {solid}: {what}, {secs:.1} s", f.display());
+        }
+    }
+}

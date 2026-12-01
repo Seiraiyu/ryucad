@@ -386,6 +386,26 @@ pub fn difference(a: &Polygons, b: &Polygons) -> Polygons {
     )
 }
 
+/// Whether the figure `cover` stands for holds all of the figure
+/// `region` stands for (ryueda 8.C's reference planes): `Yes` when
+/// nothing of `region` lies outside `cover`; `No` when some of it lies
+/// outside by more than the two figures' error bounds (and the
+/// difference's own); `Uncertain` when what lies outside is thinner than
+/// that, where either answer may be the true one.
+pub fn covers(cover: &Polygons, region: &Polygons) -> Verdict {
+    let left = difference(region, cover);
+    if left.is_empty() {
+        return Verdict::Yes;
+    }
+    let slack = cover.bound + region.bound + left.bound + 2;
+    let core = shrink(&left, slack, &crate::fill::opts());
+    if core.is_empty() {
+        Verdict::Uncertain
+    } else {
+        Verdict::No
+    }
+}
+
 /// What lies in exactly one of `a` and `b`.
 pub fn xor(a: &Polygons, b: &Polygons) -> Polygons {
     boolean(
@@ -407,6 +427,35 @@ mod tests {
 
     fn sq(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Point> {
         vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)]
+    }
+
+    fn square_polygons(x: i64, y: i64, side: i64, bound: Nm) -> Polygons {
+        let r = Rings::new(vec![sq(x, y, x + side, y + side)], bound);
+        let mut p = simplify(&r, FillRule::NonZero);
+        p.bound = bound;
+        p
+    }
+
+    #[test]
+    fn a_square_inside_another_is_covered() {
+        let big = square_polygons(0, 0, 1_000_000, 0);
+        let small = square_polygons(100_000, 100_000, 200_000, 0);
+        assert_eq!(covers(&big, &small), Verdict::Yes);
+    }
+
+    #[test]
+    fn a_square_half_outside_is_not() {
+        let big = square_polygons(0, 0, 1_000_000, 0);
+        let half = square_polygons(900_000, 100_000, 200_000, 0);
+        assert_eq!(covers(&big, &half), Verdict::No);
+    }
+
+    #[test]
+    fn a_sliver_within_the_bounds_is_uncertain() {
+        // 5 nm out, with a cover bound of 10 nm: either may be true.
+        let big = square_polygons(0, 0, 1_000_000, 10);
+        let edge = square_polygons(800_000, 100_000, 200_005, 0);
+        assert_eq!(covers(&big, &edge), Verdict::Uncertain);
     }
 
     #[test]

@@ -233,30 +233,9 @@ fn node_text(p: &Project, block: &Id, v: Option<&Value>) -> String {
     let Some(v) = v else {
         return "—".into();
     };
-    let Ok(n) = serde_json::from_value::<Node>(v.clone()) else {
-        return v.to_string();
-    };
-    let b = p.conn.blocks.get(block);
-    match n {
-        Node::Nc => "nc".into(),
-        Node::Net(id) => b
-            .and_then(|b| b.nets.get(&id))
-            .and_then(|n| n.item.as_ref().ok())
-            .map_or_else(|| id.to_string(), |n| n.name.clone()),
-        Node::Rail(id) => format!(
-            "rail {}",
-            p.conn
-                .rails
-                .get(&id)
-                .and_then(|r| r.item.as_ref().ok())
-                .map_or_else(|| id.to_string(), |r| r.name.clone())
-        ),
-        Node::Port(id) => format!(
-            "port {}",
-            b.and_then(|b| b.block.item.as_ref().ok())
-                .and_then(|x| x.ports.get(&id))
-                .map_or_else(|| id.to_string(), |x| x.name.clone())
-        ),
+    match serde_json::from_value::<Node>(v.clone()) {
+        Ok(n) => crate::write::node_name(p, block, &n),
+        Err(_) => v.to_string(),
     }
 }
 

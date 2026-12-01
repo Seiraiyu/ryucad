@@ -14,6 +14,8 @@
 #   GH_TOKEN, GITHUB_TOKEN  a token for a private repository (else `gh auth token`)
 #   RYUCAD_DOWNLOAD_BASE    a directory laid out as <base>\latest and
 #                           <base>\download\<tag>\<asset>; used by tests
+#   RYUCAD_TEST_RUN_ERROR   a Windows error code the first run of the binary
+#                           fails with, as an antivirus' block does; used by tests
 #
 # Runs in the caller's session under `iex`, so it never calls `exit`.
 
@@ -73,7 +75,35 @@ function Install-Ryucad {
         if (Test-Path -LiteralPath $path) {
             $aside = "$path." + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.old'
             Move-Item -Force -LiteralPath $path -Destination $aside
+            return $aside
         }
+        return $null
+    }
+    # Whether a failed start of the binary was an antivirus' block:
+    # ERROR_VIRUS_INFECTED (225) or ERROR_VIRUS_DELETED (226) anywhere in
+    # the exception's chain, or Windows' message for them (#1157).
+    function Test-Blocked($record) {
+        $e = $record.Exception
+        while ($e) {
+            if ($e -is [ComponentModel.Win32Exception] -and @(225, 226) -contains $e.NativeErrorCode) { return $true }
+            $e = $e.InnerException
+        }
+        return "$($record.Exception.Message)" -match 'contains a virus|potentially unwanted software'
+    }
+    # What to say of a block: the error's code, what was undone, what to do.
+    function Get-BlockedMessage($record, $version, $restored) {
+        $code = 225
+        $e = $record.Exception
+        while ($e) {
+            if ($e -is [ComponentModel.Win32Exception]) { $code = $e.NativeErrorCode; break }
+            $e = $e.InnerException
+        }
+        return ("ryucad-install: an antivirus (Microsoft Defender, or another) blocked ryucad.exe " +
+            "as a threat (Windows error $code), so nothing was installed" +
+            $(if ($restored) { ' and the previous ryucad was put back' } else { '' }) + '. ' +
+            "ryucad $version's binary is unsigned, and such a detection is believed to be a false positive (#1157). " +
+            'See Windows Security, Virus & threat protection, Protection history, for the detection; ' +
+            'it can be reported at https://www.microsoft.com/wdsi/filesubmission. Once it is allowed, run this installer again.')
     }
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("ryucad-install-" + [Guid]::NewGuid())
@@ -144,7 +174,12 @@ function Install-Ryucad {
         $new = Join-Path $tmp "ryucad-$version-$target\ryucad.exe"
         # Its stderr is dropped, never an error record (Windows PowerShell
         # 5.1 throws on one under 'Stop').
-        try { $stopped = & $new daemon stop --all 2> $null | Out-String } catch { $stopped = '' }
+        try { $stopped = & $new daemon stop --all 2> $null | Out-String } catch {
+            # This is the new binary's very first run: an antivirus' block
+            # shows here, with nothing of the user's moved yet (#1197).
+            if (Test-Blocked $_) { throw (Get-BlockedMessage $_ $version $null) }
+            $stopped = ''
+        }
         # One that took the connection and never answered (#1042) is said too.
         if ($stopped -match '"answered":false') {
             Write-Host "ryucad-install: warning: a ryucad daemon didn't stop (not answering) and still runs the old version; end it in Task Manager, then run: ryucad daemon stop --all"
@@ -152,8 +187,24 @@ function Install-Ryucad {
             Write-Host "ryucad-install: warning: a ryucad daemon didn't stop and still runs the old version; close its window, or end it in Task Manager, then run: ryucad daemon stop --all"
         }
         Clear-OldCopy $exe
-        Move-Aside $exe
-        Copy-Item (Join-Path $tmp "ryucad-$version-$target\ryucad.exe") $exe
+        $previous = Move-Aside $exe
+        # The new binary's first run comes before anything else of the
+        # user's is touched (Git's config, the app, the registry, PATH), so an antivirus' block (#1157,
+        # #1197) is undone by removing it and putting the previous one back.
+        try {
+            Copy-Item (Join-Path $tmp "ryucad-$version-$target\ryucad.exe") $exe
+            if ($env:RYUCAD_TEST_RUN_ERROR) {
+                throw (New-Object ComponentModel.Win32Exception ([int]$env:RYUCAD_TEST_RUN_ERROR))
+            }
+            & $exe version | Out-Null
+        } catch {
+            if (-not (Test-Blocked $_)) { throw }
+            Remove-Item -Force -LiteralPath $exe -ErrorAction SilentlyContinue
+            if ($previous) { Move-Item -Force -LiteralPath $previous -Destination $exe -ErrorAction SilentlyContinue }
+            throw (Get-BlockedMessage $_ $version $previous)
+        }
+        # Moved copies go only once the new binary runs, so a blocked
+        # install can put the previous one back.
         Clear-OldCopy $exe
         # git diff reads ryucad's files through ryucad: its driver, in the
         # user's Git config.
@@ -178,7 +229,7 @@ function Install-Ryucad {
         } elseif (Test-Path $appSrc) {
             $app = Join-Path $bin 'ryucad-app.exe'
             Clear-OldCopy $app
-            Move-Aside $app
+            $null = Move-Aside $app
             Copy-Item $appSrc $app
             Clear-OldCopy $app
             foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryucad',

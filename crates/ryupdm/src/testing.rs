@@ -364,6 +364,63 @@ mod tests {
             keys(crate::history::part_files_for::<Toy>(&git, &c, "t/", &id("a")).unwrap()),
             ["properties/a.json", "things/a.json", "toy.json"]
         );
+        // Known bytes are taken where they are the commit's blob, and
+        // never otherwise: the answer is files_for's (#1220).
+        let all = crate::history::files_for::<Toy>(&git, &c, "t/").unwrap();
+        let mut known: BTreeMap<String, std::sync::Arc<[u8]>> = BTreeMap::new();
+        known.insert("things/a.json".into(), b"{}".as_slice().into());
+        known.insert("things/b.json".into(), b"{\"edited\":1}".as_slice().into());
+        known.insert("things/new.json".into(), b"{}".as_slice().into());
+        assert_eq!(
+            crate::history::files_for_known::<Toy>(&git, &c, "t/", &known).unwrap(),
+            all
+        );
+    }
+
+    /// Known bytes that are the commit's blob are really taken from
+    /// `known`: with that blob's loose object gone, files_for fails but
+    /// files_for_known still reads, while a changed file still comes
+    /// from Git (#1220).
+    #[test]
+    fn known_bytes_stand_in_for_a_missing_blob() {
+        use crate::history::tests::{commit, git, put, repo};
+        let d = repo();
+        let root = d.path();
+        let manifest = project(&[]);
+        for (rel, text) in [
+            (
+                "t/toy.json",
+                std::str::from_utf8(&manifest["toy.json"]).unwrap(),
+            ),
+            ("t/things/a.json", "{\"a\": 1}"),
+            ("t/things/b.json", "{\"b\": 1}"),
+        ] {
+            put(root, rel, text);
+        }
+        let c = commit(root, "toy");
+        let all = crate::history::files_for::<Toy>(&gix::open(root).unwrap(), &c, "t/").unwrap();
+        let blob = git(root, &["rev-parse", &format!("{c}:t/things/a.json")]);
+        let loose = root.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        // Git writes loose objects read-only, which Windows won't remove.
+        let mut perms = std::fs::metadata(&loose).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&loose, perms).unwrap();
+        std::fs::remove_file(&loose).unwrap();
+        let g = gix::open(root).unwrap();
+        assert!(
+            crate::history::files_for::<Toy>(&g, &c, "t/").is_err(),
+            "the blob is gone from Git"
+        );
+        let mut known: BTreeMap<String, std::sync::Arc<[u8]>> = BTreeMap::new();
+        known.insert("things/a.json".into(), b"{\"a\": 1}".as_slice().into());
+        known.insert("things/b.json".into(), b"{\"b\": 2}".as_slice().into());
+        let got = crate::history::files_for_known::<Toy>(&g, &c, "t/", &known).unwrap();
+        assert_eq!(got, all);
+        assert_eq!(got["things/b.json"], b"{\"b\": 1}");
+        // A changed file whose blob is gone is read from Git, and fails.
+        known.insert("things/a.json".into(), b"{\"a\": 2}".as_slice().into());
+        assert!(crate::history::files_for_known::<Toy>(&g, &c, "t/", &known).is_err());
     }
 
     #[test]

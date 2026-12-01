@@ -422,6 +422,13 @@ impl App {
         if let Some(t) = tab {
             shell::open(&SPEC, &mut self.tree, &t);
         }
+        // An ECO was opened: its tile comes forward, beside Item.
+        if self
+            .opened_mut()
+            .is_some_and(|w| std::mem::take(&mut w.eco_front))
+        {
+            shell::open(&SPEC, &mut self.tree, "eco");
+        }
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

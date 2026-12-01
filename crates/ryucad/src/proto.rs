@@ -2527,7 +2527,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
     },
-    /// Sets a project setting (in `ryucad.json`) or a user preference.
+    /// Sets a project setting (in `ryucad.json`), a user preference, or a
+    /// local one (this project's, in the user's config folder).
     #[serde(rename = "config.set")]
     ConfigSet {
         key: String,

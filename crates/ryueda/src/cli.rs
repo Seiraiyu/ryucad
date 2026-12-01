@@ -34,6 +34,15 @@ struct Cli {
     /// RYUEDA_PARTICIPANT); `agent` by default.
     #[arg(long = "as", global = true, value_name = "NAME")]
     as_name: Option<String>,
+    /// For a board write: judge and check it without writing it; the
+    /// answer is the write's, with `dry_run: true`, and nothing reaches
+    /// disk, undo or the activity log.
+    #[arg(long = "dry-run", global = true)]
+    dry_run: bool,
+    /// For a board write or `board drc`: counts of findings by code and
+    /// the first five added and removed, not every finding.
+    #[arg(long, global = true)]
+    brief: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -830,6 +839,7 @@ enum SymbolCmd {
         /// A JSON list of ops: {"op": "add", "pin": "1", "type": "passive",
         /// "at": ["0", "3.81 mm"], "side": "down"}, {"op": "add", "graphic":
         /// "rect", "start": [...], "end": [...]}, ...
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         /// The class of part it draws: resistor, capacitor, inductor,
@@ -846,6 +856,7 @@ enum SymbolCmd {
         /// A box's or op-amp's pins, as JSON: [{"number": "1", "name":
         /// "VDD", "type": "power_in"}, ...]; an op-amp's amplifier pins
         /// name their "unit" when there are several, its supplies none.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = pin_specs, default_value = "[]")]
         pins: PinSpecs,
         #[command(flatten)]
@@ -859,6 +870,7 @@ enum SymbolCmd {
         name: Option<String>,
         #[arg(long)]
         units: Option<u32>,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         /// The class of part it draws: resistor, capacitor, inductor,
@@ -910,6 +922,7 @@ enum FootprintCmd {
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         #[command(flatten)]
@@ -941,6 +954,7 @@ enum FootprintCmd {
         /// No flags.
         #[arg(long)]
         no_flags: bool,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         #[command(flatten)]
@@ -1032,6 +1046,7 @@ struct CompArgs {
     footprint: Vec<String>,
     /// The whole footprint list as JSON, with pin maps:
     /// [{"footprint": "sot23", "pins": {"1": ["3"]}}].
+    /// @FILE reads it from FILE, - from stdin.
     #[arg(long, conflicts_with = "footprint")]
     footprints: Option<String>,
 }
@@ -1046,12 +1061,16 @@ impl CompArgs {
             params.insert(k.clone(), Value::Null);
         }
         let footprints = match (&self.footprints, self.footprint.is_empty()) {
-            (Some(text), _) => Some(serde_json::from_str(text).map_err(|e| {
-                Error::new(
-                    Code::Usage,
-                    format!("--footprints isn't a list of {{footprint, pins}}: {e}"),
-                )
-            })?),
+            (Some(text), _) => {
+                let text = json_text(text)
+                    .map_err(|e| Error::new(Code::Usage, format!("--footprints: {e}")))?;
+                Some(serde_json::from_str(&text).map_err(|e| {
+                    Error::new(
+                        Code::Usage,
+                        format!("--footprints isn't a list of {{footprint, pins}}: {e}"),
+                    )
+                })?)
+            }
             (None, false) => Some(
                 self.footprint
                     .iter()
@@ -1163,6 +1182,7 @@ enum PdmCmd {
         /// text, integer, number, quantity (with "dim"), boolean, enum
         /// (with "values"); "required" (false) and "revising" (true) are
         /// optional.
+        /// NAME=@FILE and NAME=- read the JSON from FILE or stdin.
         #[arg(long = "property", value_name = "NAME=JSON", value_parser = declaration)]
         properties: Vec<(String, Value)>,
         /// Remove a custom property's declaration.
@@ -1170,6 +1190,7 @@ enum PdmCmd {
         remove: Vec<String>,
         /// Who must approve releases, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice","bob"],"parts":["*"]}]}'.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_object, conflicts_with = "no_approvals")]
         approvals: Option<Value>,
         /// Remove the approval rules.
@@ -1637,7 +1658,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke), lengths. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width), lengths; impedance_tolerance as 10% or ppm. length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -1712,6 +1733,7 @@ enum BoardCmd {
         /// The outline as JSON: {start: [x, y], edges: [{type: line, to: [x, y]} |
         /// {type: arc, mid: [x, y], to: [x, y]}]}; integers are nanometres, strings
         /// lengths ("10 mm", or "10" in the project's unit).
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         outline: Option<String>,
         /// Copper layers (the preset's by default): N of the preset's copper
@@ -1733,9 +1755,11 @@ enum BoardCmd {
         #[arg(long)]
         name: Option<String>,
         /// The outline as JSON, as `board create --outline` takes it.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         outline: Option<String>,
         /// A JSON list of contours; [] clears them.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         cutouts: Option<String>,
         /// Copper layers: N of the preset's copper with equal FR-4 between,
@@ -1745,6 +1769,7 @@ enum BoardCmd {
         /// The stackup as JSON: {layers: [{kind: copper, thickness_nm} | {kind:
         /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?}]}, top to
         /// bottom; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         stackup: Option<String>,
         #[command(flatten)]
@@ -1825,6 +1850,7 @@ enum BoardCmd {
         /// a field's at and rotation in the part's frame, turned and mirrored with it;
         /// integers are nanometres (a rotation millidegrees), strings lengths
         /// (a rotation degrees): "90", not 90.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -1920,10 +1946,196 @@ enum BoardCmd {
         #[command(flatten)]
         rev: Rev,
     },
-    /// Tracks: add, edit, delete.
+    /// Route a connection by intent (ryueda 8.A): legal or refused.
+    ///
+    /// The frame is the board's (x right, y up, millimetres unless a unit
+    /// is given). The route runs from --from to --to (or both ends of
+    /// --connection, from `board ratsnest`) on --layer, through each
+    /// --through waypoint, changing layer at each --via (X,Y, or near:REF
+    /// for the nearest legal place on the routing grid) onto its
+    /// --to-layer. Legs are an axis segment and a 45° one (--posture says
+    /// which first), or two axis segments (--corners 90), or straight
+    /// (--corners any); --corners arc rounds every corner with --radius
+    /// (three track widths by default). Width and via size come from the
+    /// rules unless given.
+    ///
+    /// --mode shove (the default) pushes other nets' unlocked tracks and
+    /// vias aside on the side they lie on (each written with the route
+    /// and answered in shoved), and goes round pads, drills, keepouts,
+    /// locked copper and the outline's edge; crossing a track is
+    /// route_crosses (change layer). --mode walkaround goes round
+    /// everything on the shorter side, and refuses with route_ambiguous
+    /// when both sides are as short (give a waypoint). --mode strict
+    /// refuses any obstacle. Pours are never
+    /// obstacles: they refill round the new copper. Whatever the router
+    /// builds is then judged by DRC itself, and refused (route_blocked,
+    /// with DRC's findings) if it would add an error. --dry-run answers
+    /// without writing. Waypoints from --through come before vias from
+    /// --via; when their order matters, give --ops with "steps":
+    /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
+    Route {
+        board: String,
+        /// The net: sda, s1/<net>, rail:gnd.
+        #[arg(long)]
+        net: Option<String>,
+        /// A pad (R1/1), a via (via/<id>), a track's end (track/<id>:end) or point (track/<id>@X,Y), or X,Y.
+        #[arg(long, allow_hyphen_values = true)]
+        from: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        to: Option<String>,
+        /// Both ends of an unrouted connection: ratsnest:<net>:<n>, the n-th (from 0) of `board ratsnest --net <net>`.
+        #[arg(long, conflicts_with_all = ["from", "to"])]
+        connection: Option<String>,
+        /// top, in1 … or bottom: where the route starts.
+        #[arg(long)]
+        layer: Option<String>,
+        /// A waypoint, X,Y; repeat for several.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        through: Vec<String>,
+        /// A via: X,Y or near:REF; repeat, each with its --to-layer.
+        #[arg(long, value_name = "AT")]
+        via: Vec<String>,
+        /// The layer each --via goes on to, in order.
+        #[arg(long = "to-layer", value_name = "L")]
+        to_layer: Vec<String>,
+        /// A length; the rules' width when left out.
+        #[arg(long)]
+        width: Option<String>,
+        /// 45 (the default), 90, arc or any.
+        #[arg(long)]
+        corners: Option<String>,
+        /// An arc corner's radius (a length).
+        #[arg(long)]
+        radius: Option<String>,
+        /// straight (the default: along the axis first) or diagonal.
+        #[arg(long)]
+        posture: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 ….
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
+        /// radius?, posture?, mode?, id?}; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Route a differential pair as one coupled path (ryueda 8.C).
+    ///
+    /// NET is either half of a pair the schematic declares (`net edit
+    /// --pair-with`). --from and --to are parts (C7) or pads of them
+    /// (U1/7): each half takes its pad on that part. The centreline runs
+    /// from the midpoint of the two pads at --from, through each --through
+    /// and --via, to the midpoint at --to, built and walked as `board
+    /// route` builds a route, as one track of the pair's whole width; each
+    /// half is offset from it by half the pitch, mitred at 45° corners so
+    /// the gap holds on every straight, or on concentric arcs with
+    /// --corners arc. Let the first leg run along the line of the pads so
+    /// the halves leave them side by side. A --via places two vias across
+    /// the pair at the rules' pair.via_pitch. Each pad joins its half by a
+    /// fan-out leg: the uncoupled length. Width and gap come from the
+    /// rules, solved from the nets' impedance target when they have one
+    /// (`board rules explain` says which). The half whose pad lies left of
+    /// the first leg takes the left; pads crossed at the far end are
+    /// pair_crossed (one half must change layer: route that with `board
+    /// route`). Skew, uncoupled length, gap and impedance aren't refusals:
+    /// they show in the answer's drc delta, and `board tune --pair --skew`
+    /// evens the halves.
+    Pair {
+        board: String,
+        /// Either half: usb_dp, s1/<net>.
+        net: String,
+        /// A part (C7) or a pad of it (U1/7).
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        /// top, in1 … or bottom: where the pair starts (top by default).
+        #[arg(long)]
+        layer: Option<String>,
+        /// A waypoint on the centreline, X,Y; repeat for several.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        through: Vec<String>,
+        /// A via pair at X,Y on the centreline; repeat, each with its --to-layer.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        via: Vec<String>,
+        /// The layer each --via goes on to, in order.
+        #[arg(long = "to-layer", value_name = "L")]
+        to_layer: Vec<String>,
+        /// 45 (the default), 90 or arc.
+        #[arg(long)]
+        corners: Option<String>,
+        /// The centreline's corner radius (a length).
+        #[arg(long)]
+        radius: Option<String>,
+        /// straight (the default: along the axis first) or diagonal.
+        #[arg(long)]
+        posture: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 ….
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Tune a net's length with meanders (ryueda 8.C).
+    ///
+    /// Replaces one straight segment of --track (--segment K, counted from
+    /// 0 along the track, else its longest) with trombones of --amplitude
+    /// and --spacing (the rules' tune.amplitude and tune.spacing, else
+    /// three and two track widths) on --side left, right or both (looking
+    /// along the track), fitted from the segment's start: whole meanders,
+    /// then the last one lower, to land on --target (a length) or --match
+    /// (the class's longest net, or a pair's other half) within a couple
+    /// of nanometres. Corners follow the track: arcs if it has arcs, else
+    /// 45°. Tuning never shoves: meanders that aren't legal where they'd
+    /// go are tune_no_room (with what fits), a target the segment can't
+    /// reach is tune_short, and tuning only adds length. --pair --skew
+    /// tunes a pair's shorter half, on the side away from its partner, to
+    /// its partner's length.
+    Tune {
+        board: String,
+        /// The net; with --pair, either half.
+        net: String,
+        #[arg(long)]
+        track: Option<String>,
+        #[arg(long)]
+        segment: Option<u64>,
+        /// A length.
+        #[arg(long, conflicts_with = "match_")]
+        target: Option<String>,
+        #[arg(long = "match")]
+        match_: bool,
+        #[arg(long)]
+        amplitude: Option<String>,
+        #[arg(long)]
+        spacing: Option<String>,
+        /// left (the default), right or both.
+        #[arg(long)]
+        side: Option<String>,
+        /// With --skew: tune the pair NET is a half of.
+        #[arg(long, requires = "skew")]
+        pair: bool,
+        #[arg(long, requires = "pair")]
+        skew: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Tracks: add, edit, delete, drag.
     #[command(subcommand)]
     Track(TrackCmd),
-    /// Vias: add, delete.
+    /// Vias: add, edit, move, delete.
     #[command(subcommand)]
     Via(ViaCmd),
     /// Unplated holes: add, delete.
@@ -1963,6 +2175,47 @@ enum BoardCmd {
     /// rectangles, arcs, circles, polygons, Béziers, text.
     #[command(subcommand)]
     Drawing(DrawingCmd),
+    /// Routed lengths (ryueda 8.C).
+    ///
+    /// Each net's longest pad-to-pad path along its tracks' centrelines,
+    /// plus via barrels between the layers they join (from the stackup);
+    /// per layer and through vias; every pad pair's path; and its class's
+    /// length rule with its source and how far it is from it. A net joined
+    /// only through a pour has no length (through_pour); an open one has
+    /// none either (see net_open). --net for one net, --class for a class
+    /// (with the class's longest), else every routed net.
+    Length {
+        board: String,
+        #[arg(long, conflicts_with = "class")]
+        net: Option<String>,
+        #[arg(long)]
+        class: Option<String>,
+    },
+    /// A net's impedance, layer by layer, or the calculator (ryueda 8.C).
+    ///
+    /// With --net: the net's target (the schematic's `impedance` intent),
+    /// each layer's line (microstrip on an outer layer, stripline on an
+    /// inner one, from the stackup), the width and gap solved from the
+    /// target with their sources, the impedance of each routed segment (a
+    /// pair's half where it runs coupled), and its impedance findings.
+    /// With --calc --layer L --width W [--gap G]: the line alone, for
+    /// choosing a class's numbers. Values are the uncoated, static,
+    /// lossless line's (solder mask isn't modelled), by closed-form models
+    /// cited in the answer with their ranges and accuracy (about 1 % to
+    /// 3 %).
+    Impedance {
+        board: String,
+        #[arg(long, conflicts_with = "calc")]
+        net: Option<String>,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long)]
+        calc: bool,
+        #[arg(long, requires = "calc")]
+        width: Option<String>,
+        #[arg(long, requires = "calc")]
+        gap: Option<String>,
+    },
     /// The exact distance between two items (R1/1, track/t1, via/v1,
     /// hole/h1, R1/1#hole, R1 by its courtyard, net:NAME) on each copper
     /// layer they share, with the clearance the rules ask of them.
@@ -2039,8 +2292,10 @@ enum TrackCmd {
         path: Vec<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{net, layer, width?, path: [[x, y] | "R1/1", ...], id?}]; integers
-        /// are nanometres, strings lengths.
+        /// JSON: [{net, layer, width?, path: [[x, y] | "R1/1", ...] | {start, edges:
+        /// [{type: line, to} | {type: arc, mid, to}]}, id?}]: a path with arcs is
+        /// an object; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2058,11 +2313,18 @@ enum TrackCmd {
         width: Option<String>,
         #[arg(long, num_args = 2.., value_name = "P")]
         path: Vec<String>,
-        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...]}, for
-        /// points with a negative coordinate; integers are nanometres, strings
-        /// lengths.
+        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
+        /// edges: [{type: line, to} | {type: arc, mid, to}]}}, for points with a
+        /// negative coordinate or arcs; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path"])]
         ops: Option<String>,
+        /// Lock it: a shove never moves it.
+        #[arg(long, conflicts_with = "unlock")]
+        lock: bool,
+        /// Unlock it.
+        #[arg(long)]
+        unlock: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2071,6 +2333,39 @@ enum TrackCmd {
         board: String,
         #[arg(required = true)]
         tracks: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Move one segment of a track across itself (ryueda 8.B).
+    ///
+    /// Segment --segment K (from 0) moves by --by DX,DY, or so its line
+    /// passes --to X,Y; the part along the segment is dropped. Its
+    /// neighbours rejoin at 45°, and the track's ends stay where they
+    /// are. Other nets' unlocked copper in the way is shoved aside on
+    /// the side it lies on (--mode shove, the default; answered in
+    /// shoved), or refuses (--mode walkaround or strict). A locked track
+    /// is refused (unlock it first). Legal by DRC or refused; --dry-run
+    /// answers without writing.
+    Drag {
+        board: String,
+        track: String,
+        /// Which segment, from 0 (the first by default).
+        #[arg(long)]
+        segment: Option<u64>,
+        /// DX,DY: how far to move it (lengths).
+        #[arg(
+            long,
+            value_name = "DX,DY",
+            allow_hyphen_values = true,
+            conflicts_with = "to"
+        )]
+        by: Option<String>,
+        /// X,Y: a point its line passes through afterwards.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        to: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2100,8 +2395,42 @@ enum ViaCmd {
         id: Option<String>,
         /// JSON: [{net, at, drill?, diameter?, from?, to?, id?}]; integers are
         /// nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id"])]
         ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Move a via to --to X,Y (ryueda 8.B).
+    ///
+    /// Each track ending on it follows, its last leg built again (an
+    /// axis segment and a 45° one); other nets' unlocked copper in the
+    /// way is shoved aside (--mode shove, the default; answered in
+    /// shoved), or refuses (--mode walkaround or strict). A locked via,
+    /// or one a locked track ends on, is refused. Legal by DRC or
+    /// refused; --dry-run answers without writing.
+    Move {
+        board: String,
+        via: String,
+        /// X,Y: where it goes (lengths).
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        to: String,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Lock a via against shoves (--lock), or unlock it (--unlock).
+    Edit {
+        board: String,
+        via: String,
+        /// Lock it: a shove never moves it.
+        #[arg(long, conflicts_with = "unlock", required_unless_present = "unlock")]
+        lock: bool,
+        /// Unlock it.
+        #[arg(long)]
+        unlock: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2127,6 +2456,7 @@ enum HoleCmd {
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2179,6 +2509,7 @@ enum DrawingCmd {
         /// JSON: [{layer, type: line|rect|arc|circle|polygon|bezier|text, …,
         /// id?}] as a footprint's graphics; integers are nanometres, strings
         /// lengths; a text's rotation in degrees as "rotation".
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         ops: String,
         #[command(flatten)]
@@ -2188,6 +2519,7 @@ enum DrawingCmd {
     Edit {
         board: String,
         drawing: String,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS")]
         ops: String,
         #[command(flatten)]
@@ -2213,6 +2545,7 @@ enum KeepoutCmd {
     Add {
         board: String,
         /// JSON: {start: [x, y], edges: [{type: line, to} | {type: arc, mid, to}]}.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "rect")]
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
@@ -2224,6 +2557,7 @@ enum KeepoutCmd {
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..], id?}].
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["contour", "rect", "layers", "keeps", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2233,6 +2567,8 @@ enum KeepoutCmd {
     Edit {
         board: String,
         keepout: String,
+        /// The keepout's contour as JSON, as `keepout add --contour` takes it.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "rect")]
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
@@ -2275,6 +2611,7 @@ enum PourCmd {
         )]
         rect: Option<String>,
         /// JSON: {start: [x, y], edges: [{type: line, to} | {type: arc, mid, to}]}.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", group = "boundary")]
         contour: Option<String>,
         /// Higher pours fill first; a lower one clears them.
@@ -2300,6 +2637,7 @@ enum PourCmd {
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{net, layer, whole | rect | contour, priority?, clearance?, …, id?}].
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "whole", "rect", "contour", "id"])]
         ops: Option<String>,
         #[command(flatten)]
@@ -2321,8 +2659,12 @@ enum PourCmd {
             group = "boundary"
         )]
         rect: Option<String>,
+        /// The pour's contour as JSON, as `pour add --contour` takes it.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", group = "boundary")]
         contour: Option<String>,
+        /// A JSON list of the pour's cutouts; [] clears them.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         cutouts: Option<String>,
         /// Higher pours fill first; a lower one clears them.
@@ -2414,6 +2756,15 @@ fn point_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     }
 }
 
+/// `--lock` and `--unlock` as the request's `lock`.
+fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
+    match (lock, unlock) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
 /// What changes from a track edit's `--ops`: its net, layer, width (a
 /// length, as a string) and path (points as `track add --ops` takes them:
 /// strings are lengths, bare integers nanometres).
@@ -2421,7 +2772,7 @@ type TrackEdit = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<Vec<serde_json::Value>>,
+    Option<serde_json::Value>,
 );
 
 fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
@@ -2444,8 +2795,8 @@ fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
     };
     let path = match o.get("path") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Array(l)) => Some(l.clone()),
-        Some(_) => return Err(bad("path is a list of points")),
+        Some(v @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => Some(v.clone()),
+        Some(_) => return Err(bad("path is a list of points or a {start, edges} path")),
     };
     Ok((text("net")?, text("layer")?, text("width")?, path))
 }
@@ -2454,11 +2805,70 @@ fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
     list.iter().map(|p| point_arg("--path", p)).collect()
 }
 
-/// JSON given on the command line, or `invalid_param` naming the flag.
+/// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
+/// or `invalid_param` naming the flag.
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
-    serde_json::from_str(text).map_err(|e| {
+    let text = json_text(text)
+        .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
+    serde_json::from_str(&text).map_err(|e| {
         Error::new(Code::InvalidParam, format!("{flag} isn't JSON: {e}")).with("flag", flag)
     })
+}
+
+/// Whether a flag of this command has read stdin (`-`): only one may.
+static STDIN_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A JSON-valued flag's text (#1196): `@FILE` reads FILE, relative to
+/// where ryueda runs (as ryucad's `--marks`); `-` reads stdin, for one
+/// flag a command; anything else is the text itself. So no shell's
+/// quoting matters: Windows PowerShell 5.1 drops a value's inner quotes
+/// and splits it at its spaces.
+fn json_text(given: &str) -> std::result::Result<String, String> {
+    let bytes = if given == "-" {
+        if STDIN_READ.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err("only one flag of a command can read stdin (-)".to_owned());
+        }
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut b)
+            .map_err(|e| format!("stdin: {e}"))?;
+        b
+    } else if let Some(path) = given.strip_prefix('@') {
+        std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
+    } else {
+        return Ok(given.to_owned());
+    };
+    decode(&bytes)
+}
+
+/// A file's or stdin's text: UTF-8, its byte order mark dropped, or
+/// UTF-16 with its byte order mark (Windows PowerShell 5.1's `>` and
+/// `Out-File` write UTF-16LE).
+fn decode(b: &[u8]) -> std::result::Result<String, String> {
+    fn utf16(b: &[u8], le: bool) -> std::result::Result<String, String> {
+        let (pairs, rest) = b.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err("UTF-16 text with an odd number of bytes".to_owned());
+        }
+        let units = pairs.iter().map(|&c| {
+            if le {
+                u16::from_le_bytes(c)
+            } else {
+                u16::from_be_bytes(c)
+            }
+        });
+        char::decode_utf16(units)
+            .collect::<std::result::Result<String, _>>()
+            .map_err(|e| format!("not UTF-16: {e}"))
+    }
+    match b {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => {
+            String::from_utf8(rest.to_vec()).map_err(|e| format!("not UTF-8: {e}"))
+        }
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        _ => String::from_utf8(b.to_vec())
+            .map_err(|e| format!("not UTF-8, nor UTF-16 with a byte order mark: {e}")),
+    }
 }
 
 /// `A,B` split once at the comma.
@@ -2727,6 +3137,8 @@ enum StandardsCmd {
     /// '{"shapes": "iec"}', '{"classes": {"ic": {"max_pins_per_unit": 100}}}';
     /// null puts a field back.
     Set {
+        /// The merge patch, as JSON.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(value_parser = json_value)]
         patch: Value,
         #[command(flatten)]
@@ -3029,6 +3441,7 @@ enum MergeCmd {
         #[arg(long, group = "how")]
         theirs: bool,
         /// A JSON value to put in place (text that isn't JSON is a string).
+        /// @FILE reads it from FILE, - from stdin (a string starting with @ is written as JSON, '"@x"').
         #[arg(long, group = "how", value_name = "JSON")]
         value: Option<String>,
         /// A planned repair's ID.
@@ -3066,14 +3479,14 @@ enum DaemonCmd {
 }
 
 fn json_value(s: &str) -> std::result::Result<Value, String> {
-    serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))
+    serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
 }
 
 #[derive(Clone)]
 struct PinSpecs(Vec<ryueda::template::PinSpec>);
 
 fn pin_specs(s: &str) -> std::result::Result<PinSpecs, String> {
-    serde_json::from_str(s)
+    serde_json::from_str(&json_text(s)?)
         .map(PinSpecs)
         .map_err(|e| format!("not a list of pins: {e}"))
 }
@@ -3083,22 +3496,22 @@ fn pin_specs(s: &str) -> std::result::Result<PinSpecs, String> {
 struct Ops(Vec<Value>);
 
 fn ops(s: &str) -> core::result::Result<Ops, String> {
-    match serde_json::from_str::<Value>(s) {
+    match serde_json::from_str::<Value>(&json_text(s)?) {
         Ok(Value::Array(list)) => Ok(Ops(list)),
         Ok(_) => Err("ops are a JSON list".into()),
         Err(e) => Err(format!("ops aren't JSON: {e}")),
     }
 }
 
-/// `NAME=JSON`, the JSON parsed.
+/// `NAME=JSON`, the JSON parsed; `NAME=@FILE` and `NAME=-` read it.
 fn declaration(s: &str) -> core::result::Result<(String, Value), String> {
     let (k, v) = pair(s)?;
-    let v = serde_json::from_str(&v).map_err(|e| format!("not JSON: {e}"))?;
+    let v = serde_json::from_str(&json_text(&v)?).map_err(|e| format!("not JSON: {e}"))?;
     Ok((k, v))
 }
 
 fn json_object(s: &str) -> core::result::Result<Value, String> {
-    match serde_json::from_str::<Value>(s) {
+    match serde_json::from_str::<Value>(&json_text(s)?) {
         Ok(v @ Value::Object(_)) => Ok(v),
         _ => Err("expected a JSON object".to_owned()),
     }
@@ -4423,17 +4836,17 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Design(DesignCmd::List) => Request::DesignList {},
         Command::Preset(PresetCmd::List) => Request::PresetList {},
         Command::Preset(PresetCmd::Show { name }) => Request::PresetShow { name: name.clone() },
-        Command::Preset(PresetCmd::Create { name, from, expect }) => Request::PresetCreate {
+        Command::Preset(PresetCmd::Create { name, from, expect }) => Request::PresetCreate { dry_run: false, brief: false,
             name: name.clone(),
             from: from.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Preset(PresetCmd::Edit { name, set, expect }) => Request::PresetEdit {
+        Command::Preset(PresetCmd::Edit { name, set, expect }) => Request::PresetEdit { dry_run: false, brief: false,
             name: name.clone(),
             set: set.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Preset(PresetCmd::Delete { name, expect }) => Request::PresetDelete {
+        Command::Preset(PresetCmd::Delete { name, expect }) => Request::PresetDelete { dry_run: false, brief: false,
             name: name.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -4446,7 +4859,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             preset,
             id,
             expect,
-        }) => Request::BoardCreate {
+        }) => Request::BoardCreate { dry_run: false, brief: false,
             name: name.clone(),
             design: design.clone(),
             rect: rect.as_deref().map(|r| pair_arg("--rect", r)).transpose()?,
@@ -4467,7 +4880,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers,
             stackup,
             expect,
-        }) => Request::BoardEdit {
+        }) => Request::BoardEdit { dry_run: false, brief: false,
             board: board.clone(),
             name: name.clone(),
             outline: outline
@@ -4485,7 +4898,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Delete { board, expect }) => Request::BoardDelete {
+        Command::Board(BoardCmd::Delete { board, expect }) => Request::BoardDelete { dry_run: false, brief: false,
             board: board.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -4508,7 +4921,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_show,
             ops,
             expect,
-        }) => Request::BoardPlace {
+        }) => Request::BoardPlace { dry_run: false, brief: false,
             board: board.clone(),
             r#ref: r#ref.clone(),
             at: at.as_deref().map(|a| pair_arg("--at", a)).transpose()?,
@@ -4572,7 +4985,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             r#ref,
             expect,
-        }) => Request::BoardUnplace {
+        }) => Request::BoardUnplace { dry_run: false, brief: false,
             board: board.clone(),
             r#ref: r#ref.clone(),
             expected_revision: expect.expect.clone(),
@@ -4595,7 +5008,84 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: *vias,
             rev: rev.rev.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
+        Command::Board(BoardCmd::Route {
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, ops, expect,
+        }) => {
+            let ask = match ops {
+                Some(o) => json_arg("--ops", o)?,
+                None => {
+                    if via.len() != to_layer.len() {
+                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
+                    }
+                    let mut steps: Vec<serde_json::Value> = through
+                        .iter()
+                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
+                        .collect::<Result<_>>()?;
+                    for (v, l) in via.iter().zip(to_layer) {
+                        let at = if v.starts_with("near:") { serde_json::json!(v) } else { point_arg("--via", v)? };
+                        steps.push(serde_json::json!({"via": at, "to_layer": l}));
+                    }
+                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+                    let end = |x: &Option<String>| -> Result<serde_json::Value> {
+                        match x {
+                            Some(t) => point_arg("--from", t),
+                            None => Ok(serde_json::Value::Null),
+                        }
+                    };
+                    serde_json::json!({
+                        "net": opt(net), "from": end(from)?, "to": end(to)?, "connection": opt(connection),
+                        "layer": opt(layer), "steps": steps, "width": opt(width), "corners": opt(corners),
+                        "radius": opt(radius), "posture": opt(posture), "mode": opt(mode), "id": opt(id),
+                    })
+                }
+            };
+            Request::BoardRoute { dry_run: false, brief: false,
+                board: board.clone(),
+                ask,
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Tune {
+            board, net, track, segment, target, match_, amplitude, spacing, side, pair, skew, expect,
+        }) => Request::BoardTune {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({
+                "net": net, "track": track, "segment": segment, "target": target,
+                "match": match_, "amplitude": amplitude, "spacing": spacing, "side": side,
+                "pair": pair, "skew": skew,
+            }),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Pair {
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect,
+        }) => {
+            let mut ask = match ops {
+                Some(o) => json_arg("--ops", o)?,
+                None => {
+                    if via.len() != to_layer.len() {
+                        return Err(Error::new(Code::Usage, "give one --to-layer for each --via").with("flag", "--to-layer"));
+                    }
+                    let mut steps: Vec<serde_json::Value> = through
+                        .iter()
+                        .map(|t| point_arg("--through", t).map(|p| serde_json::json!({"through": p})))
+                        .collect::<Result<_>>()?;
+                    for (v, l) in via.iter().zip(to_layer) {
+                        steps.push(serde_json::json!({"via": point_arg("--via", v)?, "to_layer": l}));
+                    }
+                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+                    serde_json::json!({
+                        "from": opt(from), "to": opt(to), "layer": opt(layer), "steps": steps,
+                        "corners": opt(corners), "radius": opt(radius), "posture": opt(posture),
+                        "mode": opt(mode), "id": opt(id),
+                    })
+                }
+            };
+            ask["net"] = serde_json::json!(net);
+            Request::BoardPair { dry_run: false, brief: false, board: board.clone(), ask, expected_revision: expect.expect.clone() }
+        }
+        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -4605,35 +5095,53 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, expect })) => match ops {
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
             Some(o) => {
                 let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
-                Request::BoardTrackEdit {
+                Request::BoardTrackEdit { dry_run: false, brief: false,
                     board: board.clone(),
                     track: track.clone(),
                     net,
                     layer,
                     width,
                     path,
+                    lock: lock_arg(*lock, *unlock),
                     expected_revision: expect.expect.clone(),
                 }
             }
-            None => Request::BoardTrackEdit {
+            None => Request::BoardTrackEdit { dry_run: false, brief: false,
                 board: board.clone(),
                 track: track.clone(),
                 net: net.clone(),
                 layer: layer.clone(),
                 width: width.clone(),
-                path: if path.is_empty() { None } else { Some(path_arg(path)?) },
+                path: if path.is_empty() { None } else { Some(serde_json::Value::Array(path_arg(path)?)) },
+                lock: lock_arg(*lock, *unlock),
                 expected_revision: expect.expect.clone(),
             },
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Delete { board, tracks, expect })) => Request::BoardTrackDelete {
+        Command::Board(BoardCmd::Track(TrackCmd::Drag { board, track, segment, by, to, mode, expect })) => Request::BoardTrackDrag { dry_run: false, brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({
+                "track": track,
+                "segment": segment,
+                "by": by.as_deref().map(|b| point_arg("--by", b)).transpose()?,
+                "to": to.as_deref().map(|t| point_arg("--to", t)).transpose()?,
+                "mode": mode,
+            }),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Via(ViaCmd::Move { board, via, to, mode, expect })) => Request::BoardViaMove { dry_run: false, brief: false,
+            board: board.clone(),
+            ask: serde_json::json!({"via": via, "to": point_arg("--to", to)?, "mode": mode}),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Track(TrackCmd::Delete { board, tracks, expect })) => Request::BoardTrackDelete { dry_run: false, brief: false,
             board: board.clone(),
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, ops, expect })) => Request::BoardViaAdd {
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, ops, expect })) => Request::BoardViaAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
@@ -4645,12 +5153,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Delete { board, vias, expect })) => Request::BoardViaDelete {
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, expect })) => Request::BoardViaEdit { dry_run: false, brief: false,
+            board: board.clone(),
+            via: via.clone(),
+            lock: lock_arg(*lock, *unlock),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Via(ViaCmd::Delete { board, vias, expect })) => Request::BoardViaDelete { dry_run: false, brief: false,
             board: board.clone(),
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd {
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false,
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
@@ -4658,12 +5172,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Delete { board, holes, expect })) => Request::BoardHoleDelete {
+        Command::Board(BoardCmd::Hole(HoleCmd::Delete { board, holes, expect })) => Request::BoardHoleDelete { dry_run: false, brief: false,
             board: board.clone(),
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Drc { board, codes, rev }) => Request::BoardDrc {
+            brief: false,
             board: board.clone(),
             codes: codes.clone(),
             rev: rev.rev.clone(),
@@ -4711,6 +5226,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             net: net.clone(),
             reference: reference.clone(),
         },
+        Command::Board(BoardCmd::Length { board, net, class }) => Request::BoardLength {
+            board: board.clone(),
+            net: net.clone(),
+            class: class.clone(),
+        },
+        Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
+            board: board.clone(),
+            ask: serde_json::json!({"net": net, "layer": layer, "calc": calc, "width": width, "gap": gap}),
+        },
         Command::Board(BoardCmd::Measure { board, a, b, layer }) => Request::BoardMeasure {
             board: board.clone(),
             a: a.clone(),
@@ -4727,7 +5251,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rotation,
             id,
             expect,
-        })) => Request::BoardTextAdd {
+        })) => Request::BoardTextAdd { dry_run: false, brief: false,
             board: board.clone(),
             layer: layer.clone(),
             at: pair_arg("--at", at)?,
@@ -4739,7 +5263,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Drawing(DrawingCmd::Add { board, ops, expect })) => {
-            Request::BoardDrawingAdd {
+            Request::BoardDrawingAdd { dry_run: false, brief: false,
                 board: board.clone(),
                 ops: json_arg("--ops", ops)?,
                 expected_revision: expect.expect.clone(),
@@ -4750,7 +5274,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             drawing,
             ops,
             expect,
-        })) => Request::BoardDrawingEdit {
+        })) => Request::BoardDrawingEdit { dry_run: false, brief: false,
             board: board.clone(),
             drawing: drawing.clone(),
             ops: json_arg("--ops", ops)?,
@@ -4760,7 +5284,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             drawings,
             expect,
-        })) => Request::BoardDrawingDelete {
+        })) => Request::BoardDrawingDelete { dry_run: false, brief: false,
             board: board.clone(),
             drawings: drawings.clone(),
             expected_revision: expect.expect.clone(),
@@ -4774,7 +5298,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             ops,
             expect,
-        })) => Request::BoardKeepoutAdd {
+        })) => Request::BoardKeepoutAdd { dry_run: false, brief: false,
             board: board.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
@@ -4792,7 +5316,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layers,
             keeps,
             expect,
-        })) => Request::BoardKeepoutEdit {
+        })) => Request::BoardKeepoutEdit { dry_run: false, brief: false,
             board: board.clone(),
             keepout: keepout.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
@@ -4805,7 +5329,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             keepouts,
             expect,
-        })) => Request::BoardKeepoutDelete {
+        })) => Request::BoardKeepoutDelete { dry_run: false, brief: false,
             board: board.clone(),
             keepouts: keepouts.clone(),
             expected_revision: expect.expect.clone(),
@@ -4827,7 +5351,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id,
             ops,
             expect,
-        })) => Request::BoardPourAdd {
+        })) => Request::BoardPourAdd { dry_run: false, brief: false,
             board: board.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -4861,7 +5385,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thermal_spoke,
             islands,
             expect,
-        })) => Request::BoardPourEdit {
+        })) => Request::BoardPourEdit { dry_run: false, brief: false,
             board: board.clone(),
             pour: pour.clone(),
             layer: layer.clone(),
@@ -4882,7 +5406,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             pours,
             expect,
-        })) => Request::BoardPourDelete {
+        })) => Request::BoardPourDelete { dry_run: false, brief: false,
             board: board.clone(),
             pours: pours.clone(),
             expected_revision: expect.expect.clone(),
@@ -4897,7 +5421,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rotate,
             about,
             expect,
-        })) => Request::BoardGroupMove {
+        })) => Request::BoardGroupMove { dry_run: false, brief: false,
             board: board.clone(),
             group: group.clone(),
             by: by.as_deref().map(|a| pair_arg("--by", a)).transpose()?,
@@ -4909,7 +5433,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             group,
             expect,
-        })) => Request::BoardGroupFlip {
+        })) => Request::BoardGroupFlip { dry_run: false, brief: false,
             board: board.clone(),
             group: group.clone(),
             expected_revision: expect.expect.clone(),
@@ -4920,7 +5444,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reason,
             remove,
             expect,
-        }) => Request::BoardWaive {
+        }) => Request::BoardWaive { dry_run: false, brief: false,
             board: board.clone(),
             finding: finding.clone(),
             reason: reason.clone(),
@@ -4938,7 +5462,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class,
             set,
             expect,
-        })) => Request::BoardRulesSet {
+        })) => Request::BoardRulesSet { dry_run: false, brief: false,
             board: board.clone(),
             class: class.clone(),
             set: set.clone(),
@@ -4949,7 +5473,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class,
             keys,
             expect,
-        })) => Request::BoardRulesUnset {
+        })) => Request::BoardRulesUnset { dry_run: false, brief: false,
             board: board.clone(),
             class: class.clone(),
             keys: keys.clone(),
@@ -4986,9 +5510,23 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 (_, _, Some(_)) => "value",
                 _ => "repair",
             };
-            let value = value
-                .as_ref()
-                .map(|v| serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.clone())));
+            let value = match value.as_deref() {
+                None => None,
+                Some(v) => {
+                    let read = v == "-" || v.starts_with('@');
+                    let t = json_text(v).map_err(|e| {
+                        Error::new(Code::InvalidParam, format!("--value: {e}"))
+                            .with("flag", "--value")
+                    })?;
+                    // A file's last line ending isn't part of a string value.
+                    let t = if read {
+                        t.trim_end_matches(['\r', '\n']).to_owned()
+                    } else {
+                        t
+                    };
+                    Some(serde_json::from_str(&t).unwrap_or(Value::String(t)))
+                }
+            };
             let scope = ryueda::validate::scope(&conflicts[0]);
             Request::MergeResolve {
                 resolutions: conflicts
@@ -5156,6 +5694,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         }
         cmd => {
             let mut req = request(cmd, &here)?.expect("every other command is a request");
+            req.set_preview(cli.dry_run, cli.brief)?;
             if let Request::RequestCancel { name, .. } = &mut req {
                 *name = participant(cli);
             }
@@ -5656,6 +6195,93 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// #1196: a file's text is UTF-8 (its byte order mark dropped) or
+    /// UTF-16 with its byte order mark, as Windows PowerShell 5.1's `>`
+    /// writes it; anything else is refused.
+    #[test]
+    fn a_json_flags_file_is_utf8_or_utf16_with_a_bom() {
+        let text = r#"{"name": "Main board"}"#;
+        assert_eq!(decode(text.as_bytes()).unwrap(), text);
+        let mut bom8 = vec![0xEF, 0xBB, 0xBF];
+        bom8.extend(text.as_bytes());
+        assert_eq!(decode(&bom8).unwrap(), text);
+        let mut le = vec![0xFF, 0xFE];
+        let mut be = vec![0xFE, 0xFF];
+        for u in text.encode_utf16() {
+            le.extend(u.to_le_bytes());
+            be.extend(u.to_be_bytes());
+        }
+        assert_eq!(decode(&le).unwrap(), text);
+        assert_eq!(decode(&be).unwrap(), text);
+        assert!(decode(&[0xFF, 0xFE, 0x41]).unwrap_err().contains("odd"));
+        assert!(decode(&[0xC3, 0x28]).unwrap_err().contains("UTF-8"));
+    }
+
+    /// #1196: `@FILE` reads FILE, other text is itself; a missing file is
+    /// refused with its path.
+    #[test]
+    fn a_json_flags_text_is_itself_or_a_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ops.json");
+        std::fs::write(&f, "[{\"op\": \"add\"}]\n").unwrap();
+        assert_eq!(json_text("[1, 2]").unwrap(), "[1, 2]");
+        assert_eq!(
+            json_text(&format!("@{}", f.display())).unwrap(),
+            "[{\"op\": \"add\"}]\n"
+        );
+        let missing = dir.path().join("nope.json");
+        let e = json_text(&format!("@{}", missing.display())).unwrap_err();
+        assert!(e.contains("nope.json"), "{e}");
+    }
+
+    /// #1196: every JSON-valued flag's help names `@FILE` and `-`.
+    #[test]
+    fn every_json_flags_help_names_a_file_and_stdin() {
+        const LONGS: [&str; 8] = [
+            "ops",
+            "pins",
+            "footprints",
+            "outline",
+            "cutouts",
+            "stackup",
+            "contour",
+            "approvals",
+        ];
+        fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
+            for a in c.get_arguments() {
+                let id = a.get_id().as_str();
+                // `import kicad --footprints` is a folder, not JSON.
+                let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
+                    && !path.ends_with(" import kicad"))
+                    || (path.ends_with(" pdm configure") && id == "properties")
+                    || (path.ends_with(" standards set") && id == "patch")
+                    || (path.ends_with(" merge resolve") && id == "value");
+                if json {
+                    *seen += 1;
+                    let help = a.get_help().map(ToString::to_string).unwrap_or_default();
+                    if !(help.contains("@FILE") && help.contains("stdin")) {
+                        bad.push(format!("{path} {id}"));
+                    }
+                }
+            }
+            for s in c.get_subcommands() {
+                walk(s, &format!("{path} {}", s.get_name()), bad, seen);
+            }
+        }
+        let (bad, seen) = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let (mut bad, mut seen) = (Vec::new(), 0);
+                walk(&Cli::command(), "ryueda", &mut bad, &mut seen);
+                (bad, seen)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(seen >= 20, "only {seen} JSON flags found");
         assert!(bad.is_empty(), "{bad:#?}");
     }
 }

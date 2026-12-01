@@ -355,7 +355,7 @@ pub fn show(
     day: &crate::day::Day,
     within: &[String],
 ) -> Result<Value> {
-    let (cat, at) = crate::bom::at_rev(session, rev)?;
+    let (cat, at) = crate::bom::at_rev(session, rev, Some(item))?;
     let id = cat.find(item)?;
     if let Some(k) = regulation
         && !cat.manifest.compliance.regulations.contains_key(k)
@@ -560,7 +560,7 @@ pub fn diff_of(
             if sa == sb {
                 continue;
             }
-            let through: Vec<String> = rb
+            let changed: Vec<crate::rollup::Key> = rb
                 .children_of(&(b.manifest.project.clone(), (*id).clone()))
                 .map(|kids| {
                     kids.iter()
@@ -568,7 +568,7 @@ pub fn diff_of(
                             Child::Item(ck) => {
                                 let was = ia.and_then(|i| ra.of_key(ck).map(|v| v[i].effective));
                                 let now = ib.and_then(|i| rb.of_key(ck).map(|v| v[i].effective));
-                                (was != now).then(|| ck.1.to_string())
+                                (was != now).then(|| ck.clone())
                             }
                             Child::Unknown(_) => None,
                         })
@@ -576,6 +576,18 @@ pub fn diff_of(
                         .collect()
                 })
                 .unwrap_or_default();
+            let through: Vec<String> = changed.iter().map(|ck| ck.1.to_string()).collect();
+            // Each with its number where this catalogue holds it (design
+            // 1028, The service: the PR summary names children by number).
+            let via: Vec<Value> = changed
+                .iter()
+                .map(|ck| {
+                    let number = (ck.0 == b.manifest.project)
+                        .then(|| b.items.get(&ck.1).map(|i| i.number.clone()))
+                        .flatten();
+                    json!({"item": ck.1, "number": number})
+                })
+                .collect();
             let number = b
                 .items
                 .get(*id)
@@ -583,7 +595,7 @@ pub fn diff_of(
                 .map(|i| i.number.clone());
             rows.push((k.clone(), sb, (*id).clone(), json!({
                 "item": id, "number": number, "regulation": k,
-                "from": sa.map(Status::as_str), "to": sb.map(Status::as_str), "through": through,
+                "from": sa.map(Status::as_str), "to": sb.map(Status::as_str), "through": through, "via": via,
             })));
         }
     }
@@ -607,8 +619,8 @@ pub fn diff(
     regulation: Option<&str>,
     within: &[String],
 ) -> Result<Value> {
-    let (a, at_a) = crate::bom::at_rev(session, Some(from.unwrap_or("HEAD")))?;
-    let (b, at_b) = crate::bom::at_rev(session, to)?;
+    let (a, at_a) = crate::bom::at_rev(session, Some(from.unwrap_or("HEAD")), None)?;
+    let (b, at_b) = crate::bom::at_rev(session, to, None)?;
     let others = crate::numbers::others(session.root(), &crate::check::elsewhere(within));
     let mut reps = crate::bom::disk(session, within);
     let ra = crate::rollup::of(&crate::rollup::World::load(&a, &others), &mut reps, &at_a);
@@ -901,6 +913,46 @@ pub(crate) mod tests {
         assert_eq!(list(Some("not_compliant"))["total"], 1);
     }
 
+    /// ryuplm 7.D (review of #1232): a child in another catalogue is in
+    /// `via` by its ID, with no number: `diff_of` reads numbers only in
+    /// this catalogue.
+    #[test]
+    fn via_names_another_catalogues_child_without_a_number() {
+        use crate::bom::tests::line;
+        use crate::rollup::tests::{item, world_of};
+        let pid = crate::id::ProjectId::from_bytes([9; 16]);
+        let theirs = |s: Status| {
+            let dir = tempfile::tempdir().unwrap();
+            let (t, _) = world_of(vec![("0000000000007", item("T", Some(s)))]);
+            let tp = crate::testing::write_catalogue_with_project(dir.path(), &t, pid.clone());
+            (dir, tp)
+        };
+        let (da, tp) = theirs(Status::Compliant);
+        let (db, _) = theirs(Status::NotCompliant);
+        let mut kit = item("KIT", None);
+        kit.bom = vec![line(1, &format!("{tp}:0000000000007"), "1")];
+        let (a, _) = world_of(vec![("0000000000001", kit.clone())]);
+        let (b, _) = world_of(vec![("0000000000001", kit)]);
+        let at = crate::reps::At::Working;
+        let ra = crate::rollup::of(
+            &crate::rollup::World::load(&a, &[da.path().to_path_buf()]),
+            &mut crate::reps::Fixed::default(),
+            &at,
+        );
+        let rb = crate::rollup::of(
+            &crate::rollup::World::load(&b, &[db.path().to_path_buf()]),
+            &mut crate::reps::Fixed::default(),
+            &at,
+        );
+        let v = diff_of(&a, &ra, &b, &rb, None);
+        assert_eq!(
+            v["changes"],
+            json!([{"item": "0000000000001", "number": "KIT", "regulation": "rohs",
+                    "from": "compliant", "to": "not_compliant", "through": ["0000000000007"],
+                    "via": [{"item": "0000000000007", "number": null}]}])
+        );
+    }
+
     #[test]
     fn diff_names_status_changes_and_their_children() {
         use crate::bom::tests::{id, line};
@@ -929,8 +981,10 @@ pub(crate) mod tests {
         assert_eq!(
             v["changes"],
             json!([
-                {"item": "0000000000001", "number": "KIT", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": ["0000000000002"]},
-                {"item": "0000000000002", "number": "A", "regulation": "rohs", "from": "compliant", "to": "not_compliant", "through": []},
+                {"item": "0000000000001", "number": "KIT", "regulation": "rohs", "from": "compliant", "to": "not_compliant",
+                 "through": ["0000000000002"], "via": [{"item": "0000000000002", "number": "A"}]},
+                {"item": "0000000000002", "number": "A", "regulation": "rohs", "from": "compliant", "to": "not_compliant",
+                 "through": [], "via": []},
             ])
         );
         let _ = id;

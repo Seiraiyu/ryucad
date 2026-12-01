@@ -373,6 +373,15 @@ pub fn symbol_list(p: &Project, library: Option<&str>) -> Result<Value> {
     Ok(json!({"library": lib.alias, "revision": lib.revision, "symbols": list}))
 }
 
+/// Deletes the library file at `path`, noted for a daemon's watch as
+/// writes are (`ryu_doc::source`), so the next narrowed check takes it
+/// whatever events say (#263, #1221's review). Its folder stays.
+fn delete(path: &std::path::Path) -> Result<()> {
+    std::fs::remove_file(path).map_err(|e| Error::io(path, &e))?;
+    crate::source::note_written(path);
+    Ok(())
+}
+
 /// `symbol.delete`: refused while a library component places it.
 pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>) -> Result<Value> {
     let p = session.project();
@@ -397,7 +406,7 @@ pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>
         .with("dependents", &users));
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Symbol, &id));
-    std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    delete(&path)?;
     session.reload()?;
     Ok(json!({
         "deleted": at,
@@ -408,6 +417,23 @@ pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A library file deleted is noted for the watch, as a file written
+    /// is (#263, #1221's review).
+    #[test]
+    fn a_deleted_library_file_is_noted_for_the_watch() {
+        crate::source::note_writes();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sym = root.join("library/symbols/r.json");
+        std::fs::create_dir_all(sym.parent().unwrap()).unwrap();
+        std::fs::write(&sym, "{}").unwrap();
+        delete(&sym).unwrap();
+        assert!(!sym.exists());
+        assert!(root.join("library/symbols").exists(), "the folder stays");
+        let noted = crate::source::take_written(std::slice::from_ref(&root));
+        assert!(noted.contains(&sym), "{noted:?}");
+    }
 
     #[test]
     fn targets_are_ids_or_references() {
@@ -438,13 +464,61 @@ fn footprint_json(lib: &Library, id: &Id) -> Result<Value> {
         .item
         .as_ref()
         .map_err(|e| e.clone().with("reference", &at))?;
-    Ok(json!({
+    let mut v = json!({
         "reference": at,
         "path": lib.path(ObjKind::Footprint, id),
         "footprint": f,
         "faults": fault::list(&l.faults),
         "revision": lib.revision,
-    }))
+    });
+    let (court, bbox) = footprint_boxes(f);
+    if !court.is_empty() {
+        v["courtyard"] = Value::Object(court);
+    }
+    v["bbox"] = bbox;
+    Ok(v)
+}
+
+/// A box as `[[x0, y0], [x1, y1]]`.
+fn box_json(r: ryu_board::geom::Rect) -> Value {
+    json!([[r.min.x, r.min.y], [r.max.x, r.max.y]])
+}
+
+/// A footprint's courtyard per side (`{box, open}`, none without one)
+/// and its boxes (`{pads, all}`, null when nothing is there), in its own
+/// frame (ryueda 8.A).
+fn footprint_boxes(f: &crate::footprint::Footprint) -> (serde_json::Map<String, Value>, Value) {
+    use crate::board::{courtyard, graphic, pad};
+    use ryu_board::render::bounds;
+    let mut court = serde_json::Map::new();
+    let mut courts = Vec::new();
+    for side in ["top", "bottom"] {
+        let layer = format!("courtyard.{side}");
+        let on: Vec<&crate::footprint::Graphic> =
+            f.graphics.values().filter(|g| g.layer == layer).collect();
+        if let Some((shape, open)) = courtyard::of_graphics(&on) {
+            if let Some(b) = shape.bounds() {
+                court.insert(side.into(), json!({"box": box_json(b), "open": open}));
+            }
+            courts.push(shape);
+        }
+    }
+    let pads: Vec<_> = f
+        .pads
+        .values()
+        .filter_map(|p| pad::copper(p).ok())
+        .collect();
+    let drawn: Vec<_> = f
+        .graphics
+        .values()
+        .map(|g| graphic::drawn(&g.shape))
+        .collect();
+    let all = bounds(pads.iter().chain(&drawn).chain(&courts));
+    let bbox = json!({
+        "pads": bounds(&pads).map(box_json),
+        "all": all.map(box_json),
+    });
+    (court, bbox)
 }
 
 /// `footprint.show`: a footprint of any library, with its faults.
@@ -734,7 +808,7 @@ pub fn footprint_delete(
         .with("dependents", &users));
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Footprint, &id));
-    std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    delete(&path)?;
     session.reload()?;
     Ok(json!({"deleted": at, "revision": session.project().library(SELF)?.revision}))
 }
@@ -1472,7 +1546,7 @@ pub fn libcomp_delete(
         .with("dependents", &placed));
     }
     let path = path_of(session.root(), &lib.path(ObjKind::Libcomp, &id));
-    std::fs::remove_file(&path).map_err(|e| Error::io(&path, &e))?;
+    delete(&path)?;
     session.reload()?;
     Ok(json!({
         "deleted": at,

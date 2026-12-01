@@ -19,7 +19,7 @@ use std::path::PathBuf;
 /// is `null` when no folder searched holds it. Searched: the catalogue's
 /// work tree, `within`, then the `pdm.dependents` preference.
 pub fn list(session: &mut Session, rev: Option<&str>, within: &[String]) -> Result<Value> {
-    let (cat, _) = crate::bom::at_rev(session, rev)?;
+    let (cat, _) = crate::bom::at_rev(session, rev, None)?;
     let disk = crate::bom::disk(session, within);
     let own = &cat.manifest.project;
     let mut projects: BTreeMap<(String, ProjectId), usize> = BTreeMap::new();

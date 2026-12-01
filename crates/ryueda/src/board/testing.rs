@@ -133,18 +133,19 @@ impl BoardShapes {
         width: i64,
         pts: &[(i64, i64)],
     ) -> &mut Self {
-        let t = Track {
-            net: net.into(),
+        let t = Track::straight(
+            net.into(),
             layer,
-            width_nm: width,
-            points: pts.iter().map(|p| [p.0, p.1]).collect(),
-        };
+            width,
+            pts.iter().map(|p| [p.0, p.1]).collect(),
+        );
         self.tracks.push(TrackInfo {
             id: id(tid, "track"),
             net: net.into(),
             layer,
             width_nm: width,
-            shape: shapes::track_shape(&t),
+            shape: shapes::track_shape(&t).expect("a test track has edges"),
+            locked: false,
         });
         self
     }
@@ -167,6 +168,7 @@ impl BoardShapes {
             drill_nm: drill,
             diameter_nm: diameter,
             shape: shapes::disc(p, diameter),
+            locked: false,
         });
         self.holes.push(HoleInfo {
             owner: format!("b:via/{vid}"),

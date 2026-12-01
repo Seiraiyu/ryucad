@@ -28,7 +28,7 @@ pub fn history(session: &mut Session) -> Result<(Repo, Releases)> {
     {
         return Ok((repo, r.clone()));
     }
-    let releases = Releases::read(repo.gix(), repo.prefix(), &config)?;
+    let releases = Releases::read_in(repo.gix(), repo.prefix(), &config, NAME)?;
     session.pdm = Some((key, releases.clone()));
     Ok((repo, releases))
 }
@@ -39,13 +39,91 @@ pub fn history(session: &mut Session) -> Result<(Repo, Releases)> {
 pub fn history_in(root: &std::path::Path, files: &Files) -> Result<(Repo, Releases)> {
     let repo: Repo = ryu_git::repo::repo(root)?;
     let config = Config::read_in(files, NAME)?;
-    let releases = Releases::read(repo.gix(), repo.prefix(), &config)?;
+    let releases = Releases::read_in(repo.gix(), repo.prefix(), &config, NAME)?;
     Ok((repo, releases))
+}
+
+/// The commit `rev` names (#1081). A Git revision, as ryupdm reads one
+/// (`rev_not_found`), or a release: `label:<L>` is `item`'s release L,
+/// and `label:<item>/<L>` names the item (ID or number; the label is
+/// after the last `/`), at the commit where its record became official.
+/// `label_not_official` while only the working files hold the record,
+/// `label_not_found` otherwise, and `usage` for `label:<L>` where the
+/// command names no item. ryueda's `pdm::bom::commit_of` is the same rule.
+pub fn commit_of(session: &mut Session, rev: &str, item: Option<&str>) -> Result<String> {
+    let Some(rest) = rev.strip_prefix("label:") else {
+        let (repo, _) = history(session)?;
+        return crate::reps::commit_hex(repo.gix(), rev);
+    };
+    let (named, label) = match rest.rsplit_once('/') {
+        Some((i, l)) => (Some(i), l),
+        None => (item, rest),
+    };
+    let Some(named) = named else {
+        return Err(Error::new(
+            Code::Usage,
+            format!("{rev} is an item's release, and this command names no item: write label:<item>/{rest}"),
+        )
+        .with("param", "rev")
+        .with("rev", rev));
+    };
+    let id = session
+        .catalogue()
+        .find_part(named)
+        .or_else(|e| Id::parse(named, "item").map_err(|_| e))?;
+    let path = ryupdm::record::path(&id, label, ryupdm::record::Kind::Release);
+    let (_, releases) = history(session)?;
+    if let Some(o) = releases.official.get(&path) {
+        return Ok(o.commit.clone());
+    }
+    let code = if session.files().contains_key(&path) {
+        Code::LabelNotOfficial
+    } else {
+        Code::LabelNotFound
+    };
+    let kind = kind_of(session, &id);
+    Err(
+        Error::new(code, format!("{kind} {id} has no official release {label}"))
+            .with(kind, &id)
+            .with("label", label)
+            .with("rev", rev),
+    )
 }
 
 /// The release branch, or nothing official outside a repository.
 pub fn releases_or_none(session: &mut Session) -> Releases {
     history(session).map(|(_, r)| r).unwrap_or_default()
+}
+
+/// `release_branch_missing` (a warning, source `release`; #1167): the
+/// catalogue has records, but the release branch it names isn't in the
+/// repository, so none can become official. Names the branch checked
+/// out, which `settings edit --release-branch` can make it.
+fn branch_finding(session: &Session, repo: &Repo, releases: &Releases) -> Option<Value> {
+    if releases.branch.is_some() {
+        return None;
+    }
+    let files = session.snapshot();
+    if Records::read_in(&files, NAME).ok()?.entries.is_empty() {
+        return None;
+    }
+    let b = Config::read_in(&files, NAME).ok()?.release_branch;
+    let current = repo.branch().ok().flatten();
+    let hint = match &current {
+        Some(c) if *c != b => {
+            format!("; `ryuplm settings edit --release-branch {c}` makes {c} the release branch")
+        }
+        _ => String::new(),
+    };
+    Some(json!({
+        "code": "release_branch_missing",
+        "severity": "warning",
+        "source": "release",
+        "message": format!(
+            "the release branch {b} isn't in this repository (neither origin/{b} nor {b}), so no record becomes official{hint}"
+        ),
+        "details": {"release_branch": b, "current": current},
+    }))
 }
 
 /// `item` or `document`: what `id` is in the catalogue now.
@@ -96,14 +174,19 @@ pub fn problems(
     };
     // As ryueda writes a missing property: `property_invalid`, `missing`.
     for name in crate::judge::missing(session.catalogue(), config, id) {
-        let mut v = json!(
-            Error::new(
-                Code::PropertyInvalid,
-                format!("item {id}: {name} is required to release")
+        let message = if name == "amount" {
+            let unit = item.unit.as_deref().unwrap_or("each");
+            format!(
+                "item {id}: amount is required to release an item counted in {unit}: how much of it one use takes, a string such as `ryuplm item edit {id} --property \"amount=600 mm\"`"
             )
-            .with("item", id)
-            .with("property", &name)
-            .with("missing", true)
+        } else {
+            format!("item {id}: {name} is required to release")
+        };
+        let mut v = json!(
+            Error::new(Code::PropertyInvalid, message)
+                .with("item", id)
+                .with("property", &name)
+                .with("missing", true)
         );
         v["severity"] = json!("error");
         out.push(v);
@@ -393,9 +476,12 @@ pub fn list(session: &mut Session, item: Option<&str>) -> Result<Value> {
                 .or_else(|e| Id::parse(s, "item").map_err(|_| e))
         })
         .transpose()?;
-    let (has_repo, releases) = match history(session) {
-        Ok((_, r)) => (true, r),
-        Err(e) if e.code == Code::NotAGitRepo => (false, Releases::default()),
+    let (has_repo, releases, missing) = match history(session) {
+        Ok((repo, r)) => {
+            let m = branch_finding(session, &repo, &r);
+            (true, r, m)
+        }
+        Err(e) if e.code == Code::NotAGitRepo => (false, Releases::default(), None),
         Err(e) => return Err(e),
     };
     let files = session.snapshot();
@@ -432,32 +518,41 @@ pub fn list(session: &mut Session, item: Option<&str>) -> Result<Value> {
             v["legacy"] = json!(legacy);
         }
     }
+    if let Some(f) = missing {
+        v["findings"] = json!([f]);
+    }
     Ok(v)
 }
 
 /// ryupdm's release findings (`source: release`).
 pub fn findings(session: &mut Session) -> Result<Vec<Value>> {
-    let files = session.snapshot();
+    let files = session.files();
+    let mut extra = None;
     let found = match history(session) {
         Ok((repo, releases)) => {
+            extra = branch_finding(session, &repo, &releases);
             let h = ryupdm::check::History {
                 repo: repo.gix(),
                 prefix: repo.prefix(),
                 releases: &releases,
             };
-            ryupdm::check::run_for::<Plm>(&files, Some(h), None)?
+            ryupdm::check::run_for::<Plm>(&*files, Some(h), None)?
         }
-        Err(e) if e.code == Code::NotAGitRepo => ryupdm::check::run_for::<Plm>(&files, None, None)?,
+        Err(e) if e.code == Code::NotAGitRepo => {
+            ryupdm::check::run_for::<Plm>(&*files, None, None)?
+        }
         Err(e) => return Err(e),
     };
-    Ok(found
+    let mut out: Vec<Value> = found
         .iter()
         .map(|f| {
             let mut v = f.to_json();
             v["source"] = json!("release");
             v
         })
-        .collect())
+        .collect();
+    out.extend(extra);
+    Ok(out)
 }
 
 pub fn check(session: &mut Session) -> Result<Value> {
@@ -477,5 +572,10 @@ pub fn check(session: &mut Session) -> Result<Value> {
 
 pub fn sync(session: &mut Session) -> Result<Value> {
     let (repo, releases) = history(session)?;
-    ryupdm::release::sync(repo.gix(), &releases, NAME)
+    let missing = branch_finding(session, &repo, &releases);
+    let mut v = ryupdm::release::sync(repo.gix(), &releases, NAME)?;
+    if let Some(f) = missing {
+        v["findings"] = json!([f]);
+    }
+    Ok(v)
 }

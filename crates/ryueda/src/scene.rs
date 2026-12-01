@@ -254,6 +254,9 @@ struct Owner {
     reference: String,
     kind: &'static str,
     net: Option<String>,
+    /// What people call it (#1218): a port's, label's, rail's or net's
+    /// name.
+    name: Option<String>,
     boxed: Option<Rect>,
     hash: blake3::Hasher,
     /// Its compare mark (plan 13.A): of its keys' marks, added over
@@ -285,7 +288,7 @@ fn stronger(a: Option<&'static str>, b: &'static str) -> &'static str {
 
 /// A sheet's items and owners as JSON text: `items` (an array, each
 /// `{"owner": n or null, …item}`) and `owners` (an array of `{ref, kind,
-/// net, box, hash}`), and each owner's index by its reference path.
+/// net, name?, box, hash}`), and each owner's index by its reference path.
 pub struct Owned {
     pub items: String,
     pub owners: String,
@@ -301,6 +304,9 @@ pub struct Owned {
 /// compare's `marks` (by layout key), an owner carries its `mark`; an
 /// owner whose reference is in `unsettled` (a component mid-merge, drawn
 /// at the value its file holds: #1103) carries `"unsettled": true`.
+/// `names` gives the name people read for a layout key (a net's ID,
+/// `port:<id>`, `rail:<id>`), #1218.
+#[allow(clippy::too_many_arguments)]
 pub fn owned(
     block: &Id,
     under: &[Item],
@@ -309,6 +315,7 @@ pub fn owned(
     parts: &BTreeSet<&str>,
     marks: Option<&BTreeMap<String, ryusch::paint::Mark>>,
     unsettled: &BTreeSet<String>,
+    names: &dyn Fn(&str) -> Option<String>,
 ) -> Owned {
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
     let mut owners: Vec<Owner> = Vec::new();
@@ -334,14 +341,22 @@ pub fn owned(
                 let i = match index.get(&r) {
                     Some(i) => *i,
                     None => {
-                        let net = key
+                        let net_key = key
                             .strip_prefix("label:")
                             .and_then(|rest| rest.rsplit_once('@'))
-                            .map(|(net, _)| crate::schem::ref_path(block, net));
+                            .map(|(net, _)| net);
+                        let net = net_key.map(|n| crate::schem::ref_path(block, n));
+                        let kind = kind_of(key, parts);
+                        let name = match kind {
+                            "label" => net_key.and_then(names),
+                            "port" | "rail" | "net" => names(key),
+                            _ => None,
+                        };
                         owners.push(Owner {
                             reference: r.clone(),
-                            kind: kind_of(key, parts),
+                            kind,
                             net,
+                            name,
                             boxed: None,
                             hash: blake3::Hasher::new(),
                             mark: None,
@@ -369,13 +384,17 @@ pub fn owned(
         .iter()
         .map(|o| {
             format!(
-                r#"{{"ref":{},"kind":"{}","net":{},"box":{},"hash":"{}"{}{}}}"#,
+                r#"{{"ref":{},"kind":"{}","net":{}{},"box":{},"hash":"{}"{}{}}}"#,
                 serde_json::to_string(&o.reference).expect("a string"),
                 o.kind,
                 o.net.as_ref().map_or_else(
                     || "null".to_owned(),
                     |n| serde_json::to_string(n).expect("a string")
                 ),
+                o.name.as_ref().map_or_else(String::new, |n| format!(
+                    r#","name":{}"#,
+                    serde_json::to_string(n).expect("a string")
+                )),
                 o.boxed
                     .map_or_else(|| "null".to_owned(), |b| rect_text(b, [0, 0])),
                 &o.hash.finalize().to_hex()[..32],
@@ -757,6 +776,19 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
         format!("{}/{}", place + 1, sheets.len()),
     );
     let under = crate::pdf::paper_items(paper, &title, &look);
+    // #1218: what a port, a rail or a net is called, by layout key.
+    let names = |key: &str| -> Option<String> {
+        if let Some(id) = key.strip_prefix("port:") {
+            let blk = b.block.item.as_ref().ok()?;
+            return blk.ports.get(id).map(|x| x.name.clone());
+        }
+        if let Some(id) = key.strip_prefix("rail:") {
+            let r = p.conn.rails.get(id)?.item.as_ref().ok()?;
+            return Some(format!("rail {}", r.name));
+        }
+        let n = b.nets.get(key)?.item.as_ref().ok()?;
+        Some(n.name.clone())
+    };
     let owned = owned(
         &b.id,
         &under,
@@ -768,6 +800,7 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
             .keys()
             .map(|id| schem::ref_path(&b.id, id.as_str()))
             .collect(),
+        &names,
     );
     let (found, scores) =
         ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
@@ -1263,6 +1296,7 @@ mod tests {
             &parts,
             None,
             &BTreeSet::new(),
+            &|_| None,
         );
         let items: Value = serde_json::from_str(&o.items).unwrap();
         let owners: Value = serde_json::from_str(&o.owners).unwrap();
@@ -1319,6 +1353,7 @@ mod tests {
             &parts,
             None,
             &BTreeSet::new(),
+            &|_| None,
         );
         let after: Value = serde_json::from_str(&again.owners).unwrap();
         for i in 0..2 {
@@ -1353,6 +1388,7 @@ mod tests {
             &BTreeSet::new(),
             None,
             &BTreeSet::new(),
+            &|_| None,
         );
         let owners: Value = serde_json::from_str(&o.owners).unwrap();
         assert_eq!(owners[0]["ref"], "top/label:sda@u1/5");
@@ -1372,6 +1408,45 @@ mod tests {
         let b = &owners[0]["box"];
         assert!(b[1][1].as_i64().unwrap() >= w, "{b}");
         assert!(b[0][0].as_i64().unwrap() < 0, "{b}");
+    }
+
+    /// #1218: an owner whose reference holds a generated ID carries the
+    /// name people read: a port's name, a label's net or rail, a rail's.
+    #[test]
+    fn ports_labels_rails_and_nets_are_named_in_a_scene() {
+        use crate::project::tests::{design_in, library_in, manifest};
+        use crate::project::{Project, ProjectKind};
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        manifest(&board, ProjectKind::Design, &[]);
+        library_in(&board);
+        design_in(&board);
+        let p = Project::load(&board).unwrap();
+        let mut named = Vec::new();
+        for block in ["top", "s"] {
+            let ask = Ask {
+                block: Some(block.into()),
+                ..Ask::default()
+            };
+            let v: Value = serde_json::from_str(&scene(&p, &ask).unwrap()).unwrap();
+            for o in v["owners"].as_array().unwrap() {
+                let kind = o["kind"].as_str().unwrap();
+                match kind {
+                    "port" | "label" | "rail" | "net" => {
+                        let name = o["name"].as_str().unwrap_or_else(|| panic!("{o}"));
+                        assert!(!name.is_empty(), "{o}");
+                        named.push((o["ref"].as_str().unwrap().to_owned(), name.to_owned()));
+                    }
+                    _ => assert!(o.get("name").is_none(), "{o}"),
+                }
+            }
+        }
+        assert!(
+            named
+                .iter()
+                .any(|(r, n)| r.starts_with("s/port:") && n == "SDA"),
+            "{named:?}"
+        );
     }
 
     #[test]

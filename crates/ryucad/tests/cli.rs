@@ -1859,6 +1859,38 @@ fn settings_and_preferences() {
 }
 
 #[test]
+fn local_preferences_belong_to_one_project() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    let tree = r#"{"format":1,"open":{"part:p":true}}"#;
+    let v = p.ok(&["config", "set", "ui.tree", tree, "--local"]);
+    assert_eq!(
+        (&v["scope"], &v["value"]["open"]["part:p"]),
+        (&Value::from("local"), &Value::from(true))
+    );
+    assert_eq!(p.ok(&["config", "get", "ui.tree"])["default"], false);
+    let keys: Vec<Value> = p.ok(&["config", "get", "--local"])["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"].clone())
+        .collect();
+    assert_eq!(keys, [Value::from("ui.tree")]);
+    // Nothing of it in the project.
+    for root in [&p.direct, &p.daemon] {
+        let manifest = fs::read_to_string(root.join("ryucad.json")).unwrap();
+        assert!(!manifest.contains("ui.tree"), "{manifest}");
+    }
+    p.fails(
+        &["config", "set", "ui.theme", "dark", "--local"],
+        "invalid_setting",
+        1,
+    );
+    p.fails(&["config", "set", "ui.tree", "[]"], "invalid_setting", 1);
+    p.fails(&["config", "get", "--local", "--user"], "usage", 2);
+}
+
+#[test]
 fn history_outside_and_inside_git() {
     let p = Pair::new();
     p.ok(&["init"]);
@@ -3137,6 +3169,7 @@ fn approvals_from_the_cli() {
             },
             review: 1,
             via: vec![],
+            by_self: false,
         }],
         commit: official.clone(),
         label: "A".into(),
@@ -3153,8 +3186,9 @@ fn approvals_from_the_cli() {
             repo: "acme/widgets".into(),
         }),
         record: blake3::hash(&bytes).to_hex().to_string(),
-        record_kind: ryupdm::record::Kind::Release,
+        record_kind: ryupdm::attest::RecordKind::Release,
         rules: vec![ryupdm::approvals::Rule {
+            priority: vec![],
             parts: vec!["*".into()],
             count: 1,
             from: vec!["alice".into()],

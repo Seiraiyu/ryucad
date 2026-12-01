@@ -11,7 +11,9 @@
 //! always one of four, never a panic. And the bytes are read as a release
 //! package (design 436): as a zip, a manifest and a package attestation,
 //! each a typed verdict; a package that verifies, written again, reads
-//! back the same. Any panic is a bug.
+//! back the same. The bytes are also a catalogue's settings, with ECO
+//! rules by priority and `approvals.self`, and an ECO's tag message
+//! (attestation format 3). Any panic is a bug.
 
 #![no_main]
 
@@ -50,6 +52,7 @@ fuzz_target!(|data: &[u8]| {
         let out = canonical::to_string(&c.to_json());
         assert_eq!(canonical::to_string(&again.to_json()), out);
     }
+    eco_settings(&v);
     if let Ok(a) = ryupdm::approvals::Approvals::from_json(&v, "/approvals") {
         let again = ryupdm::approvals::Approvals::from_json(&a.to_json(), "/approvals")
             .expect("written approvals read");
@@ -97,7 +100,7 @@ fuzz_target!(|data: &[u8]| {
 
 /// `data` as a release tag's message: parsed, written back, and judged.
 fn attestation(data: &[u8]) {
-    use ryupdm::attest::{Expect, Verdict, message, parse_message, verify_message};
+    use ryupdm::attest::{Expect, RecordKind, Verdict, message, parse_message, verify_message};
     if let Ok((a, sig, text)) = parse_message(data) {
         assert_eq!(a.canonical(), text);
         let again = message(&a, &sig);
@@ -112,17 +115,61 @@ fn attestation(data: &[u8]) {
             project: &project,
             part: &part,
             label: "A",
-            kind: Kind::Release,
+            kind: RecordKind::Release,
             commit: &"0".repeat(40),
             record: &"0".repeat(64),
             rules: &[],
             rules_at: &"0".repeat(40),
             keys: &keys,
             revoked: &Default::default(),
+            allow_self: false,
         },
     );
     // No key is trusted, so nothing verifies.
     assert!(matches!(v, Verdict::Invalid(_)));
+    // Nor as an ECO's attestation (format 3, ryuplm 4.B).
+    let v = verify_message(
+        data,
+        &Expect {
+            project: &project,
+            part: &part,
+            label: "ECO-1",
+            kind: RecordKind::Eco,
+            commit: &"0".repeat(40),
+            record: &"0".repeat(64),
+            rules: &[],
+            rules_at: &"0".repeat(40),
+            keys: &keys,
+            revoked: &Default::default(),
+            allow_self: true,
+        },
+    );
+    assert!(matches!(v, Verdict::Invalid(_)));
+}
+
+/// The value as a catalogue's settings (ryuplm 4.B): ECO rules by
+/// priority and `approvals.self` read back as written, every rule an ECO
+/// takes is an ECO rule, no release takes one, and no other product keeps
+/// them.
+fn eco_settings(v: &serde_json::Value) {
+    let Ok(c) = Config::from_json_in(v, "ryuplm") else {
+        return;
+    };
+    let again = Config::from_json_in(&c.to_json(), "ryuplm").expect("written settings read");
+    assert_eq!(again, c);
+    let Some(a) = &c.approvals else {
+        return;
+    };
+    let part = Id::parse("p", "part").unwrap();
+    for p in ryupdm::approvals::PRIORITIES {
+        for r in a.for_eco(p, std::slice::from_ref(&part)) {
+            assert!(r.is_eco() && r.takes(p));
+        }
+    }
+    assert!(a.applicable(&part).iter().all(|r| !r.is_eco()));
+    if a.eco_at("/approvals").is_some() {
+        assert!(Config::from_json(&c.to_json()).is_err());
+    }
 }
 
 /// The bytes as a package's zip: a typed verdict, and a package that

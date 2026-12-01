@@ -1201,6 +1201,64 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a pad a pour reaches by fewer than
     /// two thermal spokes (`details.spokes`).
     PourThermalStarved,
+    /// `board route` (ryueda 8.A) found no legal path: an obstacle it
+    /// can't go round (`details.by`), or DRC's own findings against the
+    /// would-be route (`details.findings`).
+    RouteBlocked,
+    /// `board route` met an obstacle whose two sides are equally short
+    /// (`details.by`, `details.sides`): the caller gives a waypoint.
+    RouteAmbiguous,
+    /// `board route` found no via place on the routing grid within its
+    /// search (`details.blocked_by`, `details.searched_nm`).
+    RouteNoRoom,
+    /// A route's anchor is copper of another net (`details.anchor`).
+    RouteNetMismatch,
+    /// A route, drag or via move (ryueda 8.B) crosses a track it would
+    /// have to shove (`details.by`): there is no side to push it to, and
+    /// only another layer or a via resolves it.
+    RouteCrosses,
+    /// ryueda DRC finding (a warning): a copper layer of the stackup with
+    /// nothing on it (`details.layer`).
+    BoardLayerEmpty,
+    /// `board pair` (ryueda 8.C): the pair's pads are crossed at the far
+    /// end (`details.at`: where one half can change layer to swap).
+    PairCrossed,
+    /// `board pair` named a net with no `pair` intent in the schematic.
+    PairNotFound,
+    /// `board tune`: meanders aren't legal where they are asked
+    /// (`details.available_nm`: what the segment could give).
+    TuneNoRoom,
+    /// `board tune`: the segment can't reach the target
+    /// (`details.reached_nm`).
+    TuneShort,
+    /// ryueda DRC finding: a pair's coupled gap is off its rule by more
+    /// than the routing grid (`details.gap_nm`).
+    DrcPairGap,
+    /// ryueda DRC finding: a pair's uncoupled length is over its rule
+    /// (`details.uncoupled_nm`).
+    DrcPairUncoupled,
+    /// ryueda DRC finding: a pair's halves differ in length by more than
+    /// its rule (`details.skew_nm`).
+    DrcPairSkew,
+    /// ryueda DRC finding: a net under or over its class's length, or
+    /// shorter than its class's longest by more than the match
+    /// (`details.length_nm`).
+    DrcLength,
+    /// ryueda DRC finding: a controlled track off its impedance target by
+    /// more than the tolerance (`details.impedance_mohm`).
+    DrcImpedance,
+    /// ryueda DRC finding: a controlled track's reference copper doesn't
+    /// cover it (`details.reference`).
+    DrcReferenceVoid,
+    /// ryueda DRC finding (a warning): no width or gap on a layer meets
+    /// a net's impedance target (`details.closest_mohm`).
+    ImpedanceUnreachable,
+    /// ryueda DRC finding (a warning): a dielectric without `er_ppm`
+    /// under a controlled track (`details.entry`).
+    ImpedanceNoData,
+    /// ryueda DRC finding (a warning): a controlled track's geometry is
+    /// outside its model's range (`details.model`, `details.range`).
+    ImpedanceOutOfRange,
     /// Footprint lint (ryueda 7.F, a warning): two pads of different
     /// numbers whose copper touches on a layer both are on.
     FootprintPadsOverlap,
@@ -1248,6 +1306,10 @@ pub enum Code {
     BomLineTwice,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
+    /// ryuplm check finding (a warning): an item counted in anything but
+    /// `each` has no `amount`, so a release refuses it (#1166). ryupdm's
+    /// check gives a part the same code.
+    BomAmountMissing,
     /// ryuplm import finding (a warning): a mapped field changed both in
     /// the source and in the catalogue since the last import, to different
     /// values. `details` has `item`, `key`, `row`, `field`, `base`,
@@ -1369,6 +1431,36 @@ pub enum Code {
     /// gives none (ryuplm 7.B, design 1028); or removing the catalogue's
     /// currency while costs rely on it (`details.items`).
     CostCurrencyMissing,
+    /// ryuplm check finding (ryuplm 4.B): an implemented ECO whose
+    /// attestation verifies and says it became official without the
+    /// approvals its rules need.
+    EcoUnapproved,
+    /// ryuplm check finding: an implemented ECO's tag doesn't verify or
+    /// doesn't match what this clone reads; `details.clause` says why.
+    EcoAttestationInvalid,
+    /// ryuplm check finding (a warning): an implemented ECO under rules
+    /// with no tag here: not fetched, or not signed yet.
+    EcoAttestationMissing,
+    /// ryuplm check finding (a warning): the ECO's attestation is signed
+    /// by a revoked key.
+    EcoAttestationRevoked,
+    /// ryuplm check finding (a warning): the ECO's attestation is a format
+    /// newer than this build reads.
+    EcoAttestationUnknown,
+    /// The review service refused a self-approval: only the pull
+    /// request's author approves as proposer.
+    ReviewEcoNotAuthor,
+    /// The review service refused a self-approval: `approvals.self` is off
+    /// at the base.
+    ReviewSelfNotAllowed,
+    /// An undo or redo that would change or delete a release record that
+    /// is official (ryuplm, #1165): records never change once official,
+    /// so obsolete the release instead. `details.files` names them and
+    /// `details.official` the commit each became official at.
+    UndoReleased,
+    /// `ryuplm request template --write` found a different file at
+    /// `.github/ISSUE_TEMPLATE/change-request.yml`; `--force` replaces it.
+    RequestTemplateDiffers,
 }
 
 impl Code {
@@ -1777,6 +1869,25 @@ impl Code {
         Code::BoardContourInvalid,
         Code::PourEmpty,
         Code::PourThermalStarved,
+        Code::RouteBlocked,
+        Code::RouteAmbiguous,
+        Code::RouteNoRoom,
+        Code::RouteNetMismatch,
+        Code::RouteCrosses,
+        Code::BoardLayerEmpty,
+        Code::PairCrossed,
+        Code::PairNotFound,
+        Code::TuneNoRoom,
+        Code::TuneShort,
+        Code::DrcPairGap,
+        Code::DrcPairUncoupled,
+        Code::DrcPairSkew,
+        Code::DrcLength,
+        Code::DrcImpedance,
+        Code::DrcReferenceVoid,
+        Code::ImpedanceUnreachable,
+        Code::ImpedanceNoData,
+        Code::ImpedanceOutOfRange,
         Code::FootprintPadsOverlap,
         Code::FootprintPadNumberRepeated,
         Code::FootprintCourtyardOpen,
@@ -1793,6 +1904,7 @@ impl Code {
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
+        Code::BomAmountMissing,
         Code::ImportConflict,
         Code::ImportMissing,
         Code::ImportMappingInvalid,
@@ -1829,6 +1941,15 @@ impl Code {
         Code::ComplianceEvidenceExpiring,
         Code::ComplianceEvidenceMissing,
         Code::CostCurrencyMissing,
+        Code::EcoUnapproved,
+        Code::EcoAttestationInvalid,
+        Code::EcoAttestationMissing,
+        Code::EcoAttestationRevoked,
+        Code::EcoAttestationUnknown,
+        Code::ReviewEcoNotAuthor,
+        Code::ReviewSelfNotAllowed,
+        Code::UndoReleased,
+        Code::RequestTemplateDiffers,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -1955,6 +2076,13 @@ mod tests {
     }
 
     #[test]
+    fn undo_codes() {
+        assert_eq!(json!(Code::UndoReleased), json!("undo_released"));
+        assert_eq!(Code::UndoReleased.exit_code(), 1);
+        assert!(Code::ALL.contains(&Code::UndoReleased));
+    }
+
+    #[test]
     fn store_and_drive_codes() {
         for (c, s, exit) in [
             (Code::DocumentNotUploaded, "document_not_uploaded", 1),
@@ -1984,6 +2112,33 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(crate::error::details::keys(c).is_some(), "{c:?} declared");
         }
+    }
+
+    #[test]
+    fn eco_approval_codes() {
+        for (c, s) in [
+            (Code::EcoUnapproved, "eco_unapproved"),
+            (Code::EcoAttestationInvalid, "eco_attestation_invalid"),
+            (Code::EcoAttestationMissing, "eco_attestation_missing"),
+            (Code::EcoAttestationRevoked, "eco_attestation_revoked"),
+            (Code::EcoAttestationUnknown, "eco_attestation_unknown"),
+            (Code::ReviewEcoNotAuthor, "review_eco_not_author"),
+            (Code::ReviewSelfNotAllowed, "review_self_not_allowed"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn request_codes() {
+        let c = Code::RequestTemplateDiffers;
+        assert_eq!(json!(c), json!("request_template_differs"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
     }
 
     #[test]
@@ -2065,6 +2220,7 @@ mod tests {
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
             (Code::BomCycle, "bom_cycle"),
+            (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
             (Code::ImportMissing, "import_missing"),
             (Code::ImportMappingInvalid, "import_mapping_invalid"),
@@ -2160,6 +2316,60 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         }
+    }
+
+    #[test]
+    fn route_codes() {
+        for (c, s) in [
+            (Code::RouteBlocked, "route_blocked"),
+            (Code::RouteAmbiguous, "route_ambiguous"),
+            (Code::RouteNoRoom, "route_no_room"),
+            (Code::RouteNetMismatch, "route_net_mismatch"),
+            (Code::RouteCrosses, "route_crosses"),
+            (Code::BoardLayerEmpty, "board_layer_empty"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let keys = Code::RouteBlocked.keys().unwrap();
+        assert!(
+            keys.iter().any(|k| k.name == "chain"),
+            "route_blocked names its chain"
+        );
+    }
+
+    #[test]
+    fn pair_length_and_impedance_codes() {
+        for (c, s) in [
+            (Code::PairCrossed, "pair_crossed"),
+            (Code::PairNotFound, "pair_not_found"),
+            (Code::TuneNoRoom, "tune_no_room"),
+            (Code::TuneShort, "tune_short"),
+            (Code::DrcPairGap, "drc_pair_gap"),
+            (Code::DrcPairUncoupled, "drc_pair_uncoupled"),
+            (Code::DrcPairSkew, "drc_pair_skew"),
+            (Code::DrcLength, "drc_length"),
+            (Code::DrcImpedance, "drc_impedance"),
+            (Code::DrcReferenceVoid, "drc_reference_void"),
+            (Code::ImpedanceUnreachable, "impedance_unreachable"),
+            (Code::ImpedanceNoData, "impedance_no_data"),
+            (Code::ImpedanceOutOfRange, "impedance_out_of_range"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        assert!(has(Code::DrcPairGap, "gap_nm"));
+        assert!(has(Code::DrcPairUncoupled, "uncoupled_nm"));
+        assert!(has(Code::DrcPairSkew, "skew_nm"));
+        assert!(has(Code::DrcLength, "length_nm"));
+        assert!(has(Code::DrcImpedance, "impedance_mohm"));
+        assert!(has(Code::RouteBlocked, "at"));
+        assert!(has(Code::RouteAmbiguous, "at"));
     }
 
     #[test]

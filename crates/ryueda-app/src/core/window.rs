@@ -1136,6 +1136,11 @@ impl Window {
         let kind = self.kind_of(&r);
         let mut props = Properties::new(&r);
         props.rows.push(("Kind".into(), kind.clone()));
+        props.title = self
+            .scene
+            .as_ref()
+            .and_then(|sc| sc.name_of(&r))
+            .map(str::to_owned);
         self.props = Some(props);
         // A label, port flag or rail symbol names its net in the scene;
         // its reference holds IDs (`label:port:<id>@u4/10`), not the net.

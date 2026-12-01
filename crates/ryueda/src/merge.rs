@@ -72,11 +72,16 @@ fn board_atom(at: &str) -> bool {
     matches!(segs(at).as_slice(), ["stackup"])
 }
 
-/// A waiver is one value; a via rule is one value.
+/// A waiver is one value; a via rule is one value; so are a pair's,
+/// length and meander rules and each layer of a class's `layers` (8.C).
 fn rules_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
-        ["waivers", _] | [_, "via"] | ["classes", _, "via"]
+        ["waivers", _]
+            | [_, "via"]
+            | ["defaults", "pair" | "length" | "tune"]
+            | ["classes", _, "via" | "pair" | "length" | "tune"]
+            | ["classes", _, "layers", _]
     )
 }
 
@@ -94,6 +99,12 @@ fn keepout_atom(at: &str) -> bool {
 /// A pour's contour, cutouts and thermal are each one value.
 fn pour_atom(at: &str) -> bool {
     matches!(segs(at).as_slice(), ["contour"] | ["cutouts"] | ["thermal"])
+}
+
+/// A track's path is one value (ryueda 8.A): two edits of one track's
+/// geometry conflict whole, never interleave their edges.
+fn track_atom(at: &str) -> bool {
+    matches!(segs(at).as_slice(), ["path"])
 }
 
 fn libcomp_atom(at: &str) -> bool {
@@ -123,6 +134,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::board::PLACEMENT_KIND => placement_atom,
         crate::board::file::KEEPOUT_KIND => keepout_atom,
         crate::board::file::POUR_KIND => pour_atom,
+        crate::board::TRACK_KIND => track_atom,
         crate::project::LOCK_KIND => ryupdm::git::lock_atom,
         _ => no_atom,
     }
@@ -681,6 +693,34 @@ mod tests {
                 json!({"pins": {"1": {"name": "A", "at": [0, 0]}}}),
                 json!({"pins": {"1": {"name": "B", "at": [0, 0]}}}),
                 json!({"pins": {"1": {"name": "A", "at": [1, 0]}}}),
+            ),
+            (
+                "ryueda.board-rules",
+                "/defaults/pair",
+                json!({"defaults": {"pair": {"gap_nm": 1}}}),
+                json!({"defaults": {"pair": {"gap_nm": 1, "skew_max_nm": 2}}}),
+                json!({"defaults": {"pair": {"gap_nm": 3}}}),
+            ),
+            (
+                "ryueda.board-rules",
+                "/classes/hs/length",
+                json!({"classes": {"hs": {"length": {"max_nm": 1}}}}),
+                json!({"classes": {"hs": {"length": {"max_nm": 1, "match_nm": 2}}}}),
+                json!({"classes": {"hs": {"length": {"max_nm": 3}}}}),
+            ),
+            (
+                "ryueda.board-rules",
+                "/classes/hs/tune",
+                json!({"classes": {"hs": {"tune": {"amplitude_nm": 1}}}}),
+                json!({"classes": {"hs": {"tune": {"amplitude_nm": 2}}}}),
+                json!({"classes": {"hs": {"tune": {"amplitude_nm": 1, "spacing_nm": 2}}}}),
+            ),
+            (
+                "ryueda.board-rules",
+                "/classes/hs/layers/top",
+                json!({"classes": {"hs": {"layers": {"top": {"track_width_nm": 1}}}}}),
+                json!({"classes": {"hs": {"layers": {"top": {"track_width_nm": 2}}}}}),
+                json!({"classes": {"hs": {"layers": {"top": {"track_width_nm": 1, "pair": {"gap_nm": 2}}}}}}),
             ),
             (
                 "ryueda.footprint",

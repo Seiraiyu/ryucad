@@ -18,6 +18,8 @@
 #   RYUPLM_DOWNLOAD_BASE    a directory laid out as <base>\releases (the API's
 #                           list of releases) and <base>\download\<tag>\<asset>;
 #                           used by tests
+#   RYUPLM_TEST_RUN_ERROR   a Windows error code the first run of the binary
+#                           fails with, as an antivirus' block does; used by tests
 #
 # Runs in the caller's session under `iex`, so it never calls `exit`.
 
@@ -77,7 +79,20 @@ function Install-Ryuplm {
         if (Test-Path -LiteralPath $path) {
             $aside = "$path." + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.old'
             Move-Item -Force -LiteralPath $path -Destination $aside
+            return $aside
         }
+        return $null
+    }
+    # Whether a failed start of the binary was an antivirus' block:
+    # ERROR_VIRUS_INFECTED (225) or ERROR_VIRUS_DELETED (226) anywhere in
+    # the exception's chain, or Windows' message for them (#1157).
+    function Test-Blocked($record) {
+        $e = $record.Exception
+        while ($e) {
+            if ($e -is [ComponentModel.Win32Exception] -and @(225, 226) -contains $e.NativeErrorCode) { return $true }
+            $e = $e.InnerException
+        }
+        return "$($record.Exception.Message)" -match 'contains a virus|potentially unwanted software'
     }
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("ryuplm-install-" + [Guid]::NewGuid())
@@ -154,9 +169,8 @@ function Install-Ryuplm {
         $exe = Join-Path $bin 'ryuplm.exe'
         if (Test-Path $exe) { & $exe daemon stop --all *> $null }
         Clear-OldCopy $exe
-        Move-Aside $exe
+        $previous = Move-Aside $exe
         Copy-Item (Join-Path $tmp "ryuplm-$version-$target\ryuplm.exe") $exe
-        Clear-OldCopy $exe
 
         # The desktop app, unless only the command is wanted, and "Open in
         # ryuplm" on folders and folder backgrounds.
@@ -166,7 +180,7 @@ function Install-Ryuplm {
         } elseif (Test-Path $appSrc) {
             $app = Join-Path $bin 'ryuplm-app.exe'
             Clear-OldCopy $app
-            Move-Aside $app
+            $null = Move-Aside $app
             Copy-Item $appSrc $app
             Clear-OldCopy $app
             foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryuplm',
@@ -180,6 +194,8 @@ function Install-Ryuplm {
 
         # PATH: the user's, which needs no admin rights, and this session's.
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $sessionPath = $env:Path
+        $addedPath = $false
         $parts = @()
         if ($userPath) { $parts = $userPath -split ';' | Where-Object { $_ } }
         if ($parts -notcontains $bin) {
@@ -187,12 +203,41 @@ function Install-Ryuplm {
                 Write-Host "ryuplm-install: add $bin to your PATH"
             } else {
                 [Environment]::SetEnvironmentVariable('Path', (($parts + $bin) -join ';'), 'User')
+                $addedPath = $true
                 Write-Host "ryuplm-install: added $bin to your user PATH; new terminals will find ryuplm"
             }
         }
         if (($env:Path -split ';') -notcontains $bin) { $env:Path = "$bin;$env:Path" }
 
-        & $exe version
+        try {
+            if ($env:RYUPLM_TEST_RUN_ERROR) {
+                throw (New-Object ComponentModel.Win32Exception ([int]$env:RYUPLM_TEST_RUN_ERROR))
+            }
+            & $exe version
+        } catch {
+            if (-not (Test-Blocked $_)) { throw }
+            # Undo the install: the blocked file (the antivirus may hold
+            # it), the previous binary put back, the PATH as it was.
+            Remove-Item -Force -LiteralPath $exe -ErrorAction SilentlyContinue
+            if ($previous) { Move-Item -Force -LiteralPath $previous -Destination $exe -ErrorAction SilentlyContinue }
+            if ($addedPath) { [Environment]::SetEnvironmentVariable('Path', $userPath, 'User') }
+            $env:Path = $sessionPath
+            $code = 225
+            $inner = $_.Exception
+            while ($inner) {
+                if ($inner -is [ComponentModel.Win32Exception]) { $code = $inner.NativeErrorCode; break }
+                $inner = $inner.InnerException
+            }
+            throw ("ryuplm-install: an antivirus (Microsoft Defender, or another) blocked ryuplm.exe " +
+                "as a threat (Windows error $code), so nothing was installed" +
+                $(if ($previous) { ' and the previous ryuplm was put back' } else { '' }) + '. ' +
+                "ryuplm $version's binary is unsigned, and such a detection is believed to be a false positive (#1157). " +
+                'See Windows Security, Virus & threat protection, Protection history, for the detection; ' +
+                'it can be reported at https://www.microsoft.com/wdsi/filesubmission. Once it is allowed, run this installer again.')
+        }
+        # Moved copies go only once the new binary runs, so a blocked
+        # install can put the previous one back.
+        Clear-OldCopy $exe
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }

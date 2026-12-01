@@ -21,6 +21,8 @@
 #   RYUEDA_DOWNLOAD_BASE    a directory laid out as <base>\releases (the API's
 #                           list of releases) and <base>\download\<tag>\<asset>;
 #                           used by tests
+#   RYUEDA_TEST_RUN_ERROR   a Windows error code the first run of the binary
+#                           fails with, as an antivirus' block does; used by tests
 #
 # Runs in the caller's session under `iex`, so it never calls `exit`.
 
@@ -80,7 +82,35 @@ function Install-Ryueda {
         if (Test-Path -LiteralPath $path) {
             $aside = "$path." + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.old'
             Move-Item -Force -LiteralPath $path -Destination $aside
+            return $aside
         }
+        return $null
+    }
+    # Whether a failed start of the binary was an antivirus' block:
+    # ERROR_VIRUS_INFECTED (225) or ERROR_VIRUS_DELETED (226) anywhere in
+    # the exception's chain, or Windows' message for them (#1157).
+    function Test-Blocked($record) {
+        $e = $record.Exception
+        while ($e) {
+            if ($e -is [ComponentModel.Win32Exception] -and @(225, 226) -contains $e.NativeErrorCode) { return $true }
+            $e = $e.InnerException
+        }
+        return "$($record.Exception.Message)" -match 'contains a virus|potentially unwanted software'
+    }
+    # What to say of a block: the error's code, what was undone, what to do.
+    function Get-BlockedMessage($record, $version, $restored) {
+        $code = 225
+        $e = $record.Exception
+        while ($e) {
+            if ($e -is [ComponentModel.Win32Exception]) { $code = $e.NativeErrorCode; break }
+            $e = $e.InnerException
+        }
+        return ("ryueda-install: an antivirus (Microsoft Defender, or another) blocked ryueda.exe " +
+            "as a threat (Windows error $code), so nothing was installed" +
+            $(if ($restored) { ' and the previous ryueda was put back' } else { '' }) + '. ' +
+            "ryueda $version's binary is unsigned, and such a detection is believed to be a false positive (#1157). " +
+            'See Windows Security, Virus & threat protection, Protection history, for the detection; ' +
+            'it can be reported at https://www.microsoft.com/wdsi/filesubmission. Once it is allowed, run this installer again.')
     }
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("ryueda-install-" + [Guid]::NewGuid())
@@ -157,8 +187,24 @@ function Install-Ryueda {
         $exe = Join-Path $bin 'ryueda.exe'
         if (Test-Path $exe) { & $exe daemon stop --all *> $null }
         Clear-OldCopy $exe
-        Move-Aside $exe
-        Copy-Item (Join-Path $tmp "ryueda-$version-$target\ryueda.exe") $exe
+        $previous = Move-Aside $exe
+        # The new binary's first run comes before anything else of the
+        # user's is touched (Git's config, the app, the registry, PATH), so an antivirus' block (#1157,
+        # #1197) is undone by removing it and putting the previous one back.
+        try {
+            Copy-Item (Join-Path $tmp "ryueda-$version-$target\ryueda.exe") $exe
+            if ($env:RYUEDA_TEST_RUN_ERROR) {
+                throw (New-Object ComponentModel.Win32Exception ([int]$env:RYUEDA_TEST_RUN_ERROR))
+            }
+            & $exe version | Out-Null
+        } catch {
+            if (-not (Test-Blocked $_)) { throw }
+            Remove-Item -Force -LiteralPath $exe -ErrorAction SilentlyContinue
+            if ($previous) { Move-Item -Force -LiteralPath $previous -Destination $exe -ErrorAction SilentlyContinue }
+            throw (Get-BlockedMessage $_ $version $previous)
+        }
+        # Moved copies go only once the new binary runs, so a blocked
+        # install can put the previous one back.
         Clear-OldCopy $exe
         # git diff and git merge read ryueda's files through ryueda: its
         # textconv and merge driver, in the user's Git config.
@@ -181,7 +227,7 @@ function Install-Ryueda {
         } elseif (Test-Path $appSrc) {
             $app = Join-Path $bin 'ryueda-app.exe'
             Clear-OldCopy $app
-            Move-Aside $app
+            $null = Move-Aside $app
             Copy-Item $appSrc $app
             Clear-OldCopy $app
             foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryueda',

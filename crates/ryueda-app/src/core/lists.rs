@@ -64,6 +64,8 @@ pub fn libcomp_of(component: &Value) -> Option<String> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Properties {
     pub reference: String,
+    /// What people call it, when the scene names it (#1218).
+    pub title: Option<String>,
     pub rows: Vec<(String, String)>,
     /// A component's pins and their nets, or a net's pins.
     pub pins: Vec<(String, String)>,
@@ -96,11 +98,16 @@ impl Properties {
         for (k, x) in c["parameters"].as_object().into_iter().flatten() {
             self.row(k, x);
         }
+        // Each pin's node by name (#1218), else its reference.
+        let names = &v["connection_names"];
         self.pins = v["connections"]
             .as_object()
             .into_iter()
             .flatten()
-            .map(|(pin, net)| (pin.clone(), s(net)))
+            .map(|(pin, net)| {
+                let shown = names.get(pin).map_or_else(|| s(net), s);
+                (pin.clone(), shown)
+            })
             .collect();
     }
 
@@ -600,6 +607,31 @@ pub fn activity(v: &Value) -> Vec<Entry> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// #1218: a component's connections in Properties name what each pin
+    /// meets; an older daemon's answer falls back to the references.
+    #[test]
+    fn a_components_pins_are_named() {
+        let mut p = Properties::new("div/r1");
+        p.component(&json!({
+            "component": {"refdes": "R1_A"},
+            "connections": {"1": "div/port:j4342swxl2", "2": "div/port:pokia74r6m"},
+            "connection_names": {"1": "port IN", "2": "port OUT"}
+        }));
+        assert_eq!(
+            p.pins,
+            [
+                ("1".to_owned(), "port IN".to_owned()),
+                ("2".to_owned(), "port OUT".to_owned())
+            ]
+        );
+        let mut old = Properties::new("div/r1");
+        old.component(&json!({"component": {}, "connections": {"1": "div/port:j4342swxl2"}}));
+        assert_eq!(
+            old.pins,
+            [("1".to_owned(), "div/port:j4342swxl2".to_owned())]
+        );
+    }
 
     /// #1105: Properties lists a port by its name.
     #[test]

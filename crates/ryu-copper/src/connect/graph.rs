@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
+#[derive(Clone)]
 pub(crate) struct Graph<N> {
     adj: HashMap<N, HashSet<N>>,
     comp: HashMap<N, u64>,

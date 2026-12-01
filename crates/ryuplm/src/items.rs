@@ -248,7 +248,7 @@ pub(crate) fn ecos_of(cat: &crate::load::Catalogue, id: &Id) -> Vec<Id> {
 }
 
 /// `item.history`: `{schema, item, number, implemented: [{eco, number,
-/// title, priority, commit, releases}], open: [{eco, number, title,
+/// title, priority, commit, date, releases}], open: [{eco, number, title,
 /// state}]}`, implemented newest first by arrival on the release branch.
 pub fn history(session: &mut Session, item: &str) -> Result<Value> {
     let id = session.catalogue().find_part(item)?;
@@ -262,6 +262,7 @@ pub fn history(session: &mut Session, item: &str) -> Result<Value> {
             Some(a) => {
                 let mut r = row;
                 r["commit"] = json!(a.commit);
+                r["date"] = json!(a.date);
                 r["releases"] = json!(a.releases);
                 implemented.push((a, r));
             }
@@ -744,8 +745,9 @@ mod tests {
                 json!("kg"),
                 json!("make"),
                 json!(0),
-                json!(0)
-            )
+                json!(1)
+            ),
+            "kg with no amount: bom_amount_missing (#1166)"
         );
         let numbers = |v: &serde_json::Value| -> Vec<String> {
             v["items"]

@@ -178,6 +178,9 @@ not_found exit 1 "Not found"
   text str The text asked for.
   point str The point asked for.
   track any The track asked for.
+  via str The via asked for.
+  anchor str The route anchor that named nothing.
+  connection str The ratsnest connection asked for.
   extends str The template it extends.
   entry any The activity entry asked for.
   participant str The participant asked for.
@@ -385,6 +388,118 @@ pour_empty exit 1 "Pour empty"
 pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
 
+route_blocked exit 1 "Route blocked"
+  by str What blocked the route, by its board reference.
+  findings arr DRC's findings against the would-be route, when DRC refused it.
+  chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
+  at arr Where the route can't be made, [x, y] nm.
+  fix str What would let the route through.
+
+route_ambiguous exit 1 "Route ambiguous"
+  by str The obstacle, by its board reference.
+  sides arr The two equally short ways round it, as point lists.
+  at arr Where the choice is, [x, y] nm.
+  fix str What settles it.
+
+route_no_room exit 1 "Route no room"
+  blocked_by str What blocked the nearest candidate.
+  searched_nm num How far from the target was searched, in nanometres.
+
+route_net_mismatch exit 1 "Route net mismatch"
+  anchor str The anchor.
+  net str The route's net.
+  anchor_net str The anchor's net.
+
+route_crosses exit 1 "Route crosses"
+  by str The track the new copper crosses, by its board reference.
+  fix str What would resolve it.
+
+board_layer_empty exit 1 "Board layer empty"
+  layer str The empty copper layer.
+
+pair_crossed exit 1 "Pair crossed"
+  nets arr The pair's two nets.
+  at arr Where one half can change layer to swap sides, [x, y] nm.
+  fix str What would resolve it.
+
+pair_not_found exit 1 "Pair not found"
+  net str The net named.
+  fix str How to declare the pair.
+
+tune_no_room exit 1 "Tune no room"
+  track str The track, by its board reference.
+  segment num The segment's index.
+  available_nm num The length the legal meanders could add.
+  by str What blocked the next meander, by its board reference.
+
+tune_short exit 1 "Tune short"
+  track str The track, by its board reference.
+  segment num The segment's index.
+  target_nm num The length asked for.
+  reached_nm num The longest the segment reaches.
+
+drc_pair_gap exit 1 "DRC pair gap"
+  nets arr The pair's two nets.
+  layer str The layer.
+  gap_nm num The coupled gap found.
+  rule_nm num The gap the rules ask.
+  wide bool Whether the gap is wider than the rule (else narrower).
+  rule str The rule's source.
+
+drc_pair_uncoupled exit 1 "DRC pair uncoupled"
+  nets arr The pair's two nets.
+  uncoupled_nm num The longer half's uncoupled length.
+  rule_nm num The most the rules allow.
+  rule str The rule's source.
+
+drc_pair_skew exit 1 "DRC pair skew"
+  nets arr The pair's two nets.
+  skew_nm num The difference of their routed lengths.
+  rule_nm num The most the rules allow.
+  rule str The rule's source.
+
+drc_length exit 1 "DRC length"
+  net str The net.
+  length_nm num Its routed length.
+  bound str min, max or match: the bound it breaks.
+  target_nm num The bound's length (for match, the class's longest less match_nm).
+  gap_nm num How far it is from the bound.
+  rule str The rule's source.
+
+drc_impedance exit 1 "DRC impedance"
+  net str The net.
+  layer str The layer.
+  segment num The worst segment's index.
+  impedance_mohm num The worst segment's impedance, milliohms.
+  target_mohm num The target, milliohms.
+  tolerance_ppm num The tolerance, millionths.
+  high bool Whether it is over the target (else under).
+  model str The line model.
+
+drc_reference_void exit 1 "DRC reference void"
+  net str The net.
+  layer str The track's layer.
+  reference str The reference layer that doesn't cover it.
+  uncertain bool Whether the cover is within the fill's error bound.
+
+impedance_unreachable exit 1 "Impedance unreachable"
+  net str The net.
+  layer str The layer.
+  target_mohm num The target, milliohms.
+  closest_mohm num The closest the floor allows, milliohms.
+  at_nm num The width or gap that gives it.
+
+impedance_no_data exit 1 "Impedance no data"
+  net str The net.
+  layer str The layer.
+  entry num The stackup entry without er_ppm, by index.
+
+impedance_out_of_range exit 1 "Impedance out of range"
+  net str The net.
+  layer str The layer.
+  model str The line model.
+  range str The model's published range, as text.
+
 footprint_pads_overlap exit 1 "Footprint pads overlap"
   pads arr The two pads, by ID.
   numbers arr Their numbers.
@@ -450,10 +565,15 @@ bom_line_twice exit 1 "BOM line twice"
   item str The item whose BOM it is.
   line str The line that names the child.
   child str The item its representation places too.
+  first str Two own lines alike: the earlier line (#1164).
 
 bom_cycle exit 1 "BOM cycle"
   item str The first item of the cycle.
   cycle arr The items of the cycle, in order.
+
+bom_amount_missing exit 1 "BOM amount missing"
+  item str The item counted in a unit that isn't each.
+  unit str The unit the item is counted in.
 
 import_conflict exit 1 "Import conflict"
   item str The item whose field changed on both sides.
@@ -633,3 +753,68 @@ cost_currency_missing exit 1 "Cost currency missing"
   item str The item whose cost names no currency.
   items arr Removing the currency: the items relying on it (the first 100).
   count num Removing the currency: how many items rely on it.
+
+eco_unapproved exit 1 "ECO unapproved"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  key str The key that signed it.
+  approvers arr Who approved, by login.
+  missing arr Each rule not met, with how many more it needed.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_invalid exit 1 "ECO attestation invalid"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  clause str Why it doesn't hold.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_missing exit 1 "ECO attestation missing"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str The tag looked for.
+  official str The commit at which it arrived on the release branch.
+  fetch str The command that fetches ryupdm's tags.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_revoked exit 1 "ECO attestation revoked"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  key str The revoked key.
+  revoked str The day it was revoked.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+eco_attestation_unknown exit 1 "ECO attestation unknown"
+  eco str The ECO, by ID.
+  number str Its number.
+  tag str Its attestation's tag.
+  official str The commit at which it arrived on the release branch.
+  key str The key that signed it.
+  format num Its format.
+  rules arr The rules that applied.
+  rules_at str The commit the rules were read at.
+
+review_eco_not_author exit 1 "Review ECO not author"
+  status num The HTTP status the service answered.
+  service_code str The service's own code.
+  service any The service's details.
+
+review_self_not_allowed exit 1 "Review self not allowed"
+  status num The HTTP status the service answered.
+  service_code str The service's own code.
+  service any The service's details.
+
+undo_released exit 1 "Undo released"
+  files arr The official release records the entry would change or delete.
+  official arr Each record's path and the commit it became official at.
+
+request_template_differs exit 1 "Request template differs"

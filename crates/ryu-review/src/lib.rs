@@ -283,6 +283,9 @@ pub fn refusal(status: u16, body: &Value) -> Error {
         "invalid_request" => Code::ReviewInvalidRequest,
         "merge_unavailable" => Code::ReviewMergeUnavailable,
         "github_unreachable" => Code::ReviewGithubUnreachable,
+        // ECO self-approval (ryuplm 4, design 1027).
+        "eco_not_author" => Code::ReviewEcoNotAuthor,
+        "self_not_allowed" => Code::ReviewSelfNotAllowed,
         // The ledger's (ryuplm 2, design 936): its own code everywhere.
         "part_number_taken" => Code::PartNumberTaken,
         // Drive (ryuplm 3, design 937): their own codes everywhere.
@@ -693,6 +696,8 @@ mod tests {
         assert_eq!(r(400, "invalid_request"), Code::ReviewInvalidRequest);
         assert_eq!(r(502, "github_unreachable"), Code::ReviewGithubUnreachable);
         assert_eq!(r(409, "part_number_taken"), Code::PartNumberTaken);
+        assert_eq!(r(403, "eco_not_author"), Code::ReviewEcoNotAuthor);
+        assert_eq!(r(409, "self_not_allowed"), Code::ReviewSelfNotAllowed);
         let e = refusal(
             409,
             &json!({"error": {"code": "merge_unavailable", "message": "m",

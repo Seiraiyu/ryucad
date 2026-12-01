@@ -411,6 +411,25 @@ class Code(str, Enum):
     BOARD_CONTOUR_INVALID = "board_contour_invalid"
     POUR_EMPTY = "pour_empty"
     POUR_THERMAL_STARVED = "pour_thermal_starved"
+    ROUTE_BLOCKED = "route_blocked"
+    ROUTE_AMBIGUOUS = "route_ambiguous"
+    ROUTE_NO_ROOM = "route_no_room"
+    ROUTE_NET_MISMATCH = "route_net_mismatch"
+    ROUTE_CROSSES = "route_crosses"
+    BOARD_LAYER_EMPTY = "board_layer_empty"
+    PAIR_CROSSED = "pair_crossed"
+    PAIR_NOT_FOUND = "pair_not_found"
+    TUNE_NO_ROOM = "tune_no_room"
+    TUNE_SHORT = "tune_short"
+    DRC_PAIR_GAP = "drc_pair_gap"
+    DRC_PAIR_UNCOUPLED = "drc_pair_uncoupled"
+    DRC_PAIR_SKEW = "drc_pair_skew"
+    DRC_LENGTH = "drc_length"
+    DRC_IMPEDANCE = "drc_impedance"
+    DRC_REFERENCE_VOID = "drc_reference_void"
+    IMPEDANCE_UNREACHABLE = "impedance_unreachable"
+    IMPEDANCE_NO_DATA = "impedance_no_data"
+    IMPEDANCE_OUT_OF_RANGE = "impedance_out_of_range"
     FOOTPRINT_PADS_OVERLAP = "footprint_pads_overlap"
     FOOTPRINT_PAD_NUMBER_REPEATED = "footprint_pad_number_repeated"
     FOOTPRINT_COURTYARD_OPEN = "footprint_courtyard_open"
@@ -427,6 +446,7 @@ class Code(str, Enum):
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
+    BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
     IMPORT_MISSING = "import_missing"
     IMPORT_MAPPING_INVALID = "import_mapping_invalid"
@@ -463,6 +483,15 @@ class Code(str, Enum):
     COMPLIANCE_EVIDENCE_EXPIRING = "compliance_evidence_expiring"
     COMPLIANCE_EVIDENCE_MISSING = "compliance_evidence_missing"
     COST_CURRENCY_MISSING = "cost_currency_missing"
+    ECO_UNAPPROVED = "eco_unapproved"
+    ECO_ATTESTATION_INVALID = "eco_attestation_invalid"
+    ECO_ATTESTATION_MISSING = "eco_attestation_missing"
+    ECO_ATTESTATION_REVOKED = "eco_attestation_revoked"
+    ECO_ATTESTATION_UNKNOWN = "eco_attestation_unknown"
+    REVIEW_ECO_NOT_AUTHOR = "review_eco_not_author"
+    REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
+    UNDO_RELEASED = "undo_released"
+    REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
 
 
 #: Each code's exit class.
@@ -867,6 +896,25 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CONTOUR_INVALID: 1,
     Code.POUR_EMPTY: 1,
     Code.POUR_THERMAL_STARVED: 1,
+    Code.ROUTE_BLOCKED: 1,
+    Code.ROUTE_AMBIGUOUS: 1,
+    Code.ROUTE_NO_ROOM: 1,
+    Code.ROUTE_NET_MISMATCH: 1,
+    Code.ROUTE_CROSSES: 1,
+    Code.BOARD_LAYER_EMPTY: 1,
+    Code.PAIR_CROSSED: 1,
+    Code.PAIR_NOT_FOUND: 1,
+    Code.TUNE_NO_ROOM: 1,
+    Code.TUNE_SHORT: 1,
+    Code.DRC_PAIR_GAP: 1,
+    Code.DRC_PAIR_UNCOUPLED: 1,
+    Code.DRC_PAIR_SKEW: 1,
+    Code.DRC_LENGTH: 1,
+    Code.DRC_IMPEDANCE: 1,
+    Code.DRC_REFERENCE_VOID: 1,
+    Code.IMPEDANCE_UNREACHABLE: 1,
+    Code.IMPEDANCE_NO_DATA: 1,
+    Code.IMPEDANCE_OUT_OF_RANGE: 1,
     Code.FOOTPRINT_PADS_OVERLAP: 1,
     Code.FOOTPRINT_PAD_NUMBER_REPEATED: 1,
     Code.FOOTPRINT_COURTYARD_OPEN: 1,
@@ -883,6 +931,7 @@ EXIT: dict[Code, int] = {
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
+    Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,
     Code.IMPORT_MISSING: 1,
     Code.IMPORT_MAPPING_INVALID: 1,
@@ -919,4 +968,13 @@ EXIT: dict[Code, int] = {
     Code.COMPLIANCE_EVIDENCE_EXPIRING: 1,
     Code.COMPLIANCE_EVIDENCE_MISSING: 1,
     Code.COST_CURRENCY_MISSING: 1,
+    Code.ECO_UNAPPROVED: 1,
+    Code.ECO_ATTESTATION_INVALID: 1,
+    Code.ECO_ATTESTATION_MISSING: 1,
+    Code.ECO_ATTESTATION_REVOKED: 1,
+    Code.ECO_ATTESTATION_UNKNOWN: 1,
+    Code.REVIEW_ECO_NOT_AUTHOR: 1,
+    Code.REVIEW_SELF_NOT_ALLOWED: 1,
+    Code.UNDO_RELEASED: 1,
+    Code.REQUEST_TEMPLATE_DIFFERS: 1,
 }

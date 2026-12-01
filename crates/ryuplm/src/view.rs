@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The bottom tabs a view may name, as the window's tiles are named.
-pub const TABS: [&str; 8] = [
+pub const TABS: [&str; 9] = [
     "bom",
     "where_used",
     "findings",
     "changes",
+    "ecos",
     "releases",
     "imports",
     "documents",
@@ -49,6 +50,8 @@ pub struct List {
 pub struct View {
     /// The open item's ID.
     pub item: Option<String>,
+    /// The open ECO's ID (design 1027, The window).
+    pub eco: Option<String>,
     /// Which bottom tab, one of [`TABS`].
     pub tab: Option<String>,
     pub list: List,
@@ -96,24 +99,50 @@ impl List {
     }
 }
 
+/// Where a show moves a view: the item it opens, the ECO it opens, the
+/// tab it brings forward.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub item: Option<String>,
+    pub eco: Option<String>,
+    pub tab: Option<&'static str>,
+}
+
 /// What a show of `reference` (as the session keeps it) moves a view
 /// to: an item opens it; a line opens its item at the BOM tab; an import
-/// opens the Imports tab and leaves the item.
-pub fn shown_at(reference: &str) -> (Option<String>, Option<&'static str>) {
+/// opens the Imports tab and leaves the item; an ECO, or one of its
+/// entries, opens the ECO at the ECOs tab.
+pub fn shown_at(reference: &str) -> Shown {
+    use crate::refs::Ref;
     if reference.starts_with("import/") {
-        return (None, Some("imports"));
+        return Shown {
+            tab: Some("imports"),
+            ..Default::default()
+        };
     }
-    match crate::refs::Ref::parse(reference) {
-        Some(crate::refs::Ref::Item(i)) => (Some(i.to_string()), None),
-        Some(crate::refs::Ref::Line(i, _)) => (Some(i.to_string()), Some("bom")),
-        None => (None, None),
+    match Ref::parse(reference) {
+        Some(Ref::Item(i)) => Shown {
+            item: Some(i.to_string()),
+            ..Default::default()
+        },
+        Some(Ref::Line(i, _)) => Shown {
+            item: Some(i.to_string()),
+            tab: Some("bom"),
+            ..Default::default()
+        },
+        Some(Ref::Eco(e) | Ref::Affected(e, _)) => Shown {
+            eco: Some(e.to_string()),
+            tab: Some("ecos"),
+            ..Default::default()
+        },
+        None => Shown::default(),
     }
 }
 
 /// What a participant's JSON says of its view: `item`, `tab`, `list`
 /// and `shown_by`, null where unset.
 pub fn to_json(v: &View) -> Value {
-    json!({"item": v.item, "tab": v.tab, "list": v.list, "shown_by": v.shown_by})
+    json!({"item": v.item, "eco": v.eco, "tab": v.tab, "list": v.list, "shown_by": v.shown_by})
 }
 
 #[cfg(test)]
@@ -176,15 +205,38 @@ mod tests {
     }
 
     #[test]
-    fn a_show_opens_an_item_or_a_line_s_bom_or_the_imports() {
-        assert_eq!(
-            shown_at("item/k3v9q2m8x4c1p"),
-            (Some("k3v9q2m8x4c1p".into()), None)
-        );
+    fn a_show_opens_an_item_or_a_line_s_bom_or_the_imports_or_an_eco() {
+        let item = |i: &str| Shown {
+            item: Some(i.into()),
+            ..Default::default()
+        };
+        assert_eq!(shown_at("item/k3v9q2m8x4c1p"), item("k3v9q2m8x4c1p"));
         assert_eq!(
             shown_at("item/k3v9q2m8x4c1p/line/0000000000001"),
-            (Some("k3v9q2m8x4c1p".into()), Some("bom"))
+            Shown {
+                tab: Some("bom"),
+                ..item("k3v9q2m8x4c1p")
+            }
         );
-        assert_eq!(shown_at("import/erp"), (None, Some("imports")));
+        assert_eq!(
+            shown_at("import/erp"),
+            Shown {
+                tab: Some("imports"),
+                ..Default::default()
+            }
+        );
+        let eco = Shown {
+            eco: Some("e000000000001".into()),
+            tab: Some("ecos"),
+            ..Default::default()
+        };
+        assert_eq!(shown_at("eco/e000000000001"), eco);
+        assert_eq!(shown_at("eco/e000000000001/affected/0000000000001"), eco);
+        assert!(TABS.contains(&"ecos"));
+        let v = View {
+            eco: Some("e000000000001".into()),
+            ..Default::default()
+        };
+        assert_eq!(to_json(&v)["eco"], "e000000000001");
     }
 }

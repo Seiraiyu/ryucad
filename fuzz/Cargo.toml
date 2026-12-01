@@ -14,6 +14,7 @@ libfuzzer-sys = "0.4"
 num-bigint = "0.4"
 ryu-board = { path = "../crates/ryu-board", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
+ryu-route = { path = "../crates/ryu-route" }
 ryucad = { path = "../crates/ryucad" }
 ryucad-doc = { path = "../crates/ryucad-doc", features = ["test-support"] }
 ryuformats = { path = "../crates/ryuformats" }
@@ -367,6 +368,13 @@ doc = false
 [[bin]]
 name = "footprint"
 path = "fuzz_targets/footprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "route"
+path = "fuzz_targets/route.rs"
 test = false
 doc = false
 bench = false

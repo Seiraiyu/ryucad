@@ -159,6 +159,13 @@ jobs:
           echo "$app"
           echo "$app" | grep -q "\"commit\":\"${GITHUB_SHA::12}\""
           sh scripts/smoke-ryueda.sh "$exe" "" "dist/$NAME/ryueda-app$x"
+      - name: Defender scan
+        # Design 1068: a detection stops the release before anything is
+        # packaged or published (#1157, #1197). A runner whose Defender
+        # can't scan only warns.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/defender-scan.ps1 "dist/$env:NAME/ryueda.exe" "dist/$env:NAME/ryueda-app.exe"
       - name: package (Unix)
         if: runner.os != 'Windows'
         run: tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"

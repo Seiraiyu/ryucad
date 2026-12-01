@@ -52,6 +52,11 @@ impl ryu_session::Serve for Dfm {
         }
     }
 
+    /// The session's file watch (ryucad 34.B).
+    fn status(session: &Session) -> Value {
+        serde_json::json!({ "watch": session.watch_status() })
+    }
+
     fn handle(
         session: &mut Option<Session>,
         live: &mut Live<Dfm>,

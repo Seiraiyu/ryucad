@@ -150,6 +150,14 @@ pub struct View {
     /// A row to bring into view when the tree is next drawn (its id): the
     /// palette's choice (#782).
     pub tree_reveal: Option<String>,
+    /// Find in tree's occurrence path (or `<part>/<feature>`) and when it
+    /// was asked, in seconds: sought each frame the tree is drawn until
+    /// its own row is there (#1272).
+    pub tree_seek: Option<(String, f64)>,
+    /// The dimension lines' labels as last drawn (Measure's, a shown
+    /// clearance's), and where, in points: each clear of the others
+    /// (#1252).
+    pub dimension_labels: Vec<(String, egui::Rect)>,
 }
 
 /// How long the pointer rests on an entity before its tooltip shows,
@@ -404,6 +412,8 @@ impl View {
             tree_menu_opening: false,
             tree_note: None,
             tree_reveal: None,
+            tree_seek: None,
+            dimension_labels: Vec::new(),
         }
     }
 
@@ -2145,6 +2155,7 @@ impl View {
         // The Measure tool's dimension, a clearance shown, a centre of
         // mass: lines and marks over the model.
         let mut lines: Vec<([f64; 3], [f64; 3], Option<String>)> = Vec::new();
+        self.dimension_labels.clear();
         if let Some(r) = ws
             .view
             .measure
@@ -2172,14 +2183,13 @@ impl View {
             painter.circle_filled(sa, 3.5, accent);
             painter.circle_filled(sb, 3.5, accent);
             if let Some(text) = label {
-                let mid = sa + (sb - sa) * 0.5;
-                painter.text(
-                    mid + egui::vec2(6.0, -6.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    text,
-                    egui::FontId::proportional(13.0),
-                    accent,
-                );
+                let galley =
+                    painter.layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), accent);
+                let placed: Vec<egui::Rect> =
+                    self.dimension_labels.iter().map(|(_, r)| *r).collect();
+                let at = place_label(sa + (sb - sa) * 0.5, galley.size(), &placed);
+                painter.galley(at.min, galley, accent);
+                self.dimension_labels.push((text, at));
             }
         }
         if let Some(c) = ws.view.mass.as_ref().and_then(|m| m.centre)
@@ -3139,6 +3149,38 @@ struct Mark {
     hi: [f64; 3],
 }
 
+/// Where a dimension line's label of `size` goes, the line's midpoint at
+/// `mid`, clear of the labels `placed` already: above and right of the
+/// midpoint, or below and right, or stacked above whatever it meets
+/// (#1252: two bores in line give two colinear lines sharing a midpoint,
+/// and their labels printed over each other).
+fn place_label(mid: egui::Pos2, size: egui::Vec2, placed: &[egui::Rect]) -> egui::Rect {
+    // Apart by a little more than touching.
+    let clear = |r: &egui::Rect| !placed.iter().any(|p| p.expand(1.0).intersects(*r));
+    let above = egui::Align2::LEFT_BOTTOM.anchor_size(mid + egui::vec2(6.0, -6.0), size);
+    if clear(&above) {
+        return above;
+    }
+    let below = egui::Align2::LEFT_TOP.anchor_size(mid + egui::vec2(6.0, 6.0), size);
+    if clear(&below) {
+        return below;
+    }
+    let mut at = above;
+    // Each step clears at least one label, so this ends.
+    for _ in 0..=placed.len() {
+        let Some(top) = placed
+            .iter()
+            .filter(|p| p.expand(1.0).intersects(at))
+            .map(|p| p.min.y)
+            .reduce(f32::min)
+        else {
+            break;
+        };
+        at = at.translate(egui::vec2(0.0, top - 2.0 - at.max.y));
+    }
+    at
+}
+
 /// A text mark's size in points (design 423, Drawing).
 const MARK_TEXT: f32 = 14.0;
 
@@ -3179,4 +3221,30 @@ fn head(painter: &egui::Painter, from: egui::Pos2, tip: egui::Pos2, ink: egui::C
         ink,
         egui::Stroke::NONE,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1252: labels at one midpoint go to either side, then stack, and
+    /// none overlaps another; a lone label stays where it always was.
+    #[test]
+    fn labels_at_one_midpoint_stay_apart() {
+        let mid = egui::pos2(100.0, 100.0);
+        let size = egui::vec2(40.0, 15.0);
+        let mut placed: Vec<egui::Rect> = Vec::new();
+        for _ in 0..4 {
+            let r = place_label(mid, size, &placed);
+            assert_eq!(r.size(), size);
+            assert!(
+                placed.iter().all(|p| !p.intersects(r)),
+                "{r:?} on {placed:?}"
+            );
+            placed.push(r);
+        }
+        assert_eq!(placed[0].left_bottom(), egui::pos2(106.0, 94.0));
+        assert_eq!(placed[1].left_top(), egui::pos2(106.0, 106.0));
+        assert!(placed[2].max.y < placed[0].min.y && placed[3].max.y < placed[2].min.y);
+    }
 }

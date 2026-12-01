@@ -305,12 +305,18 @@ pub(crate) fn counts(f: &[super::drc::Finding]) -> Value {
 pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
     let c = session.board_check(&id)?;
-    drc_of(&session.project().boards[&id], &c, codes)
+    drc_of(&session.project().boards[&id], &c, codes, session.brief)
 }
 
 /// `board drc`'s answer for `b` (in the working files or a revision's
-/// project), from its check `c`.
-pub fn drc_of(b: &BoardFiles, c: &super::drc::BoardCheck, codes: &[String]) -> Result<Value> {
+/// project), from its check `c`; counts and the first five when `brief`
+/// (ryueda 8.A, #1170).
+pub fn drc_of(
+    b: &BoardFiles,
+    c: &super::drc::BoardCheck,
+    codes: &[String],
+    brief: bool,
+) -> Result<Value> {
     let id = &b.id;
     let wanted: Vec<Code> = codes
         .iter()
@@ -355,6 +361,14 @@ pub fn drc_of(b: &BoardFiles, c: &super::drc::BoardCheck, codes: &[String]) -> R
     // ryueda 7.B: the board's own rules, resolved, when it has them.
     if b.rules.is_some() {
         v["board_rules"] = c.rules.to_json();
+    }
+    // ryueda 8.A (#1170): counts and the first five, when asked.
+    if brief {
+        let counts = v["counts"].clone();
+        let incomplete = v["incomplete"].clone();
+        v = super::drc::brief(&v);
+        v["counts"] = counts;
+        v["incomplete"] = incomplete;
     }
     if errors > 0 {
         return Err(Error::new(

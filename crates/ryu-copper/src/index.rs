@@ -75,6 +75,7 @@ impl Tree {
     }
 }
 
+#[derive(Clone)]
 struct Slot<K> {
     key: K,
     layer: usize,
@@ -100,6 +101,7 @@ pub struct Near<K> {
 }
 
 /// The spatial index of a layout's items.
+#[derive(Clone)]
 pub struct Index<K> {
     opts: BodyOptions,
     slots: Vec<Option<Slot<K>>>,

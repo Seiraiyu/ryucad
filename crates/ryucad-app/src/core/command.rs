@@ -137,6 +137,14 @@ const MOVABLE: [Context; 4] = [
     Context::Entity(Pick::Vertex),
 ];
 
+/// What the tree places: a part's or an occurrence's faces, edges and
+/// vertices, which Find in tree goes to (#1272).
+const PLACED: [Context; 3] = [
+    Context::Entity(Pick::Face),
+    Context::Entity(Pick::Edge),
+    Context::Entity(Pick::Vertex),
+];
+
 /// Every row, every entity and a ghost: what has a reference to copy.
 const REFERENCED: [Context; 14] = [
     Context::Row(Row::Part),
@@ -242,8 +250,12 @@ pub const COMMANDS: &[Command] = &[
     cmd("edit.select_siblings", "Select siblings", Edit)
         .context(&FACE)
         .hidden(),
+    cmd("tree.reveal_pick", "Find in tree", Edit)
+        .icon("tree-structure")
+        .context(&PLACED)
+        .hidden(),
     cmd("edit.clear_selection", "Clear selection", Edit).keys(&["Escape"]),
-    cmd("tree.find", "Find in tree", Edit)
+    cmd("tree.find", "Search tree", Edit)
         .icon("magnifying-glass")
         .keys(&["Mod+F"])
         .in_text(),
@@ -328,7 +340,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.origin", "Origin", View).toggle(),
     cmd("view.show", "Show", View).choices(),
     // Every row of the tree opened or closed by hand (#540): in the Edit
-    // menu beside Find in tree, listed here for the rows' menus' order.
+    // menu beside Search tree, listed here for the rows' menus' order.
     cmd("tree.expand_all", "Expand all", Edit)
         .icon("caret-down")
         .context(&TREE),
@@ -924,6 +936,22 @@ mod tests {
     use crate::core::keys::Chord;
 
     #[test]
+    fn find_in_tree_is_the_viewport_s_and_search_keeps_mod_f() {
+        let c = |id: &str| COMMANDS.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(c("tree.reveal_pick").title, "Find in tree");
+        assert_eq!(c("tree.reveal_pick").icon, Some("tree-structure"));
+        assert_eq!(c("tree.find").title, "Search tree");
+        assert_eq!(c("tree.find").keys, ["Mod+F"]);
+        assert_eq!(
+            COMMANDS
+                .iter()
+                .filter(|c| c.title == "Find in tree")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn switch_branch_is_in_the_file_menu() {
         let ids: Vec<&str> = menu(Category::File).map(|c| c.id).collect();
         assert_eq!(
@@ -1368,6 +1396,9 @@ mod tests {
             let mut want = vec!["edit.copy_reference", "edit.select", "edit.select_other"];
             if k == Pick::Face {
                 want.extend(["edit.select_hole", "edit.select_siblings"]);
+            }
+            if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
+                want.push("tree.reveal_pick");
             }
             want.push("annotation.add");
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {

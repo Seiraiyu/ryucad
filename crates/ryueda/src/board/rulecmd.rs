@@ -2,7 +2,10 @@
 //! `rules.json` written by key, and its resolved rules read back.
 
 use super::cmd::{board_of, find};
-use super::rules::{self, PourRule, RuleSet, RulesFile, ViaRule};
+use super::rules::{
+    self, LayerPair, LayerRule, LengthRule, PairRule, PourRule, RuleSet, RulesFile, TuneRule,
+    ViaRule,
+};
 use super::{RULES_FILE, RULES_KIND};
 use crate::coord;
 use crate::error::{Code, Error, Result};
@@ -15,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 11] = [
+pub const KEYS: [&str; 24] = [
     "clearance",
     "track_width",
     "via",
@@ -27,6 +30,19 @@ pub const KEYS: [&str; 11] = [
     "pour.min_width",
     "pour.thermal_gap",
     "pour.thermal_spoke",
+    "pair.gap",
+    "pair.width",
+    "pair.uncoupled_max",
+    "pair.skew_max",
+    "pair.via_pitch",
+    "length.min",
+    "length.max",
+    "length.match",
+    "tune.amplitude",
+    "tune.spacing",
+    "impedance_tolerance",
+    "layer.<L>.track_width",
+    "layer.<L>.pair.gap|width",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -50,6 +66,40 @@ fn set_of<'a>(f: &'a mut RulesFile, class: Option<&str>) -> Result<&'a mut RuleS
         None => Ok(&mut f.defaults),
         Some(c) => Ok(f.classes.entry(Id::parse(c, "class")?).or_default()),
     }
+}
+
+fn unknown(k: &str) -> Error {
+    invalid(
+        format!("{k} isn't a rule; rules are {}", KEYS.join(", ")),
+        "set",
+    )
+}
+
+/// An impedance tolerance: a percentage (`10%`) or millionths (`100000`,
+/// `100000ppm`). The float only reads what the agent typed; the value
+/// stored is an integer.
+fn tolerance(t: &str) -> Result<i64> {
+    let t = t.trim();
+    let v = match t.strip_suffix('%') {
+        Some(pct) => pct
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .map(|x| (x * 10_000.0 + 0.5) as i64),
+        None => t
+            .strip_suffix("ppm")
+            .unwrap_or(t)
+            .trim()
+            .parse::<i64>()
+            .ok(),
+    };
+    v.ok_or_else(|| {
+        invalid(
+            "impedance_tolerance is a percentage (10%) or ppm (100000)",
+            "impedance_tolerance",
+        )
+    })
 }
 
 fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Unit) -> Result<()> {
@@ -89,12 +139,78 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
             }
             s.pour = (p != PourRule::default()).then_some(p);
         }
-        (k, _) => {
-            return Err(invalid(
-                format!("{k} isn't a rule; rules are {}", KEYS.join(", ")),
-                "set",
-            ));
+        (k, v) if k.starts_with("pair.") => {
+            let mut r = s.pair.unwrap_or_default();
+            let x = v.map(len).transpose()?;
+            match &k[5..] {
+                "gap" => r.gap_nm = x,
+                "width" => r.width_nm = x,
+                "uncoupled_max" => r.uncoupled_max_nm = x,
+                "skew_max" => r.skew_max_nm = x,
+                "via_pitch" => r.via_pitch_nm = x,
+                _ => return Err(unknown(k)),
+            }
+            s.pair = (r != PairRule::default()).then_some(r);
         }
+        (k, v) if k.starts_with("length.") => {
+            let mut r = s.length.unwrap_or_default();
+            let x = v.map(len).transpose()?;
+            match &k[7..] {
+                "min" => r.min_nm = x,
+                "max" => r.max_nm = x,
+                "match" => r.match_nm = x,
+                _ => return Err(unknown(k)),
+            }
+            s.length = (r != LengthRule::default()).then_some(r);
+        }
+        (k, v) if k.starts_with("tune.") => {
+            let mut r = s.tune.unwrap_or_default();
+            let x = v.map(len).transpose()?;
+            match &k[5..] {
+                "amplitude" => r.amplitude_nm = x,
+                "spacing" => r.spacing_nm = x,
+                _ => return Err(unknown(k)),
+            }
+            s.tune = (r != TuneRule::default()).then_some(r);
+        }
+        ("impedance_tolerance", v) => {
+            s.impedance_tolerance_ppm = v.map(tolerance).transpose()?;
+        }
+        (k, v) if k.starts_with("layer.") => {
+            let (layer, field) = k[6..].split_once('.').ok_or_else(|| {
+                invalid(
+                    "layer.<L>.track_width, layer.<L>.pair.gap or layer.<L>.pair.width",
+                    "set",
+                )
+            })?;
+            if !rules::layer_name_ok(layer) {
+                return Err(invalid(
+                    format!("{layer} isn't a layer: top, in1 … or bottom"),
+                    "set",
+                ));
+            }
+            let mut r = s.layers.get(layer).copied().unwrap_or_default();
+            let x = v.map(len).transpose()?;
+            match field {
+                "track_width" => r.track_width_nm = x,
+                "pair.gap" | "pair.width" => {
+                    let mut pr = r.pair.unwrap_or_default();
+                    if field == "pair.gap" {
+                        pr.gap_nm = x;
+                    } else {
+                        pr.width_nm = x;
+                    }
+                    r.pair = (pr != LayerPair::default()).then_some(pr);
+                }
+                _ => return Err(unknown(k)),
+            }
+            if r == LayerRule::default() {
+                s.layers.remove(layer);
+            } else {
+                s.layers.insert(layer.to_owned(), r);
+            }
+        }
+        (k, _) => return Err(unknown(k)),
     }
     Ok(())
 }
@@ -231,7 +347,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             .with("ref", x)
         })?;
         let class = net.as_ref().and_then(|n| r.class_of.get(n)).cloned();
-        items.push(json!({
+        let mut item = json!({
             "reference": full,
             "net": net,
             "class": class,
@@ -239,7 +355,31 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             "track_width_nm": r.track_width_min(net.as_deref()),
             "edge_clearance_nm": r.edge_clearance(net.as_deref()),
             "hole_clearance_nm": r.hole_clearance(net.as_deref()),
-        }));
+        });
+        // 8.C: a controlled or paired net's widths (and gaps) per layer,
+        // with their sources; only for such nets, so no answer moves.
+        if let Some(n) = net.as_deref()
+            && (r.target_of.contains_key(n) || r.pair_of.contains_key(n))
+        {
+            item["impedance_mohm"] = json!(r.target_of.get(n));
+            let layers: serde_json::Map<String, Value> = (0..r.copper)
+                .map(|l| {
+                    let name = super::file::CopperLayer::at(l, r.copper).short();
+                    let v = if let Some((q, pol)) = r.pair_of.get(n) {
+                        let pr = r.pair_on(n, l);
+                        json!({"pair": {"with": q, "polarity": pol}, "width_nm": pr.width,
+                               "gap_nm": pr.gap, "via_pitch_nm": pr.via_pitch,
+                               "uncoupled_max_nm": pr.uncoupled_max, "skew_max_nm": pr.skew_max})
+                    } else {
+                        json!({"width_nm": r.track_width_on(Some(n), l)})
+                    };
+                    (name, v)
+                })
+                .collect();
+            item["layers"] = Value::Object(layers);
+            item["impedance_tolerance_ppm"] = json!(r.impedance_tolerance(Some(n)));
+        }
+        items.push(item);
         nets.push(net);
     }
     let mut v = json!({"board": format!("board/{id}"), "preset": r.preset.name, "items": items});

@@ -36,6 +36,17 @@ use std::collections::BTreeMap;
 /// The prefix of every tag ryupdm derives from a record.
 pub const TAG_PREFIX: &str = "ryupdm/";
 
+/// What follows an ECO's ID in its attestation's tag (design 1027, plan
+/// 4.B Decision 8): a third segment, so no build that reads tags as
+/// `<part>/<label>` mistakes it for a release's.
+pub const ECO_TAG_SUFFIX: &str = "/eco/attestation";
+
+/// The tag of ECO `eco`'s attestation in the project at `prefix`,
+/// without `refs/tags/`.
+pub fn eco_tag_name(prefix: &str, eco: &Id) -> String {
+    format!("{TAG_PREFIX}{prefix}{eco}{ECO_TAG_SUFFIX}")
+}
+
 /// `io` naming a Git repository read that failed.
 pub fn git_error(e: impl std::fmt::Display) -> Error {
     Error::new(Code::Io, format!("reading the Git repository: {e}"))
@@ -120,6 +131,10 @@ pub struct Releases {
     /// Every `ryupdm/` tag in the repository, every project's, by its
     /// name without `refs/tags/`: what a new tag can't clash with (#844).
     pub all_tags: std::collections::BTreeSet<String>,
+    /// The project's ECO tags (`ryupdm/<prefix><ECO ID>/eco/attestation`,
+    /// design 1027), by ECO ID, with the commit each points at and its own
+    /// object, as `tags` and `objects` hold releases'.
+    pub eco_tags: TagRefs,
 }
 
 /// How a release's tag stands.
@@ -368,6 +383,21 @@ pub fn files_for<P: Product>(
     rev: &str,
     prefix: &str,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
+    files_for_known::<P>(repo, rev, prefix, &BTreeMap::new())
+}
+
+/// [`files_for`], each file whose bytes in `known` (by the same path) are
+/// the commit's blob taken from there rather than read from Git: the
+/// working files, against `HEAD`, are mostly the same. Each known file is
+/// hashed as Git hashes a blob, so the answer is [`files_for`]'s. A
+/// `compliance diff` of 100,000 items against `HEAD` read every one of
+/// them from loose objects, 22 s on an Intel Mac (#1220).
+pub fn files_for_known<P: Product>(
+    repo: &gix::Repository,
+    rev: &str,
+    prefix: &str,
+    known: &BTreeMap<String, std::sync::Arc<[u8]>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let commit = repo.find_commit(commit_of(repo, rev)?).map_err(git_error)?;
     let tree = commit.tree_id().map_err(git_error)?.detach();
     let mut ids = BTreeMap::new();
@@ -381,7 +411,20 @@ pub fn files_for<P: Product>(
             blobs(repo, id, &format!("{dir}/"), &mut ids)?;
         }
     }
-    read_all(repo, ids)
+    let kind = repo.object_hash();
+    let mut out = BTreeMap::new();
+    ids.retain(|path, id| {
+        let Some(b) = known.get(path) else {
+            return true;
+        };
+        let same = gix::objs::compute_hash(kind, gix::objs::Kind::Blob, b).is_ok_and(|h| h == *id);
+        if same {
+            out.insert(path.clone(), b.to_vec());
+        }
+        !same
+    });
+    out.extend(read_all(repo, ids)?);
+    Ok(out)
 }
 
 /// [`files_for`] for ryucad: `ryucad.json` and the other root files, and
@@ -433,10 +476,31 @@ pub fn part_files(
     part_files_for::<crate::cad::Cad>(repo, rev, prefix, part)
 }
 
-/// Each object's bytes, by path.
+/// Objects read at or above this many go out on threads.
+const PARALLEL_FROM: usize = 256;
+
+/// Each object's bytes, by path: on up to eight threads once there are
+/// many, each with its own handle on the repository. A commit's objects
+/// are loose until Git packs them, and each loose one is an open, a map
+/// and an inflate: a catalogue of 100,000 items read one at a time took
+/// 22 s on an Intel Mac, where opening a file costs many times what it
+/// does on Linux (ryueda-release dry run 46484988727, #1220).
 fn read_all(
     repo: &gix::Repository,
     ids: BTreeMap<String, gix::ObjectId>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let ids: Vec<(String, gix::ObjectId)> = ids.into_iter().collect();
+    if ids.len() >= PARALLEL_FROM
+        && let Some(read) = read_threaded(repo, &ids)
+    {
+        return Ok(read);
+    }
+    read_serially(repo, ids)
+}
+
+fn read_serially(
+    repo: &gix::Repository,
+    ids: Vec<(String, gix::ObjectId)>,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     ids.into_iter()
         .map(|(path, id)| {
@@ -444,6 +508,43 @@ fn read_all(
             Ok((path, data))
         })
         .collect()
+}
+
+/// [`read_all`] on threads; `None` when any thread couldn't open the
+/// repository or read an object, for the caller to read serially through
+/// `repo` itself, which answers with the object's own error (or finds
+/// what only `repo` holds, such as objects in its memory).
+fn read_threaded(
+    repo: &gix::Repository,
+    ids: &[(String, gix::ObjectId)],
+) -> Option<BTreeMap<String, Vec<u8>>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    let per = ids.len().div_ceil(threads);
+    let (dir, options) = (repo.git_dir(), repo.open_options());
+    std::thread::scope(|s| {
+        let handles: Vec<_> = ids
+            .chunks(per)
+            .map(|chunk| {
+                s.spawn(move || {
+                    let repo = gix::open_opts(dir, options.clone()).ok()?;
+                    chunk
+                        .iter()
+                        .map(|(path, id)| {
+                            let data = repo.find_object(*id).ok()?.data.clone();
+                            Some((path.clone(), data))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+            })
+            .collect();
+        let mut out = BTreeMap::new();
+        for h in handles {
+            out.extend(h.join().expect("a reading thread doesn't panic")?);
+        }
+        Some(out)
+    })
 }
 
 /// The release branch: `origin/<name>` if the repository has it, else the
@@ -513,8 +614,20 @@ pub fn tag_clash(tags: &std::collections::BTreeSet<String>, name: &str) -> Optio
 }
 
 /// `ryupdm.json` at the commit `commit` (hex), for the project at
-/// `prefix`: the defaults when it has none.
+/// `prefix`, as ryucad reads it: [`config_at_in`] for ryucad.
 pub fn config_at(repo: &gix::Repository, commit: &str, prefix: &str) -> Result<Config> {
+    config_at_in(repo, commit, prefix, crate::NAMED)
+}
+
+/// `ryupdm.json` at the commit `commit` (hex), for the project at
+/// `prefix`, as `product` reads it: the defaults when it has none. A
+/// catalogue's settings may hold what only ryuplm reads (design 1027).
+pub fn config_at_in(
+    repo: &gix::Repository,
+    commit: &str,
+    prefix: &str,
+    product: &str,
+) -> Result<Config> {
     let c = repo
         .find_commit(commit_of(repo, commit)?)
         .map_err(git_error)?;
@@ -526,7 +639,18 @@ pub fn config_at(repo: &gix::Repository, commit: &str, prefix: &str) -> Result<C
             repo.find_object(id).map_err(git_error)?.data.clone(),
         );
     }
-    Config::read(&files)
+    Config::read_in(&files, product)
+}
+
+/// The verdict on the tag object `object` for what `expect` says: for a
+/// product judging an attestation ryupdm doesn't walk itself (ryuplm's
+/// ECOs).
+pub fn verdict_of(
+    repo: &gix::Repository,
+    object: gix::ObjectId,
+    expect: &attest::Expect,
+) -> Verdict {
+    verdict(repo, object, expect)
 }
 
 /// The verdict on the tag object `object` for what `expect` says.
@@ -567,6 +691,7 @@ fn judged(
     official: &BTreeMap<String, Official>,
     tags: &TagRefs,
     tip_revoked: &BTreeMap<String, String>,
+    product: &str,
 ) -> Result<BTreeMap<String, Approval>> {
     let tip_text: String = tip_revoked
         .iter()
@@ -591,7 +716,7 @@ fn judged(
         // Settings that don't read there judge nothing (doctor's, then).
         let config = configs
             .entry(parent.clone())
-            .or_insert_with(|| config_at(repo, &parent, prefix).ok());
+            .or_insert_with(|| config_at_in(repo, &parent, prefix, product).ok());
         let Some(approvals) = config.as_ref().and_then(|c| c.approvals.as_ref()) else {
             continue;
         };
@@ -637,13 +762,14 @@ fn judged(
                                 project: &project,
                                 part: &part,
                                 label: &label,
-                                kind,
+                                kind: kind.into(),
                                 commit: &o.commit,
                                 record: &record,
                                 rules: &rules,
                                 rules_at: &parent,
                                 keys: &keys,
                                 revoked: &revoked,
+                                allow_self: false,
                             },
                         );
                         let mut m = memo().lock().expect("the memo");
@@ -762,7 +888,25 @@ impl Releases {
     /// the record's; any other is another project's, never this one's
     /// moved tag.
     pub fn read(repo: &gix::Repository, prefix: &str, config: &Config) -> Result<Releases> {
+        Releases::read_in(repo, prefix, config, crate::NAMED)
+    }
+
+    /// [`Releases::read`] for `product`, whose settings it reads at each
+    /// commit as `product` does.
+    pub fn read_in(
+        repo: &gix::Repository,
+        prefix: &str,
+        config: &Config,
+        product: &str,
+    ) -> Result<Releases> {
         let all = tag_refs(repo)?;
+        let eco_tags: TagRefs = all
+            .iter()
+            .filter_map(|(k, v)| {
+                let id = k.strip_prefix(prefix)?.strip_suffix(ECO_TAG_SUFFIX)?;
+                (!id.is_empty() && !id.contains('/')).then(|| (id.to_owned(), v.clone()))
+            })
+            .collect();
         let all_tags: std::collections::BTreeSet<String> =
             all.keys().map(|k| format!("{TAG_PREFIX}{k}")).collect();
         let mut refs: TagRefs = all
@@ -787,6 +931,7 @@ impl Releases {
                 tags,
                 objects,
                 all_tags,
+                eco_tags,
                 ..Releases::default()
             });
         };
@@ -890,7 +1035,7 @@ impl Releases {
             legacy(repo, &official, &all, &mut refs)?
         };
         let (tags, objects) = finish(&refs);
-        let tip_approvals = config_at(repo, &branch.tip, prefix)
+        let tip_approvals = config_at_in(repo, &branch.tip, prefix, product)
             .ok()
             .and_then(|c| c.approvals);
         // A key revoked now proves nothing it signed earlier: revocations
@@ -899,7 +1044,7 @@ impl Releases {
             .as_ref()
             .map(|a| a.revoked.clone())
             .unwrap_or_default();
-        let approvals = judged(repo, prefix, &official, &refs, &tip_revoked)?;
+        let approvals = judged(repo, prefix, &official, &refs, &tip_revoked, product)?;
         Ok(Releases {
             prefix: prefix.to_owned(),
             legacy,
@@ -912,6 +1057,7 @@ impl Releases {
             tip_approvals,
             shallow,
             all_tags,
+            eco_tags,
         })
     }
 
@@ -967,6 +1113,8 @@ impl Releases {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_file_at_a_commit_is_read_below_a_prefix() {
@@ -1002,8 +1150,49 @@ pub(crate) mod tests {
         // A folder is no file.
         assert_eq!(file_at(&repo, &head, "lib/", "library").unwrap(), None);
     }
-    use super::*;
-    use std::path::Path;
+
+    /// Many loose objects are read on threads, each to its own path, and
+    /// a missing one is still the error it is when read serially (#1220).
+    #[test]
+    fn many_objects_are_read_on_threads() {
+        let d = tempfile::tempdir().unwrap();
+        git(d.path(), &["init", "-q"]);
+        let repo = gix::open(d.path()).unwrap();
+        let n = PARALLEL_FROM * 3 + 7;
+        let mut ids = BTreeMap::new();
+        for i in 0..n {
+            let id = repo.write_blob(format!("blob {i}\n")).unwrap().detach();
+            ids.insert(format!("f/{i:05}"), id);
+        }
+        // A fresh handle: what it reads came from disk, not this one's memory.
+        let repo = gix::open(d.path()).unwrap();
+        assert!(read_threaded(&repo, &ids.clone().into_iter().collect::<Vec<_>>()).is_some());
+        let read = read_all(&repo, ids.clone()).unwrap();
+        assert_eq!(read.len(), n);
+        for i in 0..n {
+            assert_eq!(
+                read[&format!("f/{i:05}")],
+                format!("blob {i}\n").into_bytes()
+            );
+        }
+        let mut missing = ids;
+        missing.insert(
+            "f/gone".into(),
+            gix::ObjectId::from_hex(&[b'1'; 40]).unwrap(),
+        );
+        let e = read_all(&repo, missing).unwrap_err();
+        assert_eq!(
+            e,
+            read_serially(
+                &repo,
+                vec![(
+                    "f/gone".into(),
+                    gix::ObjectId::from_hex(&[b'1'; 40]).unwrap()
+                )]
+            )
+            .unwrap_err()
+        );
+    }
 
     /// Runs git in `dir` with a fixed identity, and returns what it printed.
     pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
@@ -1061,6 +1250,36 @@ pub(crate) mod tests {
     }
 
     const A: &str = "releases/p/A.json";
+
+    #[test]
+    fn eco_tags_are_read_beside_releases_and_never_orphaned() {
+        let d = repo();
+        let head = git(d.path(), &["rev-parse", "HEAD"]);
+        let id = Id::parse("k3v9q2m8x4c1p", "eco").unwrap();
+        for prefix in ["", "plm/"] {
+            let name = eco_tag_name(prefix, &id);
+            git(d.path(), &["tag", &name, &head]);
+        }
+        let r = read(d.path());
+        assert_eq!(
+            r.eco_tags.get(id.as_str()).map(|(c, _)| c.clone()),
+            Some(Some(head.clone()))
+        );
+        assert_eq!(r.eco_tags.len(), 1, "only the root's own");
+        assert!(
+            r.tags.is_empty() && r.orphaned_tags().is_empty(),
+            "{:?}",
+            r.tags
+        );
+        let g = gix::open(d.path()).unwrap();
+        let p = Releases::read(&g, "plm/", &Config::default()).unwrap();
+        assert_eq!(p.eco_tags.len(), 1);
+        assert!(p.tags.is_empty());
+        assert_eq!(
+            eco_tag_name("plm/", &id),
+            "ryupdm/plm/k3v9q2m8x4c1p/eco/attestation"
+        );
+    }
 
     #[test]
     fn tags_are_scoped_to_the_project_folder() {
@@ -1366,6 +1585,7 @@ pub(crate) mod tests {
                 },
                 review: 9,
                 via: vec![],
+                by_self: false,
             }],
             commit: commit.into(),
             label: label.into(),
@@ -1382,8 +1602,9 @@ pub(crate) mod tests {
                 repo: "acme/widgets".into(),
             }),
             record: blake3::hash(bytes).to_hex().to_string(),
-            record_kind: kind,
+            record_kind: kind.into(),
             rules: vec![crate::approvals::Rule {
+                priority: vec![],
                 parts: vec!["*".into()],
                 count: 1,
                 from: vec!["alice".into(), "bob".into()],

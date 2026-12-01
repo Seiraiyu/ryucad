@@ -38,7 +38,8 @@ pub const KIND: &str = "ryupdm.config";
 /// `dependencies`), 3 teams in its rules and revoked keys, 4 `packages`
 /// (design 436), 5 `part_number.schemes` (design 734), 6
 /// `part_number.ledger` (design 936), 7 schemes' `kind` (design 937), 8
-/// `eco.required` and schemes of `kind: eco`, ryuplm's only (design 1027).
+/// `eco.required`, schemes of `kind: eco`, rules' `priority` and
+/// `approvals.self`, ryuplm's only (design 1027).
 pub const FORMAT: u64 = 8;
 
 /// How a part's revisions are labelled. Labels are always derived from the
@@ -590,7 +591,13 @@ impl Config {
 
     /// The lowest format that holds these settings.
     pub fn format(&self) -> u64 {
-        if self.eco_required || self.schemes.iter().any(|s| s.kind == SchemeKind::Eco) {
+        if self.eco_required
+            || self.schemes.iter().any(|s| s.kind == SchemeKind::Eco)
+            || self
+                .approvals
+                .as_ref()
+                .is_some_and(|a| a.eco_at("").is_some())
+        {
             8
         } else if self.schemes.iter().any(|s| s.kind == SchemeKind::Document) {
             7
@@ -793,6 +800,20 @@ impl Config {
                     &at,
                     "teams and revoked keys need format 3: write the file at format 3 (pdm configure does)",
                 ));
+            }
+            if let Some(at) = a.eco_at("/approvals") {
+                if declared < 8 {
+                    return Err(invalid(
+                        &at,
+                        "ECO approval rules and approvals.self need format 8: write the file at format 8",
+                    ));
+                }
+                if product != "ryuplm" {
+                    return Err(invalid(
+                        &at,
+                        "ECO approval rules and approvals.self are a ryuplm catalogue's",
+                    ));
+                }
             }
             c.approvals = Some(a);
         }
@@ -1172,6 +1193,56 @@ mod tests {
                            "format": 3, "kind": "ryupdm.config"});
         assert_eq!(Config::from_json(&plain).unwrap().to_json()["format"], 2);
     }
+    #[test]
+    fn eco_rules_and_self_need_format_8_and_ryuplm() {
+        let v = json!({"format": 8, "kind": "ryupdm.config", "release_branch": "main",
+            "revisions": "letters",
+            "approvals": {"self": true, "rules": [
+                {"count": 1, "from": ["alice"], "parts": ["*"]},
+                {"count": 1, "from": ["alice"], "parts": ["*"], "priority": ["high", "critical"]}]}});
+        let c = Config::from_json_in(&v, "ryuplm").unwrap();
+        let a = c.approvals.as_ref().unwrap();
+        assert!(a.self_approval);
+        assert_eq!(c.format(), 8);
+        assert_eq!(c.to_json(), v);
+        // Format 7 holds neither.
+        let mut old = v.clone();
+        old["format"] = json!(7);
+        let e = Config::from_json_in(&old, "ryuplm").unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::InvalidDocument, Some("/approvals/self"))
+        );
+        old["approvals"].as_object_mut().unwrap().remove("self");
+        let e = Config::from_json_in(&old, "ryuplm").unwrap_err();
+        assert_eq!(e.details["pointer"], "/approvals/rules/1/priority");
+        // Only ryuplm takes them.
+        for product in ["ryucad", "ryueda"] {
+            let e = Config::from_json_in(&v, product).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::InvalidDocument, Some("/approvals/self")),
+                "{product}"
+            );
+        }
+        // Release rules alone stay at the format they need.
+        let plain = json!({"format": 2, "kind": "ryupdm.config",
+            "approvals": {"rules": [{"count": 1, "from": ["alice"], "parts": ["*"]}]}});
+        assert_eq!(Config::from_json_in(&plain, "ryuplm").unwrap().format(), 2);
+        // self: false reads, and is written as no key.
+        let mut off = v.clone();
+        off["approvals"]["self"] = json!(false);
+        let c = Config::from_json_in(&off, "ryuplm").unwrap();
+        assert!(c.to_json()["approvals"].get("self").is_none());
+        let mut bad = v.clone();
+        bad["approvals"]["self"] = json!("yes");
+        let e = Config::from_json_in(&bad, "ryuplm").unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::ApprovalRuleInvalid, Some("/approvals/self"))
+        );
+    }
+
     #[test]
     fn eco_schemes_and_eco_required_need_format_8_and_ryuplm() {
         let v = json!({"format": 8, "kind": "ryupdm.config",

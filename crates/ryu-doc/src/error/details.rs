@@ -295,6 +295,9 @@ details! {
         key("text", Str, "The text asked for."),
         key("point", Str, "The point asked for."),
         key("track", Any, "The track asked for."),
+        key("via", Str, "The via asked for."),
+        key("anchor", Str, "The route anchor that named nothing."),
+        key("connection", Str, "The ratsnest connection asked for."),
         key("extends", Str, "The template it extends."),
         key("entry", Any, "The activity entry asked for."),
         key("participant", Str, "The participant asked for."),
@@ -490,10 +493,15 @@ details! {
         key("item", Str, "The item whose BOM it is."),
         key("line", Str, "The line that names the child."),
         key("child", Str, "The item its representation places too."),
+        key("first", Str, "Two own lines alike: the earlier line (#1164)."),
     ],
     BomCycle => [
         key("item", Str, "The first item of the cycle."),
         key("cycle", Arr, "The items of the cycle, in order."),
+    ],
+    BomAmountMissing => [
+        key("item", Str, "The item counted in a unit that isn't each."),
+        key("unit", Str, "The unit the item is counted in."),
     ],
     BoardStackupInvalid => [],
     BoardLayerNotFound => [
@@ -620,6 +628,118 @@ details! {
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
+    ],
+    RouteBlocked => [
+        key("by", Str, "What blocked the route, by its board reference."),
+        key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
+        key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
+        key("at", Arr, "Where the route can't be made, [x, y] nm."),
+        key("fix", Str, "What would let the route through."),
+    ],
+    RouteAmbiguous => [
+        key("by", Str, "The obstacle, by its board reference."),
+        key("sides", Arr, "The two equally short ways round it, as point lists."),
+        key("at", Arr, "Where the choice is, [x, y] nm."),
+        key("fix", Str, "What settles it."),
+    ],
+    RouteNoRoom => [
+        key("blocked_by", Str, "What blocked the nearest candidate."),
+        key("searched_nm", Num, "How far from the target was searched, in nanometres."),
+    ],
+    RouteCrosses => [
+        key("by", Str, "The track the new copper crosses, by its board reference."),
+        key("fix", Str, "What would resolve it."),
+    ],
+    RouteNetMismatch => [
+        key("anchor", Str, "The anchor."),
+        key("net", Str, "The route's net."),
+        key("anchor_net", Str, "The anchor's net."),
+    ],
+    BoardLayerEmpty => [
+        key("layer", Str, "The empty copper layer."),
+    ],
+    PairCrossed => [
+        key("nets", Arr, "The pair's two nets."),
+        key("at", Arr, "Where one half can change layer to swap sides, [x, y] nm."),
+        key("fix", Str, "What would resolve it."),
+    ],
+    PairNotFound => [
+        key("net", Str, "The net named."),
+        key("fix", Str, "How to declare the pair."),
+    ],
+    TuneNoRoom => [
+        key("track", Str, "The track, by its board reference."),
+        key("segment", Num, "The segment's index."),
+        key("available_nm", Num, "The length the legal meanders could add."),
+        key("by", Str, "What blocked the next meander, by its board reference."),
+    ],
+    TuneShort => [
+        key("track", Str, "The track, by its board reference."),
+        key("segment", Num, "The segment's index."),
+        key("target_nm", Num, "The length asked for."),
+        key("reached_nm", Num, "The longest the segment reaches."),
+    ],
+    DrcPairGap => [
+        key("nets", Arr, "The pair's two nets."),
+        key("layer", Str, "The layer."),
+        key("gap_nm", Num, "The coupled gap found."),
+        key("rule_nm", Num, "The gap the rules ask."),
+        key("wide", Bool, "Whether the gap is wider than the rule (else narrower)."),
+        key("rule", Str, "The rule's source."),
+    ],
+    DrcPairUncoupled => [
+        key("nets", Arr, "The pair's two nets."),
+        key("uncoupled_nm", Num, "The longer half's uncoupled length."),
+        key("rule_nm", Num, "The most the rules allow."),
+        key("rule", Str, "The rule's source."),
+    ],
+    DrcPairSkew => [
+        key("nets", Arr, "The pair's two nets."),
+        key("skew_nm", Num, "The difference of their routed lengths."),
+        key("rule_nm", Num, "The most the rules allow."),
+        key("rule", Str, "The rule's source."),
+    ],
+    DrcLength => [
+        key("net", Str, "The net."),
+        key("length_nm", Num, "Its routed length."),
+        key("bound", Str, "min, max or match: the bound it breaks."),
+        key("target_nm", Num, "The bound's length (for match, the class's longest less match_nm)."),
+        key("gap_nm", Num, "How far it is from the bound."),
+        key("rule", Str, "The rule's source."),
+    ],
+    DrcImpedance => [
+        key("net", Str, "The net."),
+        key("layer", Str, "The layer."),
+        key("segment", Num, "The worst segment's index."),
+        key("impedance_mohm", Num, "The worst segment's impedance, milliohms."),
+        key("target_mohm", Num, "The target, milliohms."),
+        key("tolerance_ppm", Num, "The tolerance, millionths."),
+        key("high", Bool, "Whether it is over the target (else under)."),
+        key("model", Str, "The line model."),
+    ],
+    DrcReferenceVoid => [
+        key("net", Str, "The net."),
+        key("layer", Str, "The track's layer."),
+        key("reference", Str, "The reference layer that doesn't cover it."),
+        key("uncertain", Bool, "Whether the cover is within the fill's error bound."),
+    ],
+    ImpedanceUnreachable => [
+        key("net", Str, "The net."),
+        key("layer", Str, "The layer."),
+        key("target_mohm", Num, "The target, milliohms."),
+        key("closest_mohm", Num, "The closest the floor allows, milliohms."),
+        key("at_nm", Num, "The width or gap that gives it."),
+    ],
+    ImpedanceNoData => [
+        key("net", Str, "The net."),
+        key("layer", Str, "The layer."),
+        key("entry", Num, "The stackup entry without er_ppm, by index."),
+    ],
+    ImpedanceOutOfRange => [
+        key("net", Str, "The net."),
+        key("layer", Str, "The layer."),
+        key("model", Str, "The line model."),
+        key("range", Str, "The model's published range, as text."),
     ],
     PourThermalStarved => [
         key("spokes", Num, "The thermal spokes that reach the pad."),
@@ -773,6 +893,74 @@ details! {
         key("items", Arr, "Removing the currency: the items relying on it (the first 100)."),
         key("count", Num, "Removing the currency: how many items rely on it."),
     ],
+    EcoUnapproved => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The key that signed it."),
+        key("approvers", Arr, "Who approved, by login."),
+        key("missing", Arr, "Each rule not met, with how many more it needed."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationInvalid => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("clause", Str, "Why it doesn't hold."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationMissing => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "The tag looked for."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("fetch", Str, "The command that fetches ryupdm's tags."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationRevoked => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The revoked key."),
+        key("revoked", Str, "The day it was revoked."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    EcoAttestationUnknown => [
+        key("eco", Str, "The ECO, by ID."),
+        key("number", Str, "Its number."),
+        key("tag", Str, "Its attestation's tag."),
+        key("official", Str, "The commit at which it arrived on the release branch."),
+        key("key", Str, "The key that signed it."),
+        key("format", Num, "Its format."),
+        key("rules", Arr, "The rules that applied."),
+        key("rules_at", Str, "The commit the rules were read at."),
+    ],
+    // The service's self-approval refusals (ryuplm 4.B), mapped by
+    // ryu-review's `refusal`.
+    ReviewEcoNotAuthor => [
+        key("status", Num, "The HTTP status the service answered."),
+        key("service_code", Str, "The service's own code."),
+        key("service", Any, "The service's details."),
+    ],
+    ReviewSelfNotAllowed => [
+        key("status", Num, "The HTTP status the service answered."),
+        key("service_code", Str, "The service's own code."),
+        key("service", Any, "The service's details."),
+    ],
+    UndoReleased => [
+        key("files", Arr, "The official release records the entry would change or delete."),
+        key("official", Arr, "Each record's path and the commit it became official at."),
+    ],
+    // ryuplm's change requests (design 1063).
+    // `path` (a common key) names the form's file.
+    RequestTemplateDiffers => [],
 }
 
 /// Words written their own way in titles.
@@ -1282,6 +1470,14 @@ mod tests {
             Code::ComplianceEvidenceExpiring,
             Code::ComplianceEvidenceMissing,
             Code::CostCurrencyMissing,
+            Code::EcoUnapproved,
+            Code::EcoAttestationInvalid,
+            Code::EcoAttestationMissing,
+            Code::EcoAttestationRevoked,
+            Code::EcoAttestationUnknown,
+            Code::ReviewEcoNotAuthor,
+            Code::ReviewSelfNotAllowed,
+            Code::RequestTemplateDiffers,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

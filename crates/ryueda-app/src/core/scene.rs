@@ -159,6 +159,9 @@ pub struct Owner {
     pub kind: String,
     /// A label's net.
     pub net: Option<String>,
+    /// What people call it (#1218): a port's, label's, rail's or net's
+    /// name.
+    pub name: Option<String>,
     pub boxed: Option<[P; 2]>,
     pub hash: String,
     /// Its compare mark, in a compare scene.
@@ -363,6 +366,7 @@ impl Scene {
                     reference: text(&o["ref"])?,
                     kind: text(&o["kind"])?,
                     net: text(&o["net"]),
+                    name: text(&o["name"]),
                     boxed: rect(&o["box"]),
                     hash: text(&o["hash"])?,
                     mark: match o["mark"].as_str() {
@@ -534,6 +538,42 @@ impl Scene {
         self.index.get(reference).copied()
     }
 
+    /// The name of the owner at `reference`, if the scene gives one.
+    pub fn name_of(&self, reference: &str) -> Option<&str> {
+        self.owner(reference)
+            .and_then(|i| self.owners[i].name.as_deref())
+    }
+
+    /// The hover's tooltip at `h`: a pin's number, name, kind and net; a
+    /// named owner's name, then its kind (#1218); else its reference. A
+    /// ghost (`ghost`) or a pick on a read-only sheet says so on its
+    /// second line, at revision `rev`.
+    pub fn tip(&self, h: &str, ghost: bool, read_only: bool, rev: &str) -> String {
+        let first = self.name_of(h).unwrap_or(h);
+        if ghost {
+            return format!("{first}\nremoved in working");
+        }
+        if read_only {
+            return format!("{first}\nat {rev}, read only");
+        }
+        if let Some(p) = self.pins.iter().find(|p| p.reference == h) {
+            return format!(
+                "{}\n{} {} ({})\nnet {}",
+                p.reference,
+                p.number,
+                p.name,
+                p.kind,
+                p.net.as_deref().unwrap_or("none")
+            );
+        }
+        match self.owner(h) {
+            Some(i) if self.owners[i].name.is_some() => {
+                format!("{first}\n{}", self.owners[i].kind)
+            }
+            _ => h.to_owned(),
+        }
+    }
+
     /// Whether a `project.changed`'s `changed` keys touch what this scene
     /// is drawn from (design 519: re-ask only the sheets whose block's
     /// revision moved).
@@ -582,10 +622,33 @@ pub(crate) mod tests {
             "owners": [
                 {"ref": "top/r1", "kind": "component", "net": null, "box": [[2400000, -1200000], [7800000, 2700000]], "hash": "h-r1"},
                 {"ref": "top/sda", "kind": "net", "net": null, "box": [[-5200000, -600000], [600000, 600000]], "hash": "h-sda"},
-                {"ref": "top/label:sda@1", "kind": "label", "net": "top/sda", "box": [[-7500000, 400000], [-5000000, 1800000]], "hash": "h-l"},
+                {"ref": "top/label:sda@1", "kind": "label", "net": "top/sda", "name": "SDA", "box": [[-7500000, 400000], [-5000000, 1800000]], "hash": "h-l"},
                 {"ref": "top/region:power", "kind": "region", "net": null, "box": [[-20100000, -10100000], [20100000, 13100000]], "hash": "h-reg"}
             ]
         })
+    }
+
+    /// #1218: an owner's name is read, and the hover's tooltip says it,
+    /// then its kind; a pin's tooltip is as before; a ghost's and a
+    /// read-only sheet's keep their second line.
+    #[test]
+    fn a_named_owners_tooltip_is_its_name() {
+        let sc = Scene::from_json(&small()).unwrap();
+        assert_eq!(sc.name_of("top/label:sda@1"), Some("SDA"));
+        assert_eq!(sc.name_of("top/r1"), None);
+        assert_eq!(
+            sc.tip("top/label:sda@1", false, false, "HEAD"),
+            "SDA\nlabel"
+        );
+        assert_eq!(sc.tip("top/r1", false, false, "HEAD"), "top/r1");
+        assert_eq!(
+            sc.tip("top/label:sda@1", false, true, "HEAD"),
+            "SDA\nat HEAD, read only"
+        );
+        assert_eq!(
+            sc.tip("top/c3", true, false, "HEAD"),
+            "top/c3\nremoved in working"
+        );
     }
 
     /// [`small`] as `scene --compare HEAD` answers it: r1 changed, the

@@ -120,7 +120,7 @@ fn merge_params(into: &mut BTreeMap<String, String>, params: &Map<String, Value>
 
 /// A component's answer: its file, contents, pins as references, faults
 /// and its block's revision.
-pub fn component_json(b: &BlockFiles, id: &Id) -> Result<Value> {
+pub fn component_json(p: &Project, b: &BlockFiles, id: &Id) -> Result<Value> {
     let at = format!("{}/{id}", b.id);
     let l = b.components.get(id).ok_or_else(|| {
         Error::new(
@@ -138,11 +138,17 @@ pub fn component_json(b: &BlockFiles, id: &Id) -> Result<Value> {
         .iter()
         .map(|(pin, n)| (pin.clone(), json!(node_text(&b.id, n))))
         .collect();
+    let names: Map<String, Value> = c
+        .pins
+        .iter()
+        .map(|(pin, n)| (pin.clone(), json!(write::node_name(p, &b.id, n))))
+        .collect();
     Ok(json!({
         "reference": at,
         "path": part_path(&b.id, Part::Component, id),
         "component": c,
         "connections": pins,
+        "connection_names": names,
         "faults": fault::list(&l.faults),
         "revision": b.revision,
     }))
@@ -255,7 +261,7 @@ pub fn component_add(
         conn::COMPONENT_KIND,
     );
     commit(session, &format!("component {bid}/{id}"), w)?;
-    component_json(session.project().conn.block(&bid)?, &id)
+    component_json(session.project(), session.project().conn.block(&bid)?, &id)
 }
 
 /// The component a request names, as read.
@@ -296,7 +302,7 @@ pub fn component_edit(
         conn::COMPONENT_KIND,
     );
     commit(session, &format!("component {bid}/{id}"), w)?;
-    component_json(session.project().conn.block(&bid)?, &id)
+    component_json(session.project(), session.project().conn.block(&bid)?, &id)
 }
 
 /// `component.delete`: its pins leave their nets.
@@ -320,7 +326,7 @@ pub fn component_delete(
 
 pub fn component_show(p: &Project, target: &str) -> Result<Value> {
     let (b, id) = write::in_block(p, target, "component")?;
-    component_json(b, &id)
+    component_json(p, b, &id)
 }
 
 /// What a connection request does to a pin.
@@ -1171,6 +1177,22 @@ mod tests {
             v["pin_names"],
             serde_json::json!(["top/r1/1", "top/ch_a/SDA", "top/ch_b/SDA"])
         );
+    }
+
+    /// #1218: a component's connections name what each pin meets, as
+    /// people read it, beside the references: a port of its block, a
+    /// rail, a net.
+    #[test]
+    fn a_components_connections_are_named() {
+        let (_dir, p) = crate::netlist::tests::project(&[]);
+        let v = component_show(&p, "s/u1").unwrap();
+        assert_eq!(v["connections"]["1"], "s/port:sda");
+        assert_eq!(
+            v["connection_names"],
+            serde_json::json!({"1": "port SDA", "2": "rail GND"})
+        );
+        let v = component_show(&p, "top/r1").unwrap();
+        assert_eq!(v["connection_names"]["2"], "rail 3V3");
     }
 
     /// `net.join`'s writes, worked out against a project alone: the test

@@ -748,3 +748,96 @@ fn compliance_and_cost_fixtures_import_and_again_write_nothing() {
     assert!(!codes.contains(&"import_mapping_invalid"), "{c}");
     assert!(!codes.contains(&"cost_currency_missing"), "{c}");
 }
+
+/// #1164: a second mapping over the master's rows adopts its items by
+/// number, but refuses the BOM rows whose lines the master already placed,
+/// in the dry run and the run alike, rather than doubling every quantity;
+/// and two own lines that nothing tells apart are a warning from check.
+#[test]
+fn a_second_mapping_refuses_lines_another_import_placed() {
+    let (_d, root) = catalogue();
+    run(&root, "master", "item-master.xlsx");
+    let (_, master) = mappings()
+        .into_iter()
+        .find(|(n, _)| *n == "master")
+        .unwrap();
+    std::fs::write(
+        root.join("imports/master-again.json"),
+        ryuplm::canonical::to_string(&master),
+    )
+    .unwrap();
+    let file = dir().join("item-master.xlsx").display().to_string();
+    for dry_run in [true, false] {
+        let e = ask(
+            &root,
+            Request::ImportRun {
+                name: "master-again".into(),
+                file: file.clone(),
+                dry_run,
+                prefer: None,
+                limit: None,
+                numbers: Default::default(),
+                expected_revision: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.code,
+            ryuplm::error::Code::InvalidDocument,
+            "dry run {dry_run}: {e:?}"
+        );
+        let refusals = e.details["refusals"].as_array().unwrap();
+        assert_eq!(refusals.len(), 3, "the kit's three rows: {e:?}");
+        assert!(
+            refusals.iter().all(|r| r["message"]
+                .as_str()
+                .unwrap()
+                .contains("isn't this import's")),
+            "{e:?}"
+        );
+    }
+    assert_eq!(
+        bom(&root, "MECH-00013")["lines"].as_array().unwrap().len(),
+        3,
+        "nothing doubled"
+    );
+    let twice = |root: &Path| -> Vec<Value> {
+        let c = ask(
+            root,
+            Request::Check {
+                within: vec![],
+                against: None,
+                as_of: None,
+            },
+        )
+        .unwrap();
+        c["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "bom_line_twice")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        twice(&root),
+        Vec::<Value>::new(),
+        "the master's lines differ"
+    );
+    // A hand-made line beside the import's, of the same child and no find
+    // number: the child counts twice, and check says so.
+    ask(
+        &root,
+        Request::BomAdd {
+            item: "MECH-00013".into(),
+            fields: serde_json::from_value(json!({"child": "MECH-00012", "quantity": "1"}))
+                .unwrap(),
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    let t = twice(&root);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(t[0]["severity"], "warning");
+    assert_eq!(t[0]["details"]["pointer"], "/bom/3");
+}

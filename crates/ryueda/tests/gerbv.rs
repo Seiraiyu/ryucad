@@ -572,10 +572,11 @@ fn gerbv_reads_a_four_layer_package() {
         &["board", "export", "main", "--out", "fab", "--allow-errors"],
     );
     let fab = root.join("fab");
+    // Named for the board's name, "Generated", not its ID (#1169).
     for name in [
-        "main-copper-in1.g2",
-        "main-copper-in2.g3",
-        "main-pth-l1-l2.drl",
+        "generated-copper-in1.g2",
+        "generated-copper-in2.g3",
+        "generated-pth-l1-l2.drl",
     ] {
         assert!(fab.join(name).is_file(), "{name}");
     }
@@ -676,6 +677,52 @@ fn gerbv_reads_the_breakouts_package() {
     }
     let id = breakout_board::BOARD;
     ryueda(&root, &["board", "export", id, "--out", "fab"]);
+    check_package(&root, id, &root.join("fab"));
+}
+
+/// The breakout with an arc track on each side (ryueda 8.A): gerbv reads
+/// the G02/G03 strokes as `ryu-board` draws them.
+#[test]
+#[ignore = "needs gerbv: the devcontainer, full.yml"]
+fn gerbv_reads_arc_tracks() {
+    if !have_gerbv() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("board");
+    std::fs::create_dir_all(&root).unwrap();
+    ryueda(&root, &["init"]);
+    for (path, text) in breakout::footprints() {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in breakout::script()
+        .into_iter()
+        .chain(breakout_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&root, &args);
+    }
+    let id = breakout_board::BOARD;
+    let pads = ryueda(&root, &["board", "show", id, "--pads"]);
+    let net = pads["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|p| p["net"].as_str())
+        .unwrap()
+        .to_owned();
+    for (layer, y) in [("top", "1"), ("bottom", "2")] {
+        let ops = format!(
+            r#"[{{"net":"{net}","layer":"{layer}","width":"0.2mm","path":{{"start":["1","{y}"],"edges":[{{"type":"arc","mid":["3","{y}.8"],"to":["5","{y}"]}},{{"type":"line","to":["6","{y}"]}}]}}}}]"#
+        );
+        ryueda(&root, &["board", "track", "add", id, "--ops", &ops]);
+    }
+    ryueda(
+        &root,
+        &["board", "export", id, "--out", "fab", "--allow-errors"],
+    );
     check_package(&root, id, &root.join("fab"));
 }
 
