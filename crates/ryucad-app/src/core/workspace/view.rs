@@ -88,6 +88,7 @@ impl Workspace {
             fit: Vec::new(),
             normal_to: None,
             part: None,
+            orbit_about: None,
         };
         self.send(share, Route::Quiet);
         let req = Request::ViewSave {
@@ -114,6 +115,7 @@ impl Workspace {
             fit: Vec::new(),
             normal_to: None,
             part: Some(part),
+            orbit_about: None,
         };
         self.send(req, Route::Quiet);
     }
@@ -127,6 +129,7 @@ impl Workspace {
             fit: Vec::new(),
             normal_to: Some(face.to_owned()),
             part: None,
+            orbit_about: None,
         };
         self.send(req, Route::View(view::Asked::NormalTo));
     }

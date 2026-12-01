@@ -5972,6 +5972,7 @@ fn request(cmd: &Command) -> Option<Request> {
                 fit: fit.clone(),
                 normal_to: normal_to.clone(),
                 part: part.clone(),
+                orbit_about: None,
             },
             Some(camera) => Request::CameraSet {
                 view: None,
@@ -5979,6 +5980,7 @@ fn request(cmd: &Command) -> Option<Request> {
                 camera: Some(camera),
                 normal_to: None,
                 part: None,
+                orbit_about: None,
             },
             None => Request::CameraGet {
                 participant: of.clone(),

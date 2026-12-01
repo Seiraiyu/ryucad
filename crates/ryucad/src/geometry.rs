@@ -831,6 +831,89 @@ pub(crate) fn normal_to_face_at(
     ))
 }
 
+/// What `camera.set`'s `orbit_about` turns about for the entity
+/// `reference` names (#1275), in the frame of the model it starts at, as
+/// a point and maybe a unit axis: a straight edge's or a datum axis's
+/// line; a circular or elliptical edge's, a cylinder's, cone's, torus's or
+/// revolved face's axis through its centre; a vertex, a datum point or a
+/// sphere's centre as a point; a planar face's box's middle as a point.
+/// Anything else is `invalid_param`.
+pub(crate) fn orbit_about(
+    session: &mut Session,
+    reference: &str,
+) -> Result<([f64; 3], Option<[f64; 3]>)> {
+    use ryukei::measure::{EdgeShape, Entity, Properties};
+    let none = |what: &str| {
+        Error::new(
+            Code::InvalidParam,
+            format!("{reference} is {what}: rotate about an edge, a vertex, a planar face or a face of revolution, a datum axis or point"),
+        )
+        .with("entity", reference)
+    };
+    let a = |p: Point3| [p.x, p.y, p.z];
+    let v = |d: Vector3| [d.x, d.y, d.z];
+    if let Some(d) = locate(session, reference)? {
+        return match d.geom {
+            Geom::Axis(l) => Ok((a(l.origin), Some(v(l.dir.get())))),
+            Geom::Point(p) => Ok((a(p), None)),
+            _ => Err(none("a datum plane or curve")),
+        };
+    }
+    let located = crate::measure::locate(session, reference)?;
+    let [l] = located.as_slice() else {
+        return Err(none("more than one body"));
+    };
+    let (body, pose) = (&l.built.body, &l.pose);
+    let at = |p: Point3| a(pose.apply_point(p));
+    let dir = |d: ryukei::geom::UnitVector3| v(pose.apply_unit(d).get());
+    match l.entity {
+        Entity::Vertex(_) | Entity::Edge(_) => {
+            match ryukei::measure::properties(body, l.entity)
+                .map_err(|e| crate::measure::failed(e, &[reference]))?
+            {
+                Properties::Vertex { point } => Ok((at(point), None)),
+                Properties::Edge {
+                    start,
+                    shape: EdgeShape::Line { direction },
+                    ..
+                } => Ok((at(start), Some(dir(direction)))),
+                Properties::Edge {
+                    shape:
+                        EdgeShape::Arc { centre, axis, .. } | EdgeShape::Ellipse { centre, axis, .. },
+                    ..
+                } => Ok((at(centre), Some(dir(axis)))),
+                _ => Err(none("a spline edge")),
+            }
+        }
+        Entity::Face(f) => {
+            let face = body.face(f).ok_or_else(|| none("not a face"))?;
+            let surface = body
+                .surface(face.surface)
+                .ok_or_else(|| none("not a face"))?;
+            match surface {
+                Surface::Plane(_) => {
+                    let b = ryukei::intersect::face_box(body, f);
+                    let (lo, hi) = (b.min(), b.max());
+                    let mid = Point3::new(
+                        (lo.x + hi.x) / 2.0,
+                        (lo.y + hi.y) / 2.0,
+                        (lo.z + hi.z) / 2.0,
+                    );
+                    Ok((at(mid), None))
+                }
+                Surface::Cylinder(_) | Surface::Cone(_) | Surface::Torus(_) => {
+                    let fr = surface.frame().expect("analytic");
+                    Ok((at(fr.origin()), Some(dir(fr.z()))))
+                }
+                Surface::Sphere(_) => Ok((at(surface.frame().expect("analytic").origin()), None)),
+                Surface::Revolution(r) => Ok((at(r.frame().origin()), Some(dir(r.frame().z())))),
+                _ => Err(none("a face neither planar nor of revolution")),
+            }
+        }
+        _ => Err(none("a solid or an occurrence, not a face, edge or vertex")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
