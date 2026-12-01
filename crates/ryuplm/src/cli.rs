@@ -836,7 +836,7 @@ struct DispArgs {
     /// immediate, date:YYYY-MM-DD, serial:<text> or lot:<text>.
     #[arg(long)]
     effectivity: Option<String>,
-    /// Free text on each part's entry (`eco row` ignores it).
+    /// Free text on each part's entry.
     #[arg(long)]
     notes: Option<String>,
 }
@@ -849,6 +849,36 @@ impl DispArgs {
             field: self.field.clone(),
             effectivity: self.effectivity.clone(),
             notes: self.notes.clone(),
+        }
+    }
+}
+
+/// A BOM row's dispositions: [`DispArgs`] without --notes, since a row
+/// has none (#1233).
+#[derive(clap::Args, Clone, Debug, Default)]
+struct RowDispArgs {
+    /// What to do with stock in hand: use_as_is, rework or scrap.
+    #[arg(long)]
+    stock: Option<String>,
+    /// Work in progress: use_as_is, rework or scrap.
+    #[arg(long)]
+    wip: Option<String>,
+    /// Units in the field: use_as_is, rework or scrap.
+    #[arg(long)]
+    field: Option<String>,
+    /// immediate, date:YYYY-MM-DD, serial:<text> or lot:<text>.
+    #[arg(long)]
+    effectivity: Option<String>,
+}
+
+impl RowDispArgs {
+    fn dispositions(&self) -> ryuplm::ecos::Dispositions {
+        ryuplm::ecos::Dispositions {
+            stock: self.stock.clone(),
+            wip: self.wip.clone(),
+            field: self.field.clone(),
+            effectivity: self.effectivity.clone(),
+            notes: None,
         }
     }
 }
@@ -916,7 +946,7 @@ enum EcoCmd {
         #[arg(long)]
         remove: bool,
         #[command(flatten)]
-        disp: DispArgs,
+        disp: RowDispArgs,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3572,6 +3602,23 @@ mod tests {
     #[test]
     fn the_cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    /// #1233: `eco row` has no --notes (a row has none), `eco affect` has.
+    #[test]
+    fn eco_row_takes_no_notes() {
+        let row = Cli::try_parse_from([
+            "ryuplm", "eco", "row", "ECO-1", "A-1", "own:8x2m4c1pk3v9q", "--stock", "scrap",
+            "--notes", "n",
+        ]);
+        assert_eq!(
+            row.err().map(|e| e.kind()),
+            Some(clap::error::ErrorKind::UnknownArgument)
+        );
+        assert!(
+            Cli::try_parse_from(["ryuplm", "eco", "affect", "ECO-1", "A-1", "--notes", "n"])
+                .is_ok()
+        );
     }
 
     /// #1080: an agent told only `ryuplm --help` finds every command, and
