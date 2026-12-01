@@ -22,7 +22,7 @@ impl Schema for Cad {
     const CONFIG_DIR_VAR: &'static str = "RYUCAD_CONFIG_DIR";
 
     fn accepts(name: &str, value: &Value) -> bool {
-        key(name).is_ok_and(|k| k.scope == Scope::User && k.check(value).is_ok())
+        key(name).is_ok_and(|k| k.scope != Scope::Project && k.check(value).is_ok())
     }
 
     fn default_of(name: &str) -> Option<Value> {
@@ -50,6 +50,10 @@ pub enum Scope {
     Project,
     /// In the user's preferences file.
     User,
+    /// In the user's own file for one project, `projects/<BLAKE3 of the
+    /// canonical path>.json` in the config folder: never in the project
+    /// or Git (design 1087, #1271).
+    Local,
 }
 
 impl Scope {
@@ -57,6 +61,7 @@ impl Scope {
         match self {
             Scope::Project => "project",
             Scope::User => "user",
+            Scope::Local => "local",
         }
     }
 
@@ -64,9 +69,10 @@ impl Scope {
         match s {
             "project" => Ok(Scope::Project),
             "user" => Ok(Scope::User),
+            "local" => Ok(Scope::Local),
             _ => Err(Error::new(
                 Code::InvalidSetting,
-                format!("unknown scope {s:?}; use project or user"),
+                format!("unknown scope {s:?}; use project, user or local"),
             )),
         }
     }
@@ -149,6 +155,14 @@ const KEYS: &[Key] = &[
         rule: Rule::Layout,
         default: || json!({}),
         about: "the app's tiles: which are open, where, and how big ({} is the default layout)",
+    },
+    Key {
+        name: "ui.tree",
+        scope: Scope::Local,
+        rule: Rule::Layout,
+        default: || json!({}),
+        about: "the app's tree rows opened or closed by hand in this project: \
+                {format: 1, open: {row id: true or false}} ({} is none)",
     },
     Key {
         name: "ui.notify",
@@ -465,6 +479,43 @@ pub fn config_dir() -> Result<PathBuf> {
     prefs::config_dir::<Cad>()
 }
 
+/// The folder of per-project preference files, in the config folder.
+pub const PROJECTS: &str = "projects";
+
+/// Where the local preferences of the project at `root` live: named by
+/// the BLAKE3 of its canonical path, as thumbnails are, so two paths to
+/// one folder share one file.
+pub fn local_path(root: &Path) -> Result<PathBuf> {
+    let canonical = root
+        .canonicalize()
+        .map_or_else(|_| root.to_path_buf(), crate::doc::project::plain);
+    let hash = blake3::hash(canonical.to_string_lossy().as_bytes());
+    Ok(config_dir()?
+        .join(PROJECTS)
+        .join(format!("{}.json", hash.to_hex())))
+}
+
+/// The value of local preference `name` for the project at `root`, or
+/// its default.
+pub fn local(root: &Path, name: &str) -> Value {
+    let k = key(name).expect("a known key");
+    local_path(root)
+        .and_then(Preferences::load_from)
+        .ok()
+        .and_then(|p| p.values.get(name).cloned())
+        .unwrap_or_else(k.default)
+}
+
+/// Sets a local preference of the project at `root`.
+pub fn set_local(root: &Path, name: &str, value: Value) -> Result<Value> {
+    validate(name, &value, Some(Scope::Local))?;
+    locked(|| {
+        let mut prefs = Preferences::load_from(local_path(root)?)?;
+        prefs.set(name, value)?;
+        Ok(report(key(name)?, prefs.values.get(name)))
+    })
+}
+
 /// The user's preferences as stored: only the keys set, and why the file
 /// couldn't be used, if it couldn't.
 pub type Preferences = prefs::Preferences<Cad>;
@@ -515,15 +566,37 @@ pub fn set_project(m: &Manifest, name: &str, value: &Value) -> Manifest {
     }
 }
 
-/// `config.get`: one key, or every key of `scope` (both when `None`).
+/// `config.get`: one key, or every key of `scope` (both when `None`),
+/// local keys at their defaults.
 pub fn get(m: &Manifest, name: Option<&str>, scope: Option<Scope>) -> Result<Value> {
+    get_in(m, None, name, scope)
+}
+
+/// `config.get` in the project at `root`, whose local preferences it
+/// reads; without one, local keys read as their defaults.
+pub fn get_in(
+    m: &Manifest,
+    root: Option<&Path>,
+    name: Option<&str>,
+    scope: Option<Scope>,
+) -> Result<Value> {
     let prefs = Preferences::load()?;
+    let local = match root {
+        Some(r) => Some(Preferences::load_from(local_path(r)?)?),
+        None => None,
+    };
     let project = project_values(m);
     let value_of = |k: &Key| match k.scope {
         Scope::Project => project.get(k.name),
         Scope::User => prefs.values.get(k.name),
+        Scope::Local => local.as_ref().and_then(|l| l.values.get(k.name)),
     };
-    let warnings: Vec<String> = prefs.problem.iter().cloned().collect();
+    let warnings: Vec<String> = prefs
+        .problem
+        .iter()
+        .chain(local.as_ref().and_then(|l| l.problem.as_ref()))
+        .cloned()
+        .collect();
     if let Some(name) = name {
         let k = key(name)?;
         if scope.is_some_and(|s| s != k.scope) {
@@ -578,7 +651,8 @@ fn locked<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 /// Puts the project at `root` first among the recent projects: a human
-/// opened it in the app.
+/// opened it in the app. A project pushed off the list takes its local
+/// preferences with it, so their folder stays bounded (design 1087).
 pub fn remember_project(root: &Path) -> Result<()> {
     locked(|| {
         let mut prefs = Preferences::load()?;
@@ -587,19 +661,22 @@ pub fn remember_project(root: &Path) -> Result<()> {
             _ => unreachable!("a list of paths"),
         };
         let root = root.to_string_lossy();
-        let mut list = vec![json!(root)];
-        let old = prefs
+        let old: Vec<Value> = prefs
             .values
             .get("app.recent_projects")
-            .and_then(Value::as_array);
-        list.extend(
-            old.into_iter()
-                .flatten()
-                .filter(|p| p.as_str() != Some(&*root))
-                .cloned(),
-        );
-        list.truncate(max);
-        prefs.set("app.recent_projects", json!(list))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut list = vec![json!(root)];
+        list.extend(old.into_iter().filter(|p| p.as_str() != Some(&*root)));
+        let gone = list.split_off(list.len().min(max));
+        prefs.set("app.recent_projects", json!(list))?;
+        for p in gone.iter().filter_map(Value::as_str) {
+            if let Ok(f) = local_path(Path::new(p)) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        Ok(())
     })
 }
 
@@ -873,7 +950,7 @@ pub(crate) mod tests {
             let user_only = get(&Manifest::new(Unit::In), None, Some(Scope::User)).unwrap();
             assert_eq!(
                 user_only["settings"].as_array().unwrap().len(),
-                KEYS.len() - 2
+                KEYS.len() - 3
             );
             // The drawing standard is the project's, ASME until it says
             // ISO, and setting it back to ASME writes nothing.
@@ -891,6 +968,80 @@ pub(crate) mod tests {
                     .code,
                 Code::InvalidSetting
             );
+        });
+    }
+
+    #[test]
+    fn a_project_off_the_recent_list_loses_its_local_preferences() {
+        with_config(|_| {
+            let dirs: Vec<tempfile::TempDir> =
+                (0..21).map(|_| tempfile::tempdir().unwrap()).collect();
+            let tree = json!({"format": 1, "open": {"part:p": false}});
+            for d in &dirs {
+                let root = d.path().canonicalize().unwrap();
+                set_local(&root, "ui.tree", tree.clone()).unwrap();
+                remember_project(&root).unwrap();
+            }
+            // Twenty are kept: the first fell off, and its file went.
+            let first = dirs[0].path().canonicalize().unwrap();
+            assert!(!local_path(&first).unwrap().exists());
+            assert_eq!(local(&first, "ui.tree"), json!({}));
+            let last = dirs[20].path().canonicalize().unwrap();
+            assert_eq!(local(&last, "ui.tree"), tree);
+            assert_eq!(user("app.recent_projects").as_array().unwrap().len(), 20);
+        });
+    }
+
+    #[test]
+    fn local_preferences_live_in_a_file_per_project() {
+        with_config(|dir| {
+            let a = tempfile::tempdir().unwrap();
+            let b = tempfile::tempdir().unwrap();
+            let m = Manifest::new(Unit::Mm);
+            let tree = json!({"format": 1, "open": {"part:p": true}});
+            set_local(a.path(), "ui.tree", tree.clone()).unwrap();
+            assert_eq!(local(a.path(), "ui.tree"), tree);
+            assert_eq!(local(b.path(), "ui.tree"), json!({}));
+            // A file of its own in the config folder: never the
+            // preferences file, never the project.
+            let file = local_path(a.path()).unwrap();
+            assert!(file.starts_with(dir.join(PROJECTS)), "{}", file.display());
+            assert!(canonical::is_canonical(
+                &std::fs::read_to_string(&file).unwrap()
+            ));
+            assert!(!dir.join(PREFERENCES).exists());
+            assert!(std::fs::read_dir(a.path()).unwrap().next().is_none());
+            // Two paths to one folder share it.
+            let dotted = a.path().join(".");
+            assert_eq!(local_path(&dotted).unwrap(), file);
+            // config.get reads it in its project; elsewhere, the default.
+            let v = get_in(&m, Some(a.path()), Some("ui.tree"), None).unwrap();
+            assert_eq!(
+                (&v["value"], &v["scope"], &v["default"]),
+                (&tree, &json!("local"), &json!(false))
+            );
+            assert_eq!(
+                get(&m, Some("ui.tree"), None).unwrap()["default"],
+                json!(true)
+            );
+            let only = get_in(&m, Some(a.path()), None, Some(Scope::Local)).unwrap();
+            assert_eq!(only["settings"].as_array().unwrap().len(), 1);
+            // Scopes are kept apart both ways.
+            assert_eq!(
+                set_user("ui.tree", tree.clone()).unwrap_err().code,
+                Code::InvalidSetting
+            );
+            assert_eq!(
+                validate("ui.theme", &json!("dark"), Some(Scope::Local))
+                    .unwrap_err()
+                    .code,
+                Code::InvalidSetting
+            );
+            assert_eq!(Scope::parse("local").unwrap(), Scope::Local);
+            assert_eq!(Scope::Local.as_str(), "local");
+            // Set back to its default, the key leaves the file.
+            set_local(a.path(), "ui.tree", json!({})).unwrap();
+            assert!(!std::fs::read_to_string(&file).unwrap().contains("ui.tree"));
         });
     }
 
