@@ -3608,8 +3608,16 @@ mod tests {
     #[test]
     fn eco_row_takes_no_notes() {
         let row = Cli::try_parse_from([
-            "ryuplm", "eco", "row", "ECO-1", "A-1", "own:8x2m4c1pk3v9q", "--stock", "scrap",
-            "--notes", "n",
+            "ryuplm",
+            "eco",
+            "row",
+            "ECO-1",
+            "A-1",
+            "own:8x2m4c1pk3v9q",
+            "--stock",
+            "scrap",
+            "--notes",
+            "n",
         ]);
         assert_eq!(
             row.err().map(|e| e.kind()),

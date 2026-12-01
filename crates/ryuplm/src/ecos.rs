@@ -1334,14 +1334,31 @@ pub(crate) mod tests {
             notes: Some("rework the old batch first".into()),
             ..d.clone()
         };
-        let e = row(&mut s, &id, "A-1", "own:8x2m4c1pk3v9q", &with_notes, false, None)
-            .unwrap_err();
+        let e = row(
+            &mut s,
+            &id,
+            "A-1",
+            "own:8x2m4c1pk3v9q",
+            &with_notes,
+            false,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::InvalidParam, "{e:?}");
         assert!(e.message.contains("eco affect"), "{}", e.message);
         assert_eq!(s.revision(), before, "nothing written");
         // Without notes the same row is taken.
         let without = Dispositions { notes: None, ..d };
-        row(&mut s, &id, "A-1", "own:8x2m4c1pk3v9q", &without, false, None).unwrap();
+        row(
+            &mut s,
+            &id,
+            "A-1",
+            "own:8x2m4c1pk3v9q",
+            &without,
+            false,
+            None,
+        )
+        .unwrap();
     }
 
     #[test]
