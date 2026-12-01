@@ -493,10 +493,50 @@ pub enum Solved {
         closest_mohm: i64,
         at_nm: i64,
         model: &'static str,
+        /// What the solve searched: `width` or `gap` (#1284).
+        solved: &'static str,
+        /// A pair's other quantity, held while it searched, with its
+        /// source; `None` for a single net.
+        held: Option<Resolved>,
     },
     NoData {
         entry: usize,
     },
+}
+
+/// The pair quantity a solve didn't search: `gap` for `width`, and back.
+pub fn other_of(solved: &str) -> &'static str {
+    if solved == "width" { "gap" } else { "width" }
+}
+
+impl Solved {
+    /// As `rules show` and `board impedance` print it.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Solved::Single { width, model } => {
+                json!({"width_nm": width, "source": format!("impedance:{model}")})
+            }
+            Solved::Pair { width, gap, .. } => json!({"width_nm": width, "gap_nm": gap}),
+            Solved::Unreachable {
+                closest_mohm,
+                at_nm,
+                model,
+                solved,
+                held,
+            } => {
+                let mut u = json!({"closest_mohm": closest_mohm, "at_nm": at_nm,
+                                   "model": model, "solved": solved});
+                if let Some(h) = held {
+                    u["held"] = json!(other_of(solved));
+                    u["held_nm"] = json!(h.value);
+                    u["held_source"] = json!(h.source);
+                }
+                json!({"unreachable": u})
+            }
+            Solved::NoData { entry } => json!({"no_data": {"entry": entry}}),
+        }
+    }
 }
 
 /// A pair's resolved rules on one layer (ryueda 8.C).
@@ -640,16 +680,24 @@ impl Rules {
             .clearance(Some(net))
             .value
             .max(partner.map_or(0, |q| self.clearance(Some(q)).value));
-        let unreachable = |at: i64, closest_mohm: i64, model: &'static str| Solved::Unreachable {
+        let unreachable = |at: i64,
+                           closest_mohm: i64,
+                           model: &'static str,
+                           solved: &'static str,
+                           held: Option<Resolved>| Solved::Unreachable {
             closest_mohm,
             at_nm: at,
             model,
+            solved,
+            held,
         };
         if !self.pair_of.contains_key(net) {
             let model = g.single(floor_w as f64).0.name();
             return match z::solve_width(&g, target, floor_w) {
                 Solve::Found(width) => Solved::Single { width, model },
-                Solve::Unreachable { at, closest_mohm } => unreachable(at, closest_mohm, model),
+                Solve::Unreachable { at, closest_mohm } => {
+                    unreachable(at, closest_mohm, model, "width", None)
+                }
             };
         }
         let model = g.diff(floor_w as f64, floor_g as f64).0.name();
@@ -667,7 +715,9 @@ impl Rules {
                     gap,
                     model,
                 },
-                Solve::Unreachable { at, closest_mohm } => unreachable(at, closest_mohm, model),
+                Solve::Unreachable { at, closest_mohm } => {
+                    unreachable(at, closest_mohm, model, "width", Some(gap))
+                }
             },
             (None, width) => {
                 let width = width.unwrap_or_else(|| self.track_width_default(Some(net)));
@@ -680,7 +730,9 @@ impl Rules {
                         },
                         model,
                     },
-                    Solve::Unreachable { at, closest_mohm } => unreachable(at, closest_mohm, model),
+                    Solve::Unreachable { at, closest_mohm } => {
+                        unreachable(at, closest_mohm, model, "gap", Some(width))
+                    }
                 }
             }
         }
@@ -1094,22 +1146,7 @@ impl Rules {
             let mut solved = serde_json::Map::new();
             for ((net, l), x) in &self.solved {
                 let name = super::file::CopperLayer::at(*l, self.copper).short();
-                let x = match x {
-                    Solved::Single { width, model } => {
-                        serde_json::json!({"width_nm": width, "source": format!("impedance:{model}")})
-                    }
-                    Solved::Pair { width, gap, .. } => {
-                        serde_json::json!({"width_nm": width, "gap_nm": gap})
-                    }
-                    Solved::Unreachable {
-                        closest_mohm,
-                        at_nm,
-                        model,
-                    } => {
-                        serde_json::json!({"unreachable": {"closest_mohm": closest_mohm, "at_nm": at_nm, "model": model}})
-                    }
-                    Solved::NoData { entry } => serde_json::json!({"no_data": {"entry": entry}}),
-                };
+                let x = x.to_json();
                 solved
                     .entry(net.clone())
                     .or_insert_with(|| serde_json::json!({}))[name] = x;
@@ -1392,6 +1429,47 @@ mod tests {
         );
         assert_eq!(p.via_pitch.value, 600_000 + 150_000);
         assert!(p.uncoupled_max.is_none() && p.skew_max.is_none());
+    }
+
+    #[test]
+    fn an_unreachable_solve_says_what_it_held_and_what_it_searched() {
+        // #1284: 90 Ω at jlc-4l's 0.2 mm with no pair rule: the width held
+        // at the preset's, the gap searched down to its 90 µm floor.
+        let mut low = controlled();
+        low.target_of.insert("dp".into(), 90_000);
+        let low = low.with_stackup(&stack());
+        let x = &low.solved[&("dp".to_owned(), 0)];
+        let Solved::Unreachable {
+            solved,
+            held,
+            at_nm,
+            ..
+        } = x
+        else {
+            panic!("unreachable: {x:?}")
+        };
+        assert_eq!((*solved, *at_nm), ("gap", 90_000));
+        let held = held.as_ref().expect("the width it held");
+        assert_eq!(
+            (held.value, held.source.as_str()),
+            (200_000, "preset:jlc-4l")
+        );
+        let j = x.to_json();
+        assert_eq!(j["unreachable"]["solved"], "gap");
+        assert_eq!(j["unreachable"]["held"], "width");
+        assert_eq!(j["unreachable"]["held_nm"], 200_000);
+        assert_eq!(j["unreachable"]["held_source"], "preset:jlc-4l");
+        // A single net searches its width and holds nothing: 1 Ω is below
+        // what even the widest track the solve tries gives.
+        let mut one = controlled();
+        one.target_of.insert("sig".into(), 1_000);
+        let one = one.with_stackup(&stack());
+        let x = &one.solved[&("sig".to_owned(), 0)];
+        let Solved::Unreachable { solved, held, .. } = x else {
+            panic!("unreachable: {x:?}")
+        };
+        assert_eq!((*solved, held), ("width", &None));
+        assert!(x.to_json()["unreachable"].get("held").is_none());
     }
 
     #[test]
