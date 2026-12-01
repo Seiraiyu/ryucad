@@ -12,7 +12,7 @@ use crate::core::model::{BodyKey, Feature, MateInfo, Model, Part, Solid};
 use crate::core::pdm::States;
 use crate::ui::style::{self, Rgb};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// What colours an icon, a badge or a row's text: the look's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1469,19 +1469,44 @@ fn subtree(rows: &[Row], of: Option<&str>) -> Vec<bool> {
 /// is the whole path's own row: a subassembly not loaded yet has only its
 /// own closed row (#1272).
 pub fn row_of_occurrence(rows: &[Row], path: &str) -> Option<(String, bool)> {
-    let ids: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let by_id = by_id(rows);
+    nearest(&by_id, path).map(|(r, whole)| (r.id.clone(), whole))
+}
+
+/// The rows by id.
+fn by_id(rows: &[Row]) -> HashMap<&str, &Row> {
+    rows.iter().map(|r| (r.id.as_str(), r)).collect()
+}
+
+/// [`row_of_occurrence`] over rows by id.
+fn nearest<'a>(by_id: &HashMap<&str, &'a Row>, path: &str) -> Option<(&'a Row, bool)> {
     let mut prefix = path;
     let mut whole = true;
     loop {
         for kind in ["placed:", "copy:", "feature:", "part:"] {
-            let id = format!("{kind}{prefix}");
-            if ids.contains(id.as_str()) {
-                return Some((id, whole));
+            if let Some(r) = by_id.get(format!("{kind}{prefix}").as_str()) {
+                return Some((r, whole));
             }
         }
         prefix = prefix.rsplit_once('/')?.0;
         whole = false;
     }
+}
+
+/// How long Find in tree waits for a part it opened to load before it
+/// settles on the deepest row there is, in seconds.
+pub const SEEK_FOR: f64 = 10.0;
+
+/// One frame of Find in tree's seek ([`Tree::seek`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Seek {
+    /// Settled on this row: the cursor's now.
+    Found(String),
+    /// A part or subassembly not loaded yet was opened by hand, which
+    /// loads it: seek again once its rows are built.
+    Waiting,
+    /// Nothing in the tree goes there.
+    Gone,
 }
 
 /// A row kept by [`Tree::shown`], with where the query is in its text.
@@ -1526,11 +1551,14 @@ pub enum Act {
 /// `ui.tree`'s format: `{format: 1, open: {row id: bool}}`.
 pub const TREE_FORMAT: u64 = 1;
 
-/// The part a row id names: the first segment after its kind
-/// (`feature:p/e1` names `p`, `placed:frame/s1/r` names `frame`).
-fn row_part(id: &str) -> Option<&str> {
-    id.split_once(':')
-        .and_then(|(_, rest)| rest.split('/').next())
+/// Whether the row `id` names isn't built because what holds it isn't
+/// loaded: its nearest row is a part's or subassembly's closed `load`
+/// row, or there is none (a part not listed yet).
+fn unbuilt(by_id: &HashMap<&str, &Row>, id: &str) -> bool {
+    let Some((_, path)) = id.split_once(':') else {
+        return true;
+    };
+    nearest(by_id, path).is_none_or(|(r, _)| r.load.is_some())
 }
 
 /// The tile's state: what is searched for, the filters, the rows opened
@@ -1579,21 +1607,41 @@ impl Tree {
         std::mem::take(&mut self.dirty)
     }
 
-    /// `ui.tree`'s value: the rows opened or closed by hand. A loaded
-    /// part's row that no longer exists is dropped; a row of a part not
-    /// loaded is kept, since its rows aren't built (#1271). `{}` for none.
-    pub fn saved(&self, rows: &[Row], loaded: &dyn Fn(&str) -> bool) -> Value {
-        let ids: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    /// `ui.tree`'s value: the rows opened or closed by hand. A row that no
+    /// longer exists in what is built is dropped; one below a part or
+    /// subassembly not loaded (to any depth) is kept, since its rows
+    /// aren't built (#1271). `{}` for none.
+    pub fn saved(&self, rows: &[Row]) -> Value {
+        let by_id = by_id(rows);
         let open: serde_json::Map<String, Value> = self
             .open
             .iter()
-            .filter(|(id, _)| ids.contains(id.as_str()) || !row_part(id).is_some_and(loaded))
+            .filter(|(id, _)| by_id.contains_key(id.as_str()) || unbuilt(&by_id, id))
             .map(|(id, o)| (id.clone(), Value::Bool(*o)))
             .collect();
         if open.is_empty() {
             return json!({});
         }
         json!({"format": TREE_FORMAT, "open": open})
+    }
+
+    /// One frame of Find in tree (#1272) for an occurrence's `path`,
+    /// `waited` seconds after it was asked: the path's own row, or the
+    /// deepest there is once nothing more will load or [`SEEK_FOR`] has
+    /// passed, becomes the cursor; a part or subassembly not loaded yet
+    /// on the way is revealed and opened by hand, which loads it.
+    pub fn seek(&mut self, rows: &[Row], path: &str, waited: f64) -> Seek {
+        let Some((id, whole)) = row_of_occurrence(rows, path) else {
+            return Seek::Gone;
+        };
+        let loads = rows.iter().any(|r| r.id == id && r.load.is_some());
+        if whole || !loads || waited > SEEK_FOR {
+            self.cursor = Some(id.clone());
+            return Seek::Found(id);
+        }
+        self.reveal(rows, &id);
+        self.set_open(&id, true);
+        Seek::Waiting
     }
 
     /// Takes `ui.tree`'s value as the rows set by hand, as no change to
@@ -2019,8 +2067,7 @@ mod tests {
         assert!(t.take_changed() && !t.take_changed());
         t.set_open("part:frame", true);
         assert!(!t.take_changed(), "the same state again is no change");
-        let loaded = |p: &str| m.parts.contains_key(p);
-        let v = t.saved(&rows, &loaded);
+        let v = t.saved(&rows);
         assert_eq!(
             v,
             json!({"format": 1, "open": {
@@ -2036,7 +2083,79 @@ mod tests {
         other.restore(&json!({"format": 2, "open": {"part:frame": true}}));
         other.restore(&json!({}));
         assert_eq!(other, Tree::default());
-        assert_eq!(Tree::default().saved(&rows, &loaded), json!({}));
+        assert_eq!(Tree::default().saved(&rows), json!({}));
+        // Below a subassembly not loaded, to any depth, rows are kept;
+        // a loaded part's that are gone are not.
+        let m = unloaded_pair();
+        let rows = super::rows(&source(&m, &states, &pdm));
+        let mut t = Tree::default();
+        t.set_open("placed:frame/s1", false);
+        t.set_open("placed:frame/s1/sub", true);
+        t.set_open("placed:frame/s1/sub/deeper", true);
+        t.set_open("feature:frame/gone", true);
+        assert_eq!(
+            t.saved(&rows),
+            json!({"format": 1, "open": {"placed:frame/s1": false,
+                "placed:frame/s1/sub": true, "placed:frame/s1/sub/deeper": true}})
+        );
+    }
+
+    /// `frame` places `s1`, an instance of assembly `pair`, which is
+    /// listed but not loaded.
+    fn unloaded_pair() -> Model {
+        let mut m = Model::default();
+        m.apply_part(
+            &json!({"part": "frame", "revision": "r", "kind": "assembly",
+            "features": [{"id": "s1", "type": "instance", "ok": true, "hash": "1",
+                          "instance": {"part": "pair", "rev": "working"}}],
+            "occurrences": []}),
+        );
+        m.listed.insert(
+            "pair".into(),
+            crate::core::model::Listed::from_json(&json!({"part": "pair", "kind": "assembly"})),
+        );
+        m
+    }
+
+    #[test]
+    fn find_in_tree_opens_a_subassembly_not_loaded_then_goes_into_it() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let mut m = unloaded_pair();
+        let built = rows(&source(&m, &states, &pdm));
+        let row = |rows: &[Row], id: &str| rows.iter().find(|r| r.id == id).cloned().unwrap();
+        assert!(row(&built, "placed:frame/s1").load.is_some());
+        let mut t = Tree::default();
+        // The bolt r is in pair, not loaded: its row is opened by hand,
+        // which loads it, and nothing is settled yet.
+        assert_eq!(t.seek(&built, "frame/s1/r", 0.5), Seek::Waiting);
+        let s1 = row(&built, "placed:frame/s1");
+        assert_eq!(t.loads(&s1), Some("pair"));
+        assert!(t.is_open(&row(&built, "feature:frame/s1")));
+        assert_eq!(t.cursor, None);
+        // Loaded, the bolt's own row is the cursor's.
+        m.apply_part(&json!({"part": "pair", "revision": "r", "kind": "assembly",
+            "features": [
+                {"id": "l", "type": "instance", "ok": true, "hash": "2",
+                 "instance": {"part": "bolt", "rev": "working"}},
+                {"id": "r", "type": "instance", "ok": true, "hash": "3",
+                 "instance": {"part": "bolt", "rev": "working"}}],
+            "occurrences": []}));
+        let built = rows(&source(&m, &states, &pdm));
+        assert_eq!(
+            t.seek(&built, "frame/s1/r", 1.0),
+            Seek::Found("placed:frame/s1/r".into())
+        );
+        assert_eq!(t.cursor.as_deref(), Some("placed:frame/s1/r"));
+        // One that never loads settles on the deepest row after SEEK_FOR;
+        // a path the tree doesn't reach is gone.
+        let m = unloaded_pair();
+        let built = rows(&source(&m, &states, &pdm));
+        let mut t = Tree::default();
+        assert_eq!(
+            t.seek(&built, "frame/s1/r", SEEK_FOR + 1.0),
+            Seek::Found("placed:frame/s1".into())
+        );
+        assert_eq!(t.seek(&built, "ghost/a", 0.0), Seek::Gone);
     }
 
     #[test]

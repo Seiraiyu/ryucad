@@ -749,8 +749,7 @@ impl Opened {
     /// `ui.tree` as the tree is now.
     fn tree_value(&self) -> serde_json::Value {
         let (rows, _) = crate::ui::tiles::tree::rows(&self.ws);
-        let loaded = |p: &str| self.ws.model.parts.contains_key(p);
-        self.view.tree.saved(&rows, &loaded)
+        self.view.tree.saved(&rows)
     }
 
     /// The tree as it was left, saved before the window closes and waited

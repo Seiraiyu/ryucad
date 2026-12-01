@@ -19,10 +19,6 @@ const ICON: f32 = 16.0;
 /// How far each level is indented.
 const INDENT: f32 = 16.0;
 
-/// How long Find in tree waits for a part it opened to load before it
-/// settles on the deepest row there is, in seconds.
-const SEEK_FOR: f64 = 10.0;
-
 /// The colour a tint is in this look.
 pub fn tint(p: &Palette, t: Tint) -> Color32 {
     style::rgb(match t {
@@ -536,22 +532,15 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     // Find in tree (#1272): its own row once there; a subassembly not
     // loaded yet is opened by hand, which loads it, and sought again.
     if let Some((path, since)) = view.tree_seek.clone() {
-        let now = ui.input(|i| i.time);
-        match crate::core::tree::row_of_occurrence(&rows, &path) {
-            None => view.tree_seek = None,
-            Some((id, whole)) => {
-                let loads = rows.iter().any(|r| r.id == id && r.load.is_some());
-                if whole || !loads || now - since > SEEK_FOR {
-                    view.tree.cursor = Some(id.clone());
-                    view.tree_take_focus = true;
-                    view.tree_reveal = Some(id);
-                    view.tree_seek = None;
-                } else {
-                    view.tree.reveal(&rows, &id);
-                    view.tree.set_open(&id, true);
-                    ui.ctx().request_repaint();
-                }
+        let waited = ui.input(|i| i.time) - since;
+        match view.tree.seek(&rows, &path, waited) {
+            crate::core::tree::Seek::Found(id) => {
+                view.tree_take_focus = true;
+                view.tree_reveal = Some(id);
+                view.tree_seek = None;
             }
+            crate::core::tree::Seek::Waiting => ui.ctx().request_repaint(),
+            crate::core::tree::Seek::Gone => view.tree_seek = None,
         }
     }
     // A row the palette went to (#782): every row above it opened here,
