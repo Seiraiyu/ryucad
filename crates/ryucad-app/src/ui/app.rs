@@ -864,6 +864,10 @@ impl Opened {
             .get("ui.glide")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true);
+        self.view.nav.about = self.ws.orbit_about().map(|a| crate::core::nav::About {
+            point: a.point_m,
+            axis: a.axis,
+        });
         // Which toasts show.
         let notify = self
             .ws
