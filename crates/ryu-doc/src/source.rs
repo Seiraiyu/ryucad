@@ -175,6 +175,21 @@ impl Source for BTreeMap<String, Arc<[u8]>> {
     }
 }
 
+/// The name of the temporary file [`write_atomic`] writes `name` through,
+/// beside it: `.<name>.tmp`.
+pub fn temporary_name(name: &str) -> String {
+    format!(".{name}.tmp")
+}
+
+/// Whether a file named `name` (no folder) is one of [`write_atomic`]'s
+/// temporaries: `.<something>.tmp`. Readers never take one for a file;
+/// it is renamed away, or removed, the moment its write ends (#1279).
+pub fn is_temporary(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .is_some_and(|inner| !inner.is_empty())
+}
+
 /// Writes `contents` to `path` so that readers see the old file or the new
 /// one, never a mix: a temporary file in the same folder, then a rename.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
@@ -193,7 +208,7 @@ pub fn write_atomic_with<T>(
     let dir = path.parent().expect("a file path has a parent");
     fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
     let name = path.file_name().expect("a file path has a name");
-    let tmp = dir.join(format!(".{}.tmp", name.to_string_lossy()));
+    let tmp = dir.join(temporary_name(&name.to_string_lossy()));
     let deferred = SYNCER.get().copied();
     let run = || -> std::io::Result<T> {
         let mut f = fs::File::create(&tmp)?;
@@ -548,6 +563,36 @@ pub fn plain(p: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// #1279: the temporary file write_atomic writes through is told by
+    /// its name, and is the name write_atomic uses.
+    #[test]
+    fn write_atomics_temporaries_are_named() {
+        assert_eq!(temporary_name("0abc.json"), ".0abc.json.tmp");
+        assert!(is_temporary(".0abc.json.tmp"));
+        assert!(is_temporary(&temporary_name("Spec.pdf")));
+        assert!(is_temporary(&temporary_name(".gitattributes")));
+        for name in [
+            "0abc.json",
+            ".gitattributes",
+            "notes.tmp",
+            ".tmp",
+            "..tmp",
+            "a.json.tmp",
+        ] {
+            assert!(!is_temporary(name), "{name}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.json");
+        // A write that fails mid-way leaves its temporary there to look at.
+        let r = write_atomic_with(&path, |f| {
+            f.write_all(b"{")?;
+            assert!(dir.path().join(temporary_name("f.json")).exists());
+            Err::<(), _>(std::io::Error::other("stop"))
+        });
+        assert!(r.is_err());
+        assert!(!dir.path().join(temporary_name("f.json")).exists());
+    }
 
     /// Deferred syncs drain without anyone waiting on them, and every file
     /// reads as written (issue #270). Deferral lasts for the process, so it
