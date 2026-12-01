@@ -5,7 +5,6 @@
 use ryu_board::impedance as z;
 use serde_json::{Value, json};
 
-use super::rules::Solved;
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
 
@@ -114,22 +113,7 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
             Ok(g) => {
                 row["inputs"] = line_json(&g);
                 if let Some(x) = rules.solved.get(&(net.clone(), l)) {
-                    row["solved"] = match x {
-                        Solved::Single { width, model } => {
-                            json!({"width_nm": width, "source": format!("impedance:{model}")})
-                        }
-                        Solved::Pair { width, gap, .. } => {
-                            json!({"width_nm": width, "gap_nm": gap})
-                        }
-                        Solved::Unreachable {
-                            closest_mohm,
-                            at_nm,
-                            model,
-                        } => {
-                            json!({"unreachable": {"closest_mohm": closest_mohm, "at_nm": at_nm, "model": model}})
-                        }
-                        Solved::NoData { entry } => json!({"no_data": {"entry": entry}}),
-                    };
+                    row["solved"] = x.to_json();
                 }
                 if rules.pair_of.contains_key(&net) {
                     let pr = rules.pair_on(&net, l);

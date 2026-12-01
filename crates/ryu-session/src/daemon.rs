@@ -29,6 +29,25 @@ use fifo::{Fifo, FifoGuard};
 /// How long a daemon waits for a request before it exits.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(30 * 60);
 
+/// The identity of the folder at `path` (#1288): its device and inode on
+/// Unix, so a folder deleted and made again at the same path reads as
+/// another. `None` where the platform gives none (Windows won't delete a
+/// folder a daemon works in), or when no folder is there.
+pub fn folder_id(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)
+            .ok()
+            .map(|m| format!("{}:{}", m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// How long a daemon asked to shut down waits for the session's lock
 /// before it goes anyway (#1028): under the client's 30 s stop wait, so a
 /// stop that was answered sees the daemon gone.
@@ -69,6 +88,8 @@ pub enum Control {
 
 struct State<P: Serve> {
     root: PathBuf,
+    /// Its folder's identity when it started ([`folder_id`]).
+    folder: Option<String>,
     endpoint: Endpoint<P>,
     idle: Duration,
     started: Instant,
@@ -94,6 +115,7 @@ impl<P: Serve> State<P> {
         live.coalesce = crate::publish::Coalesce::new(quiet, max);
         Arc::new(State {
             root: root.to_path_buf(),
+            folder: folder_id(root),
             endpoint,
             idle,
             started: Instant::now(),
@@ -182,6 +204,11 @@ fn watcher<P: Serve>(watcher: &Arc<State<P>>) {
         wake.sleep(tick.min(watcher.idle));
         if !watcher.root.join(P::MANIFEST).is_file() {
             stop(watcher, "the project is gone");
+        }
+        // The folder deleted and made again at its path (#1288): its files
+        // are new, but this daemon's Git and caches are the old folder's.
+        if watcher.folder.is_some() && folder_id(&watcher.root) != watcher.folder {
+            stop(watcher, "the project's folder was replaced");
         }
         // Hold the lock so no request is mid-flight.
         let mut core = watcher.core.lock();
@@ -317,6 +344,9 @@ fn status<P: Serve>(state: &State<P>, timings: bool) -> Value {
         "version": P::version(),
         "unsynced": ryu_doc::source::pending_syncs(),
     });
+    if let Some(f) = &state.folder {
+        v["folder"] = json!(f);
+    }
     // What the session says of itself, unless a request holds it: status
     // never waits.
     let core = state.core.try_lock();
@@ -848,6 +878,25 @@ mod tests {
     use crate::client::{Basic, Connection, cancel_on, hello};
     use crate::testing::{GATE, Request, Test};
     use std::sync::mpsc;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_again_at_its_path_is_another_folder() {
+        // #1288: a repository deleted and cloned again to the same place.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("proj");
+        std::fs::create_dir(&p).unwrap();
+        let first = folder_id(&p).expect("an identity on Unix");
+        assert_eq!(folder_id(&p).as_deref(), Some(first.as_str()));
+        // Made beside it first, so its inode can't be the freed one.
+        let next = dir.path().join("next");
+        std::fs::create_dir(&next).unwrap();
+        std::fs::remove_dir(&p).unwrap();
+        std::fs::rename(&next, &p).unwrap();
+        assert_ne!(folder_id(&p).unwrap(), first, "another folder at the path");
+        std::fs::remove_dir(&p).unwrap();
+        assert_eq!(folder_id(&p), None, "no folder, no identity");
+    }
 
     /// A daemon of the test product serving in `dir` (without the watch
     /// that stops a real one when its project goes).

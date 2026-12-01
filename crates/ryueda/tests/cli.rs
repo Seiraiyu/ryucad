@@ -6454,10 +6454,32 @@ fn a_board_exports_its_fabrication_package() {
     );
 }
 
+/// The breakout's findings as agent round 5.D left it: no error, and the
+/// two designators that cross its outline, C1's and J1's, which ryueda
+/// 2.C's `silk_off_board` reports (#1280; the fixture is the round's).
+fn assert_breakout_silk_only(findings: &Value) {
+    let got: Vec<(&Value, &Value)> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (&f["code"], &f["refs"][0]))
+        .collect();
+    let id = breakout_board::BOARD;
+    assert_eq!(
+        got,
+        [
+            (&json!("silk_off_board"), &json!(format!("{id}:C1"))),
+            (&json!("silk_off_board"), &json!(format!("{id}:J1")))
+        ],
+        "{findings}"
+    );
+}
+
 /// The breakout's board as agent round 5.D laid it out
 /// (`support/breakout_board.rs`), replayed both ways: every part placed,
-/// every net routed, nothing found, `check`'s boards section clean, and
-/// the package written without `--allow-errors`.
+/// every net routed, no error (only C1's and J1's designators across the
+/// outline, #1280), `check`'s boards section likewise, and the package
+/// written without `--allow-errors`.
 #[test]
 fn the_breakout_board_is_clean_and_exports() {
     let p = Pair::breakout();
@@ -6471,13 +6493,13 @@ fn the_breakout_board_is_clean_and_exports() {
     assert_eq!(s["nets"]["open"], 0, "{s}");
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
+        (&json!(0), &json!(2)),
         "{s}"
     );
     // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
     // and pads' discs), so no board_layer_empty.
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_breakout_silk_only(&d["findings"]);
     assert_eq!(d["incomplete"], false, "{d}");
     let (_, v) = p.both_in("board", &["check"]);
     let report = if v["ok"] == true {
@@ -6491,7 +6513,7 @@ fn the_breakout_board_is_clean_and_exports() {
         .iter()
         .find(|b| b["board"] == format!("board/{id}"))
         .unwrap();
-    assert_eq!(ours["findings"], json!([]), "{ours}");
+    assert_breakout_silk_only(&ours["findings"]);
     let r = p.ok(&["board", "export", id, "--out", "fab"]);
     assert_eq!(r["allow_errors"], false, "{r}");
     for top in [&p.direct, &p.daemon] {
@@ -7668,7 +7690,7 @@ fn board_rules_from_the_cli() {
         "an emptied rules.json is deleted: {show}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_breakout_silk_only(&d["findings"]);
 }
 
 /// A finding waived from the CLI (ryueda 7.B): it stops counting, the
