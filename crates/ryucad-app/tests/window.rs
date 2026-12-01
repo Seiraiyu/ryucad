@@ -722,6 +722,22 @@ fn a_spacemouse_turns_the_view_and_its_buttons_run_commands() {
         let n = &a.opened().view.nav;
         !n.moving() && (n.camera.basis().2[2] + 1.0).abs() < 1e-9
     });
+    // Turned off mid-deflection, the view stops where it is.
+    tx.send(Event::Motion(Motion {
+        t: [0.0; 3],
+        r: [0.0, 175.0, 0.0],
+    }))
+    .unwrap();
+    h.run_steps(3);
+    let _off = Pref::set(&p, "input.spacemouse", "off", "auto");
+    frames(&mut h, |a| {
+        a.opened().ws.session.settings.text("input.spacemouse", "") == "off"
+    });
+    h.run_steps(2);
+    let stopped = h.state().opened().view.nav.camera.clone();
+    h.run_steps(5);
+    assert_eq!(h.state().opened().view.nav.camera, stopped);
+    assert_eq!(h.state().opened().device.status, "off (input.spacemouse)");
 }
 
 #[test]

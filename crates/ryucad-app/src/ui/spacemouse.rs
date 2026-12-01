@@ -430,7 +430,7 @@ mod tests {
                 ..
             }
         ));
-        assert!(woken.load(Ordering::Relaxed) >= 2);
+        until(&|| woken.load(Ordering::Relaxed) >= 2);
         // Gone: motion stops, and it looks again.
         drop(conn);
         drop(listener);

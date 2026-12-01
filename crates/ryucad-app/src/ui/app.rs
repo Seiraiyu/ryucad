@@ -416,7 +416,10 @@ impl App {
             if on && self.spacemouse.is_none() {
                 self.spacemouse = Some(crate::ui::spacemouse::Devices::start(self.wake.clone()));
             } else if !on {
+                // Off mid-deflection: the view stops where it is.
                 self.spacemouse = None;
+                o.device.motion = Default::default();
+                o.device.events.clear();
             }
             match &self.spacemouse {
                 Some(d) => {
