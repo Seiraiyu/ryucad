@@ -26,6 +26,12 @@ mod buck_board;
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/rp2040.rs"]
+mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
+#[path = "support/rp2040_parts.rs"]
+mod rp2040_parts;
 
 use assert_cmd::Command as Cli;
 use ryu_board::geom::{Pen, Rect, Region};
@@ -756,6 +762,42 @@ fn gerbv_reads_the_bucks_package() {
     let fab = root.join("fab");
     for f in ["copper-in1.g2", "copper-in2.g3"] {
         assert!(fab.join(format!("buck-{f}")).is_file(), "{f}");
+    }
+    check_package(&root, id, &fab);
+}
+
+/// The RP2040 as agent round 8.D routed it (design 1036's gate): four
+/// layers, arcs and meanders in its copper if the round made them, the
+/// planes, exported clean, and every file read by gerbv against
+/// `ryu-board`'s raster.
+#[test]
+#[ignore = "needs gerbv: the devcontainer, full.yml"]
+fn gerbv_reads_the_rp2040s_package() {
+    if !have_gerbv() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("board");
+    std::fs::create_dir_all(&root).unwrap();
+    ryueda(&root, &["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&root, &args);
+    }
+    let id = rp2040_board::BOARD;
+    ryueda(&root, &["board", "export", id, "--out", "fab"]);
+    let fab = root.join("fab");
+    for f in ["copper-in1.g2", "copper-in2.g3"] {
+        assert!(fab.join(format!("{id}-{f}")).is_file(), "{f}");
     }
     check_package(&root, id, &fab);
 }
