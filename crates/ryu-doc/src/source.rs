@@ -230,6 +230,9 @@ struct Syncer {
 #[derive(Default)]
 struct SyncState {
     queue: BTreeSet<PathBuf>,
+    /// The batch being synced, shared with the sync thread, so
+    /// [`pending_syncs_under`] counts files in flight too.
+    running: Arc<BTreeSet<PathBuf>>,
     busy: bool,
     stats: SyncStats,
     /// Batches holding the queue ([`hold_syncs`]): while any does, nothing
@@ -333,6 +336,20 @@ pub fn pending_syncs() -> usize {
     })
 }
 
+/// The syncs queued or running for files at or under `dir`: what a
+/// caller's own writes still wait on, whatever else the process writes
+/// (#1270).
+pub fn pending_syncs_under(dir: &Path) -> usize {
+    SYNCER.get().map_or(0, |s| {
+        let st = s.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.queue
+            .iter()
+            .chain(st.running.iter())
+            .filter(|p| p.starts_with(dir))
+            .count()
+    })
+}
+
 /// One file's sync in a [`Syncer`] batch. On macOS `sync_all` is
 /// `F_FULLFSYNC`, which flushes the whole drive's cache each time: a batch
 /// of 100,000 files took over four minutes (#1044). There a plain `fsync`
@@ -391,7 +408,9 @@ impl Syncer {
                     st = self.work.wait(st).unwrap_or_else(|p| p.into_inner());
                 }
                 st.busy = true;
-                std::mem::take(&mut st.queue)
+                let batch = Arc::new(std::mem::take(&mut st.queue));
+                st.running = Arc::clone(&batch);
+                batch
             };
             let dirs: BTreeSet<PathBuf> = batch
                 .iter()
@@ -441,6 +460,7 @@ impl Syncer {
             stats.total += took;
             stats.longest_batch = stats.longest_batch.max(took);
             stats.longest_file = stats.longest_file.max(longest_file);
+            st.running = Arc::default();
         }
     }
 }
@@ -638,9 +658,13 @@ mod tests {
             // Time enough for the sync thread to drain, were it let.
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(pending_syncs(), 50, "drained while held");
+            // #1270: one folder's syncs counted apart from the rest.
+            assert_eq!(pending_syncs_under(dir), 50);
+            assert_eq!(pending_syncs_under(&dir.join("elsewhere")), 0);
         }
         flush_syncs();
         assert_eq!(pending_syncs(), 0);
+        assert_eq!(pending_syncs_under(dir), 0);
         // A batch that panics ends its hold all the same.
         let r = std::panic::catch_unwind(|| {
             let _batch = hold_syncs();
