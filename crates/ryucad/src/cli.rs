@@ -1299,18 +1299,23 @@ enum ConfigCmd {
 #[derive(Args)]
 struct ScopeArgs {
     /// Only project settings.
-    #[arg(long, conflicts_with = "user")]
+    #[arg(long, conflicts_with_all = ["user", "local"])]
     project: bool,
     /// Only user preferences.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "local")]
     user: bool,
+    /// Only this project's own preferences, kept in the user's config
+    /// folder, never in the project (`ui.tree`).
+    #[arg(long)]
+    local: bool,
 }
 
 impl ScopeArgs {
     fn get(&self) -> Option<String> {
-        match (self.project, self.user) {
-            (true, _) => Some("project".into()),
-            (_, true) => Some("user".into()),
+        match (self.project, self.user, self.local) {
+            (true, _, _) => Some("project".into()),
+            (_, true, _) => Some("user".into()),
+            (_, _, true) => Some("local".into()),
             _ => None,
         }
     }

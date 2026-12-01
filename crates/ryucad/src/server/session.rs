@@ -139,7 +139,12 @@ pub(crate) fn config_get(
     scope: Option<String>,
 ) -> Result<Value> {
     let scope = scope.as_deref().map(config::Scope::parse).transpose()?;
-    let mut v = config::get(&session.project().manifest, key.as_deref(), scope)?;
+    let mut v = config::get_in(
+        &session.project().manifest,
+        Some(session.root()),
+        key.as_deref(),
+        scope,
+    )?;
     v["project_revision"] = json!(session.project_revision()?);
     Ok(v)
 }
@@ -166,6 +171,7 @@ pub(crate) fn config_set(
             v
         }
         config::Scope::User => config::set_user(&key, value)?,
+        config::Scope::Local => config::set_local(session.root(), &key, value)?,
     };
     if key == "cache.max_bytes"
         && let Some(d) = session.disk()
