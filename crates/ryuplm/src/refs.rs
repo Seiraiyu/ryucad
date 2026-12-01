@@ -130,7 +130,11 @@ pub fn resolve(session: &mut Session, refs: &[String], rev: Option<&str>) -> Res
             })
         })
         .collect::<Result<_>>()?;
-    let (cat, at) = crate::bom::at_rev(session, rev)?;
+    // label:<L> is the one item every reference names, when they do.
+    let mut items = parsed.iter().map(|r| r.item().map(|i| i.as_str()));
+    let first = items.next().flatten();
+    let one = first.filter(|f| items.all(|i| i == Some(*f)));
+    let (cat, at) = crate::bom::at_rev(session, rev, one)?;
     let mut v = json!({
         "schema": crate::OUTPUT_SCHEMA,
         "rev": rev.unwrap_or("working"),
@@ -265,6 +269,7 @@ mod tests {
                 },
                 number: Some("ECO-00001".into()),
                 next: None,
+                request: None,
                 expected_revision: None,
             },
         )

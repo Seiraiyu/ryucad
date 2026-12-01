@@ -290,8 +290,8 @@ pub fn write(
             &*working as &dyn Source,
         ),
         Some(r) => {
+            let commit = crate::release::commit_of(session, r, None)?;
             let (repo, _) = crate::release::history(session)?;
-            let commit = crate::reps::commit_hex(repo.gix(), r)?;
             old = ryupdm::history::files_for::<Plm>(repo.gix(), &commit, repo.prefix())?;
             (
                 Catalogue::load(&old)?,

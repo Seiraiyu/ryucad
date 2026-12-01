@@ -153,6 +153,7 @@ fn a_change_to_a_released_item_needs_an_eco_and_its_merge_implements_it() {
             },
             number: None,
             next: Some(String::new()),
+            request: None,
             expected_revision: None,
         },
     )["eco"]["id"]

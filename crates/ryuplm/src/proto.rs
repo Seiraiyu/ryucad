@@ -308,6 +308,12 @@ pub enum Request {
         /// is, or the built-in ECO-{seq:5}).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
+        /// A change request to start from (design 1063): gh's issue JSON,
+        /// `request read`'s answer or `review request`'s. Its title,
+        /// reason and priority fill what `fields` leaves, and its issue
+        /// goes in `closes`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -419,6 +425,30 @@ pub enum Request {
     },
     #[serde(rename = "item.history")]
     ItemHistory { item: String },
+    /// A change request read (design 1063): gh's issue JSON, or with
+    /// `bare` a body, its references resolved in this catalogue and
+    /// those `within` names. Named `change_request.*`: `request.cancel`
+    /// is a protocol request's.
+    #[serde(rename = "change_request.read")]
+    ChangeRequestRead {
+        input: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bare: bool,
+        /// Other catalogues' folders, looked in after this one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
+    },
+    /// A change request's body as the form writes it.
+    #[serde(rename = "change_request.write")]
+    ChangeRequestWrite {
+        parts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
     #[serde(rename = "bom.add")]
     BomAdd {
         item: String,
@@ -448,6 +478,7 @@ pub enum Request {
     #[serde(rename = "bom.get")]
     BomGet {
         item: String,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,6 +500,7 @@ pub enum Request {
     BomDiff {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<String>,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -521,6 +553,10 @@ pub enum Request {
         /// JSON and XML: where the records are, instead of the proposal.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         records: Option<String>,
+        /// CSV and XLSX: the row the column names are on (from 1), instead
+        /// of the guess.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        header_row: Option<u64>,
         /// Save the proposal as `imports/<save>.json`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         save: Option<String>,
@@ -714,6 +750,7 @@ pub enum Request {
     Resolve {
         /// `item/<id>` or `item/<id>/line/<line>`.
         refs: Vec<String>,
+        /// A Git revision, or label:<L> (label:<item>/<L>); the working files by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -1052,6 +1089,7 @@ mod tests {
                 delimiter: Some(";".into()),
                 encoding: None,
                 records: None,
+                header_row: Some(2),
                 save: Some("erp".into()),
             },
             Request::ImportCheck {
@@ -1081,6 +1119,17 @@ mod tests {
                 item: None,
                 kind: Some("eco".into()),
             },
+            Request::ChangeRequestRead {
+                input: "### Items\n\nA-1\n".into(),
+                bare: true,
+                within: vec!["../other".into()],
+            },
+            Request::ChangeRequestWrite {
+                parts: vec!["A-1".into()],
+                reason: Some("defect".into()),
+                priority: None,
+                description: None,
+            },
             Request::EcoCreate {
                 fields: crate::ecos::New {
                     title: Some("T".into()),
@@ -1088,6 +1137,14 @@ mod tests {
                 },
                 number: None,
                 next: Some(String::new()),
+                request: None,
+                expected_revision: None,
+            },
+            Request::EcoCreate {
+                fields: Default::default(),
+                number: None,
+                next: Some(String::new()),
+                request: Some(json!({"number": 12, "title": "T", "body": ""})),
                 expected_revision: None,
             },
             Request::EcoAffect {

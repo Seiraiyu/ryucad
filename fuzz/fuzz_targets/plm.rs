@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, rest)) = data.split_first() else { return };
     let id = ryuplm::id::Id::parse("k3v9q2m8x4c1p", "item").unwrap();
-    match mode % 23 {
+    match mode % 24 {
         0 => {
             if let Ok(item) = ryuplm::item::Item::read(&id, rest) {
                 let text = item.to_text();
@@ -329,6 +329,21 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
         }
-        _ => unreachable!("mode % 23"),
+        23 => {
+            // A change request's body (design 1063): read without panicking,
+            // within its bounds, the same twice; resolved against a seeded
+            // catalogue; and as gh's JSON when it is JSON.
+            let text = String::from_utf8_lossy(rest);
+            let b = ryuplm::request::parse(&text);
+            assert!(b.refs.len() <= ryuplm::request::MAX_REFS);
+            assert!(b.description.chars().count() <= ryuplm::request::MAX_BODY);
+            assert_eq!(b, ryuplm::request::parse(&text));
+            let f: BTreeMap<String, Vec<u8>> = ryuplm::testing::catalogue("fuzz", 12);
+            let c = ryuplm::load::Catalogue::load(&f).unwrap();
+            let v = ryuplm::request::read(&text, true, &[&c], &[]).unwrap();
+            assert!(v["parts"].as_array().unwrap().len() <= ryuplm::request::MAX_REFS);
+            let _ = ryuplm::request::read(&text, false, &[&c], &[]);
+        }
+        _ => unreachable!("mode % 24"),
     }
 });

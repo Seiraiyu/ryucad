@@ -56,12 +56,14 @@ pub mod merge;
 pub mod notify;
 pub mod numbers;
 pub mod pdm;
+pub mod preferences;
 pub mod proto;
 pub mod reach;
 pub mod refs;
 pub mod regulation;
 pub mod release;
 pub mod reps;
+pub mod request;
 pub mod review;
 pub mod rollup;
 pub mod server;
@@ -141,6 +143,23 @@ impl ryu_session::prefs::Schema for Plm {
     }
 }
 
+/// Every preference `ryuplm config` knows, as `Schema::accepts` takes
+/// them (#1082): the CLI's and daemon's, then the window's, as ryueda's.
+pub const PREFERENCE_KEYS: &[&str] = &[
+    "daemon.poll_ms",
+    "pdm.dependents",
+    "review.url",
+    "ui.theme",
+    "ui.style",
+    "ui.contrast",
+    "ui.notify",
+    "ui.layout",
+    "ui.keys",
+    "app.window",
+    "ui.flash_changes",
+    "ui.follow_shows",
+];
+
 #[cfg(test)]
 mod prefs_tests {
     use ryu_session::prefs::Schema;
@@ -185,5 +204,16 @@ mod prefs_tests {
             Some(json!(true))
         );
         assert_eq!(crate::Plm::default_of("ui.style"), Some(json!("drafting")));
+    }
+
+    #[test]
+    fn every_preference_key_takes_its_default() {
+        // app.window has no default: the window's size where it was left.
+        for k in crate::PREFERENCE_KEYS {
+            if let Some(d) = crate::Plm::default_of(k) {
+                assert!(crate::Plm::accepts(k, &d), "{k}");
+            }
+        }
+        assert!(!crate::Plm::accepts("no.such", &json!("dark")));
     }
 }

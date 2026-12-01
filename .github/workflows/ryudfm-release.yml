@@ -136,6 +136,13 @@ jobs:
           echo "$out" | grep -q "\"ryudfm\":\"${{ needs.version.outputs.version }}\""
           echo "$out" | grep -q "\"commit\":\"${GITHUB_SHA::12}\""
           sh scripts/smoke-ryudfm.sh "$exe"
+      - name: Defender scan
+        # Design 1068: a detection stops the release before anything is
+        # packaged or published (#1157, #1197). A runner whose Defender
+        # can't scan only warns.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/defender-scan.ps1 "dist/$env:NAME/ryudfm.exe"
       - name: package (Unix)
         if: runner.os != 'Windows'
         run: tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"

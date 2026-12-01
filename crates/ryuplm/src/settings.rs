@@ -73,6 +73,9 @@ pub struct Change {
     /// `none` to remove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    /// The branch whose history makes records official (#1167).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_branch: Option<String>,
     /// Remove the named class, scheme or property instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remove: bool,
@@ -111,6 +114,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
         change.regulation.is_some(),
         change.compliance_warn_days.is_some(),
         change.currency.is_some(),
+        change.release_branch.is_some(),
     ]
     .iter()
     .filter(|b| **b)
@@ -118,7 +122,7 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
     if picked != 1 {
         return Err(Error::new(
             Code::Usage,
-            "change one of --class, --scheme, --property, --ledger, --eco-required, --approvals, --document-storage, --regulation, --compliance-warn-days or --currency at a time",
+            "change one of --class, --scheme, --property, --ledger, --eco-required, --approvals, --document-storage, --regulation, --compliance-warn-days, --currency or --release-branch at a time",
         ));
     }
     let mut manifest = session.catalogue().manifest.clone();
@@ -339,6 +343,12 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
             }
             manifest.cost.currency = Some(c.clone());
         }
+    }
+    if let Some(b) = &change.release_branch {
+        if !ryupdm::config::branch_name(b) {
+            return Err(bad(&format!("{b:?} isn't a branch name Git takes")));
+        }
+        config.release_branch = b.clone();
     }
 
     // The settings must read back as written.
