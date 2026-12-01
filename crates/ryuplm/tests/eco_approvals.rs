@@ -173,6 +173,7 @@ fn new_eco(root: &Path, number: &str, priority: &str) -> String {
                 .unwrap(),
             number: Some(number.into()),
             next: None,
+            request: None,
             expected_revision: None,
         },
     );

@@ -278,7 +278,31 @@ pub fn create(
     next: Option<String>,
     expected: Option<&str>,
 ) -> Result<Value> {
+    create_from(session, fields, number, next, None, expected)
+}
+
+/// [`create`], starting from a change request when `request` gives one
+/// (design 1063): its title, reason category and priority where `fields`
+/// has none, and its issue in `closes`. No entry is copied: the answer's
+/// `request.parts` says which parts the request named.
+pub fn create_from(
+    session: &mut Session,
+    fields: New,
+    number: Option<String>,
+    next: Option<String>,
+    request: Option<&Value>,
+    expected: Option<&str>,
+) -> Result<Value> {
     check_expected("the catalogue", &session.revision(), expected)?;
+    let from = match request {
+        Some(v) => Some(crate::request::for_eco(
+            v,
+            fields.clone(),
+            &[session.catalogue()],
+        )?),
+        None => None,
+    };
+    let fields = from.as_ref().map_or(fields, |f| f.fields.clone());
     let title = fields
         .title
         .clone()
@@ -317,6 +341,9 @@ pub fn create(
         },
         &[],
     )?;
+    if let Some(f) = &from {
+        e.closes = vec![f.closes.clone()];
+    }
     let id =
         crate::ids::random(|s| Id::parse(s, "eco").is_ok_and(|i| session.catalogue().taken(&i)))?;
     commit(
@@ -324,7 +351,11 @@ pub fn create(
         &format!("adding ECO {number}"),
         Writes(vec![(crate::ids::eco_path(&id), Some(e.to_text()))]),
     )?;
-    Ok(shown(session, &id))
+    let mut out = shown(session, &id);
+    if let Some(f) = from {
+        out["request"] = json!({"closes": f.closes, "parts": f.parts});
+    }
+    Ok(out)
 }
 
 pub fn edit(

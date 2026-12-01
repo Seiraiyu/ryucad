@@ -383,6 +383,21 @@ pub fn files_for<P: Product>(
     rev: &str,
     prefix: &str,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
+    files_for_known::<P>(repo, rev, prefix, &BTreeMap::new())
+}
+
+/// [`files_for`], each file whose bytes in `known` (by the same path) are
+/// the commit's blob taken from there rather than read from Git: the
+/// working files, against `HEAD`, are mostly the same. Each known file is
+/// hashed as Git hashes a blob, so the answer is [`files_for`]'s. A
+/// `compliance diff` of 100,000 items against `HEAD` read every one of
+/// them from loose objects, 22 s on an Intel Mac (#1220).
+pub fn files_for_known<P: Product>(
+    repo: &gix::Repository,
+    rev: &str,
+    prefix: &str,
+    known: &BTreeMap<String, std::sync::Arc<[u8]>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let commit = repo.find_commit(commit_of(repo, rev)?).map_err(git_error)?;
     let tree = commit.tree_id().map_err(git_error)?.detach();
     let mut ids = BTreeMap::new();
@@ -396,7 +411,20 @@ pub fn files_for<P: Product>(
             blobs(repo, id, &format!("{dir}/"), &mut ids)?;
         }
     }
-    read_all(repo, ids)
+    let kind = repo.object_hash();
+    let mut out = BTreeMap::new();
+    ids.retain(|path, id| {
+        let Some(b) = known.get(path) else {
+            return true;
+        };
+        let same = gix::objs::compute_hash(kind, gix::objs::Kind::Blob, b).is_ok_and(|h| h == *id);
+        if same {
+            out.insert(path.clone(), b.to_vec());
+        }
+        !same
+    });
+    out.extend(read_all(repo, ids)?);
+    Ok(out)
 }
 
 /// [`files_for`] for ryucad: `ryucad.json` and the other root files, and
@@ -448,10 +476,31 @@ pub fn part_files(
     part_files_for::<crate::cad::Cad>(repo, rev, prefix, part)
 }
 
-/// Each object's bytes, by path.
+/// Objects read at or above this many go out on threads.
+const PARALLEL_FROM: usize = 256;
+
+/// Each object's bytes, by path: on up to eight threads once there are
+/// many, each with its own handle on the repository. A commit's objects
+/// are loose until Git packs them, and each loose one is an open, a map
+/// and an inflate: a catalogue of 100,000 items read one at a time took
+/// 22 s on an Intel Mac, where opening a file costs many times what it
+/// does on Linux (ryueda-release dry run 46484988727, #1220).
 fn read_all(
     repo: &gix::Repository,
     ids: BTreeMap<String, gix::ObjectId>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let ids: Vec<(String, gix::ObjectId)> = ids.into_iter().collect();
+    if ids.len() >= PARALLEL_FROM
+        && let Some(read) = read_threaded(repo, &ids)
+    {
+        return Ok(read);
+    }
+    read_serially(repo, ids)
+}
+
+fn read_serially(
+    repo: &gix::Repository,
+    ids: Vec<(String, gix::ObjectId)>,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     ids.into_iter()
         .map(|(path, id)| {
@@ -459,6 +508,43 @@ fn read_all(
             Ok((path, data))
         })
         .collect()
+}
+
+/// [`read_all`] on threads; `None` when any thread couldn't open the
+/// repository or read an object, for the caller to read serially through
+/// `repo` itself, which answers with the object's own error (or finds
+/// what only `repo` holds, such as objects in its memory).
+fn read_threaded(
+    repo: &gix::Repository,
+    ids: &[(String, gix::ObjectId)],
+) -> Option<BTreeMap<String, Vec<u8>>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    let per = ids.len().div_ceil(threads);
+    let (dir, options) = (repo.git_dir(), repo.open_options());
+    std::thread::scope(|s| {
+        let handles: Vec<_> = ids
+            .chunks(per)
+            .map(|chunk| {
+                s.spawn(move || {
+                    let repo = gix::open_opts(dir, options.clone()).ok()?;
+                    chunk
+                        .iter()
+                        .map(|(path, id)| {
+                            let data = repo.find_object(*id).ok()?.data.clone();
+                            Some((path.clone(), data))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+            })
+            .collect();
+        let mut out = BTreeMap::new();
+        for h in handles {
+            out.extend(h.join().expect("a reading thread doesn't panic")?);
+        }
+        Some(out)
+    })
 }
 
 /// The release branch: `origin/<name>` if the repository has it, else the
@@ -1027,6 +1113,8 @@ impl Releases {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_file_at_a_commit_is_read_below_a_prefix() {
@@ -1062,8 +1150,49 @@ pub(crate) mod tests {
         // A folder is no file.
         assert_eq!(file_at(&repo, &head, "lib/", "library").unwrap(), None);
     }
-    use super::*;
-    use std::path::Path;
+
+    /// Many loose objects are read on threads, each to its own path, and
+    /// a missing one is still the error it is when read serially (#1220).
+    #[test]
+    fn many_objects_are_read_on_threads() {
+        let d = tempfile::tempdir().unwrap();
+        git(d.path(), &["init", "-q"]);
+        let repo = gix::open(d.path()).unwrap();
+        let n = PARALLEL_FROM * 3 + 7;
+        let mut ids = BTreeMap::new();
+        for i in 0..n {
+            let id = repo.write_blob(format!("blob {i}\n")).unwrap().detach();
+            ids.insert(format!("f/{i:05}"), id);
+        }
+        // A fresh handle: what it reads came from disk, not this one's memory.
+        let repo = gix::open(d.path()).unwrap();
+        assert!(read_threaded(&repo, &ids.clone().into_iter().collect::<Vec<_>>()).is_some());
+        let read = read_all(&repo, ids.clone()).unwrap();
+        assert_eq!(read.len(), n);
+        for i in 0..n {
+            assert_eq!(
+                read[&format!("f/{i:05}")],
+                format!("blob {i}\n").into_bytes()
+            );
+        }
+        let mut missing = ids;
+        missing.insert(
+            "f/gone".into(),
+            gix::ObjectId::from_hex(&[b'1'; 40]).unwrap(),
+        );
+        let e = read_all(&repo, missing).unwrap_err();
+        assert_eq!(
+            e,
+            read_serially(
+                &repo,
+                vec![(
+                    "f/gone".into(),
+                    gix::ObjectId::from_hex(&[b'1'; 40]).unwrap()
+                )]
+            )
+            .unwrap_err()
+        );
+    }
 
     /// Runs git in `dir` with a fixed identity, and returns what it printed.
     pub(crate) fn git(dir: &Path, args: &[&str]) -> String {

@@ -1249,3 +1249,99 @@ pub fn ecos(seed: &str, n: usize, m: usize) -> (BTreeMap<String, Vec<u8>>, crate
     }
     (f, reps)
 }
+
+/// `n` seeded change request bodies over `cat` (and `other`, for
+/// references elsewhere), each with a name for the golden: the empty
+/// body, a hand-written one and one past both bounds, then form bodies
+/// drawn by index: numbers, IDs, references, hosted links, previous and
+/// unknown numbers, repeats, bullets, choices in every case and outside
+/// their lists, empty answers, extra sections and CRLF line ends.
+pub fn requests(
+    seed: &str,
+    cat: &crate::load::Catalogue,
+    other: &crate::load::Catalogue,
+    n: usize,
+) -> Vec<(String, String)> {
+    use crate::eco::{Category, Priority};
+    let items: Vec<(&crate::id::Id, &Item)> = cat.items.iter().collect();
+    let docs: Vec<&crate::id::Id> = other.documents.keys().collect();
+    let item = |k: usize| items[k % items.len()];
+    let mut out = vec![
+        (format!("{seed}-empty"), String::new()),
+        (
+            format!("{seed}-by-hand"),
+            format!(
+                "The bracket item/{} cracks; see https://plm.example/acme/parts/items/{}?tab=bom.\nPlease look.",
+                item(1).0,
+                item(2).0
+            ),
+        ),
+    ];
+    let mut long = String::from("### Items\n\n");
+    for k in 0..crate::request::MAX_REFS + 10 {
+        long.push_str(&format!("LONG-{k}\n"));
+    }
+    long.push_str("\n### Description\n\n");
+    while long.chars().count() < crate::request::MAX_BODY + 100 {
+        long.push_str("It cracks at the bend. ");
+    }
+    out.push((format!("{seed}-long"), long));
+    for k in out.len()..n {
+        let (id, it) = item(k * 7);
+        let mut lines = vec![it.number.clone()];
+        match k % 8 {
+            0 => lines.push(id.to_string()),
+            1 => lines.push(format!("item/{}", item(k * 7 + 1).0)),
+            2 => lines.push(format!("- {}", item(k * 7 + 2).1.number)),
+            3 => lines.push(format!("NOPE-{k}")),
+            4 => lines.push(it.number.clone()),
+            5 if !docs.is_empty() => lines.push(format!("document/{}", docs[k % docs.len()])),
+            6 => lines.push(format!(
+                "https://plm.example/acme/parts/items/{}/",
+                item(k * 7 + 3).0
+            )),
+            7 => lines.push(format!("* item/{}/line/8x2m4c1pk3v9q", item(k * 7 + 4).0)),
+            _ => lines.push("_No response_".to_owned()),
+        }
+        if let Some(p) = it.previous_numbers.first() {
+            lines.push(p.clone());
+        }
+        let reason = match k % 5 {
+            0 => "_No response_".to_owned(),
+            1 => "Because".to_owned(),
+            2 => Category::ALL[k % Category::ALL.len()]
+                .as_str()
+                .to_ascii_uppercase(),
+            _ => Category::ALL[k % Category::ALL.len()].as_str().to_owned(),
+        };
+        let priority = match k % 4 {
+            0 => "_No response_".to_owned(),
+            1 => "URGENT".to_owned(),
+            _ => Priority::ALL[k % Priority::ALL.len()].as_str().to_owned(),
+        };
+        let description = match k % 3 {
+            0 => "_No response_".to_owned(),
+            1 => format!("Request {k}.\n\n### Steps\n\n1. Bend it."),
+            _ => format!("Request {k}: also document/{}.", item(k).0),
+        };
+        let heads = if k % 6 == 0 {
+            ["### ITEMS", "### reason", "### PRIORITY", "### description"]
+        } else {
+            ["### Items", "### Reason", "### Priority", "### Description"]
+        };
+        let mut body = format!(
+            "{}\n\n{}\n\n{}\n\n{reason}\n\n{}\n\n{priority}\n\n{}\n\n{description}",
+            heads[0],
+            lines.join("\n"),
+            heads[1],
+            heads[2],
+            heads[3]
+        );
+        if k % 9 == 0 {
+            body = body.replace('\n', "\r\n");
+        }
+        out.push((format!("{seed}-{k}"), body));
+    }
+    out.truncate(n.max(3));
+    out
+}

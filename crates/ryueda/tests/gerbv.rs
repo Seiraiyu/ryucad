@@ -572,10 +572,11 @@ fn gerbv_reads_a_four_layer_package() {
         &["board", "export", "main", "--out", "fab", "--allow-errors"],
     );
     let fab = root.join("fab");
+    // Named for the board's name, "Generated", not its ID (#1169).
     for name in [
-        "main-copper-in1.g2",
-        "main-copper-in2.g3",
-        "main-pth-l1-l2.drl",
+        "generated-copper-in1.g2",
+        "generated-copper-in2.g3",
+        "generated-pth-l1-l2.drl",
     ] {
         assert!(fab.join(name).is_file(), "{name}");
     }
