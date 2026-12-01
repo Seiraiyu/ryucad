@@ -13,6 +13,7 @@ use ryu_copper::layout::Layout;
 use ryu_copper::measure::Verdict;
 use ryu_copper::poly::{self, Polygons, flatten_shape, merge_layer};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 use super::drc::{Finding, finding};
 use super::layout::Key;
@@ -46,10 +47,27 @@ fn stroke(path: Vec<Edge>, w: i64) -> Shape {
     }
 }
 
-/// A track's stroke grown by `h` each side, as polygons.
-fn grown(t: &TrackInfo, h: f64) -> Polygons {
-    let shape = stroke(edges(t), t.width_nm + 2 * (h as i64));
-    merge_layer(&flatten_shape(&shape, &ryu_copper::fill::opts()), &[])
+/// A track's stroke grown by `h` each side, as the pieces whose union it
+/// is: each edge's own outline (a straight edge's capsule, one region; an
+/// arc's stroke), so their union is never taken. The union is covered
+/// exactly when every piece is (ryueda 8.D: the union of a track's round
+/// caps cost about 6 ms a track on the RP2040).
+fn grown(t: &TrackInfo, h: f64) -> Vec<Polygons> {
+    let w = t.width_nm + 2 * (h as i64);
+    let opts = ryu_copper::fill::opts();
+    edges(t)
+        .into_iter()
+        .map(|e| {
+            let shape = match &e {
+                Edge::Segment(g) => match ryu_board::shape::line_outline(g.a, g.b, Pen::Round(w)) {
+                    Some(r) => Shape::regions(ryu_board::model::Polarity::Positive, [r]),
+                    None => stroke(vec![e], w),
+                },
+                Edge::Arc(_) => stroke(vec![e], w),
+            };
+            merge_layer(&flatten_shape(&shape, &opts), &[])
+        })
+        .collect()
 }
 
 fn meets(a: &Rect, b: &Rect) -> bool {
@@ -177,8 +195,106 @@ pub fn segments(
         .collect()
 }
 
+/// Each reference layer's copper flattened once per check, with each
+/// piece's box: a track's region then takes only the pieces it meets, cut
+/// to its box (ryueda 8.D: the whole-board in1 plane was flattened and
+/// merged again for every controlled track, 96 ms of a 119 ms write on
+/// the RP2040).
+struct Flat<'a> {
+    layout: &'a Layout<Key>,
+    layers: std::sync::Mutex<BTreeMap<usize, std::sync::Arc<FlatLayer>>>,
+}
+
+/// A layer's copper flattened: each item's box and its pieces.
+type FlatLayer = Vec<(Rect, Vec<(ryu_board::model::Polarity, poly::Rings)>)>;
+
+impl<'a> Flat<'a> {
+    fn new(layout: &'a Layout<Key>) -> Flat<'a> {
+        Flat {
+            layout,
+            layers: Default::default(),
+        }
+    }
+
+    fn layer(&self, l: usize) -> std::sync::Arc<FlatLayer> {
+        if let Some(x) = self.layers.lock().unwrap().get(&l) {
+            return x.clone();
+        }
+        let flat: Vec<_> = self
+            .layout
+            .items
+            .values()
+            .filter(|i| i.layer == l)
+            .filter_map(|i| {
+                Some((
+                    i.shape.bounds()?,
+                    flatten_shape(&i.shape, &ryu_copper::fill::opts()),
+                ))
+            })
+            .collect();
+        let flat = std::sync::Arc::new(flat);
+        self.layers.lock().unwrap().insert(l, flat.clone());
+        flat
+    }
+
+    /// As [`copper_near`], cut to `region`'s box grown by [`MARGIN`]: the
+    /// cut moves edges only on the box's sides, which lie outside the
+    /// region, so a cover's verdict over the region is the same.
+    fn near(&self, l: usize, region: &Polygons, extra: &[Shape]) -> Polygons {
+        let Some(b) = region.bounds() else {
+            return Polygons::default();
+        };
+        let bx = Rect::new(
+            Point::new(b.min.x - MARGIN, b.min.y - MARGIN),
+            Point::new(b.max.x + MARGIN, b.max.y + MARGIN),
+        );
+        let opts = ryu_copper::fill::opts();
+        let parts: Vec<_> = self
+            .layer(l)
+            .iter()
+            .filter(|(x, _)| meets(x, &bx))
+            .flat_map(|(_, f)| f.iter().map(|(pol, r)| (*pol, poly::clip(r, bx))))
+            .chain(
+                extra
+                    .iter()
+                    .flat_map(|shape| flatten_shape(shape, &opts))
+                    .map(|(pol, r)| (pol, poly::clip(&r, bx))),
+            )
+            .collect();
+        merge_layer(&parts, &[])
+    }
+}
+
+/// How far past a region's box its copper is cut: well beyond the
+/// fill's bounds, so the cut's rounding never reaches the region.
+const MARGIN: i64 = 10_000;
+
 /// The impedance findings of a board.
 pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) -> Vec<Finding> {
+    let flat = Flat::new(layout);
+    judge_with(s, board, rules, &|r, region, extra| {
+        flat.near(r, region, extra)
+    })
+}
+
+/// [`judge`] gathering each region's copper afresh from the whole layer,
+/// as 8.C did: the reference the cached judge is held equal to.
+#[doc(hidden)]
+pub fn judge_uncached(
+    s: &BoardShapes,
+    layout: &Layout<Key>,
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    judge_with(s, board, rules, &|r, region, extra| {
+        copper_near(layout, r, region, extra)
+    })
+}
+
+/// The reference layer's copper near a region, with extra shapes.
+type Near<'a> = dyn Fn(usize, &Polygons, &[Shape]) -> Polygons + 'a;
+
+fn judge_with(s: &BoardShapes, board: &str, rules: &Rules, near: &Near) -> Vec<Finding> {
     if rules.target_of.is_empty() || rules.lines.is_empty() {
         return Vec::new();
     }
@@ -293,9 +409,19 @@ pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) 
             }
             // Its reference copper.
             for (r, h) in references(&g, l, n) {
-                let region = grown(t, h);
-                let holes = own_via_holes(s, rules, net, r, n, &region);
-                let v = poly::covers(&copper_near(layout, r, &region, &holes), &region);
+                // Each piece judged; the track's verdict is its worst.
+                let mut v = Verdict::Yes;
+                for region in grown(t, h) {
+                    let holes = own_via_holes(s, rules, net, r, n, &region);
+                    match poly::covers(&near(r, &region, &holes), &region) {
+                        Verdict::No => {
+                            v = Verdict::No;
+                            break;
+                        }
+                        Verdict::Uncertain => v = Verdict::Uncertain,
+                        Verdict::Yes => {}
+                    }
+                }
                 if v != Verdict::Yes {
                     let rname = super::file::CopperLayer::at(r, n).short();
                     out.push(finding(

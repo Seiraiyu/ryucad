@@ -1542,6 +1542,114 @@ const FOUR: &[&[&str]] = &[
     ],
 ];
 
+/// The impedance judge's cached gathering (each reference layer flattened
+/// once, cut to each region's box) finds exactly what the uncached one
+/// does (ryueda 8.D: its cost, not its verdicts, changed), on the buck,
+/// on the RP2040 as round 8.D routed it, and on the RP2040 with a via
+/// dropped on a USB D+ track's end (the own-via holes compared too).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_impedance_judges_cache_changes_no_verdict() {
+    let judge_both = |board: &Path, id: &str| {
+        let p = ryueda::project::Project::load(board).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let c = ryueda::board::drc::check(&p, &p.boards[&bid]).unwrap();
+        let layout = &c.conn.built.layout;
+        let new = ryueda::board::controlled::judge(&c.shapes, layout, id, &c.rules);
+        let old = ryueda::board::controlled::judge_uncached(&c.shapes, layout, id, &c.rules);
+        assert_eq!(format!("{new:?}"), format!("{old:?}"), "{id}");
+        new.len()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // The buck: no targets, nothing judged either way.
+    let buck_at = dir.path().join("buck");
+    std::fs::create_dir_all(&buck_at).unwrap();
+    ryueda(&buck_at, 1, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = buck_at.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&buck_at, 1, &args);
+    }
+    judge_both(&buck_at, buck_board::BOARD);
+    // The RP2040, clean.
+    let rp = dir.path().join("rp2040");
+    std::fs::create_dir_all(&rp).unwrap();
+    ryueda(&rp, 1, &["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = rp.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&rp, 1, &args);
+    }
+    let id = rp2040_board::BOARD;
+    assert_eq!(judge_both(&rp, id), 0, "the routed RP2040 is clean");
+    // A via of D+ on the end of one of its tracks.
+    let p = ryueda::project::Project::load(&rp).unwrap();
+    let bid = ryueda::id::Id::parse(id, "board").unwrap();
+    let end = p.boards[&bid]
+        .tracks
+        .values()
+        .filter_map(|t| t.item.as_ref().ok())
+        .filter(|t| t.net == "usb_dp")
+        .find_map(|t| t.edges().ok().and_then(|e| e.last().map(|x| x.end())))
+        .expect("a D+ track");
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    ryueda_out(
+        &rp,
+        1,
+        &[
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "usb_dp",
+            "--at",
+            &format!("{},{}", mm(end.x), mm(end.y)),
+        ],
+        &[],
+    );
+    judge_both(&rp, id);
+}
+
+/// The RP2040's board (ryueda 8.D), in a golden file of its own and in
+/// release builds only: its 447 replayed writes at one thread and eight
+/// took 949 s under CI's `ci` profile (cox-worker-2), against about 3 min
+/// for the rest of this file. full.yml's release determinism steps run it
+/// on every CPU level.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rp2040_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rp2040.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    rp2040_board(&mut golden, &dir.path().join("rp2040"));
+    golden.finish();
+}
+
 #[test]
 fn netlists_and_erc_are_bit_exact() {
     let mut golden = Golden::new(concat!(
@@ -1819,7 +1927,6 @@ fn netlists_and_erc_are_bit_exact() {
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
-    rp2040_board(&mut golden, &dir.path().join("rp2040"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
