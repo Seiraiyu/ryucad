@@ -234,15 +234,17 @@ def renamed_json(v, ids):
 
 def renamed_args(args, ids):
     """`args` with every anchor, and every `--ops` string, renamed; the
-    item a `board track …` or `board via …` command names, and `--track`'s
+    items a `board track …` or `board via …` command names, and `--track`'s
     value, renamed as bare IDs."""
     out = []
     words = positionals(args)
-    item = words[4] if len(words) > 4 and words[1] in ("track", "via") else None
+    # Every item a `board track …` or `board via …` names after its board
+    # (`track delete` takes several).
+    items = set(words[4:]) if len(words) > 4 and words[1] in ("track", "via") else set()
     for i, a in enumerate(args):
         flag, inline = split(a)
         prev = split(args[i - 1]) if i > 0 else ("", None)
-        if prev == ("--track", None) or (item is not None and a == item):
+        if prev == ("--track", None) or a in items:
             out.append(rename(a, ids, bare=True))
         elif flag == "--track" and inline is not None:
             out.append("--track=" + rename(inline, ids, bare=True))

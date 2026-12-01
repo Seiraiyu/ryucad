@@ -291,6 +291,18 @@ class Stage8(unittest.TestCase):
         self.assertEqual(fx.rename("x9a", {"x9a": "r1-0"}), "x9a")
         self.assertEqual(fx.rename("x9a", {"x9a": "r1-0"}, bare=True), "r1-0")
 
+    def test_every_item_of_a_delete_is_renamed(self):
+        route = ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1"]
+        calls = [
+            json.dumps({"args": route, "exit": 0, "answer": {"result": {
+                "tracks": [{"id": "x9a", "track": {"net": "sda"}},
+                           {"id": "k3j", "track": {"net": "sda"}}]}}}),
+            json.dumps({"args": ["board", "track", "delete", "b", "t0", "x9a", "k3j"],
+                        "exit": 0, "answer": {"result": {}}}),
+        ]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[1][1], ["board", "track", "delete", "b", "t0", "r1-0", "r1-1"])
+
     def test_the_rp2040s_header(self):
         applied = [(("board", "create"), ["board", "create", "P", "--design", "pico",
                                           "--rect", "52,22", "--id", "b"])]

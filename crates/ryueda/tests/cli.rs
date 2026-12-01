@@ -18,6 +18,8 @@ mod buck_parts;
 mod draw;
 #[path = "support/rp2040.rs"]
 mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
 
@@ -6526,6 +6528,118 @@ fn the_breakout_board_is_clean_and_exports() {
 /// The buck made ready for its board (ryueda 7.G): every part has a
 /// footprint whose pads all have a pin, every pad has a net, the lint
 /// finds no unmapped pad, and +5V, +3V3, GND and PH are in `power`.
+/// The RP2040's board as agent round 8.D routed it
+/// (`support/rp2040_board.rs`), replayed both ways (design 1036's gate):
+/// four layers on `jlc-4l`, GND on `in1` and +3V3 on `in2`, both USB
+/// pairs on the top by `board pair`, `qspi` matched to 1 mm, every track
+/// by `route`, `pair` or `tune`; every part placed, every net routed,
+/// nothing found, and the package written without `--allow-errors`.
+#[test]
+fn the_rp2040_board_is_routed_clean_and_exports() {
+    use ryueda::board::file::CopperLayer;
+    let p = Pair::rp2040();
+    let script = rp2040_board::script();
+    let verb = |c: &Vec<String>| {
+        c.iter()
+            .skip(1)
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        !script
+            .iter()
+            .any(|c| verb(c) == "waive" || c.get(1).map(String::as_str) == Some("waive"))
+    );
+    assert!(
+        !script
+            .iter()
+            .any(|c| matches!(verb(c).as_str(), "track add" | "track edit")),
+        "a track written by hand"
+    );
+    assert!(
+        script
+            .iter()
+            .filter(|c| verb(c).starts_with("pair"))
+            .count()
+            >= 2
+    );
+    for args in &script {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    assert_eq!(
+        (&s["errors"], &s["warnings"]),
+        (&json!(0), &json!(0)),
+        "{s}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["findings"], json!([]), "{d}");
+    // The pairs' numbers, from the board's own reads.
+    for net in ["usb_dp", "n_r5_2"] {
+        let z = p.ok(&["board", "impedance", id, "--net", net, "--layer", "top"]);
+        assert!(z.to_string().contains("coupled-coated-microstrip"), "{z}");
+    }
+    let l = p.ok(&["board", "length", id, "--class", "qspi"]);
+    assert_eq!(l["nets"].as_array().map(Vec::len), Some(6), "{l}");
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let b = &proj.boards[&bid];
+        let board = b.board.item.as_ref().unwrap();
+        assert_eq!(board.preset, "jlc-4l");
+        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        let pours: Vec<(String, CopperLayer)> = b
+            .pours
+            .values()
+            .map(|l| {
+                let x = l.item.as_ref().unwrap();
+                (x.net.clone(), x.layer)
+            })
+            .collect();
+        let on = |net: &str, l: CopperLayer| {
+            pours
+                .iter()
+                .any(|(n, x)| n.rsplit([':', '/']).next() == Some(net) && *x == l)
+        };
+        assert!(on("gnd", CopperLayer::Inner(1)), "GND on in1: {pours:?}");
+        assert!(on("v3v3", CopperLayer::Inner(2)), "+3V3 on in2: {pours:?}");
+        for t in b.tracks.values() {
+            let t = t.item.as_ref().unwrap();
+            if ["usb_dp", "usb_dm", "n_r5_2", "n_r6_2"].contains(&t.net.as_str()) {
+                assert_eq!(t.layer, CopperLayer::Top, "a USB track off the top: {t:?}");
+            }
+        }
+        let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        let qspi = rules
+            .classes
+            .iter()
+            .find(|(k, _)| k.as_str() == "qspi")
+            .map(|(_, r)| r);
+        let qspi = serde_json::to_value(qspi.expect("qspi's rules")).unwrap();
+        assert_eq!(qspi["length"]["match_nm"], 1_000_000, "{qspi}");
+    }
+    let r = p.ok(&["board", "export", id, "--out", "fab"]);
+    assert_eq!(r["allow_errors"], false, "{r}");
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(m["allow_errors"], false, "{m}");
+        assert_eq!(m["left_out"], json!([]), "{m}");
+        // Named after the board's name (`pico`), as the buck's are.
+        for f in ["copper-in1.g2", "copper-in2.g3"] {
+            assert!(dir.join(format!("pico-{f}")).is_file(), "{f}");
+        }
+    }
+}
+
 /// The RP2040 made ready for its board (ryueda 8.D): every pad of every
 /// part has a net or is mechanical, the library lint finds no unmapped
 /// pad or pin, the four USB nets are paired at 90 Ω, and the six QSPI
