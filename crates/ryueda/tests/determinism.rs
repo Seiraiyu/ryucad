@@ -304,8 +304,37 @@ fn breakout_at(board: &Path) {
     }
 }
 
+/// The breakout's DRC as agent round 5.D left it: no error, and the two
+/// designators that cross its outline, C1's and J1's, which ryueda 2.C's
+/// `silk_off_board` reports (#1280; the fixture is the round's).
+fn assert_breakout_silk_only(drc: &Value) {
+    let id = breakout_board::BOARD;
+    assert_eq!(drc["errors"], 0, "{drc}");
+    let got: Vec<(&Value, &Value)> = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (&f["code"], &f["refs"][0]))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                &serde_json::json!("silk_off_board"),
+                &serde_json::json!(format!("{id}:C1"))
+            ),
+            (
+                &serde_json::json!("silk_off_board"),
+                &serde_json::json!(format!("{id}:J1"))
+            )
+        ],
+        "{drc}"
+    );
+}
+
 /// Boards (5.A to 5.D): the breakout as agent round 5.D laid it out
-/// (`support/breakout_board.rs`): its pads, renders, DRC (clean), copper
+/// (`support/breakout_board.rs`): its pads, renders, DRC (C1's and J1's
+/// designators across the outline, #1280), copper
 /// and fabrication package, alike on one thread and eight.
 fn boards(golden: &mut Golden, at: &Path) {
     type Got = (
@@ -357,9 +386,9 @@ fn boards(golden: &mut Golden, at: &Path) {
         let hash = |name: &str| {
             blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned()
         };
-        // Clean, so `board drc` answers rather than refusing.
+        // No error, so `board drc` answers rather than refusing.
         let mut drc = ryueda(&board, threads, &["board", "drc", id]);
-        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        assert_breakout_silk_only(&drc);
         if let Some(o) = drc.as_object_mut() {
             o.remove("revision");
         }
@@ -466,7 +495,7 @@ fn four_layers(golden: &mut Golden, at: &Path) {
             blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned()
         };
         let mut drc = ryueda(&board, threads, &["board", "drc", id]);
-        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        assert_breakout_silk_only(&drc);
         if let Some(o) = drc.as_object_mut() {
             o.remove("revision");
         }
