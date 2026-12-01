@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// The protocol version. A CLI and a daemon talk only when theirs match.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// 5 is ryucad phase 35's (`orbit_about` first, 35.B).
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// What `ryucad version` reports. Future cache keys are built from it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2955,7 +2956,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidDocument);
-        assert_eq!(PROTOCOL_VERSION, 4);
+        assert_eq!(PROTOCOL_VERSION, 5);
     }
 
     /// #812: whom a window follows, or off; no write, no mode needed. The
@@ -2980,7 +2981,7 @@ mod tests {
         assert_eq!(r.needs(), None);
         let off = Request::from_rpc("view.follow", Some(json!({"off": true}))).unwrap();
         assert_eq!(off.params(), json!({"off": true}));
-        assert_eq!(PROTOCOL_VERSION, 4);
+        assert_eq!(PROTOCOL_VERSION, 5);
     }
 
     #[test]

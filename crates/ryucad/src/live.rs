@@ -52,6 +52,20 @@ impl Mode {
     }
 }
 
+/// A rotation centre or axis a participant chose (`camera.set`'s
+/// `orbit_about`, #1275): the entity it was taken from, if any (resolved
+/// again after each change, cleared when it goes), its point in the
+/// shown model's frame in meters, and the axis's unit direction when it
+/// has one.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OrbitAbout {
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub point_m: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<[f64; 3]>,
+}
+
 /// What a participant's window shows besides its selection, highlights
 /// and status.
 #[derive(Clone, Debug, Default)]
@@ -82,6 +96,8 @@ pub struct View {
     /// `view.follow` (an agent's `ryucad follow`, the People strip's
     /// Follow and Stop), and let go when they leave.
     pub following: Option<String>,
+    /// What the participant's orbits turn about, if chosen (#1275).
+    pub orbit_about: Option<OrbitAbout>,
 }
 
 /// The project and part revisions subscribers were last told about, and
@@ -230,6 +246,7 @@ mod tests {
                 "motion": null,
                 "mode": "view",
                 "following": null,
+                "orbit_about": null,
             })
         );
         live.set_focus(&h, Some(Id::parse("frame", "part").unwrap()))
@@ -244,6 +261,16 @@ mod tests {
         assert_eq!(
             live.get(&h).unwrap().to_json()["sections"],
             json!([{"origin_m": [0.0, 0.0, 0.01], "normal": [0.0, 0.0, 1.0]}])
+        );
+        // A rotation axis taken from an entity (#1275).
+        live.get_mut(&h).unwrap().view.orbit_about = Some(OrbitAbout {
+            reference: Some("p/c/0123".into()),
+            point_m: [0.01, 0.0, 0.0],
+            axis: Some([0.0, 0.0, 1.0]),
+        });
+        assert_eq!(
+            live.get(&h).unwrap().to_json()["orbit_about"],
+            json!({"ref": "p/c/0123", "point_m": [0.01, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]})
         );
     }
 
