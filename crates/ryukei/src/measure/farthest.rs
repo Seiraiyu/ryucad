@@ -206,9 +206,9 @@ fn meshed(
     let all = a.bbox().union(&b.bbox());
     let size = (all.max() - all.min()).length().max(LINEAR_RESOLUTION);
     let target = opts.tolerance * size;
-    let mut chord = (size * 1e-3)
-        .max(target / 2.0)
-        .max(10.0 * LINEAR_RESOLUTION);
+    // The gap is at least both chords, so no coarser round could reach
+    // the target: start at a quarter of it.
+    let mut chord = (target / 4.0).max(10.0 * LINEAR_RESOLUTION);
     let mut last = None;
     for _ in 0..ROUNDS {
         meter.charge(1).map_err(|_| Error::Cancelled)?;

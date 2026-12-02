@@ -252,9 +252,9 @@ fn meshed(s: &Side<'_>, d: Vector3, opts: &ExtentOptions, meter: &Meter) -> Resu
     let bb = s.bbox();
     let size = (bb.max() - bb.min()).length().max(LINEAR_RESOLUTION);
     let target = opts.tolerance * size;
-    let mut chord = (size * 1e-3)
-        .max(target / 2.0)
-        .max(10.0 * LINEAR_RESOLUTION);
+    // The gap is at least the chord, so no coarser round could reach the
+    // target: start at half of it (a NURBS face's mesh grows fast).
+    let mut chord = (target / 2.0).max(10.0 * LINEAR_RESOLUTION);
     let mut last = None;
     for _ in 0..ROUNDS {
         // A mesh round.
