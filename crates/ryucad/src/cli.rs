@@ -369,15 +369,40 @@ enum Command {
         #[arg(long = "changed-since", value_name = "REV")]
         changed_since: Option<String>,
     },
-    /// Measure one entity (its point, length or area and shape; a solid's or occurrence's
-    /// volume and area) or two (their distance and nearest points, and their angle where
-    /// both have directions): <part>/<solid>/<name>, <part>/<solid>,
-    /// <assembly>/<instance>/…/<solid>/<name> or <assembly>/<instance>/…. Between two
-    /// circular edges, cylindrical or spherical faces, it also gives "centres": the distance
-    /// between their centres or axes (holes' spacing).
+    /// Measure: one pick's properties, two picks' distance (with the rule
+    /// auto applies: centres, parallel planes, points, lines, the
+    /// minimum), three or more points' chain. Picks: REF, REF@centre,
+    /// REF@mid, REF@start, REF@end, REF@q0…q3, REF@x,y,z, EDGE^FACE, @x,y,z.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Measure {
-        #[arg(num_args = 1..=2, required = true, value_name = "ENTITY")]
-        entities: Vec<String>,
+        #[command(subcommand)]
+        sub: Option<MeasureCmd>,
+        #[arg(value_name = "PICK", num_args = 1..=8, required_unless_present = "spec")]
+        picks: Vec<String>,
+        /// auto, min, max, centre, min_arc, max_arc, projected, along or clearance.
+        #[arg(long, value_parser = ["auto", "min", "max", "centre", "min_arc", "max_arc", "projected", "along", "clearance"])]
+        mode: Option<String>,
+        /// projected's direction: x, y, z, screen, or a reference with a direction.
+        #[arg(long)]
+        onto: Option<String>,
+        /// projected: the distance in the plane square to --onto (two points).
+        #[arg(long)]
+        in_plane: bool,
+        /// The components' frame: world, a datum plane, a planar face, or view:<name>.
+        #[arg(long)]
+        frame: Option<String>,
+        /// The text's unit (mm, in, …); SI numbers are unchanged.
+        #[arg(long)]
+        unit: Option<String>,
+        /// The text's decimals.
+        #[arg(long)]
+        precision: Option<u32>,
+        /// Show it to everyone in the session (a window's Measure can open it).
+        #[arg(long)]
+        show: bool,
+        /// Run a measurement's spec (its answer's `spec`, as a JSON file).
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["picks", "mode", "onto", "in_plane", "frame", "unit", "precision"])]
+        spec: Option<std::path::PathBuf>,
         #[command(flatten)]
         rev: RevArg,
     },
@@ -4544,6 +4569,12 @@ fn size(s: &str) -> core::result::Result<(u32, u32), String> {
     Ok((w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?))
 }
 
+#[derive(Subcommand)]
+enum MeasureCmd {
+    /// Take down the measurement this agent shows.
+    Hide,
+}
+
 /// A pick as the CLI writes it (design 1087): `REF`, `REF@centre`
 /// (`center` too), `REF@mid`, `REF@start`, `REF@end`, `REF@q0`…`q3`,
 /// `REF@x,y,z` (a point on it), `EDGE^FACE` (where they meet), `@x,y,z` (a
@@ -5932,11 +5963,50 @@ fn request(cmd: &Command) -> Option<Request> {
             tolerance: *tolerance,
             rev: rev.rev.clone(),
         },
-        Command::Measure { entities, rev } => Request::Measure(crate::proto::MeasureArgs {
-            entities: entities.clone(),
-            rev: rev.rev.clone(),
-            ..Default::default()
-        }),
+        Command::Measure {
+            sub: Some(MeasureCmd::Hide),
+            ..
+        } => Request::MeasureHide {},
+        Command::Measure {
+            sub: None,
+            picks,
+            mode,
+            onto,
+            in_plane,
+            frame,
+            unit,
+            precision,
+            show,
+            spec,
+            rev,
+        } => {
+            let mut args = match spec {
+                Some(file) => match std::fs::read_to_string(file)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<crate::proto::MeasureArgs>(&t).ok())
+                {
+                    Some(a) => a,
+                    // An unreadable spec: the daemon says why, from an empty one.
+                    None => crate::proto::MeasureArgs {
+                        picks: vec![serde_json::json!({"spec": file.display().to_string()})],
+                        ..Default::default()
+                    },
+                },
+                None => crate::proto::MeasureArgs {
+                    picks: picks.iter().map(|p| pick_arg(p)).collect(),
+                    mode: mode.clone(),
+                    onto: onto.as_ref().map(|o| serde_json::json!(o)),
+                    in_plane: *in_plane,
+                    frame: frame.clone(),
+                    unit: unit.clone(),
+                    precision: *precision,
+                    ..Default::default()
+                },
+            };
+            args.show = *show;
+            args.rev = rev.rev.clone();
+            Request::Measure(args)
+        }
         Command::Interference {
             part,
             instances,
