@@ -403,7 +403,12 @@ fn sum(vs: impl IntoIterator<Item = Measured>) -> Measured {
 /// The distance between two references, each reaching one or more
 /// bodies: the least over every pair, its bound reaching down to the
 /// least lower end.
-fn distance(a: &[Located], b: &[Located], refs: &[&str]) -> Result<kernel::Distance> {
+fn distance(
+    a: &[Located],
+    b: &[Located],
+    refs: &[&str],
+    preview: bool,
+) -> Result<kernel::Distance> {
     let mut best: Option<kernel::Distance> = None;
     let mut low = f64::INFINITY;
     for x in a {
@@ -411,9 +416,23 @@ fn distance(a: &[Located], b: &[Located], refs: &[&str]) -> Result<kernel::Dista
             let d = kernel::distance(
                 (&x.built.body, x.entity, &x.pose),
                 (&y.built.body, y.entity, &y.pose),
-                &kernel::DistanceOptions::default(),
+                &kernel::DistanceOptions {
+                    closed_only: preview,
+                    ..Default::default()
+                },
             )
-            .map_err(|e| failed(e, refs))?;
+            .map_err(|e| {
+                let unsupported = matches!(
+                    e,
+                    ryukei::Error::InvalidMeasure(ryukei::MeasureError::Unsupported)
+                );
+                let err = failed(e, refs);
+                if preview && unsupported {
+                    err.with("reason", "preview")
+                } else {
+                    err
+                }
+            })?;
             low = low.min(d.distance.value() - d.distance.bound());
             if best.is_none_or(|b| d.distance.value() < b.distance.value()) {
                 best = Some(d);
@@ -803,12 +822,10 @@ pub fn run(
     };
     let mut v = match (mode, plain) {
         (modes::Mode::Auto, Some(refs)) if refs.len() <= 2 => {
-            let mut v = legacy(s, &refs, unit)?;
+            let mut v = legacy(s, &refs, unit, args.preview)?;
             // A hole, a path or a datum answered as itself: no picks to
             // resolve.
-            let own = v["kind"]
-                .as_str()
-                .is_some_and(|k| matches!(k, "hole" | "path" | "helix") || k.starts_with("datum"));
+            let own = rules::own(&v);
             let resolved = if own { Vec::new() } else { resolve(s)? };
             rules::annotate(&mut v, &resolved, unit);
             v
@@ -989,7 +1006,7 @@ fn restyle(v: &mut Value, unit: Unit, decimals: usize) {
 
 /// Today's `measure` over plain references (one or two), unchanged: holes,
 /// paths, datums, properties, the distance, angle and centres.
-fn legacy(s: &mut Session, entities: &[String], unit: Unit) -> Result<Value> {
+fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Result<Value> {
     if entities.is_empty() || entities.len() > 2 {
         return Err(Error::new(
             Code::InvalidParam,
@@ -1065,7 +1082,7 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit) -> Result<Value> {
             v
         }
         [a, b] => {
-            let d = distance(a, b, &refs)?;
+            let d = distance(a, b, &refs, preview)?;
             let mut v = json!({
                 "entities": refs,
                 "kinds": [a[0].kind, b[0].kind],

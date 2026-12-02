@@ -9,14 +9,29 @@ use ryukei::geom::Point3;
 use ryukei::measure::{self as kernel, EdgeShape, FaceShape, Properties, Value as Measured};
 use serde_json::{Value, json};
 
+/// Whether `legacy` answered as a hole, a path or a datum (one, two, or a
+/// datum and an entity): no picks to resolve, its own rule.
+pub fn own(v: &Value) -> bool {
+    let special = |k: &Value| {
+        k.as_str()
+            .is_some_and(|k| matches!(k, "hole" | "path" | "helix") || k.starts_with("datum"))
+    };
+    special(&v["kind"])
+        || v["kinds"]
+            .as_array()
+            .is_some_and(|ks| ks.iter().any(special))
+}
+
 /// The rule for one or two plain references `legacy` answered, and its
 /// headline values.
 pub fn annotate(v: &mut Value, picks: &[Resolved], unit: Unit) {
-    if let Some(k) = v["kind"]
-        .as_str()
-        .filter(|k| matches!(*k, "hole" | "path" | "helix") || k.starts_with("datum"))
-    {
-        v["rule"] = json!(k);
+    if own(v) {
+        let k = v["kind"].as_str().unwrap_or("datum").to_owned();
+        v["rule"] = json!(if k.starts_with("datum") {
+            "datum"
+        } else {
+            k.as_str()
+        });
         return;
     }
     let one = |r: &Resolved| match r.sides.as_slice() {

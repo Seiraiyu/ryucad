@@ -98,6 +98,8 @@ pub struct View {
     pub following: Option<String>,
     /// What the participant's orbits turn about, if chosen (#1275).
     pub orbit_about: Option<OrbitAbout>,
+    /// The measurement the participant shows (its spec), if any (35.D).
+    pub measure: Option<serde_json::Value>,
 }
 
 /// The project and part revisions subscribers were last told about, and
@@ -247,6 +249,7 @@ mod tests {
                 "mode": "view",
                 "following": null,
                 "orbit_about": null,
+                "measure": null,
             })
         );
         live.set_focus(&h, Some(Id::parse("frame", "part").unwrap()))

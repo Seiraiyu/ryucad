@@ -1439,6 +1439,10 @@ pub enum Request {
     /// see [`MeasureArgs`].
     #[serde(rename = "measure")]
     Measure(MeasureArgs),
+    /// Takes the caller's shown measurement down.
+    #[serde(rename = "measure.hide")]
+    MeasureHide {},
+
     /// The minimum distance between pairs of an assembly's solids in
     /// different occurrences whose boxes come within `below` (a length;
     /// by default a hundredth of the assembly's diagonal), closest first,
