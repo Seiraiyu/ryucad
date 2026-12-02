@@ -1878,7 +1878,8 @@ impl SimFields {
             Some(b) => Some(Builtin::parse(b).ok_or_else(|| {
                 Error::new(Code::InvalidParam, format!("{b:?} isn't a built-in model"))
                     .with("param", "builtin")
-                    .with("choices", Builtin::ALL.map(Builtin::as_str))
+                    .with("value", b)
+                    .with("known", Builtin::ALL.map(Builtin::as_str))
             })?),
         };
         let model = match &self.model {
