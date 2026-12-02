@@ -325,7 +325,7 @@ fn contour_polys(c: &super::file::Contour) -> Option<Polygons> {
 }
 
 /// How far an obstacle grows: its rule, the bound and a nanometre.
-fn reach(rule: i64) -> i64 {
+pub(crate) fn reach(rule: i64) -> i64 {
     // The tiles' seams snap the fill's outline by a nanometre more.
     rule + BOUND + 1 + fill::TILE_SNAP
 }
@@ -602,7 +602,11 @@ fn fill_one(
         if !reaches(hb, reach(rule) + 1) {
             continue;
         }
-        obstacles.push(grow(GrowRef::Hole(h.shape, reach(rule))));
+        // In the spokes' way too: a thermal spoke of a pad beside the hole
+        // must keep the hole clearance (ryueda 8.D, round 1's finding 4).
+        let g = grow(GrowRef::Hole(h.shape, reach(rule)));
+        blocked.push(g.clone());
+        obstacles.push(g);
     }
     drop(holes_stage);
     let ask = Ask {

@@ -383,6 +383,7 @@ pour_empty exit 1 "Pour empty"
 
 pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
+  wanted num The spokes wanted: 2.
 
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.

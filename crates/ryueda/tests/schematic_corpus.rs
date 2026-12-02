@@ -21,6 +21,8 @@ mod frontend;
 mod gitrepo;
 #[path = "support/rp2040.rs"]
 mod rp2040;
+#[path = "support/rp2040_parts.rs"]
+mod rp2040_parts;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -2480,7 +2482,8 @@ fn a_region_moved_on_one_side_and_edited_on_the_other_merge() {
 
 /// Agent round projects: each circuit entered by its script and every
 /// block laid out again from nothing, with no instructions, and the buck
-/// given its footprints and power class for a board round (7.G), written into
+/// given its footprints and power class for a board round (7.G), and the
+/// RP2040 its footprints, pairs and class for a board round (8.D), written into
 /// `RYUEDA_ROUND_OUT/<circuit>` for a round's sessions to start from (with
 /// each block's lint as `<circuit>/baseline.json`). Run by hand:
 /// `RYUEDA_ROUND_OUT=<dir> cargo test -p ryueda --test schematic_corpus -- --ignored round_projects`.
@@ -2530,6 +2533,19 @@ fn round_projects() {
                 std::fs::write(at, text).unwrap();
             }
             for args in buck_parts::script() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&board, 1, &args);
+            }
+        }
+        // The RP2040's round routes a board (ryueda 8.D): footprints, the
+        // USB pairs and the qspi class, after the baseline.
+        if name == "rp2040" {
+            for (path, text) in rp2040_parts::footprints() {
+                let at = board.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+            for args in rp2040_parts::script() {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&board, 1, &args);
             }

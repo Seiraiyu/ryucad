@@ -6,13 +6,14 @@
 //! `impedance_unreachable`, `impedance_out_of_range`). A board without
 //! targets judges nothing and costs nothing (the buck's rule-change bar).
 
-use ryu_board::geom::{Edge, Pen, Rect, Stroke};
+use ryu_board::geom::{Edge, Pen, Point, Rect, Stroke};
 use ryu_board::impedance as z;
 use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::layout::Layout;
 use ryu_copper::measure::Verdict;
 use ryu_copper::poly::{self, Polygons, flatten_shape, merge_layer};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 use super::drc::{Finding, finding};
 use super::layout::Key;
@@ -26,7 +27,9 @@ use crate::fault::Severity;
 /// dielectric's thickness to each.
 fn references(g: &z::Geometry, l: usize, n: usize) -> Vec<(usize, f64)> {
     match *g {
-        z::Geometry::Microstrip { h, .. } => vec![(if l == 0 { 1 } else { n - 2 }, h)],
+        z::Geometry::Microstrip { h, .. } | z::Geometry::CoatedMicrostrip { h, .. } => {
+            vec![(if l == 0 { 1 } else { n - 2 }, h)]
+        }
         z::Geometry::Stripline { h1, h2, .. } => vec![(l - 1, h1), (l + 1, h2)],
     }
 }
@@ -44,10 +47,27 @@ fn stroke(path: Vec<Edge>, w: i64) -> Shape {
     }
 }
 
-/// A track's stroke grown by `h` each side, as polygons.
-fn grown(t: &TrackInfo, h: f64) -> Polygons {
-    let shape = stroke(edges(t), t.width_nm + 2 * (h as i64));
-    merge_layer(&flatten_shape(&shape, &ryu_copper::fill::opts()), &[])
+/// A track's stroke grown by `h` each side, as the pieces whose union it
+/// is: each edge's own outline (a straight edge's capsule, one region; an
+/// arc's stroke), so their union is never taken. The union is covered
+/// exactly when every piece is (ryueda 8.D: the union of a track's round
+/// caps cost about 6 ms a track on the RP2040).
+fn grown(t: &TrackInfo, h: f64) -> Vec<Polygons> {
+    let w = t.width_nm + 2 * (h as i64);
+    let opts = ryu_copper::fill::opts();
+    edges(t)
+        .into_iter()
+        .map(|e| {
+            let shape = match &e {
+                Edge::Segment(g) => match ryu_board::shape::line_outline(g.a, g.b, Pen::Round(w)) {
+                    Some(r) => Shape::regions(ryu_board::model::Polarity::Positive, [r]),
+                    None => stroke(vec![e], w),
+                },
+                Edge::Arc(_) => stroke(vec![e], w),
+            };
+            merge_layer(&flatten_shape(&shape, &opts), &[])
+        })
+        .collect()
 }
 
 fn meets(a: &Rect, b: &Rect) -> bool {
@@ -55,8 +75,8 @@ fn meets(a: &Rect, b: &Rect) -> bool {
 }
 
 /// The copper on layer `l` whose box meets `region`'s, as polygons: any
-/// net's pads, tracks, vias and fills.
-fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons) -> Polygons {
+/// net's pads, tracks, vias and fills, with `extra` shapes added.
+fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons, extra: &[Shape]) -> Polygons {
     let Some(b) = region.bounds() else {
         return Polygons::default();
     };
@@ -64,9 +84,70 @@ fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons) -> Polygons {
         .items
         .values()
         .filter(|i| i.layer == l && i.shape.bounds().is_some_and(|x| meets(&x, &b)))
-        .flat_map(|i| flatten_shape(&i.shape, &ryu_copper::fill::opts()))
+        .map(|i| &i.shape)
+        .chain(extra)
+        .flat_map(|shape| flatten_shape(shape, &ryu_copper::fill::opts()))
         .collect();
     merge_layer(&parts, &[])
+}
+
+/// The holes reference layer `r`'s copper leaves round net `net`'s own
+/// vias, as discs: each via's copper grown by the clearance a pour of
+/// another net keeps from it, or its drill by the hole clearance,
+/// whichever reaches further, as far as the fill cuts them (`pour::reach`
+/// and its outline's bound). A track's own via voids nothing under it: else every
+/// layer change of a controlled track would be `drc_reference_void`
+/// (ryueda 8.D, round 1's finding 3).
+fn own_via_holes(
+    s: &BoardShapes,
+    rules: &Rules,
+    net: &str,
+    r: usize,
+    n: usize,
+    region: &Polygons,
+) -> Vec<Shape> {
+    let Some(b) = region.bounds() else {
+        return Vec::new();
+    };
+    let inner = r != 0 && r + 1 != n;
+    let pours: Vec<&super::pour::PourInfo> = s
+        .pours
+        .iter()
+        .filter(|p| p.layer == r && p.net != net)
+        .collect();
+    let mut copper = rules.clearance(Some(net)).value;
+    let mut hole = rules.hole_clearance(Some(net)).map_or(0, |x| x.value);
+    for p in &pours {
+        copper = copper
+            .max(p.rules.clearance.value)
+            .max(rules.pair_clearance(&[p.net.as_str()], &[net]).value);
+        hole = hole.max(
+            rules
+                .hole_clearance(Some(p.net.as_str()))
+                .map_or(0, |x| x.value),
+        );
+    }
+    hole = hole.max(
+        rules
+            .preset
+            .hole_clearance(super::preset::HoleKind::Via, inner),
+    );
+    s.vias
+        .iter()
+        .filter(|v| v.net == net && v.from <= r && r <= v.to)
+        .filter_map(|v| {
+            // As far as the fill cuts: its reach past the rule (its bound
+            // and seam snap), and its grown outline's own bound
+            // (round rp2040-2).
+            let reach = super::pour::reach((v.diameter_nm / 2 + copper).max(v.drill_nm / 2 + hole))
+                + ryu_copper::fill::BOUND;
+            let x = Rect::new(
+                Point::new(v.at.x - reach, v.at.y - reach),
+                Point::new(v.at.x + reach, v.at.y + reach),
+            );
+            meets(&x, &b).then(|| super::shapes::disc(v.at, 2 * reach))
+        })
+        .collect()
 }
 
 /// A segment judged: its model, its impedance in milliohms, and whether
@@ -114,8 +195,106 @@ pub fn segments(
         .collect()
 }
 
+/// Each reference layer's copper flattened once per check, with each
+/// piece's box: a track's region then takes only the pieces it meets, cut
+/// to its box (ryueda 8.D: the whole-board in1 plane was flattened and
+/// merged again for every controlled track, 96 ms of a 119 ms write on
+/// the RP2040).
+struct Flat<'a> {
+    layout: &'a Layout<Key>,
+    layers: std::sync::Mutex<BTreeMap<usize, std::sync::Arc<FlatLayer>>>,
+}
+
+/// A layer's copper flattened: each item's box and its pieces.
+type FlatLayer = Vec<(Rect, Vec<(ryu_board::model::Polarity, poly::Rings)>)>;
+
+impl<'a> Flat<'a> {
+    fn new(layout: &'a Layout<Key>) -> Flat<'a> {
+        Flat {
+            layout,
+            layers: Default::default(),
+        }
+    }
+
+    fn layer(&self, l: usize) -> std::sync::Arc<FlatLayer> {
+        if let Some(x) = self.layers.lock().unwrap().get(&l) {
+            return x.clone();
+        }
+        let flat: Vec<_> = self
+            .layout
+            .items
+            .values()
+            .filter(|i| i.layer == l)
+            .filter_map(|i| {
+                Some((
+                    i.shape.bounds()?,
+                    flatten_shape(&i.shape, &ryu_copper::fill::opts()),
+                ))
+            })
+            .collect();
+        let flat = std::sync::Arc::new(flat);
+        self.layers.lock().unwrap().insert(l, flat.clone());
+        flat
+    }
+
+    /// As [`copper_near`], cut to `region`'s box grown by [`MARGIN`]: the
+    /// cut moves edges only on the box's sides, which lie outside the
+    /// region, so a cover's verdict over the region is the same.
+    fn near(&self, l: usize, region: &Polygons, extra: &[Shape]) -> Polygons {
+        let Some(b) = region.bounds() else {
+            return Polygons::default();
+        };
+        let bx = Rect::new(
+            Point::new(b.min.x - MARGIN, b.min.y - MARGIN),
+            Point::new(b.max.x + MARGIN, b.max.y + MARGIN),
+        );
+        let opts = ryu_copper::fill::opts();
+        let parts: Vec<_> = self
+            .layer(l)
+            .iter()
+            .filter(|(x, _)| meets(x, &bx))
+            .flat_map(|(_, f)| f.iter().map(|(pol, r)| (*pol, poly::clip(r, bx))))
+            .chain(
+                extra
+                    .iter()
+                    .flat_map(|shape| flatten_shape(shape, &opts))
+                    .map(|(pol, r)| (pol, poly::clip(&r, bx))),
+            )
+            .collect();
+        merge_layer(&parts, &[])
+    }
+}
+
+/// How far past a region's box its copper is cut: well beyond the
+/// fill's bounds, so the cut's rounding never reaches the region.
+const MARGIN: i64 = 10_000;
+
 /// The impedance findings of a board.
 pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) -> Vec<Finding> {
+    let flat = Flat::new(layout);
+    judge_with(s, board, rules, &|r, region, extra| {
+        flat.near(r, region, extra)
+    })
+}
+
+/// [`judge`] gathering each region's copper afresh from the whole layer,
+/// as 8.C did: the reference the cached judge is held equal to.
+#[doc(hidden)]
+pub fn judge_uncached(
+    s: &BoardShapes,
+    layout: &Layout<Key>,
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    judge_with(s, board, rules, &|r, region, extra| {
+        copper_near(layout, r, region, extra)
+    })
+}
+
+/// The reference layer's copper near a region, with extra shapes.
+type Near<'a> = dyn Fn(usize, &Polygons, &[Shape]) -> Polygons + 'a;
+
+fn judge_with(s: &BoardShapes, board: &str, rules: &Rules, near: &Near) -> Vec<Finding> {
     if rules.target_of.is_empty() || rules.lines.is_empty() {
         return Vec::new();
     }
@@ -243,8 +422,19 @@ pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) 
             }
             // Its reference copper.
             for (r, h) in references(&g, l, n) {
-                let region = grown(t, h);
-                let v = poly::covers(&copper_near(layout, r, &region), &region);
+                // Each piece judged; the track's verdict is its worst.
+                let mut v = Verdict::Yes;
+                for region in grown(t, h) {
+                    let holes = own_via_holes(s, rules, net, r, n, &region);
+                    match poly::covers(&near(r, &region, &holes), &region) {
+                        Verdict::No => {
+                            v = Verdict::No;
+                            break;
+                        }
+                        Verdict::Uncertain => v = Verdict::Uncertain,
+                        Verdict::Yes => {}
+                    }
+                }
                 if v != Verdict::Yes {
                     let rname = super::file::CopperLayer::at(r, n).short();
                     out.push(finding(
@@ -406,7 +596,7 @@ pub(crate) mod tests {
     fn a_track_at_its_solved_width_is_on_target() {
         let f = judge_tracks(
             controlled(),
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![plane()],
         );
         assert!(f.is_empty(), "{f:?}");
@@ -414,7 +604,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_narrow_track_is_off_target() {
-        // 200 µm on top: 67.9 Ω against 50 ± 10 %.
+        // 200 µm on top, coated (#1246): 65.9 Ω against 50 ± 10 %.
         let f = judge_tracks(
             controlled(),
             vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 200_000)],
@@ -422,16 +612,16 @@ pub(crate) mod tests {
         );
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].code, Code::DrcImpedance);
-        assert_eq!(f[0].details["impedance_mohm"], 67_941);
+        assert_eq!(f[0].details["impedance_mohm"], 65_889);
         assert_eq!(f[0].details["high"], true);
-        assert_eq!(f[0].details["model"], "microstrip");
+        assert_eq!(f[0].details["model"], "coated-microstrip");
     }
 
     #[test]
     fn a_track_with_no_plane_under_it_has_a_void() {
         let f = judge_tracks(
             controlled(),
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![],
         );
         assert_eq!(f.len(), 1, "{f:?}");
@@ -441,9 +631,62 @@ pub(crate) mod tests {
         let short = (1, rect(-1_000_000, -1_000_000, 4_000_000, 1_000_000));
         let f = judge_tracks(
             controlled(),
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![short],
         );
+        assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
+    }
+
+    /// The in1 plane with a round hole of radius `r` at `at`.
+    fn plane_with_hole(at: Point, r: i64) -> (usize, Shape) {
+        let mut p = rect(-1_000_000, -1_000_000, 7_000_000, 1_000_000);
+        if let Piece::Region(g) = &mut p.parts[0].piece {
+            g.holes.push(ryu_board::shape::circle(at, r).unwrap());
+        }
+        (1, p)
+    }
+
+    /// A track ending on a via of its own net: the plane's hole round the
+    /// via (the pour's clearance from its copper, 300 + 90 µm here, wider
+    /// than the hole clearance from its drill, 150 + 200 µm) voids
+    /// nothing, as it would void every layer change (ryueda 8.D, round 1's
+    /// finding 3). A hole wider than that is a void still.
+    #[test]
+    fn a_tracks_own_via_hole_in_the_plane_is_no_void() {
+        let end = Point::new(5_000_000, 0);
+        let via = super::super::shapes::ViaInfo {
+            id: crate::id::Id::parse("v1", "via").unwrap(),
+            from: 0,
+            to: 3,
+            net: "sig".into(),
+            at: end,
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            shape: super::super::shapes::disc(end, 600_000),
+            locked: false,
+        };
+        let judge_with = |hole: i64| {
+            let s = BoardShapes {
+                tracks: vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
+                vias: vec![via.clone()],
+                copper_layers: 4,
+                ..Default::default()
+            };
+            judge(
+                &s,
+                &layout(vec![plane_with_hole(end, hole)]),
+                "b",
+                &controlled(),
+            )
+        };
+        let f = judge_with(390_000);
+        assert!(f.is_empty(), "{f:?}");
+        // As the fill really cuts it: the rule, then its bound and seam
+        // snap, then its outline's own bound (round rp2040-2: every via on
+        // a controlled net was still an `uncertain` void).
+        let f = judge_with(390_000 + 2 * ryu_copper::fill::BOUND + 2);
+        assert!(f.is_empty(), "{f:?}");
+        let f = judge_with(700_000);
         assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
     }
 
@@ -452,7 +695,7 @@ pub(crate) mod tests {
         let r = controlled_on(&crate::board::preset::JLC_2L.stackup());
         let f = judge_tracks(
             r,
-            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 372_000)],
+            vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
             vec![],
         );
         assert_eq!(f.len(), 1, "{f:?}");

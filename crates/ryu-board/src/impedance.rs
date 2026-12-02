@@ -3,15 +3,15 @@
 //! Plain numbers in, plain numbers out: lengths in any one unit, εr
 //! unitless, ohms. Every transcendental function is `ryu_math`'s and the
 //! order of operations is fixed, so a result has the same bits on every
-//! platform. Solder mask, losses and frequency dependence aren't
-//! modelled (ryueda 12's field solver will be): every value is the
-//! uncoated, static, lossless line's.
+//! platform. An outer layer under a solder mask is [`coated_microstrip`]
+//! (#1246); losses and frequency dependence aren't modelled (ryueda 12's
+//! field solver will be): every value is the static, lossless line's.
 //!
 //! The models' stated accuracy over their published ranges is about 1 %
 //! to 3 % ([`Model::accuracy`]); outside a range nothing is extrapolated
 //! silently ([`Model::range`], [`Geometry::in_range`]).
 
-use ryu_math::{exp, ln, pow, sqrt};
+use ryu_math::{atan2, cos, exp, ln, pow, sin, sqrt};
 
 /// Free space's wave impedance in ohms, μ0·c (CODATA 2018).
 pub const ETA0: f64 = 376.730_313_668;
@@ -89,6 +89,63 @@ pub fn microstrip(w: f64, h: f64, t: f64, er: f64) -> Line {
     Line {
         z0: zr / sqrt(er_r),
         eeff: er_r * ratio * ratio,
+    }
+}
+
+/// A solder mask over an outer layer: its thickness over the bare
+/// dielectric beside a track (`c`, in the strip's unit) and its εr.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mask {
+    pub c: f64,
+    pub er: f64,
+}
+
+/// Wan and Hoorfar's share of a strip's field in a cover reaching
+/// `h2n` = (h + c)/h, for normalised width `u`: "Improved design
+/// equations for multilayer microstrip lines", IEEE MGWL 10(6), 2000,
+/// eqs. (2), (4), (5) and (12), after Svačina's conformal mapping
+/// ("Analysis of multilayer microstrip lines by a conformal mapping
+/// method", IEEE MTT-40(4), 1992). Their wide-strip form at every width:
+/// the narrow-strip form (eqs. (6), (8), (13)) jumps at u = 1, which would
+/// make Z0 non-monotone in width (ryueda 8.D). The equations were read
+/// through KiCad's transmission-line calculator's documentation, which
+/// quotes these numbers; no code was copied (question 1463).
+fn cover_q2(u: f64, h2n: f64) -> f64 {
+    let wb = u + 2.0 / PI * ln(17.08 * (u / 2.0 + 0.92));
+    let q1 = 1.0 - ln(PI * wb - 1.0) / (2.0 * wb);
+    let v = 2.0 / PI * atan2(2.0 * PI / (PI * wb - 4.0) * (h2n - 1.0), 1.0);
+    let (s, c) = (sin(PI * v / 2.0), cos(PI * v / 2.0));
+    1.0 - q1 - (1.0 - v) / (2.0 * wb) * ln(2.0 * wb * c / (2.0 * h2n - 1.0 + v) + s)
+}
+
+/// The share of the field a cover `c` thick moves from air into the mask:
+/// q₂(h̄₂) − q₂(1), exactly 0 when `c` is.
+fn cover_dq(w: f64, h: f64, c: f64) -> f64 {
+    if c <= 0.0 {
+        return 0.0;
+    }
+    let u = w / h;
+    cover_q2(u, (h + c) / h) - cover_q2(u, 1.0)
+}
+
+/// A microstrip under a solder mask (#1246): Hammerstad and Jensen's line
+/// (as [`microstrip`]) with the cover's share of the field, [`cover_dq`],
+/// taken from air into the mask, εeff + Δq·(εr,mask − 1), the linear sum
+/// of Bahl and Stuchly ("Analysis of a Microstrip Covered with a Lossy
+/// Dielectric", IEEE MTT-28(2), 1980, eq. (22)); Z0 scales by
+/// √(εeff/εeff,coated). The mask is a plane `mask.c` thick over the
+/// dielectric: its thickness over the strip isn't modelled. Within about
+/// 2 % of JLC's field-solved figures (#1246). An approximation, stated.
+pub fn coated_microstrip(w: f64, h: f64, t: f64, er: f64, mask: Mask) -> Line {
+    let bare = microstrip(w, h, t, er);
+    let dq = cover_dq(w, h, mask.c);
+    if dq == 0.0 {
+        return bare;
+    }
+    let eeff = bare.eeff + dq * (mask.er - 1.0);
+    Line {
+        z0: bare.z0 * sqrt(bare.eeff / eeff),
+        eeff,
     }
 }
 
@@ -225,6 +282,27 @@ pub fn coupled_microstrip(w: f64, s: f64, h: f64, t: f64, er: f64) -> Coupled {
     }
 }
 
+/// Two microstrips under a solder mask: [`coupled_microstrip`]'s modes,
+/// each mode's εeff raised by the single strip's cover share as
+/// [`coated_microstrip`] raises one line's, and its impedance scaled by
+/// √(εeff/εeff,coated). The mask between the strips is taken as the
+/// single line's: an approximation, stated.
+pub fn coupled_coated_microstrip(w: f64, s: f64, h: f64, t: f64, er: f64, mask: Mask) -> Coupled {
+    let bare = coupled_microstrip(w, s, h, t, er);
+    let dq = cover_dq(w, h, mask.c);
+    if dq == 0.0 {
+        return bare;
+    }
+    let add = dq * (mask.er - 1.0);
+    let (ee, eo) = (bare.eeff_even + add, bare.eeff_odd + add);
+    Coupled {
+        even: bare.even * sqrt(bare.eeff_even / ee),
+        odd: bare.odd * sqrt(bare.eeff_odd / eo),
+        eeff_even: ee,
+        eeff_odd: eo,
+    }
+}
+
 /// Two striplines of width `w`, `s` apart, centred between planes `b`
 /// apart: Cohn, "Shielded Coupled-Strip Transmission Line", IRE MTT-3,
 /// 1955, exact for zero thickness (Z0e = 30π/√εr · K(k′e)/K(ke) with
@@ -271,6 +349,8 @@ pub fn offset_coupled_stripline(w: f64, s: f64, h1: f64, h2: f64, t: f64, er: f6
 pub enum Model {
     Microstrip,
     CoupledMicrostrip,
+    CoatedMicrostrip,
+    CoupledCoatedMicrostrip,
     Stripline,
     OffsetStripline,
     CoupledStripline,
@@ -282,6 +362,8 @@ impl Model {
         match self {
             Model::Microstrip => "microstrip",
             Model::CoupledMicrostrip => "coupled-microstrip",
+            Model::CoatedMicrostrip => "coated-microstrip",
+            Model::CoupledCoatedMicrostrip => "coupled-coated-microstrip",
             Model::Stripline => "stripline",
             Model::OffsetStripline => "offset-stripline",
             Model::CoupledStripline => "coupled-stripline",
@@ -294,6 +376,12 @@ impl Model {
         match self {
             Model::Microstrip => "Hammerstad and Jensen (1980), thickness after Wheeler",
             Model::CoupledMicrostrip => "Kirschning and Jansen (1984), static",
+            Model::CoatedMicrostrip => {
+                "Hammerstad and Jensen (1980) under a cover by Wan and Hoorfar (2000) after Svačina (1992), Bahl and Stuchly's sum (1980)"
+            }
+            Model::CoupledCoatedMicrostrip => {
+                "Kirschning and Jansen (1984) with the single line's cover (Wan and Hoorfar 2000)"
+            }
             Model::Stripline => "Cohn (1954), thickness after Wheeler (1978)",
             Model::OffsetStripline => "Wadell (1991) over Cohn (1954)",
             Model::CoupledStripline => "Cohn (1955), thickness after Wheeler (1978)",
@@ -308,6 +396,10 @@ impl Model {
             Model::CoupledMicrostrip => {
                 "0.1 <= w/h <= 10, 0.1 <= s/h <= 10, t/h <= 0.2, 1 <= er <= 18"
             }
+            Model::CoatedMicrostrip => "0.1 <= w/h <= 20, t/h <= 0.2, c/h <= 0.5, 1 <= er <= 128",
+            Model::CoupledCoatedMicrostrip => {
+                "0.1 <= w/h <= 10, 0.1 <= s/h <= 10, t/h <= 0.2, c/h <= 0.5, 1 <= er <= 18"
+            }
             Model::Stripline | Model::OffsetStripline => "0.1 <= w/(b-t) <= 10, t/b <= 0.25",
             Model::CoupledStripline | Model::OffsetCoupledStripline => {
                 "0.1 <= w/(b-t) <= 10, 0.05 <= s/b <= 5, t/b <= 0.1"
@@ -320,6 +412,8 @@ impl Model {
         match self {
             Model::Microstrip => "about 1 %",
             Model::CoupledMicrostrip => "about 1 % (static), 2 % with thickness",
+            Model::CoatedMicrostrip => "about 2 % against JLC's field solver (#1246)",
+            Model::CoupledCoatedMicrostrip => "about 3 % (the cover's share from the single line)",
             Model::Stripline => "under 1 %",
             Model::OffsetStripline | Model::CoupledStripline => "about 2 %",
             Model::OffsetCoupledStripline => "about 3 %",
@@ -332,8 +426,24 @@ impl Model {
 /// other).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Geometry {
-    Microstrip { h: f64, t: f64, er: f64 },
-    Stripline { h1: f64, h2: f64, t: f64, er: f64 },
+    Microstrip {
+        h: f64,
+        t: f64,
+        er: f64,
+    },
+    /// An outer layer under a solder mask (ryueda 8.D, #1246).
+    CoatedMicrostrip {
+        h: f64,
+        t: f64,
+        er: f64,
+        mask: Mask,
+    },
+    Stripline {
+        h1: f64,
+        h2: f64,
+        t: f64,
+        er: f64,
+    },
 }
 
 impl Geometry {
@@ -341,6 +451,10 @@ impl Geometry {
     pub fn single(&self, w: f64) -> (Model, f64) {
         match *self {
             Geometry::Microstrip { h, t, er } => (Model::Microstrip, microstrip(w, h, t, er).z0),
+            Geometry::CoatedMicrostrip { h, t, er, mask } => (
+                Model::CoatedMicrostrip,
+                coated_microstrip(w, h, t, er, mask).z0,
+            ),
             Geometry::Stripline { h1, h2, t, er } if h1 == h2 => {
                 (Model::Stripline, stripline(w, h1 + h2 + t, t, er).z0)
             }
@@ -359,6 +473,10 @@ impl Geometry {
                 Model::CoupledMicrostrip,
                 coupled_microstrip(w, s, h, t, er).diff(),
             ),
+            Geometry::CoatedMicrostrip { h, t, er, mask } => (
+                Model::CoupledCoatedMicrostrip,
+                coupled_coated_microstrip(w, s, h, t, er, mask).diff(),
+            ),
             Geometry::Stripline { h1, h2, t, er } if h1 == h2 => (
                 Model::CoupledStripline,
                 coupled_stripline(w, s, h1 + h2 + t, t, er).diff(),
@@ -373,17 +491,24 @@ impl Geometry {
     /// Whether `w` (and the gap `s` for a pair) lie in the model's range.
     pub fn in_range(&self, w: f64, s: Option<f64>) -> bool {
         match *self {
-            Geometry::Microstrip { h, t, er } => {
+            Geometry::Microstrip { h, t, er } | Geometry::CoatedMicrostrip { h, t, er, .. } => {
+                let cover = match *self {
+                    Geometry::CoatedMicrostrip { mask, .. } => mask.c / h <= 0.5,
+                    _ => true,
+                };
                 let (u, th) = (w / h, t / h);
-                match s {
-                    None => (0.1..=20.0).contains(&u) && th <= 0.2 && (1.0..=128.0).contains(&er),
-                    Some(s) => {
-                        (0.1..=10.0).contains(&u)
-                            && (0.1..=10.0).contains(&(s / h))
-                            && th <= 0.2
-                            && (1.0..=18.0).contains(&er)
+                cover
+                    && match s {
+                        None => {
+                            (0.1..=20.0).contains(&u) && th <= 0.2 && (1.0..=128.0).contains(&er)
+                        }
+                        Some(s) => {
+                            (0.1..=10.0).contains(&u)
+                                && (0.1..=10.0).contains(&(s / h))
+                                && th <= 0.2
+                                && (1.0..=18.0).contains(&er)
+                        }
                     }
-                }
             }
             Geometry::Stripline { h1, h2, t, .. } => {
                 // The nearer plane's symmetric line bounds both forms.
@@ -718,22 +843,135 @@ mod tests {
         assert_eq!(mohm(50.0006), 50_001);
     }
 
-    /// JLC's impedance calculator for JLC04161H-7628's outer layer, read
-    /// by the coxswain from <URL> on <DATE>: <QUOTE>. Within 3 % (design
-    /// 1036).
+    /// JLC's impedance calculator (https://jlcpcb.com/pcb-impedance-calculator,
+    /// read 2026-11-30 18:49-18:56 UTC, #1246): JLC04161H-7628, L1 over L2,
+    /// 1 oz, single-ended, non-coplanar, model W2_CoatedMicrostrip1B (mask
+    /// 1 mil over the dielectric and 0.6 mil over the trace, εr 3.8; H1
+    /// 8.2835 mil, Er1 4.3, T1 1.6 mil; a trapezoid, W2 = W1 - 0.5 mil). It
+    /// solves a width from a target: 50 Ω gave W1 0.3586 mm (49.836 Ω),
+    /// 65 Ω 0.2032 mm (65.005 Ω), 66 Ω 0.1946 mm (66.171 Ω). Ours on JLC's
+    /// inputs at the trapezoid's mean width, under the 1 mil cover, within
+    /// 3 % (design 1036): +1.70 %, +2.12 %, +2.14 % when written.
     #[test]
-    #[ignore = "waits for the coxswain's JLC figure"]
     fn jlcs_calculator_agrees_within_three_percent() {
-        let jlc_ohms: f64 = f64::NAN; // <the figure>
-        let (_, z) = Geometry::Microstrip {
+        const MIL: f64 = 25_400.0;
+        let g = Geometry::CoatedMicrostrip {
+            h: 8.2835 * MIL,
+            t: 1.6 * MIL,
+            er: 4.3,
+            mask: Mask { c: MIL, er: 3.8 },
+        };
+        for (w1_mm, jlc_ohms) in [(0.3586, 49.836), (0.2032, 65.005), (0.1946, 66.171)] {
+            let w = w1_mm * 1e6 - 0.25 * MIL;
+            let (m, z) = g.single(w);
+            assert_eq!(m, Model::CoatedMicrostrip);
+            assert!(
+                (z - jlc_ohms).abs() <= jlc_ohms * 0.03,
+                "{w} nm: {z} against JLC's {jlc_ohms}"
+            );
+        }
+    }
+
+    /// The formula's own values (Python transcription, 2026-11-30, the
+    /// plan of ryueda 8.D): JLC's inputs at the mean widths above, and
+    /// jlc-4l's top at 200 µm under jlc-4l's mask.
+    #[test]
+    fn coated_microstrip_values() {
+        const MIL: f64 = 25_400.0;
+        let jlc = Mask { c: MIL, er: 3.8 };
+        near(
+            coated_microstrip(352_370.0, 210_400.0, 40_640.0, 4.3, jlc).z0,
+            50.68511,
+            1e-5,
+        );
+        near(
+            coated_microstrip(196_850.0, 210_400.0, 40_640.0, 4.3, jlc).z0,
+            66.38618,
+            1e-5,
+        );
+        near(
+            coated_microstrip(188_250.0, 210_400.0, 40_640.0, 4.3, jlc).z0,
+            67.58463,
+            1e-5,
+        );
+        let top = coated_microstrip(200_000.0, 210_400.0, 35_000.0, 4.4, jlc);
+        near(top.z0, 65.88923, 1e-5);
+        near(top.eeff, 3.182133, 1e-5);
+    }
+
+    /// No cover is the uncoated line, bit for bit; a cover lowers Z0 and
+    /// raises εeff, more on a narrow strip than a wide one.
+    #[test]
+    fn a_cover_lowers_the_impedance_and_none_changes_nothing() {
+        let none = Mask { c: 0.0, er: 3.8 };
+        for w in [50_000.0, 200_000.0, 800_000.0] {
+            assert_eq!(
+                coated_microstrip(w, 210_400.0, 35_000.0, 4.4, none),
+                microstrip(w, 210_400.0, 35_000.0, 4.4)
+            );
+        }
+        let mask = Mask {
+            c: 25_400.0,
+            er: 3.8,
+        };
+        let drop = |w: f64| {
+            let bare = microstrip(w, 210_400.0, 35_000.0, 4.4);
+            let coated = coated_microstrip(w, 210_400.0, 35_000.0, 4.4, mask);
+            assert!(coated.eeff > bare.eeff, "{w}");
+            1.0 - coated.z0 / bare.z0
+        };
+        let (narrow, wide) = (drop(100_000.0), drop(800_000.0));
+        assert!(narrow > wide && wide > 0.0, "{narrow} > {wide} > 0");
+    }
+
+    /// Z0 falls as the strip widens across the model's whole range, so a
+    /// solve's bisection has one crossing (the narrow-strip form of Wan and
+    /// Hoorfar jumps at w/h = 1 and was left out for this).
+    #[test]
+    fn the_coated_line_falls_monotonically_with_width() {
+        let mask = Mask {
+            c: 25_400.0,
+            er: 3.8,
+        };
+        let mut prev = f64::INFINITY;
+        for i in 0..=2_000 {
+            let w = 21_040.0 + i as f64 * 2_083.0; // w/h from 0.1 to about 20
+            let z = coated_microstrip(w, 210_400.0, 35_000.0, 4.4, mask).z0;
+            assert!(z < prev, "at {w}: {z} after {prev}");
+            prev = z;
+        }
+    }
+
+    /// A pair under the mask: each mode's εeff gains the single line's
+    /// cover share, so both modes and the differential impedance fall, and
+    /// no cover changes nothing.
+    #[test]
+    fn a_coated_pair_is_lower_and_no_cover_is_the_bare_pair() {
+        let bare = coupled_microstrip(200_000.0, 150_000.0, 210_400.0, 35_000.0, 4.4);
+        let none = coupled_coated_microstrip(
+            200_000.0,
+            150_000.0,
+            210_400.0,
+            35_000.0,
+            4.4,
+            Mask { c: 0.0, er: 3.8 },
+        );
+        assert_eq!(none, bare);
+        let mask = Mask {
+            c: 25_400.0,
+            er: 3.8,
+        };
+        let c = coupled_coated_microstrip(200_000.0, 150_000.0, 210_400.0, 35_000.0, 4.4, mask);
+        assert!(c.odd < bare.odd && c.even < bare.even, "{c:?} {bare:?}");
+        assert!(c.eeff_odd > bare.eeff_odd && c.eeff_even > bare.eeff_even);
+        let g = Geometry::CoatedMicrostrip {
             h: 210_400.0,
             t: 35_000.0,
             er: 4.4,
-        }
-        .single(200_000.0);
-        assert!(
-            (z - jlc_ohms).abs() <= jlc_ohms * 0.03,
-            "{z} against JLC's {jlc_ohms}"
-        );
+            mask,
+        };
+        let (m, d) = g.diff(200_000.0, 150_000.0);
+        assert_eq!(m, Model::CoupledCoatedMicrostrip);
+        assert_eq!(d, c.diff());
     }
 }
