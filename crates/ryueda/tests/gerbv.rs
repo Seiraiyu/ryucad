@@ -4,7 +4,8 @@
 //! shapes that went into the file: at most `MAX_SHARE` of the ink pixels
 //! differ, every one within `EDGE_REACH` pixels of an edge in either
 //! picture, under the closer of two registrations (both cut to their
-//! ink, or both over one window gerbv is given too; see `check`). Both slot forms are read too, and the one `export::SLOTS`
+//! ink, or both over one window gerbv is given too; see `check`), a pixel
+//! of ours exactly half covered matching either way (see `TIE`). Both slot forms are read too, and the one `export::SLOTS`
 //! names must pass. gerbv is GPL C, installed in the devcontainer only:
 //! verification, never a dependency.
 //!
@@ -72,17 +73,45 @@ fn have_gerbv() -> bool {
     ok
 }
 
-/// A black and white picture: ink or not.
+/// Our grey for a pixel exactly half covered: the renderer's coverage of
+/// one half, 127.5, rounds to 128, which the ink threshold (`> 127`)
+/// counts as ink.
+///
+/// Such a pixel is a tie, and it matches whatever gerbv drew there (8.D).
+/// A tie is a shape's edge through a pixel's centre: a 0.15 mm stroke is
+/// 12 pixels at 2,032 dpi (12.5 µm each), and where its centreline falls
+/// on a pixel centre both its edges do, so our anti-aliased raster has a
+/// half-covered pixel on each side and the threshold inks both, 13 pixels
+/// across. gerbv draws without anti-aliasing and samples each pixel's
+/// centre, with a tie rule that inks one side's: 12. On the RP2040's
+/// silk (`pico-silk-top.gto`) that was 3.54 % of the ink pixels against
+/// `MAX_SHARE`'s 3 %, though the drawings agree: our coverage summed to
+/// 158,162 pixels of ink, gerbv's 157,699 (0.29 % apart); of 7,795 tie
+/// pixels gerbv inked 3,991 (51 %), and 3,804 of our 5,015 pixels gerbv
+/// left blank were ties. Neither rule is wrong, so a tie counts as no
+/// difference; `MAX_SHARE` is unchanged, and every other pixel is judged
+/// as before (`a_half_covered_edge_matches_either_way`).
+const TIE: u32 = 128;
+
+/// A black and white picture: ink or not, and which pixels are ties
+/// (`TIE`; only ours has them).
 struct Raster {
     w: usize,
     h: usize,
     ink: Vec<bool>,
+    tie: Vec<bool>,
 }
 
 impl Raster {
     fn at(&self, x: i64, y: i64) -> Option<bool> {
         (x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h)
             .then(|| self.ink[y as usize * self.w + x as usize])
+    }
+
+    /// Whether (x, y) is a tie (`TIE`): it matches either way.
+    fn tie(&self, x: i64, y: i64) -> bool {
+        (x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h)
+            && self.tie[y as usize * self.w + x as usize]
     }
 
     /// Whether some pixel within `EDGE_REACH` differs from (x, y).
@@ -106,11 +135,12 @@ impl Raster {
         }
         (x0 <= x1).then(|| {
             let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
-            let mut ink = Vec::with_capacity(w * h);
+            let (mut ink, mut tie) = (Vec::with_capacity(w * h), Vec::with_capacity(w * h));
             for y in y0..=y1 {
                 ink.extend_from_slice(&self.ink[y * self.w + x0..=y * self.w + x1]);
+                tie.extend_from_slice(&self.tie[y * self.w + x0..=y * self.w + x1]);
             }
-            Raster { w, h, ink }
+            Raster { w, h, ink, tie }
         })
     }
 }
@@ -131,7 +161,12 @@ fn decode(bytes: &[u8]) -> Raster {
             lum > 127
         })
         .collect();
-    Raster { w, h, ink }
+    Raster {
+        w,
+        h,
+        ink,
+        tie: vec![false; w * h],
+    }
 }
 
 /// gerbv's raster of `file` at `dpi`, and whatever it printed: over the
@@ -237,16 +272,125 @@ fn ours(shapes: &[&Shape], window: Rect, w: usize, h: usize) -> Raster {
         }],
     };
     let img = raster(&scene);
-    let ink = img
+    let grey: Vec<u32> = img
         .rgb
         .chunks(3)
-        .map(|p| p.iter().map(|&v| u32::from(v)).sum::<u32>() / 3 > 127)
+        .map(|p| p.iter().map(|&v| u32::from(v)).sum::<u32>() / 3)
         .collect();
     Raster {
         w: img.width as usize,
         h: img.height as usize,
-        ink,
+        ink: grey.iter().map(|&g| g > 127).collect(),
+        tie: grey.iter().map(|&g| g == TIE).collect(),
     }
+}
+
+/// How two pictures differ at their closest alignment within a pixel:
+/// the differing pixels, the ink pixels (in either), the first
+/// difference away from any edge, and the shift of `mine`. A tie of
+/// `mine`'s (`TIE`) is no difference.
+fn compare(mine: &Raster, theirs: &Raster) -> Compared {
+    let (w, h) = (
+        mine.w.max(theirs.w) as i64 + 1,
+        mine.h.max(theirs.h) as i64 + 1,
+    );
+    let at = |dx: i64, dy: i64| {
+        let (mut diff, mut ink, mut far) = (0usize, 0usize, None);
+        for y in 0..h {
+            for x in 0..w {
+                let a = mine.at(x + dx, y + dy).unwrap_or(false);
+                let b = theirs.at(x, y).unwrap_or(false);
+                if a || b {
+                    ink += 1;
+                }
+                if a != b && !mine.tie(x + dx, y + dy) {
+                    diff += 1;
+                    if far.is_none() && !(mine.near_edge(x + dx, y + dy) || theirs.near_edge(x, y))
+                    {
+                        far = Some((x, y));
+                    }
+                }
+            }
+        }
+        Compared {
+            diff,
+            ink,
+            far,
+            shift: (dx, dy),
+            w,
+            h,
+        }
+    };
+    (-1..=1)
+        .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+        .map(|(dx, dy)| at(dx, dy))
+        .min_by_key(|c| c.diff)
+        .unwrap()
+}
+
+/// `compare`'s answer.
+struct Compared {
+    diff: usize,
+    ink: usize,
+    far: Option<(i64, i64)>,
+    shift: (i64, i64),
+    w: i64,
+    h: i64,
+}
+
+impl Compared {
+    fn share(&self) -> f64 {
+        self.diff as f64 / self.ink.max(1) as f64
+    }
+}
+
+/// A 12-pixel band whose edges run through pixel centres, as the
+/// RP2040's thin silk strokes do (`TIE`): ours inks both edge columns as
+/// ties, a centre-sampling reader one of them, and they match; a pixel
+/// that differs and isn't a tie still counts.
+#[test]
+fn a_half_covered_edge_matches_either_way() {
+    use ryu_board::geom::Point;
+    // 40 by 10 pixels of 10 µm, the band from 10.5 to 22.5 pixels across:
+    // columns 10 and 22 are each half covered.
+    let px = 10_000;
+    let band = ryu_board::shape::polygon(&[
+        Point::new(10 * px + px / 2, 0),
+        Point::new(22 * px + px / 2, 0),
+        Point::new(22 * px + px / 2, 10 * px),
+        Point::new(10 * px + px / 2, 10 * px),
+    ])
+    .unwrap();
+    let shape = Shape::regions(Polarity::Positive, [Region::solid(band)]);
+    let window = Rect::new(Point::new(0, 0), Point::new(40 * px, 10 * px));
+    let mine = ours(&[&shape], window, 40, 10);
+    let column = |r: &Raster, x: usize| (0..10).all(|y| r.ink[y * 40 + x]);
+    let tie = |x: usize| (0..10).all(|y| mine.tie[y * 40 + x]);
+    assert!(tie(10) && tie(22), "both edge columns are ties");
+    assert!((11..22).all(|x| column(&mine, x) && !tie(x)));
+    assert!(column(&mine, 10) && column(&mine, 22), "ties are ink");
+    // gerbv's: 12 columns, the tie inked on the left (11..=22).
+    let gerbv = |cols: &dyn Fn(usize) -> bool| Raster {
+        w: 40,
+        h: 10,
+        ink: (0..400).map(|i| cols(i % 40)).collect(),
+        tie: vec![false; 400],
+    };
+    let theirs = gerbv(&|x| (11..=22).contains(&x));
+    let c = compare(&mine, &theirs);
+    assert_eq!(c.diff, 0, "a tie matches either way");
+    assert_eq!(c.ink, 130);
+    // Without the tie rule the band is a column wider: 10 of 130 pixels.
+    let blind = Raster {
+        tie: vec![false; 400],
+        ..ours(&[&shape], window, 40, 10)
+    };
+    assert_eq!(compare(&blind, &theirs).diff, 10);
+    // A column gerbv left out inside the band is still a difference.
+    let holed = gerbv(&|x| (11..=22).contains(&x) && x != 16);
+    let c = compare(&mine, &holed);
+    assert_eq!(c.diff, 10);
+    assert!(c.share() > 0.07);
 }
 
 /// gerbv on `file`: no warning, and its raster against ours of `shapes`.
@@ -330,46 +474,22 @@ fn check(file: &Path, shapes: &[&Shape], dir: &Path) {
     let (theirs_there, said_there) = gerbv_raster(file, dpi, Some(shared), dir);
     assert!(!warned(&said_there), "{name}: gerbv said: {said_there}");
     let there = (ours(shapes, shared.0, shared.1, shared.2), theirs_there);
-    let judged = |(mine, theirs): &(Raster, Raster)| {
-        let (w, h) = (
-            mine.w.max(theirs.w) as i64 + 1,
-            mine.h.max(theirs.h) as i64 + 1,
-        );
-        let compare = |dx: i64, dy: i64| {
-            let (mut diff, mut ink, mut far) = (0usize, 0usize, None);
-            for y in 0..h {
-                for x in 0..w {
-                    let a = mine.at(x + dx, y + dy).unwrap_or(false);
-                    let b = theirs.at(x, y).unwrap_or(false);
-                    if a || b {
-                        ink += 1;
-                    }
-                    if a != b {
-                        diff += 1;
-                        if far.is_none()
-                            && !(mine.near_edge(x + dx, y + dy) || theirs.near_edge(x, y))
-                        {
-                            far = Some((x, y));
-                        }
-                    }
-                }
-            }
-            (diff, ink, far, (dx, dy))
-        };
-        let best = (-1..=1)
-            .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
-            .map(|(dx, dy)| compare(dx, dy))
-            .min_by_key(|c| c.0)
-            .unwrap();
-        (best, w, h)
-    };
-    let (one, two) = (judged(&cut), judged(&there));
-    type Judged = ((usize, usize, Option<(i64, i64)>, (i64, i64)), i64, i64);
-    let share = |j: &Judged| j.0.0 as f64 / j.0.1.max(1) as f64;
-    let ((diff, ink, far, shift), w, h, (mine, theirs), how) = if share(&two) < share(&one) {
-        (two.0, two.1, two.2, &there, "the shared window")
+    let (one, two) = (compare(&cut.0, &cut.1), compare(&there.0, &there.1));
+    let (
+        Compared {
+            diff,
+            ink,
+            far,
+            shift,
+            w,
+            h,
+        },
+        (mine, theirs),
+        how,
+    ) = if two.share() < one.share() {
+        (two, &there, "the shared window")
     } else {
-        (one.0, one.1, one.2, &cut, "cut to ink")
+        (one, &cut, "cut to ink")
     };
     assert!(
         far.is_none(),
