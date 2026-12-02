@@ -9,6 +9,7 @@
 //! solid it places). An occurrence's entity is placed by its pose, so
 //! distances across occurrences are in the assembly's frame.
 
+pub mod modes;
 pub mod pick;
 pub mod rules;
 
@@ -980,6 +981,72 @@ mod tests {
                 .code,
             Code::InvalidParam
         );
+    }
+
+    #[test]
+    fn two_picks_name_their_rule_parallel_planes_first() {
+        let (_dir, mut s, body) = boxed();
+        // The box's two 6 mm² faces, 1 mm apart: parallel planes.
+        let (a, b) = big_pair(&mut s, &body);
+        let r = call(&mut s, "measure", json!({"picks": [a, b]})).unwrap();
+        assert_eq!(r["rule"], "parallel_planes", "{r}");
+        assert_eq!(r["normal_distance"]["value"], "1 mm");
+        assert_eq!(r["normal_distance"]["exact"], true);
+        assert_eq!(
+            r["distance"]["value"], "1 mm",
+            "the minimum still means the minimum"
+        );
+        // Two vertices: points.
+        let v = vertex_refs(&body);
+        let r = call(&mut s, "measure", json!({"picks": [v[0], v[1]]})).unwrap();
+        assert_eq!(r["rule"], "points");
+        // Two free points and a third: a chain, its sum.
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [
+            {"point": [0, 0, 0]}, {"point": ["3 mm", 0, 0]}, {"point": ["3 mm", "4 mm", 0]}]}),
+        )
+        .unwrap();
+        assert_eq!(r["rule"], "chain");
+        assert_eq!(r["segments"].as_array().unwrap().len(), 2);
+        assert_eq!(r["total"]["value"], "7 mm");
+        // A point and a face: the least distance.
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [{"point": [0, 0, "10 mm"]}, a]}),
+        )
+        .unwrap();
+        assert_eq!(r["rule"], "min");
+        assert!(r["distance"]["m"].as_f64().unwrap() > 0.0);
+        // Three picks that aren't all points are refused.
+        let e = call(&mut s, "measure", json!({"picks": [a, b, v[0]]})).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    /// The box's two 2 × 3 mm faces, a millimetre apart.
+    fn big_pair(s: &mut crate::session::Session, body: &Value) -> (String, String) {
+        let big: Vec<String> = body["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+            .filter(|f| {
+                let v = measure(s, std::slice::from_ref(f));
+                (v["area"]["m2"].as_f64().unwrap() - 6e-6).abs() < 1e-12
+            })
+            .collect();
+        (big[0].clone(), big[1].clone())
+    }
+
+    fn vertex_refs(body: &Value) -> Vec<String> {
+        body["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| format!("p/b/{}", v["name"].as_str().unwrap()))
+            .collect()
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
