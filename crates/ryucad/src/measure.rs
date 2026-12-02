@@ -9,6 +9,8 @@
 //! solid it places). An occurrence's entity is placed by its pose, so
 //! distances across occurrences are in the assembly's frame.
 
+pub mod pick;
+
 use crate::doc::files::PartKind;
 use crate::doc::id::Id;
 use crate::entity::{EntityRef, Target};
