@@ -2933,9 +2933,23 @@ fn the_measure_tool_measures_two_faces_and_esc_leaves_it() {
     );
     let r = h.state().opened().ws.view.measure.reading.clone().unwrap();
     assert_eq!(r.label.as_deref(), Some("8 mm"), "{r:?}");
-    shown(&mut h, "8 mm (exact)");
+    // Two parallel planar faces: auto's rule says so (35.D).
+    assert_eq!(
+        h.state().opened().ws.view.measure.answer.as_ref().unwrap()["rule"],
+        "parallel_planes"
+    );
+    // The normal distance, the minimum and the nearest points' ΔZ: all
+    // 8 mm.
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("8 mm (exact)").count(), 3);
     h.get_by_label("Copy");
-    // Esc leaves the tool, and its panel goes.
+    // Esc clears the picks first, then leaves the tool, and its panel
+    // goes.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.view.measure;
+        m.picks.is_empty() && m.on
+    });
     h.key_press(egui::Key::Escape);
     frames(&mut h, |a| !a.opened().ws.view.measure.on);
     h.run_steps(2);
@@ -8969,4 +8983,59 @@ fn tools_appearance_says_a_colour_came_from_the_step_file() {
     shown(&mut h, "Colour what");
     shown(&mut h, "From the STEP file");
     assert!(h.state().opened().ws.view.appearance.from_file);
+}
+
+/// 35.D: an agent's shown measurement is drawn with a chip, and Open in
+/// Measure makes it the window's own.
+#[test]
+fn an_agents_shown_measurement_opens_in_measure() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    // An agent in the window's session shows a measurement.
+    p.ok(&["measure", "@0,0,0", "@3,4,12", "--mode", "max", "--show"]);
+    frames(&mut h, |a| {
+        a.opened().ws.view.shown.values().any(|(_, r)| r.is_some())
+    });
+    h.run_steps(2);
+    h.get_by_label_contains("Open in Measure").click();
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.view.measure;
+        m.on && m.options.mode.as_deref() == Some("max") && m.reading.is_some()
+    });
+    assert_eq!(h.state().opened().ws.view.measure.picks.len(), 2);
+}
+
+/// 35.D: three points measure as a chain, and Keep lists the result.
+#[test]
+fn picks_accumulate_and_the_window_keeps_results() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "Tools", "Measure");
+    frames(&mut h, |a| a.opened().ws.view.measure.on);
+    let pts = [
+        serde_json::json!({"point": [0, 0, 0]}),
+        serde_json::json!({"point": ["3 mm", 0, 0]}),
+        serde_json::json!({"point": ["3 mm", "4 mm", 0]}),
+    ];
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        for q in &pts {
+            o.ws.measure_pick(q.clone());
+        }
+    }
+    frames(&mut h, |a| a.opened().ws.view.measure.reading.is_some());
+    let o = h.state().opened();
+    assert_eq!(o.ws.view.measure.answer.as_ref().unwrap()["rule"], "chain");
+    shown(&mut h, "7 mm (exact)");
+    h.get_by_label("Keep").click();
+    frames(&mut h, |a| a.opened().ws.view.measure.results.len() == 1);
 }
