@@ -28,6 +28,47 @@ pub enum OrbitArg {
     },
 }
 
+/// `measure`'s params (design 1087, ryucad 35.D): picks (or `entities`,
+/// picks with no `at`), a mode and its options, the text's unit and
+/// precision, and whether to show it to everyone or preview it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeasureArgs {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entities: Vec<String>,
+    /// A reference, `{ref, at, n?, point?}`, `{intersection: [a, b]}` or
+    /// `{point: [x, y, z]}` (quantities): up to 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<Value>,
+    /// `auto` (the default), `min`, `max`, `centre`, `min_arc`, `max_arc`,
+    /// `projected`, `along` or `clearance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// `projected`'s direction: `x`, `y`, `z`, `screen`, a reference with a
+    /// direction, or `{direction: [x, y, z], from?}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onto: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_plane: bool,
+    /// `world`, a datum plane, a planar face, or `view:<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    /// The text's unit (the default unit's otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// The text's decimals (ten significant digits otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<u32>,
+    /// Put it on the caller's participant for everyone to see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show: bool,
+    /// Closed forms only, for a hover preview.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+}
+
 /// A field given, even as `null`: `Some(None)` where `null` clears and an
 /// absent field (`None`, by `default`) keeps.
 fn present<'de, D, T>(d: D) -> core::result::Result<Option<Option<T>>, D::Error>
@@ -1392,12 +1433,12 @@ pub enum Request {
     /// where both have directions), at the working files or a Git
     /// revision `rev`. Values are in meters and radians, and as the
     /// project's default unit writes them, each `exact` or with its bound.
+    /// Since 35.D (design 1087) it takes picks (snap points, meeting points
+    /// and free points), a mode and its options, a frame, the text's unit
+    /// and precision, and `show` to put it on the caller's participant:
+    /// see [`MeasureArgs`].
     #[serde(rename = "measure")]
-    Measure {
-        entities: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        rev: Option<String>,
-    },
+    Measure(MeasureArgs),
     /// The minimum distance between pairs of an assembly's solids in
     /// different occurrences whose boxes come within `below` (a length;
     /// by default a hundredth of the assembly's diagonal), closest first,
@@ -3365,5 +3406,25 @@ mod tests {
             ),
             (Some("xy"), Some(&["p/b/e".to_owned()][..]), Some("z"))
         );
+    }
+
+    /// 35.D: measure's params, `entities` as before and picks, modes and
+    /// options beside them.
+    #[test]
+    fn measure_takes_picks_modes_and_options() {
+        let r =
+            Request::from_rpc("measure", Some(json!({"entities": ["p/b/1", "p/b/2"]}))).unwrap();
+        let Request::Measure(a) = &r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(a.entities, ["p/b/1", "p/b/2"]);
+        assert_eq!(r.params(), json!({"entities": ["p/b/1", "p/b/2"]}));
+        let p = json!({"picks": ["p/b/1", {"ref": "p/b/2", "at": "centre"}], "mode": "max",
+                       "frame": "p/d1", "unit": "in", "precision": 3, "show": true});
+        let r = Request::from_rpc("measure", Some(p.clone())).unwrap();
+        assert_eq!(r.params(), p);
+        assert!(!r.mutates() && r.needs().is_none());
+        let e = Request::from_rpc("measure", Some(json!({"picks": [], "colour": 1}))).unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument);
     }
 }

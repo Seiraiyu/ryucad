@@ -716,7 +716,21 @@ fn path_measure(s: &mut Session, refs: &[&str], unit: Unit) -> Result<Option<Val
 }
 
 /// `measure` itself.
-pub fn run(session: &mut Session, entities: &[String], rev: Option<&str>) -> Result<Value> {
+pub fn run(
+    session: &mut Session,
+    args: &crate::proto::MeasureArgs,
+    _camera: Option<&crate::view::Camera>,
+) -> Result<Value> {
+    let entities: Vec<String> = if args.picks.is_empty() {
+        args.entities.clone()
+    } else {
+        args.picks
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect()
+    };
+    let entities = entities.as_slice();
+    let rev = args.rev.as_deref();
     if entities.is_empty() || entities.len() > 2 {
         return Err(Error::new(
             Code::InvalidParam,

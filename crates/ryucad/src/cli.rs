@@ -5906,10 +5906,11 @@ fn request(cmd: &Command) -> Option<Request> {
             tolerance: *tolerance,
             rev: rev.rev.clone(),
         },
-        Command::Measure { entities, rev } => Request::Measure {
+        Command::Measure { entities, rev } => Request::Measure(crate::proto::MeasureArgs {
             entities: entities.clone(),
             rev: rev.rev.clone(),
-        },
+            ..Default::default()
+        }),
         Command::Interference {
             part,
             instances,

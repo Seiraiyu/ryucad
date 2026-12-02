@@ -332,9 +332,7 @@ pub(crate) fn dispatch(
             instances,
             changed_since,
         } => crate::interference::run(session, &part, &instances, changed_since.as_deref()),
-        Request::Measure { entities, rev } => {
-            crate::measure::run(session, &entities, rev.as_deref())
-        }
+        Request::Measure(args) => crate::measure::run(session, &args, None),
         Request::Clearance {
             part,
             instances,

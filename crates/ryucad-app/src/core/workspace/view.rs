@@ -283,10 +283,10 @@ impl Workspace {
     /// Takes a pick of the Measure tool and measures what it now holds.
     pub fn measure_pick(&mut self, entity: &str) {
         let picks = self.view.measure.pick(entity);
-        let req = Request::Measure {
+        let req = Request::Measure(ryucad::proto::MeasureArgs {
             entities: picks.clone(),
-            rev: None,
-        };
+            ..Default::default()
+        });
         self.send(req, Route::View(view::Asked::Measure(picks)));
     }
 
@@ -296,10 +296,11 @@ impl Workspace {
         if picks.is_empty() {
             return;
         }
-        let req = Request::Measure {
+        let req = Request::Measure(ryucad::proto::MeasureArgs {
             entities: picks.clone(),
             rev: self.model_rev(),
-        };
+            ..Default::default()
+        });
         self.send(req, Route::View(view::Asked::Measure(picks)));
     }
 
