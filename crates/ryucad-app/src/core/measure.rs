@@ -1191,7 +1191,10 @@ mod tests {
         let next = p.answered(&asked, Ok(json!({"distance": {"value": "1 mm"}})));
         assert!(p.shown.is_none(), "stale: {:?}", p.shown);
         assert_eq!(next, Some(vec![h.clone()]));
-        p.answered(&[h.clone()], Ok(json!({"distance": {"value": "2 mm"}})));
+        p.answered(
+            std::slice::from_ref(&h),
+            Ok(json!({"distance": {"value": "2 mm"}})),
+        );
         assert!(p.shown.is_some());
         // Eight held: a ninth can't be picked, so it isn't previewed.
         let eight: Vec<Value> = (0..MAX_PICKS).map(|k| json!(format!("p/b/{k}"))).collect();
