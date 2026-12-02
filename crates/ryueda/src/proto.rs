@@ -405,6 +405,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// What a library's SPICE files define, include and lack (12.A).
+    #[serde(rename = "sim.model.check")]
+    SimModelCheck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     #[serde(rename = "libcomp.sim.show")]
     LibcompSimShow {
         libcomp: String,
@@ -2293,6 +2303,7 @@ impl Request {
             | Request::SymbolShow { rev, .. }
             | Request::LibcompShow { rev, .. }
             | Request::LibcompSimShow { rev, .. }
+            | Request::SimModelCheck { rev, .. }
             | Request::LibCheck { rev, .. }
             | Request::Scene { rev, .. } => rev.as_deref(),
             _ => None,
@@ -2695,6 +2706,11 @@ mod tests {
             },
             Request::LibcompSimShow {
                 libcomp: "r".into(),
+                rev: None,
+            },
+            Request::SimModelCheck {
+                file: Some("a.lib".into()),
+                library: None,
                 rev: None,
             },
         ];

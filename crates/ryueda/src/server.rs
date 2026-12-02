@@ -678,6 +678,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         Request::LibcompSimShow { libcomp, .. } => {
             libcmd::libcomp_sim_show(p, &libcomp).map(Answer::json)
         }
+        Request::SimModelCheck { file, library, .. } => {
+            libcmd::sim_model_check(p, file.as_deref(), library.as_deref()).map(Answer::json)
+        }
         Request::LibCheck {
             library,
             symbol,
@@ -1088,6 +1091,9 @@ fn dispatch(
         } => libcmd::libcomp_sim_clear(session, &libcomp, expected_revision.as_deref()),
         Request::LibcompSimShow { libcomp, .. } => {
             libcmd::libcomp_sim_show(session.project(), &libcomp)
+        }
+        Request::SimModelCheck { file, library, .. } => {
+            libcmd::sim_model_check(session.project(), file.as_deref(), library.as_deref())
         }
         Request::LibcompList { library } => {
             libcmd::libcomp_list(session.project(), library.as_deref())

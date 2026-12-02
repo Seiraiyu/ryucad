@@ -113,6 +113,10 @@ enum Command {
     /// maker and supplier part numbers.
     #[command(subcommand)]
     Libcomp(LibcompCmd),
+    /// Simulation (ryueda 12): SPICE model files now; testbenches, SI
+    /// and PI with later plans.
+    #[command(subcommand)]
+    Sim(SimCmd),
     /// Find parts by category and typed parameters
     /// (capacitance=100nF voltage_rating>=16V package=0402) in the
     /// project's libraries.
@@ -1467,6 +1471,30 @@ enum LibcompCmd {
     Sim {
         #[command(subcommand)]
         cmd: LibcompSimCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum SimCmd {
+    /// SPICE model files in library/spice/.
+    Model {
+        #[command(subcommand)]
+        cmd: SimModelCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum SimModelCmd {
+    /// What each SPICE file defines (subcircuits and their ports, models
+    /// and whether ryueda simulates them), includes and lacks. FILE is a
+    /// name, or lib/<alias>/spice/<name>; every file of the library
+    /// without it.
+    Check {
+        file: Option<String>,
+        #[arg(long)]
+        library: Option<String>,
+        #[command(flatten)]
+        rev: Rev,
     },
 }
 
@@ -3912,6 +3940,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Libcomp(LibcompCmd::Delete { libcomp, expect }) => Request::LibcompDelete {
             libcomp: libcomp.clone(),
             expected_revision: expect.expect.clone(),
+        },
+        Command::Sim(SimCmd::Model {
+            cmd:
+                SimModelCmd::Check {
+                    file,
+                    library,
+                    rev,
+                },
+        }) => Request::SimModelCheck {
+            file: file.clone(),
+            library: library.clone(),
+            rev: rev.rev.clone(),
         },
         Command::Libcomp(LibcompCmd::Sim { cmd }) => match cmd {
             LibcompSimCmd::Set {

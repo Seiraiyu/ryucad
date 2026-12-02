@@ -874,6 +874,7 @@ fn every_protocol_method_has_a_command() {
         ("libcomp.sim.set", &["libcomp", "sim", "set"]),
         ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
         ("libcomp.sim.show", &["libcomp", "sim", "show"]),
+        ("sim.model.check", &["sim", "model", "check"]),
         ("parts.search", &["parts", "search"]),
         ("parts.sync", &["parts", "sync"]),
         ("parts.refresh", &["parts", "refresh"]),
@@ -1374,6 +1375,25 @@ fn simulation_bindings_from_the_cli() {
         p.ok(&["libcomp", "sim", "show", "r_10k"])["sim"]["model"]["name"],
         "two"
     );
+    let checked = p.ok(&["sim", "model", "check"]);
+    let names: Vec<&str> = checked["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["bad.lib", "two.lib"]);
+    assert_eq!(
+        checked["files"][1]["subckts"],
+        json!([{"name": "TWO", "ports": ["b", "a"], "line": 1}])
+    );
+    assert_eq!(
+        checked["files"][0]["includes"][0],
+        json!({"path": "../x.lib", "line": 1, "found": false, "plain": false})
+    );
+    let one = p.ok(&["sim", "model", "check", "two.lib"]);
+    assert_eq!(one["files"].as_array().unwrap().len(), 1);
+    p.fails(&["sim", "model", "check", "nope.lib"], "not_found", 1);
     let off = p.ok(&["libcomp", "sim", "set", "r_10k", "--exclude"]);
     assert_eq!(off["sim"], json!({"exclude": true}));
     let cleared = p.ok(&["libcomp", "sim", "clear", "r_10k"]);

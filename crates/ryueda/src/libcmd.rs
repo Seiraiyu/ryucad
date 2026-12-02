@@ -2030,6 +2030,103 @@ pub fn libcomp_sim_clear(
     libcomp_sim_show(session.project(), &at)
 }
 
+/// One SPICE file as `sim model check` reads it.
+fn spice_json(lib: &Library, name: &str, f: &crate::library::SpiceFile) -> Value {
+    let d = &f.deck;
+    let subckts: Vec<Value> = d
+        .subckts
+        .iter()
+        .map(|s| {
+            let mut v = json!({"name": s.name, "ports": s.ports, "line": s.line});
+            if let Some(sec) = &s.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let models: Vec<Value> = d
+        .models
+        .iter()
+        .map(|m| {
+            let mut v = json!({
+                "name": m.name, "kind": m.kind, "line": m.line,
+                "supported": crate::sim::check::card_nodes(&m.kind).is_some(),
+            });
+            if let Some(sec) = &m.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let includes: Vec<Value> = d
+        .includes
+        .iter()
+        .map(|i| {
+            let plain = !i.path.contains(['/', '\\', ':']);
+            let mut v = json!({
+                "path": i.path, "line": i.line,
+                "found": plain && lib.spice.contains_key(&i.path), "plain": plain,
+            });
+            if let Some(sec) = &i.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let problems: Vec<Value> = d
+        .problems
+        .iter()
+        .map(|p| json!({"line": p.line, "message": p.message}))
+        .collect();
+    let dir = crate::source::join(&lib.base, crate::library::DIR);
+    let mut v = json!({
+        "file": name,
+        "path": crate::source::join(&crate::source::join(&dir, crate::library::SPICE), name),
+        "blake3": f.blake3,
+        "bytes": f.len,
+        "subckts": subckts,
+        "models": models,
+        "includes": includes,
+        "problems": problems,
+    });
+    if let Some(line) = d.encrypted {
+        v["encrypted_at"] = json!(line);
+    }
+    v
+}
+
+/// `sim.model.check`: what each SPICE file of a library defines,
+/// includes and lacks (one file with `file`: a name, or
+/// `lib/<alias>/spice/<name>`).
+pub fn sim_model_check(p: &Project, file: Option<&str>, library: Option<&str>) -> Result<Value> {
+    let (alias, one) = match file {
+        Some(f) => match f.strip_prefix("lib/").and_then(|r| r.split_once("/spice/")) {
+            Some((a, n)) => (a.to_owned(), Some(n.to_owned())),
+            None => (library.unwrap_or(SELF).to_owned(), Some(f.to_owned())),
+        },
+        None => (library.unwrap_or(SELF).to_owned(), None),
+    };
+    let lib = p.library(&alias)?;
+    let files: Vec<Value> = match &one {
+        Some(n) => {
+            let f = lib.spice.get(n).ok_or_else(|| {
+                Error::new(
+                    Code::NotFound,
+                    format!("{n} isn't in {alias}'s library/spice/"),
+                )
+                .with("path", format!("library/spice/{n}"))
+            })?;
+            vec![spice_json(lib, n, f)]
+        }
+        None => lib
+            .spice
+            .iter()
+            .map(|(n, f)| spice_json(lib, n, f))
+            .collect(),
+    };
+    Ok(json!({"library": lib.alias, "revision": lib.revision, "files": files}))
+}
+
 /// `libcomp.sim.show`: the binding, its nodes and pins, the files it
 /// reaches and its faults.
 pub fn libcomp_sim_show(p: &Project, target: &str) -> Result<Value> {
