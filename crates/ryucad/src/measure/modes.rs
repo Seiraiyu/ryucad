@@ -237,13 +237,96 @@ pub struct Opts {
     pub in_plane: bool,
 }
 
-/// Until Task 17.
-fn projected(_: &[Resolved], _: &Opts) -> Result<Value> {
-    Err(Error::new(
-        Code::InvalidParam,
-        "projected arrives in Task 17",
-    ))
+/// A pick's extent along `d`: its point's, or the least and greatest over
+/// its sides (`measure::extent`), bounds kept.
+fn extent_of(
+    r: &Resolved,
+    d: ryukei::geom::Vector3,
+    preview: bool,
+) -> Result<(Measured, Measured)> {
+    if let Some(p) = r.point {
+        let v = p.to_vector().dot(d);
+        return Ok((Measured::Exact(v), Measured::Exact(v)));
+    }
+    let u = d
+        .normalize()
+        .ok_or_else(|| Error::new(Code::InvalidParam, "a direction, not zero"))?;
+    let o = kernel::ExtentOptions {
+        closed_only: preview,
+        ..Default::default()
+    };
+    let mut lo: Option<Measured> = None;
+    let mut hi: Option<Measured> = None;
+    for s in &r.sides {
+        let e = kernel::extent(s.arg(), u, &o).map_err(|e| failed_or_preview(e, preview))?;
+        if lo.is_none_or(|l| e.min.value() < l.value()) {
+            lo = Some(e.min);
+        }
+        if hi.is_none_or(|h| e.max.value() > h.value()) {
+            hi = Some(e.max);
+        }
+    }
+    Ok((lo.expect("a side"), hi.expect("a side")))
 }
+
+/// The least separation of two picks along `onto` (from each one's
+/// extent), or with `in_plane` two points' distance in the plane square to
+/// it.
+fn projected(picks: &[Resolved], o: &Opts) -> Result<Value> {
+    let [a, b] = picks else {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "projected measures two picks",
+        ));
+    };
+    let d = o.onto.ok_or_else(|| {
+        Error::new(
+            Code::InvalidParam,
+            "projected needs onto: x, y, z, screen, a reference or {direction}",
+        )
+    })?;
+    if o.in_plane {
+        let (Some(p), Some(q)) = (a.point, b.point) else {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "in_plane measures two points: pick vertices or snap points",
+            ));
+        };
+        let w = q - p;
+        let flat = w - d * w.dot(d);
+        return Ok(
+            json!({"distance": value(Measured::Exact(flat.length()), Kind::Length, o.unit),
+                         "points": [point(p, o.unit), point(q, o.unit)]}),
+        );
+    }
+    let ((alo, ahi), (blo, bhi)) = (extent_of(a, d, o.preview)?, extent_of(b, d, o.preview)?);
+    // Apart along d by the gap between the nearer ends, 0 where they overlap.
+    let (gap, bound) = [
+        (blo.value() - ahi.value(), blo.bound() + ahi.bound()),
+        (alo.value() - bhi.value(), alo.bound() + bhi.bound()),
+    ]
+    .into_iter()
+    .fold(
+        (0.0f64, 0.0f64),
+        |acc, (g, b)| if g > acc.0 { (g, b) } else { acc },
+    );
+    let m = if bound == 0.0 {
+        Measured::Exact(gap)
+    } else {
+        Measured::Bounded { value: gap, bound }
+    };
+    let ext = |lo: Measured, hi: Measured| {
+        json!([
+            value(lo, Kind::Length, o.unit),
+            value(hi, Kind::Length, o.unit)
+        ])
+    };
+    Ok(
+        json!({"distance": value(m, Kind::Length, o.unit), "along": [d.x, d.y, d.z],
+              "extents": [ext(alo, ahi), ext(blo, bhi)]}),
+    )
+}
+
 /// Until Task 18.
 fn along(_: &[Resolved], _: &Opts) -> Result<Value> {
     Err(Error::new(Code::InvalidParam, "along arrives in Task 18"))

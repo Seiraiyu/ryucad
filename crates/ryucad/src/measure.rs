@@ -20,7 +20,7 @@ use crate::error::{Code, Error, Result};
 use crate::rebuild::Built;
 use crate::session::Session;
 use crate::units::Unit;
-use ryukei::geom::{Point3, Rigid, UnitVector3};
+use ryukei::geom::{Point3, Rigid, UnitVector3, Vector3};
 use ryukei::measure::{
     self as kernel, EdgeShape, Entity, FaceShape, Properties, Value as Measured,
 };
@@ -790,7 +790,7 @@ pub fn run(
             let opts = modes::Opts {
                 unit,
                 preview: args.preview,
-                onto: None,
+                onto: onto(s, args.onto.as_ref(), camera)?.map(|(d, _)| d),
                 in_plane: args.in_plane,
             };
             modes::measure(&resolve(s)?, mode, &opts)?
@@ -801,8 +801,73 @@ pub fn run(
         v["commit"] = json!(c);
     }
     v["unit"] = json!(unit.as_str());
-    let _ = camera;
     Ok(v)
+}
+
+/// Projected's direction (placed, unit) and how the spec records it:
+/// `x`, `y`, `z`; `screen` (the caller's view direction, recorded as
+/// `{direction, from: "screen"}`); a reference with a direction (a straight
+/// edge's, a datum axis's, a planar face's normal); or `{direction}`.
+fn onto(
+    s: &mut Session,
+    v: Option<&Value>,
+    camera: Option<&crate::view::Camera>,
+) -> Result<Option<(Vector3, Value)>> {
+    let Some(v) = v else { return Ok(None) };
+    let bad = |why: &str| Error::new(Code::InvalidParam, format!("onto: {why}")).with("onto", v);
+    let unit = |d: [f64; 3]| Vector3::new(d[0], d[1], d[2]).normalize().map(|u| u.get());
+    let dir = match v {
+        Value::String(t) if t == "x" => Vector3::new(1.0, 0.0, 0.0),
+        Value::String(t) if t == "y" => Vector3::new(0.0, 1.0, 0.0),
+        Value::String(t) if t == "z" => Vector3::new(0.0, 0.0, 1.0),
+        Value::String(t) if t == "screen" => {
+            let c = camera.ok_or_else(|| bad("screen needs a participant with a camera"))?;
+            let (_, _, f) = c.basis();
+            let d = unit(f).ok_or_else(|| bad("the camera has no direction"))?;
+            return Ok(Some((
+                d,
+                json!({"direction": [d.x, d.y, d.z], "from": "screen"}),
+            )));
+        }
+        Value::String(r) => direction_of(s, r)?.ok_or_else(|| {
+            bad("give an axis, the screen, or a straight edge, datum axis or planar face")
+        })?,
+        Value::Object(m) => {
+            let d: [f64; 3] =
+                serde_json::from_value(m.get("direction").cloned().unwrap_or_default())
+                    .map_err(|_| bad("{direction: [x, y, z]}"))?;
+            unit(d).ok_or_else(|| bad("a direction, not zero"))?
+        }
+        _ => return Err(bad("x, y, z, screen, a reference or {direction}")),
+    };
+    Ok(Some((dir, v.clone())))
+}
+
+/// A reference's direction: a straight edge's, a datum axis's, a planar
+/// face's or datum plane's normal, placed.
+fn direction_of(s: &mut Session, r: &str) -> Result<Option<Vector3>> {
+    if let Some(d) = crate::geometry::locate(s, r)? {
+        return Ok(match d.geom {
+            crate::geometry::Geom::Axis(l) => Some(l.dir.get()),
+            crate::geometry::Geom::Plane(p) => Some(p.frame.z().get()),
+            _ => None,
+        });
+    }
+    let located = locate(s, r)?;
+    let [l] = located.as_slice() else {
+        return Ok(None);
+    };
+    Ok(match kernel::properties(&l.built.body, l.entity) {
+        Ok(Properties::Edge {
+            shape: EdgeShape::Line { direction },
+            ..
+        }) => Some(l.pose.apply_unit(direction).get()),
+        Ok(Properties::Face {
+            shape: FaceShape::Plane { normal, .. },
+            ..
+        }) => Some(l.pose.apply_unit(normal).get()),
+        _ => None,
+    })
 }
 
 /// Today's `measure` over plain references (one or two), unchanged: holes,
@@ -1172,6 +1237,63 @@ mod tests {
                 .unwrap_or_else(|| panic!("{body}"))
         };
         (rim("h1"), rim("h2"))
+    }
+
+    #[test]
+    fn projected_along_axes_references_and_the_screen() {
+        let (_dir, mut s, body) = boxed();
+        let (a, b) = big_pair(&mut s, &body);
+        // The box is 1 × 2 × 3 mm: its 2 × 3 faces are 1 mm apart along x.
+        let axis = "x";
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [a, b], "mode": "projected", "onto": axis}),
+        )
+        .unwrap();
+        assert_eq!(r["distance"]["value"], "1 mm", "{r}");
+        assert_eq!(r["distance"]["exact"], true);
+        // Across, they overlap: 0.
+        let across = if axis == "x" { "y" } else { "x" };
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [a, b], "mode": "projected", "onto": across}),
+        )
+        .unwrap();
+        assert_eq!(r["distance"]["value"], "0 mm");
+        // Two points, in the plane square to z.
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [{"point": [0, 0, 0]}, {"point": ["3 mm", "4 mm", "12 mm"]}],
+            "mode": "projected", "onto": "z", "in_plane": true}),
+        )
+        .unwrap();
+        assert_eq!(r["distance"]["value"], "5 mm");
+        // A direction given; and the screen with no camera is refused.
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [{"point": [0, 0, 0]}, {"point": ["3 mm", "4 mm", 0]}],
+            "mode": "projected", "onto": {"direction": [0, 2, 0]}}),
+        )
+        .unwrap();
+        assert_eq!(r["distance"]["value"], "4 mm");
+        let e = call(
+            &mut s,
+            "measure",
+            json!({"picks": [a, b], "mode": "projected", "onto": "screen"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        let e = call(
+            &mut s,
+            "measure",
+            json!({"picks": [a, b], "mode": "projected"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
