@@ -333,8 +333,13 @@ fn properties(l: &Located, unit: Unit) -> Result<Value> {
 /// circular edge's or a sphere's centre as a point, a cylinder's axis as a
 /// line, placed by the entity's pose. `None` for any other entity.
 fn centre_of(l: &Located) -> Option<Flat> {
-    let pose = &l.pose;
-    match kernel::properties(&l.built.body, l.entity).ok()? {
+    centre_of_side(&pick::Side::of(l))
+}
+
+/// [`centre_of`] for a placed side.
+pub(super) fn centre_of_side(s: &pick::Side) -> Option<Flat> {
+    let pose = &s.pose;
+    match kernel::properties(s.holder.body(), s.entity).ok()? {
         Properties::Edge {
             shape: EdgeShape::Arc { centre, .. },
             ..
@@ -360,7 +365,7 @@ fn centre_of(l: &Located) -> Option<Flat> {
 /// `near` is the nearest distance's two points: a cylinder's origin is any
 /// point of its axis, so an axis is taken from the point of it by its face,
 /// and parallel axes' points lie by the faces.
-fn centres(a: Flat, b: Flat, near: [Point3; 2], unit: Unit) -> Value {
+pub(super) fn centres(a: Flat, b: Flat, near: [Point3; 2], unit: Unit) -> Value {
     use ryukei::tol::ANGULAR_RESOLUTION;
     let by = |c: Flat, q: Point3| match c {
         Flat::Line(o, d) => Flat::Line(o + d * (q - o).dot(d), d),
@@ -429,10 +434,19 @@ fn distance(a: &[Located], b: &[Located], refs: &[&str]) -> Result<kernel::Dista
 /// unit direction) or a plane (a point and a unit normal), in the
 /// reference's model's frame.
 #[derive(Clone, Copy, Debug)]
-enum Flat {
+pub(super) enum Flat {
     Point(Point3),
     Line(Point3, ryukei::geom::Vector3),
     Plane(Point3, ryukei::geom::Vector3),
+}
+
+impl Flat {
+    /// A point of it: a point's own, a line's or a plane's origin.
+    pub(super) fn anchor(&self) -> Point3 {
+        match *self {
+            Flat::Point(p) | Flat::Line(p, _) | Flat::Plane(p, _) => p,
+        }
+    }
 }
 
 /// A datum's flat geometry, placed; `None` for a reference that names no
@@ -755,35 +769,34 @@ pub fn run(
             _ => None,
         })
         .collect();
-    let mode = args.mode.as_deref().unwrap_or("auto");
+    let mode = modes::Mode::parse(args.mode.as_deref())?;
+    let resolve = |s: &mut Session| -> Result<Vec<pick::Resolved>> {
+        picks.iter().map(|p| pick::resolve(s, p, unit)).collect()
+    };
     let mut v = match (mode, plain) {
-        ("auto", Some(refs)) if refs.len() <= 2 => {
+        (modes::Mode::Auto, Some(refs)) if refs.len() <= 2 => {
             let mut v = legacy(s, &refs, unit)?;
             // A hole, a path or a datum answered as itself: no picks to
             // resolve.
             let own = v["kind"]
                 .as_str()
                 .is_some_and(|k| matches!(k, "hole" | "path" | "helix") || k.starts_with("datum"));
-            let resolved: Vec<pick::Resolved> = if own {
-                Vec::new()
-            } else {
-                picks
-                    .iter()
-                    .map(|p| pick::resolve(s, p, unit))
-                    .collect::<Result<_>>()?
-            };
+            let resolved = if own { Vec::new() } else { resolve(s)? };
             rules::annotate(&mut v, &resolved, unit);
             v
         }
+        (modes::Mode::Auto, _) => rules::points(&resolve(s)?, unit, args.preview)?,
         _ => {
-            let resolved: Vec<pick::Resolved> = picks
-                .iter()
-                .map(|p| pick::resolve(s, p, unit))
-                .collect::<Result<_>>()?;
-            rules::points(&resolved, unit)?
+            let opts = modes::Opts {
+                unit,
+                preview: args.preview,
+                onto: None,
+                in_plane: args.in_plane,
+            };
+            modes::measure(&resolve(s)?, mode, &opts)?
         }
     };
-    v["mode"] = json!(mode);
+    v["mode"] = json!(mode.name());
     if let Some(c) = commit {
         v["commit"] = json!(c);
     }
@@ -1047,6 +1060,118 @@ mod tests {
             .iter()
             .map(|v| format!("p/b/{}", v["name"].as_str().unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn modes_min_max_and_the_arcs() {
+        let (_dir, mut s, body) = boxed();
+        let (a, b) = big_pair(&mut s, &body);
+        let min = call(&mut s, "measure", json!({"picks": [a, b], "mode": "min"})).unwrap();
+        assert_eq!(
+            (min["mode"].as_str(), &min["distance"]["value"]),
+            (Some("min"), &json!("1 mm"))
+        );
+        let max = call(&mut s, "measure", json!({"picks": [a, b], "mode": "max"})).unwrap();
+        // The two 2×3 mm faces 1 mm apart: corner to far corner.
+        let want = (1.0f64 + 4.0 + 9.0).sqrt() * 1e-3;
+        assert!(
+            (max["distance"]["m"].as_f64().unwrap() - want).abs() < 1e-12,
+            "{max}"
+        );
+        assert_eq!(max["distance"]["exact"], true);
+        // Two holes' rims: centre to centre, nearest and farthest on the circles.
+        let (r1, r2) = two_rims(&mut s); // bores of radius 1 mm, 20 mm apart
+        let c = call(
+            &mut s,
+            "measure",
+            json!({"picks": [r1, r2], "mode": "centre"}),
+        )
+        .unwrap();
+        assert_eq!(c["distance"]["value"], "20 mm");
+        let lo = call(
+            &mut s,
+            "measure",
+            json!({"picks": [r1, r2], "mode": "min_arc"}),
+        )
+        .unwrap();
+        let hi = call(
+            &mut s,
+            "measure",
+            json!({"picks": [r1, r2], "mode": "max_arc"}),
+        )
+        .unwrap();
+        assert!(
+            (lo["distance"]["m"].as_f64().unwrap() - 0.018).abs() < 1e-9,
+            "{lo}"
+        );
+        assert!(
+            (hi["distance"]["m"].as_f64().unwrap() - 0.022).abs() < 1e-9,
+            "{hi}"
+        );
+        // A face isn't an arc; a mode needs two picks.
+        assert_eq!(
+            call(
+                &mut s,
+                "measure",
+                json!({"picks": [a, b], "mode": "min_arc"})
+            )
+            .unwrap_err()
+            .code,
+            Code::InvalidParam
+        );
+        assert_eq!(
+            call(&mut s, "measure", json!({"picks": [a], "mode": "max"}))
+                .unwrap_err()
+                .code,
+            Code::InvalidParam
+        );
+        assert_eq!(
+            call(
+                &mut s,
+                "measure",
+                json!({"picks": [a, b], "mode": "widest"})
+            )
+            .unwrap_err()
+            .code,
+            Code::InvalidParam
+        );
+    }
+
+    /// Part `q`: a 40 × 20 × 5 mm plate with two bores of radius 1 mm,
+    /// 20 mm apart, and their top rims.
+    fn two_rims(s: &mut crate::session::Session) -> (String, String) {
+        call(s, "part.create", json!({"part": "q"})).unwrap();
+        call(
+            s,
+            "feature.add",
+            json!({"part": "q", "type": "box", "id": "b", "params": {"x": 40, "y": 20, "z": 5}}),
+        )
+        .unwrap();
+        for (id, x) in [("h1", 10), ("h2", 30)] {
+            call(
+                s,
+                "feature.add",
+                json!({"part": "q", "type": "cylinder", "id": id,
+                       "params": {"radius": 1, "height": 5},
+                       "placement": {"origin": [x, 10, 0]}, "operation": "cut"}),
+            )
+            .unwrap();
+        }
+        let body = call(s, "inspect", json!({"part": "q"})).unwrap()["bodies"][0].clone();
+        let rim = |feature: &str| -> String {
+            body["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| {
+                    e["origin"]["feature"] == feature
+                        && e["curve"]["type"] == "circle"
+                        && e["curve"]["frame"]["origin"][2].as_f64() == Some(0.005)
+                })
+                .map(|e| format!("q/b/{}", e["name"].as_str().unwrap()))
+                .unwrap_or_else(|| panic!("{body}"))
+        };
+        (rim("h1"), rim("h2"))
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {

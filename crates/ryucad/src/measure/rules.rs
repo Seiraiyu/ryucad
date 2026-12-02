@@ -142,7 +142,7 @@ fn parallel(a: &super::pick::Side, b: &super::pick::Side) -> bool {
 
 /// Picks among which some is a point: two points' distance, a point and an
 /// entity's least distance, three or more points' chain and its sum.
-pub fn points(picks: &[Resolved], unit: Unit) -> Result<Value> {
+pub fn points(picks: &[Resolved], unit: Unit, preview: bool) -> Result<Value> {
     let exact = |p: Point3, q: Point3| value(Measured::Exact(p.distance(q)), Kind::Length, unit);
     match picks {
         [a] => {
@@ -158,7 +158,7 @@ pub fn points(picks: &[Resolved], unit: Unit) -> Result<Value> {
             (Some(p), Some(q)) => Ok(json!({"rule": "points", "distance": exact(p, q),
                                             "points": [point(p, unit), point(q, unit)]})),
             _ => {
-                let d = super::modes::least(&a.sides, &b.sides, false)?;
+                let d = super::modes::least(&a.sides, &b.sides, preview)?;
                 Ok(
                     json!({"rule": "min", "distance": value(d.distance, Kind::Length, unit),
                           "points": [point(d.points[0], unit), point(d.points[1], unit)]}),
