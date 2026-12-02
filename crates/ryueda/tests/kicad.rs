@@ -393,3 +393,73 @@ fn an_authored_footprint_is_the_imported_one_as_shapes() {
     assert_eq!(format!("{:?}", a.holes), format!("{:?}", b.holes));
     assert!(ryueda::fplint::lint(&authored).is_empty());
 }
+
+/// KiCad's Sim.* fields (ryueda 12.A): bindings written, SPICE files
+/// stored byte for byte with what they include, what can't map dropped
+/// with its field, and the library judging them clean.
+#[test]
+fn kicads_simulation_fields_become_bindings() {
+    let (dir, mut s) = project();
+    let root = dir.path();
+    let d = data();
+    let opts = Options {
+        paths: vec![d.join("symbols/Ryu_Sim.kicad_sym")],
+        spice: vec![d.join("spice")],
+        ..Options::default()
+    };
+    let r = import(&mut s, &opts, None).unwrap();
+    assert_eq!(r["refused"], json!([]), "{r}");
+    assert_eq!(
+        r["spice"]["added"],
+        json!(["ryu_opamp_parts.lib", "ryu_opamp.lib"]),
+        "{r}"
+    );
+    let c = |id: &str| -> LibComp { read(root, &format!("library/components/{id}.json")) };
+    let sim = |id: &str| serde_json::to_value(c(id).sim).unwrap();
+    assert_eq!(
+        sim("ryu_sim_r_sim"),
+        json!({"builtin": "r", "pins": ["1", "2"]})
+    );
+    assert_eq!(
+        sim("ryu_sim_d_sim"),
+        json!({"model": {"file": "ryu_opamp_parts.lib", "name": "RYU_DIODE"}, "pins": ["2", "1"]})
+    );
+    assert_eq!(
+        sim("ryu_sim_opamp_sim"),
+        json!({"model": {"file": "ryu_opamp.lib", "name": "RYU_OPAMP"}, "pins": ["3", "2", "5", "4", "1"]})
+    );
+    assert_eq!(sim("ryu_sim_mh_sim"), json!({"exclude": true}));
+    assert_eq!(sim("ryu_sim_vsin_sim"), Value::Null);
+    assert!(
+        !c("ryu_sim_vsin_sim")
+            .parameters
+            .keys()
+            .any(|k| k.starts_with("Sim."))
+    );
+    let dropped: Vec<&Value> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_sim_model_dropped")
+        .collect();
+    assert_eq!(dropped.len(), 1, "{r}");
+    assert_eq!(dropped[0]["details"]["item"], "VSIN_SIM");
+    assert_eq!(dropped[0]["details"]["field"], "Sim.Type");
+    // Byte for byte, and Git told so.
+    assert_eq!(
+        std::fs::read(root.join("library/spice/ryu_opamp.lib")).unwrap(),
+        std::fs::read(d.join("spice/ryu_opamp.lib")).unwrap()
+    );
+    assert!(
+        std::fs::read_to_string(root.join(".gitattributes"))
+            .unwrap()
+            .lines()
+            .any(|l| l == "library/spice/** -text")
+    );
+    assert_eq!(r["faults"], json!([]), "{r}");
+    // Importing again changes nothing.
+    let again = import(&mut s, &opts, None).unwrap();
+    assert_eq!(again["spice"], json!({"added": [], "reused": 2}));
+    assert_eq!(again["components"]["added"], json!([]));
+    assert_eq!(again["components"]["updated"], json!([]));
+}
