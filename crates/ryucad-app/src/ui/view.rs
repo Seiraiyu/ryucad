@@ -1997,8 +1997,22 @@ impl View {
                 None => self.unchoose(ws),
             }
         } else if clicked && !ghost && measuring {
-            let entity = self.hover.as_ref().expect("a pick").entity.clone();
-            ws.measure_pick(serde_json::json!(entity));
+            // Alt+click, or any click on a face or edge under Points only,
+            // offers the entity's snap points (35.D); else it is the pick.
+            let h = self.hover.clone().expect("a pick");
+            let alt = ui.input(|i| i.modifiers.alt);
+            let vertex = matches!(
+                h.kind,
+                ryucad::entity::Target::Body(ryucad::entity::EntityKind::Vertex)
+            );
+            if (alt || ws.view.measure.points_only) && !vertex {
+                let at = response
+                    .interact_pointer_pos()
+                    .map_or([rect.center().x, rect.center().y], |p| [p.x, p.y]);
+                ws.measure_snaps(h.entity, h.kind, at);
+            } else {
+                ws.measure_pick(serde_json::json!(h.entity));
+            }
         } else if clicked && !ghost {
             let add = modifiers.shift || modifiers.ctrl;
             // Picking something else, or nothing, leaves the tree's choice.
@@ -2246,6 +2260,44 @@ impl View {
                 let at = place_label(sa + (sb - sa) * 0.5, galley.size(), &placed);
                 painter.galley(at.min, galley, colour);
                 self.dimension_labels.push((text, at));
+            }
+        }
+        // The snap chooser (35.D): an entity's snap points where it was
+        // clicked; with none, Alt+click picks the entity itself.
+        if let Some(s) = ws.view.measure.snaps.clone() {
+            let points_only = ws.view.measure.points_only;
+            let (mut chosen, mut close) = (None, false);
+            egui::Area::new(ui.scope_id().with("measure snaps"))
+                .fixed_pos(egui::pos2(s.at[0] + 8.0, s.at[1] + 8.0))
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| match &s.offered {
+                        None => {
+                            ui.spinner();
+                        }
+                        Some(list) if list.is_empty() && !points_only => {
+                            chosen = Some(serde_json::json!(s.reference));
+                        }
+                        Some(list) => {
+                            if list.is_empty() {
+                                ui.label("No snap points here");
+                            }
+                            for (name, v) in list {
+                                if ui.button(name).clicked() {
+                                    chosen = Some(v.clone());
+                                }
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        }
+                    });
+                });
+            if let Some(v) = chosen {
+                ws.view.measure.snaps = None;
+                ws.measure_pick(v);
+            } else if close || !ws.view.measure.on {
+                ws.view.measure.snaps = None;
             }
         }
         // The rotation centre or axis (#1275): a dashed line across the

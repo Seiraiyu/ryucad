@@ -321,6 +321,26 @@ impl Workspace {
         );
     }
 
+    /// Opens the snap chooser for `reference` at `at` (screen points):
+    /// the daemon says its shape, and with it the snap points.
+    pub fn measure_snaps(&mut self, reference: String, kind: ryucad::entity::Target, at: [f32; 2]) {
+        self.view.measure.snaps = Some(crate::core::measure::Snaps {
+            reference: reference.clone(),
+            kind,
+            at,
+            offered: None,
+        });
+        let args = ryucad::proto::MeasureArgs {
+            entities: vec![reference.clone()],
+            rev: self.model_rev(),
+            ..Default::default()
+        };
+        self.send(
+            Request::Measure(args),
+            Route::View(view::Asked::Snaps(reference)),
+        );
+    }
+
     /// Takes down what this window shows (`measure.hide`).
     pub fn measure_hide(&mut self) {
         self.send(Request::MeasureHide {}, Route::Quiet);
@@ -364,6 +384,8 @@ impl Workspace {
 pub(crate) enum Asked {
     /// The Measure tool's picks (`measure`).
     Measure(Vec<serde_json::Value>),
+    /// An entity's shape, for its snap points (35.D).
+    Snaps(String),
     /// A hover preview of these picks (35.D).
     Preview(Vec<serde_json::Value>),
     /// What the Mass properties panel weighs (`mass`).
@@ -435,6 +457,21 @@ impl View {
             }
             (Asked::NormalTo, Ok(a)) => {
                 self.looked = serde_json::from_value(a.result["camera"].clone()).ok();
+            }
+            (Asked::Snaps(reference), a) => {
+                if let Some(s) = self
+                    .measure
+                    .snaps
+                    .as_mut()
+                    .filter(|s| s.reference == reference)
+                {
+                    let shape = a
+                        .as_ref()
+                        .ok()
+                        .and_then(|a| a.result["shape"]["type"].as_str());
+                    s.offered = Some(crate::core::measure::snaps(&reference, s.kind, shape));
+                }
+                fx.redraw();
             }
             (Asked::Preview(picks), a) => {
                 let answer = a.map(|a| a.result).map_err(|e| e.message);

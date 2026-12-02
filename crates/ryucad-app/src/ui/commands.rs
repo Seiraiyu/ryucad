@@ -46,6 +46,7 @@ pub fn state(o: &mut Opened) -> State {
         origin: o.view.origin,
         follow_work: o.ws.follows_work(),
         measuring: o.ws.view.measure.on,
+        points_only: o.ws.view.measure.points_only,
         rotating: o.ws.myself().is_some_and(|m| m.orbit_about.is_some()),
         selector: o.view.selector.is_some() || o.view.others.is_some(),
         sectioned: !o.ws.view.sections.planes.is_empty(),
@@ -479,6 +480,9 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
         "view.compare_swap" => o.ws.swap_compare(),
         "view.compare_only_rev" => o.ws.compare_only(crate::core::compare::Front::Rev),
         "view.compare_only_working" => o.ws.compare_only(crate::core::compare::Front::Working),
+        "measure.points" => {
+            o.ws.view.measure.points_only = !o.ws.view.measure.points_only;
+        }
         "measure.tool" => {
             if o.ws.view.measure.on {
                 o.ws.measure_off();

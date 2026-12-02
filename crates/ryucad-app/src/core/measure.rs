@@ -274,6 +274,56 @@ pub fn command(spec: &Value) -> String {
     out.join(" ")
 }
 
+/// The snap points an entity offers (design 1087), by its kind and its
+/// shape's type as `measure` names it: a circular edge its centre,
+/// middle, ends and quadrants; another edge its middle and ends; a
+/// sphere, cylinder, cone or torus face its centre; else none.
+pub fn snaps(
+    reference: &str,
+    kind: ryucad::entity::Target,
+    shape: Option<&str>,
+) -> Vec<(String, Value)> {
+    use ryucad::entity::{EntityKind, Target};
+    let at = |a: &str| json!({"ref": reference, "at": a});
+    let ends = || {
+        vec![
+            ("Middle".to_owned(), at("mid")),
+            ("Start".to_owned(), at("start")),
+            ("End".to_owned(), at("end")),
+        ]
+    };
+    match (kind, shape) {
+        (Target::Body(EntityKind::Edge), Some("arc" | "circle")) => {
+            let mut out = vec![("Centre".to_owned(), at("centre"))];
+            out.extend(ends());
+            for n in 0..4u8 {
+                out.push((
+                    format!("{}°", u32::from(n) * 90),
+                    json!({"ref": reference, "at": "quadrant", "n": n}),
+                ));
+            }
+            out
+        }
+        (Target::Body(EntityKind::Edge), _) => ends(),
+        (Target::Body(EntityKind::Face), Some("sphere" | "cylinder" | "cone" | "torus")) => {
+            vec![("Centre".to_owned(), at("centre"))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// An entity's snap points offered where it was clicked: asked of the
+/// daemon (its shape), then chosen from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snaps {
+    pub reference: String,
+    pub kind: ryucad::entity::Target,
+    /// Where the chooser opens, in screen points.
+    pub at: [f32; 2],
+    /// `None` until the daemon says the entity's shape.
+    pub offered: Option<Vec<(String, Value)>>,
+}
+
 /// Tools > Measure (design 1087): while on, picks in the viewport
 /// accumulate (up to [`MAX_PICKS`]) and are measured as they change, with
 /// the tool's options, shown to everyone. Results can be kept, and the
@@ -294,6 +344,8 @@ pub struct Tool {
     /// Tools > Points only: picks are vertices and snap points.
     pub points_only: bool,
     pub preview: Preview,
+    /// Alt+click's (or Points only's) snap chooser, open.
+    pub snaps: Option<Snaps>,
 }
 
 impl Tool {
@@ -306,6 +358,7 @@ impl Tool {
         self.answer = None;
         self.error = None;
         self.preview = Preview::default();
+        self.snaps = None;
     }
 
     /// Adds a pick, or takes one picked already away; at most
@@ -962,5 +1015,27 @@ mod tests {
             command(&spec),
             "ryucad measure p/b/1 p/b/2@centre --mode projected --onto screen --frame p/d1 --unit in --precision 3"
         );
+    }
+
+    #[test]
+    fn an_edge_offers_its_snap_points_and_a_face_its_centre() {
+        use ryucad::entity::{EntityKind, Target};
+        let edge = snaps("p/b/1", Target::Body(EntityKind::Edge), Some("arc"));
+        let names: Vec<&str> = edge.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Centre", "Middle", "Start", "End", "0°", "90°", "180°", "270°"
+            ]
+        );
+        assert_eq!(edge[4].1, json!({"ref": "p/b/1", "at": "quadrant", "n": 0}));
+        let line = snaps("p/b/2", Target::Body(EntityKind::Edge), Some("line"));
+        assert_eq!(line.len(), 3);
+        let face = snaps("p/b/3", Target::Body(EntityKind::Face), Some("cylinder"));
+        assert_eq!(
+            face,
+            [("Centre".to_owned(), json!({"ref": "p/b/3", "at": "centre"}))]
+        );
+        assert!(snaps("p/b/4", Target::Body(EntityKind::Face), Some("plane")).is_empty());
     }
 }
