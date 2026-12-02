@@ -1660,7 +1660,7 @@ fn the_impedance_judges_cache_changes_no_verdict() {
 }
 
 /// The RP2040's board (ryueda 8.D), in a golden file of its own and in
-/// release builds only: its 447 replayed writes at one thread and eight
+/// release builds only: its 450 replayed writes at one thread and eight
 /// took 949 s under CI's `ci` profile (cox-worker-2), against about 3 min
 /// for the rest of this file. full.yml's release determinism steps run it
 /// on every CPU level.

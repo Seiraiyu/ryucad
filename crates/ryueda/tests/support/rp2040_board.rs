@@ -6,7 +6,11 @@
 //! `--id` gives). Replayed after `rp2040::script()` and
 //! `rp2040_parts::script()`, the board is four layers on `jlc-4l`, routed
 //! by `board route`, `pair` and `tune`, DRC clean with no waiver, and
-//! exports. Change it by running a round again, not by hand.
+//! exports. Change it by running a round again, not by hand. One
+//! exception, after the round: the last three commands move J3's, J4's
+//! and J5's designators inside the outline, where ryueda 2.C's
+//! `silk_off_board` (#1280) found them crossing it (left, left and right
+//! edges), so the board stays DRC clean with no warning.
 
 #![allow(dead_code)]
 
@@ -5132,6 +5136,10 @@ pub fn script() -> Vec<Vec<String>> {
         ],
         &["board", "place", "pico", "R11", "--ref-hide"],
         &["board", "place", "pico", "R2", "--ref-hide"],
+        // After the round (see above): designators off the edges.
+        &["board", "place", "pico", "J3", "--ref-at", "1.8,0"],
+        &["board", "place", "pico", "J4", "--ref-at", "-1.8,0"],
+        &["board", "place", "pico", "J5", "--ref-at", "1.7,-1.3"],
     ];
     commands
         .iter()
