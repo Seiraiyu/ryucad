@@ -659,6 +659,35 @@ pub fn remove(
         .with("document", &id));
     }
     let own = session.catalogue().manifest.project.clone();
+    // #1210: evidence is part of a compliance declaration; removing the
+    // document would change the item's standing, so it is refused, with
+    // --detach too. `compliance declare` drops it from a declaration.
+    let evidence = crate::compliance::naming(session.catalogue(), &own, &id);
+    if !evidence.is_empty() {
+        let items: Vec<Id> = session
+            .catalogue()
+            .items
+            .iter()
+            .filter(|(_, i)| {
+                i.documents
+                    .iter()
+                    .any(|r| r.is_in(&own) && r.document == id)
+            })
+            .map(|(iid, _)| iid.clone())
+            .collect();
+        return Err(Error::new(
+            Code::DocumentInUse,
+            format!(
+                "document {id} is evidence in {} compliance declaration(s); \
+                 declare them again without it (`ryuplm compliance declare`) first: \
+                 --detach doesn't drop evidence",
+                evidence.len()
+            ),
+        )
+        .with("document", &id)
+        .with("items", &items)
+        .with("evidence_for", &evidence));
+    }
     let naming: Vec<Id> = session
         .catalogue()
         .items
@@ -1329,6 +1358,69 @@ pub(crate) mod tests {
             v["evidence_for"],
             json!([{"item": v["evidence_for"][0]["item"], "number": "A-1", "regulation": "rohs"}])
         );
+    }
+
+    /// #1210: a document a declaration cites as evidence isn't removed,
+    /// with --detach or without: `document_in_use`, naming the citations.
+    #[test]
+    fn evidence_keeps_a_document_from_being_removed() {
+        let (_d, root) = crate::complying::tests::declared();
+        let file = root.join("cert.pdf");
+        std::fs::write(&file, b"%PDF cert").unwrap();
+        let added = ask(
+            &root,
+            Request::DocumentAdd {
+                file: Some(file.display().to_string()),
+                number: Some("CERT-1".into()),
+                next: None,
+                fields: New {
+                    title: Some("RoHS CoC".into()),
+                    doc_type: Some("certificate".into()),
+                    ..Default::default()
+                },
+                storage: None,
+                drive: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let doc = added["document"]["id"].as_str().unwrap().to_owned();
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["A-1".into()],
+                regulation: "rohs".into(),
+                declaration: crate::complying::Declare {
+                    status: "compliant".into(),
+                    evidence: vec![doc.clone()],
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        for detach in [false, true] {
+            let e = ask(
+                &root,
+                Request::DocumentRemove {
+                    document: doc.clone(),
+                    detach,
+                    expected_revision: None,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e.code, Code::DocumentInUse, "detach {detach}: {e:?}");
+            assert_eq!(
+                e.details["evidence_for"][0]["regulation"], "rohs",
+                "{}",
+                e.details
+            );
+            assert_eq!(e.details["evidence_for"][0]["number"], "A-1");
+            assert!(e.message.contains("compliance declare"), "{}", e.message);
+        }
+        // Still there.
+        ask(&root, Request::DocumentShow { document: doc }).unwrap();
     }
 
     pub(crate) fn did(s: &str) -> Id {

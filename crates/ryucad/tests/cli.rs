@@ -218,7 +218,7 @@ fn version_reports_every_component() {
     let r = p.ok(&["version"]);
     assert_eq!(r["ryucad"], env!("CARGO_PKG_VERSION"));
     assert_eq!(r["ryukei"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(r["protocol"], 4);
+    assert_eq!(r["protocol"], 5);
     assert!(r["target"].as_str().unwrap().contains('-'));
     assert!(!r["commit"].as_str().unwrap().is_empty());
 }
@@ -1888,6 +1888,49 @@ fn local_preferences_belong_to_one_project() {
     );
     p.fails(&["config", "set", "ui.tree", "[]"], "invalid_setting", 1);
     p.fails(&["config", "get", "--local", "--user"], "usage", 2);
+}
+
+/// #1275: an agent turns about an edge, a world axis, or clears it. In a
+/// session only: with no daemon there is no camera, as `camera --view`'s
+/// test says.
+#[test]
+fn camera_rotate_about_sets_and_clears() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let edge = p.ok(&["inspect", "p", "b"])["bodies"][0]["edges"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = |args: &[&str]| p.run_in(&p.daemon, "", args);
+    let (code, v) = run(&["camera", "rotate-about", &format!("p/b/{edge}")]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["result"]["orbit_about"]["axis"].is_array(), "{v}");
+    let (code, v) = run(&["camera", "rotate-about", "--axis", "z", "--at", "0,0,5mm"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["result"]["orbit_about"]["axis"],
+        serde_json::json!([0.0, 0.0, 1.0])
+    );
+    assert_eq!(v["result"]["orbit_about"]["point_m"][2], 0.005);
+    let (code, v) = run(&["camera", "rotate-about", "--clear"]);
+    assert_eq!(
+        (code, &v["result"]["orbit_about"]),
+        (0, &Value::Null),
+        "{v}"
+    );
+    let (code, v) = run(&["camera", "rotate-about", "p/b"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &Value::from("invalid_param")),
+        "{v}"
+    );
+    p.fails(&["camera", "rotate-about"], "usage", 2);
+    p.fails(&["camera", "rotate-about", "--axis", "z"], "usage", 2);
 }
 
 #[test]

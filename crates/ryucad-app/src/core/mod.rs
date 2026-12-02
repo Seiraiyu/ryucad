@@ -54,6 +54,7 @@ pub mod section;
 pub mod settings;
 pub mod sheet;
 pub mod sketch;
+pub mod spacemouse;
 pub mod start;
 pub mod step;
 pub mod sweeps;

@@ -642,6 +642,7 @@ pub fn answer_live(
         // Entities that no longer exist drop out of every selection.
         if changed || mutates || switches {
             l.prune(|r| r.resolve(session).is_ok());
+            orbit_follow(l, session);
         }
         l.announce(&before);
         // A window's own write is told before it is answered, as it was
@@ -684,6 +685,33 @@ pub fn answer_live(
         session.trim();
     }
     result
+}
+
+/// Each participant's `orbit_about` that was taken from an entity,
+/// resolved again after a change (#1275): it moves with its entity, and
+/// goes when its entity does, as a selection's entries do.
+fn orbit_follow(l: &mut Live, session: &mut Session) {
+    let held: Vec<(String, String)> = l
+        .participants()
+        .filter_map(|p| {
+            Some((
+                p.id.clone(),
+                p.view.orbit_about.as_ref()?.reference.clone()?,
+            ))
+        })
+        .collect();
+    for (id, r) in held {
+        let now = crate::geometry::orbit_about(session, &r)
+            .ok()
+            .map(|(point_m, axis)| crate::live::OrbitAbout {
+                reference: Some(r.clone()),
+                point_m,
+                axis,
+            });
+        if let Ok(p) = l.get_mut(&id) {
+            p.view.orbit_about = now;
+        }
+    }
 }
 
 /// [`handle_live`] behind a panic boundary. `slot` holds the session

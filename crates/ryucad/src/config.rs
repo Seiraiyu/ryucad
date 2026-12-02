@@ -96,6 +96,9 @@ enum Rule {
     /// A saved tile layout: an object with a whole `format` of at least 1.
     /// The app reads the rest, and keeps a newer format's as its default.
     Layout,
+    /// `{button number: command id}`: numbers 0 to 31 as strings, each a
+    /// [`command_id_ok`] id or `""` to unbind (a SpaceMouse's buttons).
+    Buttons,
 }
 
 struct Key {
@@ -176,7 +179,70 @@ const KEYS: &[Key] = &[
         scope: Scope::User,
         rule: Rule::OneOf(&["animate", "reduce"]),
         default: || json!("animate"),
-        about: "whether the app's camera eases to new views and glides after a drag",
+        about: "whether the app's camera eases to new views and glides after a drag (reduce turns both off)",
+    },
+    Key {
+        name: "ui.orbit",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["free", "turntable"]),
+        default: || json!("free"),
+        about: "how the app's orbit turns: freely about the screen's axes, or as a turntable about ui.orbit_up",
+    },
+    Key {
+        name: "ui.orbit_up",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["z", "y"]),
+        default: || json!("z"),
+        about: "the model axis a turntable orbit turns about",
+    },
+    Key {
+        name: "ui.orbit_pivot",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["centre", "cursor"]),
+        default: || json!("centre"),
+        about: "what an orbit turns about: the centre of what the view shows, or the model under the pointer",
+    },
+    Key {
+        name: "ui.glide",
+        scope: Scope::User,
+        rule: Rule::Bool,
+        default: || json!(true),
+        about: "whether an orbit or pan glides on after a quick drag (ui.motion reduce turns it off too)",
+    },
+    Key {
+        name: "input.spacemouse",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["auto", "off"]),
+        default: || json!("auto"),
+        about: "whether the app reads a 3Dconnexion SpaceMouse: auto (when one is found) or off",
+    },
+    Key {
+        name: "input.spacemouse_speed",
+        scope: Scope::User,
+        rule: Rule::Number(0.1, 10.0),
+        default: || json!(1.0),
+        about: "how fast a SpaceMouse moves the view, 0.1 to 10",
+    },
+    Key {
+        name: "input.spacemouse_dominant",
+        scope: Scope::User,
+        rule: Rule::Bool,
+        default: || json!(false),
+        about: "a SpaceMouse moves along only its most deflected axis at a time",
+    },
+    Key {
+        name: "input.spacemouse_lock",
+        scope: Scope::User,
+        rule: Rule::OneOf(&["none", "rotation", "translation"]),
+        default: || json!("none"),
+        about: "a SpaceMouse's rotation or translation turned off",
+    },
+    Key {
+        name: "input.spacemouse_buttons",
+        scope: Scope::User,
+        rule: Rule::Buttons,
+        default: || json!({}),
+        about: "a SpaceMouse's buttons over their defaults: {button number: command id}, \"\" unbinds",
     },
     Key {
         name: "ui.scale",
@@ -428,6 +494,14 @@ impl Key {
                         })
                 })
             }),
+            Rule::Buttons => v.as_object().is_some_and(|m| {
+                m.iter().all(|(b, id)| {
+                    b.parse::<u8>().is_ok_and(|n| n < 32)
+                        && id
+                            .as_str()
+                            .is_some_and(|s| s.is_empty() || command_id_ok(s))
+                })
+            }),
             Rule::Layout => v.as_object().is_some_and(|m| {
                 m.is_empty()
                     || m.get("format")
@@ -454,6 +528,10 @@ impl Key {
                  (`Mod+Shift+Z`: Mod, Ctrl, Alt and Shift, then one key)"
             ),
             Rule::Layout => "a JSON object with a whole format of at least 1, or {}".to_owned(),
+            Rule::Buttons => {
+                "an object of button numbers (0 to 31) to command ids (`view.fit`), \"\" to unbind"
+                    .to_owned()
+            }
         };
         Err(Error::new(
             Code::InvalidSetting,
@@ -862,6 +940,80 @@ pub(crate) mod tests {
 
     /// #812: following the agents' work is a person's choice, off until
     /// they choose it, the same in every window.
+    #[test]
+    fn rotation_is_free_about_the_centre_by_default() {
+        for (name, default, ok, bad) in [
+            (
+                "ui.orbit",
+                json!("free"),
+                json!("turntable"),
+                json!("tumble"),
+            ),
+            ("ui.orbit_up", json!("z"), json!("y"), json!("x")),
+            (
+                "ui.orbit_pivot",
+                json!("centre"),
+                json!("cursor"),
+                json!("center"),
+            ),
+            ("ui.glide", json!(true), json!(false), json!("yes")),
+        ] {
+            let k = key(name).unwrap();
+            assert_eq!((k.default)(), default, "{name}");
+            assert_eq!(k.scope, Scope::User, "{name}");
+            assert!(k.check(&ok).is_ok(), "{name}");
+            assert_eq!(
+                k.check(&bad).unwrap_err().code,
+                Code::InvalidSetting,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_spacemouse_is_read_when_found_and_its_buttons_map_to_commands() {
+        for (name, default, ok, bad) in [
+            ("input.spacemouse", json!("auto"), json!("off"), json!("on")),
+            ("input.spacemouse_speed", json!(1.0), json!(2.5), json!(20)),
+            (
+                "input.spacemouse_dominant",
+                json!(false),
+                json!(true),
+                json!("yes"),
+            ),
+            (
+                "input.spacemouse_lock",
+                json!("none"),
+                json!("rotation"),
+                json!("both"),
+            ),
+            (
+                "input.spacemouse_buttons",
+                json!({}),
+                json!({"1": "view.fit", "12": ""}),
+                json!({"fit": "view.fit"}),
+            ),
+        ] {
+            let k = key(name).unwrap();
+            assert_eq!((k.default)(), default, "{name}");
+            assert_eq!(k.scope, Scope::User, "{name}");
+            assert!(k.check(&ok).is_ok(), "{name}");
+            assert_eq!(
+                k.check(&bad).unwrap_err().code,
+                Code::InvalidSetting,
+                "{name}"
+            );
+        }
+        let k = key("input.spacemouse_buttons").unwrap();
+        for bad in [
+            json!({"32": "view.fit"}),
+            json!({"1": "not an id!"}),
+            json!({"1": 3}),
+        ] {
+            assert!(k.check(&bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn following_the_agents_work_is_off_by_default() {
         let k = key("view.follow_work").unwrap();

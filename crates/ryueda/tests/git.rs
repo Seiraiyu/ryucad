@@ -87,6 +87,50 @@ fn outside_a_repository_a_revision_is_refused() {
     assert_eq!((code, &v["error"]["code"]), (1, &json!("not_a_git_repo")));
 }
 
+/// A daemon kept across its repository deleted and made again at the same
+/// path is replaced, not left answering for the old one (#1288).
+#[cfg(unix)]
+#[test]
+fn a_daemon_across_a_repository_made_again_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    // A repository holding a project at `top/proj`, committed.
+    let make = |top: &Path| -> PathBuf {
+        let proj = top.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        git(top, &["init", "-q"]);
+        assert_eq!(ryueda(&proj, &run, false, &["init"]).0, 0);
+        assert_eq!(
+            ryueda(
+                &proj,
+                &run,
+                false,
+                &["block", "create", "Top", "--id", "top"]
+            )
+            .0,
+            0
+        );
+        git(top, &["add", "."]);
+        git(top, &["commit", "-q", "-m", "one"]);
+        proj
+    };
+    let top = dir.path().join("repo");
+    let proj = make(&top);
+    let (_, v) = ryueda(&proj, &run, true, &["merge", "status"]);
+    assert_eq!(v["error"]["code"], "not_merging", "{v}");
+    let pid = ryueda(&proj, &run, true, &["daemon", "status"]).1["result"]["pid"].clone();
+    // The same path, a new repository: made beside it, then swapped in, so
+    // the watcher never sees the project gone.
+    make(&dir.path().join("next"));
+    std::fs::remove_dir_all(&top).unwrap();
+    std::fs::rename(dir.path().join("next"), &top).unwrap();
+    let (_, v) = ryueda(&proj, &run, true, &["merge", "status"]);
+    assert_eq!(v["error"]["code"], "not_merging", "{v}");
+    let (_, s) = ryueda(&proj, &run, true, &["daemon", "status"]);
+    assert_ne!(s["result"]["pid"], pid, "a new daemon: {s}");
+    ryueda(&proj, &run, true, &["daemon", "stop"]);
+}
+
 #[test]
 fn init_in_a_repository_sets_the_clone_up_and_install_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();

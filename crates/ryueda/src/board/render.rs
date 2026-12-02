@@ -281,7 +281,15 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             Error::new(Code::NotFound, format!("no placed pad is on net {n}")).with("net", n),
         );
     }
-    let holes: Vec<Shape> = s.holes.iter().map(|h| hole_shape(&h.shape)).collect();
+    // A side view draws only the holes that reach its side: a blind via's
+    // hole isn't seen from the side it never reaches (#1283).
+    let side = if ask.bottom { s.n() - 1 } else { 0 };
+    let holes: Vec<Shape> = s
+        .holes
+        .iter()
+        .filter(|h| h.span.0 <= side && side <= h.span.1)
+        .map(|h| hole_shape(&h.shape))
+        .collect();
     let outline = outline_drawn(s);
     // The net's pads' copper, per copper layer.
     let n = s.n();
@@ -501,6 +509,48 @@ mod tests {
         assert_eq!(e.code, Code::InvalidParam);
         assert!(e.message.contains("copper.in2"), "{}", e.message);
         assert_eq!(layers(2), LAYERS.map(str::to_owned).to_vec());
+    }
+
+    #[test]
+    fn a_side_view_draws_only_the_holes_that_reach_it() {
+        use crate::board::testing::{MM, UM, board};
+        // A through via and a blind one, top to in1 (#1283).
+        let mut s = board(10 * MM, 5 * MM);
+        s.layers(4)
+            .via("v1", "a", (3 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .blind("v2", "a", (7 * MM, 2 * MM), 300 * UM, 600 * UM, (0, 1));
+        let drawn = |bottom: bool| {
+            let layers = vec!["drill".to_owned()];
+            let (_, _, svg) = render(
+                "b",
+                &s,
+                &Ask {
+                    layers: &layers,
+                    bottom,
+                    net: None,
+                    window: None,
+                    size: 200,
+                    svg: true,
+                    ratsnest: &[],
+                    findings: &[],
+                },
+            )
+            .unwrap();
+            let svg = String::from_utf8(svg).unwrap();
+            let group = svg
+                .split("<g data-layer=\"drill\"")
+                .nth(1)
+                .expect("a drill group");
+            group[..group.find("</g>").unwrap()]
+                .matches("<path")
+                .count()
+        };
+        assert_eq!(drawn(false), 2, "seen from the top: both holes");
+        assert_eq!(
+            drawn(true),
+            1,
+            "seen from the bottom: the through via's alone"
+        );
     }
 
     #[test]

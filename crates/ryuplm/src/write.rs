@@ -243,8 +243,10 @@ mod tests {
             .collect();
         commit(&mut session, "bulk", Writes(writes)).unwrap();
         assert_eq!(session.catalogue().items.len(), 300);
+        // Its own files only: other tests write on other threads of this
+        // process, and their syncs may still be queued (#1270).
         assert_eq!(
-            ryu_doc::source::pending_syncs(),
+            ryu_doc::source::pending_syncs_under(&root),
             0,
             "every file synced before the answer"
         );

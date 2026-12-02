@@ -1213,6 +1213,80 @@ pub fn designators(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
         .collect()
 }
 
+/// Board text and drawings, and designators, that cross the outline or
+/// lie outside it (#1280, a warning): a fabricator crops them, or refuses
+/// the file. A footprint's own silk art is left alone: an edge part's
+/// overhangs the edge on purpose.
+pub fn silk_edges(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
+    let opts = BodyOptions::default();
+    let edge = Body::of_shape(&s.edges, &opts);
+    let inside = Body::of_shape(&s.outline, &opts);
+    if edge.is_empty() {
+        return Vec::new();
+    }
+    // Each owner's silk on each layer.
+    let mut items: BTreeMap<(String, String), Vec<&Shape>> = BTreeMap::new();
+    for layer in ["silk.top", "silk.bottom"] {
+        for (owner, sh) in s.layers.get(layer).into_iter().flatten() {
+            if owner.contains(":drawing/") {
+                items
+                    .entry((owner.clone(), layer.to_owned()))
+                    .or_default()
+                    .push(sh);
+            }
+        }
+    }
+    for d in &s.designators {
+        items
+            .entry((d.owner.clone(), d.layer.clone()))
+            .or_default()
+            .push(&d.shape);
+    }
+    let items: Vec<_> = items.into_iter().collect();
+    items
+        .into_par_iter()
+        .filter(|((owner, _), _)| scope.reference(owner))
+        .filter_map(|((owner, layer), shapes)| {
+            scope.judging();
+            let (mut across, mut outside) = (Verdict::No, false);
+            for sh in shapes {
+                let b = Body::of_shape(sh, &opts);
+                match measure::touches(&b, &edge) {
+                    Verdict::Yes => across = Verdict::Yes,
+                    Verdict::Uncertain if across == Verdict::No => across = Verdict::Uncertain,
+                    Verdict::Uncertain => {}
+                    Verdict::No => {
+                        if !b
+                            .solids
+                            .first()
+                            .is_some_and(|x| measure::contains(&inside, x.probe()).is_yes())
+                        {
+                            outside = true;
+                        }
+                    }
+                }
+            }
+            if across == Verdict::No && !outside {
+                return None;
+            }
+            let wholly = across == Verdict::No;
+            Some(finding(
+                Code::SilkOffBoard,
+                Severity::Warning,
+                board,
+                vec![owner.clone()],
+                format!(
+                    "{owner}'s silk on {layer} {} the outline of {}",
+                    if wholly { "lies outside" } else { "crosses" },
+                    s.name
+                ),
+                json!({"layer": layer, "outside": wholly,
+                       "uncertain": across == Verdict::Uncertain}),
+            ))
+        })
+        .collect()
+}
+
 /// A board checked: its shapes, its copper connected and compared, its
 /// findings sorted, and whether a placement's pads were left out.
 pub struct BoardCheck {
@@ -1245,6 +1319,7 @@ const SCOPED: &[Code] = &[
     Code::DrcCourtyardOverlap,
     Code::DrcKeepout,
     Code::SilkRefOverlap,
+    Code::SilkOffBoard,
 ];
 
 impl BoardCheck {
@@ -1488,7 +1563,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 20] = [
+const RULES: [Rule; 21] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -1502,6 +1577,7 @@ const RULES: [Rule; 20] = [
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.shapes, c.board, c.rules, c.scope),
     |c| designators(c.shapes, c.board, c.scope),
+    |c| silk_edges(c.shapes, c.board, c.scope),
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::pour::findings(c.shapes, c.board),
@@ -2053,6 +2129,41 @@ mod tests {
             "silk.top",
         );
         assert!(designators(&s, "b", crate::board::drc::Scope::All).is_empty());
+    }
+
+    #[test]
+    fn silk_across_or_past_the_outline_is_a_warning() {
+        // #1280: a 20 by 10 mm board; R1 inside, R2 across the right edge,
+        // R3 wholly outside it.
+        let mut s = board(20 * MM, 10 * MM);
+        s.designator("R1", (5 * MM, 5 * MM), "silk.top")
+            .designator("R2", (19 * MM + 500 * UM, 5 * MM), "silk.top")
+            .designator("R3", (25 * MM, 5 * MM), "silk.bottom");
+        let f = silk_edges(&s, "b", crate::board::drc::Scope::All);
+        let got: Vec<(&str, bool)> = f
+            .iter()
+            .map(|x| (x.refs[0].as_str(), x.details["outside"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(got, [("b:R2", false), ("b:R3", true)], "{f:?}");
+        assert!(
+            f.iter()
+                .all(|x| x.code == Code::SilkOffBoard && x.severity == Severity::Warning)
+        );
+        assert_eq!(f[1].details["layer"], "silk.bottom");
+    }
+
+    #[test]
+    fn a_drawing_past_the_outline_is_a_warning_and_footprint_art_is_not() {
+        let mut s = board(20 * MM, 10 * MM);
+        let text =
+            crate::board::text::centred("EDGE", [19 * MM, 9 * MM], 0, [MM, MM], 150 * UM).unwrap();
+        let silk = s.layers.entry("silk.top".into()).or_default();
+        silk.push(("b:drawing/t1".into(), text.clone()));
+        // A part's own art across the edge: an edge connector's, on purpose.
+        silk.push(("b:J1".into(), text));
+        let f = silk_edges(&s, "b", crate::board::drc::Scope::All);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].refs, ["b:drawing/t1"]);
     }
 
     #[test]

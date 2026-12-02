@@ -417,6 +417,7 @@ class Code(str, Enum):
     ROUTE_NET_MISMATCH = "route_net_mismatch"
     ROUTE_CROSSES = "route_crosses"
     BOARD_LAYER_EMPTY = "board_layer_empty"
+    SILK_OFF_BOARD = "silk_off_board"
     PAIR_CROSSED = "pair_crossed"
     PAIR_NOT_FOUND = "pair_not_found"
     TUNE_NO_ROOM = "tune_no_room"
@@ -902,6 +903,7 @@ EXIT: dict[Code, int] = {
     Code.ROUTE_NET_MISMATCH: 1,
     Code.ROUTE_CROSSES: 1,
     Code.BOARD_LAYER_EMPTY: 1,
+    Code.SILK_OFF_BOARD: 1,
     Code.PAIR_CROSSED: 1,
     Code.PAIR_NOT_FOUND: 1,
     Code.TUNE_NO_ROOM: 1,

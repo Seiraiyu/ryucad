@@ -139,6 +139,14 @@ impl Stamps {
         let mut listed = std::collections::HashSet::with_capacity(files.len());
         let mut untrusted = Vec::new();
         for (path, meta) in files {
+            // A write's temporary is renamed away or removed as its write
+            // ends: never a file of the project's (#1279).
+            if path
+                .file_name()
+                .is_some_and(|n| ryu_doc::source::is_temporary(&n.to_string_lossy()))
+            {
+                continue;
+            }
             if !listed.insert(path.clone()) {
                 continue;
             }
@@ -648,6 +656,30 @@ mod tests {
         );
         assert_eq!(s.bytes(&root.join("a")), Some(&b"3"[..]));
         assert_eq!(s.paths_from(root).count(), 1);
+    }
+
+    /// #1279: a write's temporary, listed in the middle of the write and
+    /// renamed away before it is read, is never read or tracked.
+    #[test]
+    fn a_writes_temporary_is_never_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a.json"), "1").unwrap();
+        let tmp = root.join(ryu_doc::source::temporary_name("b.json"));
+        fs::write(&tmp, "2").unwrap();
+        // Listed with the temporary there, then the write ends.
+        let files = listed(root);
+        fs::rename(&tmp, root.join("b.json")).unwrap();
+        let mut s = Stamps::default();
+        assert_eq!(
+            s.scan(root, files).unwrap(),
+            [("a.json".to_owned(), "created")]
+        );
+        assert_eq!(
+            s.scan(root, listed(root)).unwrap(),
+            [("b.json".to_owned(), "created")]
+        );
+        assert_eq!(s.paths_from(root).count(), 2);
     }
 
     /// `path`'s modification time set to `t`.

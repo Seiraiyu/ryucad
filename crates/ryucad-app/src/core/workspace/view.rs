@@ -88,6 +88,7 @@ impl Workspace {
             fit: Vec::new(),
             normal_to: None,
             part: None,
+            orbit_about: None,
         };
         self.send(share, Route::Quiet);
         let req = Request::ViewSave {
@@ -114,6 +115,35 @@ impl Workspace {
             fit: Vec::new(),
             normal_to: None,
             part: Some(part),
+            orbit_about: None,
+        };
+        self.send(req, Route::Quiet);
+    }
+
+    /// The rotation centre or axis this window turns about (#1275): that
+    /// of whom it follows, else its own participant's.
+    pub fn orbit_about(&self) -> Option<&ryucad::live::OrbitAbout> {
+        let followed = self
+            .session
+            .following
+            .as_deref()
+            .and_then(|f| self.session.people.get(f));
+        followed
+            .or_else(|| self.myself())
+            .and_then(|p| p.orbit_about.as_ref())
+    }
+
+    /// Sets this window's rotation centre or axis (`camera.set`'s
+    /// `orbit_about`), or with `None` clears it: the daemon resolves it,
+    /// and it comes back as this window's participant's.
+    pub fn rotate_about(&mut self, about: Option<ryucad::proto::OrbitArg>) {
+        let req = Request::CameraSet {
+            camera: None,
+            view: None,
+            fit: Vec::new(),
+            normal_to: None,
+            part: None,
+            orbit_about: Some(about),
         };
         self.send(req, Route::Quiet);
     }
@@ -127,6 +157,7 @@ impl Workspace {
             fit: Vec::new(),
             normal_to: Some(face.to_owned()),
             part: None,
+            orbit_about: None,
         };
         self.send(req, Route::View(view::Asked::NormalTo));
     }

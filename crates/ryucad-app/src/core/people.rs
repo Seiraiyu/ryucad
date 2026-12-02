@@ -31,6 +31,8 @@ pub struct CadView {
     pub mode: ryucad::live::Mode,
     /// Whom their window follows (#812), as the session holds it.
     pub following: Option<String>,
+    /// What their orbits turn about, if they chose (#1275).
+    pub orbit_about: Option<ryucad::live::OrbitAbout>,
 }
 
 impl ryu_app::people::View for CadView {
@@ -45,6 +47,7 @@ impl ryu_app::people::View for CadView {
             explode: crate::core::explode::Shown::from_json(&v["explode"]),
             motion: crate::core::motion::Shown::from_json(&v["motion"]),
             following: v["following"].as_str().map(str::to_owned),
+            orbit_about: serde_json::from_value(v["orbit_about"].clone()).unwrap_or(None),
         }
     }
     fn followable(&self) -> bool {
@@ -62,6 +65,23 @@ mod tests {
     use super::*;
     use ryucad::live::Style;
     use serde_json::json;
+
+    #[test]
+    fn a_person_turns_about_what_they_chose() {
+        let v = json!({"id": "p-1", "kind": "human", "name": "Dana",
+            "orbit_about": {"ref": "p/c/ab", "point_m": [0.01, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}});
+        let p = Person::from_json(&v).unwrap();
+        let a = p.orbit_about.clone().unwrap();
+        assert_eq!(
+            (a.reference.as_deref(), a.axis),
+            (Some("p/c/ab"), Some([0.0, 0.0, 1.0]))
+        );
+        let none = Person::from_json(
+            &json!({"id": "p-2", "kind": "agent", "name": "agent", "orbit_about": null}),
+        )
+        .unwrap();
+        assert_eq!(none.orbit_about, None);
+    }
 
     #[test]
     fn a_person_shows_a_motion() {

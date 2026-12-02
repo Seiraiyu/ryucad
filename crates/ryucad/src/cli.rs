@@ -566,7 +566,10 @@ enum Command {
     },
     /// Show a participant's camera (the one human's, unless --of names
     /// another), or set this agent's with --eye, --target and --up.
+    #[command(args_conflicts_with_subcommands = true)]
     Camera {
+        #[command(subcommand)]
+        about: Option<CameraCmd>,
         #[arg(long = "of", value_name = "PARTICIPANT", conflicts_with_all = ["eye", "view", "fit", "normal_to"])]
         of: Option<String>,
         /// Look from a standard view (front, back, left, right, top, bottom, an edge or corner
@@ -1013,6 +1016,27 @@ enum Command {
     Errors {
         /// One code, such as not_found.
         code: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CameraCmd {
+    /// Turn this agent's view about an entity (an edge's line, a circle's
+    /// or a face of revolution's axis, a vertex, a planar face's middle, a
+    /// datum axis or point), about a world axis through a point, or (--clear)
+    /// as the user's preferences say.
+    RotateAbout {
+        #[arg(value_name = "REF", required_unless_present_any = ["axis", "clear"], conflicts_with_all = ["axis", "clear"])]
+        entity: Option<String>,
+        /// A world axis, x, y or z, through --at.
+        #[arg(long, value_parser = ["x", "y", "z"], requires = "at", conflicts_with = "clear")]
+        axis: Option<String>,
+        /// The point the axis goes through, three quantities: 0,0,10mm.
+        #[arg(long, value_name = "X,Y,Z", value_parser = triple, allow_hyphen_values = true, requires = "axis")]
+        at: Option<[String; 3]>,
+        /// Turn as the preferences say again.
+        #[arg(long)]
+        clear: bool,
     },
 }
 
@@ -5955,6 +5979,36 @@ fn request(cmd: &Command) -> Option<Request> {
             participant: of.clone(),
         },
         Command::Camera {
+            about:
+                Some(CameraCmd::RotateAbout {
+                    entity,
+                    axis,
+                    at,
+                    clear,
+                }),
+            ..
+        } => Request::CameraSet {
+            camera: None,
+            view: None,
+            fit: Vec::new(),
+            normal_to: None,
+            part: None,
+            orbit_about: Some(match (entity, axis, at) {
+                _ if *clear => None,
+                (Some(r), _, _) => Some(ryucad::proto::OrbitArg::Entity(r.clone())),
+                (None, Some(a), Some(at)) => Some(ryucad::proto::OrbitArg::Free {
+                    at: at.clone().map(Value::from),
+                    axis: Some(match a.as_str() {
+                        "x" => [1.0, 0.0, 0.0],
+                        "y" => [0.0, 1.0, 0.0],
+                        _ => [0.0, 0.0, 1.0],
+                    }),
+                }),
+                _ => unreachable!("clap requires one"),
+            }),
+        },
+        Command::Camera {
+            about: None,
             of,
             view,
             normal_to,
@@ -5972,6 +6026,7 @@ fn request(cmd: &Command) -> Option<Request> {
                 fit: fit.clone(),
                 normal_to: normal_to.clone(),
                 part: part.clone(),
+                orbit_about: None,
             },
             Some(camera) => Request::CameraSet {
                 view: None,
@@ -5979,6 +6034,7 @@ fn request(cmd: &Command) -> Option<Request> {
                 camera: Some(camera),
                 normal_to: None,
                 part: None,
+                orbit_about: None,
             },
             None => Request::CameraGet {
                 participant: of.clone(),

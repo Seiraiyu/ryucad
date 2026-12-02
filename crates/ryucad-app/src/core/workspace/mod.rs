@@ -887,6 +887,7 @@ impl Workspace {
                 fit: Vec::new(),
                 normal_to: None,
                 part: None,
+                orbit_about: None,
             };
             self.send(req, Route::Quiet);
         }

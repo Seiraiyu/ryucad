@@ -994,8 +994,9 @@ pub(crate) fn camera_get(live: Option<&mut Live>, participant: Option<String>) -
         None => None,
     };
     Ok(match target {
-        Some(p) => json!({"participant": p.id, "camera": p.view.camera}),
-        None => json!({"participant": null, "camera": null}),
+        Some(p) => json!({"participant": p.id, "camera": p.view.camera,
+                          "orbit_about": p.view.orbit_about}),
+        None => json!({"participant": null, "camera": null, "orbit_about": null}),
     })
 }
 
@@ -1010,53 +1011,110 @@ pub(crate) fn camera_set(
     fit: Vec<String>,
     normal_to: Option<String>,
     part: Option<String>,
+    orbit_about: Option<Option<crate::proto::OrbitArg>>,
 ) -> Result<Value> {
+    // A rotation centre or axis (#1275), resolved before anything
+    // changes: a refusal changes nothing.
+    let unit = session.project().manifest.default_unit;
+    let about = match orbit_about {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(crate::proto::OrbitArg::Entity(r))) => {
+            let (point_m, axis) = crate::geometry::orbit_about(session, &r)?;
+            Some(Some(live::OrbitAbout {
+                reference: Some(r),
+                point_m,
+                axis,
+            }))
+        }
+        Some(Some(crate::proto::OrbitArg::Free { at, axis })) => {
+            let mut point_m = [0.0; 3];
+            for (i, q) in at.iter().enumerate() {
+                point_m[i] = crate::units::Quantity::from_json(q, unit)
+                    .map_err(|e| e.with("pointer", format!("/orbit_about/at/{i}")))?
+                    .meters();
+            }
+            let axis = match axis {
+                None => None,
+                Some(d) => {
+                    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    if !(n.is_finite() && n > 0.0) {
+                        return Err(Error::new(
+                            Code::InvalidParam,
+                            "orbit_about's axis must be a direction, not zero",
+                        )
+                        .with("axis", d));
+                    }
+                    Some(d.map(|x| x / n))
+                }
+            };
+            Some(Some(live::OrbitAbout {
+                reference: None,
+                point_m,
+                axis,
+            }))
+        }
+    };
+    // Alone, it leaves the camera where it is.
+    let alone = about.is_some()
+        && camera.is_none()
+        && view.is_none()
+        && fit.is_empty()
+        && normal_to.is_none();
     let live = live.ok_or_else(|| live::no_live_session("camera.set"))?;
     let id = live.caller(me);
     // A named view restores the planes and the explode it saved,
     // as well as its camera.
-    let mut restore = None;
-    let camera: Camera = match camera {
-        Some(_) if view.is_some() || !fit.is_empty() || normal_to.is_some() => {
-            return Err(Error::new(
-                Code::Usage,
-                "give a camera, or a view and/or entities to fit, not both",
-            ));
-        }
-        Some(c) => c.resolve(session.project().manifest.default_unit)?,
-        None if view.is_some() && normal_to.is_some() => {
-            return Err(Error::new(
-                Code::Usage,
-                "give a view or a face to look normal to, not both",
-            ));
-        }
-        None => {
-            let me = live.get(&id)?;
-            let (current, focus) = (me.view.camera.clone(), me.view.focus.clone());
-            if let Some(v) = view.as_deref().filter(|v| StandardView::named(v).is_none()) {
-                let at = crate::views::part_for(session, part.as_deref(), focus.as_ref())?;
-                restore = Some(crate::views::named_saved(session, at.as_ref(), v)?);
+    if !alone {
+        let mut restore = None;
+        let camera: Camera = match camera {
+            Some(_) if view.is_some() || !fit.is_empty() || normal_to.is_some() => {
+                return Err(Error::new(
+                    Code::Usage,
+                    "give a camera, or a view and/or entities to fit, not both",
+                ));
             }
-            framed(
-                session,
-                current.as_ref(),
-                Look {
-                    view: view.as_deref(),
-                    normal_to: normal_to.as_deref(),
-                    part: part.as_deref(),
-                    focus: focus.as_ref(),
-                },
-                &fit,
-            )?
+            Some(c) => c.resolve(session.project().manifest.default_unit)?,
+            None if view.is_some() && normal_to.is_some() => {
+                return Err(Error::new(
+                    Code::Usage,
+                    "give a view or a face to look normal to, not both",
+                ));
+            }
+            None => {
+                let me = live.get(&id)?;
+                let (current, focus) = (me.view.camera.clone(), me.view.focus.clone());
+                if let Some(v) = view.as_deref().filter(|v| StandardView::named(v).is_none()) {
+                    let at = crate::views::part_for(session, part.as_deref(), focus.as_ref())?;
+                    restore = Some(crate::views::named_saved(session, at.as_ref(), v)?);
+                }
+                framed(
+                    session,
+                    current.as_ref(),
+                    Look {
+                        view: view.as_deref(),
+                        normal_to: normal_to.as_deref(),
+                        part: part.as_deref(),
+                        focus: focus.as_ref(),
+                    },
+                    &fit,
+                )?
+            }
+        };
+        live.get_mut(&id)?.view.camera = Some(camera.clone());
+        if let Some(saved) = restore {
+            live.set_sections(&id, saved.sections)?;
+            live.set_explode(&id, saved.explode)?;
         }
-    };
-    live.get_mut(&id)?.view.camera = Some(camera.clone());
-    if let Some(saved) = restore {
-        live.set_sections(&id, saved.sections)?;
-        live.set_explode(&id, saved.explode)?;
+    }
+    if let Some(a) = about {
+        live.get_mut(&id)?.view.orbit_about = a;
     }
     let v = &live.get(&id)?.view;
-    Ok(json!({"participant": id, "camera": camera, "sections": v.sections, "explode": v.explode}))
+    Ok(
+        json!({"participant": id, "camera": v.camera, "sections": v.sections,
+              "explode": v.explode, "orbit_about": v.orbit_about}),
+    )
 }
 
 /// `view.save`.
