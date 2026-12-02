@@ -1579,6 +1579,7 @@ fn every_protocol_method_has_a_command() {
         ("assembly.sweep", &["assembly", "sweep"]),
         ("interference", &["interference"]),
         ("measure", &["measure"]),
+        ("measure.hide", &["measure", "hide"]),
         ("hole.derive", &["hole", "derive"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
@@ -10887,4 +10888,59 @@ fn errors_lists_every_code_and_its_keys() {
     );
     let e = p.fails(&["errors", "nope"], "invalid_param", 1);
     assert_eq!(e["details"]["param"], "code");
+}
+
+/// 35.D: picks, modes and options from the CLI; a spec run again; shown
+/// and hidden in a session.
+#[test]
+fn measure_modes_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let r = p.ok(&["measure", "@0,0,0", "@3,4,12"]);
+    assert_eq!(
+        (r["rule"].as_str(), &r["distance"]["value"]),
+        (Some("points"), &Value::from("13 mm"))
+    );
+    assert_eq!(r["components"]["dz"]["value"], "12 mm");
+    let r = p.ok(&[
+        "measure",
+        "@0,0,0",
+        "@3,4,12",
+        "--mode",
+        "projected",
+        "--onto",
+        "z",
+        "--in-plane",
+    ]);
+    assert_eq!(r["distance"]["value"], "5 mm");
+    let r = p.ok(&[
+        "measure",
+        "p/b",
+        "@20,0,0",
+        "--mode",
+        "max",
+        "--precision",
+        "2",
+    ]);
+    let spec = r["spec"].clone();
+    let file = p.direct.join("spec.json");
+    fs::write(&file, spec.to_string()).unwrap();
+    let again = p.ok(&["measure", "--spec", file.to_str().unwrap()]);
+    assert_eq!(again["distance"], r["distance"]);
+    p.fails(
+        &["measure", "@0,0,0", "@1,1,1", "--mode", "widest"],
+        "usage",
+        2,
+    );
+    p.fails(&["measure", "p/b", "--mode", "along"], "invalid_param", 1);
+    // Shown, then hidden: a session's.
+    let (code, v) = p.run_in(&p.daemon, "", &["measure", "@0,0,0", "@3,4,12", "--show"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(&p.daemon, "", &["measure", "hide"]);
+    assert_eq!(code, 0, "{v}");
 }

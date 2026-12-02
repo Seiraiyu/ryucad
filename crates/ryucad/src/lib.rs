@@ -47,6 +47,7 @@ impl ryu_session::Product for Cad {
         into.insert("mode".into(), json!(view.mode));
         into.insert("following".into(), json!(view.following));
         into.insert("orbit_about".into(), json!(view.orbit_about));
+        into.insert("measure".into(), json!(view.measure));
     }
 
     /// Whoever leaves, a window following them stops (#812).

@@ -871,6 +871,8 @@ impl Workspace {
             return;
         }
         self.follow_views();
+        // What others show in Measure (35.D).
+        self.others_measured();
         // Play moves the model on every frame.
         if self.assembly.motions.playing() {
             self.sync_moved();
@@ -1625,8 +1627,30 @@ impl Workspace {
         {
             self.weigh(&of);
         }
-        if self.view.measure.picks.iter().any(|p| reads(p)) {
-            self.measure_again();
+        // A pick's reference, or a meeting point's two (35.D).
+        let named = |p: &serde_json::Value| -> Vec<String> {
+            match p["intersection"].as_array() {
+                Some(m) => m
+                    .iter()
+                    .filter_map(|r| r.as_str().map(str::to_owned))
+                    .collect(),
+                None => p
+                    .as_str()
+                    .or_else(|| p["ref"].as_str())
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+            }
+        };
+        if self
+            .view
+            .measure
+            .picks
+            .iter()
+            .flat_map(named)
+            .any(|r| reads(&r))
+        {
+            self.measure_now();
         }
         // A form nobody is typing in follows the files.
         if let Some(f) = &self.forms.form

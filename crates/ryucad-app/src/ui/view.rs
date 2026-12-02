@@ -1646,6 +1646,28 @@ impl View {
         {
             self.hover = o.hits.get(i).cloned();
         }
+        // Measure's hover preview (35.D, design 1087): the picks and the
+        // body entity under a resting pointer, closed forms only.
+        if ws.view.measure.on {
+            let still = !ui.input(|i| i.pointer.any_down());
+            let hovered = self
+                .hover
+                .as_ref()
+                .filter(|h| still && h.rev.is_none())
+                .filter(|h| matches!(h.kind, ryucad::entity::Target::Body(_)))
+                .map(|h| serde_json::json!(h.entity));
+            let waiting = hovered.is_some();
+            let picks = ws.view.measure.picks.clone();
+            if let Some(ask) = ws.view.measure.preview.hover(&picks, hovered, self.now) {
+                ws.measure_preview(ask);
+            }
+            if waiting {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        crate::core::measure::PREVIEW_REST,
+                    ));
+            }
+        }
         // Navigation.
         let (buttons, modifiers, wheel, fingers, pinch) = ui.input(|i| {
             let b = Buttons {
@@ -1975,8 +1997,22 @@ impl View {
                 None => self.unchoose(ws),
             }
         } else if clicked && !ghost && measuring {
-            let entity = self.hover.as_ref().expect("a pick").entity.clone();
-            ws.measure_pick(&entity);
+            // Alt+click, or any click on a face or edge under Points only,
+            // offers the entity's snap points (35.D); else it is the pick.
+            let h = self.hover.clone().expect("a pick");
+            let alt = ui.input(|i| i.modifiers.alt);
+            let vertex = matches!(
+                h.kind,
+                ryucad::entity::Target::Body(ryucad::entity::EntityKind::Vertex)
+            );
+            if (alt || ws.view.measure.points_only) && !vertex {
+                let at = response
+                    .interact_pointer_pos()
+                    .map_or([rect.center().x, rect.center().y], |p| [p.x, p.y]);
+                ws.measure_snaps(h.entity, h.kind, at);
+            } else {
+                ws.measure_pick(serde_json::json!(h.entity));
+            }
         } else if clicked && !ghost {
             let add = modifiers.shift || modifiers.ctrl;
             // Picking something else, or nothing, leaves the tree's choice.
@@ -2176,42 +2212,113 @@ impl View {
         }
         // The Measure tool's dimension, a clearance shown, a centre of
         // mass: lines and marks over the model.
-        let mut lines: Vec<([f64; 3], [f64; 3], Option<String>)> = Vec::new();
+        let mut lines: Vec<DimLine> = Vec::new();
         self.dimension_labels.clear();
-        if let Some(r) = ws
-            .view
-            .measure
-            .reading
-            .as_ref()
-            .filter(|_| ws.view.measure.on)
-            && let Some((a, b)) = r.line
-        {
-            lines.push((a, b, r.label.clone()));
-            // Two holes: their centres' line too (#1053).
-            if let Some((a, b)) = r.centre_line {
-                lines.push((a, b, r.centre_label.clone()));
+        let reading_lines =
+            |r: &crate::core::measure::Reading, colour: egui::Color32, lines: &mut Vec<DimLine>| {
+                if let Some((a, b)) = r.line {
+                    lines.push((a, b, r.label.clone(), colour));
+                }
+                // Two holes: their centres' line too (#1053).
+                if let Some((a, b)) = r.centre_line {
+                    lines.push((a, b, r.centre_label.clone(), colour));
+                }
+                // A chain: a line a segment (35.D).
+                for (a, b, text) in &r.segments {
+                    lines.push((*a, *b, Some(text.clone()), colour));
+                }
+            };
+        if ws.view.measure.on {
+            if let Some(r) = &ws.view.measure.reading {
+                reading_lines(r, accent, &mut lines);
+            }
+            // Every kept result (35.D).
+            for k in ws.view.measure.kept_drawn() {
+                reading_lines(&k.reading, accent, &mut lines);
+            }
+            // The next result as it would be, greyed (35.D).
+            if let Some((_, Ok(r))) = &ws.view.measure.preview.shown {
+                let grey = style::color32(style::HOVER).gamma_multiply(0.5);
+                reading_lines(r, grey, &mut lines);
             }
         }
         if let Some(c) = &ws.assembly.clearance
             && let Some(g) = c.shown.and_then(|k| c.gaps.get(k))
         {
-            lines.push((g.points[0], g.points[1], Some(g.distance.clone())));
+            lines.push((g.points[0], g.points[1], Some(g.distance.clone()), accent));
         }
-        for (a, b, label) in lines {
+        // Others' shown measurements, in their colours (35.D).
+        for (id, (_, r)) in &ws.view.shown {
+            if let Some(r) = r {
+                reading_lines(r, style::color32(style::participant(id)), &mut lines);
+            }
+        }
+        // Each line's label placed with all the others at once, along
+        // its line first (#1252, design 1087).
+        let mut drawn = Vec::new();
+        for (a, b, label, colour) in lines {
             let (Some(sa), Some(sb)) = (to_screen(a), to_screen(b)) else {
                 continue;
             };
-            painter.line_segment([sa, sb], egui::Stroke::new(2.0, accent));
-            painter.circle_filled(sa, 3.5, accent);
-            painter.circle_filled(sb, 3.5, accent);
+            painter.line_segment([sa, sb], egui::Stroke::new(2.0, colour));
+            painter.circle_filled(sa, 3.5, colour);
+            painter.circle_filled(sb, 3.5, colour);
             if let Some(text) = label {
                 let galley =
-                    painter.layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), accent);
-                let placed: Vec<egui::Rect> =
-                    self.dimension_labels.iter().map(|(_, r)| *r).collect();
-                let at = place_label(sa + (sb - sa) * 0.5, galley.size(), &placed);
-                painter.galley(at.min, galley, accent);
-                self.dimension_labels.push((text, at));
+                    painter.layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), colour);
+                drawn.push((sa, sb, text, galley, colour));
+            }
+        }
+        let wanted: Vec<crate::core::measure::Label> = drawn
+            .iter()
+            .map(|(sa, sb, _, g, _)| crate::core::measure::Label {
+                a: [sa.x, sa.y],
+                b: [sb.x, sb.y],
+                size: [g.size().x, g.size().y],
+            })
+            .collect();
+        let placed = crate::core::measure::labels(&wanted);
+        for ((_, _, text, galley, colour), r) in drawn.into_iter().zip(placed) {
+            let at = egui::Rect::from_min_max(egui::pos2(r[0], r[1]), egui::pos2(r[2], r[3]));
+            painter.galley(at.min, galley, colour);
+            self.dimension_labels.push((text, at));
+        }
+        // The snap chooser (35.D): an entity's snap points where it was
+        // clicked; with none, Alt+click picks the entity itself.
+        if let Some(s) = ws.view.measure.snaps.clone() {
+            let points_only = ws.view.measure.points_only;
+            let (mut chosen, mut close) = (None, false);
+            egui::Area::new(ui.scope_id().with("measure snaps"))
+                .fixed_pos(egui::pos2(s.at[0] + 8.0, s.at[1] + 8.0))
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| match &s.offered {
+                        None => {
+                            ui.spinner();
+                        }
+                        Some(list) if list.is_empty() && !points_only => {
+                            chosen = Some(serde_json::json!(s.reference));
+                        }
+                        Some(list) => {
+                            if list.is_empty() {
+                                ui.label("No snap points here");
+                            }
+                            for (name, v) in list {
+                                if ui.button(name).clicked() {
+                                    chosen = Some(v.clone());
+                                }
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        }
+                    });
+                });
+            if let Some(v) = chosen {
+                ws.view.measure.snaps = None;
+                ws.measure_pick(v);
+            } else if close || !ws.view.measure.on {
+                ws.view.measure.snaps = None;
             }
         }
         // The rotation centre or axis (#1275): a dashed line across the
@@ -2320,6 +2427,49 @@ impl View {
                         });
                     r.response.on_hover_text(text);
                 });
+        }
+        // Each other participant's shown measurement: a chip in their
+        // colour, "{name} · {label}", with Open in Measure (35.D).
+        let mut open_spec = None;
+        for (k, (id, (spec, r))) in ws.view.shown.iter().enumerate() {
+            let Some(r) = r else { continue };
+            let name = ws
+                .session
+                .people
+                .get(id)
+                .map_or_else(|| id.clone(), |p| p.name.clone());
+            let text = match &r.label {
+                Some(l) => format!("{name} · {l}"),
+                None => name,
+            };
+            let colour = style::color32(style::participant(id));
+            egui::Area::new(ui.scope_id().with(("shown measurement", k)))
+                .fixed_pos(rect.left_top() + egui::vec2(12.0, 12.0 + 26.0 * k as f32))
+                .constrain_to(rect)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(colour)
+                        .corner_radius(9.0)
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&text)
+                                        .size(11.0)
+                                        .color(egui::Color32::WHITE),
+                                );
+                                if ui.small_button("Open in Measure").clicked() {
+                                    open_spec = Some(spec.clone());
+                                }
+                            });
+                        });
+                });
+        }
+        if let Some(spec) = open_spec {
+            ws.view.measure.set(true);
+            ws.view.measure.open_spec(&spec);
+            ws.measure_now();
         }
         // The cube and its menu, top right; the triad, bottom left.
         let dark = ui.visuals().dark_mode;
@@ -3189,37 +3339,8 @@ struct Mark {
     hi: [f64; 3],
 }
 
-/// Where a dimension line's label of `size` goes, the line's midpoint at
-/// `mid`, clear of the labels `placed` already: above and right of the
-/// midpoint, or below and right, or stacked above whatever it meets
-/// (#1252: two bores in line give two colinear lines sharing a midpoint,
-/// and their labels printed over each other).
-fn place_label(mid: egui::Pos2, size: egui::Vec2, placed: &[egui::Rect]) -> egui::Rect {
-    // Apart by a little more than touching.
-    let clear = |r: &egui::Rect| !placed.iter().any(|p| p.expand(1.0).intersects(*r));
-    let above = egui::Align2::LEFT_BOTTOM.anchor_size(mid + egui::vec2(6.0, -6.0), size);
-    if clear(&above) {
-        return above;
-    }
-    let below = egui::Align2::LEFT_TOP.anchor_size(mid + egui::vec2(6.0, 6.0), size);
-    if clear(&below) {
-        return below;
-    }
-    let mut at = above;
-    // Each step clears at least one label, so this ends.
-    for _ in 0..=placed.len() {
-        let Some(top) = placed
-            .iter()
-            .filter(|p| p.expand(1.0).intersects(at))
-            .map(|p| p.min.y)
-            .reduce(f32::min)
-        else {
-            break;
-        };
-        at = at.translate(egui::vec2(0.0, top - 2.0 - at.max.y));
-    }
-    at
-}
+/// A dimension line to draw: its ends in metres, its label and colour.
+type DimLine = ([f64; 3], [f64; 3], Option<String>, egui::Color32);
 
 /// A text mark's size in points (design 423, Drawing).
 const MARK_TEXT: f32 = 14.0;
@@ -3261,30 +3382,4 @@ fn head(painter: &egui::Painter, from: egui::Pos2, tip: egui::Pos2, ink: egui::C
         ink,
         egui::Stroke::NONE,
     ));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// #1252: labels at one midpoint go to either side, then stack, and
-    /// none overlaps another; a lone label stays where it always was.
-    #[test]
-    fn labels_at_one_midpoint_stay_apart() {
-        let mid = egui::pos2(100.0, 100.0);
-        let size = egui::vec2(40.0, 15.0);
-        let mut placed: Vec<egui::Rect> = Vec::new();
-        for _ in 0..4 {
-            let r = place_label(mid, size, &placed);
-            assert_eq!(r.size(), size);
-            assert!(
-                placed.iter().all(|p| !p.intersects(r)),
-                "{r:?} on {placed:?}"
-            );
-            placed.push(r);
-        }
-        assert_eq!(placed[0].left_bottom(), egui::pos2(106.0, 94.0));
-        assert_eq!(placed[1].left_top(), egui::pos2(106.0, 106.0));
-        assert!(placed[2].max.y < placed[0].min.y && placed[3].max.y < placed[2].min.y);
-    }
 }

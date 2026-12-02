@@ -201,6 +201,8 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test measure_props
       - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test extent_props
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test fuzz_regressions
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test snug_fits

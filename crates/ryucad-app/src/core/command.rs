@@ -494,6 +494,9 @@ pub const COMMANDS: &[Command] = &[
         .hidden(),
     cmd("view.reset_layout", "Reset layout", View).context(&[Context::Tab]),
     cmd("measure.tool", "Measure", Tools).icon("ruler").toggle(),
+    cmd("measure.points", "Points only", Tools)
+        .icon("dot-outline")
+        .toggle(),
     cmd("measure.mass", "Mass properties", Tools).icon("scales"),
     cmd("appearance.edit", "Appearance", Tools).icon("palette"),
     cmd("params.equations", "Equations", Tools).icon("function"),
@@ -658,6 +661,8 @@ pub struct State {
     /// View > Follow agents' work is on (`view.follow_work`).
     pub follow_work: bool,
     pub measuring: bool,
+    /// Measure keeps to vertices and snap points (`measure.points`).
+    pub points_only: bool,
     /// A rotation centre or axis is chosen (#1275): Esc clears it.
     pub rotating: bool,
     /// The view selector, or Select other's list, is open.
@@ -822,6 +827,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
         "motion.edit" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
         "motion.stop" => need(s.motion_shown, "No motion is shown."),
         "drawing.show" => need(s.one_shown, "Show one part first (View > Show)."),
+        "measure.points" => need(s.measuring, "Turn Measure on first (Tools > Measure)."),
         "measure.mass" => need(s.weighable, "Show one part or assembly, or select a solid."),
         "measure.clearance" | "tools.interference" => {
             need(s.assembly_shown, "Show an assembly first (View > Show).")
@@ -904,6 +910,7 @@ pub fn checked(id: &str, s: &State) -> Option<bool> {
         "view.origin" => s.origin,
         "view.follow_work" => s.follow_work,
         "measure.tool" => s.measuring,
+        "measure.points" => s.points_only,
         "select.faces" => s.filter.faces,
         "select.edges" => s.filter.edges,
         "select.vertices" => s.filter.vertices,
@@ -1256,6 +1263,7 @@ mod tests {
             mode: crate::core::modes::Mode::Edit,
             flattenable: true,
             movable: Some(Ok(("frame".into(), "b2".into()))),
+            measuring: true,
             ..State::default()
         };
         // The Markup bar's own need it open, and are judged apart.

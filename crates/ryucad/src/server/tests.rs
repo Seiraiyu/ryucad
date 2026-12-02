@@ -3614,7 +3614,7 @@ fn hello_registers_a_participant() {
         json!([{"id": id, "kind": "human", "name": "Dana", "status": null, "selection": [],
                 "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
-                "following": null, "orbit_about": null}])
+                "following": null, "orbit_about": null, "measure": null}])
     );
     let list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
     assert_eq!(list, r["session"]);
@@ -5225,5 +5225,110 @@ fn only_a_windows_own_write_is_told_on_its_path() {
         drained(&window)
             .iter()
             .any(|v| v["method"] == "model.changed")
+    );
+}
+
+/// 35.D: a measurement shown is the caller's for everyone to see, until
+/// hidden; a preview keeps to closed forms; `onto: screen` reads the
+/// caller's camera.
+#[test]
+fn a_measurement_is_shown_hidden_and_previewed() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sphere", "id": "s", "params": {"radius": 1},
+        "placement": {"origin": [10, 0, 0]}}),
+    )
+    .unwrap();
+    let mut live = Live::new();
+    let me = call_live(
+        &mut s,
+        &mut live,
+        None,
+        "session.hello",
+        json!({"kind": "agent"}),
+    )
+    .unwrap()["participant"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [top.clone(), "p/s"], "show": true}),
+    )
+    .unwrap();
+    let list = call_live(&mut s, &mut live, None, "participant.list", json!({})).unwrap();
+    let mine = list["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == me.as_str())
+        .unwrap();
+    assert_eq!(mine["measure"], r["spec"], "{list}");
+    call_live(&mut s, &mut live, Some(&me), "measure.hide", json!({})).unwrap();
+    let list = call_live(&mut s, &mut live, None, "participant.list", json!({})).unwrap();
+    let mine = list["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == me.as_str())
+        .unwrap();
+    assert_eq!(mine["measure"], Value::Null);
+    // A face against a ball would mesh: a preview says so.
+    let e = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [top.clone(), "p/s"], "preview": true}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["reason"].as_str()),
+        (Code::MeasureFailed, Some("preview")),
+        "{e:?}"
+    );
+    // The screen: the caller's view direction, recorded.
+    let camera = json!({"eye": [0, 0, "100 mm"], "target": [0, 0, 0], "up": [0, 1, 0],
+                        "projection": {"perspective": {"fov_deg": 30}}});
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "camera.set",
+        json!({"camera": camera}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [{"point": [0, 0, 0]}, {"point": ["3 mm", "4 mm", "12 mm"]}],
+        "mode": "projected", "onto": "screen"}),
+    )
+    .unwrap();
+    assert_eq!(
+        r["spec"]["onto"],
+        json!({"direction": [0.0, 0.0, -1.0], "from": "screen"})
+    );
+    assert_eq!(r["distance"]["value"], "12 mm");
+    // With no session there is nobody to show it to.
+    assert_eq!(
+        call(&mut s, "measure", json!({"picks": [top], "show": true}))
+            .unwrap_err()
+            .code,
+        Code::NoLiveSession
     );
 }
