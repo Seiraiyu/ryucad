@@ -569,6 +569,82 @@ impl Preview {
     }
 }
 
+/// A dimension line's label to place: the line's ends on screen and the
+/// label's size, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Label {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub size: [f32; 2],
+}
+
+/// Where each label goes, `[min x, min y, max x, max y]`, in order, clear
+/// of the ones before it (#1252, design 1087): above and right of its
+/// line's middle; else at a quarter or three quarters along it, above then
+/// below; else below the middle; else stacked above whatever it meets.
+pub fn labels(items: &[Label]) -> Vec<[f32; 4]> {
+    let mut placed: Vec<[f32; 4]> = Vec::new();
+    // Whether `r` meets `p` grown by a point: apart by more than touching.
+    let meets = |r: &[f32; 4], p: &[f32; 4]| {
+        r[0] < p[2] + 1.0 && p[0] - 1.0 < r[2] && r[1] < p[3] + 1.0 && p[1] - 1.0 < r[3]
+    };
+    let clear = |r: &[f32; 4], placed: &[[f32; 4]]| !placed.iter().any(|p| meets(r, p));
+    for it in items {
+        let at = |t: f32| {
+            [
+                it.a[0] + (it.b[0] - it.a[0]) * t,
+                it.a[1] + (it.b[1] - it.a[1]) * t,
+            ]
+        };
+        let above = |m: [f32; 2]| {
+            [
+                m[0] + 6.0,
+                m[1] - 6.0 - it.size[1],
+                m[0] + 6.0 + it.size[0],
+                m[1] - 6.0,
+            ]
+        };
+        let below = |m: [f32; 2]| {
+            [
+                m[0] + 6.0,
+                m[1] + 6.0,
+                m[0] + 6.0 + it.size[0],
+                m[1] + 6.0 + it.size[1],
+            ]
+        };
+        let tries = [
+            above(at(0.5)),
+            above(at(0.25)),
+            above(at(0.75)),
+            below(at(0.25)),
+            below(at(0.75)),
+            below(at(0.5)),
+        ];
+        let pick = tries
+            .iter()
+            .find(|r| clear(r, &placed))
+            .copied()
+            .unwrap_or_else(|| {
+                let mut r = tries[0];
+                for _ in 0..=placed.len() {
+                    let Some(top) = placed
+                        .iter()
+                        .filter(|p| meets(&r, p))
+                        .map(|p| p[1])
+                        .reduce(f32::min)
+                    else {
+                        break;
+                    };
+                    let dy = top - 2.0 - r[3];
+                    r = [r[0], r[1] + dy, r[2], r[3] + dy];
+                }
+                r
+            });
+        placed.push(pick);
+    }
+    placed
+}
+
 /// The Mass properties panel's answer for one solid, part, occurrence or
 /// assembly.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1037,5 +1113,39 @@ mod tests {
             [("Centre".to_owned(), json!({"ref": "p/b/3", "at": "centre"}))]
         );
         assert!(snaps("p/b/4", Target::Body(EntityKind::Face), Some("plane")).is_empty());
+    }
+
+    fn overlap(a: &[f32; 4], b: &[f32; 4]) -> bool {
+        a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+    }
+
+    #[test]
+    fn labels_stay_apart_along_their_lines_then_off_them() {
+        // #1252: two colinear lines sharing a midpoint.
+        let line = |a: [f32; 2], b: [f32; 2]| Label {
+            a,
+            b,
+            size: [40.0, 15.0],
+        };
+        let placed = labels(&[
+            line([0.0, 100.0], [200.0, 100.0]),
+            line([50.0, 100.0], [150.0, 100.0]),
+        ]);
+        assert!(!overlap(&placed[0], &placed[1]), "{placed:?}");
+        // Four at one point, as before: none overlaps another.
+        let dot = |_| Label {
+            a: [100.0, 100.0],
+            b: [100.0, 100.0],
+            size: [40.0, 15.0],
+        };
+        let placed = labels(&(0..4).map(dot).collect::<Vec<_>>());
+        for i in 0..4 {
+            for j in i + 1..4 {
+                assert!(!overlap(&placed[i], &placed[j]), "{i} {j} {placed:?}");
+            }
+        }
+        // A lone label sits above and right of its midpoint, as it did.
+        let one = labels(&[line([0.0, 100.0], [200.0, 100.0])]);
+        assert_eq!(one[0], [106.0, 79.0, 146.0, 94.0]);
     }
 }

@@ -2234,6 +2234,10 @@ impl View {
             if let Some(r) = &ws.view.measure.reading {
                 reading_lines(r, accent, &mut lines);
             }
+            // Every kept result (35.D).
+            for k in &ws.view.measure.results {
+                reading_lines(&k.reading, accent, &mut lines);
+            }
             // The next result as it would be, greyed (35.D).
             if let Some((_, Ok(r))) = &ws.view.measure.preview.shown {
                 let grey = style::color32(style::HOVER).gamma_multiply(0.5);
@@ -2245,6 +2249,9 @@ impl View {
         {
             lines.push((g.points[0], g.points[1], Some(g.distance.clone()), accent));
         }
+        // Each line's label placed with all the others at once, along
+        // its line first (#1252, design 1087).
+        let mut drawn = Vec::new();
         for (a, b, label, colour) in lines {
             let (Some(sa), Some(sb)) = (to_screen(a), to_screen(b)) else {
                 continue;
@@ -2255,12 +2262,22 @@ impl View {
             if let Some(text) = label {
                 let galley =
                     painter.layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), colour);
-                let placed: Vec<egui::Rect> =
-                    self.dimension_labels.iter().map(|(_, r)| *r).collect();
-                let at = place_label(sa + (sb - sa) * 0.5, galley.size(), &placed);
-                painter.galley(at.min, galley, colour);
-                self.dimension_labels.push((text, at));
+                drawn.push((sa, sb, text, galley, colour));
             }
+        }
+        let wanted: Vec<crate::core::measure::Label> = drawn
+            .iter()
+            .map(|(sa, sb, _, g, _)| crate::core::measure::Label {
+                a: [sa.x, sa.y],
+                b: [sb.x, sb.y],
+                size: [g.size().x, g.size().y],
+            })
+            .collect();
+        let placed = crate::core::measure::labels(&wanted);
+        for ((_, _, text, galley, colour), r) in drawn.into_iter().zip(placed) {
+            let at = egui::Rect::from_min_max(egui::pos2(r[0], r[1]), egui::pos2(r[2], r[3]));
+            painter.galley(at.min, galley, colour);
+            self.dimension_labels.push((text, at));
         }
         // The snap chooser (35.D): an entity's snap points where it was
         // clicked; with none, Alt+click picks the entity itself.
@@ -3275,38 +3292,6 @@ struct Mark {
     hi: [f64; 3],
 }
 
-/// Where a dimension line's label of `size` goes, the line's midpoint at
-/// `mid`, clear of the labels `placed` already: above and right of the
-/// midpoint, or below and right, or stacked above whatever it meets
-/// (#1252: two bores in line give two colinear lines sharing a midpoint,
-/// and their labels printed over each other).
-fn place_label(mid: egui::Pos2, size: egui::Vec2, placed: &[egui::Rect]) -> egui::Rect {
-    // Apart by a little more than touching.
-    let clear = |r: &egui::Rect| !placed.iter().any(|p| p.expand(1.0).intersects(*r));
-    let above = egui::Align2::LEFT_BOTTOM.anchor_size(mid + egui::vec2(6.0, -6.0), size);
-    if clear(&above) {
-        return above;
-    }
-    let below = egui::Align2::LEFT_TOP.anchor_size(mid + egui::vec2(6.0, 6.0), size);
-    if clear(&below) {
-        return below;
-    }
-    let mut at = above;
-    // Each step clears at least one label, so this ends.
-    for _ in 0..=placed.len() {
-        let Some(top) = placed
-            .iter()
-            .filter(|p| p.expand(1.0).intersects(at))
-            .map(|p| p.min.y)
-            .reduce(f32::min)
-        else {
-            break;
-        };
-        at = at.translate(egui::vec2(0.0, top - 2.0 - at.max.y));
-    }
-    at
-}
-
 /// A text mark's size in points (design 423, Drawing).
 const MARK_TEXT: f32 = 14.0;
 
@@ -3349,28 +3334,3 @@ fn head(painter: &egui::Painter, from: egui::Pos2, tip: egui::Pos2, ink: egui::C
     ));
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// #1252: labels at one midpoint go to either side, then stack, and
-    /// none overlaps another; a lone label stays where it always was.
-    #[test]
-    fn labels_at_one_midpoint_stay_apart() {
-        let mid = egui::pos2(100.0, 100.0);
-        let size = egui::vec2(40.0, 15.0);
-        let mut placed: Vec<egui::Rect> = Vec::new();
-        for _ in 0..4 {
-            let r = place_label(mid, size, &placed);
-            assert_eq!(r.size(), size);
-            assert!(
-                placed.iter().all(|p| !p.intersects(r)),
-                "{r:?} on {placed:?}"
-            );
-            placed.push(r);
-        }
-        assert_eq!(placed[0].left_bottom(), egui::pos2(106.0, 94.0));
-        assert_eq!(placed[1].left_top(), egui::pos2(106.0, 106.0));
-        assert!(placed[2].max.y < placed[0].min.y && placed[3].max.y < placed[2].min.y);
-    }
-}
