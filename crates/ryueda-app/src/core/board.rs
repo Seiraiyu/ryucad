@@ -588,10 +588,14 @@ fn quad(v: &Value) -> [i64; 4] {
 /// A board's fans for the GPU (stencil and cover): per layer, triangles
 /// of `[x, y]` in mm from the bbox's centre, and where each owner's lie.
 ///
-/// Every ring fans from its own first point: the triangles' cover counts
-/// a point's crossings of that ring, so under the even-odd rule a point
-/// is covered an odd number of times exactly when it is inside the
-/// polygon, whichever point each ring fans from. Each ring's own point
+/// Every ring fans from its own first point, the outer ring
+/// counter-clockwise and holes clockwise: the triangles' signed cover sums
+/// to a ring's winding number, so a point's sum over one polygon is 1
+/// inside it and 0 elsewhere, whichever point each ring fans from, and
+/// over a layer it is the number of polygons covering it. Nonzero is the
+/// union, so owners that overlap (a track over a pad, a via in its pour,
+/// one part's crossing silk strokes) stay painted where an even-odd count
+/// would cancel them (the review of ryueda 14.A). Each ring's own point
 /// keeps its triangles inside its own box: a plane's holes fanned from
 /// the plane's anchor were slivers across the whole board, thousands of
 /// them, which cost the scale board's frame 200 ms of fill (ryueda 14.A's
@@ -757,17 +761,25 @@ impl Cut {
                     match old {
                         Some(v) => at.fans.vertices.extend_from_slice(v),
                         None => {
-                            for ring in polys.iter().flatten() {
-                                // Rings are closed implicitly; the two
-                                // edges at the anchor would give degenerate
-                                // triangles, so the fan is the ring's n - 2
-                                // others.
-                                let Some(&anchor) = ring.first() else {
-                                    continue;
-                                };
-                                let a = mm(anchor);
-                                for w in ring[1..].windows(2) {
-                                    at.fans.vertices.extend([a, mm(w[0]), mm(w[1])]);
+                            for poly in polys.iter() {
+                                for (i, ring) in poly.iter().enumerate() {
+                                    // Rings are closed implicitly; the two
+                                    // edges at the anchor would give
+                                    // degenerate triangles, so the fan is
+                                    // the ring's n - 2 others.
+                                    let Some(&anchor) = ring.first() else {
+                                        continue;
+                                    };
+                                    // The outer ring counter-clockwise and
+                                    // holes clockwise, whatever order the
+                                    // scene gave, so each polygon winds once.
+                                    let flip = (twice_area(ring) > 0) != (i == 0);
+                                    let a = mm(anchor);
+                                    for w in ring[1..].windows(2) {
+                                        let (p, q) = (mm(w[0]), mm(w[1]));
+                                        let t = if flip { [a, q, p] } else { [a, p, q] };
+                                        at.fans.vertices.extend(t);
+                                    }
                                 }
                             }
                         }
@@ -801,6 +813,17 @@ impl Cut {
 
 /// A held layer's owners walked in reference order.
 type Walk<'a> = std::iter::Peekable<std::collections::btree_map::Iter<'a, String, Range<usize>>>;
+
+/// Twice `ring`'s signed area (nm²): positive when counter-clockwise.
+fn twice_area(ring: &[[i64; 2]]) -> i128 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (p, q) = (ring[i], ring[(i + 1) % n]);
+            i128::from(p[0]) * i128::from(q[1]) - i128::from(q[0]) * i128::from(p[1])
+        })
+        .sum()
+}
 
 /// `p` (nm) in millimetres from `centre` (nm), as the GPU takes it.
 fn mm_from(centre: [i64; 2], p: [i64; 2]) -> [f32; 2] {
@@ -1322,14 +1345,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_square_with_a_hole_fans_to_an_odd_cover_inside_only() {
+    fn a_square_with_a_hole_fans_to_a_winding_of_one_inside_only() {
         let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
-        let mut hole = sq(4_000_000, 6_000_000);
-        hole.reverse();
+        // The hole given counter-clockwise, as the outer ring: the cut
+        // orients it.
         let o = owner(
             "b:pour/p",
             "copper.top",
-            vec![vec![sq(0, 10_000_000), hole]],
+            vec![vec![sq(0, 10_000_000), sq(4_000_000, 6_000_000)]],
         );
         let board = Board {
             bbox: [0, 0, 10_000_000, 10_000_000],
@@ -1338,19 +1361,56 @@ pub(crate) mod tests {
         };
         let cut = Cut::of(&board);
         let tris = cut.layer("copper.top").unwrap();
-        let covers = |x: f32, y: f32| tris.triangles().filter(|t| inside_tri(*t, [x, y])).count();
-        // Off the rays from the anchors, (-5, -5) and the hole's (-1, 1),
+        let winds = |x: f32, y: f32| winding(tris, [x, y]);
+        // Off the rays from the anchors, (-5, -5) and the hole's (-1, -1),
         // through their rings' points, which are the fans' own edges.
         for (x, y) in [(-3.0, -1.0), (-1.0, -3.0), (4.0, 2.5), (2.5, 4.5)] {
-            assert_eq!(covers(x, y) % 2, 1, "inside the ring at ({x}, {y})");
+            assert_eq!(winds(x, y), 1, "inside the ring at ({x}, {y})");
         }
         for (x, y) in [(0.5, -0.3), (-0.5, 0.7), (0.9, 0.2), (-0.4, -0.7)] {
-            assert_eq!(covers(x, y) % 2, 0, "inside the hole at ({x}, {y})");
+            assert_eq!(winds(x, y), 0, "inside the hole at ({x}, {y})");
         }
         for (x, y) in [(9.0, 8.0), (-6.0, 0.5), (5.5, -2.0)] {
-            assert_eq!(covers(x, y) % 2, 0, "outside at ({x}, {y})");
+            assert_eq!(winds(x, y), 0, "outside at ({x}, {y})");
         }
         assert_eq!(cut.range("copper.top", "b:pour/p"), Some(0..tris.len()));
+    }
+
+    /// The signed count of `fans`' triangles over `p`: counter-clockwise
+    /// ones +1, clockwise ones -1 (the stencil's Increment and Decrement).
+    fn winding(fans: &Fans, p: [f32; 2]) -> i32 {
+        fans.triangles()
+            .filter(|t| inside_tri(*t, p))
+            .map(|t| {
+                let c = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                    - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]);
+                if c > 0.0 { 1 } else { -1 }
+            })
+            .sum()
+    }
+
+    #[test]
+    fn overlapping_owners_on_one_layer_wind_as_their_union() {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        // A pad (0 to 4 mm), and a track (2 to 6 mm) over it given
+        // clockwise; and one part's two crossing strokes.
+        let mut track = sq(2_000_000, 6_000_000);
+        track.reverse();
+        let pad = owner("b:R1/1", "copper.top", vec![vec![sq(0, 4_000_000)]]);
+        let t = owner("b:track/t", "copper.top", vec![vec![track]]);
+        let board = Board {
+            bbox: [0, 0, 6_000_000, 6_000_000],
+            owners: [(pad.reference.clone(), pad), (t.reference.clone(), t)].into(),
+            ..Default::default()
+        };
+        let cut = Cut::of(&board);
+        let tris = cut.layer("copper.top").unwrap();
+        // The centre is (3, 3): mm from it.
+        let w = |x: f32, y: f32| winding(tris, [x - 3.0, y - 3.0]);
+        assert_eq!(w(1.1, 0.9), 1, "the pad alone");
+        assert_eq!(w(5.1, 4.9), 1, "the track alone");
+        assert_eq!(w(3.1, 2.9), 2, "both: nonzero, painted");
+        assert_eq!(w(0.9, 5.1), 0, "neither");
     }
 
     #[test]

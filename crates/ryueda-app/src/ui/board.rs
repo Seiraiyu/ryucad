@@ -1,14 +1,18 @@
-//! The Board tile's drawing (design 1035): fans into a stencil with
-//! Invert, then each layer's colour where the stencil is odd. Mirrors
-//! ryucad-app's viewport (ui/view.rs, ui/scene.rs): an offscreen target
-//! registered with egui as a native texture.
+//! The Board tile's drawing (design 1035): fans into a stencil by their
+//! winding (front faces increment it, back faces decrement it), then each
+//! layer's colour where the stencil is nonzero. Mirrors ryucad-app's
+//! viewport (ui/view.rs, ui/scene.rs): an offscreen target registered with
+//! egui as a native texture.
 //!
-//! Every polygon's rings fan from one anchor ([`Cut`]), so a sample is
-//! covered an odd number of times exactly when it is inside. Triangles of
-//! a fan that share an edge share its two vertices bit for bit, and the
-//! rasteriser's rules (wgpu's, Vulkan's, D3D's and Metal's top-left rule)
-//! give each sample on a shared edge to exactly one of them, so the rays
-//! from the anchor leave no seam.
+//! Each ring fans from its own first point, oriented by the cut (outer
+//! counter-clockwise, holes clockwise: [`Cut`]), so a sample's sum is the
+//! number of polygons covering it: nonzero exactly in the layer's union,
+//! where owners overlap too (the stencil wraps at 256, far above any
+//! board's overlap). Mirroring turns every triangle over, which only
+//! negates the sum. Triangles of a fan that share an edge share its two
+//! vertices bit for bit, and the rasteriser's rules (wgpu's, Vulkan's,
+//! D3D's and Metal's top-left rule) give each sample on a shared edge to
+//! exactly one of them, so the rays from the anchor leave no seam.
 
 use crate::core::board::{Board, Cut, Fans, Layers, OVERLAYS, Side};
 use eframe::wgpu;
@@ -181,11 +185,11 @@ struct Target {
 
 /// A draw of the pass.
 enum Draw {
-    /// Invert the stencil under `vertices` of a layer's fans.
+    /// Add the winding of `vertices` of a layer's fans to the stencil.
     Mark(String, std::ops::Range<u32>),
     /// Set the stencil under `vertices` of the overlays.
     Fill(std::ops::Range<u32>),
-    /// Colour where the stencil is odd, and clear it.
+    /// Colour where the stencil is nonzero, and clear it.
     Cover,
 }
 
@@ -278,15 +282,21 @@ impl Gpu {
             read_mask,
             write_mask,
         };
+        // Nonzero winding: an even-odd Invert cancelled wherever two
+        // owners (or two of one owner's shapes) overlapped on a layer.
         let mark = pipe(
-            both(
-                face(
-                    wgpu::StencilOperation::Invert,
+            wgpu::StencilState {
+                front: face(
+                    wgpu::StencilOperation::IncrementWrap,
                     wgpu::CompareFunction::Always,
                 ),
-                0xff,
-                0x01,
-            ),
+                back: face(
+                    wgpu::StencilOperation::DecrementWrap,
+                    wgpu::CompareFunction::Always,
+                ),
+                read_mask: 0xff,
+                write_mask: 0xff,
+            },
             wgpu::ColorWrites::empty(),
         );
         let fill = pipe(
@@ -306,7 +316,7 @@ impl Gpu {
                     wgpu::StencilOperation::Zero,
                     wgpu::CompareFunction::NotEqual,
                 ),
-                0x01,
+                0xff,
                 0xff,
             ),
             wgpu::ColorWrites::ALL,
@@ -493,8 +503,7 @@ impl Gpu {
             draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4])));
             draws.push((Draw::Cover, full(ink)));
         }
-        // A cover per layer: an owner's polygons on two layers inverted
-        // into one stencil would cancel where they overlap.
+        // A cover per layer, each layer's polygons wound alone.
         for (owner, colour) in &frame.marks {
             for (name, _, _, _) in &frame.layers {
                 if let Some(r) = frame.cut.range(name, owner).filter(|r| !r.is_empty()) {
@@ -695,9 +704,8 @@ mod tests {
         // copper.top (orange) is over copper.bottom (blue).
         assert!(ring[0] > ring[2], "{ring:?}");
         // Every pixel well inside the ring is the same: the fans' shared
-        // edges, which run through the ring from its anchor, are filled
-        // exactly once by the stencil's Invert (none left even, none
-        // twice).
+        // edges, which run through the ring from its anchor, are wound
+        // exactly once (none left at zero, none twice).
         let (hole, outer) = (Frame::fitted(&cut, &board, size), [0.0, 10.0]);
         let to_px = |mm: f64| (mm - 5.0) * hole.camera.zoom + 50.0;
         let (lo, hi) = (to_px(outer[0]) + 2.0, to_px(outer[1]) - 2.0);
@@ -789,6 +797,69 @@ mod tests {
             board.background,
             "the drill from below"
         );
+    }
+
+    #[test]
+    fn overlapping_owners_on_one_layer_paint_their_overlap() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = gpu() else {
+            return;
+        };
+        let mut board = square_with_hole_on_two_layers();
+        let rect = |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let owner = |reference: &str, polys: Vec<Vec<Vec<[i64; 2]>>>| Owner {
+            reference: reference.into(),
+            kind: "x".into(),
+            net: None,
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            hash: reference.into(),
+            layers: Arc::new([("copper.top".to_string(), polys)].into()),
+        };
+        // A pad (1 to 5 mm square), a track over it (3 to 9 mm wide, 2 mm
+        // tall) given clockwise, and a part whose own two strokes cross
+        // (a plus at (5, 8)).
+        let mut track = rect(3_000_000, 2_000_000, 9_000_000, 4_000_000);
+        track.reverse();
+        let owners = [
+            owner("b:R1/1", vec![vec![rect(1_000_000, 1_000_000, 5_000_000, 5_000_000)]]),
+            owner("b:track/t", vec![vec![track]]),
+            owner(
+                "b:U1",
+                vec![
+                    vec![rect(3_000_000, 7_500_000, 7_000_000, 8_500_000)],
+                    vec![rect(4_500_000, 6_000_000, 5_500_000, 10_000_000)],
+                ],
+            ),
+        ];
+        board.owners = owners.into_iter().map(|o| (o.reference.clone(), o)).collect();
+        // copper.top only, opaque.
+        board.layers.retain(|l| l.name == "copper.top");
+        board.layers[0].alpha = 255;
+        let copper = board.layers[0].colour;
+        let cut = Cut::of(&board);
+        let mut g = Gpu::new(&device, &adapter);
+        let size = [N as u32; 2];
+        let frame = Frame::fitted(&cut, &board, size);
+        let px = g.render_and_read(&device, &queue, size, &frame);
+        // Board mm to pixels; y down in the picture.
+        let to = |x: f64, y: f64| {
+            let z = frame.camera.zoom;
+            (
+                ((x - 5.0) * z + 50.0) as usize,
+                ((5.0 - y) * z + 50.0) as usize,
+            )
+        };
+        let paint = |x, y, what: &str| {
+            let (i, j) = to(x, y);
+            assert_eq!(at(&px, i, j), copper, "{what} at ({x}, {y}) mm");
+        };
+        paint(2.0, 2.0, "the pad alone");
+        paint(7.0, 3.0, "the track alone");
+        paint(4.0, 3.0, "the track over the pad");
+        paint(3.5, 8.0, "a stroke alone");
+        paint(5.0, 8.0, "the strokes' crossing");
+        let (i, j) = to(8.0, 6.0);
+        assert_eq!(at(&px, i, j), board.background, "nothing");
     }
 
     #[test]
