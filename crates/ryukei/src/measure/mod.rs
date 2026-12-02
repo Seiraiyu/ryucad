@@ -13,6 +13,7 @@
 
 mod angle;
 mod distance;
+mod extent;
 mod gauss;
 mod length;
 mod mass;
@@ -23,6 +24,7 @@ mod tree;
 
 pub use angle::{Angle, angle};
 pub use distance::{Distance, DistanceOptions, distance, distance_with};
+pub use extent::{Extent, ExtentOptions, extent, extent_with};
 pub use mass::{MassOptions, MassProperties, mass, mass_with, principal};
 pub use meshes::{MeshNear, MeshTree};
 pub use props::{DEFAULT_TOLERANCE, EdgeShape, FaceShape, Properties, properties};
