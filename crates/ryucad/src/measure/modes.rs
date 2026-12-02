@@ -365,6 +365,13 @@ fn along(picks: &[Resolved], o: &Opts) -> Result<Value> {
               "points": [point(a.point.expect("a snap point"), o.unit), point(b.point.expect("a snap point"), o.unit)]}))
 }
 
+/// Whether two solids `d` apart may touch: the lower end of the
+/// distance reaches 0. An uncertain contact (bounded, not certified 0)
+/// goes to the volume check, so clearance never under-reports.
+pub(super) fn may_touch(d: Measured) -> bool {
+    d.value() - d.bound() <= 0.0
+}
+
 /// NX's minimum clearance between two solids or occurrences: the least
 /// distance, and where it is 0, whether their volumes meet
 /// (`interference::solid_verdict` on the pair that met).
@@ -385,7 +392,7 @@ fn clearance(picks: &[Resolved], o: &Opts) -> Result<Value> {
     let mut v = json!({"distance": value(d.distance, Kind::Length, o.unit),
                        "points": [point(d.points[0], o.unit), point(d.points[1], o.unit)],
                        "interferes": false});
-    if d.distance == Measured::Exact(0.0) {
+    if may_touch(d.distance) {
         for x in &a.sides {
             for y in &b.sides {
                 let rel = x.pose.inverse().then_after(&y.pose);
@@ -407,4 +414,24 @@ fn clearance(picks: &[Resolved], o: &Opts) -> Result<Value> {
         }
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_uncertain_contact_is_checked_for_interference() {
+        assert!(may_touch(Measured::Exact(0.0)));
+        // Within its bound of 0: not certified apart.
+        assert!(may_touch(Measured::Bounded {
+            value: 1e-6,
+            bound: 2e-6
+        }));
+        assert!(!may_touch(Measured::Bounded {
+            value: 1e-3,
+            bound: 1e-6
+        }));
+        assert!(!may_touch(Measured::Exact(1e-3)));
+    }
 }

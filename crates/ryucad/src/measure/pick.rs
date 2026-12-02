@@ -230,7 +230,7 @@ fn quantities(q: &[Value; 3], unit: Unit, v: &Value) -> Result<Point3> {
 }
 
 /// Resolves `pick` in the session's model, lengths in `unit`.
-pub fn resolve(s: &mut Session, pick: &Pick, unit: Unit) -> Result<Resolved> {
+pub fn resolve(s: &mut Session, pick: &Pick, unit: Unit, preview: bool) -> Result<Resolved> {
     let v = pick.to_json();
     Ok(match pick {
         Pick::Ref(r) => {
@@ -284,9 +284,12 @@ pub fn resolve(s: &mut Session, pick: &Pick, unit: Unit) -> Result<Resolved> {
             let d = kernel::distance(
                 Side::of(x).arg(),
                 Side::of(y).arg(),
-                &kernel::DistanceOptions::default(),
+                &kernel::DistanceOptions {
+                    closed_only: preview,
+                    ..Default::default()
+                },
             )
-            .map_err(|e| super::failed(e, &[a, b]))?;
+            .map_err(|e| super::modes::failed_or_preview(e, preview).with("entities", [a, b]))?;
             if d.distance != Measured::Exact(0.0) {
                 return Err(bad(format!("{a} and {b} don't meet"), &v));
             }
@@ -464,7 +467,7 @@ mod tests {
             .map(|f| format!("p/c/{}", f["name"].as_str().unwrap()))
             .unwrap();
         let at = |s: &mut Session, p: Value| {
-            resolve(s, &Pick::parse(&p).unwrap(), Unit::Mm)
+            resolve(s, &Pick::parse(&p).unwrap(), Unit::Mm, false)
                 .unwrap()
                 .point
                 .unwrap()
@@ -490,10 +493,20 @@ mod tests {
         let m = at(&mut s, json!({"intersection": [rim, side]}));
         assert!((m.z - 0.008).abs() < 1e-9, "{m:?}");
         // Refusals: a face has no mid; a free point needs three quantities.
+        // A preview keeps to closed forms: where they meet would mesh.
+        let meet = Pick::parse(&json!({"intersection": [rim, side]})).unwrap();
+        let Err(e) = resolve(&mut s, &meet, Unit::Mm, true) else {
+            panic!("a preview meshed");
+        };
+        assert_eq!(
+            (e.code, e.details["reason"].as_str()),
+            (Code::MeasureFailed, Some("preview"))
+        );
         let Err(e) = resolve(
             &mut s,
             &Pick::parse(&json!({"ref": side, "at": "mid"})).unwrap(),
             Unit::Mm,
+            false,
         ) else {
             panic!("a face has no mid");
         };

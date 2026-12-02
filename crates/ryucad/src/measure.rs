@@ -777,6 +777,14 @@ pub fn run(
     }
     let picks: Vec<pick::Pick> = raw.iter().map(pick::Pick::parse).collect::<Result<_>>()?;
     let (commit, s) = session.at(args.rev.as_deref())?;
+    if let Some(p) = args.precision.filter(|p| *p > MAX_PRECISION) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("precision {p}: at most {MAX_PRECISION} decimals"),
+        )
+        .with("precision", p));
+    }
+    let default = s.project().manifest.default_unit;
     let unit = match &args.unit {
         Some(u) => Unit::parse(u)
             .ok_or_else(|| Error::new(Code::InvalidParam, format!("unknown unit {u:?}")))?,
@@ -818,7 +826,12 @@ pub fn run(
         spec.insert("precision".into(), json!(p));
     }
     let resolve = |s: &mut Session| -> Result<Vec<pick::Resolved>> {
-        picks.iter().map(|p| pick::resolve(s, p, unit)).collect()
+        // Free points' quantities read in the project's default unit:
+        // `unit` is the text's only.
+        picks
+            .iter()
+            .map(|p| pick::resolve(s, p, default, args.preview))
+            .collect()
     };
     let mut v = match (mode, plain) {
         (modes::Mode::Auto, Some(refs)) if refs.len() <= 2 => {
@@ -1003,6 +1016,9 @@ fn restyle(v: &mut Value, unit: Unit, decimals: usize) {
         _ => {}
     }
 }
+
+/// The most decimals `precision` gives: past f64's own.
+const MAX_PRECISION: u32 = 17;
 
 /// Today's `measure` over plain references (one or two), unchanged: holes,
 /// paths, datums, properties, the distance, angle and centres.
@@ -1603,6 +1619,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plain["distance"]["m"], r["distance"]["m"]);
+    }
+
+    /// Review of #1309: `unit` changes only the text, never where free
+    /// points are; precision is bounded.
+    #[test]
+    fn unit_is_only_text_and_precision_is_bounded() {
+        let (_dir, mut s, _) = boxed();
+        let pts = json!([{"point": [0, 0, 0]}, {"point": [3, 4, 12]}]);
+        let mm = call(&mut s, "measure", json!({"picks": pts})).unwrap();
+        let inch = call(&mut s, "measure", json!({"picks": pts, "unit": "in"})).unwrap();
+        assert_eq!(mm["distance"]["m"], inch["distance"]["m"], "{inch}");
+        assert!(inch["distance"]["value"].as_str().unwrap().ends_with(" in"));
+        let e = call(
+            &mut s,
+            "measure",
+            json!({"picks": pts, "precision": 4000000000u32}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert!(call(&mut s, "measure", json!({"picks": pts, "precision": 17})).is_ok());
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
