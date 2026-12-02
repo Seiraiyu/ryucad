@@ -9,6 +9,7 @@
 //! solid it places). An occurrence's entity is placed by its pose, so
 //! distances across occurrences are in the assembly's frame.
 
+pub mod frame;
 pub mod modes;
 pub mod pick;
 pub mod rules;
@@ -796,6 +797,15 @@ pub fn run(
             modes::measure(&resolve(s)?, mode, &opts)?
         }
     };
+    let axes = frame::resolve(
+        s,
+        args.frame.as_deref(),
+        picks
+            .iter()
+            .find_map(|p| p.reference())
+            .and_then(|r| r.split('/').next()),
+    )?;
+    add_components(&mut v, &axes, unit);
     v["mode"] = json!(mode.name());
     if let Some(c) = commit {
         v["commit"] = json!(c);
@@ -868,6 +878,38 @@ fn direction_of(s: &mut Session, r: &str) -> Result<Option<Vector3>> {
         }) => Some(l.pose.apply_unit(normal).get()),
         _ => None,
     })
+}
+
+/// `components: {dx, dy, dz}` of the answer's two points in `axes`, each
+/// with the distance's exactness or bound.
+fn add_components(v: &mut Value, axes: &frame::Axes, unit: Unit) {
+    let pt = |p: &Value| -> Option<Point3> {
+        let m = p["m"].as_array()?;
+        Some(Point3::new(m[0].as_f64()?, m[1].as_f64()?, m[2].as_f64()?))
+    };
+    let (Some(a), Some(b)) = (
+        v["points"].get(0).and_then(pt),
+        v["points"].get(1).and_then(pt),
+    ) else {
+        return;
+    };
+    let bound = v["distance"]["bound_m"].as_f64();
+    let w = b - a;
+    let comp = |k: usize| {
+        let x = w.dot(axes.0[k]);
+        value(
+            match bound {
+                Some(bd) => Measured::Bounded {
+                    value: x,
+                    bound: bd,
+                },
+                None => Measured::Exact(x),
+            },
+            Kind::Length,
+            unit,
+        )
+    };
+    v["components"] = json!({"dx": comp(0), "dy": comp(1), "dz": comp(2)});
 }
 
 /// Today's `measure` over plain references (one or two), unchanged: holes,
@@ -1393,6 +1435,43 @@ mod tests {
             .code,
             Code::InvalidParam
         );
+    }
+
+    #[test]
+    fn components_in_the_world_and_in_a_turned_frame() {
+        let (_dir, mut s, _) = boxed();
+        let pts = json!([{"point": [0, 0, 0]}, {"point": ["3 mm", "4 mm", "12 mm"]}]);
+        let r = call(&mut s, "measure", json!({"picks": pts})).unwrap();
+        let c = &r["components"];
+        assert_eq!(
+            (&c["dx"]["value"], &c["dy"]["value"], &c["dz"]["value"]),
+            (&json!("3 mm"), &json!("4 mm"), &json!("12 mm")),
+            "{r}"
+        );
+        // A datum plane through z, turned 30° from zx: the components turn
+        // with its frame and keep their length.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "plane", "id": "d1", "by": "angle", "from": "zx",
+                   "about": "z", "angle": "30 deg"}),
+        )
+        .unwrap();
+        let r = call(&mut s, "measure", json!({"picks": pts, "frame": "p/d1"})).unwrap();
+        let c: Vec<f64> = ["dx", "dy", "dz"]
+            .iter()
+            .map(|k| r["components"][*k]["m"].as_f64().unwrap())
+            .collect();
+        let sq: f64 = c.iter().map(|x| x * x).sum();
+        assert!((sq - 169e-6).abs() < 1e-15, "{r}");
+        assert!(
+            c.iter()
+                .zip([0.003, 0.004, 0.012])
+                .any(|(x, w)| (x - w).abs() > 1e-6),
+            "turned: {r}"
+        );
+        let e = call(&mut s, "measure", json!({"picks": pts, "frame": "p/b"})).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
