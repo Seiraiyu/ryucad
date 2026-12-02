@@ -123,6 +123,11 @@ Two more products in this repo share ryucad's files, sessions and CLI convention
 - **AMLs, classes and declared properties,** judged by `check`.
 - **BOMs** of an item's own lines joined with the lines of its linked ryucad assemblies and ryueda designs, BOM diffs between revisions, and where-used across checkouts and their releases.
 - **Imports from any CSV or spreadsheet** through a mapping the user or their agent commits (`imports/<name>.json`): provenance on every field, and re-imports that change only what changed and report conflicts instead of overwriting.
+- **Documents** as records in the catalogue, their bytes in Git, revised and released like items.
+- **ECOs:** change orders as files in the pull request that makes the change, with dispositions and effectivity, coverage of every change to a released item when a catalogue requires it, approval rules judged from GitHub reviews, and history once merged.
+- **Change requests** written and read as GitHub issues, and an ECO started from one.
+- **Compliance and cost:** a catalogue's own regulations, declarations on items and AML entries with exemptions, substances and evidence that expires, and costs in exact decimals rolled up through BOMs, by currency.
+- **A window, `ryuplm-app`,** that watches what agents do to a catalogue: the items, their BOMs, where they are used, findings, ECOs, compliance and cost, following an agent's selection. It writes nothing but undo and redo.
 - A daemon that holds a catalogue in memory for agents, at 100,000 items.
 
 ```sh
