@@ -169,12 +169,18 @@ pub(super) fn edge_points(b: &Body, e: EdgeId, d: Vector3) -> Option<Vec<Point3>
 
 /// A face's candidates along `d`: its edges', and where its surface's
 /// normal is parallel to `d` inside the face (none on a plane, cylinder or
-/// cone: along a ruling `p · d` is linear, so it peaks on the boundary).
+/// cone: along a ruling `p · d` is linear, so it peaks on the boundary,
+/// a cone's apex, a lone-vertex loop, included).
 /// `None` where an edge or the surface has no closed form, or where
 /// containment stays uncertain.
 fn face_points(b: &Body, f: FaceId, d: Vector3) -> Option<Vec<Point3>> {
     let mut out = Vec::new();
     for l in b.face_loops(f) {
+        // A lone-vertex loop: a cone's apex, where its rulings end, so
+        // their extremes may lie there.
+        if let Some(v) = b.loops[l].vertex {
+            out.push(b.vertices[v].point);
+        }
         for fin in b.loop_fins(l) {
             out.extend(edge_points(b, b.fins[fin].edge, d)?);
         }
@@ -477,6 +483,13 @@ mod tests {
         exact(&ring, z, -0.5, 0.5);
         let (cone, _) = primitive::cone(OpKey(5), 1.0, 2.0, &place).unwrap();
         exact(&cone, x, -1.0, 1.0);
+        // Along its axis a cone reaches its apex, a lone-vertex loop, and
+        // its base: both are vertices, the rim's height one of them.
+        let zs: Vec<f64> = cone.vertices().map(|v| cone.vertices[v].point.z).collect();
+        let lo = zs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(hi - lo > 1.9, "{zs:?}");
+        exact(&cone, z, lo, hi);
         // A face alone: the block's faces each reach their own box.
         for f in block.faces() {
             let e = extent((&block, Entity::Face(f), &place), x, &o).unwrap();
