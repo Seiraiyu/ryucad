@@ -280,28 +280,42 @@ impl Workspace {
         self.refresh_looks();
     }
 
-    /// Takes a pick of the Measure tool and measures what it now holds.
-    pub fn measure_pick(&mut self, entity: &str) {
-        let picks = self.view.measure.pick(entity);
-        let req = Request::Measure(ryucad::proto::MeasureArgs {
-            entities: picks.clone(),
-            ..Default::default()
-        });
-        self.send(req, Route::View(view::Asked::Measure(picks)));
-    }
-
-    /// Measures the Measure tool's picks again: what they name changed.
-    pub(super) fn measure_again(&mut self) {
-        let picks = self.view.measure.picks.clone();
+    /// Takes a pick of the Measure tool (added, or taken away when picked
+    /// already) and measures the picks with its options, shown to
+    /// everyone (design 1087); with none left, nothing is shown.
+    pub fn measure_pick(&mut self, pick: serde_json::Value) {
+        let picks = self.view.measure.pick(pick);
         if picks.is_empty() {
+            self.measure_hide();
             return;
         }
-        let req = Request::Measure(ryucad::proto::MeasureArgs {
-            entities: picks.clone(),
-            rev: self.model_rev(),
-            ..Default::default()
-        });
-        self.send(req, Route::View(view::Asked::Measure(picks)));
+        self.measure_now();
+    }
+
+    /// Measures the picks as they are (an option changed, a part
+    /// rebuilt).
+    pub fn measure_now(&mut self) {
+        if self.view.measure.picks.is_empty() {
+            return;
+        }
+        let mut args = self.view.measure.args();
+        args.rev = self.model_rev();
+        let picks = args.picks.clone();
+        self.send(
+            Request::Measure(args),
+            Route::View(view::Asked::Measure(picks)),
+        );
+    }
+
+    /// Takes down what this window shows (`measure.hide`).
+    pub fn measure_hide(&mut self) {
+        self.send(Request::MeasureHide {}, Route::Quiet);
+    }
+
+    /// The tool left: nothing shown any more.
+    pub fn measure_off(&mut self) {
+        self.view.measure.set(false);
+        self.measure_hide();
     }
 
     /// What Tools > Mass properties weighs: the solid or occurrence of the
@@ -335,7 +349,7 @@ impl Workspace {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Asked {
     /// The Measure tool's picks (`measure`).
-    Measure(Vec<String>),
+    Measure(Vec<serde_json::Value>),
     /// What the Mass properties panel weighs (`mass`).
     Mass(String),
     /// A part's named views (`view.list`).

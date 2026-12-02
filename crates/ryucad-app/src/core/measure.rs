@@ -4,7 +4,7 @@
 //! daemon; nothing is worked out here.
 
 use ryucad::error::Error;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A label and the value it reads, as a panel lists them.
 pub type Line = (String, String);
@@ -56,6 +56,7 @@ fn add(out: &mut Vec<Line>, label: &str, v: &Value) {
 /// The lines of a `measure` answer, in a fixed order.
 fn lines(v: &Value) -> Vec<Line> {
     let mut out = Vec::new();
+    add(&mut out, "Normal distance", &v["normal_distance"]);
     for (label, key) in [
         ("Distance", "distance"),
         ("Angle", "angle"),
@@ -66,14 +67,28 @@ fn lines(v: &Value) -> Vec<Line> {
         ("Volume", "volume"),
         ("Start", "start"),
         ("End", "end"),
+        ("Diameter", "diameter"),
+        ("Radius", "radius"),
+        ("Total", "total"),
     ] {
         add(&mut out, label, &v[key]);
+    }
+    // A chain's segments, in order (35.D).
+    for (k, s) in v["segments"].as_array().into_iter().flatten().enumerate() {
+        add(&mut out, &format!("Segment {}", k + 1), &s["distance"]);
+    }
+    // Components in the answer's frame.
+    for (label, key) in [("ΔX", "dx"), ("ΔY", "dy"), ("ΔZ", "dz")] {
+        add(&mut out, label, &v["components"][key]);
     }
     // Two holes' edges or bores: how far apart their centres are (#1053).
     let centres = &v["centres"];
     add(&mut out, "Centres", &centres["distance"]);
     if centres["parallel"] == true {
         out.push(("Axes".to_owned(), "parallel".to_owned()));
+    }
+    if let Some(r) = v["rule"].as_str() {
+        out.push(("Rule".to_owned(), r.to_owned()));
     }
     let shape = &v["shape"];
     if let Some(t) = shape["type"].as_str() {
@@ -120,6 +135,8 @@ pub struct Reading {
     /// a second dimension line, with its label.
     pub centre_line: Option<([f64; 3], [f64; 3])>,
     pub centre_label: Option<String>,
+    /// A chain's segments (35.D): a dimension line each, with its label.
+    pub segments: Vec<([f64; 3], [f64; 3], String)>,
 }
 
 impl Reading {
@@ -128,73 +145,258 @@ impl Reading {
         let line = pts.and_then(|p| Some((point(p.first()?)?, point(p.get(1)?)?)));
         let c = &v["centres"];
         let cpts = c["points"].as_array();
+        let segments = v["segments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                let p = s["points"].as_array()?;
+                let text = s["distance"]["value"].as_str()?.to_owned();
+                Some((point(p.first()?)?, point(p.get(1)?)?, text))
+            })
+            .collect();
+        // Parallel planes' normal distance is the headline (35.D).
+        let label = v["normal_distance"]["value"]
+            .as_str()
+            .or(v["distance"]["value"].as_str())
+            .map(str::to_owned);
         Reading {
             lines: lines(v),
             line,
-            label: v["distance"]["value"].as_str().map(str::to_owned),
+            label,
             centre_line: cpts.and_then(|p| Some((point(p.first()?)?, point(p.get(1)?)?))),
             centre_label: c["distance"]["value"].as_str().map(str::to_owned),
+            segments,
         }
     }
 }
 
-/// Tools > Measure: while on, picks in the viewport are measured as they
-/// are made: one entity's properties, then with a second the distance and
-/// angle between them; a third starts again.
+/// At most this many picks (design 1087).
+pub const MAX_PICKS: usize = 8;
+/// The session's results kept, at most.
+pub const HISTORY: usize = 20;
+
+/// The options a result is measured with, shown only when asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Options {
+    pub open: bool,
+    pub mode: Option<String>,
+    pub onto: Option<String>,
+    pub frame: Option<String>,
+    pub unit: Option<String>,
+    pub precision: Option<u32>,
+}
+
+/// A result kept: its spec, its answer and how it reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub spec: Value,
+    pub answer: Value,
+    pub reading: Reading,
+}
+
+impl Kept {
+    /// The CLI line that measures it again.
+    pub fn command(&self) -> String {
+        command(&self.spec)
+    }
+
+    /// What Copy puts on the clipboard: the CLI line, then its values.
+    pub fn text(&self) -> String {
+        let mut out = vec![self.command()];
+        out.extend(self.reading.lines.iter().map(|(l, v)| format!("{l}: {v}")));
+        out.join("\n")
+    }
+}
+
+/// A pick as the CLI writes it: `REF`, `REF@centre`, `REF@q1`,
+/// `REF@x,y,z`, `EDGE^FACE`, `@x,y,z`.
+pub fn pick_text(p: &Value) -> String {
+    if let Some(r) = p.as_str() {
+        return r.to_owned();
+    }
+    let pt = |q: &Value| {
+        q.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default()
+    };
+    if let Some(m) = p["intersection"].as_array() {
+        let r = |k: usize| m.get(k).and_then(Value::as_str).unwrap_or("");
+        return format!("{}^{}", r(0), r(1));
+    }
+    if p.get("ref").is_none() {
+        return format!("@{}", pt(&p["point"]));
+    }
+    let r = p["ref"].as_str().unwrap_or("");
+    match p["at"].as_str() {
+        Some("quadrant") => format!("{r}@q{}", p["n"]),
+        Some("point") => format!("{r}@{}", pt(&p["point"])),
+        Some(at) => format!("{r}@{at}"),
+        None => r.to_owned(),
+    }
+}
+
+/// The CLI line for a spec: `ryucad measure` and its picks, then its
+/// options.
+pub fn command(spec: &Value) -> String {
+    let mut out = vec!["ryucad measure".to_owned()];
+    out.extend(
+        spec["picks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(pick_text),
+    );
+    for (k, flag) in [
+        ("mode", "--mode"),
+        ("onto", "--onto"),
+        ("frame", "--frame"),
+        ("unit", "--unit"),
+        ("precision", "--precision"),
+    ] {
+        match &spec[k] {
+            Value::Null => {}
+            Value::String(s) => out.push(format!("{flag} {s}")),
+            Value::Object(o) if o.get("from").and_then(Value::as_str) == Some("screen") => {
+                out.push(format!("{flag} screen"))
+            }
+            v => out.push(format!("{flag} {v}")),
+        }
+    }
+    if spec["in_plane"] == true {
+        out.push("--in-plane".into());
+    }
+    out.join(" ")
+}
+
+/// Tools > Measure (design 1087): while on, picks in the viewport
+/// accumulate (up to [`MAX_PICKS`]) and are measured as they change, with
+/// the tool's options, shown to everyone. Results can be kept, and the
+/// session's last [`HISTORY`] reopened.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
     pub on: bool,
-    /// The entities measured, as references: one or two.
-    pub picks: Vec<String>,
+    /// The picks measured, as `measure`'s pick values.
+    pub picks: Vec<Value>,
     /// The answer for `picks`, once it has come.
     pub reading: Option<Reading>,
+    pub answer: Option<Value>,
     pub error: Option<Error>,
+    pub options: Options,
+    /// Results kept, newest first.
+    pub results: Vec<Kept>,
+    pub history: std::collections::VecDeque<Kept>,
+    /// Tools > Points only: picks are vertices and snap points.
+    pub points_only: bool,
+    pub preview: Preview,
 }
 
 impl Tool {
-    /// Turns the tool on or off; off forgets what it measured.
+    /// Turns the tool on or off; the picks and what they measured go,
+    /// results, history and options stay.
     pub fn set(&mut self, on: bool) {
-        *self = Tool {
-            on,
-            ..Tool::default()
-        };
+        self.on = on;
+        self.picks.clear();
+        self.reading = None;
+        self.answer = None;
+        self.error = None;
+        self.preview = Preview::default();
     }
 
-    /// Takes a pick: the entities to measure now.
-    pub fn pick(&mut self, entity: &str) -> Vec<String> {
-        if self.picks.len() >= 2 || self.picks.iter().any(|p| p == entity) {
-            self.picks.clear();
+    /// Adds a pick, or takes one picked already away; at most
+    /// [`MAX_PICKS`]. The picks to measure now.
+    pub fn pick(&mut self, pick: Value) -> Vec<Value> {
+        if let Some(i) = self.picks.iter().position(|p| *p == pick) {
+            self.picks.remove(i);
+        } else if self.picks.len() < MAX_PICKS {
+            self.picks.push(pick);
         }
-        self.picks.push(entity.to_owned());
         self.reading = None;
+        self.answer = None;
         self.error = None;
         self.picks.clone()
     }
 
+    /// Esc: the picks go first (true), then the tool (false: leave it).
+    pub fn escape(&mut self) -> bool {
+        if self.picks.is_empty() {
+            return false;
+        }
+        self.picks.clear();
+        self.reading = None;
+        self.answer = None;
+        self.error = None;
+        true
+    }
+
+    /// The current answer kept: listed first, and in the history.
+    pub fn keep(&mut self) {
+        let (Some(answer), Some(reading)) = (self.answer.clone(), self.reading.clone()) else {
+            return;
+        };
+        let k = Kept {
+            spec: answer["spec"].clone(),
+            answer,
+            reading,
+        };
+        self.results.insert(0, k.clone());
+        self.history.push_front(k);
+        self.history.truncate(HISTORY);
+    }
+
+    /// The request for the picks: the options, shown to everyone.
+    pub fn args(&self) -> ryucad::proto::MeasureArgs {
+        ryucad::proto::MeasureArgs {
+            picks: self.picks.clone(),
+            mode: self.options.mode.clone(),
+            onto: self.options.onto.as_ref().map(|o| json!(o)),
+            frame: self.options.frame.clone(),
+            unit: self.options.unit.clone(),
+            precision: self.options.precision,
+            show: true,
+            ..Default::default()
+        }
+    }
+
     /// The answer for `asked`; dropped when the picks have moved on.
-    pub fn take(&mut self, asked: &[String], v: &Value) {
+    pub fn take(&mut self, asked: &[Value], v: &Value) {
         if self.picks == asked {
             self.reading = Some(Reading::of(v));
+            self.answer = Some(v.clone());
             self.error = None;
         }
     }
 
-    pub fn failed(&mut self, asked: &[String], e: Error) {
+    pub fn failed(&mut self, asked: &[Value], e: Error) {
         if self.picks == asked {
             self.reading = None;
+            self.answer = None;
             self.error = Some(e);
         }
     }
 
-    /// What Copy puts on the clipboard: the picks, then a line per value.
+    /// What Copy puts on the clipboard: the CLI line that measures it
+    /// (or the picks, without a spec), then a line per value.
     pub fn text(&self) -> String {
-        let mut out: Vec<String> = self.picks.clone();
+        let mut out: Vec<String> = match self.answer.as_ref().map(|a| &a["spec"]) {
+            Some(spec) if spec.is_object() => vec![command(spec)],
+            _ => self.picks.iter().map(pick_text).collect(),
+        };
         if let Some(r) = &self.reading {
             out.extend(r.lines.iter().map(|(l, v)| format!("{l}: {v}")));
         }
         out.join("\n")
     }
 }
+
+/// Until Task 26.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preview {}
 
 /// The Mass properties panel's answer for one solid, part, occurrence or
 /// assembly.
@@ -392,14 +594,13 @@ pub fn weighed(entity: &str, assembly: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn two_picks_read_as_a_dimension() {
         let mut t = Tool::default();
         t.set(true);
-        assert_eq!(t.pick("p/b/1"), ["p/b/1"]);
-        assert_eq!(t.pick("p/b/2"), ["p/b/1", "p/b/2"]);
+        assert_eq!(t.pick(json!("p/b/1")), [json!("p/b/1")]);
+        assert_eq!(t.pick(json!("p/b/2")), [json!("p/b/1"), json!("p/b/2")]);
         let v = json!({
             "distance": {"value": "1 mm", "m": 0.001, "exact": true},
             "angle": {"value": "180 deg", "rad": std::f64::consts::PI, "exact": true},
@@ -407,7 +608,7 @@ mod tests {
                        {"m": [0.001, 0.0, 0.0], "value": "(1 mm, 0 mm, 0 mm)"}],
         });
         // An answer for picks that have moved on is dropped.
-        t.take(&["p/b/1".to_owned()], &v);
+        t.take(&[json!("p/b/1")], &v);
         assert!(t.reading.is_none());
         t.take(&t.picks.clone(), &v);
         let r = t.reading.as_ref().unwrap();
@@ -421,9 +622,6 @@ mod tests {
             t.text(),
             "p/b/1\np/b/2\nDistance: 1 mm (exact)\nAngle: 180 deg (exact)"
         );
-        // A third pick starts again; picking one twice too.
-        assert_eq!(t.pick("p/b/3"), ["p/b/3"]);
-        assert_eq!(t.pick("p/b/3"), ["p/b/3"]);
         t.set(false);
         assert!(t.picks.is_empty() && !t.on);
     }
@@ -519,5 +717,75 @@ mod tests {
             "a/i"
         );
         assert_eq!(weighed("a/i", true), "a/i");
+    }
+
+    #[test]
+    fn picks_accumulate_to_eight_and_one_clicked_again_goes() {
+        let mut t = Tool::default();
+        t.set(true);
+        for k in 0..10 {
+            t.pick(json!(format!("p/b/{k}")));
+        }
+        assert_eq!(t.picks.len(), MAX_PICKS);
+        assert_eq!(
+            t.pick(json!("p/b/3")).len(),
+            MAX_PICKS - 1,
+            "clicked again, it goes"
+        );
+        assert!(!t.picks.contains(&json!("p/b/3")));
+        // Esc clears the picks first, then leaves.
+        assert!(t.escape());
+        assert!(t.picks.is_empty() && t.on);
+        assert!(!t.escape());
+    }
+
+    #[test]
+    fn an_answer_is_kept_and_listed_newest_first_with_its_cli_line() {
+        let mut t = Tool::default();
+        t.set(true);
+        t.options.mode = Some("max".into());
+        let asked = t.pick(json!("p/b/1"));
+        let asked2 = t.pick(json!({"ref": "p/b/2", "at": "centre"}));
+        assert_ne!(asked, asked2);
+        let answer = json!({"rule": "min", "mode": "max", "distance": {"value": "3 mm", "m": 0.003, "exact": true},
+                            "normal_distance": {"value": "2 mm", "m": 0.002, "exact": true},
+                            "points": [{"m": [0, 0, 0], "value": "(0 mm, 0 mm, 0 mm)"}, {"m": [0.003, 0, 0], "value": "(3 mm, 0 mm, 0 mm)"}],
+                            "spec": {"picks": asked2, "mode": "max"}});
+        t.take(&asked, &answer);
+        assert!(
+            t.reading.is_none(),
+            "an answer for picks that moved on is dropped"
+        );
+        t.take(&asked2, &answer);
+        let r = t.reading.clone().unwrap();
+        // Parallel planes' normal distance is the headline.
+        assert_eq!(r.label.as_deref(), Some("2 mm"));
+        assert_eq!(
+            r.lines[0],
+            ("Normal distance".into(), "2 mm (exact)".into())
+        );
+        t.keep();
+        assert_eq!(t.results.len(), 1);
+        assert_eq!(t.history.len(), 1);
+        assert_eq!(
+            t.results[0].command(),
+            "ryucad measure p/b/1 p/b/2@centre --mode max"
+        );
+        assert!(
+            t.text()
+                .starts_with("ryucad measure p/b/1 p/b/2@centre --mode max\n"),
+            "{}",
+            t.text()
+        );
+        for _ in 0..30 {
+            t.keep();
+        }
+        assert_eq!(t.history.len(), HISTORY);
+        // The request: picks, options, shown.
+        let args = t.args();
+        assert_eq!(
+            (args.picks.len(), args.mode.as_deref(), args.show),
+            (2, Some("max"), true)
+        );
     }
 }

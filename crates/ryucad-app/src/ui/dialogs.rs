@@ -520,7 +520,7 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                 return;
             }
             for p in &t.picks {
-                ui.monospace(p);
+                ui.monospace(crate::core::measure::pick_text(p));
             }
             ui.separator();
             if let Some(e) = &t.error {
@@ -540,7 +540,7 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
         ctx.copy_text(text);
     }
     if !open {
-        ws.view.measure.set(false);
+        ws.measure_off();
     }
 }
 

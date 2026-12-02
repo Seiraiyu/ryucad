@@ -355,7 +355,12 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             } else if o.view.selector.is_some() {
                 o.view.selector = None;
             } else if o.ws.view.measure.on {
-                o.ws.view.measure.set(false);
+                // The picks first, then the tool.
+                if o.ws.view.measure.escape() {
+                    o.ws.measure_hide();
+                } else {
+                    o.ws.measure_off();
+                }
             } else if o.ws.myself().is_some_and(|m| m.orbit_about.is_some()) {
                 // A rotation centre or axis goes before the selection.
                 o.ws.rotate_about(None);
@@ -475,8 +480,11 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
         "view.compare_only_rev" => o.ws.compare_only(crate::core::compare::Front::Rev),
         "view.compare_only_working" => o.ws.compare_only(crate::core::compare::Front::Working),
         "measure.tool" => {
-            let on = !o.ws.view.measure.on;
-            o.ws.view.measure.set(on);
+            if o.ws.view.measure.on {
+                o.ws.measure_off();
+            } else {
+                o.ws.view.measure.set(true);
+            }
         }
         "measure.mass" => {
             if let Some(of) = o.ws.mass_target() {

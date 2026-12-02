@@ -1976,7 +1976,7 @@ impl View {
             }
         } else if clicked && !ghost && measuring {
             let entity = self.hover.as_ref().expect("a pick").entity.clone();
-            ws.measure_pick(&entity);
+            ws.measure_pick(serde_json::json!(entity));
         } else if clicked && !ghost {
             let add = modifiers.shift || modifiers.ctrl;
             // Picking something else, or nothing, leaves the tree's choice.

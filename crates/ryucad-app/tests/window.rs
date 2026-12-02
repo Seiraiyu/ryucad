@@ -2982,8 +2982,14 @@ fn two_bores_measured() -> (Project, Harness<'static, App>) {
     menu(&mut h, "Tools", "Measure");
     frames(&mut h, |a| a.opened().ws.view.measure.on);
     // Picked as a click picks them (`ui::view`): the tool takes each.
-    h.state_mut().opened_mut().ws.measure_pick(&b1);
-    h.state_mut().opened_mut().ws.measure_pick(&b2);
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .measure_pick(serde_json::json!(b1));
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .measure_pick(serde_json::json!(b2));
     frames(&mut h, |a| {
         a.opened()
             .ws
