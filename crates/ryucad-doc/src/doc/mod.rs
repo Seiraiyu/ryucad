@@ -26,6 +26,7 @@ pub mod insert;
 pub mod lock;
 pub mod mate;
 pub mod materials;
+pub mod measure;
 pub mod motion;
 pub mod path;
 pub mod pattern;
