@@ -257,6 +257,7 @@ fn component(props: &[(String, String)], symbol: LibRef, footprints: Vec<Use>) -
     for (k, v) in props {
         let key = squash(k);
         match k.as_str() {
+            _ if crate::kicad::sim::consumed(k) => {}
             "Reference" => {
                 let letters = prefix_letters(v);
                 if !letters.is_empty() {
