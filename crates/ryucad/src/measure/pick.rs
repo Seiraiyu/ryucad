@@ -1,8 +1,16 @@
 //! `measure`'s picks (design 1087): a reference, a snap point on one,
 //! where two entities meet, or a free point.
 
+use super::{Located, locate};
 use crate::error::{Code, Error, Result};
+use crate::rebuild::Built;
+use crate::session::Session;
+use crate::units::{Quantity, Unit};
+use ryukei::geom::{Curve, Point2, Point3, Rigid, Surface};
+use ryukei::measure::{self as kernel, Entity, Value as Measured};
+use ryukei::topo::Body;
 use serde_json::{Value, json};
+use std::sync::{Arc, OnceLock};
 
 /// A point on an entity a pick names.
 #[derive(Clone, Debug, PartialEq)]
@@ -137,9 +145,263 @@ impl Pick {
     }
 }
 
+/// What a measure holds of a placed entity: a built solid's, or the probe
+/// vertex a point is measured as.
+#[derive(Clone)]
+pub enum Holder {
+    Built(Arc<Built>),
+    Probe(Arc<Body>),
+}
+
+impl Holder {
+    pub fn body(&self) -> &Body {
+        match self {
+            Holder::Built(b) => &b.body,
+            Holder::Probe(b) => b,
+        }
+    }
+}
+
+/// One placed entity.
+#[derive(Clone)]
+pub struct Side {
+    pub holder: Holder,
+    pub entity: Entity,
+    pub pose: Rigid,
+    /// `face`, `edge`, `vertex`, `solid`, `occurrence` or `point`.
+    pub kind: &'static str,
+}
+
+impl Side {
+    pub fn of(l: &Located) -> Side {
+        Side {
+            holder: Holder::Built(l.built.clone()),
+            entity: l.entity,
+            pose: l.pose,
+            kind: l.kind,
+        }
+    }
+
+    pub fn arg(&self) -> (&Body, Entity, &Rigid) {
+        (self.holder.body(), self.entity, &self.pose)
+    }
+}
+
+/// A one-vertex body at the origin, placed at a point to measure a point
+/// (as `pattern::fill`'s probe is made).
+fn probe(p: Point3) -> Side {
+    static BODY: OnceLock<Arc<Body>> = OnceLock::new();
+    let body = BODY.get_or_init(|| {
+        let mut body = Body::new();
+        let plane = body.add_surface(Surface::Plane(ryukei::geom::Plane::new(
+            ryukei::geom::Frame::WORLD,
+        )));
+        let _ = ryukei::euler::mvfs(&mut body, ryukei::name::OpKey(1), Point3::ORIGIN, plane)
+            .expect("a vertex at the origin");
+        Arc::new(body)
+    });
+    let v = body.vertices().next().expect("one vertex");
+    Side {
+        holder: Holder::Probe(body.clone()),
+        entity: Entity::Vertex(v),
+        pose: Rigid::translation(p.to_vector()),
+        kind: "point",
+    }
+}
+
+/// A pick resolved: what it reaches (its reference's bodies, or a probe at
+/// its point), its point when it is one, and the entity and parameter a
+/// snap point was taken on (for `along`).
+pub struct Resolved {
+    pub pick: Pick,
+    pub sides: Vec<Side>,
+    pub point: Option<Point3>,
+    pub on: Option<(Side, Option<f64>)>,
+}
+
+fn quantities(q: &[Value; 3], unit: Unit, v: &Value) -> Result<Point3> {
+    let mut m = [0.0; 3];
+    for (i, x) in q.iter().enumerate() {
+        m[i] = Quantity::from_json(x, unit)
+            .map_err(|e| e.with("pick", v))?
+            .meters();
+    }
+    Ok(Point3::new(m[0], m[1], m[2]))
+}
+
+/// Resolves `pick` in the session's model, lengths in `unit`.
+pub fn resolve(s: &mut Session, pick: &Pick, unit: Unit) -> Result<Resolved> {
+    let v = pick.to_json();
+    Ok(match pick {
+        Pick::Ref(r) => {
+            let located = locate(s, r)?;
+            let point = match located.as_slice() {
+                [l] => match l.entity {
+                    Entity::Vertex(x) => {
+                        l.built.body.vertex(x).map(|v| l.pose.apply_point(v.point))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            Resolved {
+                pick: pick.clone(),
+                sides: located.iter().map(Side::of).collect(),
+                point,
+                on: None,
+            }
+        }
+        Pick::Free(q) => {
+            let p = quantities(q, unit, &v)?;
+            Resolved {
+                pick: pick.clone(),
+                sides: vec![probe(p)],
+                point: Some(p),
+                on: None,
+            }
+        }
+        Pick::At { reference, snap } => {
+            let located = locate(s, reference)?;
+            let [l] = located.as_slice() else {
+                return Err(bad("a snap point is on one face, edge or vertex", &v));
+            };
+            let (p, t) = snap_point(l, snap, unit, &v)?;
+            Resolved {
+                pick: pick.clone(),
+                sides: vec![probe(p)],
+                point: Some(p),
+                on: Some((Side::of(l), t)),
+            }
+        }
+        Pick::Meet([a, b]) => {
+            let (la, lb) = (locate(s, a)?, locate(s, b)?);
+            let ([x], [y]) = (la.as_slice(), lb.as_slice()) else {
+                return Err(bad(
+                    "a meeting point is of two faces, edges or vertices",
+                    &v,
+                ));
+            };
+            let d = kernel::distance(
+                Side::of(x).arg(),
+                Side::of(y).arg(),
+                &kernel::DistanceOptions::default(),
+            )
+            .map_err(|e| super::failed(e, &[a, b]))?;
+            if d.distance != Measured::Exact(0.0) {
+                return Err(bad(format!("{a} and {b} don't meet"), &v));
+            }
+            let p = d.points[0];
+            Resolved {
+                pick: pick.clone(),
+                sides: vec![probe(p)],
+                point: Some(p),
+                on: None,
+            }
+        }
+    })
+}
+
+/// A snap point on `l`, placed, and the edge parameter it is at.
+fn snap_point(l: &Located, snap: &Snap, unit: Unit, v: &Value) -> Result<(Point3, Option<f64>)> {
+    let body = &l.built.body;
+    let place = |p: Point3| l.pose.apply_point(p);
+    let none = |what: &str| bad(format!("this {} has no {what}", l.kind), v);
+    let gone = || bad("that entity isn't in the model", v);
+    match (l.entity, snap) {
+        (Entity::Vertex(x), _) => Ok((place(body.vertex(x).ok_or_else(gone)?.point), None)),
+        (Entity::Edge(e), _) => {
+            let edge = body.edge(e).ok_or_else(gone)?;
+            let c = body.curve(edge.curve).ok_or_else(gone)?;
+            let [t0, t1] = edge.interval;
+            let t = match snap {
+                Snap::Start => t0,
+                Snap::End => t1,
+                Snap::Mid => mid_param(c, [t0, t1]),
+                Snap::Centre => {
+                    return match c {
+                        Curve::Circle(k) => Ok((place(k.frame().origin()), None)),
+                        Curve::Ellipse(k) => Ok((place(k.frame().origin()), None)),
+                        _ => Err(none("centre")),
+                    };
+                }
+                Snap::Quadrant(n) => {
+                    if !matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) {
+                        return Err(none("quadrants"));
+                    }
+                    let tau = core::f64::consts::TAU;
+                    let t = f64::from(*n) * core::f64::consts::FRAC_PI_2;
+                    let t = t + ((t0 - t) / tau).ceil() * tau;
+                    if t > t1 {
+                        return Err(bad(format!("quadrant {n} isn't on this arc"), v));
+                    }
+                    t
+                }
+                Snap::Point(q) => {
+                    let local = l.pose.inverse().apply_point(quantities(q, unit, v)?);
+                    c.project(local).param.clamp(t0, t1)
+                }
+            };
+            Ok((place(c.point(t)), Some(t)))
+        }
+        (Entity::Face(f), Snap::Point(q)) => {
+            let s = body
+                .face(f)
+                .and_then(|x| body.surface(x.surface))
+                .ok_or_else(gone)?;
+            let local = l.pose.inverse().apply_point(quantities(q, unit, v)?);
+            let proj = s.project(local);
+            let (u, w) = proj.param;
+            match ryukei::intersect::point_in_face(body, f, Point2::new(u, w)) {
+                Ok(ryukei::intersect::Place::Outside) | Err(_) => {
+                    Err(bad("that point isn't on the face", v))
+                }
+                Ok(_) => Ok((place(proj.point), None)),
+            }
+        }
+        (Entity::Face(f), Snap::Centre) => {
+            let s = body
+                .face(f)
+                .and_then(|x| body.surface(x.surface))
+                .ok_or_else(gone)?;
+            match s {
+                Surface::Sphere(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Torus(_) => Ok((place(s.frame().expect("analytic").origin()), None)),
+                _ => Err(none("centre")),
+            }
+        }
+        (Entity::Face(_), _) => Err(none(snap.name())),
+        (Entity::Body, _) => Err(bad(
+            "a snap point is on a face, edge or vertex, not a solid",
+            v,
+        )),
+    }
+}
+
+/// The parameter halving an edge's length: certified lengths, bisected.
+fn mid_param(c: &Curve, [t0, t1]: [f64; 2]) -> f64 {
+    if matches!(c, Curve::Line(_) | Curve::Circle(_)) {
+        return 0.5 * (t0 + t1);
+    }
+    let len = |t: f64| kernel::curve_length(c, [t0, t], 1e-9).map_or(0.0, |v| v.value());
+    let half = 0.5 * len(t1);
+    let (mut lo, mut hi) = (t0, t1);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if len(mid) < half {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{call, with_part};
 
     #[test]
     fn picks_read_and_write_as_the_protocol_has_them() {
@@ -171,5 +433,70 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn snap_points_and_meeting_points_resolve_on_the_entities() {
+        let (_dir, mut s) = with_part();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "cylinder", "id": "c",
+            "params": {"radius": 3, "height": 8}, "placement": {"origin": [10, 0, 0]}}),
+        )
+        .unwrap();
+        let v = call(&mut s, "inspect", json!({"part": "p", "feature": "c"})).unwrap();
+        let rim = v["bodies"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e["curve"]["type"] == "circle"
+                    && e["curve"]["frame"]["origin"][2].as_f64() == Some(0.008)
+            })
+            .map(|e| format!("p/c/{}", e["name"].as_str().unwrap()))
+            .unwrap();
+        let side = v["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["surface"]["type"] == "cylinder")
+            .map(|f| format!("p/c/{}", f["name"].as_str().unwrap()))
+            .unwrap();
+        let at = |s: &mut Session, p: Value| {
+            resolve(s, &Pick::parse(&p).unwrap(), Unit::Mm)
+                .unwrap()
+                .point
+                .unwrap()
+        };
+        let close = |p: Point3, q: [f64; 3]| (p - Point3::new(q[0], q[1], q[2])).length() < 1e-12;
+        assert!(close(
+            at(&mut s, json!({"ref": rim, "at": "centre"})),
+            [0.01, 0.0, 0.008]
+        ));
+        let q = at(&mut s, json!({"ref": rim, "at": "quadrant", "n": 1}));
+        assert!(((q - Point3::new(0.01, 0.0, 0.008)).length() - 0.003).abs() < 1e-12);
+        assert!(close(
+            at(&mut s, json!({"point": ["5 mm", 0, 0]})),
+            [0.005, 0.0, 0.0]
+        ));
+        // A point given near the side lands on it.
+        let p = at(
+            &mut s,
+            json!({"ref": side, "at": "point", "point": ["14 mm", 0, "4 mm"]}),
+        );
+        assert!(close(p, [0.013, 0.0, 0.004]), "{p:?}");
+        // The rim meets the side; the rim's centre is no meeting point.
+        let m = at(&mut s, json!({"intersection": [rim, side]}));
+        assert!((m.z - 0.008).abs() < 1e-9, "{m:?}");
+        // Refusals: a face has no mid; a free point needs three quantities.
+        let Err(e) = resolve(
+            &mut s,
+            &Pick::parse(&json!({"ref": side, "at": "mid"})).unwrap(),
+            Unit::Mm,
+        ) else {
+            panic!("a face has no mid");
+        };
+        assert_eq!(e.code, Code::InvalidParam);
     }
 }
