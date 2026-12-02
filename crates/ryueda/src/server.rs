@@ -972,6 +972,7 @@ fn dispatch(
             paths,
             footprints,
             models,
+            spice,
             into,
             dry_run,
             expected_revision,
@@ -998,6 +999,7 @@ fn dispatch(
                 paths: abs(paths)?,
                 footprints: abs(footprints)?,
                 models: abs(models)?,
+                spice: abs(spice)?,
                 into,
                 dry_run,
             };

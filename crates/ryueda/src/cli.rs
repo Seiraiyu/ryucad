@@ -725,6 +725,11 @@ enum ImportCmd {
         /// ${KIPRJMOD}, ...) stand for, tried in turn (repeatable).
         #[arg(long = "models", value_name = "DIR")]
         models: Vec<PathBuf>,
+        /// What Sim.Library paths' variables (${KICAD9_SYMBOL_DIR}, ...)
+        /// stand for, and where relative ones are also looked for after
+        /// the symbol file's folder (repeatable).
+        #[arg(long = "spice", value_name = "DIR")]
+        spice: Vec<PathBuf>,
         /// A library project's alias to write instead of this project's
         /// library.
         #[arg(long, value_name = "ALIAS")]
@@ -3584,6 +3589,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             paths,
             footprints,
             models,
+            spice,
             into,
             dry_run,
             expect,
@@ -3591,6 +3597,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             paths: all(paths),
             footprints: all(footprints),
             models: all(models),
+            spice: all(spice),
             into: into.clone(),
             dry_run: *dry_run,
             expected_revision: expect.expect.clone(),

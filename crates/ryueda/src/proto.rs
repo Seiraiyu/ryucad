@@ -570,6 +570,9 @@ pub enum Request {
         /// What KiCad's model path variables stand for.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         models: Vec<String>,
+        /// What `Sim.Library` paths' variables stand for (ryueda 12.A).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        spice: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         into: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
