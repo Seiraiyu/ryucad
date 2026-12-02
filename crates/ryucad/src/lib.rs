@@ -111,6 +111,7 @@ pub mod mass;
 pub mod mate;
 pub mod materials;
 pub mod measure;
+pub mod measures;
 pub mod merge;
 pub mod mesh;
 pub mod motion;
