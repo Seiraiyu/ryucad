@@ -592,16 +592,45 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                             });
                         ui.end_row();
                         ui.label("Direction");
-                        let mut d = o.onto.clone().unwrap_or_default();
-                        ui.horizontal(|ui| {
-                            for axis in ["x", "y", "z", "screen"] {
-                                if ui.selectable_label(d == axis, axis).clicked() {
-                                    d = axis.to_owned();
-                                }
+                        match o.onto.clone() {
+                            // A direction given (an opened spec's): kept
+                            // as it is until cleared.
+                            Some(v @ serde_json::Value::Object(_)) => {
+                                ui.horizontal(|ui| {
+                                    ui.weak(if v["from"] == "screen" {
+                                        "the screen, as it was".to_owned()
+                                    } else {
+                                        v["direction"].to_string()
+                                    });
+                                    if ui.small_button("Clear").clicked() {
+                                        o.onto = None;
+                                    }
+                                });
                             }
-                            ui.add(egui::TextEdit::singleline(&mut d).desired_width(90.0).hint_text("a reference"));
-                        });
-                        o.onto = (!d.is_empty()).then_some(d);
+                            other => {
+                                let mut d = other
+                                    .as_ref()
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                ui.horizontal(|ui| {
+                                    for axis in ["x", "y", "z", "screen"] {
+                                        if ui.selectable_label(d == axis, axis).clicked() {
+                                            d = axis.to_owned();
+                                        }
+                                    }
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut d)
+                                            .desired_width(90.0)
+                                            .hint_text("a reference"),
+                                    );
+                                });
+                                o.onto = (!d.is_empty()).then(|| serde_json::json!(d));
+                            }
+                        }
+                        ui.end_row();
+                        ui.label("In plane");
+                        ui.checkbox(&mut o.in_plane, "");
                         ui.end_row();
                         ui.label("Frame");
                         let mut f = o.frame.clone().unwrap_or_default();
@@ -682,6 +711,7 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
             Do::Remeasure(o) => {
                 let changed = o.mode != ws.view.measure.options.mode
                     || o.onto != ws.view.measure.options.onto
+                    || o.in_plane != ws.view.measure.options.in_plane
                     || o.frame != ws.view.measure.options.frame
                     || o.unit != ws.view.measure.options.unit
                     || o.precision != ws.view.measure.options.precision;

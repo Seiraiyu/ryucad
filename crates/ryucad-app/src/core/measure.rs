@@ -181,7 +181,12 @@ pub const HISTORY: usize = 20;
 pub struct Options {
     pub open: bool,
     pub mode: Option<String>,
-    pub onto: Option<String>,
+    /// Projected's direction as `measure` takes it: `x`, `y`, `z`,
+    /// `screen`, a reference, or `{direction, from?}`, kept as given so a
+    /// spec opened measures exactly what it did.
+    pub onto: Option<Value>,
+    /// Projected: in the plane square to `onto` (two points).
+    pub in_plane: bool,
     pub frame: Option<String>,
     pub unit: Option<String>,
     pub precision: Option<u32>,
@@ -369,6 +374,7 @@ impl Tool {
         } else if self.picks.len() < MAX_PICKS {
             self.picks.push(pick);
         }
+        self.preview.picks_changed();
         self.reading = None;
         self.answer = None;
         self.error = None;
@@ -381,6 +387,7 @@ impl Tool {
             return false;
         }
         self.picks.clear();
+        self.preview.picks_changed();
         self.reading = None;
         self.answer = None;
         self.error = None;
@@ -402,12 +409,22 @@ impl Tool {
         self.history.truncate(HISTORY);
     }
 
+    /// The kept results to draw besides the current reading: one just
+    /// kept is the current reading, drawn once.
+    pub fn kept_drawn(&self) -> impl Iterator<Item = &Kept> {
+        let current = self.answer.as_ref().map(|a| &a["spec"]);
+        self.results
+            .iter()
+            .filter(move |k| current.is_none_or(|c| *c != k.spec))
+    }
+
     /// The request for the picks: the options, shown to everyone.
     pub fn args(&self) -> ryucad::proto::MeasureArgs {
         ryucad::proto::MeasureArgs {
             picks: self.picks.clone(),
             mode: self.options.mode.clone(),
-            onto: self.options.onto.as_ref().map(|o| json!(o)),
+            onto: self.options.onto.clone(),
+            in_plane: self.options.in_plane,
             frame: self.options.frame.clone(),
             unit: self.options.unit.clone(),
             precision: self.options.precision,
@@ -432,7 +449,8 @@ impl Tool {
         self.options = Options {
             open: self.options.open,
             mode: text("mode"),
-            onto: text("onto"),
+            onto: Some(spec["onto"].clone()).filter(|o| !o.is_null()),
+            in_plane: spec["in_plane"] == true,
             frame: text("frame"),
             unit: text("unit"),
             precision: spec["precision"].as_u64().map(|p| p as u32),
@@ -483,6 +501,9 @@ pub const PREVIEW_REST: f64 = 0.15;
 pub struct Preview {
     /// The hovered pick and since when.
     on: Option<(Value, f64)>,
+    /// The picks the pointer asks for now: the tool's and the hovered.
+    /// Only an answer for exactly these is shown.
+    wanted: Option<Vec<Value>>,
     in_flight: Option<Vec<Value>>,
     waiting: Option<Vec<Value>>,
     /// The picks previewed now, and what came back: a reading, or why not.
@@ -491,40 +512,45 @@ pub struct Preview {
 
 impl Preview {
     /// The pointer on `hovered` (or nothing) at `now`; the picks to ask
-    /// for, if it is time.
+    /// for, if it is time. With [`MAX_PICKS`] held, a click would add
+    /// nothing, so nothing is previewed.
     pub fn hover(
         &mut self,
         picks: &[Value],
         hovered: Option<Value>,
         now: f64,
     ) -> Option<Vec<Value>> {
-        let Some(h) = hovered.filter(|h| !picks.contains(h)) else {
+        let Some(h) = hovered.filter(|h| !picks.contains(h) && picks.len() < MAX_PICKS) else {
             self.on = None;
+            self.wanted = None;
             self.shown = None;
             self.waiting = None;
             return None;
         };
-        if self.on.as_ref().is_none_or(|(x, _)| *x != h) {
-            self.on = Some((h.clone(), now));
+        let mut want = picks.to_vec();
+        want.push(h.clone());
+        // What is shown or waiting for other picks is stale.
+        if self.shown.as_ref().is_some_and(|(p, _)| *p != want) {
             self.shown = None;
+        }
+        if self.waiting.as_ref().is_some_and(|w| *w != want) {
+            self.waiting = None;
+        }
+        self.wanted = Some(want.clone());
+        if self.on.as_ref().is_none_or(|(x, _)| *x != h) {
+            self.on = Some((h, now));
             // One in flight: the newer hover waits for it, replacing any
             // waiting; it has rested by the time the answer comes.
             if self.in_flight.is_some() {
-                let mut want = picks.to_vec();
-                want.push(h);
                 self.waiting = Some(want);
             }
             return None;
         }
-        let (h, since) = self.on.clone().expect("just set");
+        let since = self.on.as_ref().map_or(now, |(_, t)| *t);
         if now - since < PREVIEW_REST {
             return None;
         }
-        let mut want = picks.to_vec();
-        want.push(h);
-        if self.shown.as_ref().is_some_and(|(p, _)| *p == want)
-            || self.in_flight.as_ref() == Some(&want)
-        {
+        if self.shown.is_some() || self.in_flight.as_ref() == Some(&want) {
             return None;
         }
         if self.in_flight.is_some() {
@@ -535,8 +561,8 @@ impl Preview {
         Some(want)
     }
 
-    /// An answer for `asked`: shown if it is still wanted; the waiting
-    /// request to send next, if any.
+    /// An answer for `asked`: shown if exactly those picks are still
+    /// wanted; the waiting request to send next, if any.
     pub fn answered(
         &mut self,
         asked: &[Value],
@@ -545,12 +571,7 @@ impl Preview {
         if self.in_flight.as_deref() == Some(asked) {
             self.in_flight = None;
         }
-        let current = self
-            .on
-            .as_ref()
-            .is_some_and(|(h, _)| asked.last() == Some(h))
-            && self.waiting.is_none();
-        if current {
+        if self.wanted.as_deref() == Some(asked) && self.waiting.is_none() {
             self.shown = Some((asked.to_vec(), answer.map(|v| Reading::of(&v))));
         }
         let next = self.waiting.take();
@@ -558,6 +579,14 @@ impl Preview {
             self.in_flight = Some(n.clone());
         }
         next
+    }
+
+    /// The tool's picks changed: nothing shown or asked is wanted any
+    /// more; an answer in flight is dropped when it comes.
+    pub fn picks_changed(&mut self) {
+        self.wanted = None;
+        self.waiting = None;
+        self.shown = None;
     }
 
     /// What the window says instead of a preview.
@@ -1081,7 +1110,7 @@ mod tests {
             ),
             (
                 Some("projected"),
-                Some(json!("screen")),
+                Some(spec["onto"].clone()),
                 Some("p/d1"),
                 Some("in"),
                 Some(3)
@@ -1147,5 +1176,66 @@ mod tests {
         // A lone label sits above and right of its midpoint, as it did.
         let one = labels(&[line([0.0, 100.0], [200.0, 100.0])]);
         assert_eq!(one[0], [106.0, 79.0, 146.0, 94.0]);
+    }
+
+    /// Review of #1309: an answer for picks that changed meanwhile isn't
+    /// shown, and eight picks held preview nothing.
+    #[test]
+    fn a_preview_for_changed_picks_is_dropped_and_eight_preview_nothing() {
+        let mut p = Preview::default();
+        let h = json!("p/b/9");
+        p.hover(&[json!("p/b/1")], Some(h.clone()), 0.0);
+        let asked = p.hover(&[json!("p/b/1")], Some(h.clone()), 0.2).unwrap();
+        // Esc: the picks change while it is in flight.
+        assert_eq!(p.hover(&[], Some(h.clone()), 0.3), None);
+        let next = p.answered(&asked, Ok(json!({"distance": {"value": "1 mm"}})));
+        assert!(p.shown.is_none(), "stale: {:?}", p.shown);
+        assert_eq!(next, Some(vec![h.clone()]));
+        p.answered(&[h.clone()], Ok(json!({"distance": {"value": "2 mm"}})));
+        assert!(p.shown.is_some());
+        // Eight held: a ninth can't be picked, so it isn't previewed.
+        let eight: Vec<Value> = (0..MAX_PICKS).map(|k| json!(format!("p/b/{k}"))).collect();
+        let mut q = Preview::default();
+        q.hover(&eight, Some(h.clone()), 0.0);
+        assert_eq!(q.hover(&eight, Some(h), 1.0), None);
+    }
+
+    /// Review of #1309: Remove (or Esc) while a preview is in flight: its
+    /// answer, arriving before the pointer moves again, isn't shown.
+    #[test]
+    fn a_preview_answered_after_the_picks_changed_is_not_shown() {
+        let mut t = Tool::default();
+        t.set(true);
+        t.pick(json!("p/b/1"));
+        let h = json!("p/b/9");
+        t.preview.hover(&t.picks.clone(), Some(h.clone()), 0.0);
+        let asked = t.preview.hover(&t.picks.clone(), Some(h), 0.2).unwrap();
+        t.pick(json!("p/b/1"));
+        t.preview
+            .answered(&asked, Ok(json!({"distance": {"value": "1 mm"}})));
+        assert!(t.preview.shown.is_none(), "{:?}", t.preview.shown);
+    }
+
+    /// Review of #1309: a spec's onto and in_plane come back as given, and
+    /// a kept result isn't drawn again beside the current reading.
+    #[test]
+    fn a_spec_keeps_its_direction_and_a_kept_result_is_drawn_once() {
+        let spec = json!({"picks": [{"point": [0, 0, 0]}, {"point": [3, 4, 12]}],
+                          "mode": "projected", "onto": {"direction": [0.0, 0.0, 1.0]},
+                          "in_plane": true});
+        let mut t = Tool::default();
+        t.set(true);
+        t.open_spec(&spec);
+        let a = t.args();
+        assert_eq!((a.onto, a.in_plane), (Some(spec["onto"].clone()), true));
+        let asked = t.picks.clone();
+        let answer =
+            json!({"distance": {"value": "5 mm", "m": 0.005, "exact": true}, "spec": spec});
+        t.take(&asked, &answer);
+        t.keep();
+        assert_eq!(t.results.len(), 1);
+        assert_eq!(t.kept_drawn().count(), 0, "the current reading draws it");
+        t.pick(json!("p/b/1"));
+        assert_eq!(t.kept_drawn().count(), 1);
     }
 }

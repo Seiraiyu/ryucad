@@ -2233,7 +2233,7 @@ impl View {
                 reading_lines(r, accent, &mut lines);
             }
             // Every kept result (35.D).
-            for k in &ws.view.measure.results {
+            for k in ws.view.measure.kept_drawn() {
                 reading_lines(&k.reading, accent, &mut lines);
             }
             // The next result as it would be, greyed (35.D).
