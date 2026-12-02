@@ -760,6 +760,7 @@ details! {
     ],
     PourThermalStarved => [
         key("spokes", Num, "The thermal spokes that reach the pad."),
+        key("wanted", Num, "The spokes wanted: 2."),
     ],
     FootprintPadsOverlap => [
         key("pads", Arr, "The two pads, by ID."),

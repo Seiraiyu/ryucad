@@ -1981,7 +1981,7 @@ enum BoardCmd {
         /// shove (the default), walkaround or strict.
         #[arg(long)]
         mode: Option<String>,
-        /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 ….
+        /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
         /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
@@ -1995,8 +1995,10 @@ enum BoardCmd {
     /// Route a differential pair as one coupled path (ryueda 8.C).
     ///
     /// NET is either half of a pair the schematic declares (`net edit
-    /// --pair-with`). --from and --to are parts (C7) or pads of them
-    /// (U1/7): each half takes its pad on that part. The centreline runs
+    /// --pair-with`). --from and --to are each a part (C7), where each half
+    /// takes its one pad, or a pad per half, comma-separated: J2/A6,J2/A7
+    /// where a part has two pads of a half, R5/1,R6/1 where the halves end
+    /// on two parts (series resistors). The centreline runs
     /// from the midpoint of the two pads at --from, through each --through
     /// and --via, to the midpoint at --to, built and walked as `board
     /// route` builds a route, as one track of the pair's whole width; each
@@ -2017,7 +2019,7 @@ enum BoardCmd {
         board: String,
         /// Either half: usb_dp, s1/<net>.
         net: String,
-        /// A part (C7) or a pad of it (U1/7).
+        /// A part (C7), or a pad per half (J2/A6,J2/A7; R5/1,R6/1).
         #[arg(long)]
         from: Option<String>,
         #[arg(long)]
@@ -2046,7 +2048,7 @@ enum BoardCmd {
         /// shove (the default), walkaround or strict.
         #[arg(long)]
         mode: Option<String>,
-        /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 ….
+        /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
         /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
@@ -2165,10 +2167,10 @@ enum BoardCmd {
     /// target with their sources, the impedance of each routed segment (a
     /// pair's half where it runs coupled), and its impedance findings.
     /// With --calc --layer L --width W [--gap G]: the line alone, for
-    /// choosing a class's numbers. Values are the uncoated, static,
-    /// lossless line's (solder mask isn't modelled), by closed-form models
-    /// cited in the answer with their ranges and accuracy (about 1 % to
-    /// 3 %).
+    /// choosing a class's numbers. Values are the static, lossless
+    /// line's, an outer layer under the preset's solder mask (jlc-4l's: 1
+    /// mil, εr 3.8), by closed-form models cited in the answer with their
+    /// ranges and accuracy (about 1 % to 3 %).
     Impedance {
         board: String,
         #[arg(long, conflicts_with = "calc")]
@@ -2715,7 +2717,9 @@ enum GroupCmd {
 
 /// A point on the command line: `X,Y` as two lengths, else a reference.
 fn point_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
-    if text.contains(',') {
+    // An anchor (`R1/1`, `via/<id>`, `track/<id>@X,Y`) is passed whole:
+    // only a bare `X,Y` is a point (ryueda 8.D, round 1).
+    if text.contains(',') && !text.contains('/') {
         Ok(serde_json::json!(pair_arg(flag, text)?))
     } else {
         Ok(serde_json::json!(text))

@@ -2,13 +2,16 @@
 """Turns a board round's call log into the committed fixture:
 
     python3 -I scripts/board-round/fixture.py <calls.jsonl> <round> \
-        [breakout|buck] > crates/ryueda/tests/support/<circuit>_board.rs
+        [breakout|buck|rp2040] > crates/ryueda/tests/support/<circuit>_board.rs
 
 Keeps every call that succeeded and wrote the board (`board create`,
 `edit`, `delete`, `place`, `unplace`, `track|via|hole add|edit|delete`,
 and stage 7's `pour|keepout|drawing add|edit|delete`, `text add`,
-`rules set|unset`, `group move|flip` and `waive`),
-in order. It replays `undo` and `redo` itself, so an undone write is left
+`rules set|unset`, `group move|flip` and `waive`, and stage 8's `route`,
+`pair`, `tune`, `track drag`, `via move` and `via edit`), in order. Dry
+runs are left out whole. A route or pair without `--id` is pinned as
+`r<N>` or `p<N>`, and the tracks and vias it was answered (and every later
+reference to them) renamed to what that `--id` makes. It replays `undo` and `redo` itself, so an undone write is left
 out. It drops `--expect`, `-C`, `--as`, `--pretty` and `--no-daemon`, and
 pins every ID a create or an add was answered with (`--id`, or `"id"` in
 each `--ops` object), so the replay makes the same files under any
@@ -17,6 +20,7 @@ for the reader to confirm it wrote nothing.
 """
 
 import json
+import os
 import sys
 
 # Flags that take one value.
@@ -31,9 +35,14 @@ VALUED = {
     "--priority", "--clearance", "--min-width", "--connect", "--thermal-gap",
     "--thermal-spoke", "--islands", "--text", "--thickness", "--class",
     "--by", "--rotate", "--about", "--reason", "--from", "--to",
+    # Stage 8 (design 1036).
+    "--connection", "--through", "--via", "--to-layer", "--corners",
+    "--radius", "--posture", "--mode", "--track", "--segment", "--target",
+    "--amplitude", "--spacing", "--exit",
 }
 # Flags left out of the fixture: how many values each takes.
-DROPPED = {"-C": 1, "--as": 1, "--expect": 1, "--pretty": 0, "--no-daemon": 0}
+DROPPED = {"-C": 1, "--as": 1, "--expect": 1, "--pretty": 0, "--no-daemon": 0,
+           "--brief": 0}
 WRITES = [
     ("board", "track", "add"), ("board", "track", "edit"), ("board", "track", "delete"),
     ("board", "via", "add"), ("board", "via", "delete"),
@@ -48,11 +57,27 @@ WRITES = [
     ("board", "waive"),
     ("board", "create"), ("board", "edit"), ("board", "delete"),
     ("board", "place"), ("board", "unplace"),
+    # Stage 8 (design 1036).
+    ("board", "route"), ("board", "pair"), ("board", "tune"),
+    ("board", "track", "drag"), ("board", "via", "move"), ("board", "via", "edit"),
 ]
 # What an add's answer lists its made objects under, where it isn't the
 # noun's plural.
 MADE = {"text": "drawings"}
 HEADERS = {
+    "rp2040": """//! The RP2040's board (design 1036, plan 8.D): the board writes agent
+//! round `{round}` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes and dry runs left out, every ID the round was answered pinned
+//! with `--id`, routed tracks and vias renamed to the IDs their pinned
+//! `--id` gives). Replayed after `rp2040::script()` and
+//! `rp2040_parts::script()`, the board is four layers on `jlc-4l`, routed
+//! by `board route`, `pair` and `tune`, DRC clean with no waiver, and
+//! exports. Change it by running a round again, not by hand.
+
+#![allow(dead_code)]
+
+""",
     "breakout": """//! The sensor breakout's board (design 732, plan 5.D): the board writes
 //! agent round `{round}` gave through the CLI, in order, as
 //! `scripts/board-round/fixture.py` took them from its call log (undone
@@ -178,28 +203,190 @@ def pinned(cmd, args, answer):
     return args
 
 
-def fixture(lines):
+def rename(text, ids, bare=False):
+    """An anchor (`track/<id>`, `track/<id>:end`, `track/<id>@X,Y`,
+    `via/<id>`) with its routed ID renamed; with `bare`, an argument that
+    is an ID itself."""
+    if bare and text in ids:
+        return ids[text]
+    for kind in ("track/", "via/"):
+        if text.startswith(kind):
+            rest = text[len(kind):]
+            for sep in (":", "@"):
+                head, s, tail = rest.partition(sep)
+                if s and head in ids:
+                    return kind + ids[head] + s + tail
+            if rest in ids:
+                return kind + ids[rest]
+    return text
+
+
+def renamed_json(v, ids):
+    """A JSON value with every string `rename`d."""
+    if isinstance(v, str):
+        return rename(v, ids)
+    if isinstance(v, list):
+        return [renamed_json(x, ids) for x in v]
+    if isinstance(v, dict):
+        return {k: renamed_json(x, ids) for k, x in v.items()}
+    return v
+
+
+def renamed_args(args, ids):
+    """`args` with every anchor, and every `--ops` string, renamed; the
+    items a `board track …` or `board via …` command names, and `--track`'s
+    value, renamed as bare IDs."""
+    out = []
+    words = positionals(args)
+    # Every item a `board track …` or `board via …` names after its board
+    # (`track delete` takes several).
+    items = set(words[4:]) if len(words) > 4 and words[1] in ("track", "via") else set()
+    for i, a in enumerate(args):
+        flag, inline = split(a)
+        prev = split(args[i - 1]) if i > 0 else ("", None)
+        if prev == ("--track", None) or a in items:
+            out.append(rename(a, ids, bare=True))
+        elif flag == "--track" and inline is not None:
+            out.append("--track=" + rename(inline, ids, bare=True))
+        elif prev[0] == "--ops" and prev[1] is None:
+            ops = json.loads(a)
+            out.append(json.dumps(renamed_json(ops, ids), separators=(",", ":")))
+        elif flag == "--ops" and inline is not None:
+            out.append("--ops=" + json.dumps(renamed_json(json.loads(inline), ids),
+                                             separators=(",", ":")))
+        else:
+            out.append(rename(a, ids))
+    return out
+
+
+ROUTED = {("board", "route"): "r", ("board", "pair"): "p"}
+
+
+def routed(cmd, args, answer, n, ids):
+    """A route or pair pinned with `--id` (`r<n>`, `p<n>`) unless it gave
+    one, and its answered tracks and vias added to `ids` under the names
+    that `--id` makes: `<id>-<i>`, `<id>-v<i>` for a route; for a pair,
+    each half's `<id>-p<i>`, `<id>-n<i>`, `<id>-pv<i>`, `<id>-nv<i>`, the
+    first net the answer lists the `p` half."""
+    result = (answer or {}).get("result") or {}
+    if "tracks" not in result:
+        raise SystemExit(" ".join(args) + ": its answer names no tracks; run without --brief")
+    ops = value(args, "--ops")
+    asked = json.loads(ops) if ops is not None else None
+    given = (asked or {}).get("id") if asked is not None else value(args, "--id")
+    prefix = given or f"{ROUTED[cmd]}{n}"
+    if not given:
+        if asked is not None:
+            asked["id"] = prefix
+            args = set_value(args, "--ops", json.dumps(asked, separators=(",", ":")))
+        else:
+            args = args + ["--id", prefix]
+    tracks, vias = result.get("tracks") or [], result.get("vias") or []
+    if cmd == ("board", "route"):
+        for i, t in enumerate(tracks):
+            ids[t["id"]] = f"{prefix}-{i}"
+        for i, v in enumerate(vias):
+            ids[v["id"]] = f"{prefix}-v{i}"
+        return args
+    tags, count = {}, {}
+    for t in tracks:
+        net = (t.get("track") or {}).get("net")
+        tag = tags.setdefault(net, "p" if not tags else "n")
+        i = count.get(tag, 0)
+        count[tag] = i + 1
+        ids[t["id"]] = f"{prefix}-{tag}{i}"
+    for v in vias:
+        net = (v.get("via") or {}).get("net")
+        tag = tags.get(net, "p" if not tags else "n") + "v"
+        i = count.get(tag, 0)
+        count[tag] = i + 1
+        ids[v["id"]] = f"{prefix}-{tag}{i}"
+    return args
+
+
+def via_ops(answer):
+    """A `via add`'s --ops rebuilt from the vias its answer made."""
+    out = []
+    for m in ((answer or {}).get("result") or {}).get("vias") or []:
+        v = m.get("via") or {}
+        ask = {"net": v.get("net"), "at": v.get("at"), "drill": v.get("drill_nm"),
+               "diameter": v.get("diameter_nm")}
+        for k in ("from", "to"):
+            if v.get(k) is not None:
+                ask[k] = v[k]
+        ask["id"] = m["id"]
+        out.append(ask)
+    return out
+
+
+def inlined(cmd, args, entry, base):
+    """`args` with an `--ops @FILE` replaced by the file's JSON: as the log
+    recorded it (`ops_file`), else a `via add`'s rebuilt from its answer,
+    else read from `base` (the round's project folder). Refused by name
+    when none can give it (ryueda 8.D, round rp2040-2)."""
+    for i, a in enumerate(args):
+        flag, inline = split(a)
+        if flag != "--ops":
+            continue
+        text = inline if inline is not None else (args[i + 1] if i + 1 < len(args) else "")
+        if not text.startswith("@"):
+            return args
+        path = text[1:]
+        if entry.get("ops_file") is not None:
+            ops = entry["ops_file"]
+        elif cmd == ("board", "via", "add") and via_ops(entry.get("answer")):
+            ops = json.dumps(via_ops(entry.get("answer")))
+        else:
+            try:
+                with open(os.path.join(base or ".", path), encoding="utf-8") as f:
+                    ops = f.read()
+            except OSError:
+                raise SystemExit(" ".join(args) + f": --ops @{path} is neither in the log nor readable")
+        ops = json.dumps(json.loads(ops), separators=(",", ":"))
+        if inline is not None:
+            return args[:i] + ["--ops=" + ops] + args[i + 1:]
+        return args[: i + 1] + [ops] + args[i + 2:]
+    return args
+
+
+def fixture(lines, base=None):
     """The writes a log's lines leave applied, as (command, args), and the
-    other calls that succeeded."""
-    applied, undone, other = [], [], []
+    other calls that succeeded. A dry run is neither: it wrote nothing.
+    `base` is the round's project folder, for `--ops @FILE` (see
+    `inlined`)."""
+    kept, undone, other = [], [], []
     for line in lines:
         if not line.strip():
             continue
         e = json.loads(line)
         if e.get("exit") != 0:
             continue
+        if "--dry-run" in e["args"]:
+            continue
         cmd = command(e["args"])
         if cmd is None:
             other.append(e["args"])
         elif cmd == ("undo",):
-            if applied:
-                undone.append(applied.pop())
+            if kept:
+                undone.append(kept.pop())
         elif cmd == ("redo",):
             if undone:
-                applied.append(undone.pop())
+                kept.append(undone.pop())
         else:
-            applied.append((cmd, pinned(cmd, stripped(e["args"]), e.get("answer"))))
+            args = inlined(cmd, stripped(e["args"]), e, base)
+            kept.append((cmd, args, e.get("answer")))
             undone.clear()
+    # Pinned and renamed in the order that stays applied, so an undone
+    # route's IDs never enter the map.
+    applied, ids, n = [], {}, {}
+    for cmd, args, answer in kept:
+        args = renamed_args(args, ids)
+        if cmd in ROUTED:
+            n[cmd] = n.get(cmd, 0) + 1
+            args = routed(cmd, args, answer, n[cmd], ids)
+        else:
+            args = pinned(cmd, args, answer)
+        applied.append((cmd, args))
     return applied, other
 
 
@@ -239,11 +426,12 @@ def render(applied, round_name, circuit="breakout"):
 
 
 def main():
-    if len(sys.argv) not in (3, 4):
-        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck]")
-    circuit = sys.argv[3] if len(sys.argv) == 4 else "breakout"
+    if len(sys.argv) not in (3, 4, 5):
+        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040] [<project folder>]")
+    circuit = sys.argv[3] if len(sys.argv) >= 4 else "breakout"
+    base = sys.argv[4] if len(sys.argv) == 5 else None
     with open(sys.argv[1], encoding="utf-8") as f:
-        applied, other = fixture(f)
+        applied, other = fixture(f, base)
     for args in other:
         print("not in the fixture: ryueda " + " ".join(args), file=sys.stderr)
     sys.stdout.write(render(applied, sys.argv[2], circuit))

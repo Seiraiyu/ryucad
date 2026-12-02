@@ -554,10 +554,11 @@ fn constraints_and_keepouts_give_exactly_their_findings() {
         });
         assert_eq!(part.findings.len(), 1, "seed {seed}: {:?}", part.findings);
         assert_eq!(part.findings[0].code, Code::DrcKeepout);
-        // Drawings add nothing.
+        // Drawings add nothing: inside the outline, since silk crossing it
+        // is `silk_off_board` (ryueda 2.C, #1280).
         let drawn = check_all(&Spec {
             drawings: vec![
-                json!({"layer": "silk.top", "type": "line", "start": [0, 0], "end": [MM, MM], "width_nm": 150_000}),
+                json!({"layer": "silk.top", "type": "line", "start": [MM / 2, MM / 2], "end": [MM, MM], "width_nm": 150_000}),
                 json!({"layer": "comments", "type": "text", "text": "seed", "at": [MM, MM], "size_nm": [MM, MM], "thickness_nm": 150_000}),
             ],
             ..spec.clone()

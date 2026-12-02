@@ -186,5 +186,177 @@ class Stage7(unittest.TestCase):
         self.assertEqual(fx.render(applied, "board-1"), fx.render(applied, "board-1", "breakout"))
 
 
+class Stage8(unittest.TestCase):
+    def test_stage_8_writes_are_found(self):
+        for args, cmd in (
+            (["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1"],
+             ("board", "route")),
+            (["board", "pair", "b", "usb_dp", "--from", "J2", "--to", "R5"], ("board", "pair")),
+            (["board", "tune", "b", "qspi_sd0", "--track", "t1", "--match"], ("board", "tune")),
+            (["board", "track", "drag", "b", "t1", "--segment", "1", "--by", "0,0.2"],
+             ("board", "track", "drag")),
+            (["board", "via", "move", "b", "v1", "--to", "1,1"], ("board", "via", "move")),
+            (["board", "via", "edit", "b", "v1", "--lock"], ("board", "via", "edit")),
+        ):
+            self.assertEqual(fx.command(args), cmd, args)
+
+    def test_reads_are_not_writes(self):
+        for args in (["board", "length", "b"], ["board", "impedance", "b", "--net", "usb_dp"],
+                     ["board", "route", "--help"]):
+            self.assertIsNone(fx.command(args), args)
+
+    def test_a_dry_run_is_left_out(self):
+        calls = [json.dumps({"args": ["board", "route", "b", "--net", "sda", "--from", "U1/1",
+                                      "--to", "R1/1", "--dry-run"], "exit": 0,
+                             "answer": {"result": {"dry_run": True, "tracks": [{"id": "zz"}]}}})]
+        applied, other = fx.fixture(calls)
+        self.assertEqual((applied, other), ([], []))
+
+    def test_a_route_is_pinned_and_its_ids_renamed(self):
+        route = ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1"]
+        tune = ["board", "tune", "b", "sda", "--track", "k3j", "--target", "12mm"]
+        calls = [
+            json.dumps({"args": route, "exit": 0, "answer": {"result": {
+                "tracks": [{"id": "x9a", "track": {"net": "sda"}},
+                           {"id": "k3j", "track": {"net": "sda"}}],
+                "vias": [{"id": "q7", "via": {"net": "sda"}}]}}}),
+            json.dumps({"args": tune, "exit": 0, "answer": {"result": {}}}),
+        ]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[0][1], route + ["--id", "r1"])
+        self.assertEqual(applied[1][1], ["board", "tune", "b", "sda", "--track", "r1-1",
+                                         "--target", "12mm"])
+
+    def test_an_undone_route_names_nothing(self):
+        route = ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1"]
+        answer = {"result": {"tracks": [{"id": "x9a", "track": {"net": "sda"}}]}}
+        calls = [json.dumps({"args": route, "exit": 0, "answer": answer}),
+                 json.dumps({"args": ["undo"], "exit": 0, "answer": {}}),
+                 json.dumps({"args": route, "exit": 0, "answer": {"result": {
+                     "tracks": [{"id": "y2", "track": {"net": "sda"}}]}}}),
+                 json.dumps({"args": ["board", "track", "drag", "b", "y2", "--by", "0,1"],
+                             "exit": 0, "answer": {}})]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[0][1], route + ["--id", "r1"])
+        self.assertEqual(applied[1][1][4], "r1-0")
+
+    def test_a_pair_takes_p_and_n(self):
+        pair = ["board", "pair", "b", "usb_dp", "--from", "J2", "--to", "R5"]
+        calls = [json.dumps({"args": pair, "exit": 0, "answer": {"result": {
+            "pair": ["usb_dp", "usb_dm"],
+            "tracks": [{"id": "a", "track": {"net": "usb_dp"}},
+                       {"id": "b", "track": {"net": "usb_dp"}},
+                       {"id": "c", "track": {"net": "usb_dm"}}],
+            "vias": [{"id": "d", "via": {"net": "usb_dm"}}]}}}),
+            json.dumps({"args": ["board", "via", "move", "b", "d", "--to", "1,1"], "exit": 0,
+                        "answer": {"result": {}}})]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[0][1], pair + ["--id", "p1"])
+        self.assertEqual(applied[1][1], ["board", "via", "move", "b", "p1-nv0", "--to", "1,1"])
+
+    def test_a_routes_own_id_is_kept(self):
+        route = ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1",
+                 "--id", "mine"]
+        calls = [json.dumps({"args": route, "exit": 0, "answer": {"result": {
+            "tracks": [{"id": "mine-0", "track": {"net": "sda"}}]}}})]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[0][1], route)
+
+    def test_ops_are_pinned_and_renamed(self):
+        ops = json.dumps({"net": "sda", "from": "track/x9a:end", "to": "R1/1"})
+        calls = [
+            json.dumps({"args": ["board", "route", "b", "--net", "sda", "--from", "U1/1",
+                                 "--to", "R2/1"], "exit": 0, "answer": {"result": {
+                "tracks": [{"id": "x9a", "track": {"net": "sda"}}]}}}),
+            json.dumps({"args": ["board", "route", "b", "--ops", ops], "exit": 0,
+                        "answer": {"result": {"tracks": [{"id": "z1", "track": {"net": "sda"}}]}}}),
+        ]
+        applied, _ = fx.fixture(calls)
+        got = json.loads(applied[1][1][-1])
+        self.assertEqual(got["from"], "track/r1-0:end")
+        self.assertEqual(got["id"], "r2")
+
+    def test_a_brief_answer_without_tracks_is_refused(self):
+        route = ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1",
+                 "--brief"]
+        calls = [json.dumps({"args": route, "exit": 0, "answer": {"result": {"drc": {}}}})]
+        with self.assertRaises(SystemExit):
+            fx.fixture(calls)
+
+    def test_references_in_anchors_are_renamed(self):
+        self.assertEqual(fx.rename("track/x9a:end", {"x9a": "r1-0"}), "track/r1-0:end")
+        self.assertEqual(fx.rename("track/x9a@1,2", {"x9a": "r1-0"}), "track/r1-0@1,2")
+        self.assertEqual(fx.rename("via/q7", {"q7": "r1-v0"}), "via/r1-v0")
+        self.assertEqual(fx.rename("R1/1", {"x9a": "r1-0"}), "R1/1")
+        self.assertEqual(fx.rename("x9a", {"x9a": "r1-0"}), "x9a")
+        self.assertEqual(fx.rename("x9a", {"x9a": "r1-0"}, bare=True), "r1-0")
+
+    def test_every_item_of_a_delete_is_renamed(self):
+        route = ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1"]
+        calls = [
+            json.dumps({"args": route, "exit": 0, "answer": {"result": {
+                "tracks": [{"id": "x9a", "track": {"net": "sda"}},
+                           {"id": "k3j", "track": {"net": "sda"}}]}}}),
+            json.dumps({"args": ["board", "track", "delete", "b", "t0", "x9a", "k3j"],
+                        "exit": 0, "answer": {"result": {}}}),
+        ]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[1][1], ["board", "track", "delete", "b", "t0", "r1-0", "r1-1"])
+
+    def test_the_rp2040s_header(self):
+        applied = [(("board", "create"), ["board", "create", "P", "--design", "pico",
+                                          "--rect", "52,22", "--id", "b"])]
+        text = fx.render(applied, "rp2040-1", "rp2040")
+        self.assertIn("The RP2040's board (design 1036, plan 8.D)", text)
+        self.assertIn("rp2040_parts::script()", text)
+
+
+class OpsFiles(unittest.TestCase):
+    """`--ops @FILE` (ryueda 8.D, round rp2040-2): the file is inlined."""
+
+    def call(self, args, answer, **extra):
+        e = {"args": args, "exit": 0, "answer": answer}
+        e.update(extra)
+        return json.dumps(e)
+
+    def test_a_logged_file_is_inlined(self):
+        ops = [{"ref": "J3", "at": ["1", "2"]}]
+        calls = [self.call(["board", "place", "b", "--ops", "@w/p1.json"], {"result": {}},
+                           ops_file=json.dumps(ops))]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(json.loads(applied[0][1][-1]), ops)
+
+    def test_a_via_add_is_rebuilt_from_its_answer(self):
+        answer = {"result": {"vias": [{"id": "ga", "via": {
+            "at": [19400000, 14600000], "diameter_nm": 600000, "drill_nm": 300000,
+            "net": "rail:gnd", "format": 1, "kind": "ryueda.via"}}]}}
+        calls = [self.call(["board", "via", "add", "b", "--ops", "@gone.json"], answer)]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(json.loads(applied[0][1][-1]), [{
+            "net": "rail:gnd", "at": [19400000, 14600000], "drill": 300000,
+            "diameter": 600000, "id": "ga"}])
+
+    def test_a_file_is_read_from_the_base(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "w"))
+            with open(os.path.join(d, "w", "p1.json"), "w") as f:
+                f.write('[{"ref":"J3","at":["1","2"]}]')
+            calls = [self.call(["board", "place", "b", "--ops", "@w/p1.json"], {"result": {}})]
+            applied, _ = fx.fixture(calls, base=d)
+            self.assertEqual(json.loads(applied[0][1][-1])[0]["ref"], "J3")
+
+    def test_a_missing_file_is_refused_by_name(self):
+        calls = [self.call(["board", "place", "b", "--ops", "@w/nope.json"], {"result": {}})]
+        with self.assertRaises(SystemExit) as e:
+            fx.fixture(calls, base="/nonexistent")
+        self.assertIn("w/nope.json", str(e.exception))
+
+    def test_a_brief_flag_before_the_verb_is_dropped(self):
+        args = ["--brief", "board", "via", "add", "b", "--net", "gnd", "--at", "1,1", "--id", "v"]
+        applied, _ = fx.fixture([self.call(args, {"result": {"vias": [{"id": "v"}]}})])
+        self.assertEqual(applied[0][1][0], "board")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,21 @@ use std::time::Duration;
 /// How often a backend looks again for a device it hasn't found.
 pub const RETRY: Duration = Duration::from_secs(2);
 
+/// Whether this process may open real devices (#1307). Only the window
+/// `main` runs says so: tests and offscreen frames build the app too, and
+/// on a headless macOS runner hidapi's start over IOKit trapped a test
+/// process (SIGTRAP). Off by default, so nothing opens a device unless
+/// asked.
+static HARDWARE: AtomicBool = AtomicBool::new(false);
+
+/// Lets [`Devices::start`] open real devices: the window's `main` only.
+pub fn allow_hardware() {
+    HARDWARE.store(true, Ordering::Relaxed);
+}
+
+/// Why a backend that wasn't allowed to start reads nothing.
+pub const NOT_STARTED: &str = "not started (tests and offscreen frames open no devices)";
+
 /// What the backend has found, for About and the status note.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Status {
@@ -61,6 +76,17 @@ impl Devices {
     /// event arrives.
     pub fn start(wake: Wake) -> Devices {
         let (tx, rx) = channel();
+        if !HARDWARE.load(Ordering::Relaxed) {
+            let status = Status::Searching {
+                backend: BACKEND,
+                why: NOT_STARTED.into(),
+            };
+            return Devices {
+                rx,
+                status: Arc::new(Mutex::new(status)),
+                stop: Arc::new(AtomicBool::new(false)),
+            };
+        }
         let status = Arc::new(Mutex::new(Status::Searching {
             backend: BACKEND,
             why: "starting".into(),
@@ -442,6 +468,29 @@ mod tests {
         until(&|| matches!(now(), Status::Searching { .. }));
         stop.store(true, Ordering::Relaxed);
         run.join().unwrap();
+    }
+
+    /// Nothing here allows hardware, as no test or offscreen frame does:
+    /// the backend isn't started, and says so (#1307).
+    #[test]
+    fn devices_stay_closed_unless_the_window_allows_them() {
+        let woken = Arc::new(AtomicBool::new(false));
+        let w = woken.clone();
+        let d = Devices::start(Arc::new(move || w.store(true, Ordering::Relaxed)));
+        assert_eq!(
+            d.status(),
+            Status::Searching {
+                backend: BACKEND,
+                why: NOT_STARTED.into()
+            }
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            d.status().text(),
+            format!("none found ({BACKEND}: {NOT_STARTED})")
+        );
+        assert!(d.take().is_empty());
+        assert!(!woken.load(Ordering::Relaxed));
     }
 
     #[test]
