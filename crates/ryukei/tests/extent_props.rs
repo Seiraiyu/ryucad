@@ -33,7 +33,7 @@ fn solid(g: &mut Lcg, k: u128) -> Body {
     }
     .unwrap()
     .0;
-    if g.next_u64() % 2 == 0 {
+    if g.next_u64().is_multiple_of(2) {
         ryukei_testkit::nurbs::convert_body(&mut b).unwrap();
     }
     b

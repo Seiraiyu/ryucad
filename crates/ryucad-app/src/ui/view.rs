@@ -2212,12 +2212,10 @@ impl View {
         }
         // The Measure tool's dimension, a clearance shown, a centre of
         // mass: lines and marks over the model.
-        let mut lines: Vec<([f64; 3], [f64; 3], Option<String>, egui::Color32)> = Vec::new();
+        let mut lines: Vec<DimLine> = Vec::new();
         self.dimension_labels.clear();
         let reading_lines =
-            |r: &crate::core::measure::Reading,
-             colour: egui::Color32,
-             lines: &mut Vec<([f64; 3], [f64; 3], Option<String>, egui::Color32)>| {
+            |r: &crate::core::measure::Reading, colour: egui::Color32, lines: &mut Vec<DimLine>| {
                 if let Some((a, b)) = r.line {
                     lines.push((a, b, r.label.clone(), colour));
                 }
@@ -3340,6 +3338,9 @@ struct Mark {
     lo: [f64; 3],
     hi: [f64; 3],
 }
+
+/// A dimension line to draw: its ends in metres, its label and colour.
+type DimLine = ([f64; 3], [f64; 3], Option<String>, egui::Color32);
 
 /// A text mark's size in points (design 423, Drawing).
 const MARK_TEXT: f32 = 14.0;

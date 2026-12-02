@@ -354,12 +354,12 @@ impl Ord for Key {
     }
 }
 
+/// A pair's distance and its two points, each with its piece's tag.
+type FarPair = (f64, (Point3, u32), (Point3, u32));
+
 /// The farthest pair of points between `a` and `b`, best first: pairs of
 /// nodes in order of their reach, until none can beat the best found.
-fn far_pair(
-    a: &[(Point3, u32)],
-    b: &[(Point3, u32)],
-) -> Option<(f64, (Point3, u32), (Point3, u32))> {
+fn far_pair(a: &[(Point3, u32)], b: &[(Point3, u32)]) -> Option<FarPair> {
     let (mut a, mut b) = (a.to_vec(), b.to_vec());
     let (ta, tb) = (tree(&mut a), tree(&mut b));
     if ta.is_empty() || tb.is_empty() {
@@ -367,7 +367,7 @@ fn far_pair(
     }
     let mut heap = std::collections::BinaryHeap::new();
     heap.push(Key(reach(&ta[0], &tb[0]), 0, 0));
-    let mut best: Option<(f64, (Point3, u32), (Point3, u32))> = None;
+    let mut best: Option<FarPair> = None;
     while let Some(Key(r, i, j)) = heap.pop() {
         if best.is_some_and(|b| r <= b.0) {
             break;
