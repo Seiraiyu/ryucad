@@ -8,7 +8,7 @@ use eframe::egui;
 use std::path::Path;
 
 /// What About says, one line each: (what, value).
-pub fn about_lines() -> Vec<(String, String)> {
+pub fn about_lines(spacemouse: &str) -> Vec<(String, String)> {
     let v = ryucad::proto::VersionInfo::current();
     let path = |p: ryucad::error::Result<std::path::PathBuf>| {
         p.map_or_else(|e| e.message, |p| p.display().to_string())
@@ -27,6 +27,7 @@ pub fn about_lines() -> Vec<(String, String)> {
                 adapter
             },
         ),
+        ("SpaceMouse".into(), spacemouse.to_owned()),
         ("Preferences".into(), path(ryucad::config::config_dir())),
         ("Cache".into(), path(ryucad::cache::cache_dir())),
     ]
@@ -43,14 +44,14 @@ pub fn agent_lines(root: &Path) -> String {
     format!("cd {dir}\nryucad rebuild\nryucad --help")
 }
 
-pub fn about(ctx: &egui::Context, open: &mut bool, view: egui::Rect) {
+pub fn about(ctx: &egui::Context, open: &mut bool, view: egui::Rect, spacemouse: &str) {
     window("About ryucad", view)
         .open(open)
         .resizable(false)
         .show(ctx, |ui| {
             ui.label("CAD for agents to drive, and people to watch, point at and judge.");
             egui::Grid::new("about").num_columns(2).show(ui, |ui| {
-                for (what, value) in about_lines() {
+                for (what, value) in about_lines(spacemouse) {
                     ui.weak(what);
                     ui.monospace(value);
                     ui.end_row();
@@ -59,7 +60,8 @@ pub fn about(ctx: &egui::Context, open: &mut bool, view: egui::Rect) {
             ui.weak(
                 "Its text faces, Inter and JetBrains Mono, are under the SIL Open Font License 1.1, \
                  and its icons, Phosphor, under MIT: their texts are in the release archive's \
-                 licenses folder.",
+                 licenses folder. On Windows and macOS a SpaceMouse is read through hidapi-rs \
+                 (MIT) and HIDAPI (BSD), whose texts are there too.",
             );
         });
 }
@@ -101,7 +103,7 @@ mod tests {
 
     #[test]
     fn about_names_the_build_and_where_things_live() {
-        let lines = about_lines();
+        let lines = about_lines("Test SpaceMouse (fake)");
         let names: Vec<&str> = lines.iter().map(|(w, _)| w.as_str()).collect();
         assert_eq!(
             names,
@@ -111,11 +113,13 @@ mod tests {
                 "Commit",
                 "Target",
                 "Adapter",
+                "SpaceMouse",
                 "Preferences",
                 "Cache"
             ]
         );
         assert!(lines.iter().all(|(_, v)| !v.is_empty()));
+        assert!(lines.contains(&("SpaceMouse".to_owned(), "Test SpaceMouse (fake)".to_owned())));
     }
 
     #[test]

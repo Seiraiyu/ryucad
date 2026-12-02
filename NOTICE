@@ -12,6 +12,12 @@ Third-party material kept under its own licence:
   Inter (SIL Open Font License 1.1), JetBrains Mono (SIL Open Font
   License 1.1) and Phosphor icons (MIT). See
   crates/ryu-app/fonts/LICENSES.md and crates/ryueda/fonts/LICENSES.md.
+- On Windows and macOS, ryucad-app reads SpaceMouse devices through
+  hidapi-rs (MIT; Copyright 2017 The hidapi-rs Developers) and the HIDAPI
+  C library it builds on macOS (taken under its BSD licence, one of the
+  three it offers; Copyright (c) 2010, Alan Ott, Signal 11 Software).
+  Their texts are in crates/ryucad-app/licenses and in those platforms'
+  release archives' licenses folder.
 - Test corpora: NIST's MBE PMI test models (public domain) in
   crates/ryustep/tests/corpus, and cuts of them in
   crates/ryukei/tests/data/nist_*.body; boards in crates/ryudfm/tests/corpus and
