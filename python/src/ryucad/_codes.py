@@ -492,6 +492,14 @@ class Code(str, Enum):
     REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
     UNDO_RELEASED = "undo_released"
     REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
+    SIM_MODEL_NOT_FOUND = "sim_model_not_found"
+    SIM_MODEL_AMBIGUOUS = "sim_model_ambiguous"
+    SIM_MODEL_PATH = "sim_model_path"
+    SIM_MODEL_ENCRYPTED = "sim_model_encrypted"
+    SIM_MODEL_UNSUPPORTED = "sim_model_unsupported"
+    SIM_PIN_MAP = "sim_pin_map"
+    SIM_VALUE_INVALID = "sim_value_invalid"
+    IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
 
 
 #: Each code's exit class.
@@ -977,4 +985,12 @@ EXIT: dict[Code, int] = {
     Code.REVIEW_SELF_NOT_ALLOWED: 1,
     Code.UNDO_RELEASED: 1,
     Code.REQUEST_TEMPLATE_DIFFERS: 1,
+    Code.SIM_MODEL_NOT_FOUND: 1,
+    Code.SIM_MODEL_AMBIGUOUS: 1,
+    Code.SIM_MODEL_PATH: 1,
+    Code.SIM_MODEL_ENCRYPTED: 1,
+    Code.SIM_MODEL_UNSUPPORTED: 1,
+    Code.SIM_PIN_MAP: 1,
+    Code.SIM_VALUE_INVALID: 1,
+    Code.IMPORT_SIM_MODEL_DROPPED: 1,
 }
