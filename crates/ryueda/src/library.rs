@@ -497,10 +497,13 @@ pub(crate) fn judge_own(lib: &mut Library) {
             })
             .collect();
         let path = lib.path(ObjKind::Libcomp, id);
+        let sym = symbol.as_ref().ok().copied();
+        let sim = crate::sim::check::check(c, sym, lib);
         let faults: Vec<Fault> = c
             .check(symbol, &fps)
             .into_iter()
             .chain(c.check_data())
+            .chain(sim)
             .map(|f| f.with("path", &path))
             .collect();
         found.push((id.clone(), faults));

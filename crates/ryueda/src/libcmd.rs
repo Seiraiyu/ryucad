@@ -1071,6 +1071,13 @@ fn comp_faults(p: &Project, c: &crate::libcomp::LibComp) -> Vec<Fault> {
         .collect();
     let mut out = c.check(p.symbol(SELF, &c.symbol), &footprints);
     out.extend(c.check_data());
+    if let Ok(lib) = p.library(SELF) {
+        out.extend(crate::sim::check::check(
+            c,
+            p.symbol(SELF, &c.symbol).ok(),
+            lib,
+        ));
+    }
     out
 }
 
