@@ -365,10 +365,46 @@ fn along(picks: &[Resolved], o: &Opts) -> Result<Value> {
               "points": [point(a.point.expect("a snap point"), o.unit), point(b.point.expect("a snap point"), o.unit)]}))
 }
 
-/// Until Task 19.
-fn clearance(_: &[Resolved], _: &Opts) -> Result<Value> {
-    Err(Error::new(
-        Code::InvalidParam,
-        "clearance arrives in Task 19",
-    ))
+/// NX's minimum clearance between two solids or occurrences: the least
+/// distance, and where it is 0, whether their volumes meet
+/// (`interference::solid_verdict` on the pair that met).
+fn clearance(picks: &[Resolved], o: &Opts) -> Result<Value> {
+    let refuse = || {
+        Error::new(
+            Code::InvalidParam,
+            "clearance measures two solids or occurrences",
+        )
+    };
+    let [a, b] = picks else { return Err(refuse()) };
+    for r in [a, b] {
+        if r.point.is_some() || r.sides.iter().any(|s| s.entity != Entity::Body) {
+            return Err(refuse());
+        }
+    }
+    let d = least(&a.sides, &b.sides, o.preview)?;
+    let mut v = json!({"distance": value(d.distance, Kind::Length, o.unit),
+                       "points": [point(d.points[0], o.unit), point(d.points[1], o.unit)],
+                       "interferes": false});
+    if d.distance == Measured::Exact(0.0) {
+        for x in &a.sides {
+            for y in &b.sides {
+                let rel = x.pose.inverse().then_after(&y.pose);
+                match crate::interference::solid_verdict(x.holder.body(), y.holder.body(), rel) {
+                    crate::interference::Verdict::Interferes { .. }
+                    | crate::interference::Verdict::Approximate { .. } => {
+                        v["interferes"] = json!(true);
+                    }
+                    crate::interference::Verdict::CannotCheck { .. } => {
+                        return Err(Error::new(
+                            Code::MeasureFailed,
+                            "whether they interfere can't be decided",
+                        )
+                        .with("reason", "uncertain"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(v)
 }

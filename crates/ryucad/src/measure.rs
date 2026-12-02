@@ -1342,6 +1342,59 @@ mod tests {
         assert_eq!(e.code, Code::InvalidParam);
     }
 
+    #[test]
+    fn clearance_says_how_far_or_that_they_interfere() {
+        // Plates 100 × 50 × 5 mm: a2 100 mm past a1's end, a3 overlapping
+        // it by 1 mm.
+        let (dir, mut s) = project();
+        for (id, x) in [("a1", 0.0), ("a2", 0.2), ("a3", 0.099)] {
+            place_in(
+                dir.path(),
+                "frame",
+                id,
+                "plate",
+                json!("working"),
+                [x, 0.0, 0.0],
+            );
+        }
+        s.refresh().unwrap();
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"mode": "clearance", "picks": ["frame/a1", "frame/a2"]}),
+        )
+        .unwrap();
+        assert!(
+            (r["distance"]["m"].as_f64().unwrap() - 0.1).abs() < 1e-9,
+            "{r}"
+        );
+        assert_eq!(r["interferes"], false);
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"mode": "clearance", "picks": ["frame/a1", "frame/a3"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            (&r["distance"]["value"], &r["interferes"]),
+            (&json!("0 mm"), &json!(true)),
+            "{r}"
+        );
+        // Faces aren't solids.
+        let body = call(&mut s, "inspect", json!({"part": "plate"})).unwrap()["bodies"][0].clone();
+        let f = format!("plate/slab/{}", body["faces"][0]["name"].as_str().unwrap());
+        assert_eq!(
+            call(
+                &mut s,
+                "measure",
+                json!({"mode": "clearance", "picks": [f, "frame/a2"]})
+            )
+            .unwrap_err()
+            .code,
+            Code::InvalidParam
+        );
+    }
+
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
         call(s, "measure", json!({"entities": refs})).unwrap()
     }
