@@ -4544,6 +4544,32 @@ fn size(s: &str) -> core::result::Result<(u32, u32), String> {
     Ok((w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?))
 }
 
+/// A pick as the CLI writes it (design 1087): `REF`, `REF@centre`
+/// (`center` too), `REF@mid`, `REF@start`, `REF@end`, `REF@q0`…`q3`,
+/// `REF@x,y,z` (a point on it), `EDGE^FACE` (where they meet), `@x,y,z` (a
+/// free point); lengths in the default unit unless they say theirs.
+fn pick_arg(s: &str) -> serde_json::Value {
+    use serde_json::json;
+    let triple = |t: &str| t.split(',').map(|x| json!(x.trim())).collect::<Vec<_>>();
+    if let Some(p) = s.strip_prefix('@') {
+        return json!({"point": triple(p)});
+    }
+    if let Some((a, b)) = s.split_once('^') {
+        return json!({"intersection": [a, b]});
+    }
+    if let Some((r, at)) = s.rsplit_once('@') {
+        return match at {
+            "centre" | "center" => json!({"ref": r, "at": "centre"}),
+            "mid" | "start" | "end" => json!({"ref": r, "at": at}),
+            q if q.len() == 2 && q.starts_with('q') => {
+                json!({"ref": r, "at": "quadrant", "n": q[1..].parse::<u64>().unwrap_or(9)})
+            }
+            p => json!({"ref": r, "at": "point", "point": triple(p)}),
+        };
+    }
+    json!(s)
+}
+
 /// A camera from command-line flags, when the eye, target and up are
 /// all given.
 fn camera_arg(
@@ -8355,5 +8381,35 @@ mod tests {
         let bad = Error::new(Code::LabelNotFound, "x").with("colour", "red");
         let panic = std::panic::catch_unwind(|| finish(Err(bad), Vec::new(), false)).unwrap_err();
         assert!(panic.downcast_ref::<String>().unwrap().contains("`colour`"));
+    }
+    #[test]
+    fn picks_are_written_ref_at_snap() {
+        use serde_json::json;
+        assert_eq!(pick_arg("p/b/1"), json!("p/b/1"));
+        assert_eq!(
+            pick_arg("p/b/1@centre"),
+            json!({"ref": "p/b/1", "at": "centre"})
+        );
+        assert_eq!(
+            pick_arg("p/b/1@center"),
+            json!({"ref": "p/b/1", "at": "centre"})
+        );
+        assert_eq!(pick_arg("p/b/1@mid"), json!({"ref": "p/b/1", "at": "mid"}));
+        assert_eq!(
+            pick_arg("p/b/1@q3"),
+            json!({"ref": "p/b/1", "at": "quadrant", "n": 3})
+        );
+        assert_eq!(
+            pick_arg("p/b/1@1,2mm,3"),
+            json!({"ref": "p/b/1", "at": "point", "point": ["1", "2mm", "3"]})
+        );
+        assert_eq!(
+            pick_arg("p/b/1^p/b/2"),
+            json!({"intersection": ["p/b/1", "p/b/2"]})
+        );
+        assert_eq!(
+            pick_arg("@0,-5,10mm"),
+            json!({"point": ["0", "-5", "10mm"]})
+        );
     }
 }
