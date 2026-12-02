@@ -6,7 +6,6 @@
 use super::annotation::{By, check_id};
 use super::files::{header, invalid};
 use super::id::Id;
-#[allow(unused_imports)]
 use crate::error::{Code, Error, Result};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -147,6 +146,11 @@ impl Saved {
             quantity,
         })
     }
+}
+
+/// `measure_not_found` for `id`.
+pub fn not_found(id: &str) -> Error {
+    Error::new(Code::MeasureNotFound, format!("no saved measurement {id}")).with("measure", id)
 }
 
 #[cfg(test)]

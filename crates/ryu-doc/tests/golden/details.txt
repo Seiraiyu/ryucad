@@ -34,6 +34,7 @@ invalid_param exit 1 "Invalid param"
   first str Where the clashing value was first given.
   rev str The revision asked for.
   annotation str The annotation at fault.
+  measure str The saved measurement at fault.
   participant str The participant at fault.
   role str The role the value plays in its feature (`axis`, `on`).
   seed any The reference's seed.
@@ -312,6 +313,9 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   found str An older spelling of `got`, carried beside it.
   url str The dependency's URL.
   alias str The dependency's alias.
+
+measure_not_found exit 1 "Measure not found"
+  measure str The saved measurement's ID asked for.
 
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
