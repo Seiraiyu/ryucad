@@ -25,13 +25,10 @@ use super::distance::{At, Hint, ROUNDS, Side, mesh_of};
 use super::prims::Prim;
 use crate::Error;
 use crate::MeasureError;
-#[allow(unused_imports)]
 use crate::geom::{Curve, Point2, Point3, Rigid, Surface, UnitVector3, Vector3};
-#[allow(unused_imports)]
 use crate::intersect::{Place, point_in_face};
 #[allow(unused_imports)]
 use crate::tol::LINEAR_RESOLUTION;
-#[allow(unused_imports)]
 use crate::topo::{Body, EdgeId, FaceId};
 use crate::work::{Meter, Work};
 
@@ -173,9 +170,75 @@ pub(super) fn edge_points(b: &Body, e: EdgeId, d: Vector3) -> Option<Vec<Point3>
     Some(ts.iter().map(|t| c.point(*t)).collect())
 }
 
-/// Until Task 3: faces aren't closed forms yet.
-fn face_points(_: &Body, _: FaceId, _: Vector3) -> Option<Vec<Point3>> {
-    None
+/// A face's candidates along `d`: its edges', and where its surface's
+/// normal is parallel to `d` inside the face (none on a plane, cylinder or
+/// cone: along a ruling `p · d` is linear, so it peaks on the boundary).
+/// `None` where an edge or the surface has no closed form, or where
+/// containment stays uncertain.
+fn face_points(b: &Body, f: FaceId, d: Vector3) -> Option<Vec<Point3>> {
+    let mut out = Vec::new();
+    for l in b.face_loops(f) {
+        for fin in b.loop_fins(l) {
+            out.extend(edge_points(b, b.fins[fin].edge, d)?);
+        }
+    }
+    let s = &b.surfaces[b.faces[f].surface];
+    let inside = |p: Point3| -> Option<bool> {
+        let (u, v) = s.project(p).param;
+        match point_in_face(b, f, Point2::new(u, v)) {
+            Ok(Place::Inside | Place::OnEdge(_) | Place::OnVertex(_)) => Some(true),
+            Ok(_) => Some(false),
+            Err(_) => None,
+        }
+    };
+    let critical = match s {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => Vec::new(),
+        Surface::Sphere(k) => {
+            let n = d.normalize()?.get();
+            let c = s.frame()?.origin();
+            vec![c + n * k.radius(), c - n * k.radius()]
+        }
+        Surface::Torus(k) => torus_points(k, s.frame()?, d)?,
+        _ => return None,
+    };
+    for p in critical {
+        if inside(p)? {
+            out.push(p);
+        }
+    }
+    Some(out)
+}
+
+/// Where a torus's outward normal is parallel to `d`: four points, or the
+/// two crest circles' points at θ = 0 when `d` is along the axis (a crest
+/// circle the face holds whole contains that point; one the boundary
+/// crosses reaches its value on the boundary too).
+fn torus_points(
+    k: &crate::geom::Torus,
+    fr: &crate::geom::Frame,
+    d: Vector3,
+) -> Option<Vec<Point3>> {
+    let (x, y, z) = (fr.x().get(), fr.y().get(), fr.z().get());
+    let n = d.normalize()?.get();
+    let (dx, dy, dz) = (n.dot(x), n.dot(y), n.dot(z));
+    let dr = (dx * dx + dy * dy).sqrt();
+    let pi = core::f64::consts::PI;
+    // The point at θ with (cos φ, sin φ) = (c, s).
+    let at = |c: f64, s: f64, t: f64| {
+        let (st, ct) = crate::math::sin_cos(t);
+        fr.origin() + (x * ct + y * st) * (k.major() + k.minor() * c) + z * (k.minor() * s)
+    };
+    Some(if dr > 0.0 {
+        let t0 = crate::math::atan2(dy, dx);
+        vec![
+            at(dr, dz, t0),
+            at(-dr, dz, t0 + pi),
+            at(-dr, -dz, t0),
+            at(dr, -dz, t0 + pi),
+        ]
+    } else {
+        vec![at(0.0, 1.0, 0.0), at(0.0, -1.0, 0.0)]
+    })
 }
 
 /// Until Task 4: nothing is meshed yet.
@@ -212,19 +275,75 @@ mod tests {
         let mut rims = 0;
         for edge in rod.edges() {
             let e = extent((&rod, Entity::Edge(edge), &Rigid::IDENTITY), x, &o).unwrap();
-            assert!(matches!((e.min, e.max), (Value::Exact(_), Value::Exact(_))), "{e:?}");
+            assert!(
+                matches!((e.min, e.max), (Value::Exact(_), Value::Exact(_))),
+                "{e:?}"
+            );
             if matches!(rod.curves[rod.edges[edge].curve], Curve::Circle(_)) {
-                assert!(close(e.min.value(), -0.5) && close(e.max.value(), 0.5), "{e:?}");
+                assert!(
+                    close(e.min.value(), -0.5) && close(e.max.value(), 0.5),
+                    "{e:?}"
+                );
                 rims += 1;
             }
         }
         assert_eq!(rims, 2);
         // Placed: moved with the body.
         let place = Rigid::translation(Vector3::new(2.0, 0.0, 0.0));
-        let edge = rod.edges().find(|&e| matches!(rod.curves[rod.edges[e].curve], Curve::Circle(_))).unwrap();
+        let edge = rod
+            .edges()
+            .find(|&e| matches!(rod.curves[rod.edges[e].curve], Curve::Circle(_)))
+            .unwrap();
         let e = extent((&rod, Entity::Edge(edge), &place), x, &o).unwrap();
-        assert!(close(e.min.value(), 1.5) && close(e.max.value(), 2.5), "{e:?}");
+        assert!(
+            close(e.min.value(), 1.5) && close(e.max.value(), 2.5),
+            "{e:?}"
+        );
         // The points reached are on the rim and give the values.
         assert!(close(e.points[1].x, 2.5) && close(e.points[0].x, 1.5));
+    }
+
+    #[test]
+    fn analytic_faces_and_bodies_are_exact() {
+        let o = ExtentOptions::default();
+        let x = unit(1.0, 0.0, 0.0);
+        let z = unit(0.0, 0.0, 1.0);
+        let slant = unit(1.0, 0.0, 1.0);
+        let place = Rigid::IDENTITY;
+        let exact = |body: &Body, d: UnitVector3, lo: f64, hi: f64| {
+            let e = extent((body, Entity::Body, &place), d, &o).unwrap();
+            assert!(
+                matches!((e.min, e.max), (Value::Exact(_), Value::Exact(_))),
+                "{e:?}"
+            );
+            assert!(
+                close(e.min.value(), lo) && close(e.max.value(), hi),
+                "{e:?} vs {lo} {hi}"
+            );
+        };
+        let (block, _) = primitive::block(OpKey(1), 2.0, 3.0, 4.0, &place).unwrap();
+        let corners: Vec<f64> = block
+            .vertices()
+            .map(|v| dot(block.vertices[v].point, slant.get()))
+            .collect();
+        let lo = corners.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = corners.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        exact(&block, slant, lo, hi);
+        let (rod, _) = primitive::cylinder(OpKey(2), 0.5, 3.0, &place).unwrap();
+        exact(&rod, x, -0.5, 0.5);
+        exact(&rod, z, 0.0, 3.0);
+        exact(&rod, slant, -0.5 / 2f64.sqrt(), 3.5 / 2f64.sqrt());
+        let (ball, _) = primitive::sphere(OpKey(3), 0.5, &place).unwrap();
+        exact(&ball, slant, -0.5, 0.5);
+        let (ring, _) = primitive::torus(OpKey(4), 2.0, 0.5, &place).unwrap();
+        exact(&ring, x, -2.5, 2.5);
+        exact(&ring, z, -0.5, 0.5);
+        let (cone, _) = primitive::cone(OpKey(5), 1.0, 2.0, &place).unwrap();
+        exact(&cone, x, -1.0, 1.0);
+        // A face alone: the block's faces each reach their own box.
+        for f in block.faces() {
+            let e = extent((&block, Entity::Face(f), &place), x, &o).unwrap();
+            assert!(matches!(e.max, Value::Exact(_)));
+        }
     }
 }
