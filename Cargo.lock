@@ -5134,6 +5134,7 @@ dependencies = [
  "ryu-review",
  "ryu-route",
  "ryu-session",
+ "ryu-spice",
  "ryueda-parts",
  "ryupdm",
  "ryusch",

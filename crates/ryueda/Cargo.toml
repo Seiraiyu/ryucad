@@ -38,6 +38,7 @@ ryu-board = { path = "../ryu-board" }
 # Offsets of custom pads' openings; stage 5.B's copper and DRC.
 ryu-copper = { path = "../ryu-copper" }
 ryu-route = { path = "../ryu-route" }
+ryu-spice = { path = "../ryu-spice" }
 # Fabrication outputs (design 732): Gerber X2 and Excellon, product-neutral.
 ryu-gerber = { path = "../ryu-gerber" }
 # Product data management (design 629): ryupdm's core only. Its `cad`
