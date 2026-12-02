@@ -1813,6 +1813,7 @@ pub(crate) fn tracked(rel: &str) -> bool {
         || first == crate::doc::project::RELEASES
         || first == crate::doc::project::IMPORTS
         || first == crate::doc::annotation::ANNOTATIONS
+        || first == crate::doc::measure::MEASURES
         || first == crate::doc::drawing_template::TEMPLATES
 }
 
@@ -1833,6 +1834,7 @@ pub(crate) fn tracks(rel: &str) -> bool {
         [d, _] => {
             *d == IMPORTS
                 || *d == crate::doc::annotation::ANNOTATIONS
+                || *d == crate::doc::measure::MEASURES
                 || *d == crate::doc::drawing_template::TEMPLATES
         }
         _ => false,
@@ -1976,6 +1978,7 @@ fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
     out.extend(releases_in(&root.join(crate::doc::project::RELEASES))?);
     out.extend(files_in(&root.join(crate::doc::project::IMPORTS))?);
     out.extend(files_in(&root.join(crate::doc::annotation::ANNOTATIONS))?);
+    out.extend(files_in(&root.join(crate::doc::measure::MEASURES))?);
     out.extend(files_in(
         &root.join(crate::doc::drawing_template::TEMPLATES),
     )?);
@@ -2061,8 +2064,16 @@ fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, fs::Metadata)>> {
         [r, _, _] if *r == RELEASES && file => one(),
         [i] if *i == IMPORTS => files_in(&path),
         [i, _] if *i == IMPORTS && file => one(),
-        [a] if *a == crate::doc::annotation::ANNOTATIONS => files_in(&path),
-        [a, _] if *a == crate::doc::annotation::ANNOTATIONS && file => one(),
+        [a] if *a == crate::doc::annotation::ANNOTATIONS || *a == crate::doc::measure::MEASURES => {
+            files_in(&path)
+        }
+        [a, _]
+            if (*a == crate::doc::annotation::ANNOTATIONS
+                || *a == crate::doc::measure::MEASURES)
+                && file =>
+        {
+            one()
+        }
         [t] if *t == crate::doc::drawing_template::TEMPLATES => files_in(&path),
         [t, _] if *t == crate::doc::drawing_template::TEMPLATES && file => one(),
         _ => Ok(Vec::new()),
@@ -2226,6 +2237,33 @@ mod tests {
             vec![("annotations/k3v7q2m7xa.json".to_owned(), "created")]
         );
         assert!(s.snapshot().contains_key("annotations/k3v7q2m7xa.json"));
+        let after = (
+            crate::config::project_revision(s.root()).unwrap(),
+            s.project().part(&id("p")).unwrap().revision.clone(),
+        );
+        assert_eq!(before, after);
+        std::fs::remove_file(&at).unwrap();
+        assert_eq!(s.refresh_changes().unwrap()[0].1, "deleted");
+    }
+
+    #[test]
+    fn measures_are_tracked_but_in_no_revision() {
+        let dir = project();
+        let root = dir.path();
+        let mut s = Session::open(root).unwrap();
+        let before = (
+            crate::config::project_revision(s.root()).unwrap(),
+            s.project().part(&id("p")).unwrap().revision.clone(),
+        );
+        let at = root.join("measures/k3v7q2m7xa.json");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"{}\n").unwrap();
+        let changes = s.refresh_changes().unwrap();
+        assert_eq!(
+            changes,
+            vec![("measures/k3v7q2m7xa.json".to_owned(), "created")]
+        );
+        assert!(s.snapshot().contains_key("measures/k3v7q2m7xa.json"));
         let after = (
             crate::config::project_revision(s.root()).unwrap(),
             s.project().part(&id("p")).unwrap().revision.clone(),
@@ -2468,6 +2506,7 @@ mod tests {
         .map(String::from)
         .to_vec();
         rels.push(format!("{ANNOTATIONS}/a.json"));
+        rels.push("measures/m.json".to_owned());
         rels.push(format!("{TEMPLATES}/t.json"));
         for rel in &rels {
             let p = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));

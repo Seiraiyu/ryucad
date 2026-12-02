@@ -3390,6 +3390,7 @@ fn an_export_never_writes_over_a_project_file_whoever_asks() {
         "releases/p",
         "imports",
         "annotations",
+        "measures",
         ".git",
         "out",
         "Parts/p",
@@ -3416,6 +3417,7 @@ fn an_export_never_writes_over_a_project_file_whoever_asks() {
         "releases/p/A.json",
         "imports/x.step",
         "annotations/x.json",
+        "measures/x.json",
         ".git/config",
         // Windows and macOS fold case, and Windows drops trailing dots
         // and spaces: refused on every platform.

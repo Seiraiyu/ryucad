@@ -95,11 +95,12 @@ pub const ROOT_FILES: [&str; 8] = [
 ];
 
 /// The folders below the project a revision holds whole.
-pub const FOLDERS: [&str; 5] = [
+pub const FOLDERS: [&str; 6] = [
     "parts",
     RELEASES,
     IMPORTS,
     super::annotation::ANNOTATIONS,
+    super::measure::MEASURES,
     super::drawing_template::TEMPLATES,
 ];
 
@@ -117,6 +118,7 @@ pub fn project_file(rel: &str) -> bool {
         Some(RELEASES) => parts.count() == 2,
         Some(IMPORTS) => parts.count() == 1,
         Some(super::annotation::ANNOTATIONS) => parts.count() == 1,
+        Some(super::measure::MEASURES) => parts.count() == 1,
         Some(super::drawing_template::TEMPLATES) => parts.count() == 1,
         _ => false,
     }
@@ -506,7 +508,8 @@ impl Project {
                     || path == super::materials::MATERIALS
                     || path == super::drawing_lint::DRAWING_LINT
                     || path.starts_with(&format!("{RELEASES}/"))
-                    || path.starts_with(&format!("{}/", super::annotation::ANNOTATIONS)) =>
+                    || path.starts_with(&format!("{}/", super::annotation::ANNOTATIONS))
+                    || path.starts_with(&format!("{}/", super::measure::MEASURES)) =>
                 {
                     continue;
                 }
@@ -1250,7 +1253,14 @@ mod tests {
         }
         assert_eq!(
             FOLDERS,
-            ["parts", "releases", "imports", "annotations", "templates"]
+            [
+                "parts",
+                "releases",
+                "imports",
+                "annotations",
+                "measures",
+                "templates"
+            ]
         );
     }
 
