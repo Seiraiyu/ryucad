@@ -68,7 +68,7 @@ fn farthest_in(
     if opts.closed_only {
         return Err(MeasureError::Unsupported.into());
     }
-    meshed(&a, &b, opts, meter)
+    meshed(&a, &b, opts, meter, &mut 0)
 }
 
 /// The vertices of a polytope-like entity, placed: where every edge is a
@@ -197,11 +197,13 @@ fn corners(p: &Prim) -> Vec<Point3> {
     }
 }
 
+/// `rounds` counts the mesh rounds taken (tests pin the starting chord).
 fn meshed(
     a: &Side<'_>,
     b: &Side<'_>,
     opts: &DistanceOptions,
     meter: &Meter,
+    rounds: &mut usize,
 ) -> Result<Distance, Error> {
     let all = a.bbox().union(&b.bbox());
     let size = (all.max() - all.min()).length().max(LINEAR_RESOLUTION);
@@ -211,6 +213,7 @@ fn meshed(
     let mut chord = (target / 4.0).max(10.0 * LINEAR_RESOLUTION);
     let mut last = None;
     for _ in 0..ROUNDS {
+        *rounds += 1;
         meter.charge(1).map_err(|_| Error::Cancelled)?;
         let ma = mesh_of(a, chord, meter)?;
         let mb = mesh_of(b, chord, meter)?;
@@ -580,5 +583,25 @@ mod tests {
             .unwrap()
         };
         assert_eq!(pool(1).install(f), pool(4).install(f));
+    }
+
+    /// The meshes start at a quarter of the target's chord: one round
+    /// reaches it. At 2e-3 of the size, a thousandth of the size (the
+    /// old start) leaves the gap of two chords above the target.
+    #[test]
+    fn the_mesh_reaches_its_target_in_one_round() {
+        let (ball, _) = primitive::sphere(OpKey(1), 0.5, &Rigid::IDENTITY).unwrap();
+        let o = DistanceOptions {
+            tolerance: 2e-3,
+            ..DistanceOptions::default()
+        };
+        let a = Side::new((&ball, Entity::Body, &Rigid::IDENTITY)).unwrap();
+        let place = at(3.0, 0.0, 0.0);
+        let b = Side::new((&ball, Entity::Body, &place)).unwrap();
+        let mut rounds = 0;
+        let d =
+            crate::work::run(&Work::unlimited(), |m| meshed(&a, &b, &o, m, &mut rounds)).unwrap();
+        assert!(d.distance.holds(4.0, 1e-9), "{d:?}");
+        assert_eq!(rounds, 1);
     }
 }

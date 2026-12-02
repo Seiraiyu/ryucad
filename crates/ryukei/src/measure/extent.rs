@@ -112,7 +112,7 @@ fn extent_in(
     if opts.closed_only {
         return Err(MeasureError::Unsupported.into());
     }
-    meshed(&s, d.get(), opts, meter)
+    meshed(&s, d.get(), opts, meter, &mut 0)
 }
 
 /// The points among which the entity's extremes along `d` (its own frame)
@@ -254,7 +254,14 @@ fn corners(p: &Prim) -> Vec<Point3> {
 }
 
 /// The meshed extent along `d` (placed). See the module documentation.
-fn meshed(s: &Side<'_>, d: Vector3, opts: &ExtentOptions, meter: &Meter) -> Result<Extent, Error> {
+/// `rounds` counts the mesh rounds taken (tests pin the starting chord).
+fn meshed(
+    s: &Side<'_>,
+    d: Vector3,
+    opts: &ExtentOptions,
+    meter: &Meter,
+    rounds: &mut usize,
+) -> Result<Extent, Error> {
     let bb = s.bbox();
     let size = (bb.max() - bb.min()).length().max(LINEAR_RESOLUTION);
     let target = opts.tolerance * size;
@@ -263,6 +270,7 @@ fn meshed(s: &Side<'_>, d: Vector3, opts: &ExtentOptions, meter: &Meter) -> Resu
     let mut chord = (target / 2.0).max(10.0 * LINEAR_RESOLUTION);
     let mut last = None;
     for _ in 0..ROUNDS {
+        *rounds += 1;
         // A mesh round.
         meter.charge(1).map_err(|_| Error::Cancelled)?;
         let m = mesh_of(s, chord, meter)?;
@@ -504,7 +512,14 @@ mod tests {
         let d = unit(0.3, -0.4, 1.0);
         let o = ExtentOptions::default();
         let s = Side::new((&ball, Entity::Body, &Rigid::IDENTITY)).unwrap();
-        let e = crate::work::run(&Work::unlimited(), |m| meshed(&s, d.get(), &o, m)).unwrap();
+        let mut rounds = 0;
+        let e = crate::work::run(&Work::unlimited(), |m| {
+            meshed(&s, d.get(), &o, m, &mut rounds)
+        })
+        .unwrap();
+        // The mesh starts at the target's chord: one round reaches it (from
+        // a thousandth of the size it took three, two of them wasted).
+        assert_eq!(rounds, 1);
         assert!(e.max.holds(0.5, 1e-12) && e.min.holds(-0.5, 1e-12), "{e:?}");
         assert!(
             e.max.bound() <= 1e-4 * 2.0 && e.min.bound() <= 1e-4 * 2.0,
