@@ -6556,7 +6556,13 @@ fn the_breakout_board_is_clean_and_exports() {
 /// pairs on the top by `board pair`, `qspi` matched to 1 mm, every track
 /// by `route`, `pair` or `tune`; every part placed, every net routed,
 /// nothing found, and the package written without `--allow-errors`.
+/// Release only: in ci.yml's `ci` profile it passed nextest's 300 s on
+/// cox-worker-2 (243 s) but not on GitHub's runners; full.yml runs it.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040"
+)]
 fn the_rp2040_board_is_routed_clean_and_exports() {
     use ryueda::board::file::CopperLayer;
     let p = Pair::rp2040();

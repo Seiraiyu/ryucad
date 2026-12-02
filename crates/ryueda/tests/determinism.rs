@@ -1656,7 +1656,10 @@ fn the_impedance_judges_cache_changes_no_verdict() {
         ],
         &[],
     );
-    judge_both(&rp, id);
+    assert!(
+        judge_both(&rp, id) > 0,
+        "the D+ via is judged, so the two gatherings are compared on a verdict"
+    );
 }
 
 /// The RP2040's board (ryueda 8.D), in a golden file of its own and in
