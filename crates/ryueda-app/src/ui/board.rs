@@ -806,7 +806,8 @@ mod tests {
             return;
         };
         let mut board = square_with_hole_on_two_layers();
-        let rect = |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let rect =
+            |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
         let owner = |reference: &str, polys: Vec<Vec<Vec<[i64; 2]>>>| Owner {
             reference: reference.into(),
             kind: "x".into(),
@@ -821,7 +822,10 @@ mod tests {
         let mut track = rect(3_000_000, 2_000_000, 9_000_000, 4_000_000);
         track.reverse();
         let owners = [
-            owner("b:R1/1", vec![vec![rect(1_000_000, 1_000_000, 5_000_000, 5_000_000)]]),
+            owner(
+                "b:R1/1",
+                vec![vec![rect(1_000_000, 1_000_000, 5_000_000, 5_000_000)]],
+            ),
             owner("b:track/t", vec![vec![track]]),
             owner(
                 "b:U1",
@@ -831,7 +835,10 @@ mod tests {
                 ],
             ),
         ];
-        board.owners = owners.into_iter().map(|o| (o.reference.clone(), o)).collect();
+        board.owners = owners
+            .into_iter()
+            .map(|o| (o.reference.clone(), o))
+            .collect();
         // copper.top only, opaque.
         board.layers.retain(|l| l.name == "copper.top");
         board.layers[0].alpha = 255;

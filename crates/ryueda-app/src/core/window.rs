@@ -350,7 +350,7 @@ pub struct Window {
 pub struct BoardShown {
     pub id: String,
     pub scene: Option<Board>,
-    /// Built from `scene` when its revision moved.
+    /// Cut from `scene` on every answer, from the last cut.
     pub cut: Option<Cut>,
     /// Why the last answer couldn't be drawn: the tile greys the last
     /// scene and says so.
@@ -850,7 +850,7 @@ impl Window {
     }
 
     /// The shown board's answer: parsed whole, or merged into the scene
-    /// held; the fans are cut again only when its revision moved. One
+    /// held, and cut again from the last cut (unchanged owners kept). One
     /// that can't be read keeps the last scene, with why, and forgets
     /// its token, so the next ask is whole.
     fn board_answered(&mut self, id: &str, a: Result<Answer>) {
@@ -872,12 +872,16 @@ impl Window {
         });
         match parsed {
             Ok(scene) => {
-                if b.cut.as_ref().is_none_or(|c| c.revision != scene.revision) {
-                    b.cut = Some(match (b.cut.as_ref(), b.scene.as_ref()) {
-                        (Some(cut), Some(held)) => cut.updated(held, &scene),
-                        _ => Cut::of(&scene),
-                    });
-                }
+                // Cut again on every answer, not only when the revision
+                // (the board folder's hash) moved: a change to the design
+                // alone moves the ratsnest, findings and a pour's fill
+                // with the revision the same. `updated` keeps every
+                // owner's fans whose hash it held, and shares a layer none
+                // of whose owners changed, so the GPU keeps its buffer.
+                b.cut = Some(match (b.cut.as_ref(), b.scene.as_ref()) {
+                    (Some(cut), Some(held)) => cut.updated(held, &scene),
+                    _ => Cut::of(&scene),
+                });
                 b.scene = Some(scene);
                 b.error = None;
             }
@@ -2595,6 +2599,39 @@ pub(crate) mod tests {
             w.sent_for_test()
                 .iter()
                 .any(|r| r.method == "board.scene" && r.params["have"].is_array())
+        );
+    }
+
+    #[test]
+    fn a_scene_of_the_same_revision_with_a_new_finding_and_link_is_cut_again() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&[]));
+        let drawn = |w: &Window, group: &str| {
+            let cut = w.board.as_ref().unwrap().cut.as_ref().unwrap();
+            cut.overlays
+                .owners
+                .get(group)
+                .is_some_and(|r| !r.is_empty())
+        };
+        assert!(!drawn(&w, "error") && !drawn(&w, "ratsnest"));
+        let top = |w: &Window| {
+            let cut = w.board.as_ref().unwrap().cut.as_ref().unwrap();
+            std::sync::Arc::clone(&cut.layers["copper.top"])
+        };
+        let before = top(&w);
+        // A change to the design alone: the board folder's revision is
+        // the same, but a finding and a ratsnest link are new.
+        let mut v = scene_with_findings(&["f1"]);
+        v["ratsnest"] = json!([{"net": "n1", "a": "b:R1/1", "a_at": [500_000, 500_000],
+            "b": "b:R2/1", "b_at": [5_500_000, 500_000]}]);
+        w.show_board("b");
+        w.answer_for_test("board.scene", v);
+        assert!(drawn(&w, "error"), "the new finding is drawn");
+        assert!(drawn(&w, "ratsnest"), "the new link is drawn");
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &top(&w)),
+            "the owners didn't change, so their fans are kept"
         );
     }
 
