@@ -871,6 +871,8 @@ impl Workspace {
             return;
         }
         self.follow_views();
+        // What others show in Measure (35.D).
+        self.others_measured();
         // Play moves the model on every frame.
         if self.assembly.motions.playing() {
             self.sync_moved();

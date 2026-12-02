@@ -33,6 +33,12 @@ pub struct View {
     pub sections: crate::core::section::Sections,
     /// Tools > Measure: on or off, its picks and what they measured.
     pub measure: Tool,
+    /// Other participants' shown measurements (35.D): by participant, the
+    /// spec they show and, once measured here, its reading.
+    pub shown: std::collections::BTreeMap<
+        String,
+        (serde_json::Value, Option<crate::core::measure::Reading>),
+    >,
     /// Tools > Mass properties, once asked for.
     pub mass: Option<Mass>,
     /// Following the agents' work (#812): their changes of the last 5 s,
@@ -341,6 +347,34 @@ impl Workspace {
         );
     }
 
+    /// Measures what other participants show (35.D), when it changes: a
+    /// spec run here, shown to nobody; one no longer shown is dropped.
+    pub fn others_measured(&mut self) {
+        let wanted: std::collections::BTreeMap<String, serde_json::Value> = self
+            .session
+            .people
+            .others(self.me())
+            .filter_map(|p| Some((p.id.clone(), p.measure.clone()?)))
+            .collect();
+        self.view.shown.retain(|id, _| wanted.contains_key(id));
+        for (id, spec) in wanted {
+            if self.view.shown.get(&id).is_some_and(|(s, _)| *s == spec) {
+                continue;
+            }
+            self.view.shown.insert(id.clone(), (spec.clone(), None));
+            let Ok(mut args) = serde_json::from_value::<ryucad::proto::MeasureArgs>(spec.clone())
+            else {
+                continue;
+            };
+            args.show = false;
+            args.rev = self.model_rev();
+            self.send(
+                Request::Measure(args),
+                Route::View(view::Asked::Shown(id, spec)),
+            );
+        }
+    }
+
     /// Takes down what this window shows (`measure.hide`).
     pub fn measure_hide(&mut self) {
         self.send(Request::MeasureHide {}, Route::Quiet);
@@ -384,6 +418,8 @@ impl Workspace {
 pub(crate) enum Asked {
     /// The Measure tool's picks (`measure`).
     Measure(Vec<serde_json::Value>),
+    /// Another participant's shown measurement (35.D).
+    Shown(String, serde_json::Value),
     /// An entity's shape, for its snap points (35.D).
     Snaps(String),
     /// A hover preview of these picks (35.D).
@@ -457,6 +493,14 @@ impl View {
             }
             (Asked::NormalTo, Ok(a)) => {
                 self.looked = serde_json::from_value(a.result["camera"].clone()).ok();
+            }
+            (Asked::Shown(id, spec), a) => {
+                if let Some(held) = self.shown.get_mut(&id).filter(|(s, _)| *s == spec)
+                    && let Ok(a) = a
+                {
+                    held.1 = Some(crate::core::measure::Reading::of(&a.result));
+                }
+                fx.redraw();
             }
             (Asked::Snaps(reference), a) => {
                 if let Some(s) = self

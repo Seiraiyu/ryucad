@@ -2249,6 +2249,12 @@ impl View {
         {
             lines.push((g.points[0], g.points[1], Some(g.distance.clone()), accent));
         }
+        // Others' shown measurements, in their colours (35.D).
+        for (id, (_, r)) in &ws.view.shown {
+            if let Some(r) = r {
+                reading_lines(r, style::color32(style::participant(id)), &mut lines);
+            }
+        }
         // Each line's label placed with all the others at once, along
         // its line first (#1252, design 1087).
         let mut drawn = Vec::new();
@@ -2423,6 +2429,49 @@ impl View {
                         });
                     r.response.on_hover_text(text);
                 });
+        }
+        // Each other participant's shown measurement: a chip in their
+        // colour, "{name} · {label}", with Open in Measure (35.D).
+        let mut open_spec = None;
+        for (k, (id, (spec, r))) in ws.view.shown.iter().enumerate() {
+            let Some(r) = r else { continue };
+            let name = ws
+                .session
+                .people
+                .get(id)
+                .map_or_else(|| id.clone(), |p| p.name.clone());
+            let text = match &r.label {
+                Some(l) => format!("{name} · {l}"),
+                None => name,
+            };
+            let colour = style::color32(style::participant(id));
+            egui::Area::new(ui.scope_id().with(("shown measurement", k)))
+                .fixed_pos(rect.left_top() + egui::vec2(12.0, 12.0 + 26.0 * k as f32))
+                .constrain_to(rect)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(colour)
+                        .corner_radius(9.0)
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&text)
+                                        .size(11.0)
+                                        .color(egui::Color32::WHITE),
+                                );
+                                if ui.small_button("Open in Measure").clicked() {
+                                    open_spec = Some(spec.clone());
+                                }
+                            });
+                        });
+                });
+        }
+        if let Some(spec) = open_spec {
+            ws.view.measure.set(true);
+            ws.view.measure.open_spec(&spec);
+            ws.measure_now();
         }
         // The cube and its menu, top right; the triad, bottom left.
         let dark = ui.visuals().dark_mode;
@@ -3333,4 +3382,3 @@ fn head(painter: &egui::Painter, from: egui::Pos2, tip: egui::Pos2, ink: egui::C
         egui::Stroke::NONE,
     ));
 }
-
