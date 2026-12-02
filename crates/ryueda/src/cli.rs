@@ -1463,6 +1463,49 @@ enum LibcompCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// A component's simulation model (ryueda 12).
+    Sim {
+        #[command(subcommand)]
+        cmd: LibcompSimCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibcompSimCmd {
+    /// Bind a model: a built-in (r, c, l, v, i, d; its value the
+    /// component's), a SPICE model in library/spice/ (--model FILE:NAME),
+    /// or --exclude. --pins lists symbol pins in the model's node order
+    /// (r c l v i: + -; d: A K; a subcircuit: its ports); left out, the
+    /// symbol's pins in order when their count fits.
+    Set {
+        libcomp: String,
+        #[arg(long)]
+        builtin: Option<String>,
+        #[arg(long, value_name = "FILE:NAME")]
+        model: Option<String>,
+        #[arg(long)]
+        exclude: bool,
+        #[arg(long, value_delimiter = ',')]
+        pins: Option<Vec<String>>,
+        /// A model parameter, NAME=VALUE (repeat).
+        #[arg(long = "param", value_parser = pair)]
+        params: Vec<(String, String)>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove the binding.
+    Clear {
+        libcomp: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The binding: its model's nodes, the pins on them, the files it
+    /// reaches, and its faults.
+    Show {
+        libcomp: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
 }
 
 /// A net's or rail's intent; an empty value clears a field.
@@ -3869,6 +3912,35 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Libcomp(LibcompCmd::Delete { libcomp, expect }) => Request::LibcompDelete {
             libcomp: libcomp.clone(),
             expected_revision: expect.expect.clone(),
+        },
+        Command::Libcomp(LibcompCmd::Sim { cmd }) => match cmd {
+            LibcompSimCmd::Set {
+                libcomp,
+                builtin,
+                model,
+                exclude,
+                pins,
+                params,
+                expect,
+            } => Request::LibcompSimSet {
+                libcomp: libcomp.clone(),
+                fields: ryueda::libcmd::SimFields {
+                    builtin: builtin.clone(),
+                    model: model.clone(),
+                    exclude: *exclude,
+                    pins: pins.clone(),
+                    params: params.iter().cloned().collect(),
+                },
+                expected_revision: expect.expect.clone(),
+            },
+            LibcompSimCmd::Clear { libcomp, expect } => Request::LibcompSimClear {
+                libcomp: libcomp.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            LibcompSimCmd::Show { libcomp, rev } => Request::LibcompSimShow {
+                libcomp: libcomp.clone(),
+                rev: rev.rev.clone(),
+            },
         },
         Command::Parts(PartsCmd::Sync { source, .. }) => Request::PartsSync {
             source: source.clone(),

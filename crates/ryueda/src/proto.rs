@@ -389,6 +389,28 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A library component's simulation model: a built-in, a model in
+    /// `library/spice/` (`FILE:NAME`), or excluded (ryueda 12.A).
+    #[serde(rename = "libcomp.sim.set")]
+    LibcompSimSet {
+        libcomp: String,
+        #[serde(default, flatten)]
+        fields: crate::libcmd::SimFields,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "libcomp.sim.clear")]
+    LibcompSimClear {
+        libcomp: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "libcomp.sim.show")]
+    LibcompSimShow {
+        libcomp: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// Parts by category and typed conditions: the project's libraries
     /// (6.A); outside sources come with later plans behind `in`.
     #[serde(rename = "parts.search")]
@@ -2270,6 +2292,7 @@ impl Request {
             | Request::BoardShow { rev, .. }
             | Request::SymbolShow { rev, .. }
             | Request::LibcompShow { rev, .. }
+            | Request::LibcompSimShow { rev, .. }
             | Request::LibCheck { rev, .. }
             | Request::Scene { rev, .. } => rev.as_deref(),
             _ => None,
@@ -2412,6 +2435,8 @@ impl Request {
                 | Request::FootprintDelete { .. }
                 | Request::LibcompCreate { .. }
                 | Request::LibcompEdit { .. }
+                | Request::LibcompSimSet { .. }
+                | Request::LibcompSimClear { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
                 | Request::RailAdd { .. }
@@ -2655,6 +2680,22 @@ mod tests {
             },
             Request::Subscribe {
                 topics: vec!["project".into()],
+            },
+            Request::LibcompSimSet {
+                libcomp: "r".into(),
+                fields: crate::libcmd::SimFields {
+                    builtin: Some("r".into()),
+                    ..Default::default()
+                },
+                expected_revision: Some("r".into()),
+            },
+            Request::LibcompSimClear {
+                libcomp: "r".into(),
+                expected_revision: None,
+            },
+            Request::LibcompSimShow {
+                libcomp: "r".into(),
+                rev: None,
             },
         ];
         for r in reqs {
