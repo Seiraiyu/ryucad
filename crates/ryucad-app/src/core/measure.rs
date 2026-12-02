@@ -363,6 +363,32 @@ impl Tool {
         }
     }
 
+    /// A spec opened (History's Open, a participant's shown measurement):
+    /// its picks and options become the tool's.
+    pub fn open_spec(&mut self, spec: &Value) {
+        let text = |k: &str| match &spec[k] {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            Value::Object(o) if o.get("from").and_then(Value::as_str) == Some("screen") => {
+                Some("screen".to_owned())
+            }
+            v => Some(v.to_string()),
+        };
+        self.picks = spec["picks"].as_array().cloned().unwrap_or_default();
+        self.picks.truncate(MAX_PICKS);
+        self.options = Options {
+            open: self.options.open,
+            mode: text("mode"),
+            onto: text("onto"),
+            frame: text("frame"),
+            unit: text("unit"),
+            precision: spec["precision"].as_u64().map(|p| p as u32),
+        };
+        self.reading = None;
+        self.answer = None;
+        self.error = None;
+    }
+
     /// The answer for `asked`; dropped when the picks have moved on.
     pub fn take(&mut self, asked: &[Value], v: &Value) {
         if self.picks == asked {
@@ -904,5 +930,37 @@ mod tests {
         // Off the model: nothing shown.
         p.hover(&picks, None, 1.0);
         assert!(p.shown.is_none() && p.note().is_none());
+    }
+
+    #[test]
+    fn a_spec_opened_gives_its_picks_and_options_back() {
+        let spec = json!({"picks": ["p/b/1", {"ref": "p/b/2", "at": "centre"}],
+                          "mode": "projected", "onto": {"direction": [0.0, 0.0, -1.0], "from": "screen"},
+                          "frame": "p/d1", "unit": "in", "precision": 3});
+        let mut t = Tool::default();
+        t.set(true);
+        t.open_spec(&spec);
+        let a = t.args();
+        assert_eq!(a.picks, spec["picks"].as_array().unwrap().clone());
+        assert_eq!(
+            (
+                a.mode.as_deref(),
+                a.onto,
+                a.frame.as_deref(),
+                a.unit.as_deref(),
+                a.precision
+            ),
+            (
+                Some("projected"),
+                Some(json!("screen")),
+                Some("p/d1"),
+                Some("in"),
+                Some(3)
+            )
+        );
+        assert_eq!(
+            command(&spec),
+            "ryucad measure p/b/1 p/b/2@centre --mode projected --onto screen --frame p/d1 --unit in --precision 3"
+        );
     }
 }
