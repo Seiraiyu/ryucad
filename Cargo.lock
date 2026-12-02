@@ -4980,6 +4980,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-spice"
+version = "0.0.0"
+
+[[package]]
 name = "ryu-standards"
 version = "0.0.0"
 
