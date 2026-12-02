@@ -771,6 +771,33 @@ pub fn run(
         })
         .collect();
     let mode = modes::Mode::parse(args.mode.as_deref())?;
+    let (onto_dir, onto_spec) = match onto(s, args.onto.as_ref(), camera)? {
+        Some((d, v)) => (Some(d), Some(v)),
+        None => (None, None),
+    };
+    let mut spec = serde_json::Map::new();
+    spec.insert(
+        "picks".into(),
+        Value::Array(picks.iter().map(pick::Pick::to_json).collect()),
+    );
+    if mode != modes::Mode::Auto {
+        spec.insert("mode".into(), json!(mode.name()));
+    }
+    if let Some(o) = onto_spec {
+        spec.insert("onto".into(), o);
+    }
+    if args.in_plane {
+        spec.insert("in_plane".into(), json!(true));
+    }
+    if let Some(f) = &args.frame {
+        spec.insert("frame".into(), json!(f));
+    }
+    if let Some(u) = &args.unit {
+        spec.insert("unit".into(), json!(u));
+    }
+    if let Some(p) = args.precision {
+        spec.insert("precision".into(), json!(p));
+    }
     let resolve = |s: &mut Session| -> Result<Vec<pick::Resolved>> {
         picks.iter().map(|p| pick::resolve(s, p, unit)).collect()
     };
@@ -791,7 +818,7 @@ pub fn run(
             let opts = modes::Opts {
                 unit,
                 preview: args.preview,
-                onto: onto(s, args.onto.as_ref(), camera)?.map(|(d, _)| d),
+                onto: onto_dir,
                 in_plane: args.in_plane,
             };
             modes::measure(&resolve(s)?, mode, &opts)?
@@ -811,6 +838,10 @@ pub fn run(
         v["commit"] = json!(c);
     }
     v["unit"] = json!(unit.as_str());
+    v["spec"] = Value::Object(spec);
+    if let Some(p) = args.precision {
+        restyle(&mut v, unit, p as usize);
+    }
     Ok(v)
 }
 
@@ -910,6 +941,50 @@ fn add_components(v: &mut Value, axes: &frame::Axes, unit: Unit) {
         )
     };
     v["components"] = json!({"dx": comp(0), "dy": comp(1), "dz": comp(2)});
+}
+
+/// Every value's text again at `decimals` decimals in `unit`: lengths,
+/// areas, volumes and angles (`m`, `m2`, `m3`, `rad`) and points. The SI
+/// numbers are never touched.
+fn restyle(v: &mut Value, unit: Unit, decimals: usize) {
+    match v {
+        Value::Object(m) => {
+            let fmt = |x: f64| format!("{x:.decimals$}");
+            for (key, kind) in [
+                ("m", Kind::Length),
+                ("m2", Kind::Area),
+                ("m3", Kind::Volume),
+                ("rad", Kind::Angle),
+            ] {
+                match m.get(key) {
+                    Some(Value::Number(n)) if m.contains_key("value") => {
+                        let (f, u) = kind.shown(unit);
+                        let x = n.as_f64().unwrap_or_default() / f;
+                        m.insert("value".into(), json!(format!("{} {u}", fmt(x))));
+                    }
+                    Some(Value::Array(a)) if key == "m" && a.len() == 3 => {
+                        let (f, u) = Kind::Length.shown(unit);
+                        let c: Vec<String> = a
+                            .iter()
+                            .map(|x| format!("{} {u}", fmt(x.as_f64().unwrap_or_default() / f)))
+                            .collect();
+                        m.insert(
+                            "value".into(),
+                            json!(format!("({}, {}, {})", c[0], c[1], c[2])),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            for (k, x) in m.iter_mut() {
+                if k != "spec" {
+                    restyle(x, unit, decimals);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| restyle(x, unit, decimals)),
+        _ => {}
+    }
 }
 
 /// Today's `measure` over plain references (one or two), unchanged: holes,
@@ -1472,6 +1547,45 @@ mod tests {
         );
         let e = call(&mut s, "measure", json!({"picks": pts, "frame": "p/b"})).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_spec_runs_again_to_the_same_bytes_and_precision_is_only_text() {
+        let (_dir, mut s, body) = boxed();
+        let (a, b) = big_pair(&mut s, &body);
+        let args = json!({"picks": [a, {"ref": b, "at": "point", "point": ["0.5 mm", "1 mm", "1 mm"]}],
+                          "mode": "max", "unit": "in", "precision": 4});
+        let r = call(&mut s, "measure", args.clone()).unwrap();
+        let spec = r["spec"].clone();
+        assert_eq!(
+            spec,
+            json!({"picks": args["picks"], "mode": "max", "unit": "in", "precision": 4})
+        );
+        let again = call(&mut s, "measure", spec.clone()).unwrap();
+        assert_eq!(
+            crate::doc::canonical::to_string(&again),
+            crate::doc::canonical::to_string(&r)
+        );
+        // Precision: four decimals in inches; metres untouched.
+        assert!(
+            r["distance"]["value"].as_str().unwrap().ends_with(" in"),
+            "{r}"
+        );
+        let text = r["distance"]["value"].as_str().unwrap();
+        assert_eq!(
+            text.split('.')
+                .nth(1)
+                .map(|d| d.trim_end_matches(" in").len()),
+            Some(4),
+            "{text}"
+        );
+        let plain = call(
+            &mut s,
+            "measure",
+            json!({"picks": args["picks"], "mode": "max"}),
+        )
+        .unwrap();
+        assert_eq!(plain["distance"]["m"], r["distance"]["m"]);
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
