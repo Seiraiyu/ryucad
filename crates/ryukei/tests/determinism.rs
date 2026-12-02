@@ -2269,8 +2269,8 @@ fn measure_section(golden: &mut Golden) {
     }
 }
 
-/// `measure::extent` (ryucad 35.D): a block, a rod, a ball, a torus and a
-/// holed plate along three directions, closed forms and a NURBS twin's
+/// `measure::extent` (ryucad 35.D): a block, a rod, a ball and a torus
+/// along three directions in closed form, and the ball's NURBS twin's
 /// meshed path, each value, bound and point, on one thread and four.
 fn extent_section(golden: &mut Golden) {
     use ryukei::measure::{Entity, ExtentOptions, extent};
