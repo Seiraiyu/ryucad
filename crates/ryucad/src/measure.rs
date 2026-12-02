@@ -10,6 +10,7 @@
 //! distances across occurrences are in the assembly's frame.
 
 pub mod pick;
+pub mod rules;
 
 use crate::doc::files::PartKind;
 use crate::doc::id::Id;
@@ -717,30 +718,88 @@ fn path_measure(s: &mut Session, refs: &[&str], unit: Unit) -> Result<Option<Val
     Ok(Some(v))
 }
 
-/// `measure` itself.
+/// `measure` (design 1087): picks resolved, the mode's measure (auto's
+/// rule naming what it gave), then the frame's components, the spec, the
+/// text's unit and precision. See `rules` and `modes`.
 pub fn run(
     session: &mut Session,
     args: &crate::proto::MeasureArgs,
-    _camera: Option<&crate::view::Camera>,
+    camera: Option<&crate::view::Camera>,
 ) -> Result<Value> {
-    let entities: Vec<String> = if args.picks.is_empty() {
-        args.entities.clone()
+    if !args.entities.is_empty() && !args.picks.is_empty() {
+        return Err(Error::new(Code::Usage, "give picks or entities, not both"));
+    }
+    let raw: Vec<Value> = if args.picks.is_empty() {
+        args.entities.iter().map(|e| json!(e)).collect()
     } else {
-        args.picks
-            .iter()
-            .filter_map(|p| p.as_str().map(str::to_owned))
-            .collect()
+        args.picks.clone()
     };
-    let entities = entities.as_slice();
-    let rev = args.rev.as_deref();
+    if raw.is_empty() || raw.len() > 8 {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("measure takes 1 to 8 picks, not {}", raw.len()),
+        ));
+    }
+    let picks: Vec<pick::Pick> = raw.iter().map(pick::Pick::parse).collect::<Result<_>>()?;
+    let (commit, s) = session.at(args.rev.as_deref())?;
+    let unit = match &args.unit {
+        Some(u) => Unit::parse(u)
+            .ok_or_else(|| Error::new(Code::InvalidParam, format!("unknown unit {u:?}")))?,
+        None => s.project().manifest.default_unit,
+    };
+    let plain: Option<Vec<String>> = picks
+        .iter()
+        .map(|p| match p {
+            pick::Pick::Ref(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    let mode = args.mode.as_deref().unwrap_or("auto");
+    let mut v = match (mode, plain) {
+        ("auto", Some(refs)) if refs.len() <= 2 => {
+            let mut v = legacy(s, &refs, unit)?;
+            // A hole, a path or a datum answered as itself: no picks to
+            // resolve.
+            let own = v["kind"]
+                .as_str()
+                .is_some_and(|k| matches!(k, "hole" | "path" | "helix") || k.starts_with("datum"));
+            let resolved: Vec<pick::Resolved> = if own {
+                Vec::new()
+            } else {
+                picks
+                    .iter()
+                    .map(|p| pick::resolve(s, p, unit))
+                    .collect::<Result<_>>()?
+            };
+            rules::annotate(&mut v, &resolved, unit);
+            v
+        }
+        _ => {
+            let resolved: Vec<pick::Resolved> = picks
+                .iter()
+                .map(|p| pick::resolve(s, p, unit))
+                .collect::<Result<_>>()?;
+            rules::points(&resolved, unit)?
+        }
+    };
+    v["mode"] = json!(mode);
+    if let Some(c) = commit {
+        v["commit"] = json!(c);
+    }
+    v["unit"] = json!(unit.as_str());
+    let _ = camera;
+    Ok(v)
+}
+
+/// Today's `measure` over plain references (one or two), unchanged: holes,
+/// paths, datums, properties, the distance, angle and centres.
+fn legacy(s: &mut Session, entities: &[String], unit: Unit) -> Result<Value> {
     if entities.is_empty() || entities.len() > 2 {
         return Err(Error::new(
             Code::InvalidParam,
             format!("measure takes one entity or two, not {}", entities.len()),
         ));
     }
-    let (commit, s) = session.at(rev)?;
-    let unit = s.project().manifest.default_unit;
     let refs: Vec<&str> = entities.iter().map(String::as_str).collect();
     // A hole's reference, alone, is measured as its row.
     if let [one] = refs.as_slice()
@@ -750,25 +809,12 @@ pub fn run(
         let row = holes.by_ref(one).ok_or_else(|| {
             Error::new(Code::NotFound, format!("{pid} has no hole {one}")).with("ref", *one)
         })?;
-        let mut v = json!({"entity": one, "kind": "hole", "hole": row.to_json(unit),
-                           "unit": unit.as_str()});
-        if let Some(c) = commit {
-            v["commit"] = json!(c);
-        }
+        return Ok(json!({"entity": one, "kind": "hole", "hole": row.to_json(unit)}));
+    }
+    if let Some(v) = path_measure(s, &refs, unit)? {
         return Ok(v);
     }
-    if let Some(mut v) = path_measure(s, &refs, unit)? {
-        if let Some(c) = commit {
-            v["commit"] = json!(c);
-        }
-        v["unit"] = json!(unit.as_str());
-        return Ok(v);
-    }
-    if let Some(mut v) = datum_measure(s, &refs, unit)? {
-        if let Some(c) = commit {
-            v["commit"] = json!(c);
-        }
-        v["unit"] = json!(unit.as_str());
+    if let Some(v) = datum_measure(s, &refs, unit)? {
         return Ok(v);
     }
     let located: Vec<Vec<Located>> = refs.iter().map(|r| locate(s, r)).collect::<Result<_>>()?;
@@ -857,10 +903,6 @@ pub fn run(
     {
         v["hole"] = note["hole"].clone();
     }
-    if let Some(c) = commit {
-        v["commit"] = json!(c);
-    }
-    v["unit"] = json!(unit.as_str());
     Ok(v)
 }
 
@@ -884,6 +926,60 @@ mod tests {
         .unwrap();
         let body = call(&mut s, "inspect", json!({"part": "p"})).unwrap()["bodies"][0].clone();
         (dir, s, body)
+    }
+
+    #[test]
+    fn one_pick_names_its_rule_and_a_circle_its_diameter() {
+        let (_dir, mut s, _) = boxed();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "cylinder", "id": "c",
+            "params": {"radius": 3, "height": 8}, "placement": {"origin": [10, 0, 0]}}),
+        )
+        .unwrap();
+        let v = call(&mut s, "inspect", json!({"part": "p", "feature": "c"})).unwrap();
+        let rim = v["bodies"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["curve"]["type"] == "circle")
+            .map(|e| format!("p/c/{}", e["name"].as_str().unwrap()))
+            .unwrap();
+        let r = call(&mut s, "measure", json!({"picks": [rim]})).unwrap();
+        assert_eq!(
+            (r["rule"].as_str(), r["mode"].as_str()),
+            (Some("circle"), Some("auto")),
+            "{r}"
+        );
+        assert_eq!(r["diameter"]["value"], "6 mm");
+        assert_eq!(r["radius"]["value"], "3 mm");
+        assert_eq!(r["centre"]["m"], json!([0.01, 0.0, 0.0]));
+        // A free point alone is a point.
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [{"point": ["1 mm", "2 mm", 0]}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            (r["rule"].as_str(), &r["point"]["value"]),
+            (Some("point"), &json!("(1 mm, 2 mm, 0 mm)"))
+        );
+        // `entities` still answers as it did, with its rule.
+        let r = call(&mut s, "measure", json!({"entities": ["p/b"]})).unwrap();
+        assert_eq!(
+            (r["rule"].as_str(), &r["volume"]["value"]),
+            (Some("body"), &json!("6 mm^3"))
+        );
+        // Nine picks are too many.
+        let picks: Vec<String> = (0..9).map(|_| "p/b".to_owned()).collect();
+        assert_eq!(
+            call(&mut s, "measure", json!({"picks": picks}))
+                .unwrap_err()
+                .code,
+            Code::InvalidParam
+        );
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
