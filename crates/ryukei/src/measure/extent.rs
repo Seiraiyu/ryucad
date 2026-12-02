@@ -19,15 +19,12 @@
 
 use super::Entity;
 use super::Value;
-#[allow(unused_imports)]
 use super::distance::{At, Hint, ROUNDS, Side, mesh_of};
-#[allow(unused_imports)]
 use super::prims::Prim;
 use crate::Error;
 use crate::MeasureError;
 use crate::geom::{Curve, Point2, Point3, Rigid, Surface, UnitVector3, Vector3};
 use crate::intersect::{Place, point_in_face};
-#[allow(unused_imports)]
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId};
 use crate::work::{Meter, Work};
@@ -241,9 +238,149 @@ fn torus_points(
     })
 }
 
-/// Until Task 4: nothing is meshed yet.
-fn meshed(_: &Side<'_>, _: Vector3, _: &ExtentOptions, _: &Meter) -> Result<Extent, Error> {
-    Err(MeasureError::Unsupported.into())
+/// A piece's corners.
+fn corners(p: &Prim) -> Vec<Point3> {
+    match *p {
+        Prim::Point(q) => vec![q],
+        Prim::Segment(s) => s.to_vec(),
+        Prim::Triangle(t) => t.to_vec(),
+    }
+}
+
+/// The meshed extent along `d` (placed). See the module documentation.
+fn meshed(s: &Side<'_>, d: Vector3, opts: &ExtentOptions, meter: &Meter) -> Result<Extent, Error> {
+    let bb = s.bbox();
+    let size = (bb.max() - bb.min()).length().max(LINEAR_RESOLUTION);
+    let target = opts.tolerance * size;
+    let mut chord = (size * 1e-3)
+        .max(target / 2.0)
+        .max(10.0 * LINEAR_RESOLUTION);
+    let mut last = None;
+    for _ in 0..ROUNDS {
+        // A mesh round.
+        meter.charge(1).map_err(|_| Error::Cancelled)?;
+        let m = mesh_of(s, chord, meter)?;
+        let (pieces, hints) = s.pieces(m.as_ref());
+        meter
+            .charge(pieces.len() as u64)
+            .map_err(|_| Error::Cancelled)?;
+        // The mesh's extreme corners, the first in piece order on a tie.
+        let mut lo: Option<(f64, Point3, usize)> = None;
+        let mut hi: Option<(f64, Point3, usize)> = None;
+        for p in &pieces {
+            for q in corners(&p.prim) {
+                let v = dot(q, d);
+                if lo.is_none_or(|l| v < l.0) {
+                    lo = Some((v, q, p.tag as usize));
+                }
+                if hi.is_none_or(|h| v > h.0) {
+                    hi = Some((v, q, p.tag as usize));
+                }
+            }
+        }
+        let (Some(lo), Some(hi)) = (lo, hi) else {
+            return Err(MeasureError::Unsupported.into());
+        };
+        let slack = chord + s.tolerance() + 1e-12 * size;
+        let top = climb(s, hi.1, hints[hi.2], d);
+        let bottom = climb(s, lo.1, hints[lo.2], -d);
+        let (vt, vb) = (dot(top, d), dot(bottom, d));
+        let max = Value::Bounded {
+            value: vt,
+            bound: (hi.0 + slack - vt).max(0.0),
+        };
+        let min = Value::Bounded {
+            value: vb,
+            bound: (vb - (lo.0 - slack)).max(0.0),
+        };
+        let enough = max.bound() <= target && min.bound() <= target;
+        last = Some(Extent {
+            min,
+            max,
+            points: [bottom, top],
+        });
+        let next = chord / 4.0;
+        if enough || next < 10.0 * LINEAR_RESOLUTION {
+            break;
+        }
+        chord = next;
+    }
+    last.ok_or_else(|| MeasureError::Unsupported.into())
+}
+
+/// A point of the entity at least as far along `d` (placed) as the mesh
+/// point `x` of the piece `hint` describes, lifted: Newton's method up the
+/// support function, kept only where it gains and stays in the face.
+fn climb(s: &Side<'_>, x: Point3, hint: Hint, d: Vector3) -> Point3 {
+    let (p, at) = s.lift(x, hint);
+    let b = s.body;
+    let local = s.inverse.apply_vector(d);
+    let better = |q: Point3| if dot(q, d) > dot(p, d) { q } else { p };
+    match at {
+        At::Fixed => p,
+        At::Edge(e, t) => {
+            let edge = &b.edges[e];
+            let c = &b.curves[edge.curve];
+            better(s.world(c.point(ascend_curve(c, local, t, edge.interval))))
+        }
+        At::Face(f, uv) => {
+            let sf = &b.surfaces[b.faces[f].surface];
+            match ascend_surface(sf, local, uv) {
+                Some(uv)
+                    if matches!(
+                        point_in_face(b, f, uv),
+                        Ok(Place::Inside | Place::OnEdge(_) | Place::OnVertex(_))
+                    ) =>
+                {
+                    better(s.world(sf.point(uv.x, uv.y)))
+                }
+                _ => p,
+            }
+        }
+    }
+}
+
+/// Newton's method up `C(t) · d` from `t` inside `range`, while it curves
+/// down.
+fn ascend_curve(c: &Curve, d: Vector3, mut t: f64, [lo, hi]: [f64; 2]) -> f64 {
+    for _ in 0..32 {
+        let e = c.eval(t);
+        let (g, h) = (e.d1.dot(d), e.d2.dot(d));
+        if h >= 0.0 {
+            break;
+        }
+        let next = (t - g / h).clamp(lo, hi);
+        let done = (next - t).abs() <= 1e-15 * (1.0 + t.abs());
+        t = next;
+        if done {
+            break;
+        }
+    }
+    t
+}
+
+/// Newton's method up `S(u, v) · d` from `uv`, while its Hessian is
+/// negative definite; `None` where it leaves the numbers.
+fn ascend_surface(s: &Surface, d: Vector3, mut uv: Point2) -> Option<Point2> {
+    let [[u0, u1], [v0, v1]] = s.domain();
+    for _ in 0..32 {
+        let e = s.eval(uv.x, uv.y);
+        let (gu, gv) = (e.du.dot(d), e.dv.dot(d));
+        let (a, bb, c) = (e.duu.dot(d), e.duv.dot(d), e.dvv.dot(d));
+        let det = a * c - bb * bb;
+        if a >= 0.0 || det <= 0.0 || !det.is_finite() {
+            break;
+        }
+        let du = (c * gu - bb * gv) / det;
+        let dv = (a * gv - bb * gu) / det;
+        let next = Point2::new((uv.x - du).clamp(u0, u1), (uv.y - dv).clamp(v0, v1));
+        let done = (next - uv).length() <= 1e-15 * (1.0 + uv.to_vector().length());
+        uv = next;
+        if done {
+            break;
+        }
+    }
+    uv.x.is_finite().then_some(uv)
 }
 
 #[cfg(test)]
@@ -344,6 +481,25 @@ mod tests {
         for f in block.faces() {
             let e = extent((&block, Entity::Face(f), &place), x, &o).unwrap();
             assert!(matches!(e.max, Value::Exact(_)));
+        }
+    }
+
+    #[test]
+    fn the_mesh_path_holds_the_true_extreme_within_its_bound() {
+        // A ball meshed though it has a closed form: the true ±r is known.
+        let (ball, _) = primitive::sphere(OpKey(1), 0.5, &Rigid::IDENTITY).unwrap();
+        let d = unit(0.3, -0.4, 1.0);
+        let o = ExtentOptions::default();
+        let s = Side::new((&ball, Entity::Body, &Rigid::IDENTITY)).unwrap();
+        let e = crate::work::run(&Work::unlimited(), |m| meshed(&s, d.get(), &o, m)).unwrap();
+        assert!(e.max.holds(0.5, 1e-12) && e.min.holds(-0.5, 1e-12), "{e:?}");
+        assert!(
+            e.max.bound() <= 1e-4 * 2.0 && e.min.bound() <= 1e-4 * 2.0,
+            "{e:?}"
+        );
+        // The inside values are points of the ball.
+        for p in e.points {
+            assert!((p.to_vector().length() - 0.5).abs() <= 1e-9, "{p:?}");
         }
     }
 }
