@@ -144,6 +144,8 @@ fn main() -> ExitCode {
     ryucad_app::ui::opened::listen();
     // `alive: …` in the trace while the window runs (#799).
     ryucad_app::ui::exits::heartbeat();
+    // The window may open a SpaceMouse; tests and `--smoke` never do (#1307).
+    ryucad_app::ui::spacemouse::allow_hardware();
     let run = eframe::run_native(
         "ryucad",
         options,
