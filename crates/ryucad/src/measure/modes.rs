@@ -5,7 +5,7 @@ use super::pick::{Resolved, Side};
 use super::{Kind, point, value};
 use crate::error::{Code, Error, Result};
 use ryukei::measure::{self as kernel, Value as Measured};
-use ryukei::measure::{EdgeShape, Properties};
+use ryukei::measure::{EdgeShape, Entity, Properties};
 use serde_json::{Value, json};
 
 /// The least distance between two picks' sides: the least over every pair,
@@ -327,10 +327,44 @@ fn projected(picks: &[Resolved], o: &Opts) -> Result<Value> {
     )
 }
 
-/// Until Task 18.
-fn along(_: &[Resolved], _: &Opts) -> Result<Value> {
-    Err(Error::new(Code::InvalidParam, "along arrives in Task 18"))
+/// The length along one edge between two points taken on it (snap points
+/// or points on it): `measure::curve_length` over the parameters between
+/// them.
+fn along(picks: &[Resolved], o: &Opts) -> Result<Value> {
+    let refuse = || {
+        Error::new(
+            Code::InvalidParam,
+            "along measures between two points on one edge: pick them as REF@start, REF@mid, REF@q1 or REF@x,y,z",
+        )
+    };
+    let [a, b] = picks else { return Err(refuse()) };
+    let (Some((ea, Some(ta))), Some((eb, Some(tb)))) = (&a.on, &b.on) else {
+        return Err(refuse());
+    };
+    if a.pick.reference() != b.pick.reference() || ea.entity != eb.entity {
+        return Err(refuse());
+    }
+    let Entity::Edge(e) = ea.entity else {
+        return Err(refuse());
+    };
+    let body = ea.holder.body();
+    let c = body
+        .edge(e)
+        .and_then(|x| body.curve(x.curve))
+        .ok_or_else(refuse)?;
+    let (lo, hi) = if ta <= tb { (*ta, *tb) } else { (*tb, *ta) };
+    let len = if hi > lo {
+        kernel::curve_length(c, [lo, hi], kernel::DEFAULT_TOLERANCE).ok_or_else(|| {
+            Error::new(Code::MeasureFailed, "its length can't be certified")
+                .with("reason", "uncertain")
+        })?
+    } else {
+        Measured::Exact(0.0)
+    };
+    Ok(json!({"length": value(len, Kind::Length, o.unit),
+              "points": [point(a.point.expect("a snap point"), o.unit), point(b.point.expect("a snap point"), o.unit)]}))
 }
+
 /// Until Task 19.
 fn clearance(_: &[Resolved], _: &Opts) -> Result<Value> {
     Err(Error::new(

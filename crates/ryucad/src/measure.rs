@@ -1296,6 +1296,52 @@ mod tests {
         assert_eq!(e.code, Code::InvalidParam);
     }
 
+    #[test]
+    fn along_an_edge_between_two_points_on_it() {
+        let (_dir, mut s, body) = boxed();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "cylinder", "id": "c",
+            "params": {"radius": 3, "height": 8}, "placement": {"origin": [10, 0, 0]}}),
+        )
+        .unwrap();
+        let v = call(&mut s, "inspect", json!({"part": "p", "feature": "c"})).unwrap();
+        // Its top circle.
+        let rim = v["bodies"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e["curve"]["type"] == "circle"
+                    && e["curve"]["frame"]["origin"][2].as_f64() == Some(0.008)
+            })
+            .map(|e| format!("p/c/{}", e["name"].as_str().unwrap()))
+            .unwrap();
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"mode": "along", "picks": [
+            {"ref": rim, "at": "quadrant", "n": 0}, {"ref": rim, "at": "quadrant", "n": 1}]}),
+        )
+        .unwrap();
+        let quarter = core::f64::consts::PI * 0.003 / 2.0;
+        assert!(
+            (r["length"]["m"].as_f64().unwrap() - quarter).abs() < 1e-12,
+            "{r}"
+        );
+        // Points on two edges are refused.
+        let edge = format!("p/b/{}", body["edges"][0]["name"].as_str().unwrap());
+        let e = call(
+            &mut s,
+            "measure",
+            json!({"mode": "along", "picks": [
+            {"ref": rim, "at": "start"}, {"ref": edge, "at": "start"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+    }
+
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {
         call(s, "measure", json!({"entities": refs})).unwrap()
     }
