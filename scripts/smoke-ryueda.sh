@@ -199,7 +199,9 @@ run board place main R3 --at 4.5,6
 run board show main
 has '"near":"R1/1"' "re-placing kept the constraint"
 run board keepout add main --rect 0,0,1,1 --keep vias --id k1
-run board text add main --layer silk.top --at 4.5,8.5 --text SMOKE
+# 1 mm text centred at y = 7.8 sits clear of the 9 mm board's top edge:
+# at 8.5 it touched it, which silk_off_board reports (#1280).
+run board text add main --layer silk.top --at 4.5,7.8 --text SMOKE
 run board drc main
 run board keepout delete main k1
 # Pours (ryueda 7.D): a ground plane on the bottom of the small board,

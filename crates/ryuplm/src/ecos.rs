@@ -662,6 +662,18 @@ pub fn row(
     remove: bool,
     expected: Option<&str>,
 ) -> Result<Value> {
+    // #1233: a row's override has no notes; they belong to the item's
+    // entry. Refused, never dropped.
+    if d.notes.is_some() {
+        return Err(bad(
+            "a BOM row has no notes of its own: give them to the item's entry with \
+             `ryuplm eco affect <eco> <item> --notes <text>`"
+                .to_owned(),
+        )
+        .with("eco", eco)
+        .with("item", item)
+        .with("row", key));
+    }
     let (id, mut e) = current(session, eco, expected)?;
     let part = session.catalogue().find(item)?;
     let Some(Affected::Item {
@@ -1288,6 +1300,65 @@ pub(crate) mod tests {
         assert_eq!(v["state"], "cancelled");
         let v = resolve(&mut s, &id, None, None, None).unwrap();
         assert_eq!(v["state"], "open", "no status clears the resolution");
+    }
+
+    /// #1233: a BOM row has no notes of its own, so `eco row` refuses
+    /// them rather than dropping them, and writes nothing.
+    #[test]
+    fn a_rows_notes_are_refused() {
+        let (_d, mut s) = session();
+        let id = create(
+            &mut s,
+            New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let d = Dispositions {
+            stock: Some("use_as_is".into()),
+            wip: Some("rework".into()),
+            field: Some("use_as_is".into()),
+            effectivity: Some("date:2026-12-01".into()),
+            notes: Some("the entry's own".into()),
+        };
+        affect(&mut s, &id, &["A-1".into()], &d, None).unwrap();
+        let before = s.revision();
+        let with_notes = Dispositions {
+            notes: Some("rework the old batch first".into()),
+            ..d.clone()
+        };
+        let e = row(
+            &mut s,
+            &id,
+            "A-1",
+            "own:8x2m4c1pk3v9q",
+            &with_notes,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert!(e.message.contains("eco affect"), "{}", e.message);
+        assert_eq!(s.revision(), before, "nothing written");
+        // Without notes the same row is taken.
+        let without = Dispositions { notes: None, ..d };
+        row(
+            &mut s,
+            &id,
+            "A-1",
+            "own:8x2m4c1pk3v9q",
+            &without,
+            false,
+            None,
+        )
+        .unwrap();
     }
 
     #[test]

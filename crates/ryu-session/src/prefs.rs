@@ -83,7 +83,13 @@ impl<P: Schema> Preferences<P> {
     /// that can't be used is reported and treated the same, never thrown
     /// away.
     pub fn load() -> Result<Preferences<P>> {
-        let path = config_dir::<P>()?.join(PREFERENCES);
+        Self::load_from(config_dir::<P>()?.join(PREFERENCES))
+    }
+
+    /// Reads preferences of this kind from `path`: the preferences file,
+    /// or another the product keeps (ryucad's one per project, design
+    /// 1087). The same rules: missing is empty, unusable is reported.
+    pub fn load_from(path: PathBuf) -> Result<Preferences<P>> {
         let (values, problem) = match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Map::new(), None),
             Err(e) => (Map::new(), Some(format!("{}: {e}", path.display()))),
@@ -104,7 +110,7 @@ impl<P: Schema> Preferences<P> {
     }
 
     /// Sets a key and writes the file. A file that couldn't be used is
-    /// kept as `preferences.json.bak` first.
+    /// kept aside first, beside it (`preferences.json.bak`).
     pub fn set(&mut self, name: &str, value: Value) -> Result<()> {
         if self.problem.is_some() && self.path.is_file() {
             let bak = self.path.with_extension("json.bak");
@@ -116,6 +122,10 @@ impl<P: Schema> Preferences<P> {
             self.values.remove(name);
         } else {
             self.values.insert(name.to_owned(), value);
+        }
+        // A file in a folder of its own (`projects/`) makes the folder.
+        if let Some(d) = self.path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| Error::io(d, &e))?;
         }
         let doc = json!({"format": FORMAT, "kind": kind::<P>(), "values": self.values});
         write_atomic(&self.path, canonical::to_string(&doc))
@@ -213,6 +223,26 @@ mod tests {
         assert!(p.problem.as_ref().unwrap().contains("using defaults"));
         p.set("display.quality", json!("coarse")).unwrap();
         assert!(dir.path().join("preferences.json.bak").is_file());
+    }
+
+    #[test]
+    fn preferences_are_read_and_written_at_any_path_of_their_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects").join("abc.json");
+        let mut p = Preferences::<Test>::load_from(path.clone()).unwrap();
+        assert!(p.values.is_empty() && p.problem.is_none());
+        // Its folder is made when it is first written.
+        p.set("display.quality", json!("fine")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ryutest.preferences"), "{text}");
+        let back = Preferences::<Test>::load_from(path.clone()).unwrap();
+        assert_eq!(back.values["display.quality"], json!("fine"));
+        // A file that can't be used is kept aside beside it.
+        std::fs::write(&path, "{").unwrap();
+        let mut p = Preferences::<Test>::load_from(path.clone()).unwrap();
+        assert!(p.problem.is_some());
+        p.set("display.quality", json!("coarse")).unwrap();
+        assert!(dir.path().join("projects").join("abc.json.bak").is_file());
     }
 
     #[test]

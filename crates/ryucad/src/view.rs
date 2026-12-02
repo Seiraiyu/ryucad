@@ -629,12 +629,24 @@ impl Camera {
 /// then `pitch` radians about the view's right axis. Up turns with it, so
 /// the view can go over the top without flipping.
 pub fn orbit(camera: &Camera, pivot: [f64; 3], yaw: f64, pitch: f64) -> Camera {
-    let z = [0.0, 0.0, 1.0];
+    turntable(camera, pivot, [0.0, 0.0, 1.0], yaw, pitch)
+}
+
+/// `camera` turned as a turntable about `pivot`: `yaw` radians about the
+/// model's unit axis `up` (Z, or Y for a Y-up model, `ui.orbit_up`), then
+/// `pitch` radians about the view's right axis.
+pub fn turntable(
+    camera: &Camera,
+    pivot: [f64; 3],
+    up_axis: [f64; 3],
+    yaw: f64,
+    pitch: f64,
+) -> Camera {
     let (eye, target, up) = (sub(camera.eye, pivot), sub(camera.target, pivot), camera.up);
     let (eye, target, up) = (
-        rotate(eye, z, yaw),
-        rotate(target, z, yaw),
-        rotate(up, z, yaw),
+        rotate(eye, up_axis, yaw),
+        rotate(target, up_axis, yaw),
+        rotate(up, up_axis, yaw),
     );
     let right = unit(cross(sub(target, eye), up));
     let (eye, target, up) = (
@@ -646,6 +658,33 @@ pub fn orbit(camera: &Camera, pivot: [f64; 3], yaw: f64, pitch: f64) -> Camera {
         eye: add(eye, pivot),
         target: add(target, pivot),
         up: unit(up),
+        projection: camera.projection,
+    }
+}
+
+/// `camera` turned freely about `pivot`, as SolidWorks's Rotate View
+/// (#1275): `yaw` radians about the screen's up axis, then `pitch` radians
+/// about the screen's right axis, both through the pivot. No model axis is
+/// favoured, and there is no stop over the top.
+pub fn orbit_free(camera: &Camera, pivot: [f64; 3], yaw: f64, pitch: f64) -> Camera {
+    let (_, up, _) = camera.basis();
+    let turned = spin(camera, pivot, up, yaw);
+    let (right, _, _) = turned.basis();
+    spin(&turned, pivot, right, pitch)
+}
+
+/// `camera` turned by `angle` radians about the line through `point`
+/// along unit `axis`: every point of that line keeps its place on screen.
+pub fn orbit_axis(camera: &Camera, point: [f64; 3], axis: [f64; 3], angle: f64) -> Camera {
+    spin(camera, point, unit(axis), angle)
+}
+
+/// `camera` turned rigidly by `angle` about unit `axis` through `p`.
+fn spin(camera: &Camera, p: [f64; 3], axis: [f64; 3], angle: f64) -> Camera {
+    Camera {
+        eye: add(rotate(sub(camera.eye, p), axis, angle), p),
+        target: add(rotate(sub(camera.target, p), axis, angle), p),
+        up: unit(rotate(camera.up, axis, angle)),
         projection: camera.projection,
     }
 }
@@ -1039,6 +1078,67 @@ mod tests {
         // A yaw from the front view moves the eye round Z.
         let side = orbit(&c, c.target, pi / 2.0, 0.0);
         assert!(side.eye[0] > c.target[0] && (side.eye[1] - c.target[1]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn free_orbits_turn_about_the_screen_s_axes() {
+        let c = frame([0.0; 3], [1.0; 3], StandardView::Iso, DEFAULT_PROJECTION);
+        let pivot = [0.5; 3];
+        let (right, up, _) = c.basis();
+        // Sideways: about the screen's up through the pivot, so up stays.
+        let t = orbit_free(&c, pivot, 0.7, 0.0);
+        assert!((norm(sub(t.eye, pivot)) - norm(sub(c.eye, pivot))).abs() < 1e-12);
+        assert!(close(t.basis().1, up), "{:?}", t.basis());
+        assert!(t.check().is_ok());
+        // Up and down: about the screen's right, so right stays.
+        let t = orbit_free(&c, pivot, 0.0, 0.4);
+        assert!(close(t.basis().0, right));
+        // Over the top and back: no stop, no flip.
+        let over = orbit_free(&orbit_free(&c, pivot, 0.0, 3.0), pivot, 0.0, -3.0);
+        assert!(close(over.eye, c.eye) && close(over.up, c.up));
+        let pi = core::f64::consts::PI;
+        let round = orbit_free(&orbit_free(&c, pivot, pi, 0.0), pivot, pi, 0.0);
+        assert!(close(round.eye, c.eye));
+        // The turntable about Z is today's orbit, bit for bit.
+        assert_eq!(
+            turntable(&c, pivot, [0.0, 0.0, 1.0], 0.7, -0.4),
+            orbit(&c, pivot, 0.7, -0.4)
+        );
+    }
+
+    #[test]
+    fn a_y_up_model_turns_about_its_column() {
+        // A Y-up model seen from its front: +Z towards the eye, Y up.
+        let c = Camera {
+            eye: [0.0, 0.0, 5.0],
+            target: [0.0; 3],
+            up: [0.0, 1.0, 0.0],
+            projection: DEFAULT_PROJECTION,
+        };
+        let free = orbit_free(&c, [0.0; 3], 0.5, 0.0);
+        assert!(free.eye[1].abs() < 1e-12 && close(free.up, [0.0, 1.0, 0.0]));
+        // A Z turntable rolls it; a Y one turns it as free rotation does.
+        let z = turntable(&c, [0.0; 3], [0.0, 0.0, 1.0], 0.5, 0.0);
+        assert!(!close(z.up, [0.0, 1.0, 0.0]));
+        let y = turntable(&c, [0.0; 3], [0.0, 1.0, 0.0], 0.5, 0.0);
+        assert!(close(y.eye, free.eye) && close(y.up, free.up));
+    }
+
+    #[test]
+    fn turning_about_an_axis_keeps_its_points_where_they_are_on_screen() {
+        let c = frame([0.0; 3], [1.0; 3], StandardView::Iso, DEFAULT_PROJECTION);
+        let (p, a) = ([0.2, 0.3, 0.0], [0.0, 0.0, 1.0]);
+        let t = orbit_axis(&c, p, a, 0.9);
+        assert_ne!(t, c);
+        let (r0, u0, f0) = c.basis();
+        let (r1, u1, f1) = t.basis();
+        for z in [0.0, 0.5, 1.0] {
+            let q = [p[0], p[1], z];
+            let (d0, d1) = (sub(q, c.eye), sub(q, t.eye));
+            for (x, y) in [(r0, r1), (u0, u1), (f0, f1)] {
+                assert!((dot(d0, x) - dot(d1, y)).abs() < 1e-12, "{z}");
+            }
+        }
     }
 
     #[test]

@@ -214,6 +214,9 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
             if let Some(m) = &ws.branches.merge {
                 ui.colored_label(ui.visuals().warn_fg_color, m.summary());
             }
+            if let Some(a) = ws.orbit_about() {
+                ui.weak(crate::core::nav::about_text(a));
+            }
             // What can't move, said before a drag or Move is tried (#731).
             let unmovable = (ws.session.mode != crate::core::modes::Mode::View
                 && ws.assembly.mover.is_none())

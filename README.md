@@ -123,6 +123,11 @@ Two more products in this repo share ryucad's files, sessions and CLI convention
 - **AMLs, classes and declared properties,** judged by `check`.
 - **BOMs** of an item's own lines joined with the lines of its linked ryucad assemblies and ryueda designs, BOM diffs between revisions, and where-used across checkouts and their releases.
 - **Imports from any CSV or spreadsheet** through a mapping the user or their agent commits (`imports/<name>.json`): provenance on every field, and re-imports that change only what changed and report conflicts instead of overwriting.
+- **Documents** as records in the catalogue, their bytes in Git, revised and released like items.
+- **ECOs:** change orders as files in the pull request that makes the change, with dispositions and effectivity, coverage of every change to a released item when a catalogue requires it, approval rules judged from GitHub reviews, and history once merged.
+- **Change requests** written and read as GitHub issues, and an ECO started from one.
+- **Compliance and cost:** a catalogue's own regulations, declarations on items and AML entries with exemptions, substances and evidence that expires, and costs in exact decimals rolled up through BOMs, by currency.
+- **A window, `ryuplm-app`,** that watches what agents do to a catalogue: the items, their BOMs, where they are used, findings, ECOs, compliance and cost, following an agent's selection. It writes nothing but undo and redo.
 - A daemon that holds a catalogue in memory for agents, at 100,000 items.
 
 ```sh
@@ -143,18 +148,18 @@ curl -fsSL https://github.com/Seiraiyu/ryucad/releases/latest/download/install.s
 irm https://github.com/Seiraiyu/ryucad/releases/latest/download/install.ps1 | iex
 ```
 
-Set `RYUCAD_VERSION=v0.8.2` to install a particular version, `RYUCAD_HOME` to install somewhere other than `~/.ryucad`, `RYUCAD_NO_MODIFY_PATH=1` to leave your shell profile alone, and `RYUCAD_NO_APP=1` to install the command only (servers, CI). `ryucad open [folder]` opens a project in the app, or brings its window forward.
+Set `RYUCAD_VERSION=v0.10.0` to install a particular version, `RYUCAD_HOME` to install somewhere other than `~/.ryucad`, `RYUCAD_NO_MODIFY_PATH=1` to leave your shell profile alone, and `RYUCAD_NO_APP=1` to install the command only (servers, CI). `ryucad open [folder]` opens a project in the app, or brings its window forward.
 
 ryueda installs the same way, into `~/.ryueda/bin`, with its app and Git drivers. With no version given it takes the newest ryueda release; `RYUEDA_VERSION`, `RYUEDA_HOME`, `RYUEDA_NO_MODIFY_PATH` and `RYUEDA_NO_APP` work as ryucad's do:
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.1.0/install-ryueda.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.2.0/install-ryueda.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.1.0/install-ryueda.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.2.0/install-ryueda.ps1 | iex
 ```
 
 <details>
@@ -217,10 +222,12 @@ The default build has no C++ dependency; OCCT and SMLib appear only behind featu
 | [v0.7.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.1) – [v0.7.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.3) | 2026-10-31 – 11-03 | Bug fixes from v0.7.0's end-to-end tests and the first `step-hunt` campaign |
 | [v0.8.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.0) | 2026-11-04 | The new app: tiles, the command palette, keymaps, feedback, forms, onboarding and accessibility. Sections and exploded views, project parameters and equations, datums, paths and helices, usdc and usdz. Offset bodies and shells, sheet bodies, sheet-metal unfold and refold, tolerant booleans and blends, bounded work and cancellation. Approval rules and multi-repo dependencies. The edit at scale. ryueda's schematic engine |
 | [v0.8.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.1), [v0.8.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.2) | 2026-11-05 – 06 | Bug fixes from v0.8.0's end-to-end tests and the burn-down: healing of KiCad and board STEP models, interference, export (skipping failing features, cancels, named solids), sound USD BrepArrays, and the daemon's memory, warm start and frame rate at scale |
+| [v0.10.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.10.0) | 2026-12-01 | Meshes shared across placements; following the agent's work in the window (`view.follow`, `ryucad follow`); typed error details in the protocol, the CLI and the Python client. Blend deletes against pinned faces and near boxes, partial deletes (`delete_blend --partial`), and NIST CTC 02 with PMI's blends deleted in one operation under the default `edit.budget`. Measure's centre-to-centre distance between holes, resolved annotations hidden, the macOS window as `ryucad.app`'s own executable (AppleScript quit, open-documents). Daemon stops that can't hang, and the Windows freshness scan made cheaper |
 | [ryueda-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.1.0) | 2026-11-30 | ryueda's first release, on its own line with its own installers: symbol, footprint and component libraries with KiCad import, hierarchical blocks, the netlist and ERC, schematics laid out, drawn and linted, the live session and its window, Git diffs and merges by value, the first board placed, routed, checked by DRC and exported as Gerber X2, Excellon, BOM and pick and place, part data, releases, BOMs and where-used |
+| [ryueda-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.2.0) | 2026-12-02 | The board: stackups of any layer count with blind and buried vias, parts on both sides, rules and fab presets as data with net classes and waivers, placement by constraint, keepouts and text, pours and planes, DRC re-run as each write lands, footprints authored by command, routing with push and shove, differential pairs, lengths and impedance, and exports named for the board. A four-layer buck converter laid out clean. Installs over ryueda-v0.1.0 in place |
 | [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, on its own line with its own installers: catalogues of items in Git with or without CAD, numbering schemes, classes and AMLs, releases through ryupdm's core with labels, links to ryucad assemblies and ryueda designs, BOMs joining them, where-used across checkouts, documents, and imports from CSV, XLSX, JSON, JSON Lines and XML through committed mappings, at 100,000 items |
 
-Each release is tested end to end on a Mac, Linux and Windows before it is tagged. v0.8.0-pre.1 passed 319 of 322 scenario steps on davids-m4 (Apple M4, #380) and failed 5 of 321 on seiraiyu2 (AMD Ryzen 9 9955HX, Windows 11, #381). The failures are filed and burnt down in v0.8.x. ryueda-v0.1.0-pre.1's findings were burnt down before the tag, and ryueda-v0.1.0 passed 203 of 203 scenario steps on each of the three (#1090, #1092, #1098). ryuplm-v0.1.0-pre.5's findings were burnt down the same way, and ryuplm-v0.1.0 passed 295 of 295 on each of the three (#1159, #1160, #1156).
+Each release is tested end to end on a Mac, Linux and Windows before it is tagged. v0.8.0-pre.1 passed 319 of 322 scenario steps on davids-m4 (Apple M4, #380) and failed 5 of 321 on seiraiyu2 (AMD Ryzen 9 9955HX, Windows 11, #381). The failures are filed and burnt down in v0.8.x. ryueda-v0.1.0-pre.1's findings were burnt down before the tag, and ryueda-v0.1.0 passed 203 of 203 scenario steps on each of the three (#1090, #1092, #1098). ryueda-v0.2.0, the same way, passed 307 of 307, a four-layer board and the buck included (#1282, #1287, #1289). ryuplm-v0.1.0-pre.5's findings were burnt down the same way, and ryuplm-v0.1.0 passed 295 of 295 on each of the three (#1159, #1160, #1156).
 
 ### Next
 

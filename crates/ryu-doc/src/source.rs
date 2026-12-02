@@ -175,6 +175,21 @@ impl Source for BTreeMap<String, Arc<[u8]>> {
     }
 }
 
+/// The name of the temporary file [`write_atomic`] writes `name` through,
+/// beside it: `.<name>.tmp`.
+pub fn temporary_name(name: &str) -> String {
+    format!(".{name}.tmp")
+}
+
+/// Whether a file named `name` (no folder) is one of [`write_atomic`]'s
+/// temporaries: `.<something>.tmp`. Readers never take one for a file;
+/// it is renamed away, or removed, the moment its write ends (#1279).
+pub fn is_temporary(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .is_some_and(|inner| !inner.is_empty())
+}
+
 /// Writes `contents` to `path` so that readers see the old file or the new
 /// one, never a mix: a temporary file in the same folder, then a rename.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
@@ -193,7 +208,7 @@ pub fn write_atomic_with<T>(
     let dir = path.parent().expect("a file path has a parent");
     fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
     let name = path.file_name().expect("a file path has a name");
-    let tmp = dir.join(format!(".{}.tmp", name.to_string_lossy()));
+    let tmp = dir.join(temporary_name(&name.to_string_lossy()));
     let deferred = SYNCER.get().copied();
     let run = || -> std::io::Result<T> {
         let mut f = fs::File::create(&tmp)?;
@@ -230,6 +245,9 @@ struct Syncer {
 #[derive(Default)]
 struct SyncState {
     queue: BTreeSet<PathBuf>,
+    /// The batch being synced, shared with the sync thread, so
+    /// [`pending_syncs_under`] counts files in flight too.
+    running: Arc<BTreeSet<PathBuf>>,
     busy: bool,
     stats: SyncStats,
     /// Batches holding the queue ([`hold_syncs`]): while any does, nothing
@@ -333,6 +351,20 @@ pub fn pending_syncs() -> usize {
     })
 }
 
+/// The syncs queued or running for files at or under `dir`: what a
+/// caller's own writes still wait on, whatever else the process writes
+/// (#1270).
+pub fn pending_syncs_under(dir: &Path) -> usize {
+    SYNCER.get().map_or(0, |s| {
+        let st = s.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.queue
+            .iter()
+            .chain(st.running.iter())
+            .filter(|p| p.starts_with(dir))
+            .count()
+    })
+}
+
 /// One file's sync in a [`Syncer`] batch. On macOS `sync_all` is
 /// `F_FULLFSYNC`, which flushes the whole drive's cache each time: a batch
 /// of 100,000 files took over four minutes (#1044). There a plain `fsync`
@@ -391,7 +423,9 @@ impl Syncer {
                     st = self.work.wait(st).unwrap_or_else(|p| p.into_inner());
                 }
                 st.busy = true;
-                std::mem::take(&mut st.queue)
+                let batch = Arc::new(std::mem::take(&mut st.queue));
+                st.running = Arc::clone(&batch);
+                batch
             };
             let dirs: BTreeSet<PathBuf> = batch
                 .iter()
@@ -441,6 +475,7 @@ impl Syncer {
             stats.total += took;
             stats.longest_batch = stats.longest_batch.max(took);
             stats.longest_file = stats.longest_file.max(longest_file);
+            st.running = Arc::default();
         }
     }
 }
@@ -528,6 +563,36 @@ pub fn plain(p: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// #1279: the temporary file write_atomic writes through is told by
+    /// its name, and is the name write_atomic uses.
+    #[test]
+    fn write_atomics_temporaries_are_named() {
+        assert_eq!(temporary_name("0abc.json"), ".0abc.json.tmp");
+        assert!(is_temporary(".0abc.json.tmp"));
+        assert!(is_temporary(&temporary_name("Spec.pdf")));
+        assert!(is_temporary(&temporary_name(".gitattributes")));
+        for name in [
+            "0abc.json",
+            ".gitattributes",
+            "notes.tmp",
+            ".tmp",
+            "..tmp",
+            "a.json.tmp",
+        ] {
+            assert!(!is_temporary(name), "{name}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.json");
+        // A write that fails mid-way leaves its temporary there to look at.
+        let r = write_atomic_with(&path, |f| {
+            f.write_all(b"{")?;
+            assert!(dir.path().join(temporary_name("f.json")).exists());
+            Err::<(), _>(std::io::Error::other("stop"))
+        });
+        assert!(r.is_err());
+        assert!(!dir.path().join(temporary_name("f.json")).exists());
+    }
 
     /// Deferred syncs drain without anyone waiting on them, and every file
     /// reads as written (issue #270). Deferral lasts for the process, so it
@@ -638,9 +703,13 @@ mod tests {
             // Time enough for the sync thread to drain, were it let.
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(pending_syncs(), 50, "drained while held");
+            // #1270: one folder's syncs counted apart from the rest.
+            assert_eq!(pending_syncs_under(dir), 50);
+            assert_eq!(pending_syncs_under(&dir.join("elsewhere")), 0);
         }
         flush_syncs();
         assert_eq!(pending_syncs(), 0);
+        assert_eq!(pending_syncs_under(dir), 0);
         // A batch that panics ends its hold all the same.
         let r = std::panic::catch_unwind(|| {
             let _batch = hold_syncs();

@@ -50,25 +50,27 @@ pub const TYPES: [&str; 6] = [
 
 /// The work units a direct edit may spend before it fails with
 /// `edit_budget_exceeded` (`edit.budget`'s default): the smallest power of
-/// two at least four times [`LARGEST_EDIT`] (and at least `1 << 20`),
-/// measured in plan 22.A (Task 20) in a release build on bc2 (Intel Core
-/// Ultra 5 250K Plus, 18 threads, load average about 2 to 4), 2026-11-10,
-/// and again in plan 22.B (Task 23) in a release build on cox-worker-5
-/// (Intel Core Ultra 7 265KF, 8 threads, load average about 2 to 5),
-/// 2026-11-11, the committed NIST corpus included: nothing moved. Units
-/// are the same on every machine.
-pub const DEFAULT_EDIT_BUDGET: u64 = 1 << 24;
+/// two at least four times [`LARGEST_EDIT`] (and at least `1 << 20`).
+/// `1 << 24` from plans 22.A and 22.B (Task 20 on bc2, 2026-11-10; Task 23
+/// on cox-worker-5, 2026-11-11), when no edit of a real file built; `1 <<
+/// 27` since #1251 (v0.10.0-pre.2's e2e, 2026-11-30), when ryukei 24.D's
+/// delete of CTC 02 with PMI #295's three blends refused under `1 << 24`
+/// (halted at 20,534,653 units; built, it spends 30,297,917). Units are
+/// the same on every machine.
+pub const DEFAULT_EDIT_BUDGET: u64 = 1 << 27;
 
-/// The most work units a direct edit that builds was measured spending
-/// (plans 22.A, Task 20, and 22.B, Task 23; the boxes and dates as
-/// [`DEFAULT_EDIT_BUDGET`]'s): ryukei's `edit_props` seed 70, a replace on
-/// 10 faces, 3,249,017 units. ryucad's own largest is 38,149
-/// (`direct_edits`' groove run through, 29,957 in 22.A, before ryukei
-/// 16.A); its largest blend edit 9,705 (`a_bosss_foot_and_a_pockets_rim_
-/// are_defeatured`); the goldens' 12,478 (`topology_tweaks`' slide). No
-/// edit of the committed NIST corpus's `delete_blend --below 2mm` built
-/// (22.B, Task 14), so none sets it.
-pub const LARGEST_EDIT: u64 = 3_249_017;
+/// The most work units a direct edit that builds was measured spending:
+/// since #1251, `delete_blend --below 2mm` on the pinned NIST CTC 02 with
+/// PMI (`AP203 with PMI/nist_ctc_02_asme1_ap203.stp`, solid #295, 487
+/// faces to 484, as part `ctc02`: #1255), 30,297,917 units, which ryucad's `corpus` test
+/// (`ctc_02_with_pmis_blends_delete_under_the_default_budget`) holds it
+/// to. Before it (plans 22.A, Task 20, and 22.B, Task 23), ryukei's
+/// `edit_props` seed 70, a replace on 10 faces, 3,249,017 units. ryucad's
+/// own largest is 38,149 (`direct_edits`' groove run through, 29,957 in
+/// 22.A, before ryukei 16.A); its largest blend edit 9,705
+/// (`a_bosss_foot_and_a_pockets_rim_are_defeatured`); the goldens' 12,478
+/// (`topology_tweaks`' slide).
+pub const LARGEST_EDIT: u64 = 30_297_917;
 
 const _: () = {
     assert!(DEFAULT_EDIT_BUDGET.is_power_of_two());
@@ -2590,6 +2592,15 @@ impl FeatureKind for Tweaks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The default is the smallest power of two at least four times the
+    /// largest edit that builds, and at least `1 << 20` (#1251).
+    #[test]
+    fn the_default_budget_keeps_its_rule() {
+        let rule = (4 * LARGEST_EDIT).max(1 << 20).next_power_of_two();
+        assert_eq!(DEFAULT_EDIT_BUDGET, rule);
+        assert_eq!(DEFAULT_EDIT_BUDGET, 1 << 27);
+    }
 
     #[test]
     fn the_hints_point_at_topology_and_blends() {

@@ -137,6 +137,23 @@ const MOVABLE: [Context; 4] = [
     Context::Entity(Pick::Vertex),
 ];
 
+/// What the tree places: a part's or an occurrence's faces, edges and
+/// vertices, which Find in tree goes to (#1272).
+const PLACED: [Context; 3] = [
+    Context::Entity(Pick::Face),
+    Context::Entity(Pick::Edge),
+    Context::Entity(Pick::Vertex),
+];
+
+/// What a rotation can be about (#1275): faces, edges and vertices, and
+/// datums (their axes and points).
+const ROTATABLE: [Context; 4] = [
+    Context::Entity(Pick::Face),
+    Context::Entity(Pick::Edge),
+    Context::Entity(Pick::Vertex),
+    Context::Entity(Pick::Datum),
+];
+
 /// Every row, every entity and a ghost: what has a reference to copy.
 const REFERENCED: [Context; 14] = [
     Context::Row(Row::Part),
@@ -242,8 +259,16 @@ pub const COMMANDS: &[Command] = &[
     cmd("edit.select_siblings", "Select siblings", Edit)
         .context(&FACE)
         .hidden(),
+    cmd("tree.reveal_pick", "Find in tree", Edit)
+        .icon("tree-structure")
+        .context(&PLACED)
+        .hidden(),
+    cmd("view.rotate_about", "Rotate about", View)
+        .icon("arrows-clockwise")
+        .context(&ROTATABLE)
+        .hidden(),
     cmd("edit.clear_selection", "Clear selection", Edit).keys(&["Escape"]),
-    cmd("tree.find", "Find in tree", Edit)
+    cmd("tree.find", "Search tree", Edit)
         .icon("magnifying-glass")
         .keys(&["Mod+F"])
         .in_text(),
@@ -327,8 +352,9 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.triad", "Axis triad", View).toggle(),
     cmd("view.origin", "Origin", View).toggle(),
     cmd("view.show", "Show", View).choices(),
+    cmd("view.orbit_axis", "Orbit axis", View).choices(),
     // Every row of the tree opened or closed by hand (#540): in the Edit
-    // menu beside Find in tree, listed here for the rows' menus' order.
+    // menu beside Search tree, listed here for the rows' menus' order.
     cmd("tree.expand_all", "Expand all", Edit)
         .icon("caret-down")
         .context(&TREE),
@@ -632,6 +658,8 @@ pub struct State {
     /// View > Follow agents' work is on (`view.follow_work`).
     pub follow_work: bool,
     pub measuring: bool,
+    /// A rotation centre or axis is chosen (#1275): Esc clears it.
+    pub rotating: bool,
     /// The view selector, or Select other's list, is open.
     pub selector: bool,
     /// The window cuts with section planes.
@@ -769,6 +797,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
                 || s.chosen
                 || s.selector
                 || s.measuring
+                || s.rotating
                 || s.moving
                 || s.mating
                 || s.marking.is_some(),
@@ -922,6 +951,31 @@ pub fn toolbar() -> impl Iterator<Item = &'static Command> {
 mod tests {
     use super::*;
     use crate::core::keys::Chord;
+
+    #[test]
+    fn rotate_about_is_an_entity_s_and_orbit_axis_a_choice() {
+        let c = |id: &str| COMMANDS.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(c("view.rotate_about").title, "Rotate about");
+        assert_eq!(c("view.rotate_about").icon, Some("arrows-clockwise"));
+        assert_eq!(c("view.orbit_axis").title, "Orbit axis");
+        assert!(c("view.orbit_axis").keys.is_empty());
+    }
+
+    #[test]
+    fn find_in_tree_is_the_viewport_s_and_search_keeps_mod_f() {
+        let c = |id: &str| COMMANDS.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(c("tree.reveal_pick").title, "Find in tree");
+        assert_eq!(c("tree.reveal_pick").icon, Some("tree-structure"));
+        assert_eq!(c("tree.find").title, "Search tree");
+        assert_eq!(c("tree.find").keys, ["Mod+F"]);
+        assert_eq!(
+            COMMANDS
+                .iter()
+                .filter(|c| c.title == "Find in tree")
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn switch_branch_is_in_the_file_menu() {
@@ -1272,6 +1326,16 @@ mod tests {
     }
 
     #[test]
+    fn esc_clears_a_rotation_centre_with_nothing_selected() {
+        assert!(enabled("edit.clear_selection", &State::default()).is_err());
+        let s = State {
+            rotating: true,
+            ..State::default()
+        };
+        assert_eq!(enabled("edit.clear_selection", &s), Ok(()));
+    }
+
+    #[test]
     fn toggles_say_whether_they_are_on() {
         let s = State {
             edges: true,
@@ -1368,6 +1432,12 @@ mod tests {
             let mut want = vec!["edit.copy_reference", "edit.select", "edit.select_other"];
             if k == Pick::Face {
                 want.extend(["edit.select_hole", "edit.select_siblings"]);
+            }
+            if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
+                want.push("tree.reveal_pick");
+            }
+            if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex | Pick::Datum) {
+                want.push("view.rotate_about");
             }
             want.push("annotation.add");
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
