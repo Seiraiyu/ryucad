@@ -394,9 +394,101 @@ impl Tool {
     }
 }
 
-/// Until Task 26.
+/// How long the pointer rests on an entity before it is previewed.
+pub const PREVIEW_REST: f64 = 0.15;
+
+/// The next result as it would be, measured while the pointer rests
+/// (design 1087): at most one request in flight and one waiting (a newer
+/// hover replaces the waiting one), a superseded answer dropped.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Preview {}
+pub struct Preview {
+    /// The hovered pick and since when.
+    on: Option<(Value, f64)>,
+    in_flight: Option<Vec<Value>>,
+    waiting: Option<Vec<Value>>,
+    /// The picks previewed now, and what came back: a reading, or why not.
+    pub shown: Option<(Vec<Value>, Result<Reading, String>)>,
+}
+
+impl Preview {
+    /// The pointer on `hovered` (or nothing) at `now`; the picks to ask
+    /// for, if it is time.
+    pub fn hover(
+        &mut self,
+        picks: &[Value],
+        hovered: Option<Value>,
+        now: f64,
+    ) -> Option<Vec<Value>> {
+        let Some(h) = hovered.filter(|h| !picks.contains(h)) else {
+            self.on = None;
+            self.shown = None;
+            self.waiting = None;
+            return None;
+        };
+        if self.on.as_ref().is_none_or(|(x, _)| *x != h) {
+            self.on = Some((h.clone(), now));
+            self.shown = None;
+            // One in flight: the newer hover waits for it, replacing any
+            // waiting; it has rested by the time the answer comes.
+            if self.in_flight.is_some() {
+                let mut want = picks.to_vec();
+                want.push(h);
+                self.waiting = Some(want);
+            }
+            return None;
+        }
+        let (h, since) = self.on.clone().expect("just set");
+        if now - since < PREVIEW_REST {
+            return None;
+        }
+        let mut want = picks.to_vec();
+        want.push(h);
+        if self.shown.as_ref().is_some_and(|(p, _)| *p == want)
+            || self.in_flight.as_ref() == Some(&want)
+        {
+            return None;
+        }
+        if self.in_flight.is_some() {
+            self.waiting = Some(want);
+            return None;
+        }
+        self.in_flight = Some(want.clone());
+        Some(want)
+    }
+
+    /// An answer for `asked`: shown if it is still wanted; the waiting
+    /// request to send next, if any.
+    pub fn answered(
+        &mut self,
+        asked: &[Value],
+        answer: Result<Value, String>,
+    ) -> Option<Vec<Value>> {
+        if self.in_flight.as_deref() == Some(asked) {
+            self.in_flight = None;
+        }
+        let current = self
+            .on
+            .as_ref()
+            .is_some_and(|(h, _)| asked.last() == Some(h))
+            && self.waiting.is_none();
+        if current {
+            self.shown = Some((asked.to_vec(), answer.map(|v| Reading::of(&v))));
+        }
+        let next = self.waiting.take();
+        if let Some(n) = &next {
+            self.in_flight = Some(n.clone());
+        }
+        next
+    }
+
+    /// What the window says instead of a preview.
+    pub fn note(&self) -> Option<String> {
+        match &self.shown {
+            Some((_, Err(_))) => Some("click to measure".into()),
+            _ => None,
+        }
+    }
+}
 
 /// The Mass properties panel's answer for one solid, part, occurrence or
 /// assembly.
@@ -787,5 +879,30 @@ mod tests {
             (args.picks.len(), args.mode.as_deref(), args.show),
             (2, Some("max"), true)
         );
+    }
+
+    #[test]
+    fn a_preview_waits_for_rest_keeps_one_in_flight_and_drops_superseded_answers() {
+        let mut p = Preview::default();
+        let picks = vec![json!("p/b/1")];
+        // Moving: nothing yet.
+        assert_eq!(p.hover(&picks, Some(json!("p/b/2")), 0.0), None);
+        assert_eq!(p.hover(&picks, Some(json!("p/b/2")), 0.1), None);
+        // Resting 150 ms: asked, with the hovered entity after the picks.
+        let asked = p.hover(&picks, Some(json!("p/b/2")), 0.16).unwrap();
+        assert_eq!(asked, vec![json!("p/b/1"), json!("p/b/2")]);
+        // One in flight: a newer hover waits, replacing any waiting.
+        assert_eq!(p.hover(&picks, Some(json!("p/b/3")), 0.2), None);
+        assert_eq!(p.hover(&picks, Some(json!("p/b/4")), 0.4), None);
+        // The first answer arrives, superseded: dropped; the waiting one goes.
+        let next = p.answered(&asked, Ok(json!({"distance": {"value": "1 mm"}})));
+        assert_eq!(next, Some(vec![json!("p/b/1"), json!("p/b/4")]));
+        assert!(p.shown.is_none(), "superseded");
+        // Its answer is shown; refused past closed forms, it says so.
+        p.answered(&next.unwrap(), Err("preview".into()));
+        assert_eq!(p.note().as_deref(), Some("click to measure"));
+        // Off the model: nothing shown.
+        p.hover(&picks, None, 1.0);
+        assert!(p.shown.is_none() && p.note().is_none());
     }
 }

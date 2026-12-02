@@ -1646,6 +1646,28 @@ impl View {
         {
             self.hover = o.hits.get(i).cloned();
         }
+        // Measure's hover preview (35.D, design 1087): the picks and the
+        // body entity under a resting pointer, closed forms only.
+        if ws.view.measure.on {
+            let still = !ui.input(|i| i.pointer.any_down());
+            let hovered = self
+                .hover
+                .as_ref()
+                .filter(|h| still && h.rev.is_none())
+                .filter(|h| matches!(h.kind, ryucad::entity::Target::Body(_)))
+                .map(|h| serde_json::json!(h.entity));
+            let waiting = hovered.is_some();
+            let picks = ws.view.measure.picks.clone();
+            if let Some(ask) = ws.view.measure.preview.hover(&picks, hovered, self.now) {
+                ws.measure_preview(ask);
+            }
+            if waiting {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        crate::core::measure::PREVIEW_REST,
+                    ));
+            }
+        }
         // Navigation.
         let (buttons, modifiers, wheel, fingers, pinch) = ui.input(|i| {
             let b = Buttons {
@@ -2176,41 +2198,53 @@ impl View {
         }
         // The Measure tool's dimension, a clearance shown, a centre of
         // mass: lines and marks over the model.
-        let mut lines: Vec<([f64; 3], [f64; 3], Option<String>)> = Vec::new();
+        let mut lines: Vec<([f64; 3], [f64; 3], Option<String>, egui::Color32)> = Vec::new();
         self.dimension_labels.clear();
-        if let Some(r) = ws
-            .view
-            .measure
-            .reading
-            .as_ref()
-            .filter(|_| ws.view.measure.on)
-            && let Some((a, b)) = r.line
-        {
-            lines.push((a, b, r.label.clone()));
-            // Two holes: their centres' line too (#1053).
-            if let Some((a, b)) = r.centre_line {
-                lines.push((a, b, r.centre_label.clone()));
+        let reading_lines =
+            |r: &crate::core::measure::Reading,
+             colour: egui::Color32,
+             lines: &mut Vec<([f64; 3], [f64; 3], Option<String>, egui::Color32)>| {
+                if let Some((a, b)) = r.line {
+                    lines.push((a, b, r.label.clone(), colour));
+                }
+                // Two holes: their centres' line too (#1053).
+                if let Some((a, b)) = r.centre_line {
+                    lines.push((a, b, r.centre_label.clone(), colour));
+                }
+                // A chain: a line a segment (35.D).
+                for (a, b, text) in &r.segments {
+                    lines.push((*a, *b, Some(text.clone()), colour));
+                }
+            };
+        if ws.view.measure.on {
+            if let Some(r) = &ws.view.measure.reading {
+                reading_lines(r, accent, &mut lines);
+            }
+            // The next result as it would be, greyed (35.D).
+            if let Some((_, Ok(r))) = &ws.view.measure.preview.shown {
+                let grey = style::color32(style::HOVER).gamma_multiply(0.5);
+                reading_lines(r, grey, &mut lines);
             }
         }
         if let Some(c) = &ws.assembly.clearance
             && let Some(g) = c.shown.and_then(|k| c.gaps.get(k))
         {
-            lines.push((g.points[0], g.points[1], Some(g.distance.clone())));
+            lines.push((g.points[0], g.points[1], Some(g.distance.clone()), accent));
         }
-        for (a, b, label) in lines {
+        for (a, b, label, colour) in lines {
             let (Some(sa), Some(sb)) = (to_screen(a), to_screen(b)) else {
                 continue;
             };
-            painter.line_segment([sa, sb], egui::Stroke::new(2.0, accent));
-            painter.circle_filled(sa, 3.5, accent);
-            painter.circle_filled(sb, 3.5, accent);
+            painter.line_segment([sa, sb], egui::Stroke::new(2.0, colour));
+            painter.circle_filled(sa, 3.5, colour);
+            painter.circle_filled(sb, 3.5, colour);
             if let Some(text) = label {
                 let galley =
-                    painter.layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), accent);
+                    painter.layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), colour);
                 let placed: Vec<egui::Rect> =
                     self.dimension_labels.iter().map(|(_, r)| *r).collect();
                 let at = place_label(sa + (sb - sa) * 0.5, galley.size(), &placed);
-                painter.galley(at.min, galley, accent);
+                painter.galley(at.min, galley, colour);
                 self.dimension_labels.push((text, at));
             }
         }

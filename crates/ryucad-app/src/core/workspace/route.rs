@@ -61,6 +61,8 @@ pub(super) enum Then {
     LoadHistory,
     LoadReleases,
     LoadSettings,
+    /// The waiting hover preview, once the one in flight answered (35.D).
+    MeasurePreview(Vec<Value>),
     /// This window's motion shown: likewise, the motion's slider.
     MotionShown,
     OpenForm((String, String)),
@@ -179,6 +181,7 @@ impl Workspace {
             Then::LoadHistory => self.load_history(),
             Then::LoadReleases => self.load_releases(),
             Then::LoadSettings => self.load_settings(),
+            Then::MeasurePreview(picks) => self.measure_preview(picks),
             Then::MotionShown => {
                 self.assembly.motions.sliding = None;
                 self.follow_explode();

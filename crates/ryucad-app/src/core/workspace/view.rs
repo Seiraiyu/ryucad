@@ -307,6 +307,20 @@ impl Workspace {
         );
     }
 
+    /// Measures `picks` (the tool's and the hovered entity) for a hover
+    /// preview: its options, closed forms only, shown to nobody.
+    pub fn measure_preview(&mut self, picks: Vec<serde_json::Value>) {
+        let mut args = self.view.measure.args();
+        args.picks = picks.clone();
+        args.show = false;
+        args.preview = true;
+        args.rev = self.model_rev();
+        self.send(
+            Request::Measure(args),
+            Route::View(view::Asked::Preview(picks)),
+        );
+    }
+
     /// Takes down what this window shows (`measure.hide`).
     pub fn measure_hide(&mut self) {
         self.send(Request::MeasureHide {}, Route::Quiet);
@@ -350,6 +364,8 @@ impl Workspace {
 pub(crate) enum Asked {
     /// The Measure tool's picks (`measure`).
     Measure(Vec<serde_json::Value>),
+    /// A hover preview of these picks (35.D).
+    Preview(Vec<serde_json::Value>),
     /// What the Mass properties panel weighs (`mass`).
     Mass(String),
     /// A part's named views (`view.list`).
@@ -419,6 +435,13 @@ impl View {
             }
             (Asked::NormalTo, Ok(a)) => {
                 self.looked = serde_json::from_value(a.result["camera"].clone()).ok();
+            }
+            (Asked::Preview(picks), a) => {
+                let answer = a.map(|a| a.result).map_err(|e| e.message);
+                if let Some(next) = self.measure.preview.answered(&picks, answer) {
+                    fx.then(Then::MeasurePreview(next));
+                }
+                fx.redraw();
             }
             (Asked::Measure(picks), a) => {
                 match a {
