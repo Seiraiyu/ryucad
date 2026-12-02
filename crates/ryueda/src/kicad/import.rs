@@ -252,6 +252,7 @@ fn component(props: &[(String, String)], symbol: LibRef, footprints: Vec<Use>) -
         category: None,
         alternates: Vec::new(),
         footprints,
+        sim: None,
     };
     for (k, v) in props {
         let key = squash(k);
