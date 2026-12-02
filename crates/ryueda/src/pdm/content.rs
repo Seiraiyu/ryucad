@@ -102,7 +102,36 @@ pub(crate) fn objects(h: &mut Pieces, src: &dyn Source, id: &Id, c: &LibComp) ->
             &object_path(crate::library::FOOTPRINTS, local(&u.footprint, &what)?),
         )?;
     }
+    if let Some(m) = c.sim.as_ref().and_then(|s| s.model.as_ref()) {
+        for path in spice_files(src, &m.file)? {
+            h.needed(src, &path)?;
+        }
+    }
     Ok(())
+}
+
+/// Every SPICE file `file` reaches through its includes, as project
+/// paths, sorted: the bound file and what it includes, in any section (a
+/// superset is safe for a hash). A missing one is `not_found`; a path
+/// with a folder is skipped, since `release check` refuses its
+/// component's `sim_model_path` first.
+pub(crate) fn spice_files(src: &dyn Source, file: &str) -> Result<Vec<String>> {
+    let dir = format!("{}/{}", crate::library::DIR, crate::library::SPICE);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![file.to_owned()];
+    while let Some(f) = todo.pop() {
+        if f.contains(['/', '\\', ':']) || !seen.insert(f.clone()) {
+            continue;
+        }
+        let path = format!("{dir}/{f}");
+        let bytes = src
+            .read(&path)?
+            .ok_or_else(|| Error::new(Code::NotFound, format!("no {path}")).with("path", &path))?;
+        for inc in ryu_spice::deck::read(&bytes).includes {
+            todo.push(inc.path);
+        }
+    }
+    Ok(seen.into_iter().map(|f| format!("{dir}/{f}")).collect())
 }
 
 /// The content hash of `part` in the project `src` holds: a design's in
@@ -420,6 +449,36 @@ mod tests {
         inch.insert("ryueda.json".into(), m.to_text().into_bytes());
         assert_ne!(hash(&inch, &id("r_100k")).unwrap(), h);
         assert_eq!(hash(&l, &id("nope")).unwrap_err().code, Code::NotFound);
+    }
+
+    #[test]
+    fn a_bound_model_file_is_part_of_a_components_content() {
+        let mut f = board(ProjectKind::Library);
+        let unbound = hash(&f, &id("r_100k")).unwrap();
+        let path = "library/components/r_100k.json";
+        let mut v: serde_json::Value = serde_json::from_slice(&f[path]).unwrap();
+        v["format"] = 3.into();
+        v["sim"] = serde_json::json!({"model": {"file": "a.lib", "name": "X"}, "pins": ["1", "2"]});
+        f.insert(path.into(), crate::canonical::to_string(&v).into_bytes());
+        f.insert("library/spice/a.lib".into(), b".include b.lib\n".to_vec());
+        f.insert(
+            "library/spice/b.lib".into(),
+            b".subckt X 1 2\n.ends\n".to_vec(),
+        );
+        let bound = hash(&f, &id("r_100k")).unwrap();
+        assert_ne!(bound, unbound);
+        // A file it includes is a piece too.
+        f.insert(
+            "library/spice/b.lib".into(),
+            b".subckt X 1 2\n* changed\n.ends\n".to_vec(),
+        );
+        assert_ne!(hash(&f, &id("r_100k")).unwrap(), bound);
+        // A file nothing binds is no piece.
+        let now = hash(&f, &id("r_100k")).unwrap();
+        f.insert("library/spice/other.lib".into(), b".model Y D\n".to_vec());
+        assert_eq!(hash(&f, &id("r_100k")).unwrap(), now);
+        f.remove("library/spice/b.lib");
+        assert_eq!(hash(&f, &id("r_100k")).unwrap_err().code, Code::NotFound);
     }
 
     #[test]
