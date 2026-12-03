@@ -521,6 +521,13 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             o.layout_dirty = true;
         }
         "view.assumptions" => toggle(o, "display.assumptions", o.view.assumptions),
+        // Walk the open marks, oldest first, each shown in turn.
+        "assumption.next" | "assumption.previous" => {
+            let step = if id == "assumption.next" { 1 } else { -1 };
+            if let Some(mark) = o.ws.annotations.walk(step) {
+                o.view.show_assumption(&mut o.ws, &mark);
+            }
+        }
         "annotation.add" | "annotation.here" => o.view.compose(&mut o.ws, id, target),
         "edit.move" if o.ws.assembly.mover.is_some() && target.is_none() => o.ws.cancel_move(),
         // On the shown assembly, from what was right-clicked: an instance's

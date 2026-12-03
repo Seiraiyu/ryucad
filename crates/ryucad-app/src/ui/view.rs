@@ -812,6 +812,39 @@ impl View {
         self.frame_to(ws, &points);
     }
 
+    /// Shows uncertainty mark `id` (design 1087): chosen, its entity pins
+    /// selected and framed, else its first feature pin's body chosen (its
+    /// feature painted) and framed. A mark on a part not shown shows that
+    /// part first; Show again frames it once it is drawn.
+    pub fn show_assumption(&mut self, ws: &mut Workspace, id: &str) {
+        let Some(e) = ws.annotations.all.get(id).cloned() else {
+            return;
+        };
+        ws.annotations.chosen_assumption = Some(id.to_owned());
+        let away = e
+            .part()
+            .filter(|p| !ws.model.shown().contains(p) && ws.model.listed.contains_key(*p))
+            .map(str::to_owned);
+        if let Some(part) = away {
+            ws.set_focus(Some(part));
+            return;
+        }
+        let refs: Vec<String> = e.pins.iter().filter_map(|p| p.reference.clone()).collect();
+        if !refs.is_empty() {
+            ws.select(refs.clone(), SelectMode::Replace);
+            self.fit_entities(ws, &refs);
+            return;
+        }
+        if let Some(key) = e
+            .pins
+            .iter()
+            .find_map(|p| feature_body(ws, p.feature.as_deref()?))
+        {
+            self.chosen = Some(key.clone());
+            self.fit(ws, Some(&key));
+        }
+    }
+
     /// Frames the given entities, occurrences (`<asm>/<path>`) whole.
     pub fn fit_entities(&mut self, ws: &mut Workspace, entities: &[String]) {
         let picker = self.picker(ws);
@@ -3387,4 +3420,15 @@ fn head(painter: &egui::Painter, from: egui::Pos2, tip: egui::Pos2, ink: egui::C
         ink,
         egui::Stroke::NONE,
     ));
+}
+
+/// The body a feature pin (`<part>/<feature>`) is drawn by: the first
+/// solid the feature founds or acts on, else its own (a sketch's).
+pub fn feature_body(ws: &Workspace, feature: &str) -> Option<BodyKey> {
+    let (part, id) = feature.split_once('/')?;
+    let p = ws.model.parts.get(part)?;
+    Some(match p.solids_of(id).first() {
+        Some(s) => (part.to_owned(), s.id.clone()),
+        None => (part.to_owned(), id.to_owned()),
+    })
 }

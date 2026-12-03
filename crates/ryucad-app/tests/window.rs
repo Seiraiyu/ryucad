@@ -9082,3 +9082,52 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
     });
     shown(&mut h, "Clear above fails its range");
 }
+
+/// 35.F: Show chooses a mark and frames its feature's body; in Annotate
+/// the window claims it and confirms it with the words typed.
+#[test]
+fn a_mark_is_shown_claimed_and_confirmed_from_the_window() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let m = p.ok(&[
+        "assume",
+        "feature:p/base#/params/z",
+        "--comment",
+        "a 5 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    let id = m["annotation"]["id"].as_str().unwrap().to_owned();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.contains_key(&id)
+    });
+    {
+        let o = h.state_mut().opened_mut();
+        o.ws.set_mode(ryucad_app::core::modes::Mode::Annotate);
+        o.view.show_assumption(&mut o.ws, &id);
+    }
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.chosen_assumption.as_deref() == Some(id.as_str())
+            && a.opened().view.chosen.is_some()
+    });
+    h.state_mut().opened_mut().ws.claim_annotation(&id);
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.all[&id].status == "in_progress"
+    });
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .resolve_assumption(&id, "confirmed", "the drawing, rev B");
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.all[&id].status == "done"
+    });
+    let r = p.ok(&["annotations", "show", &id]);
+    assert_eq!(
+        r["annotation"]["resolution"]["evidence"],
+        serde_json::json!({"text": "the drawing, rev B"})
+    );
+}
