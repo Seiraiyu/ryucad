@@ -189,6 +189,15 @@ fn result(a: Result<Answer>) -> Result<Value> {
     a.and_then(Answer::into_json).map(|a| a.result)
 }
 
+/// Which `diff` a Changes read is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangesPart {
+    Layout,
+    Netlist,
+    /// Each board's objects (plan 14.B).
+    Boards,
+}
+
 /// Why a request was sent: what to do with its answer.
 #[derive(Clone, Debug)]
 enum Why {
@@ -217,10 +226,11 @@ enum Why {
     CompareGet,
     /// `history.log`, for the History tab.
     History,
-    /// `diff --layout` (or `--netlist`) from the compared revision.
+    /// `diff --layout`, `--netlist` or `--boards` from the compared
+    /// revision.
     Changes {
         rev: String,
-        netlist: bool,
+        part: ChangesPart,
     },
     /// `merge.status`, aside.
     MergeStatus,
@@ -385,6 +395,9 @@ pub struct BoardShown {
     held_mode: Option<Value>,
     /// The mode of the scene in flight.
     asking_mode: Option<Value>,
+    /// A reference to frame when the next scene draws it, as an owner or
+    /// a compare's ghost: a removed object's Show (plan 14.B).
+    pub frame_ref: Option<String>,
 }
 
 impl Window {
@@ -673,17 +686,27 @@ impl Window {
         if self.changes.as_ref().is_none_or(|c| c.rev != rev) {
             self.changes = Some(Changes::new(&rev));
         }
-        for netlist in [false, true] {
-            let p = if netlist {
-                json!({"from": rev, "netlist": true})
-            } else {
-                json!({"from": rev, "layout": true})
+        // The boards' objects only when the project has a board (plan
+        // 14.B).
+        let boards = !self.nav.boards.is_empty();
+        if let Some(c) = self.changes.as_mut() {
+            c.wants_boards = boards;
+        }
+        let mut parts = vec![ChangesPart::Layout, ChangesPart::Netlist];
+        if boards {
+            parts.push(ChangesPart::Boards);
+        }
+        for part in parts {
+            let p = match part {
+                ChangesPart::Layout => json!({"from": rev, "layout": true}),
+                ChangesPart::Netlist => json!({"from": rev, "netlist": true}),
+                ChangesPart::Boards => json!({"from": rev, "boards": true}),
             };
             self.send_aside(
                 req("diff", p),
                 Why::Changes {
                     rev: rev.clone(),
-                    netlist,
+                    part,
                 },
             );
         }
@@ -723,6 +746,18 @@ impl Window {
                 }
                 let layer = self.shown.layer.clone();
                 self.show(Some(block.clone()), Some(sheet.clone()), layer);
+            }
+            Show::BoardGhost { board, reference } => {
+                // The board compared, its ghost framed when the compare
+                // scene arrives (plan 14.B).
+                self.blink.set(Side::Both);
+                self.show_board(board);
+                self.open_board = true;
+                self.board_active = true;
+                if let Some(b) = self.board.as_mut() {
+                    b.frame_ref = Some(reference.clone());
+                }
+                self.ask_board();
             }
             Show::Nowhere => {}
         }
@@ -911,6 +946,20 @@ impl Window {
                     (Some(cut), Some(held)) => cut.updated(held, &scene),
                     _ => Cut::of(&scene),
                 });
+                // A removed object's Show: its ghost (or owner) framed.
+                if let Some(r) = b.frame_ref.clone() {
+                    let ghost = scene
+                        .compare
+                        .as_ref()
+                        .and_then(|c| c.ghosts.iter().find(|g| g.reference == r))
+                        .map(|g| g.bbox);
+                    let owner = scene.owners.get(&r).map(|o| o.bbox);
+                    if let Some(x) = ghost.or(owner).filter(|x| x[0] <= x[2] && x[1] <= x[3]) {
+                        let m = crate::core::board::FRAME_MARGIN;
+                        b.frame = Some([x[0] - m, x[1] - m, x[2] + m, x[3] + m]);
+                        b.frame_ref = None;
+                    }
+                }
                 b.scene = Some(scene);
                 b.error = None;
                 b.held_mode = b.asking_mode.clone();
@@ -1566,12 +1615,12 @@ impl Window {
                 }
             }
             Why::History => self.history = Some(History::read(&v)),
-            Why::Changes { rev, netlist } => {
+            Why::Changes { rev, part } => {
                 if let Some(c) = self.changes.as_mut().filter(|c| c.rev == rev) {
-                    if netlist {
-                        c.netlist(&v);
-                    } else {
-                        c.layout(&v);
+                    match part {
+                        ChangesPart::Layout => c.layout(&v),
+                        ChangesPart::Netlist => c.netlist(&v),
+                        ChangesPart::Boards => c.boards(&v),
                     }
                 }
                 self.changes_read();
@@ -2413,6 +2462,33 @@ pub(crate) mod tests {
                 .any(|r| r.method == "board.scene" && r.params["board"] == "b")
         );
         assert!(w.take_open_board());
+    }
+
+    #[test]
+    fn changes_ask_boards_only_when_the_project_has_one() {
+        let diffs = |w: &mut Window| -> Vec<Value> {
+            w.sent_for_test()
+                .into_iter()
+                .filter(|r| r.method == "diff")
+                .map(|r| r.params)
+                .collect()
+        };
+        let mut w = Window::for_test();
+        w.sent_for_test();
+        w.blink.follow(Some("HEAD"));
+        w.ask_changes();
+        let asked = diffs(&mut w);
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(!w.changes.as_ref().unwrap().wants_boards);
+        let mut w = Window::for_test();
+        w.nav.boards = vec![("b".into(), "buck".into(), "supply".into())];
+        w.sent_for_test();
+        w.blink.follow(Some("HEAD"));
+        w.ask_changes();
+        let asked = diffs(&mut w);
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert_eq!(asked[2], json!({"from": "HEAD", "boards": true}));
+        assert!(w.changes.as_ref().unwrap().wants_boards);
     }
 
     #[test]
