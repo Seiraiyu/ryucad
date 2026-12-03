@@ -53,6 +53,7 @@ pub(crate) enum Rung {
 pub(crate) enum Narrow {
     /// Never: each rung is built once (the tests' re-trim without
     /// narrowing).
+    #[cfg_attr(not(test), allow(dead_code))]
     Never,
     /// Once its first build refuses `Uncertain` at a pair of its table.
     AfterUncertain,
