@@ -965,8 +965,8 @@ pub(crate) fn dispatch(
             expect,
             author,
         } => annotation::annotation_reject(session, live, me, id, reason, expect, author),
-        Request::AnnotationReopen { id, expect, .. } => {
-            crate::annotation::reopen(session, &id, expect.as_deref())
+        Request::AnnotationReopen { id, expect, author } => {
+            annotation::annotation_reopen(session, live, me, id, expect, author)
         }
         Request::AnnotationEdit {
             id,

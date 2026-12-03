@@ -690,6 +690,27 @@ pub fn one(session: &Session, id: &str, expect: Option<&str>) -> Result<Annotati
     read_all(&files).remove(&id).expect("listed")
 }
 
+/// Records `a`'s new status in its trail, an uncertainty mark's (notes
+/// keep none): by whom, now, with its note, verdict and evidence.
+fn step(
+    a: &mut Annotation,
+    by: &By,
+    note: Option<String>,
+    verdict: Option<Verdict>,
+    evidence: Option<Evidence>,
+) {
+    if let Some(m) = &mut a.assumption {
+        m.trail.push(Step {
+            status: a.status,
+            by: by.clone(),
+            at: now(),
+            note,
+            verdict,
+            evidence,
+        });
+    }
+}
+
 fn closed(a: &Annotation) -> bool {
     matches!(a.status, Status::Done | Status::Rejected)
 }
@@ -1029,7 +1050,8 @@ pub fn claim(session: &mut Session, id: &str, expect: Option<&str>, by: By) -> R
         .with("annotation", id));
     }
     a.status = Status::InProgress;
-    a.claimed_by = Some(by);
+    a.claimed_by = Some(by.clone());
+    step(&mut a, &by, None, None, None);
     written(session, &a)
 }
 
@@ -1072,6 +1094,7 @@ pub fn close(
         Status::Done
     };
     a.claimed_by = None;
+    step(&mut a, &by, note.clone(), None, None);
     a.resolution = Some(Resolution {
         by,
         at: now(),
@@ -1083,8 +1106,9 @@ pub fn close(
     written(session, &a)
 }
 
-/// `annotation.reopen`: `open` again, its resolution kept as a reply.
-pub fn reopen(session: &mut Session, id: &str, expect: Option<&str>) -> Result<Value> {
+/// `annotation.reopen`: `open` again, its resolution kept as a reply and,
+/// for a mark, a step of its trail by `by`.
+pub fn reopen(session: &mut Session, id: &str, expect: Option<&str>, by: By) -> Result<Value> {
     let mut a = one(session, id, expect)?;
     let Some(r) = a.resolution.take() else {
         return Err(
@@ -1111,6 +1135,7 @@ pub fn reopen(session: &mut Session, id: &str, expect: Option<&str>) -> Result<V
         },
     );
     a.status = Status::Open;
+    step(&mut a, &by, None, None, None);
     written(session, &a)
 }
 
@@ -2041,6 +2066,56 @@ pub(crate) mod tests {
                 .code,
             Code::InvalidParam
         );
+    }
+
+    #[test]
+    fn a_marks_trail_records_each_status_change() {
+        let (_dir, mut s) = crate::testing::with_sketch();
+        let m = call(
+            &mut s,
+            "annotation.create",
+            json!({"type": "assumption", "comment": "a guess", "confirm": "check it",
+                   "pins": [{"feature": "p/s"}]}),
+        )
+        .unwrap();
+        let id = m["annotation"]["id"].as_str().unwrap().to_owned();
+        call(
+            &mut s,
+            "annotation.claim",
+            json!({"id": id, "as": "checker"}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "annotation.reject",
+            json!({"id": id, "reason": "wrong", "as": "checker"}),
+        )
+        .unwrap();
+        let r = call(&mut s, "annotation.reopen", json!({"id": id, "as": "lead"})).unwrap();
+        let trail: Vec<(String, String)> = r["annotation"]["trail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["status"].as_str().unwrap().to_owned(),
+                    t["by"]["participant"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let want = [
+            ("open", "agent"),
+            ("in_progress", "checker"),
+            ("rejected", "checker"),
+            ("open", "lead"),
+        ];
+        assert_eq!(trail, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
+        assert_eq!(r["annotation"]["trail"][2]["note"], "wrong");
+        // A note keeps no trail.
+        let n = call(&mut s, "annotation.create", json!({"comment": "a note"})).unwrap();
+        let nid = n["annotation"]["id"].as_str().unwrap().to_owned();
+        let c = call(&mut s, "annotation.claim", json!({"id": nid})).unwrap();
+        assert!(c["annotation"].get("trail").is_none());
     }
 
     #[test]

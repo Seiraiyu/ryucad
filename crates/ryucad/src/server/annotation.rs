@@ -121,6 +121,19 @@ pub(crate) fn annotation_create(
     )
 }
 
+/// `annotation.reopen`.
+pub(crate) fn annotation_reopen(
+    session: &mut Session,
+    live: Option<&mut Live>,
+    me: Option<&str>,
+    id: String,
+    expect: Option<String>,
+    author: Option<String>,
+) -> Result<Value> {
+    let by = crate::annotation::author(live.as_deref(), me, author.as_deref());
+    crate::annotation::reopen(session, &id, expect.as_deref(), by)
+}
+
 /// `annotation.reply`.
 pub(crate) fn annotation_reply(
     session: &mut Session,
