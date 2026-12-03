@@ -2693,3 +2693,60 @@ fn only_a_retry_that_builds_answers() {
     assert!(built(refused_rung()).is_none());
     assert!(built(super::Rung::Unchanged).is_none());
 }
+
+/// Plan 25.B: the pairs whose stretches the table met past the cap, at a
+/// piece's own face or a face its arcs lie in; a stretch within the cap,
+/// an edge of an operand, or a pair touching neither face is not named.
+#[test]
+fn the_pairs_met_past_the_cap_at_a_piece_are_named() {
+    use super::seams_past_cap_at;
+    use crate::boolean::FaceRef;
+    use crate::boolean::table::{Ge, Member, Table};
+    use crate::geom::{Curve, Curve2, Line, Line2, Point2, Point3, Vector2};
+    use crate::topo::Sense;
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = block();
+    let fs: Vec<FaceId> = b.faces().collect();
+    let (own, lies, x, y) = (fs[0], fs[1], fs[2], fs[3]);
+    let fr = |face| FaceRef { op: 0, face };
+    let cap = crate::tol::TOLERANCE_CAP;
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap());
+    let line2 = Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+    let ge = |tolerance: f64, member: Member, on: &[FaceId]| Ge {
+        start: 0,
+        end: 0,
+        curve: line.clone(),
+        interval: [0.0, 1.0],
+        tolerance,
+        members: vec![member],
+        pcurves: on
+            .iter()
+            .map(|&f| (fr(f), (line2.clone(), [0.0, 1.0])))
+            .collect::<BTreeMap<_, _>>(),
+    };
+    let stretch = |pair| Member::Stretch { pair, index: 0 };
+    let table = Table {
+        // Pair 0: own and x; pair 1: lies and y; pair 2: x and y.
+        pairs: vec![(fr(own), fr(x)), (fr(y), fr(lies)), (fr(x), fr(y))],
+        edges: vec![
+            // The piece's arc: it lies in `lies`.
+            ge(1e-8, stretch(2), &[lies]),
+            // Past the cap on pair 0 (own) and pair 1 (lies): named.
+            ge(2.0 * cap, stretch(0), &[]),
+            ge(2.0 * cap, stretch(1), &[]),
+            // Past the cap on pair 2 (x and y): neither face is at the piece.
+            ge(2.0 * cap, stretch(2), &[]),
+        ],
+        ..Default::default()
+    };
+    let arcs = [(0usize, Sense::Forward)];
+    let named = seams_past_cap_at(&table, own, &arcs);
+    let pair = |a: FaceId, b: FaceId| (a.min(b), a.max(b));
+    assert_eq!(named, BTreeSet::from([pair(own, x), pair(lies, y)]));
+    // Within the cap: nothing.
+    let mut within = table.clone();
+    for g in &mut within.edges {
+        g.tolerance = cap;
+    }
+    assert!(seams_past_cap_at(&within, own, &arcs).is_empty());
+}

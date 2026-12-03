@@ -1167,6 +1167,41 @@ fn built(r: Rung) -> Option<Rung> {
     matches!(&r, Rung::Done(d) if d.is_ok()).then_some(r)
 }
 
+/// The pairs of working-body faces, least first, whose stretches `table`
+/// met past [`crate::tol::TOLERANCE_CAP`] where one face is `own` or a
+/// face the piece's arcs `arcs` bound or lie in (#1176, plan 25.B): held
+/// seams certified only within `SEAM_SLACK` edge tolerances, at an
+/// ambiguous walk's piece. A stretch's tolerance is what its seam's
+/// pcurves were certified within, where more than the edge's.
+#[cfg_attr(not(test), allow(dead_code))]
+fn seams_past_cap_at(
+    table: &Table,
+    own: FaceId,
+    arcs: &[(usize, crate::topo::Sense)],
+) -> std::collections::BTreeSet<(FaceId, FaceId)> {
+    let at: std::collections::BTreeSet<FaceId> = std::iter::once(own)
+        .chain(
+            arcs.iter()
+                .flat_map(|&(g, _)| table.edges[g].pcurves.keys().map(|r| r.face)),
+        )
+        .collect();
+    let mut out = std::collections::BTreeSet::new();
+    for ge in &table.edges {
+        if ge.tolerance <= crate::tol::TOLERANCE_CAP {
+            continue;
+        }
+        for m in &ge.members {
+            if let Member::Stretch { pair, .. } = *m {
+                let (a, b) = table.pairs[pair];
+                if at.contains(&a.face) || at.contains(&b.face) {
+                    out.insert((a.face.min(b.face), a.face.max(b.face)));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The pins a walk's failure lies at (design 919, plan 23.A), as
 /// working-body faces: the failing piece's own face `own` where it is
 /// pinned; else every pinned face among `lies_in`, the faces the piece's
