@@ -16,9 +16,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # No debug info in the fuzz build (see Build): every cargo step must
-  # agree, or the fuzz step rebuilds everything.
-  CARGO_PROFILE_RELEASE_DEBUG: 0
 
 jobs:
   fuzz:
@@ -62,11 +59,11 @@ jobs:
       # side by side, so every build peaked at 15.1-15.7 GB of the
       # runner's 16 GB with 2-4 GB swapped, and the last ten nightlies
       # lost 20 jobs in this step with no log ("lost communication").
-      # One at a time the peak is one of them. Without debug info: the
-      # reports' stacks are unsymbolized (no llvm-symbolizer), so it was
-      # never read, and dropping it buys back the time one job costs. That
-      # is set for the whole workflow (above), so the fuzz step's cargo
-      # sees the same profile and doesn't rebuild.
+      # One at a time the peak is one of them: 10.1-11.5 GB with nothing
+      # swapped over all 41 targets (run 47168148512), and builds of 29-46
+      # minutes rather than 16-24, the run still about an hour since every
+      # target builds at once. (cargo-fuzz sets the release profile's debug
+      # to line-tables-only by --config, which no environment overrides.)
       - name: Build
         id: build
         working-directory: fuzz
