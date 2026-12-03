@@ -6,7 +6,7 @@
 //! still shows, by JSON pointer.
 
 use super::file::{BOARDS, DRAWINGS, HOLES, KEEPOUTS, PLACEMENTS, POURS, TRACKS, VIAS};
-use crate::diff::{file, ids_in, json_at};
+use crate::diff::{changes, file, ids_in, json_at};
 use ryu_session::fresh::Files;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -109,6 +109,68 @@ pub fn counts(objects: &[Object]) -> Value {
     Value::Object(out)
 }
 
+/// The members a placement's place is: what `moved`, `rotated` and
+/// `flipped` say.
+const PLACED: [&str; 3] = ["at", "rotation_mdeg", "side"];
+
+/// A placement's `at`, `rotation_mdeg` (0 when absent) and `side` (`top`
+/// when absent), as written.
+fn place(v: Option<&Value>) -> (Value, Value, Value) {
+    let get = |k: &str| v.and_then(|v| v.get(k)).cloned();
+    (
+        get("at").unwrap_or(Value::Null),
+        get("rotation_mdeg").unwrap_or(json!(0)),
+        get("side").unwrap_or(json!("top")),
+    )
+}
+
+/// `v` less [`PLACED`].
+fn unplaced_members(v: Option<&Value>) -> Option<Value> {
+    let mut o = v?.as_object()?.clone();
+    for k in PLACED {
+        o.remove(k);
+    }
+    Some(Value::Object(o))
+}
+
+/// A changed placement's entry members: `moved {from, to, by}`, `rotated
+/// {from, to}`, `flipped {from, to}` when they differ, and every other
+/// member that differs, by pointer, in `changes`.
+pub fn placement(a: Option<&Value>, b: Option<&Value>) -> Map<String, Value> {
+    let mut e = Map::new();
+    let ((pa, ra, sa), (pb, rb, sb)) = (place(a), place(b));
+    if pa != pb {
+        let xy = |p: &Value| [p[0].as_i64().unwrap_or(0), p[1].as_i64().unwrap_or(0)];
+        let (f, t) = (xy(&pa), xy(&pb));
+        e.insert(
+            "moved".into(),
+            json!({"from": pa, "to": pb, "by": [t[0] - f[0], t[1] - f[1]]}),
+        );
+    }
+    if ra != rb {
+        e.insert("rotated".into(), json!({"from": ra, "to": rb}));
+    }
+    if sa != sb {
+        e.insert("flipped".into(), json!({"from": sa, "to": sb}));
+    }
+    let mut c = Vec::new();
+    changes(
+        "",
+        unplaced_members(a).as_ref(),
+        unplaced_members(b).as_ref(),
+        &mut c,
+    );
+    if !c.is_empty() {
+        e.insert("changes".into(), json!(c));
+    }
+    e
+}
+
+/// Whether two sides of a placement differ only in [`PLACED`].
+pub fn only_placed(a: Option<&Value>, b: Option<&Value>) -> bool {
+    a.is_some() && b.is_some() && unplaced_members(a) == unplaced_members(b) && place(a) != place(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +220,31 @@ mod tests {
         assert_eq!(c["vias"], json!({"added": 0, "removed": 0, "changed": 0}));
         assert_eq!(board_ids(&a, &b), BTreeSet::from(["b".to_string()]));
         assert_eq!(objects(&a, &b, "b", true).len(), 4);
+    }
+
+    #[test]
+    fn a_placement_says_moved_rotated_flipped_and_its_other_members() {
+        let a = json!({"kind": "ryueda.placement", "format": 1, "at": [1000, 2000]});
+        let b = json!({"kind": "ryueda.placement", "format": 2, "at": [3000, 2000],
+                       "rotation_mdeg": 90000, "side": "bottom", "group": "pwr"});
+        let e = Value::Object(placement(Some(&a), Some(&b)));
+        assert_eq!(
+            e["moved"],
+            json!({"from": [1000, 2000], "to": [3000, 2000], "by": [2000, 0]})
+        );
+        assert_eq!(e["rotated"], json!({"from": 0, "to": 90000}));
+        assert_eq!(e["flipped"], json!({"from": "top", "to": "bottom"}));
+        let at: Vec<&str> = e["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["at"].as_str().unwrap())
+            .collect();
+        assert_eq!(at, ["/format", "/group"]);
+        assert!(!only_placed(Some(&a), Some(&b)));
+        // Only the place: a move alone.
+        let c = json!({"kind": "ryueda.placement", "format": 1, "at": [1000, 5000]});
+        assert!(only_placed(Some(&a), Some(&c)));
+        assert!(Value::Object(placement(Some(&a), Some(&c))).get("rotated").is_none());
     }
 }
