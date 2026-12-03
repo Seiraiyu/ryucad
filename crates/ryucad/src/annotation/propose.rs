@@ -206,6 +206,7 @@ pub fn propose(
         }),
         replies: BTreeMap::new(),
         resolution: None,
+        assumption: None,
     };
     super::save(session, &a)?;
     let all = read_all(&session.snapshot());

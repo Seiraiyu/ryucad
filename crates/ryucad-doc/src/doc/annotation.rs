@@ -16,7 +16,9 @@
 //! ```
 //!
 //! Format 2 adds `marks`, redline marks drawn in `view` (see
-//! `doc::redline`); a file with none is written at format 1.
+//! `doc::redline`); a file with none is written at format 1. Format 3 is
+//! an uncertainty mark (design 1087): `type: "assumption"`, `confirm` and
+//! `trail`.
 //!
 //! Derived states (`outdated`, `stale`, `applied`) are never written:
 //! `ryucad::annotation` works them out from the model.
@@ -33,9 +35,12 @@ use std::path::{Path, PathBuf};
 
 pub const KIND: &str = "ryucad.annotation";
 
-/// The newest format this build reads: 2 holds marks (design 423); a file
-/// with none is written at 1.
-pub const FORMAT: u64 = 2;
+/// The newest format this build reads: 2 holds marks (design 423), 3 is
+/// an uncertainty mark (design 1087); a note with no marks is written at 1.
+pub const FORMAT: u64 = 3;
+
+/// An uncertainty mark's `type`.
+pub const ASSUMPTION: &str = "assumption";
 
 /// The folder of the project's annotations, beside the manifest.
 pub const ANNOTATIONS: &str = "annotations";
@@ -321,6 +326,60 @@ pub struct Resolution {
     pub applied: bool,
 }
 
+/// One status change of an uncertainty mark: who moved it, when, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub status: Status,
+    pub by: By,
+    pub at: String,
+    pub note: Option<String>,
+}
+
+impl Step {
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({"status": self.status.as_str(), "by": self.by.to_json(), "at": self.at});
+        if let Some(n) = &self.note {
+            v["note"] = json!(n);
+        }
+        v
+    }
+
+    fn from_json(v: &Value, at: &str) -> Result<Step> {
+        let mut o = Obj::new(v, at)?;
+        let status = o
+            .take("status")?
+            .as_str()
+            .and_then(Status::parse)
+            .ok_or_else(|| {
+                invalid(
+                    &format!("{at}/status"),
+                    "expected open, in_progress, done or rejected",
+                )
+            })?;
+        let by = By::from_json(&o.take("by")?, &format!("{at}/by"))?;
+        let when = time(o.take("at")?, &format!("{at}/at"))?;
+        let note = match o.take_opt("note") {
+            None => None,
+            Some(n) => Some(text(n, &format!("{at}/note"))?),
+        };
+        o.finish()?;
+        Ok(Step {
+            status,
+            by,
+            at: when,
+            note,
+        })
+    }
+}
+
+/// What an uncertainty mark (design 1087) adds to an annotation: what
+/// would confirm it, and every status change in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assumption {
+    pub confirm: String,
+    pub trail: Vec<Step>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Annotation {
     pub id: Id,
@@ -338,6 +397,9 @@ pub struct Annotation {
     pub change: Option<Change>,
     pub replies: BTreeMap<String, Reply>,
     pub resolution: Option<Resolution>,
+    /// An uncertainty mark's (design 1087); `None` for a note, written at
+    /// format 1 or 2 as before.
+    pub assumption: Option<Assumption>,
 }
 
 /// An annotation's ID: 10 characters of RFC 4648's base32, lower case.
@@ -511,8 +573,14 @@ impl Annotation {
             })),
         });
         if let Some(m) = &self.marks {
-            v["format"] = json!(FORMAT);
+            v["format"] = json!(2);
             v["marks"] = m.to_json();
+        }
+        if let Some(a) = &self.assumption {
+            v["format"] = json!(FORMAT);
+            v["type"] = json!(ASSUMPTION);
+            v["confirm"] = json!(a.confirm);
+            v["trail"] = json!(a.trail.iter().map(Step::to_json).collect::<Vec<_>>());
         }
         v
     }
@@ -571,6 +639,34 @@ impl Annotation {
                 return Err(invalid("/marks", "marks need format 2 of the file"));
             }
             Some(m) => Some(Marks::from_json(&m, "/marks", true)?),
+        };
+        let assumption = match o.take_opt("type") {
+            None if format >= 3 => {
+                return Err(invalid(
+                    "/type",
+                    "format 3 is an uncertainty mark's: type \"assumption\"",
+                ));
+            }
+            None => None,
+            Some(_) if format < 3 => {
+                return Err(invalid("/type", "a mark needs format 3 of the file"));
+            }
+            Some(Value::String(t)) if t == ASSUMPTION => {
+                let confirm = match o.take_opt("confirm") {
+                    Some(Value::String(c)) if !c.trim().is_empty() => c,
+                    _ => return Err(invalid("/confirm", "what would confirm the mark")),
+                };
+                let trail = o.take("trail")?;
+                let trail = trail
+                    .as_array()
+                    .ok_or_else(|| invalid("/trail", "a list of status changes"))?
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Step::from_json(s, &format!("/trail/{i}")))
+                    .collect::<Result<Vec<_>>>()?;
+                Some(Assumption { confirm, trail })
+            }
+            Some(_) => return Err(invalid("/type", "expected \"assumption\"")),
         };
         if marks.is_some() && view.is_none() {
             return Err(invalid("/view", "marks need the view they were drawn in"));
@@ -642,6 +738,7 @@ impl Annotation {
             change,
             replies,
             resolution,
+            assumption,
         })
     }
 
@@ -813,6 +910,86 @@ mod tests {
         v
     }
 
+    /// An uncertainty mark (design 1087): format 3, `type`, `confirm` and
+    /// its trail.
+    fn mark() -> Value {
+        let mut v = sample();
+        v["format"] = json!(3);
+        v["change"] = Value::Null;
+        v["type"] = json!("assumption");
+        v["confirm"] = json!("The supplier's drawing gives the bore");
+        v["trail"] = json!([{"status": "open", "by": {"participant": "agent", "kind": "agent"},
+                             "at": "2026-11-05T14:02:11Z"}]);
+        v
+    }
+
+    #[test]
+    fn a_mark_is_format_3_and_a_note_keeps_its_format() {
+        let a = Annotation::from_json(&mark()).unwrap();
+        let m = a.assumption.as_ref().unwrap();
+        assert_eq!(m.confirm, "The supplier's drawing gives the bore");
+        assert_eq!((m.trail.len(), m.trail[0].status), (1, Status::Open));
+        let j = a.to_json();
+        assert_eq!(
+            (j["format"].clone(), j["type"].clone()),
+            (json!(3), json!("assumption"))
+        );
+        assert_eq!(j["trail"], mark()["trail"]);
+        assert_eq!(Annotation::from_json(&j).unwrap(), a);
+        // Notes keep the format and the keys stages 19 and 20 wrote.
+        for v in [sample(), with_marks()] {
+            let n = Annotation::from_json(&v).unwrap().to_json();
+            assert_eq!(n["format"], v["format"]);
+            for k in ["type", "confirm", "trail"] {
+                assert!(n.get(k).is_none(), "{k}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_marks_faults_are_invalid_documents_at_their_pointer() {
+        let bad = |edit: &dyn Fn(&mut Value), at: &str| {
+            let mut v = mark();
+            edit(&mut v);
+            let e = Annotation::from_json(&v).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::InvalidDocument, Some(at)),
+                "{e:?}"
+            );
+        };
+        bad(
+            &|v| {
+                v.as_object_mut().unwrap().remove("type");
+            },
+            "/type",
+        );
+        bad(&|v| v["type"] = json!("guess"), "/type");
+        bad(&|v| v["format"] = json!(2), "/type");
+        bad(
+            &|v| {
+                v.as_object_mut().unwrap().remove("confirm");
+            },
+            "/confirm",
+        );
+        bad(&|v| v["confirm"] = json!(" "), "/confirm");
+        bad(
+            &|v| v["trail"][0]["status"] = json!("closed"),
+            "/trail/0/status",
+        );
+        bad(
+            &|v| v["trail"][0]["by"] = json!({}),
+            "/trail/0/by/participant",
+        );
+        // A note carries none of a mark's keys.
+        let mut v = sample();
+        v["confirm"] = json!("x");
+        assert_eq!(
+            Annotation::from_json(&v).unwrap_err().details["pointer"],
+            "/confirm"
+        );
+    }
+
     #[test]
     fn marks_are_format_2_and_none_are_format_1_byte_for_byte() {
         let a = Annotation::from_json(&with_marks()).unwrap();
@@ -852,7 +1029,7 @@ mod tests {
     #[test]
     fn a_newer_format_is_refused() {
         let mut v = sample();
-        v["format"] = json!(3);
+        v["format"] = json!(4);
         assert_eq!(
             Annotation::from_json(&v).unwrap_err().code,
             Code::FormatTooNew

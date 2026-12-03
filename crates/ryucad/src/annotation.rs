@@ -9,7 +9,7 @@ pub mod propose;
 use crate::activity::Files;
 use crate::doc::annotation::check_id;
 pub use crate::doc::annotation::{
-    Annotation, AuthorKind, By, Change, Pin, Reply, Resolution, Status,
+    Annotation, Assumption, AuthorKind, By, Change, Pin, Reply, Resolution, Status, Step,
 };
 use crate::doc::id::Id;
 use crate::error::{Code, Error, Result};
@@ -635,6 +635,7 @@ pub fn create(
         change: None,
         replies: Default::default(),
         resolution: None,
+        assumption: None,
     };
     written(session, &a)
 }
@@ -1714,6 +1715,7 @@ pub(crate) mod tests {
             change: None,
             replies: Default::default(),
             resolution: None,
+            assumption: None,
         }
     }
 
