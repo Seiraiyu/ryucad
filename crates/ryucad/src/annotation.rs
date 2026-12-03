@@ -387,13 +387,27 @@ pub fn pin_now(session: &Session, pin: &Pin) -> Result<Value> {
 /// An annotation as listings give it: its file's fields (its marks as
 /// `{part, count, kinds, list}`: the window draws them), and `outdated`,
 /// `stale` (with `outdated_pins`, `outdated_marks` and `stale_files` when true) and, with a
-/// change, `applied`.
+/// change, `applied`, and, for a done mark confirmed by a saved
+/// measurement, `evidence_failing`.
 pub fn entry(
     session: &mut Session,
     all: &BTreeMap<Id, Result<Annotation>>,
     a: &Annotation,
 ) -> Value {
     let d = derive(session, all, a);
+    // A confirmed mark's saved measurement, run now: failing (or gone) is
+    // `evidence_failing` (design 1087).
+    let failing = match (&a.status, &a.resolution) {
+        (
+            Status::Done,
+            Some(Resolution {
+                verdict: Some(Verdict::Confirmed),
+                evidence: Some(Evidence::Measure(m)),
+                ..
+            }),
+        ) => Some(check_measure(session, m.as_str()).is_err()),
+        _ => None,
+    };
     let mut v = a.to_json();
     let o = v.as_object_mut().expect("an object");
     o.remove("kind");
@@ -414,6 +428,9 @@ pub fn entry(
     }
     if let Some(applied) = d.applied {
         o.insert("applied".into(), json!(applied));
+    }
+    if let Some(f) = failing {
+        o.insert("evidence_failing".into(), json!(f));
     }
     if let Some(m) = &a.marks {
         o.insert(
@@ -2355,6 +2372,45 @@ pub(crate) mod tests {
             .code,
             Code::InvalidParam
         );
+    }
+
+    #[test]
+    fn a_confirmed_marks_evidence_is_checked_again_in_listings() {
+        let (_dir, mut s, a, b) = walls();
+        let passes = saved(&mut s, &a, &b, "2 mm");
+        let m = wall_mark(&mut s);
+        call(
+            &mut s,
+            "annotation.resolve",
+            json!({"id": m, "verdict": "confirmed", "evidence": {"measure": passes}}),
+        )
+        .unwrap();
+        let listed = |s: &mut Session| {
+            call(s, "annotation.list", json!({"type": "assumption"})).unwrap()["annotations"][0]
+                ["evidence_failing"]
+                .clone()
+        };
+        assert_eq!(listed(&mut s), json!(false));
+        // The walls move 3 mm apart: past the measurement's 2 mm.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "b", "params": {"x": 3}}),
+        )
+        .unwrap();
+        assert_eq!(listed(&mut s), json!(true));
+        // Gone, it confirms nothing either.
+        call(&mut s, "measure.delete", json!({"id": passes})).unwrap();
+        assert_eq!(listed(&mut s), json!(true));
+        // A mark confirmed by words has no evidence to check.
+        let words = wall_mark(&mut s);
+        let r = call(
+            &mut s,
+            "annotation.resolve",
+            json!({"id": words, "verdict": "confirmed", "evidence": {"text": "the drawing"}}),
+        )
+        .unwrap();
+        assert!(r["annotation"].get("evidence_failing").is_none());
     }
 
     #[test]
