@@ -10980,3 +10980,70 @@ fn saved_measurements_from_the_cli() {
         1,
     );
 }
+
+/// 35.E: a saved measurement added to a drawing as a dimension.
+#[test]
+fn a_saved_measurement_becomes_a_drawing_dimension() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=40", "--param", "y=20", "--param",
+        "z=10",
+    ]);
+    // A drawing with a front view, in both projects.
+    let file = json!({"format": 1, "kind": "ryucad.drawing", "name": "Block",
+        "sheets": {"s1": {"name": "Sheet 1", "size": "ansi_b"}},
+        "views": {"v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"}}});
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("parts/p/drawings");
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("d.json"), ryucad::doc::canonical::to_string(&file)).unwrap();
+    }
+    let body = p.ok(&["inspect", "p"])["bodies"][0].clone();
+    let xs: Vec<String> = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .filter(|f| {
+            let v = p.ok(&["measure", f]);
+            v["shape"]["normal"][0]
+                .as_f64()
+                .is_some_and(|x| x.abs() > 0.5)
+        })
+        .collect();
+    let id = p.ok(&["measures", "save", &xs[0], &xs[1]])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "drawing",
+        "dim",
+        "add",
+        "p",
+        "d",
+        "--view",
+        "v1",
+        "--measure",
+        &id,
+    ]);
+    let drawn = fs::read_to_string(p.direct.join("parts/p/drawings/d.json")).unwrap();
+    assert!(drawn.contains("\"linear\""), "{drawn}");
+    assert!(!drawn.contains("measure"), "a copy, not a link: {drawn}");
+    p.fails(
+        &[
+            "drawing",
+            "dim",
+            "add",
+            "p",
+            "d",
+            "--view",
+            "v1",
+            "--measure",
+            "zzzzzzzzzz",
+        ],
+        "measure_not_found",
+        1,
+    );
+}

@@ -2654,8 +2654,12 @@ enum DrawingDimCmd {
         drawing: String,
         #[arg(long)]
         view: String,
-        #[arg(long = "type", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout"])]
-        kind: String,
+        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout"])]
+        kind: Option<String>,
+        /// A saved measurement as the dimension (35.E): its picks and mode
+        /// give the type and references; a copy, not a link.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["kind", "a", "b", "of", "datum", "vertex", "along"])]
+        measure: Option<String>,
         #[arg(long)]
         id: Option<String>,
         #[arg(long)]
@@ -7427,6 +7431,7 @@ fn drawing_request(d: &DrawingCmd) -> Result<Request> {
             drawing,
             view,
             kind,
+            measure,
             id,
             a,
             b,
@@ -7448,7 +7453,10 @@ fn drawing_request(d: &DrawingCmd) -> Result<Request> {
             precision,
             expect,
         }) => {
-            let mut v = json!({"type": kind, "view": view});
+            let mut v = match measure {
+                Some(m) => json!({"measure": m, "view": view}),
+                None => json!({"type": kind, "view": view}),
+            };
             for (k, x) in [
                 ("a", a),
                 ("b", b),
