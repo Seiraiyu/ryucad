@@ -189,6 +189,63 @@ fn overlays(ask: &Ask) -> (Vec<Shape>, Vec<Shape>) {
     (lines, rings)
 }
 
+/// A layer's colour halfway to white: the edge round its pads and vias.
+fn lighter(c: [u8; 3]) -> [u8; 3] {
+    c.map(|v| v + (255 - v) / 2)
+}
+
+/// The narrowest edge drawn round a pad or via: 20 µm.
+const EDGE_NM: i64 = 20_000;
+
+/// The boundaries of `shape`'s positive parts, stroked `w` wide: its
+/// regions' contours, and a straight round stroke's outline. Other
+/// strokes, which no pad or via is, have no edge.
+fn edged(shape: &Shape, w: i64) -> Option<Shape> {
+    use ryu_board::geom::{Edge, Pen, Stroke};
+    let mut parts = Vec::new();
+    let mut ring = |c: &ryu_board::geom::Contour| {
+        parts.push(Part {
+            polarity: Polarity::Positive,
+            piece: Piece::Stroke(Stroke {
+                path: c.edges().to_vec(),
+                pen: Pen::Round(w),
+            }),
+        });
+    };
+    for p in shape
+        .parts
+        .iter()
+        .filter(|p| p.polarity == Polarity::Positive)
+    {
+        match &p.piece {
+            Piece::Region(r) => {
+                ring(&r.outer);
+                r.holes.iter().for_each(&mut ring);
+            }
+            Piece::Stroke(st) => {
+                if let ([Edge::Segment(sg)], Pen::Round(_)) = (st.path.as_slice(), st.pen)
+                    && let Some(r) = ryu_board::shape::line_outline(sg.a, sg.b, st.pen)
+                {
+                    ring(&r.outer);
+                }
+            }
+            Piece::Swept { .. } => {}
+        }
+    }
+    (!parts.is_empty()).then(|| Shape {
+        parts,
+        ..Shape::default()
+    })
+}
+
+/// Nanometres a pixel of `view` covers, at most, rounded up.
+fn nm_per_pixel(view: &View) -> i64 {
+    let w = i128::from(view.window.max.x) - i128::from(view.window.min.x);
+    let h = i128::from(view.window.max.y) - i128::from(view.window.min.y);
+    let per = |span: i128, px: u32| (span + i128::from(px) - 1) / i128::from(px.max(1));
+    i64::try_from(per(w, view.width).max(per(h, view.height))).unwrap_or(i64::MAX / 4)
+}
+
 /// The picture's bytes and the answer's fields.
 pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'static str, Vec<u8>)> {
     if ask.size == 0 || ask.size > MAX_SIDE {
@@ -251,7 +308,48 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             )
             .collect()
     };
+    let window = ask.window.unwrap_or_else(|| {
+        let b = s
+            .outline
+            .bounds()
+            .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
+        let b = b.unwrap_or(Rect::new(
+            ryu_board::geom::Point::ORIGIN,
+            ryu_board::geom::Point::new(1_000_000, 1_000_000),
+        ));
+        Rect {
+            min: b.min.offset(-MARGIN_NM, -MARGIN_NM),
+            max: b.max.offset(MARGIN_NM, MARGIN_NM),
+        }
+    });
+    let view = View::fitting(window, ask.size, ask.bottom);
     let (lines, rings) = overlays(ask);
+    // Every pad's and via's edge on copper layer `i`, in a lighter tone of
+    // its ink, so copper of one net still shows its pads (#1174).
+    let pen = EDGE_NM.max(2 * nm_per_pixel(&view));
+    let on_layer = |i: usize| -> Vec<Shape> {
+        s.pads
+            .iter()
+            .filter(|p| p.on(i, n))
+            .map(|p| &p.copper)
+            .chain(
+                s.vias
+                    .iter()
+                    .filter(|v| v.from <= i && i <= v.to)
+                    .map(|v| &v.shape),
+            )
+            .filter_map(|sh| edged(sh, pen))
+            .collect()
+    };
+    let mut edges: std::collections::BTreeMap<&String, ([u8; 3], Vec<Shape>)> =
+        std::collections::BTreeMap::new();
+    for l in &layers {
+        if let Some(i) = names.iter().position(|x| x == l)
+            && let Ink::Paint { colour, .. } = ink(l)
+        {
+            edges.insert(l, (lighter(colour), on_layer(i)));
+        }
+    }
     let mut scene_layers = Vec::new();
     for l in &layers {
         let shapes: Vec<&Shape> = match l.as_str() {
@@ -275,6 +373,16 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             ink,
             shapes,
         });
+        if let Some((colour, shapes)) = edges.get(l).filter(|e| !e.1.is_empty()) {
+            scene_layers.push(Layer {
+                name: format!("{l}:edge"),
+                ink: Ink::Paint {
+                    colour: *colour,
+                    alpha: 255,
+                },
+                shapes: shapes.iter().collect(),
+            });
+        }
         if ask.net.is_some() && copper {
             scene_layers.push(Layer {
                 name: format!("{l}:net"),
@@ -297,21 +405,6 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             shapes: rings.iter().collect(),
         });
     }
-    let window = ask.window.unwrap_or_else(|| {
-        let b = s
-            .outline
-            .bounds()
-            .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
-        let b = b.unwrap_or(Rect::new(
-            ryu_board::geom::Point::ORIGIN,
-            ryu_board::geom::Point::new(1_000_000, 1_000_000),
-        ));
-        Rect {
-            min: b.min.offset(-MARGIN_NM, -MARGIN_NM),
-            max: b.max.offset(MARGIN_NM, MARGIN_NM),
-        }
-    });
-    let view = View::fitting(window, ask.size, ask.bottom);
     let scene = Scene {
         view,
         background: BACKGROUND,
@@ -337,6 +430,42 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `layers` of `s` drawn as SVG, the defaults otherwise.
+    fn render_svg_for_test(s: &BoardShapes, layers: &[&str]) -> String {
+        let layers: Vec<String> = layers.iter().map(|l| (*l).to_owned()).collect();
+        let (_, _, svg) = render(
+            "b",
+            s,
+            &Ask {
+                layers: &layers,
+                bottom: false,
+                net: None,
+                window: None,
+                size: 200,
+                svg: true,
+                ratsnest: &[],
+                findings: &[],
+            },
+        )
+        .unwrap();
+        String::from_utf8(svg).unwrap()
+    }
+
+    #[test]
+    fn a_via_inside_its_own_pour_can_be_seen() {
+        let (_d, p, b) = crate::board::shapes::tests::via_in_pour(); // a pour over a via of its net
+        let s = crate::board::shapes::build(&p, &b).unwrap();
+        let top = &s.layers["copper.top"];
+        let first_pour = top.iter().position(|(o, _)| o.contains(":pour/")).unwrap();
+        let via = top.iter().position(|(o, _)| o.contains(":via/")).unwrap();
+        assert!(first_pour < via, "pours are drawn under what they connect");
+        let svg = render_svg_for_test(&s, &["copper.top"]);
+        assert!(
+            svg.contains("data-layer=\"copper.top:edge\""),
+            "pads and vias are edged"
+        );
+    }
 
     #[test]
     fn inner_layers_render_and_unknown_ones_are_refused() {

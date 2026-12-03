@@ -987,6 +987,66 @@ fn live_equals_a_rebuild_after_every_edit() {
     assert!(edited * 2 > 16 * 12, "{how:?}");
 }
 
+/// The same seeded multilayer boards and edits, written to disk: after
+/// every step, the scene a session kept through the edits (its flattened
+/// shapes reused) is the scene a new session over the same files answers
+/// (ryueda 14.A).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded edit sequences")]
+fn the_scene_equals_a_rebuild_after_every_edit() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let sync = |dir: &std::path::Path,
+                old: &std::collections::BTreeMap<String, Vec<u8>>,
+                new: &std::collections::BTreeMap<String, Vec<u8>>| {
+        for rel in old.keys().filter(|k| !new.contains_key(*k)) {
+            std::fs::remove_file(dir.join(rel)).unwrap();
+        }
+        for (rel, bytes) in new.iter().filter(|(k, v)| old.get(*k) != Some(*v)) {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    };
+    let mut moved = 0;
+    for seed in 0..8u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let mut kept = ryueda::session::Session::open(d.path()).unwrap();
+        let mut last = ryueda::board::scene::answer(&mut kept, &id, &Default::default()).unwrap();
+        assert!(
+            !last["owners"].as_array().unwrap().is_empty(),
+            "seed {seed}"
+        );
+        let mut history = vec![files.clone()];
+        let mut r = seed;
+        for step in 0..8 {
+            let before = files.clone();
+            match board_gen::next(&mut r) % 9 {
+                8 if history.len() > 1 => {
+                    history.pop();
+                    files = history.last().unwrap().clone();
+                }
+                k => {
+                    board_gen::edit(&mut files, &spec, k.min(7), &mut r);
+                    history.push(files.clone());
+                }
+            }
+            sync(d.path(), &before, &files);
+            kept.refresh_changes().unwrap();
+            let got = ryueda::board::scene::answer(&mut kept, &id, &Default::default()).unwrap();
+            let mut fresh = ryueda::session::Session::open(d.path()).unwrap();
+            let want = ryueda::board::scene::answer(&mut fresh, &id, &Default::default()).unwrap();
+            assert_eq!(got, want, "seed {seed} step {step}");
+            moved += usize::from(got["owners"] != last["owners"]);
+            last = got;
+        }
+    }
+    // The property is of scenes that change: most steps must move one.
+    assert!(moved * 2 > 8 * 8, "{moved} of 64 steps moved the scene");
+}
+
 /// Design 924's scale board (ryueda 7.E) at a tenth of its parts: its
 /// planes and pours fill, and nothing is found but starved thermals and
 /// empty fills.

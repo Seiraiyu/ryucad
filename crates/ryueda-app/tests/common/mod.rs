@@ -8,6 +8,12 @@
 
 #[path = "../../../ryueda/tests/support/breakout.rs"]
 pub mod breakout;
+#[path = "../../../ryueda/tests/support/buck.rs"]
+pub mod buck;
+#[path = "../../../ryueda/tests/support/buck_board.rs"]
+pub mod buck_board;
+#[path = "../../../ryueda/tests/support/buck_parts.rs"]
+pub mod buck_parts;
 #[path = "../../../ryueda/tests/support/draw.rs"]
 pub mod draw;
 #[path = "../../../ryueda/tests/support/rp2040.rs"]
@@ -228,6 +234,29 @@ pub fn breakout(name: &str) -> PathBuf {
     std::fs::canonicalize(board).unwrap()
 }
 
+/// The buck supply (ryueda 7.G) entered by its scripts, its footprints
+/// assigned, and its four-layer board `buck` laid out by agent round
+/// `buck-1`, in a folder of its own.
+pub fn buck_board(name: &str) -> PathBuf {
+    let board = shared().join(name);
+    let _ = std::fs::remove_dir_all(&board);
+    std::fs::create_dir_all(&board).unwrap();
+    cli(&board, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        cli(&board, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    std::fs::canonicalize(board).unwrap()
+}
+
 /// The breakout committed, then edited as `ryueda/tests/git.rs`'s
 /// `edited_breakout` edits it: r1's value, r3 added and connected, c3
 /// deleted, scl renamed, J1 moved.
@@ -297,10 +326,7 @@ pub fn gpu() -> bool {
 }
 
 /// Lavapipe segfaults with draws in parallel (#230): one at a time.
-pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
-}
+pub use ryueda_app::ui::smoke::one_at_a_time;
 
 /// Ours: R5 (r8) on the rails and C98 on SCL.
 pub const OURS: &[&[&str]] = &[

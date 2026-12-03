@@ -4,6 +4,7 @@
 //! that order; and the pins to ring. The colours are `ryu_session`'s, so
 //! a highlight looks the same in every window and every render.
 
+use crate::core::board::Board;
 use crate::core::flash::Flash;
 use crate::core::people::People;
 use crate::core::scene::Scene;
@@ -152,6 +153,80 @@ pub fn marks(
             r,
             on_paper_at(color32(SELECTED), paper, SELECTED_ON_PAPER),
         );
+    }
+    m
+}
+
+/// The board owners a reference marks: its own owner, and for
+/// `<board>:net:<name>` every owner of that board on that net.
+fn board_owners_of<'a>(board: &'a Board, r: &'a str) -> Vec<&'a str> {
+    let net = crate::core::board::net_of(r)
+        .zip(r.split_once(':'))
+        .map(|(n, (b, _))| (n, b));
+    match net {
+        Some((n, b)) => board
+            .owners
+            .values()
+            .filter(|o| {
+                o.net.as_deref() == Some(n)
+                    && o.reference.split_once(':').is_some_and(|(ob, _)| ob == b)
+            })
+            .map(|o| o.reference.as_str())
+            .collect(),
+        // An owner by its reference: a lookup, not a walk of the scale
+        // board's 60,000 owners every frame.
+        None => board
+            .owners
+            .get_key_value(r)
+            .map(|(k, _)| k.as_str())
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The board's marks as `(owner, colour)`, lowest first (a later one for
+/// the same owner wins): others' highlights, others' selections in their
+/// colours, the hover, then this window's selection; [`marks`]' order,
+/// each colour held against the board's background as the sheet's are
+/// against paper. The board has no flashes and no edges yet.
+pub fn board_marks(
+    board: &Board,
+    me: &str,
+    mine: &[String],
+    hover: Option<&str>,
+    people: &People,
+    _now: Instant,
+) -> Vec<(String, Color32)> {
+    let paper = board.paper();
+    let mut m = Vec::new();
+    let mut paint = |r: &str, c: Color32| {
+        m.extend(
+            board_owners_of(board, r)
+                .into_iter()
+                .map(|o| (o.to_owned(), c)),
+        );
+    };
+    let others: Vec<_> = people.others(me).collect();
+    for p in &others {
+        for h in &p.highlights {
+            let c = on_paper(color32(highlight(h.style)), paper);
+            for r in &h.entities {
+                paint(r, c);
+            }
+        }
+    }
+    for p in &others {
+        let c = on_paper(color32(participant(&p.id)), paper);
+        for r in &p.selection {
+            paint(r, c);
+        }
+    }
+    if let Some(h) = hover {
+        paint(h, on_paper_at(color32(HOVER), paper, HOVER_ON_PAPER));
+    }
+    let c = on_paper_at(color32(SELECTED), paper, SELECTED_ON_PAPER);
+    for r in mine {
+        paint(r, c);
     }
     m
 }
@@ -412,4 +487,70 @@ mod tests {
     /// - dark=true deuteranopia: diff_added vs diff_removed: 3.1
     /// - dark=true deuteranopia: diff_changed vs diff_removed: 6.7
     const EXCLUDED_PAIRS: &[&str] = &["dark=false protanopia: selection vs participant 0"];
+
+    /// `me` and one agent, `id`, selecting `selection`.
+    fn people_with(id: &str, selection: Vec<String>) -> People {
+        let mut people = People::default();
+        people.reset(&json!([
+            {"id": "me", "kind": "human", "name": "Dana", "selection": [], "highlights": []},
+            {"id": id, "kind": "agent", "name": "agent", "selection": selection, "highlights": []},
+        ]));
+        people
+    }
+
+    #[test]
+    fn board_marks_are_mine_over_hover_over_others_and_a_net_marks_its_copper() {
+        let b = crate::core::board::tests::pad_in_pour_fixture();
+        let people = people_with("agent", vec!["b:pour/p".into()]);
+        let m = board_marks(
+            &b,
+            "me",
+            &["b:R1/1".into()],
+            Some("b:pour/p"),
+            &people,
+            Instant::now(),
+        );
+        let colour = |r: &str| m.iter().rev().find(|(o, _)| o == r).map(|(_, c)| *c);
+        assert_eq!(
+            colour("b:R1/1"),
+            Some(on_paper_at(color32(SELECTED), b.paper(), SELECTED_ON_PAPER))
+        );
+        assert_eq!(
+            colour("b:pour/p"),
+            Some(on_paper_at(color32(HOVER), b.paper(), HOVER_ON_PAPER)),
+            "hover over another's selection"
+        );
+        // Without the hover, the agent's selection in its colour.
+        let m = board_marks(&b, "me", &[], None, &people, Instant::now());
+        assert_eq!(
+            m.last().map(|(o, c)| (o.as_str(), *c)),
+            Some((
+                "b:pour/p",
+                on_paper(color32(participant("agent")), b.paper())
+            ))
+        );
+        let net = board_marks(
+            &b,
+            "me",
+            &["b:net:gnd".into()],
+            None,
+            &Default::default(),
+            Instant::now(),
+        );
+        assert!(
+            net.iter().any(|(o, _)| o == "b:pour/p"),
+            "the pour is gnd's"
+        );
+        assert!(net.iter().any(|(o, _)| o == "b:R1/1"), "so is the pad");
+        // Another board's net marks nothing here.
+        let other = board_marks(
+            &b,
+            "me",
+            &["c:net:gnd".into()],
+            None,
+            &Default::default(),
+            Instant::now(),
+        );
+        assert!(other.is_empty(), "{other:?}");
+    }
 }

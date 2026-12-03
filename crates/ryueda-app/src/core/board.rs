@@ -1,0 +1,1795 @@
+//! A board's scene (`board.scene`, design 1035), kept by owner.
+//!
+//! The window holds owners by reference. An answer's owner sent whole
+//! (with `layers`) replaces what the window held; one sent by `hash`
+//! alone keeps the held owner, which must have that hash; one the answer
+//! doesn't name is dropped. An answer `since` the window's token sends
+//! only what changed: those owners replace the held ones, `removed` are
+//! dropped, and every other held owner is kept. Polygons come as JSON or
+//! as `ryueda.board-planes.1` bytes ([`PLANES`]). Points stay integer
+//! nanometres.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+/// A ring of points, in nanometres.
+pub type Ring = Vec<[i64; 2]>;
+
+/// What one reference draws: a pad, track, via, zone or part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owner {
+    pub reference: String,
+    pub kind: String,
+    pub net: Option<String>,
+    pub bbox: [i64; 4],
+    pub hash: String,
+    /// Layer to polygons, each its outer ring then its holes.
+    pub layers: Arc<BTreeMap<String, Vec<Vec<Ring>>>>,
+}
+
+/// A layer the board draws, with its side and `board render`'s ink.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub name: String,
+    pub side: String,
+    pub colour: [u8; 3],
+    pub alpha: u8,
+    pub cut: bool,
+}
+
+/// A DRC finding, placed where its references are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub id: String,
+    pub code: String,
+    pub severity: String,
+    pub message: String,
+    pub refs: Vec<String>,
+    pub at: Option<[i64; 2]>,
+    pub waived: bool,
+}
+
+/// One ratsnest line: the nearest points of two islands of a net.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub net: String,
+    pub a: [i64; 2],
+    pub b: [i64; 2],
+}
+
+/// The side a board is seen from: from below, x is mirrored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// The other side.
+    pub fn flipped(self) -> Side {
+        match self {
+            Side::Top => Side::Bottom,
+            Side::Bottom => Side::Top,
+        }
+    }
+
+    /// `top` or `bottom`, as layers name their side.
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Top => "top",
+            Side::Bottom => "bottom",
+        }
+    }
+}
+
+/// Which layers a preset shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    /// Every layer.
+    #[default]
+    All,
+    /// Every copper layer, the drill and the outline.
+    Copper,
+    /// The side shown's copper, mask and silk, the drill and the outline
+    /// (`board render`'s default layers).
+    Side,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 3] = [Preset::All, Preset::Copper, Preset::Side];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Preset::All => "All",
+            Preset::Copper => "Copper",
+            Preset::Side => "Side",
+        }
+    }
+
+    fn includes(self, l: &Layer, side: Side) -> bool {
+        match self {
+            Preset::All => true,
+            Preset::Copper => {
+                l.name.starts_with("copper.") || l.name == "drill" || l.name == "outline"
+            }
+            Preset::Side => {
+                let s = side.name();
+                ["copper", "mask", "silk"]
+                    .iter()
+                    .any(|k| l.name == format!("{k}.{s}"))
+                    || l.name == "drill"
+                    || l.name == "outline"
+            }
+        }
+    }
+}
+
+/// The layers the Board tile draws: a preset, less the layers hidden,
+/// plus those checked outside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layers {
+    pub preset: Preset,
+    hidden: BTreeSet<String>,
+    added: BTreeSet<String>,
+}
+
+/// `board render`'s order of kinds; a kind it doesn't know draws last.
+const KINDS: [&str; 9] = [
+    "copper",
+    "mask",
+    "paste",
+    "silk",
+    "fab",
+    "courtyard",
+    "keepout",
+    "drill",
+    "outline",
+];
+
+impl Layers {
+    pub fn preset(p: Preset) -> Layers {
+        Layers {
+            preset: p,
+            ..Layers::default()
+        }
+    }
+
+    /// Whether these are the preset's layers, none hidden or added.
+    pub fn is_preset(&self) -> bool {
+        self.hidden.is_empty() && self.added.is_empty()
+    }
+
+    /// Another preset, without the last one's hidden or added layers.
+    pub fn choose(&mut self, p: Preset) {
+        *self = Layers::preset(p);
+    }
+
+    pub fn hide(&mut self, name: &str) {
+        self.set(name, false);
+    }
+
+    /// Shows or hides one layer, whatever the preset says.
+    pub fn set(&mut self, name: &str, on: bool) {
+        if on {
+            self.hidden.remove(name);
+            self.added.insert(name.to_owned());
+        } else {
+            self.added.remove(name);
+            self.hidden.insert(name.to_owned());
+        }
+    }
+
+    pub fn shows(&self, l: &Layer, side: Side) -> bool {
+        !self.hidden.contains(&l.name)
+            && (self.added.contains(&l.name) || self.preset.includes(l, side))
+    }
+
+    /// The layers to composite, first drawn first: by kind in `board
+    /// render`'s order, and within a kind the side away from the viewer
+    /// first (copper from the far side's layer through the inner ones to
+    /// the near side's), so the side shown is on top.
+    pub fn visible<'a>(&self, b: &'a Board, side: Side) -> Vec<&'a Layer> {
+        let kind = |l: &Layer| {
+            let k = l.name.split(['.', ':']).next().unwrap_or_default();
+            KINDS.iter().position(|x| *x == k).unwrap_or(KINDS.len())
+        };
+        // How deep a layer is, seen from the top.
+        let depth = |l: &Layer| -> i64 {
+            if let Some(i) = b.copper.iter().position(|c| *c == l.name) {
+                return i as i64;
+            }
+            match l.side.as_str() {
+                "top" => 0,
+                "bottom" => i64::MAX / 2,
+                _ => 1,
+            }
+        };
+        let mut out: Vec<&Layer> = b.layers.iter().filter(|l| self.shows(l, side)).collect();
+        // Stable: layers of one kind and depth keep the answer's order.
+        out.sort_by_key(|l| {
+            let d = depth(l);
+            (kind(l), if side == Side::Top { -d } else { d })
+        });
+        out
+    }
+}
+
+/// The bytes' encoding of a `board.scene` asked with `planes: binary`.
+pub const PLANES: &str = "ryueda.board-planes.1";
+
+/// A board as the window holds it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Board {
+    pub id: String,
+    pub name: String,
+    pub revision: String,
+    /// The answer's token: the next ask's `since`.
+    pub token: Option<String>,
+    pub commit: Option<String>,
+    pub background: [u8; 3],
+    pub copper: Vec<String>,
+    /// The bounds of every owner that draws; all zero when none does.
+    pub bbox: [i64; 4],
+    pub layers: Vec<Layer>,
+    pub owners: BTreeMap<String, Owner>,
+    pub ratsnest: Vec<Link>,
+    pub findings: Vec<Finding>,
+    pub unplaced: Vec<String>,
+}
+
+impl Board {
+    /// A board from a whole answer (no `have`, no `since`).
+    pub fn from_json(v: &Value) -> Result<Board, String> {
+        Board::default().merged(v)
+    }
+
+    /// [`Board::merged_with`] an answer with no bytes.
+    pub fn merged(&self, v: &Value) -> Result<Board, String> {
+        self.merged_with(v, None)
+    }
+
+    /// This board moved on by `v`, whose polygons are `bytes` when it
+    /// says its encoding is [`PLANES`]. Owners sent whole replace the
+    /// held ones and owners sent by hash keep them. Since a token, the
+    /// held owners the answer doesn't name stay and `removed` go;
+    /// otherwise they go. A hash the window doesn't hold, or a `since`
+    /// that isn't the window's token, is an error: ask again whole.
+    pub fn merged_with(&self, v: &Value, bytes: Option<&[u8]>) -> Result<Board, String> {
+        let mut planes = match v["binary"]["encoding"].as_str() {
+            None => None,
+            Some(PLANES) => Some(Planes {
+                bytes: bytes.ok_or("binary planes without their bytes")?,
+                at: 0,
+            }),
+            Some(e) => return Err(format!("planes in {e}, not {PLANES}")),
+        };
+        let since = v["since"].as_str();
+        let mut owners = match since {
+            Some(t) if self.token.as_deref() == Some(t) => self.owners.clone(),
+            Some(t) => {
+                return Err(format!(
+                    "an answer since {t}, which the window doesn't hold"
+                ));
+            }
+            None => BTreeMap::new(),
+        };
+        if since.is_some() {
+            for r in v["removed"].as_array().ok_or("since without removed")? {
+                owners.remove(r.as_str().ok_or("a removed owner that isn't a reference")?);
+            }
+        }
+        for o in v["owners"].as_array().ok_or("no owners")? {
+            let r = o["ref"].as_str().ok_or("an owner without ref")?.to_string();
+            let hash = o["hash"]
+                .as_str()
+                .ok_or_else(|| format!("{r}: no hash"))?
+                .to_string();
+            let owner = if o.get("layers").is_some() {
+                parse_owner(&r, &hash, o, planes.as_mut())?
+            } else {
+                match self.owners.get(&r) {
+                    Some(h) if h.hash == hash => h.clone(),
+                    _ => return Err(format!("{r}: hash {hash} isn't held")),
+                }
+            };
+            owners.insert(r, owner);
+        }
+        if let Some(p) = planes
+            && p.at != p.bytes.len()
+        {
+            return Err(format!(
+                "{} bytes of planes left over",
+                p.bytes.len() - p.at
+            ));
+        }
+        Ok(Board {
+            id: str_of(v, "id"),
+            name: str_of(v, "name"),
+            revision: str_of(v, "revision"),
+            token: v["token"].as_str().map(str::to_string),
+            commit: v["commit"].as_str().map(str::to_string),
+            background: rgb(&v["background"]),
+            copper: strings(&v["copper"]),
+            bbox: quad(&v["bbox"]),
+            layers: each(&v["layers"], parse_layer),
+            owners,
+            ratsnest: each(&v["ratsnest"], parse_link),
+            findings: each(&v["findings"], parse_finding),
+            unplaced: strings(&v["unplaced"]),
+        })
+    }
+
+    /// The hashes the window holds, for `have`.
+    pub fn have(&self) -> Vec<String> {
+        self.owners.values().map(|o| o.hash.clone()).collect()
+    }
+
+    /// The board's background as the colour marks are held against.
+    pub fn paper(&self) -> eframe::egui::Color32 {
+        let [r, g, b] = self.background;
+        eframe::egui::Color32::from_rgb(r, g, b)
+    }
+
+    /// The bbox's centre, in nanometres: where [`Cut`]'s millimetres
+    /// start.
+    pub fn centre(&self) -> [i64; 2] {
+        let b = self.bbox;
+        [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+    }
+
+    /// `board.checked`'s `delta` applied: its `removed` IDs dropped, its
+    /// `added` findings appended (an ID held already replaced). Their
+    /// places come with the next scene.
+    pub fn checked(&mut self, delta: &Value) {
+        let removed = strings(&delta["removed"]);
+        let added = each(&delta["added"], parse_finding);
+        self.findings
+            .retain(|f| !removed.contains(&f.id) && !added.iter().any(|a| a.id == f.id));
+        self.findings.extend(added);
+    }
+
+    /// The box (nm) a finding's Show frames: a [`FRAME_MARGIN`] round its
+    /// place, or round its references' owners (an owner, or the owners
+    /// under it: `b:R1` holds `b:R1/1`); none when nothing is drawn.
+    pub fn finding_box(&self, f: &Finding) -> Option<[i64; 4]> {
+        let m = FRAME_MARGIN;
+        if let Some([x, y]) = f.at {
+            return Some([x - m, y - m, x + m, y + m]);
+        }
+        let mut b: Option<[i64; 4]> = None;
+        for r in &f.refs {
+            let r = r.split('#').next().unwrap_or(r);
+            let under = format!("{r}/");
+            for o in self
+                .owners
+                .values()
+                .filter(|o| o.reference == r || o.reference.starts_with(&under))
+                .filter(|o| o.bbox[0] <= o.bbox[2] && o.bbox != [0; 4])
+            {
+                let q = o.bbox;
+                b = Some(b.map_or(q, |a| {
+                    [
+                        a[0].min(q[0]),
+                        a[1].min(q[1]),
+                        a[2].max(q[2]),
+                        a[3].max(q[3]),
+                    ]
+                }));
+            }
+        }
+        b.map(|b| [b[0] - m, b[1] - m, b[2] + m, b[3] + m])
+    }
+}
+
+/// How far (nm) a finding's Show frames round it: 1 mm.
+pub const FRAME_MARGIN: i64 = 1_000_000;
+
+/// [`PLANES`]' bytes, read in order: unsigned LEB128 counts, and points
+/// as zigzag deltas of x then y from `(0, 0)` for a ring's first point
+/// and from the point before after that.
+struct Planes<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Planes<'_> {
+    fn varint(&mut self) -> Result<u64, String> {
+        let mut n = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *self.bytes.get(self.at).ok_or("the planes end early")?;
+            self.at += 1;
+            n |= u64::from(b & 0x7f) << shift;
+            if b < 0x80 {
+                return Ok(n);
+            }
+        }
+        Err("a varint longer than 64 bits".into())
+    }
+
+    /// A count, no larger than the bytes left could hold.
+    fn count(&mut self) -> Result<usize, String> {
+        let n = self.varint()?;
+        usize::try_from(n)
+            .ok()
+            .filter(|&n| n <= self.bytes.len() - self.at)
+            .ok_or_else(|| format!("a count of {n} past the planes' end"))
+    }
+
+    fn signed(&mut self) -> Result<i64, String> {
+        let n = self.varint()?;
+        Ok(((n >> 1) as i64) ^ -((n & 1) as i64))
+    }
+
+    /// One layer's polygons.
+    fn layer(&mut self) -> Result<Vec<Vec<Ring>>, String> {
+        let polys = self.count()?;
+        let mut out = Vec::with_capacity(polys);
+        for _ in 0..polys {
+            let rings = self.count()?;
+            let mut p = Vec::with_capacity(rings);
+            for _ in 0..rings {
+                let points = self.count()?;
+                let mut ring = Vec::with_capacity(points);
+                let (mut x, mut y) = (0i64, 0i64);
+                for _ in 0..points {
+                    x = x.wrapping_add(self.signed()?);
+                    y = y.wrapping_add(self.signed()?);
+                    ring.push([x, y]);
+                }
+                p.push(ring);
+            }
+            out.push(p);
+        }
+        Ok(out)
+    }
+}
+
+fn parse_owner(
+    reference: &str,
+    hash: &str,
+    o: &Value,
+    planes: Option<&mut Planes>,
+) -> Result<Owner, String> {
+    let mut layers = BTreeMap::new();
+    if let Some(planes) = planes {
+        for name in o["layers"]
+            .as_array()
+            .ok_or_else(|| format!("{reference}: layers isn't a list of names"))?
+        {
+            let name = name
+                .as_str()
+                .ok_or_else(|| format!("{reference}: a layer that isn't a name"))?;
+            let polys = planes
+                .layer()
+                .map_err(|m| format!("{reference}: {name}: {m}"))?;
+            layers.insert(name.to_string(), polys);
+        }
+        return Ok(Owner {
+            reference: reference.to_string(),
+            kind: str_of(o, "kind"),
+            net: o["net"].as_str().map(str::to_string),
+            bbox: quad(&o["bbox"]),
+            hash: hash.to_string(),
+            layers: Arc::new(layers),
+        });
+    }
+    for (name, polys) in o["layers"]
+        .as_object()
+        .ok_or_else(|| format!("{reference}: layers isn't an object"))?
+    {
+        let polys = polys
+            .as_array()
+            .ok_or_else(|| format!("{reference}: {name} isn't a list"))?
+            .iter()
+            .map(|p| polygon(p).ok_or_else(|| format!("{reference}: a bad polygon on {name}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        layers.insert(name.clone(), polys);
+    }
+    Ok(Owner {
+        reference: reference.to_string(),
+        kind: str_of(o, "kind"),
+        net: o["net"].as_str().map(str::to_string),
+        bbox: quad(&o["bbox"]),
+        hash: hash.to_string(),
+        layers: Arc::new(layers),
+    })
+}
+
+/// A polygon: its rings, the outer first.
+fn polygon(v: &Value) -> Option<Vec<Ring>> {
+    v.as_array()?
+        .iter()
+        .map(|r| r.as_array()?.iter().map(point).collect())
+        .collect()
+}
+
+fn point(v: &Value) -> Option<[i64; 2]> {
+    Some([v.get(0)?.as_i64()?, v.get(1)?.as_i64()?])
+}
+
+fn parse_layer(v: &Value) -> Layer {
+    Layer {
+        name: str_of(v, "name"),
+        side: v["side"].as_str().unwrap_or("both").to_string(),
+        colour: rgb(&v["colour"]),
+        alpha: v["alpha"]
+            .as_u64()
+            .map_or(255, |a| u8::try_from(a).unwrap_or(255)),
+        cut: v["cut"].as_bool().unwrap_or(false),
+    }
+}
+
+/// A ratsnest line from `board check`'s connection (`a_at`, `b_at`).
+fn parse_link(v: &Value) -> Link {
+    Link {
+        net: str_of(v, "net"),
+        a: point(&v["a_at"]).unwrap_or_default(),
+        b: point(&v["b_at"]).unwrap_or_default(),
+    }
+}
+
+fn parse_finding(v: &Value) -> Finding {
+    Finding {
+        id: str_of(v, "id"),
+        code: str_of(v, "code"),
+        severity: str_of(v, "severity"),
+        message: str_of(v, "message"),
+        refs: strings(&v["refs"]),
+        at: point(&v["at"]),
+        // The scene says true or false; `board.checked` carries the
+        // waiver itself, or nothing.
+        waived: match &v["waived"] {
+            Value::Bool(w) => *w,
+            Value::Null => false,
+            _ => true,
+        },
+    }
+}
+
+fn each<T>(v: &Value, f: fn(&Value) -> T) -> Vec<T> {
+    v.as_array()
+        .map(|a| a.iter().map(f).collect())
+        .unwrap_or_default()
+}
+
+fn str_of(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or_default().to_string()
+}
+
+fn rgb(v: &Value) -> [u8; 3] {
+    let c = |i: usize| {
+        v.get(i)
+            .and_then(Value::as_u64)
+            .map_or(0, |x| u8::try_from(x).unwrap_or(255))
+    };
+    [c(0), c(1), c(2)]
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `[x0, y0, x1, y1]`; zeros when null.
+fn quad(v: &Value) -> [i64; 4] {
+    let c = |i: usize| v.get(i).and_then(Value::as_i64).unwrap_or(0);
+    [c(0), c(1), c(2), c(3)]
+}
+
+/// A board's fans for the GPU (stencil and cover): per layer, triangles
+/// of `[x, y]` in mm from the bbox's centre, and where each owner's lie.
+///
+/// Every ring fans from its own first point, the outer ring
+/// counter-clockwise and holes clockwise: the triangles' signed cover sums
+/// to a ring's winding number, so a point's sum over one polygon is 1
+/// inside it and 0 elsewhere, whichever point each ring fans from, and
+/// over a layer it is the number of polygons covering it. Nonzero is the
+/// union, so owners that overlap (a track over a pad, a via in its pour,
+/// one part's crossing silk strokes) stay painted where an even-odd count
+/// would cancel them (the review of ryueda 14.A). Each ring's own point
+/// keeps its triangles inside its own box: a plane's holes fanned from
+/// the plane's anchor were slivers across the whole board, thousands of
+/// them, which cost the scale board's frame 200 ms of fill (ryueda 14.A's
+/// bar).
+#[derive(Clone, Debug, Default)]
+pub struct Cut {
+    pub revision: String,
+    /// The bbox's centre, in nanometres.
+    pub centre: [i64; 2],
+    /// Shared, so a later scene's cut keeps the layers it didn't change
+    /// (and the GPU their buffers).
+    pub layers: BTreeMap<String, Arc<Fans>>,
+    /// The ratsnest and findings ([`overlays`]), drawn over everything.
+    pub overlays: Fans,
+}
+
+/// One layer's fan triangles, three vertices each, and each owner's range
+/// of vertices.
+#[derive(Clone, Debug, Default)]
+pub struct Fans {
+    pub vertices: Vec<[f32; 2]>,
+    pub owners: BTreeMap<String, Range<usize>>,
+}
+
+impl Fans {
+    /// The number of vertices.
+    pub fn len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+
+    pub fn triangles(&self) -> impl Iterator<Item = [[f32; 2]; 3]> + '_ {
+        self.vertices.as_chunks::<3>().0.iter().copied()
+    }
+}
+
+impl Cut {
+    pub fn of(b: &Board) -> Cut {
+        Cut::kept(b, None)
+    }
+
+    /// The cut of `after`, a later scene of the board this was cut from
+    /// (`before`): an owner whose hash `before` held already keeps its
+    /// triangles, copied, and only the others are fanned. The same as
+    /// [`Cut::of`]`(after)`; a write's scene on the scale board is cut in
+    /// a few milliseconds, not a hundred (ryueda 14.A's bar).
+    pub fn updated(&self, before: &Board, after: &Board) -> Cut {
+        if before.revision != self.revision || before.centre() != after.centre() {
+            return Cut::of(after);
+        }
+        Cut::kept(after, Some((self, before)))
+    }
+
+    /// `b`'s cut, an owner's triangles taken from `kept`'s cut when its
+    /// board held that owner with the same hash, and a layer none of whose
+    /// owners changed shared whole. Owners, the held board's and each held
+    /// layer's, are walked side by side in reference order, each layer's
+    /// vertices counted before its buffer is made, and its owners built at
+    /// once from that order: on the scale board, lookups one at a time,
+    /// a buffer grown as it filled and 15 million vertices copied when
+    /// one track changed cost a write's redraw 100 ms.
+    fn kept(b: &Board, kept: Option<(&Cut, &Board)>) -> Cut {
+        struct Count<'a> {
+            name: &'a str,
+            vertices: usize,
+            owners: usize,
+            changed: bool,
+        }
+        let centre = b.centre();
+        let mm = |p: [i64; 2]| mm_from(centre, p);
+        // Which owners the held board had as they are, and each layer's
+        // size and whether any of its owners changed.
+        let mut held = kept.map(|(_, before)| before.owners.iter().peekable());
+        let mut same = Vec::with_capacity(b.owners.len());
+        let mut counts: Vec<Count> = Vec::new();
+        for o in b.owners.values() {
+            let s = held.as_mut().is_some_and(|it| {
+                while it
+                    .next_if(|(r, _)| r.as_str() < o.reference.as_str())
+                    .is_some()
+                {}
+                it.peek()
+                    .is_some_and(|(r, h)| **r == o.reference && h.hash == o.hash)
+            });
+            same.push(s);
+            for (l, polys) in o.layers.iter() {
+                let n: usize = polys
+                    .iter()
+                    .flatten()
+                    .map(|r| 3 * r.len().saturating_sub(2))
+                    .sum();
+                let i = match counts.iter().position(|c| c.name == l.as_str()) {
+                    Some(i) => i,
+                    None => {
+                        counts.push(Count {
+                            name: l.as_str(),
+                            vertices: 0,
+                            owners: 0,
+                            changed: false,
+                        });
+                        counts.len() - 1
+                    }
+                };
+                let c = &mut counts[i];
+                c.vertices += n;
+                c.owners += 1;
+                c.changed |= !s;
+            }
+        }
+        // A layer whose owners are all held as they were, and no more of
+        // them, is the held layer.
+        let shared = |c: &Count| -> Option<Arc<Fans>> {
+            let f = kept?.0.layers.get(c.name)?;
+            (!c.changed && f.owners.len() == c.owners).then(|| Arc::clone(f))
+        };
+        struct Building<'a> {
+            name: &'a str,
+            fans: Fans,
+            owners: Vec<(String, Range<usize>)>,
+            /// The held layer, and where its owners' walk is.
+            held: Option<(&'a Fans, Walk<'a>)>,
+        }
+        let mut done: Vec<(&str, Arc<Fans>)> = Vec::new();
+        let mut building: Vec<Building> = Vec::new();
+        for c in &counts {
+            match shared(c) {
+                Some(f) => done.push((c.name, f)),
+                None => building.push(Building {
+                    name: c.name,
+                    fans: Fans {
+                        vertices: Vec::with_capacity(c.vertices),
+                        owners: BTreeMap::new(),
+                    },
+                    owners: Vec::with_capacity(c.owners),
+                    held: kept
+                        .and_then(|(cut, _)| cut.layers.get(c.name))
+                        .map(|f| (&**f, f.owners.iter().peekable())),
+                }),
+            }
+        }
+        if !building.is_empty() {
+            for (o, s) in b.owners.values().zip(same) {
+                for (l, polys) in o.layers.iter() {
+                    let Some(at) = building.iter_mut().find(|x| x.name == l.as_str()) else {
+                        continue;
+                    };
+                    let start = at.fans.vertices.len();
+                    let old = match (&mut at.held, s) {
+                        (Some((fans, it)), true) => {
+                            while it
+                                .next_if(|(r, _)| r.as_str() < o.reference.as_str())
+                                .is_some()
+                            {}
+                            it.peek()
+                                .filter(|(r, _)| **r == o.reference)
+                                .map(|(_, range)| &fans.vertices[(*range).clone()])
+                        }
+                        _ => None,
+                    };
+                    match old {
+                        Some(v) => at.fans.vertices.extend_from_slice(v),
+                        None => {
+                            for poly in polys.iter() {
+                                for (i, ring) in poly.iter().enumerate() {
+                                    // Rings are closed implicitly; the two
+                                    // edges at the anchor would give
+                                    // degenerate triangles, so the fan is
+                                    // the ring's n - 2 others.
+                                    let Some(&anchor) = ring.first() else {
+                                        continue;
+                                    };
+                                    // The outer ring counter-clockwise and
+                                    // holes clockwise, whatever order the
+                                    // scene gave, so each polygon winds once.
+                                    let flip = (twice_area(ring) > 0) != (i == 0);
+                                    let a = mm(anchor);
+                                    for w in ring[1..].windows(2) {
+                                        let (p, q) = (mm(w[0]), mm(w[1]));
+                                        let t = if flip { [a, q, p] } else { [a, p, q] };
+                                        at.fans.vertices.extend(t);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    at.owners
+                        .push((o.reference.clone(), start..at.fans.vertices.len()));
+                }
+            }
+        }
+        for mut x in building {
+            x.fans.owners = x.owners.into_iter().collect();
+            done.push((x.name, Arc::new(x.fans)));
+        }
+        Cut {
+            revision: b.revision.clone(),
+            centre,
+            layers: done.into_iter().map(|(l, f)| (l.to_owned(), f)).collect(),
+            overlays: overlays(b),
+        }
+    }
+
+    pub fn layer(&self, l: &str) -> Option<&Fans> {
+        self.layers.get(l).map(|f| &**f)
+    }
+
+    /// The vertices one owner draws on a layer.
+    pub fn range(&self, l: &str, owner: &str) -> Option<Range<usize>> {
+        self.layers.get(l)?.owners.get(owner).cloned()
+    }
+}
+
+/// A held layer's owners walked in reference order.
+type Walk<'a> = std::iter::Peekable<std::collections::btree_map::Iter<'a, String, Range<usize>>>;
+
+/// Twice `ring`'s signed area (nm²): positive when counter-clockwise.
+fn twice_area(ring: &[[i64; 2]]) -> i128 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (p, q) = (ring[i], ring[(i + 1) % n]);
+            i128::from(p[0]) * i128::from(q[1]) - i128::from(q[0]) * i128::from(p[1])
+        })
+        .sum()
+}
+
+/// `p` (nm) in millimetres from `centre` (nm), as the GPU takes it.
+fn mm_from(centre: [i64; 2], p: [i64; 2]) -> [f32; 2] {
+    [
+        ((p[0] - centre[0]) as f64 / 1e6) as f32,
+        ((p[1] - centre[1]) as f64 / 1e6) as f32,
+    ]
+}
+
+/// The ratsnest's colour, `board render`'s (sRGB).
+pub const RATSNEST: [u8; 3] = [240, 230, 140];
+/// An error's ring, `board render`'s finding colour.
+pub const ERROR: [u8; 3] = [230, 40, 40];
+/// A warning's ring.
+pub const WARNING: [u8; 3] = [230, 160, 40];
+
+/// The overlay groups, in the order drawn, with their colours: the keys
+/// of [`overlays`]' owners.
+pub const OVERLAYS: [(&str, [u8; 3]); 3] = [
+    ("ratsnest", RATSNEST),
+    ("warning", WARNING),
+    ("error", ERROR),
+];
+
+/// A ratsnest line's width, and a finding ring's radius and width, in mm.
+const LINE_MM: f64 = 0.1;
+const RING_MM: f64 = 0.3;
+const RING_SEGMENTS: usize = 16;
+
+/// What is drawn over the board's layers and marks, as triangles in mm
+/// from the board's [`Board::centre`]: each ratsnest link a quad
+/// [`LINE_MM`] wide (`"ratsnest"`), and a ring of [`RING_SEGMENTS`]
+/// round each unwaived finding's place, [`RING_MM`] in radius and
+/// [`LINE_MM`] wide (`"warning"`, or `"error"` with its centre filled,
+/// so errors differ in shape as well as colour). Triangles may overlap:
+/// a group is drawn as their union.
+pub fn overlays(b: &Board) -> Fans {
+    let centre = b.centre();
+    let mut f = Fans::default();
+    let at = |p: [i64; 2]| -> [f64; 2] {
+        let q = mm_from(centre, p);
+        [f64::from(q[0]), f64::from(q[1])]
+    };
+    let quad = |v: &mut Vec<[f32; 2]>, q: [[f64; 2]; 4]| {
+        let q = q.map(|p| [p[0] as f32, p[1] as f32]);
+        v.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+    };
+    let start = f.vertices.len();
+    for l in &b.ratsnest {
+        let (a, c) = (at(l.a), at(l.b));
+        let d = [c[0] - a[0], c[1] - a[1]];
+        let len = ryu_math::sqrt(d[0] * d[0] + d[1] * d[1]);
+        if len == 0.0 {
+            continue;
+        }
+        let h = LINE_MM / 2.0;
+        let n = [-d[1] / len * h, d[0] / len * h];
+        quad(
+            &mut f.vertices,
+            [
+                [a[0] + n[0], a[1] + n[1]],
+                [c[0] + n[0], c[1] + n[1]],
+                [c[0] - n[0], c[1] - n[1]],
+                [a[0] - n[0], a[1] - n[1]],
+            ],
+        );
+    }
+    f.owners.insert("ratsnest".into(), start..f.vertices.len());
+    let unit: Vec<[f64; 2]> = (0..RING_SEGMENTS)
+        .map(|k| {
+            let (s, c) =
+                ryu_math::sin_cos(2.0 * std::f64::consts::PI * k as f64 / RING_SEGMENTS as f64);
+            [c, s]
+        })
+        .collect();
+    for severity in ["warning", "error"] {
+        let start = f.vertices.len();
+        for x in b
+            .findings
+            .iter()
+            .filter(|x| !x.waived && x.severity == severity)
+        {
+            let Some(p) = x.at else { continue };
+            let o = at(p);
+            let (r0, r1) = (RING_MM - LINE_MM / 2.0, RING_MM + LINE_MM / 2.0);
+            let on = |u: [f64; 2], r: f64| [o[0] + u[0] * r, o[1] + u[1] * r];
+            for k in 0..RING_SEGMENTS {
+                let (u, w) = (unit[k], unit[(k + 1) % RING_SEGMENTS]);
+                quad(
+                    &mut f.vertices,
+                    [on(u, r0), on(u, r1), on(w, r1), on(w, r0)],
+                );
+                if severity == "error" {
+                    let c = [o[0] as f32, o[1] as f32];
+                    let (p, q) = (on(u, r0), on(w, r0));
+                    f.vertices
+                        .extend([c, [p[0] as f32, p[1] as f32], [q[0] as f32, q[1] as f32]]);
+                }
+            }
+        }
+        f.owners.insert(severity.into(), start..f.vertices.len());
+    }
+    f
+}
+
+/// The order picking prefers kinds in: a pad over the via, track or part
+/// around it, and so on to the outline; a kind not listed ranks last.
+const PICK_RANKS: [&str; 9] = [
+    "pad", "via", "track", "part", "pour", "drawing", "keepout", "hole", "outline",
+];
+
+fn pick_rank(kind: &str) -> usize {
+    PICK_RANKS
+        .iter()
+        .position(|k| *k == kind)
+        .unwrap_or(PICK_RANKS.len())
+}
+
+/// Whether `p` is inside a polygon's rings under the even-odd rule: a
+/// ray to +x crossing an odd number of edges. Exact: the crossing test is
+/// in `i128`.
+fn contains(rings: &[Ring], p: [i64; 2]) -> bool {
+    let mut odd = false;
+    for ring in rings {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            if (a[1] > p[1]) == (b[1] > p[1]) {
+                continue;
+            }
+            // Where the edge meets y = p.y, is it right of p? The sign of
+            // (b - a) × (p - a), turned by the edge's direction in y.
+            let cross = i128::from(b[0] - a[0]) * i128::from(p[1] - a[1])
+                - i128::from(p[0] - a[0]) * i128::from(b[1] - a[1]);
+            if (cross > 0) == (b[1] > a[1]) {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
+/// The squared distance from `p` to the segment `a`–`b`, in nm²: exact
+/// integers but for the one division of a point off the segment's ends.
+fn segment_distance2(p: [i64; 2], a: [i64; 2], b: [i64; 2]) -> f64 {
+    let d = [i128::from(b[0] - a[0]), i128::from(b[1] - a[1])];
+    let ap = [i128::from(p[0] - a[0]), i128::from(p[1] - a[1])];
+    let bp = [i128::from(p[0] - b[0]), i128::from(p[1] - b[1])];
+    let l2 = d[0] * d[0] + d[1] * d[1];
+    let t = ap[0] * d[0] + ap[1] * d[1];
+    if l2 == 0 || t <= 0 {
+        (ap[0] * ap[0] + ap[1] * ap[1]) as f64
+    } else if t >= l2 {
+        (bp[0] * bp[0] + bp[1] * bp[1]) as f64
+    } else {
+        let cross = d[0] * ap[1] - d[1] * ap[0];
+        let c = cross as f64;
+        c * c / l2 as f64
+    }
+}
+
+/// The squared distance from `p` to a polygon: 0 inside it, else to its
+/// nearest edge.
+fn polygon_distance2(rings: &[Ring], p: [i64; 2]) -> f64 {
+    if contains(rings, p) {
+        return 0.0;
+    }
+    let mut best = f64::INFINITY;
+    for ring in rings {
+        for i in 0..ring.len() {
+            best = best.min(segment_distance2(p, ring[i], ring[(i + 1) % ring.len()]));
+        }
+    }
+    best
+}
+
+/// The frontmost owner at `p` (nm) on the `visible` layers, within
+/// `reach` nm: by kind (a pad first, then a via, track, part, pour,
+/// drawing, keepout, hole and the outline), then the owner `p` is inside
+/// or whose edge is nearest, then by reference. Only the owner's polygons
+/// on a visible layer count.
+pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Option<String> {
+    let reach2 = (i128::from(reach) * i128::from(reach)) as f64;
+    let near = |b: [i64; 4]| {
+        p[0] >= b[0].saturating_sub(reach)
+            && p[0] <= b[2].saturating_add(reach)
+            && p[1] >= b[1].saturating_sub(reach)
+            && p[1] <= b[3].saturating_add(reach)
+    };
+    // An owner's box, when it has one, rules it out cheaply; the rest
+    // are measured by rank, and a rank that has an owner in reach ends
+    // the search (a pour's thousands of rings are measured only when
+    // nothing ranked before it is in reach).
+    let mut near_owners: Vec<(usize, &Owner)> = board
+        .owners
+        .values()
+        .filter(|o| o.bbox == [0; 4] || near(o.bbox))
+        .map(|o| (pick_rank(&o.kind), o))
+        .collect();
+    near_owners.sort_by_key(|(rank, _)| *rank);
+    let mut best: Option<(usize, f64, &str)> = None;
+    for (rank, o) in near_owners {
+        if best.is_some_and(|(r, _, _)| r < rank) {
+            break;
+        }
+        let mut d = f64::INFINITY;
+        for (layer, polys) in o.layers.iter() {
+            if !visible.iter().any(|v| v == layer) {
+                continue;
+            }
+            // A polygon whose outer ring's box is out of reach is.
+            for poly in polys
+                .iter()
+                .filter(|poly| poly.first().is_some_and(|r| near(ring_box(r))))
+            {
+                d = d.min(polygon_distance2(poly, p));
+            }
+        }
+        if d > reach2 {
+            continue;
+        }
+        let key = (rank, d, o.reference.as_str());
+        if best.is_none_or(|b| {
+            (key.0, key.1) < (b.0, b.1) || ((key.0, key.1) == (b.0, b.1) && key.2 < b.2)
+        }) {
+            best = Some(key);
+        }
+    }
+    best.map(|(_, _, r)| r.to_string())
+}
+
+/// A ring's box, `[x0, y0, x1, y1]`.
+fn ring_box(r: &Ring) -> [i64; 4] {
+    r.iter()
+        .fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, q| {
+            [
+                b[0].min(q[0]),
+                b[1].min(q[1]),
+                b[2].max(q[0]),
+                b[3].max(q[1]),
+            ]
+        })
+}
+
+/// What Alt picks instead of `reference`: a pad's net, as
+/// `<board>:net:<name>` (the name `board show --pads` gives, on the
+/// pad's board, as `selection.set` takes it); anything else is itself.
+pub fn alt_pick(board: &Board, reference: String) -> String {
+    match board.owners.get(&reference) {
+        Some(o) if o.kind == "pad" => match (&o.net, reference.split_once(':')) {
+            (Some(n), Some((b, _))) => format!("{b}:net:{n}"),
+            _ => reference,
+        },
+        _ => reference,
+    }
+}
+
+/// The net a board reference names when it is `<board>:net:<name>`.
+pub fn net_of(reference: &str) -> Option<&str> {
+    reference.split_once(':')?.1.strip_prefix("net:")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture(name: &str) -> Value {
+        assert_eq!(name, "full");
+        let square = json!([[[0, 0], [1000, 0], [1000, 1000], [0, 1000]]]);
+        json!({
+            "schema": 1, "board": "board/b", "id": "b", "name": "b", "revision": "r1",
+            "background": [16, 20, 24], "copper": ["copper.top", "copper.bottom"],
+            "bbox": [0, 0, 5000, 5000],
+            "layers": [
+                {"name": "copper.top", "side": "top", "colour": [200, 120, 40], "alpha": 200},
+                {"name": "drill", "side": "both", "colour": [16, 20, 24], "alpha": 255, "cut": true}
+            ],
+            "owners": [
+                {"ref": "b:R1", "kind": "part", "net": null, "bbox": [0, 0, 1000, 1000],
+                 "hash": "h1", "layers": {"silk.top": [square]}},
+                {"ref": "b:track/t2", "kind": "track", "net": "gnd", "bbox": [0, 0, 1000, 1000],
+                 "hash": "h2", "layers": {"copper.top": [square]}},
+                {"ref": "b:via/v1", "kind": "via", "net": "gnd", "bbox": [4000, 4000, 5000, 5000],
+                 "hash": "h3", "layers": {"copper.top": [[[[4000, 4000], [5000, 4000], [5000, 5000]],
+                                                        [[4400, 4400], [4600, 4400], [4600, 4600]]]],
+                                         "drill": [square]}}
+            ],
+            "ratsnest": [{"net": "gnd", "a": "b:R1.1", "a_at": [1, 2], "b": "b:via/v1", "b_at": [3, 4],
+                          "distance_nm": 3}],
+            "findings": [{"id": "f1", "code": "board_clearance", "severity": "error",
+                          "refs": ["b:track/t2", "b:via/v1"], "message": "too close",
+                          "at": [500, 600], "waived": false}],
+            "unplaced": ["b:C1"], "errors": 1, "warnings": 0
+        })
+    }
+
+    #[test]
+    fn a_whole_answer_is_read() {
+        let b = Board::from_json(&fixture("full")).unwrap();
+        assert_eq!(b.revision, "r1");
+        assert_eq!(b.background, [16, 20, 24]);
+        assert_eq!(b.bbox, [0, 0, 5000, 5000]);
+        assert_eq!(b.layers.len(), 2);
+        assert!(b.layers[1].cut && !b.layers[0].cut);
+        assert_eq!(b.layers[0].alpha, 200);
+        let via = &b.owners["b:via/v1"];
+        assert_eq!(via.kind, "via");
+        assert_eq!(via.net.as_deref(), Some("gnd"));
+        assert_eq!(via.layers["copper.top"][0].len(), 2, "outer and one hole");
+        assert_eq!(b.owners["b:R1"].net, None);
+        assert_eq!(b.ratsnest[0].a, [1, 2]);
+        assert_eq!(b.ratsnest[0].b, [3, 4]);
+        assert_eq!(b.findings[0].at, Some([500, 600]));
+        assert_eq!(b.unplaced, ["b:C1"]);
+        assert_eq!(b.have(), ["h1", "h2", "h3"]);
+    }
+
+    #[test]
+    fn a_lean_answer_keeps_the_owners_the_window_has() {
+        let full = Board::from_json(&fixture("full")).unwrap();
+        assert_eq!(full.owners.len(), 3);
+        let lean = json!({
+            "id": "b", "name": "b", "revision": "r2", "background": [16,20,24], "copper": ["copper.top","copper.bottom"],
+            "bbox": [0,0,10,10], "layers": [], "ratsnest": [], "findings": [], "unplaced": [], "errors": 0, "warnings": 0,
+            "owners": [{"ref": "b:R1", "hash": "h1"}, {"ref": "b:track/t2", "kind": "track", "net": "gnd",
+                        "bbox": [0,0,1,1], "hash": "h9", "layers": {"copper.top": [[[[0,0],[1,0],[1,1]]]]}}]
+        });
+        let next = full.merged(&lean).unwrap();
+        assert_eq!(next.owners.len(), 2, "b:via/v1 dropped");
+        assert_eq!(next.owners["b:R1"], full.owners["b:R1"]);
+        assert_eq!(next.owners["b:track/t2"].hash, "h9");
+        assert!(
+            full.merged(&json!({"owners": [{"ref": "b:R1", "hash": "other"}]}))
+                .is_err(),
+            "a hash the window doesn't hold is a fault: ask again whole"
+        );
+    }
+
+    /// [`fixture`]'s answer as `planes: binary` would give it: each
+    /// owner's layers named, their polygons in `bytes` (ryueda's encoder).
+    fn binary(v: &Value) -> (Value, Vec<u8>) {
+        let mut v = v.clone();
+        let mut bytes = Vec::new();
+        for o in v["owners"].as_array_mut().unwrap() {
+            let Some(layers) = o.get("layers").and_then(Value::as_object).cloned() else {
+                continue;
+            };
+            for polys in layers.values() {
+                let polys: Vec<Vec<Ring>> = serde_json::from_value(polys.clone()).unwrap();
+                ryueda::board::scene::encode_polygons(&mut bytes, &polys);
+            }
+            o["layers"] = json!(layers.keys().collect::<Vec<_>>());
+        }
+        v["binary"] = json!({"encoding": PLANES, "length": bytes.len()});
+        (v, bytes)
+    }
+
+    #[test]
+    fn binary_planes_read_as_the_json_ones() {
+        let whole = fixture("full");
+        let (head, bytes) = binary(&whole);
+        let b = Board::default().merged_with(&head, Some(&bytes)).unwrap();
+        assert_eq!(b, Board::from_json(&whole).unwrap());
+        assert!(Board::from_json(&head).is_err(), "no bytes");
+        assert!(
+            Board::default()
+                .merged_with(&head, Some(&bytes[..bytes.len() - 1]))
+                .is_err(),
+            "the planes end early"
+        );
+        let mut more = bytes.clone();
+        more.push(0);
+        assert!(
+            Board::default().merged_with(&head, Some(&more)).is_err(),
+            "bytes left over"
+        );
+    }
+
+    #[test]
+    fn planes_bytes_by_hand() {
+        // One owner, two layers: a triangle (1,-1), (65,-1), (0,0) on a,
+        // nothing on b.
+        let head = json!({"owners": [{"ref": "r", "hash": "h", "layers": ["a", "b"]}],
+                          "binary": {"encoding": PLANES, "length": 12}});
+        let bytes = [1, 1, 3, 2, 1, 128, 1, 0, 129, 1, 2, 0];
+        let b = Board::default().merged_with(&head, Some(&bytes)).unwrap();
+        let o = &b.owners["r"];
+        assert_eq!(o.layers["a"], vec![vec![vec![[1, -1], [65, -1], [0, 0]]]]);
+        assert!(o.layers["b"].is_empty());
+        // A count past the end is refused before anything is allocated.
+        let huge = [0xff, 0xff, 0xff, 0xff, 0x0f];
+        let one = json!({"owners": [{"ref": "r", "hash": "h", "layers": ["a"]}],
+                         "binary": {"encoding": PLANES, "length": 5}});
+        assert!(Board::default().merged_with(&one, Some(&huge)).is_err());
+        let other = json!({"owners": [], "binary": {"encoding": "x.1", "length": 0}});
+        assert!(Board::default().merged_with(&other, Some(&[])).is_err());
+    }
+
+    #[test]
+    fn an_answer_since_the_token_changes_only_what_it_names() {
+        let mut v = fixture("full");
+        v["token"] = json!("t1");
+        let held = Board::from_json(&v).unwrap();
+        assert_eq!(held.token.as_deref(), Some("t1"));
+        let delta = json!({
+            "id": "b", "name": "b", "revision": "r2", "token": "t2", "since": "t1",
+            "background": [16,20,24], "copper": ["copper.top","copper.bottom"], "bbox": [0,0,10,10],
+            "layers": [], "ratsnest": [], "findings": [], "unplaced": [],
+            "owners": [{"ref": "b:track/t2", "kind": "track", "net": "gnd", "bbox": [0,0,1,1], "hash": "h9",
+                        "layers": {"copper.top": [[[[0,0],[1,0],[1,1]]]]}},
+                       {"ref": "b:track/t3", "kind": "track", "net": "gnd", "bbox": [0,0,1,1], "hash": "h8",
+                        "layers": {"copper.top": [[[[0,0],[2,0],[2,2]]]]}}],
+            "removed": ["b:via/v1"]
+        });
+        let (head, bytes) = binary(&delta);
+        for next in [
+            held.merged(&delta).unwrap(),
+            held.merged_with(&head, Some(&bytes)).unwrap(),
+        ] {
+            assert_eq!(next.token.as_deref(), Some("t2"));
+            assert_eq!(next.revision, "r2");
+            assert_eq!(
+                next.owners.keys().collect::<Vec<_>>(),
+                ["b:R1", "b:track/t2", "b:track/t3"]
+            );
+            assert_eq!(next.owners["b:R1"], held.owners["b:R1"], "unchanged, kept");
+            assert_eq!(next.owners["b:track/t2"].hash, "h9");
+            assert_eq!(next.bbox, [0, 0, 10, 10], "overlays whole");
+        }
+        // A delta since another token, or without removed, is refused.
+        let mut other = delta.clone();
+        other["since"] = json!("t0");
+        assert!(held.merged(&other).is_err());
+        let mut bare = delta.clone();
+        bare.as_object_mut().unwrap().remove("removed");
+        assert!(held.merged(&bare).is_err());
+        // A whole answer replaces what is held.
+        let mut whole = fixture("full");
+        whole["whole"] = json!(true);
+        whole["token"] = json!("t3");
+        whole["owners"].as_array_mut().unwrap().truncate(1);
+        let w = held.merged(&whole).unwrap();
+        assert_eq!(w.owners.keys().collect::<Vec<_>>(), ["b:R1"]);
+        assert_eq!(w.token.as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn an_answer_without_ref_or_hash_is_refused() {
+        assert!(Board::from_json(&json!({"owners": [{"hash": "h"}]})).is_err());
+        assert!(Board::from_json(&json!({"owners": [{"ref": "b:R1", "layers": {}}]})).is_err());
+        assert!(Board::from_json(&json!({})).is_err());
+        let empty = Board::from_json(&json!({"owners": [], "bbox": null})).unwrap();
+        assert_eq!(empty.bbox, [0, 0, 0, 0]);
+    }
+
+    fn owner(reference: &str, layer: &str, polys: Vec<Vec<Ring>>) -> Owner {
+        Owner {
+            reference: reference.into(),
+            kind: "zone".into(),
+            net: None,
+            bbox: [0; 4],
+            hash: "h".into(),
+            layers: Arc::new([(layer.to_string(), polys)].into()),
+        }
+    }
+
+    /// A 10 mm square with a 4 mm hole in its middle, the same on
+    /// `copper.top` (orange) and `copper.bottom` (blue), on `board
+    /// render`'s background: the GPU pass's fixture.
+    pub(crate) fn square_with_hole_on_two_layers() -> Board {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        let mut hole = sq(4_000_000, 6_000_000);
+        hole.reverse();
+        let ring = vec![vec![sq(0, 10_000_000), hole]];
+        let o = Owner {
+            reference: "b:pour/p".into(),
+            kind: "pour".into(),
+            net: Some("gnd".into()),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            hash: "h".into(),
+            layers: Arc::new(
+                [
+                    ("copper.top".to_string(), ring.clone()),
+                    ("copper.bottom".to_string(), ring),
+                ]
+                .into(),
+            ),
+        };
+        let layer = |name: &str, side: &str, colour, alpha| Layer {
+            name: name.into(),
+            side: side.into(),
+            colour,
+            alpha,
+            cut: false,
+        };
+        Board {
+            id: "b".into(),
+            name: "b".into(),
+            revision: "r1".into(),
+            background: [16, 20, 24],
+            copper: vec!["copper.top".into(), "copper.bottom".into()],
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            layers: vec![
+                layer("copper.top", "top", [200, 130, 50], 230),
+                layer("copper.bottom", "bottom", [70, 130, 210], 230),
+            ],
+            owners: [(o.reference.clone(), o)].into(),
+            ..Default::default()
+        }
+    }
+
+    /// Strictly inside a triangle of either winding.
+    fn inside_tri(t: [[f32; 2]; 3], p: [f32; 2]) -> bool {
+        let side = |a: [f32; 2], b: [f32; 2]| {
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        };
+        let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+        s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)
+    }
+
+    #[test]
+    fn a_square_with_a_hole_fans_to_a_winding_of_one_inside_only() {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        // The hole given counter-clockwise, as the outer ring: the cut
+        // orients it.
+        let o = owner(
+            "b:pour/p",
+            "copper.top",
+            vec![vec![sq(0, 10_000_000), sq(4_000_000, 6_000_000)]],
+        );
+        let board = Board {
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            owners: [(o.reference.clone(), o)].into(),
+            ..Default::default()
+        };
+        let cut = Cut::of(&board);
+        let tris = cut.layer("copper.top").unwrap();
+        let winds = |x: f32, y: f32| winding(tris, [x, y]);
+        // Off the rays from the anchors, (-5, -5) and the hole's (-1, -1),
+        // through their rings' points, which are the fans' own edges.
+        for (x, y) in [(-3.0, -1.0), (-1.0, -3.0), (4.0, 2.5), (2.5, 4.5)] {
+            assert_eq!(winds(x, y), 1, "inside the ring at ({x}, {y})");
+        }
+        for (x, y) in [(0.5, -0.3), (-0.5, 0.7), (0.9, 0.2), (-0.4, -0.7)] {
+            assert_eq!(winds(x, y), 0, "inside the hole at ({x}, {y})");
+        }
+        for (x, y) in [(9.0, 8.0), (-6.0, 0.5), (5.5, -2.0)] {
+            assert_eq!(winds(x, y), 0, "outside at ({x}, {y})");
+        }
+        assert_eq!(cut.range("copper.top", "b:pour/p"), Some(0..tris.len()));
+    }
+
+    /// The signed count of `fans`' triangles over `p`: counter-clockwise
+    /// ones +1, clockwise ones -1 (the stencil's Increment and Decrement).
+    fn winding(fans: &Fans, p: [f32; 2]) -> i32 {
+        fans.triangles()
+            .filter(|t| inside_tri(*t, p))
+            .map(|t| {
+                let c = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                    - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]);
+                if c > 0.0 { 1 } else { -1 }
+            })
+            .sum()
+    }
+
+    #[test]
+    fn overlapping_owners_on_one_layer_wind_as_their_union() {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        // A pad (0 to 4 mm), and a track (2 to 6 mm) over it given
+        // clockwise; and one part's two crossing strokes.
+        let mut track = sq(2_000_000, 6_000_000);
+        track.reverse();
+        let pad = owner("b:R1/1", "copper.top", vec![vec![sq(0, 4_000_000)]]);
+        let t = owner("b:track/t", "copper.top", vec![vec![track]]);
+        let board = Board {
+            bbox: [0, 0, 6_000_000, 6_000_000],
+            owners: [(pad.reference.clone(), pad), (t.reference.clone(), t)].into(),
+            ..Default::default()
+        };
+        let cut = Cut::of(&board);
+        let tris = cut.layer("copper.top").unwrap();
+        // The centre is (3, 3): mm from it.
+        let w = |x: f32, y: f32| winding(tris, [x - 3.0, y - 3.0]);
+        assert_eq!(w(1.1, 0.9), 1, "the pad alone");
+        assert_eq!(w(5.1, 4.9), 1, "the track alone");
+        assert_eq!(w(3.1, 2.9), 2, "both: nonzero, painted");
+        assert_eq!(w(0.9, 5.1), 0, "neither");
+    }
+
+    #[test]
+    fn a_cut_updated_from_the_last_equals_a_new_one() {
+        let sq = |a: i64, b: i64| vec![[a, a], [b, a], [b, b], [a, b]];
+        let mut kept = owner("b:pour/p", "copper.top", vec![vec![sq(0, 10_000_000)]]);
+        kept.hash = "p".into();
+        let mut moved = owner(
+            "b:track/t",
+            "copper.top",
+            vec![vec![sq(1_000_000, 2_000_000)]],
+        );
+        moved.hash = "t1".into();
+        let mut gone = owner(
+            "b:via/v",
+            "copper.bottom",
+            vec![vec![sq(3_000_000, 4_000_000)]],
+        );
+        gone.hash = "v".into();
+        let mut silk = owner("b:R9", "silk.top", vec![vec![sq(8_000_000, 9_000_000)]]);
+        silk.hash = "s".into();
+        let mut silk2 = owner("b:R8", "silk.top", vec![vec![sq(7_000_000, 9_000_000)]]);
+        silk2.hash = "s2".into();
+        let before = Board {
+            revision: "r1".into(),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            owners: [&kept, &moved, &gone, &silk, &silk2]
+                .into_iter()
+                .map(|o| (o.reference.clone(), o.clone()))
+                .collect(),
+            ..Default::default()
+        };
+        let cut = Cut::of(&before);
+        let mut after = before.clone();
+        after.revision = "r2".into();
+        after.owners.remove("b:via/v");
+        let mut t = owner(
+            "b:track/t",
+            "copper.top",
+            vec![
+                vec![sq(1_000_000, 3_000_000)],
+                vec![sq(5_000_000, 6_000_000)],
+            ],
+        );
+        t.hash = "t2".into();
+        after.owners.insert(t.reference.clone(), t);
+        let mut added = owner("b:R1/1", "copper.top", vec![vec![sq(7_000_000, 8_000_000)]]);
+        added.hash = "r".into();
+        after.owners.insert(added.reference.clone(), added);
+        // The pour's polygons changed under the same hash: kept, so the
+        // copy (and not a new fan) is what the updated cut holds.
+        let mut stale = after.clone();
+        stale.owners.get_mut("b:pour/p").unwrap().layers =
+            Arc::new([("copper.top".to_string(), vec![vec![sq(0, 1)]])].into());
+        let updated = cut.updated(&before, &stale);
+        let fresh = Cut::of(&after);
+        assert_eq!(updated.revision, "r2");
+        assert_eq!(
+            updated.layers.keys().collect::<Vec<_>>(),
+            ["copper.top", "silk.top"]
+        );
+        for (l, f) in &fresh.layers {
+            assert_eq!(updated.layers[l].vertices, f.vertices, "{l}");
+            assert_eq!(updated.layers[l].owners, f.owners, "{l}");
+        }
+        // A layer none of whose owners changed is the held one, shared.
+        assert!(Arc::ptr_eq(
+            &updated.layers["silk.top"],
+            &cut.layers["silk.top"]
+        ));
+        assert!(!Arc::ptr_eq(
+            &updated.layers["copper.top"],
+            &cut.layers["copper.top"]
+        ));
+        // One of its owners gone and none changed, it is cut again.
+        let mut fewer = after.clone();
+        fewer.owners.remove("b:R9");
+        let again = cut.updated(&before, &fewer);
+        assert_eq!(
+            again.layers["silk.top"].vertices,
+            Cut::of(&fewer).layers["silk.top"].vertices
+        );
+        assert_eq!(
+            again.layers["silk.top"].owners,
+            Cut::of(&fewer).layers["silk.top"].owners
+        );
+        // Another revision's cut, or a moved centre, is cut anew.
+        let mut wider = after.clone();
+        wider.bbox = [0, 0, 20_000_000, 10_000_000];
+        assert_eq!(
+            cut.updated(&before, &wider).layers["copper.top"].vertices,
+            Cut::of(&wider).layers["copper.top"].vertices
+        );
+        let mut other = before.clone();
+        other.revision = "r0".into();
+        assert_eq!(
+            cut.updated(&other, &stale).layers["copper.top"].vertices,
+            Cut::of(&stale).layers["copper.top"].vertices
+        );
+    }
+
+    /// Four copper layers, both sides' masks and silks, the drill and
+    /// the outline, in `board render`'s order, as an answer lists them.
+    fn four_layer_fixture() -> Board {
+        let names = [
+            ("copper.top", "top"),
+            ("copper.in1", "both"),
+            ("copper.in2", "both"),
+            ("copper.bottom", "bottom"),
+            ("mask.top", "top"),
+            ("mask.bottom", "bottom"),
+            ("silk.top", "top"),
+            ("silk.bottom", "bottom"),
+            ("drill", "both"),
+            ("outline", "both"),
+        ];
+        Board {
+            copper: names[..4].iter().map(|n| n.0.to_string()).collect(),
+            layers: names
+                .iter()
+                .map(|(name, side)| Layer {
+                    name: (*name).into(),
+                    side: (*side).into(),
+                    colour: [1, 2, 3],
+                    alpha: 255,
+                    cut: *name == "drill",
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_side_preset_shows_that_sides_layers_and_the_near_side_draws_last() {
+        let b = four_layer_fixture();
+        let names = |l: &Layers, s| {
+            l.visible(&b, s)
+                .iter()
+                .map(|x| x.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut side = Layers::preset(Preset::Side);
+        assert_eq!(
+            names(&side, Side::Top),
+            ["copper.top", "mask.top", "silk.top", "drill", "outline"]
+        );
+        assert_eq!(
+            names(&side, Side::Bottom),
+            [
+                "copper.bottom",
+                "mask.bottom",
+                "silk.bottom",
+                "drill",
+                "outline"
+            ]
+        );
+        let copper = Layers::preset(Preset::Copper);
+        assert_eq!(
+            names(&copper, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.in1",
+                "copper.top",
+                "drill",
+                "outline"
+            ]
+        );
+        assert_eq!(
+            names(&copper, Side::Bottom),
+            [
+                "copper.top",
+                "copper.in1",
+                "copper.in2",
+                "copper.bottom",
+                "drill",
+                "outline"
+            ]
+        );
+        side.hide("drill");
+        assert!(!names(&side, Side::Top).contains(&"drill".to_string()));
+    }
+
+    #[test]
+    fn all_keeps_render_order_by_kind_far_side_first_and_a_layer_can_come_back() {
+        let b = four_layer_fixture();
+        let names = |l: &Layers, s| {
+            l.visible(&b, s)
+                .iter()
+                .map(|x| x.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let all = Layers::default();
+        assert_eq!(all.preset, Preset::All);
+        assert_eq!(
+            names(&all, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.in1",
+                "copper.top",
+                "mask.bottom",
+                "mask.top",
+                "silk.bottom",
+                "silk.top",
+                "drill",
+                "outline"
+            ]
+        );
+        let mut side = Layers::preset(Preset::Side);
+        let top = b.layers.iter().find(|l| l.name == "mask.top").unwrap();
+        let bottom = b.layers.iter().find(|l| l.name == "silk.bottom").unwrap();
+        assert!(side.shows(top, Side::Top));
+        side.set("mask.top", false);
+        assert!(!side.shows(top, Side::Top));
+        side.set("mask.top", true);
+        side.set("silk.bottom", true);
+        assert!(side.shows(top, Side::Top) && side.shows(bottom, Side::Top));
+        assert_eq!(
+            names(&side, Side::Top),
+            [
+                "copper.top",
+                "mask.top",
+                "silk.bottom",
+                "silk.top",
+                "drill",
+                "outline"
+            ]
+        );
+        // A preset starts afresh.
+        side.choose(Preset::Side);
+        assert!(!side.shows(bottom, Side::Top));
+    }
+
+    /// A 10 mm pour on `copper.top` with a 2 mm hole round (5, 5) mm, and
+    /// a 1 mm pad of R1 at (2, 2) mm on it; `silk.top` is a layer too.
+    pub(crate) fn pad_in_pour_fixture() -> Board {
+        let sq = |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let mut hole = sq(4_000_000, 4_000_000, 6_000_000, 6_000_000);
+        hole.reverse();
+        let pour = Owner {
+            reference: "b:pour/p".into(),
+            kind: "pour".into(),
+            net: Some("gnd".into()),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            hash: "h1".into(),
+            layers: Arc::new(
+                [(
+                    "copper.top".to_string(),
+                    vec![vec![sq(0, 0, 10_000_000, 10_000_000), hole]],
+                )]
+                .into(),
+            ),
+        };
+        let pad = Owner {
+            reference: "b:R1/1".into(),
+            kind: "pad".into(),
+            net: Some("gnd".into()),
+            bbox: [1_500_000, 1_500_000, 2_500_000, 2_500_000],
+            hash: "h2".into(),
+            layers: Arc::new(
+                [(
+                    "copper.top".to_string(),
+                    vec![vec![sq(1_500_000, 1_500_000, 2_500_000, 2_500_000)]],
+                )]
+                .into(),
+            ),
+        };
+        let layer = |name: &str| Layer {
+            name: name.into(),
+            side: "top".into(),
+            colour: [1, 2, 3],
+            alpha: 255,
+            cut: false,
+        };
+        Board {
+            id: "b".into(),
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            layers: vec![layer("copper.top"), layer("silk.top")],
+            owners: [(pour.reference.clone(), pour), (pad.reference.clone(), pad)].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_pad_is_picked_over_the_pour_around_it_and_a_hole_misses_the_pour() {
+        let b = pad_in_pour_fixture();
+        let all = b.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            pick(&b, &all, [2_000_000, 2_000_000], 10_000).as_deref(),
+            Some("b:R1/1")
+        );
+        assert_eq!(
+            pick(&b, &all, [8_000_000, 8_000_000], 10_000).as_deref(),
+            Some("b:pour/p")
+        );
+        assert_eq!(
+            pick(&b, &all, [5_000_000, 5_000_000], 10_000),
+            None,
+            "inside the pour's hole"
+        );
+        let only_silk = vec!["silk.top".to_string()];
+        assert_eq!(
+            pick(&b, &only_silk, [2_000_000, 2_000_000], 10_000),
+            None,
+            "a hidden layer isn't picked"
+        );
+    }
+
+    #[test]
+    fn near_an_edge_within_reach_picks_and_alt_on_a_pad_gives_its_net() {
+        let b = pad_in_pour_fixture();
+        let all = b.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        // 5 µm inside the hole, off its edge: the pour within 10 µm.
+        assert_eq!(
+            pick(&b, &all, [4_005_000, 5_000_000], 10_000).as_deref(),
+            Some("b:pour/p")
+        );
+        assert_eq!(pick(&b, &all, [4_005_000, 5_000_000], 1_000), None);
+        // Just off the pad but in the pour: the pad, being within reach,
+        // is still frontmost.
+        assert_eq!(
+            pick(&b, &all, [2_505_000, 2_000_000], 10_000).as_deref(),
+            Some("b:R1/1")
+        );
+        // Off the board's corner, diagonally: 3 and 4 µm off, 5 µm away.
+        assert_eq!(
+            pick(&b, &all, [-3_000, -4_000], 5_000).as_deref(),
+            Some("b:pour/p")
+        );
+        assert_eq!(pick(&b, &all, [-3_000, -4_000], 4_999), None);
+        assert_eq!(alt_pick(&b, "b:R1/1".into()), "b:net:gnd");
+        assert_eq!(alt_pick(&b, "b:pour/p".into()), "b:pour/p");
+    }
+
+    #[test]
+    fn overlays_are_ratsnest_quads_and_finding_rings_an_error_filled() {
+        let mut b = pad_in_pour_fixture();
+        let link = |a, b| Link {
+            net: "gnd".into(),
+            a,
+            b,
+        };
+        b.ratsnest = vec![
+            link([0, 0], [10_000_000, 0]),
+            link([1, 1], [1, 1]), // nothing to draw
+        ];
+        let finding = |severity: &str, waived| Finding {
+            id: "f".into(),
+            code: "x".into(),
+            severity: severity.into(),
+            message: String::new(),
+            refs: vec![],
+            at: Some([5_000_000, 5_000_000]),
+            waived,
+        };
+        b.findings = vec![
+            finding("warning", false),
+            finding("error", false),
+            finding("error", true),
+        ];
+        let f = overlays(&b);
+        assert_eq!(f.owners["ratsnest"], 0..6, "one quad");
+        assert_eq!(f.owners["warning"], 6..6 + 16 * 6, "a ring of 16 quads");
+        let e = f.owners["error"].clone();
+        assert_eq!(
+            e.len(),
+            16 * 9,
+            "a ring and its centre; the waived one isn't drawn"
+        );
+        // The quad is 0.1 mm wide along y = -5 mm from the centre.
+        let ys: Vec<f32> = f.vertices[0..6].iter().map(|v| v[1]).collect();
+        assert!(ys.iter().all(|y| (y + 5.0).abs() <= 0.05 + 1e-6), "{ys:?}");
+        // Every ring vertex is 0.25 to 0.35 mm from the finding (the board's
+        // centre), or the centre itself.
+        for v in &f.vertices[6..] {
+            let r = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            assert!(r == 0.0 || (0.25 - 1e-5..=0.35 + 1e-5).contains(&r), "{r}");
+        }
+        assert_eq!(Cut::of(&b).overlays.len(), f.len());
+    }
+}

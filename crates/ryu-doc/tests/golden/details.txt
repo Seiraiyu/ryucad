@@ -323,6 +323,10 @@ measure_check_failed exit 1 "Measure check failed"
   range any Its range as written (null without one).
   status str Its status now: fail, failed, measured or outdated.
 
+board_reference_not_found exit 1 "Board reference not found"
+  board str The board's ID.
+  reference str The reference, which nothing on the board answers to.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.

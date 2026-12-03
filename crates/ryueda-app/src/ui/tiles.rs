@@ -2,6 +2,7 @@
 
 use crate::core::lists::Finding;
 use crate::core::window::Window;
+use crate::ui::board_tile;
 use crate::ui::canvas::{self, Kept};
 use eframe::egui;
 use egui_tiles::TileId;
@@ -9,9 +10,10 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 9] = [
+const TILES: [(&str, &str); 10] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
+    ("board", "Board"),
     ("properties", "Properties"),
     ("findings", "Findings"),
     ("instructions", "Instructions"),
@@ -24,7 +26,7 @@ const TILES: [(&str, &str); 9] = [
 fn home(id: &str) -> Home {
     match id {
         "navigator" => Home::Left,
-        "canvas" => Home::Centre,
+        "canvas" | "board" => Home::Centre,
         "properties" | "conflicts" => Home::Right,
         _ => Home::Bottom,
     }
@@ -61,11 +63,12 @@ pub const SPEC: Spec = Spec {
     id: "ryueda tiles",
 };
 
-/// What the tiles need besides the window: the canvas's cut outlines and
-/// the lists' filters.
+/// What the tiles need besides the window: the canvas's cut outlines,
+/// the Board tile's drawing, and the lists' filters.
 #[derive(Default)]
 pub struct Local {
     pub kept: Kept,
+    pub board: board_tile::Kept,
     pub component_filter: String,
     pub net_filter: String,
     /// A layout area's pick in its group's Apply.
@@ -78,6 +81,8 @@ pub struct Behavior<'a> {
     pub now: Instant,
     /// A reference to copy, when Copy reference was chosen on a row.
     pub copy: &'a mut Option<String>,
+    /// The window's wgpu state, which the Board tile draws with.
+    pub gpu: Option<&'a eframe::egui_wgpu::RenderState>,
 }
 
 impl egui_tiles::Behavior<Pane> for Behavior<'_> {
@@ -86,6 +91,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             .inner_margin(4.0)
             .show(ui, |ui| match *pane {
                 "canvas" => canvas::show(ui, self.w, &mut self.local.kept, self.now),
+                "board" => board_tile::show(ui, self.w, self.gpu, &mut self.local.board),
                 "navigator" => navigator(ui, self.w, self.local),
                 "properties" => properties(ui, self.w, self.copy),
                 "findings" => findings(ui, self.w),
@@ -263,6 +269,21 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
             for d in &designs {
                 let tree = w.nav.tree(d);
                 tree_node(ui, w, &tree);
+                boards(ui, w, d);
+            }
+            // Boards of a design the list doesn't name (one that doesn't
+            // read).
+            let others: Vec<String> = w
+                .nav
+                .boards
+                .iter()
+                .map(|(_, _, d)| d.clone())
+                .filter(|d| !designs.contains(d))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            for d in &others {
+                boards(ui, w, d);
             }
             ui.separator();
             ui.add(
@@ -280,23 +301,96 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
                     egui::RichText::new(format!("The design doesn't flatten: {why}")).weak(),
                 ));
             }
-            for row in w.nav.components(&design, &local.component_filter) {
+            let mut go = None;
+            let components = w.nav.components(&design, &local.component_filter);
+            rows(ui, "components", &components, |ui, row| {
                 let text = format!("{}  {}  {}", row.refdes, row.value, row.mpn);
                 let on = w.selection.contains(&row.reference);
-                if ui.selectable_label(on, text).clicked() {
-                    w.go_to(&row.reference);
+                let r = ui.selectable_label(on, text);
+                if r.clicked() {
+                    go = Some(row.reference.clone());
                 }
-            }
+                r
+            });
             ui.separator();
             ui.add(egui::TextEdit::singleline(&mut local.net_filter).hint_text("Nets"));
             let block = w.shown.block.clone().unwrap_or_default();
-            for row in w.nav.nets(&block, &local.net_filter) {
+            let nets = w.nav.nets(&block, &local.net_filter);
+            rows(ui, "nets", &nets, |ui, row| {
                 let on = w.selection.contains(&row.reference);
-                if ui.selectable_label(on, &row.name).clicked() {
-                    w.go_to(&row.reference);
+                let r = ui.selectable_label(on, &row.name);
+                if r.clicked() {
+                    go = Some(row.reference.clone());
                 }
+                r
+            });
+            if let Some(r) = go {
+                w.go_to(&r);
             }
         });
+}
+
+/// One-line rows of a scroll area, laid out only where they show: the
+/// others take the height the last laid-out row took (kept in the
+/// context's memory; all are laid out until one has been), so the scroll
+/// is as long as before. A design's thousands of components laid out
+/// every frame cost the scale board's frame 6 ms (ryueda 14.A's bar).
+fn rows<T>(
+    ui: &mut egui::Ui,
+    salt: &str,
+    items: &[T],
+    mut row: impl FnMut(&mut egui::Ui, &T) -> egui::Response,
+) {
+    let id = ui.make_persistent_id(("rows", salt));
+    let known: Option<f32> = ui.data(|d| d.get_temp(id));
+    let gap = ui.spacing().item_spacing.y;
+    let skip = |ui: &mut egui::Ui, n: &mut usize, h: f32| {
+        if *n > 0 {
+            ui.allocate_space(egui::vec2(0.0, *n as f32 * (h + gap) - gap));
+            *n = 0;
+        }
+    };
+    let mut skipped = 0;
+    let mut height = None;
+    for it in items {
+        if let Some(h) = known {
+            let at = ui.cursor().min + egui::vec2(0.0, skipped as f32 * (h + gap));
+            let rect = egui::Rect::from_min_size(at, egui::vec2(ui.available_width().max(1.0), h));
+            if !ui.is_rect_visible(rect) {
+                skipped += 1;
+                continue;
+            }
+            skip(ui, &mut skipped, h);
+        }
+        height = Some(row(ui, it).rect.height());
+    }
+    if let Some(h) = known {
+        skip(ui, &mut skipped, h);
+    }
+    if let Some(h) = height.filter(|h| known != Some(*h)) {
+        ui.data_mut(|d| d.insert_temp(id, h));
+    }
+}
+
+/// The boards of `design`, under it: a click shows one in the Board
+/// tile.
+fn boards(ui: &mut egui::Ui, w: &mut Window, design: &str) {
+    let rows: Vec<(String, String)> = w
+        .nav
+        .boards_of(design)
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        .collect();
+    for (id, name) in rows {
+        let here = w.board.as_ref().is_some_and(|b| b.id == id);
+        ui.indent(("board", &id), |ui| {
+            if ui
+                .selectable_label(here, format!("Board: {name}"))
+                .clicked()
+            {
+                w.show_board(&id);
+            }
+        });
+    }
 }
 
 fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
@@ -530,9 +624,35 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
         }
     });
     let all: Vec<Finding> = w.findings.all();
+    let board = w
+        .board
+        .as_ref()
+        .and_then(|b| b.scene.as_ref())
+        .map(crate::core::lists::board_group);
     egui::ScrollArea::vertical()
         .id_salt("findings")
         .show(ui, |ui| {
+            if let Some((title, rows)) = board {
+                ui.push_id("board", |ui| {
+                    ui.strong(title);
+                    if rows.is_empty() {
+                        ui.weak("No findings");
+                    }
+                    for (i, (head, f)) in rows.iter().enumerate() {
+                        ui.push_id(i, |ui| {
+                            ui.horizontal(|ui| {
+                                let b = ui.add(egui::Button::new("Show").small());
+                                if b.on_hover_text(&f.code).clicked() {
+                                    w.show_board_finding(f);
+                                }
+                                ui.strong(head);
+                                ui.label(&f.message);
+                            });
+                        });
+                    }
+                });
+                ui.separator();
+            }
             for (i, f) in all.iter().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal(|ui| {
@@ -862,6 +982,9 @@ mod tests {
         assert_eq!(SPEC.read(&d.to_value()).root, d);
         assert_eq!(SPEC.centre, "canvas");
         assert_eq!((SPEC.home)("findings"), Home::Bottom);
+        // The Board tile opens beside the sheet when a board is opened.
+        assert_eq!((SPEC.home)("board"), Home::Centre);
+        assert_eq!(SPEC.title("board"), Some("Board"));
     }
 
     #[test]
