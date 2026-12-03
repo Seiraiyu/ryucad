@@ -1900,5 +1900,34 @@ fn a_board_compare_scene_marks_both_ways() {
             &["board", "scene", "main", "--compare", "nope"],
             "rev_not_found",
         );
+        // The render: each marked owner's and ghost's group keyed by its
+        // reference.
+        let r = ok(&[
+            "board",
+            "render",
+            "main",
+            "--compare",
+            "HEAD",
+            "--out",
+            "compare.svg",
+        ]);
+        assert_eq!(r["compare"]["counts"]["moved"], 1, "{r}");
+        let svg = std::fs::read_to_string(board.join("compare.svg")).unwrap();
+        assert!(svg.contains("data-ref=\"main:R1\""), "a ref");
+        assert!(svg.contains(":ghost\" data-ref=\"main:R1\""), "a ghost");
+        assert!(svg.contains("data-layer=\"leader\""), "a leader");
+        fails(
+            &[
+                "board", "render", "main", "--compare", "HEAD", "--rev", "HEAD", "--out", "x.svg",
+            ],
+            "invalid_param",
+        );
+        let n = fails(
+            &[
+                "board", "render", "main", "--compare", "HEAD", "--net", "sda", "--out", "x.svg",
+            ],
+            "invalid_param",
+        );
+        assert_eq!(n["error"]["details"]["param"], "compare");
     }
 }

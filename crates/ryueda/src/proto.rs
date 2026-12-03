@@ -863,6 +863,11 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        /// The working board marked against this Git revision (plan
+        /// 14.B): what changed in the diff colours, gone and old places
+        /// dashed, each owner's group keyed by `data-ref` (SVG).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },

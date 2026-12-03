@@ -1901,6 +1901,10 @@ enum BoardCmd {
         /// Mark each finding's place.
         #[arg(long)]
         findings: bool,
+        /// Draw the working board marked against this Git revision: what
+        /// changed in the diff colours, gone and old places dashed.
+        #[arg(long, value_name = "REV")]
+        compare: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -4991,9 +4995,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             ratsnest,
             findings,
+            compare,
             rev,
         }) => Request::BoardRender {
             rev: rev.rev.clone(),
+            compare: compare.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
             board: board.clone(),

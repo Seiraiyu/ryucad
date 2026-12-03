@@ -455,6 +455,7 @@ fn working(
             format,
             ratsnest,
             findings,
+            compare,
             ..
         } => crate::board::cmd::render(
             session,
@@ -467,6 +468,7 @@ fn working(
                 size,
                 format: &format,
                 marks: crate::board::cmd::Marks { ratsnest, findings },
+                compare: compare.as_deref(),
             },
         ),
         Request::Render {
@@ -683,6 +685,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         | Request::BoardScene {
             compare: Some(_), ..
+        }
+        | Request::BoardRender {
+            compare: Some(_), ..
         } => Err(Error::new(
             Code::InvalidParam,
             "--compare draws the working files against a revision; leave out --rev",
@@ -803,7 +808,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                     size,
                     format: &format,
                     marks: crate::board::cmd::Marks { ratsnest, findings },
+                    compare: None,
                 },
+                None,
             )
         }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
