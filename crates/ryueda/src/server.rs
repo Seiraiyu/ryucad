@@ -2234,11 +2234,20 @@ fn dispatch(
                     "working",
                     &crate::diff::Options {
                         netlist: true,
+                        drc: true,
                         ..crate::diff::Options::default()
                     },
                 )?),
                 None => None,
             };
+            // Each board's DRC change alone (plan 14.B): a project without
+            // boards has no `boards` and answers as before.
+            let diff = diff.map(|mut d| {
+                if let Some(b) = d.get("boards").cloned() {
+                    d["boards"] = crate::board::diff::brief_section(&b);
+                }
+                d
+            });
             let cats = session.catalogues()?;
             // A revision's release findings need its history: `release
             // check` is the command for them; the working files' are here.

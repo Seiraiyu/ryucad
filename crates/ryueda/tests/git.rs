@@ -1680,3 +1680,46 @@ fn a_boards_drc_render_and_scene_read_at_a_revision() {
         }
     }
 }
+
+/// `check --against` lists each board's DRC change, and only that (plan
+/// 14.B): C1 placed since the commit, its `board_unplaced` finding gone.
+#[test]
+fn check_against_lists_each_boards_drc_change() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        ok(&["board", "place", "main", "C1", "--at", "20,10"]);
+        let (_, v) = ryueda(&board, &run, daemon, &["check", "--against", "HEAD"]);
+        let report = if v["ok"] == true {
+            v["result"].clone()
+        } else {
+            v["error"]["details"]["report"].clone()
+        };
+        let b = &report["against"]["boards"][0];
+        assert_eq!(b["board"], "main", "{report}");
+        assert!(
+            b["drc"]["gone"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "board_unplaced"),
+            "{b}"
+        );
+        assert!(b.get("objects").is_none(), "check lists DRC only: {b}");
+        assert!(b.get("counts").is_none(), "{b}");
+    }
+}

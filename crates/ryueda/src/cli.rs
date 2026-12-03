@@ -294,7 +294,8 @@ enum Command {
         #[arg(long)]
         offline: bool,
         /// Also say what changed electrically since this revision
-        /// (diff --netlist from it to the working files).
+        /// (diff --netlist from it to the working files, and each board's
+        /// DRC change).
         #[arg(long, value_name = "REV")]
         against: Option<String>,
         #[command(flatten)]
