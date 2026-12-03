@@ -1193,6 +1193,16 @@ pub fn assemble(
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
+    // The effective outline (ryueda 9.A), before the pours that fill it.
+    let cuts: Vec<(String, Region)> = ps
+        .order
+        .iter()
+        .flat_map(|k| ps.by[k].1.cuts.iter().cloned())
+        .collect();
+    let eff = effective(file, &cuts);
+    out.outline = eff.region;
+    out.edges = eff.edges;
+    notices.extend(eff.notices);
     if !b.pours.is_empty() {
         let pours: Vec<(crate::id::Id, super::pour::Pour)> = b
             .pours
@@ -1200,9 +1210,6 @@ pub fn assemble(
             .filter(|(_, l)| fine(&l.faults))
             .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.clone())))
             .collect();
-        let (region, edges) = outline_of_file(file);
-        out.outline = region;
-        out.edges = edges;
         let rules = super::rules::of(p, b)?;
         let stage = crate::profile::stage("assemble.pours");
         out.pours = super::pour::fill_all(&pours, &out, &rules, &preset, prev_pours);
@@ -1227,9 +1234,6 @@ pub fn assemble(
             *rest = pours;
         }
     }
-    let (region, edges) = outline_of_file(file);
-    out.outline = region;
-    out.edges = edges;
     out.notices = notices;
     Ok(out)
 }
