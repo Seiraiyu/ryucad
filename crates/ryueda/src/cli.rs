@@ -6003,7 +6003,7 @@ pub fn main() -> ExitCode {
         return match std::fs::read(file) {
             Ok(bytes) => {
                 use std::io::Write;
-                let text = ryueda::textconv::textconv(&bytes);
+                let text = ryueda::textconv::textconv_named(&bytes, file.to_str());
                 match std::io::stdout().lock().write_all(&text) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(_) => ExitCode::from(Code::Io.exit_code()),

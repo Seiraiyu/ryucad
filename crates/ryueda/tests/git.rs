@@ -1723,3 +1723,57 @@ fn check_against_lists_each_boards_drc_change() {
         assert!(b.get("counts").is_none(), "{b}");
     }
 }
+
+/// `git diff` reads a board's placement by reference (plan 14.B): the
+/// part's occurrence and place in millimetres, not raw keys.
+#[test]
+fn git_diff_reads_boards_by_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let exe = assert_cmd::cargo::cargo_bin("ryueda");
+    let exe = exe.to_string_lossy().replace('\\', "/");
+    git(
+        &top,
+        &[
+            "config",
+            "diff.ryueda.textconv",
+            &format!("'{exe}' git textconv"),
+        ],
+    );
+    let ok = |args: &[&str]| {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "board"]);
+    ok(&["board", "place", "main", "R1", "--at", "12,10"]);
+    let placements = board.join("boards/main/placements");
+    let file = std::fs::read_dir(&placements)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let stem = file.file_stem().unwrap().to_str().unwrap().to_owned();
+    let occ = stem.replace('.', "/");
+    let out = git_command(&top)
+        .args(["diff", "--no-color", "--", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        diff.contains(&format!("-placed {occ} = top at 10 mm, 10 mm, 0 deg")),
+        "{diff}"
+    );
+    assert!(
+        diff.contains(&format!("+placed {occ} = top at 12 mm, 10 mm, 0 deg")),
+        "{diff}"
+    );
+}
