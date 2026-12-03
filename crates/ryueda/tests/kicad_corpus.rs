@@ -132,6 +132,8 @@ fn the_pinned_kicad_libraries_import_or_are_refused_by_type() {
     let opts = Options {
         paths: sorted(&symbols, "kicad_sym"),
         footprints: vec![footprints.clone()],
+        // KiCad's ${KICAD9_SYMBOL_DIR}/Simulation_SPICE.sp (ryueda 12.A).
+        spice: vec![symbols.clone()],
         ..Options::default()
     };
     let r = import(&mut s, &opts, None).unwrap();
@@ -141,6 +143,45 @@ fn the_pinned_kicad_libraries_import_or_are_refused_by_type() {
     for k in ["symbols", "components"] {
         got.insert(k.to_owned(), sym[k]);
     }
+    // Simulation bindings (ryueda 12.A): each component bound, excluded
+    // or left alone; no Sim.* field kept as a parameter; no binding the
+    // import wrote with an error (a placeholder value, KiCad's `Battery`,
+    // is a warning).
+    let lib = s.project().library("self").unwrap();
+    for l in lib.components.values() {
+        let Ok(c) = &l.item else { continue };
+        assert!(
+            !c.parameters
+                .keys()
+                .any(|k| k.starts_with("Sim.") || k.starts_with("Spice_")),
+            "{:?}",
+            c.parameters
+        );
+        let kind = match &c.sim {
+            None => continue,
+            Some(x) if x.exclude => "sim_exclude",
+            Some(x) if x.model.is_some() => "sim_model",
+            Some(_) => "sim_builtin",
+        };
+        *got.entry(kind.to_owned()).or_default() += 1;
+        let sim_faults: Vec<String> = l
+            .faults
+            .iter()
+            .filter(|f| f.is_error())
+            .map(|f| serde_json::json!(f.error.code).as_str().unwrap().to_owned())
+            .filter(|c| c.starts_with("sim_"))
+            .collect();
+        assert!(sim_faults.is_empty(), "{sim_faults:?}");
+    }
+    let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
+    for n in r["notices"].as_array().unwrap() {
+        if n["code"] == serde_json::json!(Code::ImportSimModelDropped) {
+            *dropped
+                .entry(n["details"]["field"].as_str().unwrap().to_owned())
+                .or_default() += 1;
+        }
+    }
+    println!("Sim.* fields dropped, by field: {dropped:?}");
     for (k, v) in sym
         .iter()
         .filter(|(k, _)| k.starts_with("refused symbol") || k.starts_with("refused libcomp"))
