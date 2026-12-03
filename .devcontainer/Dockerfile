@@ -116,6 +116,20 @@ RUN apt-get update \
     && test -s /tmp/smoke.png \
     && rm -f /tmp/smoke.gbr /tmp/smoke.png
 
+# xmllint (libxml2-utils, MIT), only for ryueda's tests/ipc2581.rs
+# (design 1037): IPC-2581 files `board export --format ipc2581` writes,
+# validated against the consortium's schema, which
+# scripts/fetch-ipc2581.sh fetches pinned and never commits. Verification
+# only, never a product dependency; the image's build checks it on a
+# one-element schema.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libxml2-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && printf '<a/>' > /tmp/a.xml \
+    && printf '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="a"/></xs:schema>' > /tmp/a.xsd \
+    && xmllint --noout --schema /tmp/a.xsd /tmp/a.xml \
+    && rm -f /tmp/a.xml /tmp/a.xsd
+
 RUN useradd -m -s /bin/bash ${USERNAME} \
     && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME}
 
