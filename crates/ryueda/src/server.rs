@@ -405,6 +405,30 @@ fn working(
             have,
             since,
             planes,
+            compare: Some(rev),
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::reply_compare(
+                session,
+                &id,
+                &crate::board::scene::Ask {
+                    layers,
+                    have,
+                    since,
+                    planes,
+                },
+                &rev,
+            )
+        }
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
             ..
         } => {
             let id = crate::board::cmd::find(session.project(), &board)?
@@ -655,6 +679,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             compare: Some(_), ..
         }
         | Request::Scene {
+            compare: Some(_), ..
+        }
+        | Request::BoardScene {
             compare: Some(_), ..
         } => Err(Error::new(
             Code::InvalidParam,

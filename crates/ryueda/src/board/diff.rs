@@ -837,11 +837,14 @@ pub const GAP_NM: i64 = 250_000;
 /// A ghost's or leader's width.
 pub const PEN_NM: i64 = 100_000;
 
+/// One dash: its two ends, in nanometres.
+pub type Dash = ([i64; 2], [i64; 2]);
+
 /// The dashes along `points` (back to the first when `closed`), from the
 /// first point on: [`DASH_NM`] on, [`GAP_NM`] off, each a straight
 /// piece; a dash that turns a corner is cut there and goes on along the
 /// next edge. Ends are rounded to the nanometre.
-pub fn dashes(points: &[[i64; 2]], closed: bool) -> Vec<([i64; 2], [i64; 2])> {
+pub fn dashes(points: &[[i64; 2]], closed: bool) -> Vec<Dash> {
     let n = points.len();
     if n < 2 {
         return Vec::new();
@@ -888,7 +891,7 @@ pub fn dashes(points: &[[i64; 2]], closed: bool) -> Vec<([i64; 2], [i64; 2])> {
 
 /// A ghost's dashes by layer: each ring of each polygon of the revision's
 /// owner `o`.
-pub fn ghost_dashes(o: &super::scene::Owner) -> Vec<(String, Vec<([i64; 2], [i64; 2])>)> {
+pub fn ghost_dashes(o: &super::scene::Owner) -> Vec<(String, Vec<Dash>)> {
     o.layers
         .iter()
         .map(|(l, polys)| {

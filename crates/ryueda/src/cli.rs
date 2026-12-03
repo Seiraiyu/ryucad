@@ -1956,6 +1956,10 @@ enum BoardCmd {
         /// Where binary planes go.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Mark the working board against this Git revision: owners added,
+        /// changed or moved, the revision's ghosts and moved parts' leaders.
+        #[arg(long, value_name = "REV")]
+        compare: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -5222,6 +5226,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             since,
             planes,
             out,
+            compare,
             rev,
         }) => {
             let planes = match planes.as_deref() {
@@ -5246,6 +5251,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 have: have.clone(),
                 since: since.clone(),
                 planes,
+                compare: compare.clone(),
                 rev: rev.rev.clone(),
             }
         }

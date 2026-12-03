@@ -1831,3 +1831,74 @@ fn diff_lists_a_boards_objects_both_ways() {
         assert!(one["boards"][0]["drc"]["appeared"].is_array(), "{one}");
     }
 }
+
+/// `board scene --compare` marks the working board against a revision,
+/// both ways (plan 14.B): R1 moved since the commit is `moved`, with its
+/// old place a ghost and a leader; `--rev` and `working` are refused.
+#[test]
+fn a_board_compare_scene_marks_both_ways() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        ok(&["board", "place", "main", "R1", "--at", "12,10"]);
+        let v = ok(&["board", "scene", "main", "--compare", "HEAD"]);
+        assert_eq!(v["against"]["rev"], "HEAD", "{}", v["against"]);
+        assert_eq!(v["against"]["commit"].as_str().unwrap().len(), 40);
+        assert_eq!(v["marks"]["main:R1"], "moved", "{}", v["marks"]);
+        assert!(
+            v["ghosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["ref"] == "main:R1"),
+            "{}",
+            v["ghosts"]
+        );
+        assert_eq!(
+            v["leaders"],
+            json!([{"ref": "main:R1", "from": [10_000_000, 10_000_000], "to": [12_000_000, 10_000_000]}])
+        );
+        assert_eq!(v["counts"]["moved"], 1);
+        let fails = |args: &[&str], code: &str| {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_ne!(c, 0, "{args:?}: {v}");
+            assert_eq!(v["error"]["code"], code, "{args:?}: {v}");
+            v
+        };
+        let r = fails(
+            &[
+                "board",
+                "scene",
+                "main",
+                "--compare",
+                "HEAD",
+                "--rev",
+                "HEAD",
+            ],
+            "invalid_param",
+        );
+        assert_eq!(r["error"]["details"]["param"], "compare");
+        fails(
+            &["board", "scene", "main", "--compare", "working"],
+            "invalid_param",
+        );
+        fails(
+            &["board", "scene", "main", "--compare", "nope"],
+            "rev_not_found",
+        );
+    }
+}

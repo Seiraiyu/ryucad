@@ -886,6 +886,11 @@ pub enum Request {
         /// `ryueda.board-planes.1` bytes after the answer.
         #[serde(default, skip_serializing_if = "crate::board::scene::Planes::is_json")]
         planes: crate::board::scene::Planes,
+        /// The working board marked against this Git revision (plan
+        /// 14.B): `marks`, the revision's `ghosts`, moved parts' `leaders`,
+        /// `counts`, `against` and the `diff` colours.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
