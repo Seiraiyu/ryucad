@@ -9,7 +9,8 @@ pub mod propose;
 use crate::activity::Files;
 use crate::doc::annotation::check_id;
 pub use crate::doc::annotation::{
-    Annotation, Assumption, AuthorKind, By, Change, Pin, Reply, Resolution, Status, Step,
+    Annotation, Assumption, AuthorKind, By, Change, Evidence, Pin, Reply, Resolution, Status, Step,
+    Verdict,
 };
 use crate::doc::id::Id;
 use crate::error::{Code, Error, Result};
@@ -906,6 +907,8 @@ pub fn close(
         at: now(),
         note,
         applied: false,
+        verdict: None,
+        evidence: None,
     });
     written(session, &a)
 }
@@ -1070,6 +1073,8 @@ pub(crate) mod tests {
             at: "2026-11-05T17:00:00Z".into(),
             note: Some("no".into()),
             applied: false,
+            verdict: None,
+            evidence: None,
         });
         for x in [&a, &b, &c, &closed] {
             put(&mut s, x);

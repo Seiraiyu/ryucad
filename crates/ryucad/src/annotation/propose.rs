@@ -286,6 +286,8 @@ pub fn apply(
                 at: at.clone(),
                 note: None,
                 applied: true,
+                verdict: None,
+                evidence: None,
             });
         }
         super::save(session, &s)?;
