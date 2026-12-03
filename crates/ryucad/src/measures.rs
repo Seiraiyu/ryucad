@@ -337,6 +337,88 @@ pub fn delete(s: &mut Session, id: &str, expect: Option<&str>) -> Result<Value> 
     Ok(json!({"deleted": m.id.as_str()}))
 }
 
+/// Saved measurement `id` as a dimension of view `view` of drawing
+/// `drawing` (design 1087): one of the kinds drawings have, with view-
+/// relative references, a copy rather than a link. `invalid_param` with
+/// `reason` when no kind draws it: `picks` (free or snap points), `part`
+/// (another part's entities), `mode` (max, clearance, along), `projected`
+/// (a direction that is neither of the view's image axes).
+pub fn dimension(
+    s: &mut Session,
+    part: &crate::doc::id::Id,
+    drawing: &crate::doc::id::Id,
+    view: &str,
+    id: &str,
+) -> Result<Value> {
+    let m = one(s, id, None)?;
+    let refuse = |reason: &str, why: String| {
+        Error::new(Code::InvalidParam, why)
+            .with("reason", reason)
+            .with("measure", id)
+    };
+    let picks = m.spec["picks"].as_array().cloned().unwrap_or_default();
+    let prefix = format!("{part}/");
+    let mut refs = Vec::new();
+    for p in &picks {
+        let r = p.as_str().ok_or_else(|| {
+            refuse(
+                "picks",
+                "a dimension needs entities: free and snap points have no dimension".into(),
+            )
+        })?;
+        let local = r.strip_prefix(&prefix).ok_or_else(|| {
+            refuse(
+                "part",
+                format!("{r} isn't an entity of {part}, which the drawing draws"),
+            )
+        })?;
+        refs.push(local.to_owned());
+    }
+    let answer = crate::measure::run(s, &args_of(&m.spec, None)?, None)?;
+    let mode = m.spec["mode"].as_str().unwrap_or("auto");
+    let rule = answer["rule"].as_str().unwrap_or("");
+    let offset = "10 mm";
+    Ok(match (refs.as_slice(), mode, m.quantity()) {
+        ([of], "auto", q) if matches!(rule, "circle" | "cylinder") => {
+            let ty = if q == "radius" { "radius" } else { "diameter" };
+            json!({"type": ty, "view": view, "of": of})
+        }
+        ([a, b], _, "angle" | "supplement") => {
+            json!({"type": "angular", "view": view, "a": a, "b": b})
+        }
+        ([a, b], "auto" | "min" | "centre" | "min_arc" | "max_arc", _) => {
+            json!({"type": "linear", "view": view, "a": a, "b": b, "along": "aligned", "offset": offset})
+        }
+        ([a, b], "projected", _) => {
+            let d: Vec<f64> = answer["along"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .collect();
+            let (x, y) = crate::drawing::view_axes(s, part, drawing, view)?;
+            let dot = |u: [f64; 3]| d.iter().zip(u).map(|(a, b)| a * b).sum::<f64>().abs();
+            let along = if dot(x) >= 1.0 - 1e-9 {
+                "horizontal"
+            } else if dot(y) >= 1.0 - 1e-9 {
+                "vertical"
+            } else {
+                return Err(refuse(
+                    "projected",
+                    "its direction is neither of the view's axes".into(),
+                ));
+            };
+            json!({"type": "linear", "view": view, "a": a, "b": b, "along": along, "offset": offset})
+        }
+        _ => {
+            return Err(refuse(
+                "mode",
+                format!("no dimension draws {mode} with {} picks", refs.len()),
+            ));
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,5 +583,104 @@ mod tests {
             delete(&mut s, &id, None).unwrap_err().code,
             Code::MeasureNotFound
         );
+    }
+
+    /// The box's two faces square to x, as `measure`'s shapes say.
+    fn x_faces(s: &mut Session) -> Vec<String> {
+        let body = call(s, "inspect", json!({"part": "p"})).unwrap()["bodies"][0].clone();
+        body["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+            .filter(|f| {
+                let v = call(s, "measure", json!({"entities": [f]})).unwrap();
+                v["shape"]["normal"][0]
+                    .as_f64()
+                    .is_some_and(|x| x.abs() > 0.5)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_saved_measurement_becomes_a_dimension_of_the_kinds_drawings_have() {
+        let views =
+            json!({"v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"}});
+        let (dir, mut s) = crate::drawing::tests::drawn(40.0, 20.0, 10.0, views);
+        let (part, drawing) = (
+            crate::doc::id::Id::parse("p", "part").unwrap(),
+            crate::doc::id::Id::parse("d", "drawing").unwrap(),
+        );
+        let by = crate::doc::annotation::By::agent("agent");
+        let faces = x_faces(&mut s);
+        assert_eq!(faces.len(), 2);
+        let auto = save(
+            &mut s,
+            None,
+            Some(json!({"picks": faces})),
+            None,
+            None,
+            None,
+            by.clone(),
+        )
+        .unwrap();
+        let auto_id = auto["measure"]["id"].as_str().unwrap().to_owned();
+        let d = dimension(&mut s, &part, &drawing, "v1", &auto_id).unwrap();
+        assert_eq!(
+            (d["type"].as_str(), d["along"].as_str()),
+            (Some("linear"), Some("aligned")),
+            "{d}"
+        );
+        assert!(
+            d["a"].as_str().unwrap().starts_with("b/"),
+            "view-relative: {d}"
+        );
+        let along_x = save(
+            &mut s,
+            None,
+            Some(json!({"picks": faces, "mode": "projected", "onto": "x"})),
+            None,
+            None,
+            None,
+            by.clone(),
+        )
+        .unwrap();
+        let d = dimension(
+            &mut s,
+            &part,
+            &drawing,
+            "v1",
+            along_x["measure"]["id"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(d["along"], "horizontal", "{d}");
+        let max = save(
+            &mut s,
+            None,
+            Some(json!({"picks": faces, "mode": "max"})),
+            None,
+            None,
+            None,
+            by,
+        )
+        .unwrap();
+        let e = dimension(
+            &mut s,
+            &part,
+            &drawing,
+            "v1",
+            max["measure"]["id"].as_str().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, e.details["reason"].as_str()),
+            (Code::InvalidParam, Some("mode"))
+        );
+        // Through drawing.edit: an ordinary dimension in the file, a copy.
+        call(&mut s, "drawing.edit", json!({"part": "p", "drawing": "d",
+            "ops": [{"op": "add", "kind": "annotation", "value": {"measure": auto_id, "view": "v1"}}]})).unwrap();
+        let file = std::fs::read_to_string(dir.path().join("parts/p/drawings/d.json")).unwrap();
+        assert!(file.contains("\"linear\""), "{file}");
+        assert!(!file.contains("measure"), "a copy, not a link: {file}");
     }
 }
