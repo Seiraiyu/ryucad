@@ -15,8 +15,9 @@
 //! name is derived again from its parents as recorded and, where the
 //! first key's run made no such name, with each ascending stretch of them
 //! sorted, and is whichever the first key's run made ([`Renaming`]).
-//! Journals compare as sets of events: an operation reports events in
-//! its names' order.
+//! Journals compare as sets of events, and errors with each list of names
+//! as a set: an operation reports events, and a refusal its faces, in its
+//! names' order.
 
 use ryukei::Error;
 use ryukei::name::record::Derived;
@@ -127,6 +128,33 @@ fn error_text(e: &Error, map: &impl Fn(Name) -> Name) -> String {
             }
             _ => rest = tail,
         }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` with each bracketed list of names sorted: an error naming a
+/// pair of faces names them in its names' order, which is another under
+/// another key's names.
+fn lists_sorted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let (head, tail) = rest.split_at(open + 1);
+        out.push_str(head);
+        let Some(close) = tail.find(']') else {
+            rest = tail;
+            continue;
+        };
+        let inner = &tail[..close];
+        let mut items: Vec<&str> = inner.split(", ").collect();
+        if !inner.contains('[') && items.iter().all(|x| x.starts_with("Name(")) {
+            items.sort();
+            out.push_str(&items.join(", "));
+        } else {
+            out.push_str(inner);
+        }
+        rest = &tail[close..];
     }
     out.push_str(rest);
     out
@@ -265,7 +293,7 @@ pub fn compare(
             }
         }
         (Err(e), Err(e0)) => {
-            if error_text(e, &map) == format!("{e0:?}") {
+            if lists_sorted(&error_text(e, &map)) == lists_sorted(&format!("{e0:?}")) {
                 Verdict::Same
             } else {
                 Verdict::Outcome
@@ -293,4 +321,23 @@ pub fn independent(verdicts: &[Verdict]) -> bool {
     verdicts
         .iter()
         .all(|v| matches!(v, Verdict::Same | Verdict::Stopped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refusal's pair of names compares as a set; other lists keep
+    /// their order.
+    #[test]
+    fn lists_of_names_compare_as_sets() {
+        let a = "InvalidLoft(Uncertain { faces: [Name(b), Name(a)] })";
+        let b = "InvalidLoft(Uncertain { faces: [Name(a), Name(b)] })";
+        assert_eq!(lists_sorted(a), lists_sorted(b));
+        assert_eq!(lists_sorted("x [2, 1]"), "x [2, 1]");
+        assert_eq!(
+            lists_sorted("[Name(b)] [Name(a), [1]]"),
+            "[Name(b)] [Name(a), [1]]"
+        );
+    }
 }
