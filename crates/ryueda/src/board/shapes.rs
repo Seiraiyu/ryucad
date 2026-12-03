@@ -335,6 +335,9 @@ pub struct ObjShapes {
     /// Its designators as drawn, shown ones only (#1095).
     pub designators: Vec<DesignatorInfo>,
     pub keepouts: Vec<KeepoutInfo>,
+    /// Its footprint's closed `edge` loops, placed (ryueda 9.A), each with
+    /// its owner (`<board>:<label>`).
+    pub cuts: Vec<(String, Region)>,
     pub notices: Vec<Fault>,
 }
 
@@ -370,9 +373,24 @@ fn one(
     fields: &super::file::PartFields,
 ) -> One {
     let mut out = One::default();
-    if f.graphics.values().any(|g| g.layer == "edge") {
-        out.notices.push(unsupported(o, "draws on the edge layer"));
-        return out;
+    let edges = super::cut::edge_graphics(f);
+    if !edges.is_empty() {
+        let got = super::cut::loops(&edges);
+        if let Some(why) = got.open.first() {
+            out.notices
+                .push(unsupported(o, &format!("has {why} on the edge layer")));
+            return out;
+        }
+        let owner = format!("{board}:{}", o.label());
+        for r in got.regions {
+            let placed = Shape::regions(Polarity::Positive, [r]).placed(&place, Polarity::Positive);
+            for part in placed.parts {
+                if let Piece::Region(r) = part.piece {
+                    out.cuts
+                        .push((owner.clone(), super::outline::ccw_region(r)));
+                }
+            }
+        }
     }
     // A part is mirrored exactly when it is on the bottom.
     let flipped = place.mirror;
@@ -1665,30 +1683,70 @@ pub(crate) mod tests {
         assert_eq!(run(1), run(8));
     }
 
-    #[test]
-    fn edge_graphics_are_unsupported_not_dropped() {
-        let (_dir, mut p, id) = placed();
-        // Give every footprint an edge graphic.
+    /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).
+    pub(crate) fn with_edge(p: &mut Project, g: serde_json::Value) {
+        let mut g = g;
+        g["layer"] = json!("edge");
+        let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
         for lib in p.libraries.values_mut().flatten() {
             for f in lib.footprints.values_mut() {
-                if let Ok(f) = f.item.as_mut()
-                    && let Some(g) = f.graphics.values().next().cloned()
-                {
-                    f.graphics.insert(
-                        crate::id::Id::parse("edge1", "g").unwrap(),
-                        crate::footprint::Graphic {
-                            layer: "edge".into(),
-                            ..g
-                        },
-                    );
+                if let Ok(f) = f.item.as_mut() {
+                    f.graphics
+                        .insert(crate::id::Id::parse("edge1", "g").unwrap(), g.clone());
                 }
             }
         }
-        let s = build(&p, &p.boards[&id]).unwrap();
+    }
+
+    #[test]
+    fn a_closed_edge_graphic_is_a_cut_placed_with_its_part() {
+        let (_dir, mut p, id) = placed();
+        with_edge(
+            &mut p,
+            json!({"type": "rect", "start": [-200_000, -200_000], "end": [200_000, 200_000], "width_nm": 50_000}),
+        );
+        let ps = pieces(&p, &p.boards[&id], None).unwrap();
+        let s = assemble(&p, &p.boards[&id], &ps, &[]).unwrap();
         assert!(
-            s.notices
+            !s.notices
                 .iter()
-                .any(|n| n.error.code == Code::BoardFootprintUnsupported)
+                .any(|n| n.error.code == Code::BoardFootprintUnsupported),
+            "{:?}",
+            s.notices
+        );
+        let placed: std::collections::BTreeSet<&str> =
+            s.pads.iter().map(|p| p.occurrence.as_str()).collect();
+        let cuts: Vec<&(String, Region)> =
+            ps.by.values().flat_map(|(_, o)| o.cuts.iter()).collect();
+        assert_eq!(cuts.len(), placed.len());
+        // Each cut is the 0.4 mm square, centred on its part's place on
+        // the 5 mm grid at y = 10 mm.
+        for (_, r) in cuts {
+            let b = r.outer.bounds();
+            assert_eq!((b.max.x - b.min.x, b.max.y - b.min.y), (400_000, 400_000));
+            assert_eq!((b.min.y + b.max.y) / 2, 10_000_000);
+            assert_eq!(((b.min.x + b.max.x) / 2) % 5_000_000, 0);
+            assert!(r.outer.area2() > 0.0, "counterclockwise");
+        }
+    }
+
+    #[test]
+    fn an_open_edge_graphic_still_leaves_its_part_out() {
+        let (_dir, mut p, id) = placed();
+        with_edge(
+            &mut p,
+            json!({"type": "line", "start": [0, 0], "end": [1_000_000, 0], "width_nm": 50_000}),
+        );
+        let s = build(&p, &p.boards[&id]).unwrap();
+        let n = s
+            .notices
+            .iter()
+            .find(|n| n.error.code == Code::BoardFootprintUnsupported)
+            .unwrap();
+        assert!(
+            n.error.message.contains("doesn't close"),
+            "{}",
+            n.error.message
         );
     }
 
