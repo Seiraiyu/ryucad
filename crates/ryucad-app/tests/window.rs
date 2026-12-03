@@ -2381,6 +2381,64 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     assert_eq!(shown["params"]["x"]["value"], "wall * 2");
 }
 
+/// 35.F: a parameter with an open mark reads "unconfirmed" in the
+/// Parameters tile (the tree has no parameter rows), and a project
+/// parameter's mark, a pin with no part, reads so in the Equations tile.
+#[test]
+fn a_parameter_with_an_open_mark_reads_unconfirmed() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_sketch();
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+    let part = p.ok(&[
+        "assume",
+        "param:p/width",
+        "--comment",
+        "a 20 mm width",
+        "--confirm",
+        "the drawing",
+    ]);
+    let project = p.ok(&[
+        "assume",
+        "param:wall",
+        "--comment",
+        "4 mm walls",
+        "--confirm",
+        "the molder",
+    ]);
+    let ids = [&part, &project].map(|m| m["annotation"]["id"].as_str().unwrap().to_owned());
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        // A sketch only: no solid to mesh.
+        a.opened().ws.idle()
+            && ids
+                .iter()
+                .all(|id| a.opened().ws.annotations.all.contains_key(id))
+    });
+    show_tab(&mut h, "parameters");
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.ws.idle() && o.ws.parameters.params.is_some()
+    });
+    h.step();
+    h.get_by_label("Parameters of p");
+    h.get_by_label("unconfirmed");
+    menu(&mut h, "Tools", "Equations");
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .parameters
+            .equations
+            .as_ref()
+            .is_some_and(|e| e.rows.len() >= 2)
+    });
+    h.step();
+    h.get_by_label("wall (unconfirmed)");
+    h.get_by_label("width (unconfirmed)");
+}
+
 /// The compare has its diff and every ghost it wants.
 fn compared(app: &App) -> bool {
     let o = app.opened();

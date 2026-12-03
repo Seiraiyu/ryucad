@@ -65,6 +65,15 @@ pub struct Assumed {
     pub evidence_failing: bool,
 }
 
+/// A parameter's key among [`Annotations::assumed`]'s: `param:<part>/<name>`
+/// for a part's, `param:<name>` for the project's (a pin with no part).
+pub fn param_key(part: Option<&str>, name: &str) -> String {
+    match part {
+        Some(p) => format!("param:{p}/{name}"),
+        None => format!("param:{name}"),
+    }
+}
+
 fn evidence_words(e: &Value) -> String {
     ryucad::doc::annotation::Evidence::from_json(e, "")
         .map(|x| x.text())
@@ -533,8 +542,9 @@ impl Annotations {
             for p in &e.pins {
                 let key = match (&p.feature, &p.param) {
                     (Some(f), _) => f.clone(),
-                    (None, Some(n)) if p.part.is_empty() => format!("param:{n}"),
-                    (None, Some(n)) => format!("param:{}/{n}", p.part),
+                    (None, Some(n)) => {
+                        param_key(Some(p.part.as_str()).filter(|x| !x.is_empty()), n)
+                    }
                     _ => continue,
                 };
                 out.entry(key).or_default().push(e.comment.clone());
@@ -932,6 +942,24 @@ mod tests {
         assert_eq!(badges["p/base"], ["about aaaaaaaaaa", "about bbbbbbbbbb"]);
         assert_eq!(badges["param:p/wall"].len(), 2);
         assert_eq!(badges.len(), 2);
+    }
+
+    /// 35.F: a parameter's mark is keyed by where the parameter lives, so
+    /// a part's tile finds its own and a project parameter's (a pin with
+    /// no part) is `param:<name>`, which no part's row takes.
+    #[test]
+    fn a_parameters_mark_is_keyed_by_where_it_lives() {
+        assert_eq!(param_key(Some("p"), "wall"), "param:p/wall");
+        assert_eq!(param_key(None, "depth"), "param:depth");
+        let mut project = assumed("ffffffffff", "2026-11-05T12:00:00Z", "open");
+        project["pins"] = json!([{"param": "depth"}]);
+        let mut a = Annotations::default();
+        a.reset(&json!({"schema": 1, "annotations": [
+            assumed("aaaaaaaaaa", "2026-11-05T10:00:00Z", "open"), project]}));
+        let marks = a.assumed();
+        assert_eq!(marks[&param_key(None, "depth")], ["about ffffffffff"]);
+        assert_eq!(marks[&param_key(Some("p"), "wall")], ["about aaaaaaaaaa"]);
+        assert!(!marks.contains_key(&param_key(Some("p"), "depth")));
     }
 
     fn sample() -> Annotations {
