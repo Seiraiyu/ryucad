@@ -10,15 +10,18 @@
 //!
 //! The renaming is [`Derivations::rekey`]'s, with one difference: a name
 //! derived from parents in ascending order may have had them sorted by
-//! value (an edge's faces as a `BTreeSet<Name>`), and their order under
-//! another key is that key's. Such a name is derived again both from its
-//! parents as recorded and from them sorted, and is whichever the first
-//! key's run made ([`Renaming`]).
+//! value (an edge's faces as a `BTreeSet<Name>`, or a face's cutters after
+//! the face), and their order under another key is that key's. Such a
+//! name is derived again from its parents as recorded and, where the
+//! first key's run made no such name, with each ascending stretch of them
+//! sorted, and is whichever the first key's run made ([`Renaming`]).
+//! Journals compare as sets of events: an operation reports events in
+//! its names' order.
 
 use ryukei::Error;
 use ryukei::name::record::Derived;
 use ryukei::name::record::{Derivations, recording};
-use ryukei::name::{Journal, Name, OpKey};
+use ryukei::name::{Event, Journal, Name, OpKey};
 use ryukei::topo::Body;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +78,37 @@ fn names(b: &Body) -> BTreeSet<Name> {
         .collect()
 }
 
+/// Whether two journals hold the same events, in any order, a split's
+/// children in any order: an operation reports events, and a split its
+/// children, in its names' order, which is another under another key's
+/// names (`Journal::renamed` sorts a merge's parents and a replacement's
+/// names again, but not a split's children).
+fn same_events(a: &Journal, b: &Journal) -> bool {
+    let sorted = |j: &Journal| {
+        let mut v: Vec<String> = j
+            .events()
+            .iter()
+            .map(|e| match e {
+                Event::Split { parent, children } => {
+                    let mut c = children.clone();
+                    c.sort();
+                    format!(
+                        "{:?}",
+                        Event::Split {
+                            parent: *parent,
+                            children: c
+                        }
+                    )
+                }
+                e => format!("{e:?}"),
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    sorted(a) == sorted(b)
+}
+
 /// An error's `Debug` text with every `Name(<32 hex digits>)` renamed.
 fn error_text(e: &Error, map: &impl Fn(Name) -> Name) -> String {
     let text = format!("{e:?}");
@@ -96,6 +130,21 @@ fn error_text(e: &Error, map: &impl Fn(Name) -> Name) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Every stretch `i..j` (two or more) of `parents` that ascends: where a
+/// set sorted by value may sit (a face's cutters after the face itself).
+fn sorted_runs(parents: &[Name]) -> impl Iterator<Item = (usize, usize)> {
+    let n = parents.len();
+    let mut runs = Vec::new();
+    for i in 0..n {
+        for j in (i + 2..=n).rev() {
+            if parents[i..j].windows(2).all(|w| w[0] < w[1]) {
+                runs.push((i, j));
+            }
+        }
+    }
+    runs.into_iter()
 }
 
 /// Names made under one key renamed to another's: [`Derivations::rekey`],
@@ -132,14 +181,17 @@ impl<'a> Renaming<'a> {
                 let key = self.key(*key);
                 let mapped: Vec<Name> = parents.iter().map(|p| self.name(*p)).collect();
                 let plain = Name::derive(key, *role, &mapped);
-                let ascending = parents.len() > 1 && parents.windows(2).all(|w| w[0] < w[1]);
-                if ascending && !self.made.has(plain) {
-                    let mut sorted = mapped.clone();
-                    sorted.sort();
-                    let other = Name::derive(key, *role, &sorted);
-                    if self.made.has(other) { other } else { plain }
-                } else {
+                if self.made.has(plain) {
                     plain
+                } else {
+                    sorted_runs(parents)
+                        .map(|(i, j)| {
+                            let mut v = mapped.clone();
+                            v[i..j].sort();
+                            Name::derive(key, *role, &v)
+                        })
+                        .find(|c| self.made.has(*c))
+                        .unwrap_or(plain)
                 }
             }
             None => n,
@@ -203,7 +255,7 @@ pub fn compare(
                     unnamed_alike,
                 };
             };
-            if r.dump() == b0.dump() && j.renamed(map) == *j0 {
+            if r.dump() == b0.dump() && same_events(&j.renamed(map), j0) {
                 Verdict::Same
             } else {
                 Verdict::Body {
