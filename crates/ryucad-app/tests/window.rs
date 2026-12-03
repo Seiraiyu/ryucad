@@ -9189,3 +9189,37 @@ fn a_mark_is_shown_claimed_and_confirmed_from_the_window() {
         serde_json::json!({"text": "the drawing, rev B"})
     );
 }
+
+/// 35.F: an open mark is a "?" over the model; clicking it chooses the
+/// mark; Preferences hide every mark and no note's pin.
+#[test]
+fn a_marks_marker_is_drawn_and_chooses_it() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let m = p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    let id = m["annotation"]["id"].as_str().unwrap().to_owned();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.contains_key(&id)
+    });
+    h.run_steps(3);
+    h.get_by_label("?").click();
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.chosen_assumption.as_deref() == Some(id.as_str())
+    });
+    p.ok(&["config", "set", "display.assumptions", "false"]);
+    frames(&mut h, |a| !a.opened().view.assumptions);
+    h.run_steps(2);
+    assert!(h.query_by_label("?").is_none());
+    p.ok(&["config", "set", "display.assumptions", "true"]);
+}

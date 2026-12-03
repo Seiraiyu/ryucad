@@ -1415,6 +1415,84 @@ impl View {
         }
     }
 
+    /// Each open uncertainty mark's pins on what is shown (design 1087):
+    /// a "?" on a rounded square in the marks' colour, apart from notes'
+    /// numbered round pins, under `display.assumptions`. An entity pin
+    /// stands at the middle of its entity's mesh points, a feature pin at
+    /// its body's, a parameter pin nowhere. A click shows the mark and
+    /// opens the Assumptions tile.
+    fn assumption_markers(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &mut Workspace,
+        rect: egui::Rect,
+        pr: &Projector,
+    ) {
+        use crate::core::annotations::MarkAt;
+        if !self.assumptions {
+            return;
+        }
+        let shown: Vec<String> = ws.model.shown().iter().map(|s| s.to_string()).collect();
+        let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+        let places = ws.annotations.assumption_places(&shown);
+        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        let mut chosen = None;
+        for (k, (id, comment, at)) in places.into_iter().enumerate() {
+            let pts = match &at {
+                MarkAt::Point(p) => vec![*p],
+                MarkAt::Entity(r) => self.picker(ws).points_of(std::slice::from_ref(r)),
+                MarkAt::Feature(f) => match feature_body(ws, f) {
+                    Some(key) => self.picker(ws).points(Some(&key)),
+                    None => Vec::new(),
+                },
+            };
+            if pts.is_empty() {
+                continue;
+            }
+            let n = pts.len() as f64;
+            let sum = pts
+                .iter()
+                .fold([0.0; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+            let Some(ndc) = pr.ndc([sum[0] / n, sum[1] / n, sum[2] / n]) else {
+                continue;
+            };
+            let s = egui::pos2(
+                rect.min.x + ((ndc[0] + 1.0) / 2.0 * size[0]) as f32,
+                rect.min.y + ((1.0 - ndc[1]) / 2.0 * size[1]) as f32,
+            );
+            if !rect.contains(s) {
+                continue;
+            }
+            let picked = ws.annotations.chosen_assumption.as_deref() == Some(id.as_str());
+            egui::Area::new(ui.scope_id().with(("assumption", &id, k)))
+                .fixed_pos(s)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .constrain_to(rect)
+                .order(egui::Order::Middle)
+                .show(ui.ctx(), |ui| {
+                    let text = egui::RichText::new("?")
+                        .strong()
+                        .color(egui::Color32::BLACK);
+                    // A rounded square, where notes' pins are round.
+                    let mut b = egui::Button::new(text)
+                        .small()
+                        .corner_radius(3.0)
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .fill(style::color32(style::ASSUMPTION));
+                    if picked {
+                        b = b.stroke(egui::Stroke::new(2.0, style::color32(style::SELECTED)));
+                    }
+                    if ui.add(b).on_hover_text(&comment).clicked() {
+                        chosen = Some(id.clone());
+                    }
+                });
+        }
+        if let Some(id) = chosen {
+            self.show_assumption(ws, &id);
+            self.ran = Some(("annotations.assumptions", None));
+        }
+    }
+
     fn dimension_labels(
         &mut self,
         ui: &mut egui::Ui,
@@ -2202,6 +2280,7 @@ impl View {
         }
         self.bend_notes(ui, ws, rect, &pr);
         self.annotation_markers(ui, ws, rect, &pr);
+        self.assumption_markers(ui, ws, rect, &pr);
         self.redline_marks(ui, ws, rect, &pr);
         // The active section plane's handles, a new step's arrows, and an
         // explode's trails from where occurrences are to where it puts
