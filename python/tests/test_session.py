@@ -183,6 +183,20 @@ class ThroughTheDaemon(unittest.TestCase):
         self.assertEqual(err.pointer, "/ops/1/params/features/0/id", err.details)
         self.assertFalse(os.path.exists(os.path.join(self.folder, "parts", "p00")))
 
+    def test_saved_measurements(self):
+        with self.connect() as cad:
+            cad.call("part.create", {"part": "p"})
+            cad.call("feature.add", {"part": "p", "type": "box", "id": "b",
+                                     "params": {"x": 10, "y": 10, "z": 10}})
+            r = cad.call("measure.save", {"spec": {"picks": ["p/b", {"point": [20, 0, 0]}]},
+                                          "name": "Gap", "range": {"max": "15"}})
+            self.assertEqual(r["measure"]["status"], "pass", r)
+            ids = [m["id"] for m in cad.call("measure.list", {})["measures"]]
+            self.assertEqual(ids, [r["measure"]["id"]])
+            with self.assertRaises(ryucad.FixableError) as e:
+                cad.call("measure.get", {"id": "zzzzzzzzzz"})
+            self.assertIs(e.exception.code, ryucad.Code.MEASURE_NOT_FOUND)
+
     def test_exports_land_in_the_project_and_bytes_come_back(self):
         with self.connect() as cad:
             cad.batch(project())
