@@ -214,7 +214,7 @@ impl PadInfo {
 }
 
 /// The outline region (cutouts as holes) and its boundary.
-fn outline(b: &Board) -> (Shape, Shape) {
+fn outline_of_file(b: &Board) -> (Shape, Shape) {
     let Ok(outer) = super::outline::contour(&b.outline) else {
         return (Shape::default(), Shape::default());
     };
@@ -240,6 +240,157 @@ fn outline(b: &Board) -> (Shape, Shape) {
         holes: cuts.into_iter().map(|c| c.reversed()).collect(),
     };
     (Shape::regions(Polarity::Positive, [region]), edges)
+}
+
+/// The board's effective outline (ryueda 9.A): its file's outline and
+/// cutouts, cut by its parts' edge loops.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Effective {
+    pub region: Shape,
+    pub edges: Shape,
+    pub notices: Vec<Fault>,
+}
+
+/// A region's contours as zero-width strokes, as [`outline_of_file`]
+/// draws them.
+fn boundary(r: &Region) -> Shape {
+    let mut edges = Shape::default();
+    for c in std::iter::once(&r.outer).chain(&r.holes) {
+        edges.parts.push(Part {
+            polarity: Polarity::Positive,
+            piece: Piece::Stroke(ryu_board::geom::Stroke {
+                path: c.edges().to_vec(),
+                pen: ryu_board::geom::Pen::Round(0),
+            }),
+        });
+    }
+    edges
+}
+
+fn flatten_opts() -> ryu_copper::poly::FlattenOptions {
+    ryu_copper::poly::FlattenOptions::new(super::outline::FLATTEN_NM)
+}
+
+/// A region's polygons at [`super::outline::FLATTEN_NM`].
+fn polys_of(r: &Region) -> ryu_copper::poly::Polygons {
+    use ryu_copper::poly;
+    poly::merge_layer(
+        &poly::flatten_shape(
+            &Shape::regions(Polarity::Positive, [r.clone()]),
+            &flatten_opts(),
+        ),
+        &[],
+    )
+}
+
+/// The file's outline cut by `cuts`. A cut at least `FLATTEN_NM` inside
+/// the board and apart from every other cut is one more hole, exactly;
+/// every other cut meeting the board is taken away at `FLATTEN_NM` (the
+/// explicit tolerance rule `outline::judge` uses for cutouts), and the
+/// outline is then marked approximate to that. A cut outside is a
+/// warning; a result that isn't one piece is refused and the file's
+/// outline kept.
+pub fn effective(file: &Board, cuts: &[(String, Region)]) -> Effective {
+    use ryu_copper::poly;
+    let (region, edges) = outline_of_file(file);
+    let mut out = Effective {
+        region,
+        edges,
+        notices: Vec::new(),
+    };
+    let Some(Piece::Region(board)) = out.region.parts.first().map(|p| p.piece.clone()) else {
+        return out;
+    };
+    if cuts.is_empty() {
+        return out;
+    }
+    let whole = polys_of(&board);
+    let inner = poly::shrink(&whole, super::outline::FLATTEN_NM, &flatten_opts());
+    let flat: Vec<poly::Polygons> = cuts.iter().map(|(_, r)| polys_of(r)).collect();
+    let grown: Vec<poly::Polygons> = flat
+        .iter()
+        .map(|c| poly::grow(c, super::outline::FLATTEN_NM, &flatten_opts()))
+        .collect();
+    let mut exact = Vec::new();
+    let mut joined = Vec::new();
+    for (i, (owner, _)) in cuts.iter().enumerate() {
+        let c = &flat[i];
+        if poly::intersection(c, &whole).is_empty() {
+            out.notices.push(
+                Fault::warning(
+                    Code::BoardEdgeCutOutside,
+                    format!("{owner}'s edge cut lies outside the board and cuts nothing"),
+                )
+                .with("occurrence", owner),
+            );
+            continue;
+        }
+        let meets_other = flat
+            .iter()
+            .enumerate()
+            .any(|(j, d)| j != i && !poly::intersection(&grown[i], d).is_empty());
+        if poly::difference(c, &inner).is_empty() && !meets_other {
+            exact.push(i);
+        } else {
+            joined.push(i);
+        }
+    }
+    if exact.is_empty() && joined.is_empty() {
+        return out;
+    }
+    let mut holes = board.holes.clone();
+    holes.extend(exact.iter().map(|&i| cuts[i].1.outer.reversed()));
+    let mut result = Region {
+        outer: board.outer.clone(),
+        holes,
+    };
+    let mut approximate = None;
+    if !joined.is_empty() {
+        let taken = joined.iter().fold(poly::Polygons::default(), |acc, &i| {
+            poly::union(&acc, &flat[i])
+        });
+        let left = poly::difference(&polys_of(&result), &taken);
+        match left.polygons.as_slice() {
+            [one] => match super::pour::region_of(one) {
+                Some(r) => {
+                    result = r;
+                    approximate = Some(super::outline::FLATTEN_NM);
+                }
+                None => {
+                    out.notices.push(Fault::error(
+                        Code::BoardOutlineInvalid,
+                        "the board's edge cuts leave an outline that can't be drawn",
+                    ));
+                    return out;
+                }
+            },
+            _ => {
+                out.notices.push(
+                    Fault::error(
+                        Code::BoardOutlineInvalid,
+                        format!(
+                            "edge cuts split the board into {} pieces",
+                            left.polygons.len()
+                        ),
+                    )
+                    .with(
+                        "occurrences",
+                        joined
+                            .iter()
+                            .map(|&i| cuts[i].0.clone())
+                            .collect::<Vec<_>>(),
+                    ),
+                );
+                return out;
+            }
+        }
+    }
+    out.edges = boundary(&result);
+    out.region = Shape {
+        approximate,
+        ..Shape::regions(Polarity::Positive, [result])
+    };
+    out
 }
 
 /// A footprint's sided layer on the board: as it is for a top part,
@@ -1049,7 +1200,7 @@ pub fn assemble(
             .filter(|(_, l)| fine(&l.faults))
             .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.clone())))
             .collect();
-        let (region, edges) = outline(file);
+        let (region, edges) = outline_of_file(file);
         out.outline = region;
         out.edges = edges;
         let rules = super::rules::of(p, b)?;
@@ -1076,7 +1227,7 @@ pub fn assemble(
             *rest = pours;
         }
     }
-    let (region, edges) = outline(file);
+    let (region, edges) = outline_of_file(file);
     out.outline = region;
     out.edges = edges;
     out.notices = notices;
@@ -1681,6 +1832,109 @@ pub(crate) mod tests {
                 })
         };
         assert_eq!(run(1), run(8));
+    }
+
+    fn square_board(mm: i64) -> Board {
+        Board {
+            name: "B".into(),
+            design: crate::id::Id::parse("d", "design").unwrap(),
+            preset: "jlc-2l".into(),
+            outline: super::super::file::Contour::rect(mm * 1_000_000, mm * 1_000_000),
+            cutouts: vec![],
+            stackup: None,
+        }
+    }
+
+    fn rect_cut(x0: i64, y0: i64, x1: i64, y1: i64) -> (String, Region) {
+        let s =
+            super::super::testing::rect(Point::new((x0 + x1) / 2, (y0 + y1) / 2), x1 - x0, y1 - y0);
+        let Piece::Region(r) = s.parts[0].piece.clone() else {
+            unreachable!()
+        };
+        ("b:J1".into(), r)
+    }
+
+    fn region(e: &Effective) -> Region {
+        let Piece::Region(r) = &e.region.parts[0].piece else {
+            panic!("{:?}", e.region)
+        };
+        r.clone()
+    }
+
+    #[test]
+    fn a_cut_well_inside_is_an_exact_hole() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, 4_000_000, 6_000_000, 6_000_000)],
+        );
+        assert!(e.notices.is_empty(), "{:?}", e.notices);
+        assert_eq!(region(&e).holes.len(), 1);
+        assert_eq!(e.region.approximate, None);
+        assert_eq!(e.edges.parts.len(), 2);
+    }
+
+    #[test]
+    fn a_cut_across_the_edge_notches_the_outline() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, 9_000_000, 6_000_000, 11_000_000)],
+        );
+        assert!(e.notices.is_empty(), "{:?}", e.notices);
+        let r = region(&e);
+        assert!(r.holes.is_empty());
+        assert_eq!(
+            r.outer.edges().len(),
+            8,
+            "the square with a notch in its top"
+        );
+        assert_eq!(e.region.approximate, Some(10));
+    }
+
+    #[test]
+    fn a_cut_touching_the_edge_from_inside_notches_it_too() {
+        // Its top edge lies on the outline's: not 10 nm inside, so not a hole.
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, 8_000_000, 6_000_000, 10_000_000)],
+        );
+        let r = region(&e);
+        assert!(r.holes.is_empty());
+        assert_eq!(r.outer.edges().len(), 8);
+    }
+
+    #[test]
+    fn a_cut_outside_is_a_warning_and_cuts_nothing() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(12_000_000, 0, 13_000_000, 1_000_000)],
+        );
+        assert_eq!(e.notices.len(), 1);
+        assert_eq!(e.notices[0].error.code, Code::BoardEdgeCutOutside);
+        assert_eq!(e.region, outline_of_file(&square_board(10)).0);
+        assert_eq!(e.edges, outline_of_file(&square_board(10)).1);
+    }
+
+    #[test]
+    fn a_cut_splitting_the_board_is_refused_and_the_file_outline_kept() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, -1_000_000, 6_000_000, 11_000_000)],
+        );
+        assert_eq!(e.notices[0].error.code, Code::BoardOutlineInvalid);
+        assert_eq!(e.region, outline_of_file(&square_board(10)).0);
+    }
+
+    #[test]
+    fn two_cuts_that_meet_are_cut_together() {
+        let e = effective(
+            &square_board(10),
+            &[
+                rect_cut(3_000_000, 3_000_000, 5_000_000, 5_000_000),
+                rect_cut(4_000_000, 4_000_000, 6_000_000, 6_000_000),
+            ],
+        );
+        assert!(e.notices.is_empty(), "{:?}", e.notices);
+        assert_eq!(region(&e).holes.len(), 1, "one hole, their union");
     }
 
     /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).
