@@ -340,4 +340,27 @@ mod tests {
             "[Name(b)] [Name(a), [1]]"
         );
     }
+
+    /// A refusal's names are renamed before comparing: the same refusal
+    /// at a renamed face compares equal, at another face it doesn't.
+    #[test]
+    fn a_refusals_names_are_renamed() {
+        let (a, b, c) = (
+            Name::from_u128(0xa),
+            Name::from_u128(0xb),
+            Name::from_u128(0xc),
+        );
+        let map = |n: Name| if n == a { b } else { n };
+        let at = |n: Name| -> Error { ryukei::TweakError::HealAmbiguous { face: n }.into() };
+        assert_eq!(error_text(&at(a), &map), format!("{:?}", at(b)));
+        assert_ne!(error_text(&at(c), &map), format!("{:?}", at(b)));
+        // A pair named in another order compares as a set.
+        let pair = |x: Name, y: Name| -> Error {
+            ryukei::TweakError::SelfIntersecting { faces: [x, y] }.into()
+        };
+        assert_eq!(
+            lists_sorted(&error_text(&pair(c, a), &map)),
+            lists_sorted(&format!("{:?}", pair(b, c)))
+        );
+    }
 }
