@@ -305,6 +305,38 @@ pub fn list(s: &mut Session, rev: Option<&str>) -> Result<Value> {
     Ok(json!({"measures": out}))
 }
 
+/// `measure.edit`: its name, its range (`Some(None)` clears it) and its
+/// quantity, guarded by `expect`.
+pub fn edit(
+    s: &mut Session,
+    id: &str,
+    name: Option<String>,
+    range: Option<Option<Value>>,
+    quantity: Option<Option<String>>,
+    expect: Option<&str>,
+) -> Result<Value> {
+    let mut m = one(s, id, expect)?;
+    if let Some(n) = name {
+        m.name = n;
+    }
+    if let Some(r) = range {
+        m.range = r.map(|r| range_of(&r)).transpose()?;
+    }
+    if let Some(q) = quantity {
+        m.quantity = q;
+    }
+    written(s, &m)
+}
+
+/// `measure.delete`, guarded by `expect`.
+pub fn delete(s: &mut Session, id: &str, expect: Option<&str>) -> Result<Value> {
+    let m = one(s, id, expect)?;
+    let path = file::path(s.root(), &m.id);
+    s.remove_file(&path)?;
+    s.reload()?;
+    Ok(json!({"deleted": m.id.as_str()}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +446,60 @@ mod tests {
         );
         assert_eq!(si_of(&a, "diameter"), None);
         assert!(angular("angle") && angular("supplement") && !angular("components/dx"));
+    }
+    #[test]
+    fn edits_and_deletes_are_guarded_by_the_files_hash() {
+        let (_dir, mut s, a, b) = boxed();
+        let by = crate::doc::annotation::By::agent("agent");
+        let r = save(
+            &mut s,
+            None,
+            Some(json!({"picks": [a, b]})),
+            None,
+            None,
+            None,
+            by.clone(),
+        )
+        .unwrap();
+        let id = r["measure"]["id"].as_str().unwrap().to_owned();
+        let bytes = std::fs::read(s.root().join(format!("measures/{id}.json"))).unwrap();
+        let hash = crate::annotation::hash(&bytes);
+        let e = edit(&mut s, &id, Some("x".into()), None, None, Some("0000")).unwrap_err();
+        assert_eq!(e.code, Code::Conflict);
+        let r = edit(
+            &mut s,
+            &id,
+            Some("Wall".into()),
+            Some(Some(json!({"max": "0.5 mm"}))),
+            None,
+            Some(&hash),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                r["measure"]["name"].as_str(),
+                r["measure"]["status"].as_str()
+            ),
+            (Some("Wall"), Some("fail"))
+        );
+        // The range cleared: measured again.
+        let r = edit(&mut s, &id, None, Some(None), None, None).unwrap();
+        assert_eq!(r["measure"]["status"], "measured");
+        // A range that doesn't read changes nothing.
+        let e = edit(
+            &mut s,
+            &id,
+            None,
+            Some(Some(json!({"max": "five"}))),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_ne!(e.code, Code::Conflict);
+        assert_eq!(delete(&mut s, &id, None).unwrap(), json!({"deleted": id}));
+        assert_eq!(
+            delete(&mut s, &id, None).unwrap_err().code,
+            Code::MeasureNotFound
+        );
     }
 }
