@@ -46,6 +46,38 @@ pub fn board(w: i64, h: i64) -> BoardShapes {
     }
 }
 
+/// [`board`] `w` by `h` cut by parts' edge loops (ryueda 9.A): each cut
+/// a rectangle `(x0, y0, x1, y1)`, the outline as `shapes::effective`
+/// makes it.
+pub fn cut_board(w: i64, h: i64, cuts: &[(i64, i64, i64, i64)]) -> BoardShapes {
+    let file = super::file::Board {
+        name: "B".into(),
+        design: id("d", "design"),
+        preset: "jlc-2l".into(),
+        outline: super::file::Contour::rect(w, h),
+        cutouts: vec![],
+        stackup: None,
+    };
+    let cuts: Vec<(String, Region)> = cuts
+        .iter()
+        .map(|&(x0, y0, x1, y1)| {
+            let s = rect(Point::new((x0 + x1) / 2, (y0 + y1) / 2), x1 - x0, y1 - y0);
+            let Piece::Region(r) = s.parts[0].piece.clone() else {
+                unreachable!()
+            };
+            ("b:J1".to_owned(), r)
+        })
+        .collect();
+    let e = shapes::effective(&file, &cuts);
+    assert!(e.notices.is_empty(), "{:?}", e.notices);
+    BoardShapes {
+        outline: e.region,
+        edges: e.edges,
+        copper_layers: 2,
+        ..BoardShapes::default()
+    }
+}
+
 fn id(s: &str, what: &str) -> Id {
     Id::parse(s, what).unwrap()
 }
