@@ -5450,6 +5450,8 @@ fn request(cmd: &Command) -> Option<Request> {
                 AnnotationsCmd::Resolve { id, note, expect } => Request::AnnotationResolve {
                     id: id.clone(),
                     note: note.clone(),
+                    verdict: None,
+                    evidence: None,
                     expect: expect.clone(),
                     author,
                 },

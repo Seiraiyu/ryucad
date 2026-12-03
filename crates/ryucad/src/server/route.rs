@@ -956,9 +956,13 @@ pub(crate) fn dispatch(
         Request::AnnotationResolve {
             id,
             note,
+            verdict,
+            evidence,
             expect,
             author,
-        } => annotation::annotation_resolve(session, live, me, id, note, expect, author),
+        } => annotation::annotation_resolve(
+            session, live, me, id, note, verdict, evidence, expect, author,
+        ),
         Request::AnnotationReject {
             id,
             reason,

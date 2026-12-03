@@ -2535,6 +2535,13 @@ pub enum Request {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        /// An uncertainty mark's: `confirmed` or `corrected`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<String>,
+        /// An uncertainty mark's: `{measure}`, `{activity}`, `{commit}`,
+        /// `{url}` or `{text}`; a saved measurement must pass now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<String>,
         #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]

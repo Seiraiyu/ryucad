@@ -162,17 +162,29 @@ pub(crate) fn annotation_claim(
 }
 
 /// `annotation.resolve`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn annotation_resolve(
     session: &mut Session,
     live: Option<&mut Live>,
     me: Option<&str>,
     id: String,
     note: Option<String>,
+    verdict: Option<String>,
+    evidence: Option<Value>,
     expect: Option<String>,
     author: Option<String>,
 ) -> Result<Value> {
     let by = crate::annotation::author(live.as_deref(), me, author.as_deref());
-    crate::annotation::close(session, &id, None, note.as_deref(), expect.as_deref(), by)
+    crate::annotation::close(
+        session,
+        &id,
+        None,
+        note.as_deref(),
+        verdict.as_deref(),
+        evidence.as_ref(),
+        expect.as_deref(),
+        by,
+    )
 }
 
 /// `annotation.reject`.
@@ -186,7 +198,16 @@ pub(crate) fn annotation_reject(
     author: Option<String>,
 ) -> Result<Value> {
     let by = crate::annotation::author(live.as_deref(), me, author.as_deref());
-    crate::annotation::close(session, &id, Some(&reason), None, expect.as_deref(), by)
+    crate::annotation::close(
+        session,
+        &id,
+        Some(&reason),
+        None,
+        None,
+        None,
+        expect.as_deref(),
+        by,
+    )
 }
 
 /// `annotation.edit`.

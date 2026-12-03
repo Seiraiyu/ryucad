@@ -1064,12 +1064,112 @@ fn claimed(a: &Annotation, c: &By) -> Error {
     .with("claimed_by", c.to_json())
 }
 
+/// Saved measurement `id` passes its range now, or `measure_check_failed`
+/// naming its value, range and status (`measure_not_found` when there is
+/// none).
+pub fn check_measure(session: &mut Session, id: &str) -> Result<()> {
+    let m = crate::measures::one(session, id, None)?;
+    let v = crate::measures::entry(session, &m, None);
+    if v["status"] == "pass" {
+        return Ok(());
+    }
+    let status = v["status"].as_str().unwrap_or_default().to_owned();
+    Err(Error::new(
+        Code::MeasureCheckFailed,
+        format!(
+            "saved measurement {id} is {status} now: it confirms nothing until it passes its range"
+        ),
+    )
+    .with("measure", id)
+    .with("value", v["value"].clone())
+    .with("range", v["range"].clone())
+    .with("status", status))
+}
+
+/// A resolve's verdict and evidence as the request gives them, checked
+/// for `a`: a note takes neither, a mark needs a verdict, `confirmed`
+/// some evidence, `corrected` an activity entry or a commit; a saved
+/// measurement given must pass now.
+fn verdict_of(
+    session: &mut Session,
+    a: &Annotation,
+    verdict: Option<&str>,
+    evidence: Option<&Value>,
+) -> Result<(Option<Verdict>, Option<Evidence>)> {
+    let refuse = |param: &str, why: String| {
+        Error::new(Code::InvalidParam, why)
+            .with("param", param)
+            .with("annotation", &a.id)
+    };
+    let verdict = verdict
+        .map(|v| {
+            Verdict::parse(v).ok_or_else(|| {
+                refuse(
+                    "verdict",
+                    format!("no verdict {v:?}: confirmed or corrected"),
+                )
+            })
+        })
+        .transpose()?;
+    let evidence = evidence
+        .map(|e| {
+            Evidence::from_json(e, "/evidence").map_err(|x| {
+                refuse("evidence", x.message.clone()).with(
+                    "pointer",
+                    x.details["pointer"].as_str().unwrap_or("/evidence"),
+                )
+            })
+        })
+        .transpose()?;
+    if a.assumption.is_none() {
+        if verdict.is_some() || evidence.is_some() {
+            return Err(refuse(
+                if verdict.is_some() {
+                    "verdict"
+                } else {
+                    "evidence"
+                },
+                format!(
+                    "annotation {} is a note: only an uncertainty mark takes a verdict or evidence",
+                    a.id
+                ),
+            ));
+        }
+        return Ok((None, None));
+    }
+    match (verdict, &evidence) {
+        (None, _) => Err(refuse(
+            "verdict",
+            "an uncertainty mark is resolved confirmed or corrected: give verdict".into(),
+        )),
+        (Some(Verdict::Confirmed), None) => Err(refuse(
+            "evidence",
+            "a confirmed mark gives its evidence: a saved measurement that passes, an activity entry, a commit, a URL or words".into(),
+        )),
+        (Some(Verdict::Corrected), e) if !e.as_ref().is_some_and(Evidence::corrects) => {
+            Err(refuse(
+                "evidence",
+                "a corrected mark names the activity entry or commit that fixed its value".into(),
+            ))
+        }
+        _ => {
+            if let Some(Evidence::Measure(m)) = &evidence {
+                check_measure(session, m.as_str())?;
+            }
+            Ok((verdict, evidence))
+        }
+    }
+}
+
 /// `annotation.resolve` and `annotation.reject` (`reason` given).
+#[allow(clippy::too_many_arguments)] // one per field a request gives
 pub fn close(
     session: &mut Session,
     id: &str,
     rejected: Option<&str>,
     note: Option<&str>,
+    verdict: Option<&str>,
+    evidence: Option<&Value>,
     expect: Option<&str>,
     by: By,
 ) -> Result<Value> {
@@ -1081,6 +1181,10 @@ pub fn close(
         )
         .with("annotation", id));
     }
+    let (verdict, evidence) = match rejected {
+        Some(_) => (None, None),
+        None => verdict_of(session, &a, verdict, evidence)?,
+    };
     let note = match rejected {
         Some(reason) => Some(nonempty(reason, "reason")?),
         None => note
@@ -1094,14 +1198,14 @@ pub fn close(
         Status::Done
     };
     a.claimed_by = None;
-    step(&mut a, &by, note.clone(), None, None);
+    step(&mut a, &by, note.clone(), verdict, evidence.clone());
     a.resolution = Some(Resolution {
         by,
         at: now(),
         note,
         applied: false,
-        verdict: None,
-        evidence: None,
+        verdict,
+        evidence,
     });
     written(session, &a)
 }
@@ -2116,6 +2220,141 @@ pub(crate) mod tests {
         let nid = n["annotation"]["id"].as_str().unwrap().to_owned();
         let c = call(&mut s, "annotation.claim", json!({"id": nid})).unwrap();
         assert!(c["annotation"].get("trail").is_none());
+    }
+
+    /// A 1 x 2 x 3 mm box and its two walls 1 mm apart.
+    fn walls() -> (tempfile::TempDir, Session, String, String) {
+        let (dir, mut s) = crate::testing::with_part();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+        )
+        .unwrap();
+        let body = call(&mut s, "inspect", json!({"part": "p"})).unwrap()["bodies"][0].clone();
+        let walls: Vec<String> = body["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+            .filter(|f| {
+                let v = call(&mut s, "measure", json!({"entities": [f]})).unwrap();
+                (v["area"]["m2"].as_f64().unwrap() - 6e-6).abs() < 1e-12
+            })
+            .collect();
+        (dir, s, walls[0].clone(), walls[1].clone())
+    }
+
+    /// A saved measurement of the walls' distance with `max`.
+    fn saved(s: &mut Session, a: &str, b: &str, max: &str) -> String {
+        call(
+            s,
+            "measure.save",
+            json!({"spec": {"picks": [a, b]}, "range": {"max": max}}),
+        )
+        .unwrap()["measure"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn wall_mark(s: &mut Session) -> String {
+        call(
+            s,
+            "annotation.create",
+            json!({"type": "assumption", "comment": "a 1 mm wall", "confirm": "measure it",
+                   "pins": [{"feature": "p/b", "field": "/params/x"}]}),
+        )
+        .unwrap()["annotation"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_mark_is_confirmed_by_a_measurement_that_passes_and_never_by_one_that_fails() {
+        let (_dir, mut s, a, b) = walls();
+        let passes = saved(&mut s, &a, &b, "2 mm");
+        let fails = saved(&mut s, &a, &b, "0.5 mm");
+        let m = wall_mark(&mut s);
+        let e = call(
+            &mut s,
+            "annotation.resolve",
+            json!({"id": m, "verdict": "confirmed", "evidence": {"measure": fails}}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::MeasureCheckFailed);
+        assert_eq!(
+            (e.details["measure"].as_str(), e.details["status"].as_str()),
+            (Some(fails.as_str()), Some("fail"))
+        );
+        assert_eq!(e.details["range"], json!({"max": "0.5 mm"}));
+        assert!(e.details["value"].is_object(), "{e:?}");
+        let r = call(
+            &mut s,
+            "annotation.resolve",
+            json!({"id": m, "verdict": "confirmed", "evidence": {"measure": passes}}),
+        )
+        .unwrap();
+        assert_eq!(r["annotation"]["resolution"]["verdict"], "confirmed");
+        let last = r["annotation"]["trail"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (last["status"].as_str(), last["evidence"].clone()),
+            (Some("done"), json!({"measure": passes}))
+        );
+        // Corrected needs an activity entry or a commit; a mark needs a verdict.
+        let m2 = wall_mark(&mut s);
+        for (p, code) in [
+            (
+                json!({"id": m2, "verdict": "corrected", "evidence": {"text": "fixed"}}),
+                Code::InvalidParam,
+            ),
+            (json!({"id": m2}), Code::InvalidParam),
+            (
+                json!({"id": m2, "verdict": "confirmed"}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"id": m2, "verdict": "maybe", "evidence": {"text": "x"}}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"id": m2, "verdict": "confirmed", "evidence": {"measure": "zzzzzzzzzz"}}),
+                Code::MeasureNotFound,
+            ),
+        ] {
+            assert_eq!(
+                call(&mut s, "annotation.resolve", p.clone())
+                    .unwrap_err()
+                    .code,
+                code,
+                "{p}"
+            );
+        }
+        call(
+            &mut s,
+            "annotation.resolve",
+            json!({"id": m2, "verdict": "corrected", "evidence": {"commit": "0123abc"}}),
+        )
+        .unwrap();
+        // A note takes no verdict.
+        let n = call(&mut s, "annotation.create", json!({"comment": "a note"})).unwrap();
+        let n = n["annotation"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            call(
+                &mut s,
+                "annotation.resolve",
+                json!({"id": n, "verdict": "confirmed"})
+            )
+            .unwrap_err()
+            .code,
+            Code::InvalidParam
+        );
     }
 
     #[test]
