@@ -317,6 +317,12 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
 measure_not_found exit 1 "Measure not found"
   measure str The saved measurement's ID asked for.
 
+measure_check_failed exit 1 "Measure check failed"
+  measure str The saved measurement given as evidence.
+  value any Its checked value now, as its listing gives it (null when it doesn't measure).
+  range any Its range as written (null without one).
+  status str Its status now: fail, failed, measured or outdated.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.
