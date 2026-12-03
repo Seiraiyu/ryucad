@@ -4,9 +4,6 @@
 //! machine (design 1037). The caller says what each shape is; this crate
 //! knows no product, as `ryu-gerber` knows none.
 
-// Until the document uses them (Tasks 12 and 13 of plan 1046).
-#![allow(dead_code)]
-
 pub mod doc;
 mod fmt;
 mod geom;
