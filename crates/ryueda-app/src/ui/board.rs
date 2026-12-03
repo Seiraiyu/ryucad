@@ -65,6 +65,10 @@ pub struct Frame<'a> {
     /// Owners drawn over the layers, each in one colour (sRGB) at alpha
     /// 255, on every visible layer.
     pub marks: Vec<(String, [u8; 3])>,
+    /// A compare's marks, each owner tinted in one colour at
+    /// [`crate::core::paint::TINT_ALPHA`] on every visible layer, before
+    /// [`Frame::marks`] (plan 14.B).
+    pub tints: Vec<(String, [u8; 3])>,
     /// A compare's dashed groups (`ghost`, `leader`) and their colours,
     /// drawn after the marks and before the overlays (plan 14.B); empty
     /// without a compare.
@@ -99,6 +103,7 @@ impl<'a> Frame<'a> {
             screen,
             mirror: false,
             marks: Vec::new(),
+            tints: Vec::new(),
             compare: compare_groups(board),
         }
     }
@@ -524,13 +529,19 @@ impl Gpu {
             draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4])));
             draws.push((Draw::Cover, full(ink)));
         }
-        // A cover per layer, each layer's polygons wound alone.
-        for (owner, colour) in &frame.marks {
+        // A compare's tints, then the marks over them: a cover per layer,
+        // each layer's polygons wound alone.
+        let tints = frame
+            .tints
+            .iter()
+            .map(|(o, c)| (o, *c, crate::core::paint::TINT_ALPHA));
+        let marks = frame.marks.iter().map(|(o, c)| (o, *c, 255));
+        for (owner, colour, alpha) in tints.chain(marks) {
             for (name, _, _, _) in &frame.layers {
                 if let Some(r) = frame.cut.range(name, owner).filter(|r| !r.is_empty()) {
                     let r = r.start as u32..r.end as u32;
                     draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
-                    draws.push((Draw::Cover, full(linear(*colour, 255))));
+                    draws.push((Draw::Cover, full(linear(colour, alpha))));
                 }
             }
         }

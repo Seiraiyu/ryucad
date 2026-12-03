@@ -359,3 +359,66 @@ fn the_board_follows_the_bars_sides() {
             .contains_key("mi637mewmf:via/i3qp7lu3n5")
     );
 }
+
+/// A board's removed via in the Changes tab: its Show opens the board
+/// compared and frames the via's ghost (plan 14.B).
+#[test]
+fn a_removed_vias_change_frames_its_ghost_on_the_board() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board_in_git("cmp-board-ghost");
+    let mut h = board_opened(&root);
+    let fitted = h
+        .state()
+        .opened()
+        .unwrap()
+        .board
+        .as_ref()
+        .unwrap()
+        .camera
+        .unwrap()
+        .zoom;
+    agent(&root, "compare.set", json!({"rev": "HEAD"}));
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.changes.as_ref().is_some_and(|c| c.loaded()))
+    });
+    let row = {
+        let c = h.state().opened().unwrap().changes.clone().unwrap();
+        assert_eq!(c.boards.len(), 1, "{:?}", c.boards);
+        c.boards[0]
+            .1
+            .iter()
+            .find(|r| r.reference == "mi637mewmf:via/i3qp7lu3n5")
+            .cloned()
+            .expect("the via's row")
+    };
+    assert_eq!(row.verb, "removed");
+    let show = ryueda_app::core::changes::Changes::show(&row);
+    h.state_mut().opened_mut().unwrap().show_change(&show);
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .is_some_and(|b| b.frame_ref.is_none() && b.frame.is_none())
+            && board_compared(a)
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    let zoom = h
+        .state()
+        .opened()
+        .unwrap()
+        .board
+        .as_ref()
+        .unwrap()
+        .camera
+        .unwrap()
+        .zoom;
+    assert!(
+        zoom > fitted * 2.0,
+        "framed on the via's ghost: {zoom} against {fitted}"
+    );
+}
