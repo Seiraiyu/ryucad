@@ -7,8 +7,16 @@
 //! made with [`OpKey::from_bytes`] over bytes holding the key's sixteen
 //! little-endian bytes, so the renaming follows them
 //! ([`ryukei::name::record::Derivations::rekey_key`]).
+//!
+//! The renaming is [`Derivations::rekey`]'s, with one difference: a name
+//! derived from parents in ascending order may have had them sorted by
+//! value (an edge's faces as a `BTreeSet<Name>`), and their order under
+//! another key is that key's. Such a name is derived again both from its
+//! parents as recorded and from them sorted, and is whichever the first
+//! key's run made ([`Renaming`]).
 
 use ryukei::Error;
+use ryukei::name::record::Derived;
 use ryukei::name::record::{Derivations, recording};
 use ryukei::name::{Journal, Name, OpKey};
 use ryukei::topo::Body;
@@ -75,7 +83,9 @@ fn error_text(e: &Error, map: &impl Fn(Name) -> Name) -> String {
     while let Some(at) = rest.find("Name(") {
         let (head, tail) = rest.split_at(at + 5);
         out.push_str(head);
-        let hex = tail.get(..32).and_then(|h| u128::from_str_radix(h, 16).ok());
+        let hex = tail
+            .get(..32)
+            .and_then(|h| u128::from_str_radix(h, 16).ok());
         match hex {
             Some(x) if tail[32..].starts_with(')') => {
                 out.push_str(&format!("{:032x}", map(Name::from_u128(x)).to_u128()));
@@ -88,14 +98,102 @@ fn error_text(e: &Error, map: &impl Fn(Name) -> Name) -> String {
     out
 }
 
+/// Names made under one key renamed to another's: [`Derivations::rekey`],
+/// but where a name's recorded parents ascend, derived from them as
+/// recorded or sorted, whichever the target run made (`made`).
+pub struct Renaming<'a> {
+    d: &'a Derivations,
+    from: OpKey,
+    to: OpKey,
+    made: &'a Derivations,
+    memo: RefCell<BTreeMap<Name, Name>>,
+}
+
+impl<'a> Renaming<'a> {
+    /// Names `d` recorded under `from` to `to`'s, against `made`, what the
+    /// run under `to` recorded.
+    pub fn new(d: &'a Derivations, from: OpKey, to: OpKey, made: &'a Derivations) -> Self {
+        Renaming {
+            d,
+            from,
+            to,
+            made,
+            memo: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// `n` renamed.
+    pub fn name(&self, n: Name) -> Name {
+        if let Some(m) = self.memo.borrow().get(&n) {
+            return *m;
+        }
+        let out = match self.d.names.get(&n) {
+            Some(Derived { key, role, parents }) => {
+                let key = self.key(*key);
+                let mapped: Vec<Name> = parents.iter().map(|p| self.name(*p)).collect();
+                let plain = Name::derive(key, *role, &mapped);
+                let ascending = parents.len() > 1 && parents.windows(2).all(|w| w[0] < w[1]);
+                if ascending && !self.made.has(plain) {
+                    let mut sorted = mapped.clone();
+                    sorted.sort();
+                    let other = Name::derive(key, *role, &sorted);
+                    if self.made.has(other) { other } else { plain }
+                } else {
+                    plain
+                }
+            }
+            None => n,
+        };
+        self.memo.borrow_mut().insert(n, out);
+        out
+    }
+
+    /// A key renamed, as [`Derivations::rekey_key`] does.
+    pub fn key(&self, k: OpKey) -> OpKey {
+        if k == self.from {
+            return self.to;
+        }
+        let as_name = Name::from_u128(k.0);
+        if self.d.names.contains_key(&as_name) {
+            return OpKey(self.name(as_name).to_u128());
+        }
+        if let Some(bytes) = self.d.keys.get(&k) {
+            let (f, t) = (self.from.0.to_le_bytes(), self.to.0.to_le_bytes());
+            let mut b = bytes.clone();
+            let mut i = 0;
+            let mut hit = false;
+            while i + 16 <= b.len() {
+                if b[i..i + 16] == f {
+                    b[i..i + 16].copy_from_slice(&t);
+                    hit = true;
+                    i += 16;
+                } else {
+                    i += 1;
+                }
+            }
+            if hit {
+                return OpKey::from_bytes(&b);
+            }
+        }
+        k
+    }
+}
+
 /// `got`, made under `key` with derivations `d`, against `base`, made
-/// under `first`.
-pub fn compare(first: OpKey, base: &Made, key: OpKey, got: &Made, d: &Derivations) -> Verdict {
+/// under `first` with derivations `d0`.
+pub fn compare(
+    first: OpKey,
+    base: &Made,
+    d0: &Derivations,
+    key: OpKey,
+    got: &Made,
+    d: &Derivations,
+) -> Verdict {
     if matches!(base, Err(Error::Cancelled)) || matches!(got, Err(Error::Cancelled)) {
         return Verdict::Stopped;
     }
-    let memo = RefCell::new(BTreeMap::new());
-    let map = |n: Name| d.rekey(key, first, n, &mut memo.borrow_mut());
+    let r = Renaming::new(d, key, first, d0);
+    let map = |n: Name| r.name(n);
     match (got, base) {
         (Ok((b, j)), Ok((b0, j0))) => {
             let unnamed_alike = b.dump_unnamed() == b0.dump_unnamed();
@@ -129,11 +227,11 @@ pub fn compare(first: OpKey, base: &Made, key: OpKey, got: &Made, d: &Derivation
 /// first, in order.
 pub fn sweep(keys: &[OpKey], case: impl Fn(OpKey) -> Made + Sync) -> Vec<Verdict> {
     let (first, rest) = keys.split_first().expect("a sweep has keys");
-    let (base, _) = recorded(*first, &case);
+    let (base, d0) = recorded(*first, &case);
     rest.iter()
         .map(|k| {
             let (got, d) = recorded(*k, &case);
-            compare(*first, &base, *k, &got, &d)
+            compare(*first, &base, &d0, *k, &got, &d)
         })
         .collect()
 }
