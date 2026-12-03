@@ -831,6 +831,79 @@ pub fn compare(
     c
 }
 
+/// A dash's length and the gap after it: ghosts and leaders (plan 14.B).
+pub const DASH_NM: i64 = 400_000;
+pub const GAP_NM: i64 = 250_000;
+/// A ghost's or leader's width.
+pub const PEN_NM: i64 = 100_000;
+
+/// The dashes along `points` (back to the first when `closed`), from the
+/// first point on: [`DASH_NM`] on, [`GAP_NM`] off, each a straight
+/// piece; a dash that turns a corner is cut there and goes on along the
+/// next edge. Ends are rounded to the nanometre.
+pub fn dashes(points: &[[i64; 2]], closed: bool) -> Vec<([i64; 2], [i64; 2])> {
+    let n = points.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let edges = if closed { n } else { n - 1 };
+    let period = (DASH_NM + GAP_NM) as f64;
+    let mut out = Vec::new();
+    // Along the whole path, at the edge's start.
+    let mut walked = 0.0_f64;
+    for i in 0..edges {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len == 0.0 {
+            continue;
+        }
+        let at = |t: f64| -> [i64; 2] {
+            let f = (t / len).clamp(0.0, 1.0);
+            [
+                a[0] + (dx * f).round() as i64,
+                a[1] + (dy * f).round() as i64,
+            ]
+        };
+        // The first period that reaches into this edge.
+        let mut k = (walked / period).floor();
+        loop {
+            let on = k * period - walked;
+            if on >= len {
+                break;
+            }
+            let off = on + DASH_NM as f64;
+            if off > 0.0 {
+                let (s, e) = (on.max(0.0), off.min(len));
+                if e > s {
+                    out.push((at(s), at(e)));
+                }
+            }
+            k += 1.0;
+        }
+        walked += len;
+    }
+    out
+}
+
+/// A ghost's dashes by layer: each ring of each polygon of the revision's
+/// owner `o`.
+pub fn ghost_dashes(o: &super::scene::Owner) -> Vec<(String, Vec<([i64; 2], [i64; 2])>)> {
+    o.layers
+        .iter()
+        .map(|(l, polys)| {
+            let mut d = Vec::new();
+            for p in polys.iter() {
+                for ring in std::iter::once(&p.outer).chain(&p.holes) {
+                    let pts: Vec<[i64; 2]> = ring.iter().map(|q| [q.x, q.y]).collect();
+                    d.extend(dashes(&pts, true));
+                }
+            }
+            (l.clone(), d)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1176,5 +1249,31 @@ mod tests {
         assert!(o.ghosts.contains("b:outline"));
         // The outline and p1's fill, which still differs.
         assert_eq!(o.counts.changed, 2);
+    }
+
+    #[test]
+    fn a_ring_dashes_four_tenths_on_a_quarter_off() {
+        let square = [
+            [0, 0],
+            [1_300_000, 0],
+            [1_300_000, 1_300_000],
+            [0, 1_300_000],
+        ];
+        let d = dashes(&square, true);
+        // 5.2 mm of perimeter, 0.65 mm a period: eight dashes.
+        assert_eq!(d.len(), 8);
+        assert_eq!(d[0], ([0, 0], [400_000, 0]));
+        assert_eq!(d[1], ([650_000, 0], [1_050_000, 0]));
+        // Each 1.3 mm edge holds exactly two periods, so no dash turns a corner.
+        assert_eq!(d[2], ([1_300_000, 0], [1_300_000, 400_000]));
+        let line = dashes(&[[0, 0], [1_000_000, 0]], false);
+        assert_eq!(
+            line,
+            vec![([0, 0], [400_000, 0]), ([650_000, 0], [1_000_000, 0])]
+        );
+        // A corner inside a dash cuts it there and goes on.
+        let bent = dashes(&[[0, 0], [300_000, 0], [300_000, 1_000_000]], false);
+        assert_eq!(bent[0], ([0, 0], [300_000, 0]));
+        assert_eq!(bent[1], ([300_000, 0], [300_000, 100_000]));
     }
 }
