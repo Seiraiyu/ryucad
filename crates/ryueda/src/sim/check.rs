@@ -128,15 +128,22 @@ pub fn check(c: &LibComp, symbol: Option<&Symbol>, lib: &Library) -> Vec<Fault> 
             None => (c.value.as_str(), "/value".to_owned()),
         };
         if !text.trim().is_empty() && crate::sim::value::read(text, dim).is_none() {
+            // A library's value is often a placeholder each placement
+            // replaces (KiCad's `Battery`), so the component's own is a
+            // warning, judged again on the placed value when a testbench
+            // runs (12.C); a binding's own parameter is an error.
+            let msg = format!("{text:?} isn't a value in {unit}");
+            let fault = if ptr == "/value" {
+                Fault::warning(Code::SimValueInvalid, msg)
+            } else {
+                Fault::error(Code::SimValueInvalid, msg)
+            };
             out.push(
-                Fault::error(
-                    Code::SimValueInvalid,
-                    format!("{text:?} isn't a value in {unit}"),
-                )
-                .with("pointer", ptr)
-                .with("value", text)
-                .with("builtin", b.as_str())
-                .with("unit", unit),
+                fault
+                    .with("pointer", ptr)
+                    .with("value", text)
+                    .with("builtin", b.as_str())
+                    .with("unit", unit),
             );
         }
     }
@@ -268,7 +275,7 @@ mod tests {
         );
         assert_eq!(
             codes(b(Builtin::C, &["1", "2"]), "lots"),
-            [(Code::SimValueInvalid, true, p("/value"))]
+            [(Code::SimValueInvalid, false, p("/value"))]
         );
         let mut with_param = b(Builtin::R, &["1", "2"]);
         with_param.params.insert("r".into(), "x".into());

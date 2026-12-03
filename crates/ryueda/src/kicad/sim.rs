@@ -173,7 +173,9 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
         ("V" | "I", _, None) => {
             return drop(
                 "Sim.Type",
-                format!("a {ty} source's waveform belongs in a testbench (ryueda 12.C)"),
+                format!(
+                    "a source of Sim.Type {ty}: its waveform belongs in a testbench (ryueda 12.C)"
+                ),
             );
         }
         _ => None,
@@ -191,6 +193,12 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
         };
     }
     match (device.as_str(), library, name) {
+        ("D" | "NPN" | "PNP" | "NMOS" | "PMOS" | "SUBCKT", None, _) if ty.is_empty() => drop(
+            "Sim.Device",
+            format!(
+                "a {device} with no model file (Sim.Library): bind one with libcomp sim set --model FILE:NAME"
+            ),
+        ),
         ("D" | "NPN" | "PNP" | "NMOS" | "PMOS" | "SUBCKT", Some(l), Some(n)) => {
             Plan::File(FileModel {
                 library: l.to_owned(),
