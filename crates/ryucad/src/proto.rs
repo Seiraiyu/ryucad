@@ -839,6 +839,18 @@ pub struct BatchOp {
     pub params: Option<Value>,
 }
 
+/// One uncertainty mark a write asks for (`assume`, design 1087): what
+/// was assumed, what would confirm it, and the field of the feature it
+/// writes (a JSON pointer into the feature's file).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssumeArg {
+    pub comment: String,
+    pub confirm: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+}
+
 /// Every request a session answers, by JSON-RPC method name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -2897,21 +2909,54 @@ pub enum Request {
     },
     #[serde(rename = "daemon.shutdown")]
     DaemonShutdown {},
+    /// A write and the uncertainty marks it makes in the same change
+    /// (`assume`, design 1087). Never a method of its own: `from_rpc`
+    /// makes it from any request whose params carry `assume`, and
+    /// `method`/`params` give the write's with `assume` put back.
+    #[serde(skip)]
+    Assuming {
+        request: Box<Request>,
+        assume: Vec<AssumeArg>,
+    },
 }
 
 impl Request {
     /// The request for JSON-RPC `method` with `params` (absent means `{}`).
     pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Request> {
-        let params = params.unwrap_or_else(|| json!({}));
-        serde_json::from_value(json!({"method": method, "params": params})).map_err(|e| {
-            let msg = e.to_string();
-            let code = if msg.starts_with("unknown variant") {
-                Code::Usage
-            } else {
-                Code::InvalidDocument
-            };
-            Error::new(code, format!("{method}: {msg}")).with("method", method)
-        })
+        let mut params = params.unwrap_or_else(|| json!({}));
+        let assume = params.as_object_mut().and_then(|p| p.remove("assume"));
+        let request =
+            serde_json::from_value(json!({"method": method, "params": params})).map_err(|e| {
+                let msg = e.to_string();
+                let code = if msg.starts_with("unknown variant") {
+                    Code::Usage
+                } else {
+                    Code::InvalidDocument
+                };
+                Error::new(code, format!("{method}: {msg}")).with("method", method)
+            })?;
+        match assume {
+            None => Ok(request),
+            Some(a) => {
+                let assume: Vec<AssumeArg> = serde_json::from_value(a).map_err(|e| {
+                    Error::new(Code::InvalidParam, format!("{method}: assume: {e}"))
+                        .with("method", method)
+                        .with("pointer", "/assume")
+                })?;
+                Ok(Request::assuming(request, assume))
+            }
+        }
+    }
+
+    /// `request` with the marks `assume` asks for; with none, `request`.
+    pub fn assuming(request: Request, assume: Vec<AssumeArg>) -> Request {
+        if assume.is_empty() {
+            return request;
+        }
+        Request::Assuming {
+            request: Box::new(request),
+            assume,
+        }
     }
 
     pub fn method(&self) -> String {
@@ -2927,6 +2972,9 @@ impl Request {
 
     /// Whether the request writes the project's files.
     pub fn mutates(&self) -> bool {
+        if let Request::Assuming { request, .. } = self {
+            return request.mutates();
+        }
         if let Request::ConfigSet { key, .. } = self {
             return crate::config::scope_of(key).is_ok_and(|s| s == crate::config::Scope::Project);
         }
@@ -3018,6 +3066,9 @@ impl Request {
     /// Whether the request writes only annotations: what View mode
     /// refuses and Annotate allows. `annotation.apply` writes the model.
     pub fn annotates(&self) -> bool {
+        if let Request::Assuming { request, .. } = self {
+            return request.annotates();
+        }
         matches!(
             self,
             Request::AnnotationCreate { .. }
@@ -3036,6 +3087,14 @@ impl Request {
     }
 
     fn to_value(&self) -> Value {
+        if let Request::Assuming { request, assume } = self {
+            let mut v = request.to_value();
+            if !v["params"].is_object() {
+                v["params"] = json!({});
+            }
+            v["params"]["assume"] = json!(assume);
+            return v;
+        }
         serde_json::to_value(self).expect("requests serialize")
     }
 }
@@ -3067,6 +3126,39 @@ pub fn parse_rpc_request(line: &str) -> (Value, Result<Request>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assume_rides_on_a_request_and_goes_back_on_the_wire() {
+        let p = json!({"part": "p", "id": "b", "params": {"x": 2},
+                       "assume": [{"comment": "a guess", "confirm": "measure it", "field": "/params/x"}]});
+        let r = Request::from_rpc("feature.edit", Some(p.clone())).unwrap();
+        let Request::Assuming { request, assume } = &r else {
+            panic!("{r:?}")
+        };
+        assert!(matches!(**request, Request::FeatureEdit { .. }));
+        assert_eq!(assume[0].field.as_deref(), Some("/params/x"));
+        // Its method and params are the write's, `assume` with them: the
+        // activity log records it.
+        assert_eq!((r.method(), r.params()), ("feature.edit".to_owned(), p));
+        assert!(r.mutates() && !r.annotates());
+        assert_eq!(r.needs(), Some(&[crate::live::Mode::Edit][..]));
+        // None asked: the request itself.
+        let plain = Request::from_rpc(
+            "feature.edit",
+            Some(json!({"part": "p", "id": "b", "assume": []})),
+        )
+        .unwrap();
+        assert!(matches!(plain, Request::FeatureEdit { .. }));
+        let e = Request::from_rpc(
+            "feature.edit",
+            Some(json!({"part": "p", "id": "b", "assume": [{"comment": "x"}]})),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::InvalidParam, Some("/assume"))
+        );
+    }
 
     #[test]
     fn interference_takes_changed_since_and_leaves_it_out_unasked() {

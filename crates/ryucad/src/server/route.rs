@@ -571,6 +571,7 @@ pub(crate) fn dispatch(
                 prune,
             },
         ),
+        Request::Assuming { .. } => Err(Error::new(Code::Internal, "assume: not yet")),
         Request::DaemonStatus { .. } | Request::DaemonShutdown {} => Err(Error::new(
             Code::Usage,
             "only a running daemon answers daemon requests",
