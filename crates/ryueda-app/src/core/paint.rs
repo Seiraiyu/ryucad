@@ -185,10 +185,11 @@ fn board_owners_of<'a>(board: &'a Board, r: &'a str) -> Vec<&'a str> {
 }
 
 /// The board's marks as `(owner, colour)`, lowest first (a later one for
-/// the same owner wins): others' highlights, others' selections in their
-/// colours, the hover, then this window's selection; [`marks`]' order,
-/// each colour held against the board's background as the sheet's are
-/// against paper. The board has no flashes and no edges yet.
+/// the same owner wins): a compare's marks in the diff colours (plan
+/// 14.B: added, else changed), others' highlights, others' selections in
+/// their colours, the hover, then this window's selection; [`marks`]'
+/// order, each colour held against the board's background as the sheet's
+/// are against paper. The board has no flashes and no edges yet.
 pub fn board_marks(
     board: &Board,
     me: &str,
@@ -199,6 +200,15 @@ pub fn board_marks(
 ) -> Vec<(String, Color32)> {
     let paper = board.paper();
     let mut m = Vec::new();
+    if let Some(c) = &board.compare {
+        for (r, d) in &c.marks {
+            let rgb = match d {
+                crate::core::scene::Diff::Added => c.added,
+                _ => c.changed,
+            };
+            m.push((r.clone(), Color32::from_rgb(rgb[0], rgb[1], rgb[2])));
+        }
+    }
     let mut paint = |r: &str, c: Color32| {
         m.extend(
             board_owners_of(board, r)
@@ -552,5 +562,37 @@ mod tests {
             Instant::now(),
         );
         assert!(other.is_empty(), "{other:?}");
+    }
+
+    #[test]
+    fn board_compare_marks_sit_under_everything_else() {
+        let mut b = crate::core::board::tests::pad_in_pour_fixture();
+        b.compare = Some(crate::core::board::BoardCompare {
+            marks: [
+                ("b:R1/1".to_string(), crate::core::scene::Diff::Changed),
+                ("b:pour/p".to_string(), crate::core::scene::Diff::Added),
+            ]
+            .into(),
+            added: [0, 200, 0],
+            changed: [200, 150, 0],
+            ..Default::default()
+        });
+        let m = board_marks(
+            &b,
+            "me",
+            &[],
+            Some("b:R1/1"),
+            &Default::default(),
+            Instant::now(),
+        );
+        let last = |r: &str| m.iter().rev().find(|(o, _)| o == r).map(|(_, c)| *c);
+        assert_eq!(last("b:pour/p"), Some(Color32::from_rgb(0, 200, 0)));
+        assert_eq!(
+            last("b:R1/1"),
+            Some(on_paper_at(color32(HOVER), b.paper(), HOVER_ON_PAPER)),
+            "hover over the compare"
+        );
+        // The compare's mark comes first.
+        assert_eq!(m[0].1, Color32::from_rgb(200, 150, 0));
     }
 }

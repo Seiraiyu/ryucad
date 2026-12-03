@@ -190,6 +190,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 screen: px,
                 mirror,
                 marks,
+                compare: crate::ui::board::compare_groups(scene),
             };
             let ppp = ui.ctx().pixels_per_point();
             let size_px = [
