@@ -16,6 +16,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info in the fuzz build (see Build): every cargo step must
+  # agree, or the fuzz step rebuilds everything.
+  CARGO_PROFILE_RELEASE_DEBUG: 0
 
 jobs:
   fuzz:
@@ -53,16 +56,23 @@ jobs:
           sudo swapon $f
           free -m; df -h / /mnt || true
       # Built apart from the run, so a build failure is told from a find.
-      # Two jobs, not the runner's four: 30.A's dispatches lost 4 of about
-      # 38 jobs mid-build, with no log ("lost communication"), and every
-      # one hung in this step, which looks like memory starvation on the
-      # 16 GB runner under ASan. 30.B measured the cap (see its PR).
+      # One job, not the runner's four (release 11.A, plan 1171): every
+      # target links ryucad and ryueda, and under ASan their rustc
+      # processes hold about 7.6 GB and 7.2 GB each. At two jobs they ran
+      # side by side, so every build peaked at 15.1-15.7 GB of the
+      # runner's 16 GB with 2-4 GB swapped, and the last ten nightlies
+      # lost 20 jobs in this step with no log ("lost communication").
+      # One at a time the peak is one of them. Without debug info: the
+      # reports' stacks are unsymbolized (no llvm-symbolizer), so it was
+      # never read, and dropping it buys back the time one job costs. That
+      # is set for the whole workflow (above), so the fuzz step's cargo
+      # sees the same profile and doesn't rebuild.
       - name: Build
         id: build
         working-directory: fuzz
         shell: bash
         env:
-          CARGO_BUILD_JOBS: 2
+          CARGO_BUILD_JOBS: 1
         # A line a minute of memory, swap and disk, and the crates rustc is
         # compiling with their RSS, so a build that starves says how far it
         # got and which crate took the memory.
