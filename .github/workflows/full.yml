@@ -165,6 +165,9 @@ jobs:
         name: Edit properties (release)
         run: cargo test -p ryukei --release --test edit_props -- --nocapture
       - if: matrix.part != 2
+        name: Key independence (release)
+        run: cargo test -p ryukei --release --test key_props -- --nocapture
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test work -- --nocapture
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test silhouettes
