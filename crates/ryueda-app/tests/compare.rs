@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{agent, breakout_in_git, daemon, gpu, one_at_a_time};
+use common::{agent, breakout_in_git, buck_board_in_git, daemon, gpu, one_at_a_time};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -262,4 +262,100 @@ fn a_selected_change_lists_its_lines() {
     // The breakout's r1 had no value at HEAD.
     assert!(h.query_by_label("Changes since HEAD").is_some());
     assert!(h.query_by_label("value: none → 10k").is_some());
+}
+
+/// The buck's board, as the window holds it.
+fn board_scene(a: &App) -> Option<&ryueda_app::core::board::Board> {
+    a.opened()?.board.as_ref()?.scene.as_ref()
+}
+
+/// The buck's board opened through the navigator and drawn.
+fn board_opened(root: &Path) -> Harness<'static, App> {
+    let mut h = window(root);
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.step();
+    h.get_by_label("Board: buck").click();
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .is_some_and(|b| b.scene.is_some() && b.camera.is_some())
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+fn board_compared(a: &App) -> bool {
+    board_scene(a).is_some_and(|s| s.compare.is_some())
+}
+
+/// The buck's board compared with HEAD from an agent's `compare.set`
+/// (plan 14.B): the board's marks, ghosts and leader, and the compare bar
+/// over the board with its counts; stopped, plain again.
+#[test]
+fn an_agents_compare_colours_the_board_and_its_bar() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board_in_git("cmp-board");
+    let mut h = board_opened(&root);
+    agent(&root, "compare.set", json!({"rev": "HEAD"}));
+    frames(&mut h, board_compared);
+    for _ in 0..4 {
+        h.step();
+    }
+    let c = board_scene(h.state()).unwrap().compare.clone().unwrap();
+    assert_eq!(c.marks["mi637mewmf:TP3"], Diff::Moved);
+    assert_eq!(c.marks["mi637mewmf:track/bjp6knfuuh"], Diff::Changed);
+    assert!(
+        c.ghosts
+            .iter()
+            .any(|g| g.reference == "mi637mewmf:via/i3qp7lu3n5")
+    );
+    assert_eq!(c.leaders.len(), 1);
+    assert!(h.query_by_label_contains("Against HEAD").is_some());
+    h.get_by_label("1 moved");
+    h.get_by_label("1 removed");
+    agent(&root, "compare.set", json!({"off": true}));
+    frames(&mut h, |a| {
+        board_scene(a).is_some_and(|s| s.compare.is_none())
+    });
+}
+
+/// The bar's revision side draws the revision's board, read only, and
+/// Working the plain one (plan 14.B).
+#[test]
+fn the_board_follows_the_bars_sides() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board_in_git("cmp-board-sides");
+    let mut h = board_opened(&root);
+    agent(&root, "compare.set", json!({"rev": "HEAD"}));
+    frames(&mut h, board_compared);
+    h.step();
+    h.get_by_label("HEAD").click();
+    frames(&mut h, |a| {
+        board_scene(a).is_some_and(|s| s.compare.is_none() && s.commit.is_some())
+    });
+    let s = board_scene(h.state()).unwrap();
+    // The revision still has the enable via and not the new one.
+    assert!(s.owners.contains_key("mi637mewmf:via/i3qp7lu3n5"));
+    assert_eq!(h.state().opened().unwrap().blink.side, Side::Rev);
+    h.get_by_label("Working").click();
+    frames(&mut h, |a| {
+        board_scene(a).is_some_and(|s| s.compare.is_none() && s.commit.is_none())
+    });
+    assert!(
+        !board_scene(h.state())
+            .unwrap()
+            .owners
+            .contains_key("mi637mewmf:via/i3qp7lu3n5")
+    );
 }
