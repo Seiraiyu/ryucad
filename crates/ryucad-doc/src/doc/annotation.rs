@@ -75,7 +75,7 @@ impl By {
         json!({"participant": self.participant, "kind": self.kind.as_str()})
     }
 
-    fn from_json(v: &Value, at: &str) -> Result<By> {
+    pub fn from_json(v: &Value, at: &str) -> Result<By> {
         let mut o = Obj::new(v, at)?;
         let participant = o
             .take("participant")?

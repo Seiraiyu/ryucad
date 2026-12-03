@@ -315,6 +315,7 @@ class Code(str, Enum):
     ANNOTATION_NOT_FOUND = "annotation_not_found"
     ANNOTATION_STALE = "annotation_stale"
     ANNOTATION_CLAIMED = "annotation_claimed"
+    MEASURE_NOT_FOUND = "measure_not_found"
     PARTICIPANT_MODE = "participant_mode"
     REFERENCE_BODY = "reference_body"
     REFERENCE_NOT_SOLID = "reference_not_solid"
@@ -800,6 +801,7 @@ EXIT: dict[Code, int] = {
     Code.ANNOTATION_NOT_FOUND: 1,
     Code.ANNOTATION_STALE: 1,
     Code.ANNOTATION_CLAIMED: 1,
+    Code.MEASURE_NOT_FOUND: 1,
     Code.PARTICIPANT_MODE: 1,
     Code.REFERENCE_BODY: 1,
     Code.REFERENCE_NOT_SOLID: 1,

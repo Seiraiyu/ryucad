@@ -514,6 +514,7 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
     enum Do {
         Unpick(serde_json::Value),
         Keep,
+        Save(String),
         Copy(String),
         Remeasure(Options),
         Forget(usize),
@@ -551,6 +552,23 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                         if ui.button("Copy").clicked() {
                             todo.push(Do::Copy(t.text()));
                         }
+                    });
+                    // Saved as measures/<id>.json, updated with the model
+                    // (35.E).
+                    ui.horizontal(|ui| {
+                        let key = ui.scope_id().with("measure save name");
+                        let mut name = ui
+                            .data_mut(|d| d.get_temp::<String>(key))
+                            .unwrap_or_else(|| r.label.clone().unwrap_or_default());
+                        ui.add(
+                            egui::TextEdit::singleline(&mut name)
+                                .desired_width(140.0)
+                                .hint_text("name"),
+                        );
+                        if ui.button("Save").on_hover_text("Keep it with the project, updated with the model").clicked() {
+                            todo.push(Do::Save(name.clone()));
+                        }
+                        ui.data_mut(|d| d.insert_temp(key, name));
                     });
                 } else {
                     ui.spinner();
@@ -707,6 +725,7 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
         match d {
             Do::Unpick(p) => ws.measure_pick(p),
             Do::Keep => ws.view.measure.keep(),
+            Do::Save(name) => ws.save_measure(name),
             Do::Copy(text) => ctx.copy_text(text),
             Do::Remeasure(o) => {
                 let changed = o.mode != ws.view.measure.options.mode

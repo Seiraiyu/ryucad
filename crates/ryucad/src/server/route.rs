@@ -334,6 +334,26 @@ pub(crate) fn dispatch(
         } => crate::interference::run(session, &part, &instances, changed_since.as_deref()),
         Request::Measure(args) => view::measure(session, live, me, args),
         Request::MeasureHide {} => view::measure_hide(live, me),
+        Request::MeasureSave {
+            spec,
+            name,
+            range,
+            quantity,
+            author,
+        } => view::measure_save(session, live, me, spec, name, range, quantity, author),
+        Request::MeasureList { rev } => crate::measures::list(session, rev.as_deref()),
+        Request::MeasureGet { id, rev } => crate::measures::get(session, &id, rev.as_deref()),
+        Request::MeasureEdit {
+            id,
+            name,
+            range,
+            quantity,
+            expect,
+            ..
+        } => crate::measures::edit(session, &id, name, range, quantity, expect.as_deref()),
+        Request::MeasureDelete { id, expect, .. } => {
+            crate::measures::delete(session, &id, expect.as_deref())
+        }
 
         Request::Clearance {
             part,

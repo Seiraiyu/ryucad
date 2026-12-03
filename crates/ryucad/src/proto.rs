@@ -1442,6 +1442,70 @@ pub enum Request {
     /// Takes the caller's shown measurement down.
     #[serde(rename = "measure.hide")]
     MeasureHide {},
+    /// Saves a measurement (design 1087, ryucad 35.E): `spec`, or with
+    /// none what the caller shows, as `measures/<id>.json`, with a name
+    /// and an optional `range` (`{min?, max?}`) its `quantity` (an
+    /// answer's field, `distance` by default) must fall in.
+    #[serde(rename = "measure.save")]
+    MeasureSave {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spec: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<String>,
+        #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+    },
+    /// Every saved measurement, each worked out now (or at `rev`) with
+    /// its status: pass, fail, failed, measured or outdated.
+    #[serde(rename = "measure.list")]
+    MeasureList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// One saved measurement, worked out now or at `rev`.
+    #[serde(rename = "measure.get")]
+    MeasureGet {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A saved measurement's name, range (`null` clears it) or quantity,
+    /// guarded by `expect` (its file's BLAKE3).
+    #[serde(rename = "measure.edit")]
+    MeasureEdit {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        range: Option<Option<Value>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        quantity: Option<Option<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+        #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+    },
+    /// Deletes a saved measurement, guarded by `expect`.
+    #[serde(rename = "measure.delete")]
+    MeasureDelete {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+        #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+    },
 
     /// The minimum distance between pairs of an assembly's solids in
     /// different occurrences whose boxes come within `below` (a length;
@@ -2891,6 +2955,9 @@ impl Request {
                 | Request::AnnotationReopen { .. }
                 | Request::AnnotationEdit { .. }
                 | Request::AnnotationDelete { .. }
+                | Request::MeasureSave { .. }
+                | Request::MeasureEdit { .. }
+                | Request::MeasureDelete { .. }
                 | Request::ReleasePropose { dry_run: false, .. }
                 | Request::Import { dry_run: false, .. }
                 | Request::ImportConvert { .. }
@@ -2937,6 +3004,9 @@ impl Request {
                 | Request::AnnotationReopen { .. }
                 | Request::AnnotationEdit { .. }
                 | Request::AnnotationDelete { .. }
+                | Request::MeasureSave { .. }
+                | Request::MeasureEdit { .. }
+                | Request::MeasureDelete { .. }
         )
     }
 
@@ -3430,5 +3500,47 @@ mod tests {
         assert!(!r.mutates() && r.needs().is_none());
         let e = Request::from_rpc("measure", Some(json!({"picks": [], "colour": 1}))).unwrap_err();
         assert_eq!(e.code, Code::InvalidDocument);
+    }
+
+    /// 35.E: saved measurements' requests round-trip, and `measure.edit`'s
+    /// `range: null` clears the range.
+    #[test]
+    fn saved_measurement_requests_round_trip() {
+        for (m, p) in [
+            (
+                "measure.save",
+                json!({"spec": {"picks": ["p/b/1"]}, "name": "Wall", "range": {"max": "3 mm"}}),
+            ),
+            ("measure.list", json!({"rev": "HEAD"})),
+            ("measure.get", json!({"id": "abcdefgh23"})),
+            (
+                "measure.edit",
+                json!({"id": "abcdefgh23", "name": "W", "range": {"min": 1}, "quantity": "angle"}),
+            ),
+            (
+                "measure.delete",
+                json!({"id": "abcdefgh23", "expect": "00"}),
+            ),
+        ] {
+            let r = Request::from_rpc(m, Some(p.clone())).unwrap();
+            assert_eq!(r.params(), p, "{m}");
+            assert_eq!(
+                r.mutates(),
+                matches!(m, "measure.save" | "measure.edit" | "measure.delete"),
+                "{m}"
+            );
+        }
+        let r = Request::from_rpc(
+            "measure.edit",
+            Some(json!({"id": "abcdefgh23", "range": null})),
+        )
+        .unwrap();
+        let Request::MeasureEdit {
+            range, quantity, ..
+        } = r
+        else {
+            panic!()
+        };
+        assert_eq!((range, quantity), (Some(None), None));
     }
 }

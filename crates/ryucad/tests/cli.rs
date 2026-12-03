@@ -1580,6 +1580,11 @@ fn every_protocol_method_has_a_command() {
         ("interference", &["interference"]),
         ("measure", &["measure"]),
         ("measure.hide", &["measure", "hide"]),
+        ("measure.save", &["measures", "save"]),
+        ("measure.list", &["measures", "list"]),
+        ("measure.get", &["measures", "get"]),
+        ("measure.edit", &["measures", "edit"]),
+        ("measure.delete", &["measures", "delete"]),
         ("hole.derive", &["hole", "derive"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
@@ -10943,4 +10948,102 @@ fn measure_modes_from_the_cli() {
     assert_eq!(code, 0, "{v}");
     let (code, v) = p.run_in(&p.daemon, "", &["measure", "hide"]);
     assert_eq!(code, 0, "{v}");
+}
+
+/// 35.E: a measurement saved from the CLI, listed, edited and deleted.
+#[test]
+fn saved_measurements_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let r = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Gap", "--min", "5", "--max", "15",
+    ]);
+    assert_eq!(r["measure"]["status"], "pass", "{r}");
+    let id = r["measure"]["id"].as_str().unwrap().to_owned();
+    let l = p.ok(&["measures", "list"]);
+    assert_eq!(l["measures"][0]["name"], "Gap");
+    let r = p.ok(&["measures", "edit", &id, "--max", "8"]);
+    assert_eq!(r["measure"]["status"], "fail");
+    let r = p.ok(&["measures", "edit", &id, "--no-range"]);
+    assert_eq!(r["measure"]["status"], "measured");
+    p.ok(&["measures", "get", &id]);
+    p.ok(&["measures", "delete", &id]);
+    p.fails(&["measures", "get", &id], "measure_not_found", 1);
+    p.fails(
+        &["measures", "save", "--name", "Nothing"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// 35.E: a saved measurement added to a drawing as a dimension.
+#[test]
+fn a_saved_measurement_becomes_a_drawing_dimension() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=40", "--param", "y=20", "--param",
+        "z=10",
+    ]);
+    // A drawing with a front view, in both projects.
+    let file = json!({"format": 1, "kind": "ryucad.drawing", "name": "Block",
+        "sheets": {"s1": {"name": "Sheet 1", "size": "ansi_b"}},
+        "views": {"v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"}}});
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("parts/p/drawings");
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("d.json"), ryucad::doc::canonical::to_string(&file)).unwrap();
+    }
+    let body = p.ok(&["inspect", "p"])["bodies"][0].clone();
+    let xs: Vec<String> = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .filter(|f| {
+            let v = p.ok(&["measure", f]);
+            v["shape"]["normal"][0]
+                .as_f64()
+                .is_some_and(|x| x.abs() > 0.5)
+        })
+        .collect();
+    let id = p.ok(&["measures", "save", &xs[0], &xs[1]])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "drawing",
+        "dim",
+        "add",
+        "p",
+        "d",
+        "--view",
+        "v1",
+        "--measure",
+        &id,
+    ]);
+    let drawn = fs::read_to_string(p.direct.join("parts/p/drawings/d.json")).unwrap();
+    assert!(drawn.contains("\"linear\""), "{drawn}");
+    assert!(!drawn.contains("measure"), "a copy, not a link: {drawn}");
+    p.fails(
+        &[
+            "drawing",
+            "dim",
+            "add",
+            "p",
+            "d",
+            "--view",
+            "v1",
+            "--measure",
+            "zzzzzzzzzz",
+        ],
+        "measure_not_found",
+        1,
+    );
 }

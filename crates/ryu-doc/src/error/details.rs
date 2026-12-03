@@ -146,6 +146,9 @@ macro_rules! details {
 }
 
 details! {
+    MeasureNotFound => [
+        key("measure", Str, "The saved measurement's ID asked for."),
+    ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
         alias("parameter", "param"),
@@ -167,6 +170,7 @@ details! {
         key("first", Str, "Where the clashing value was first given."),
         key("rev", Str, "The revision asked for."),
         key("annotation", Str, "The annotation at fault."),
+        key("measure", Str, "The saved measurement at fault."),
         key("participant", Str, "The participant at fault."),
         key("role", Str, "The role the value plays in its feature (`axis`, `on`)."),
         key("seed", Any, "The reference's seed."),

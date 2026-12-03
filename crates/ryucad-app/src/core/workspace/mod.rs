@@ -429,6 +429,7 @@ impl Workspace {
             open: false,
         };
         self.send(list, Route::Annotations(annotations::Asked::Annotations));
+        self.list_measures();
     }
 
     /// Undoes an activity entry, or this window's latest change. A failure
@@ -1292,6 +1293,15 @@ impl Workspace {
 
     fn noted(&mut self, method: &str, params: &Value) {
         match method {
+            "measure.changed" => {
+                for name in self.view.measures.changed(params) {
+                    self.toasts.note(
+                        &format!("{name} fails its range"),
+                        true,
+                        std::time::Instant::now(),
+                    );
+                }
+            }
             "annotation.changed" => {
                 let me = self.name.clone();
                 // A closed annotation loses its number: the one it had

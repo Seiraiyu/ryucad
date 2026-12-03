@@ -97,6 +97,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::doc::explode::KIND => Some(crate::doc::explode::FORMAT),
         crate::doc::motion::KIND => Some(crate::doc::motion::FORMAT),
         crate::doc::annotation::KIND => Some(crate::doc::annotation::FORMAT),
+        crate::doc::measure::KIND => Some(crate::doc::measure::FORMAT),
         crate::doc::drawing::KIND => Some(crate::doc::drawing::FORMAT),
         crate::doc::drawing_template::KIND => Some(crate::doc::drawing_template::FORMAT),
         _ => None,
@@ -140,6 +141,7 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
         crate::doc::files::PROJECT_KIND => Some(manifest_atom as fn(&str) -> bool),
         crate::doc::lock::KIND => Some(ryupdm::git::lock_atom),
         crate::doc::annotation::KIND => Some(annotation_atom),
+        crate::doc::measure::KIND => Some(measure_atom),
         crate::doc::drawing::KIND => Some(drawing_atom),
         crate::doc::files::FEATURE_KIND => Some(feature_atom),
         _ => None,
@@ -351,6 +353,12 @@ fn drawing(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) 
         }
     }
     Value::Object(out)
+}
+
+/// A saved measurement (35.E) merges per key, each key one value: its
+/// `spec` changed differently on both sides is one conflict at `/spec`.
+fn measure_atom(at: &str) -> bool {
+    at.matches('/').count() == 1
 }
 
 /// An annotation's `by`, `view`, `change`, pins and marks are one value
@@ -952,6 +960,7 @@ pub fn driven(path: &str) -> bool {
             | crate::doc::lock::LOCK
     ) || (path.ends_with(".json") && (path.starts_with("parts/") || path.starts_with("releases/")))
         || crate::doc::annotation::is_annotation_path(path)
+        || crate::doc::measure::is_measure_path(path)
         || (path.starts_with("templates/")
             && path.ends_with(".json")
             && path.matches('/').count() == 1)
@@ -3396,5 +3405,36 @@ mod tests {
             (&m.value["depth"], &m.value["faces"]),
             (&json!("12 mm"), &json!([face(1), face(2)]))
         );
+    }
+
+    #[test]
+    fn saved_measurements_merge_per_key() {
+        let base = json!({"kind": "ryucad.measure", "format": 1, "id": "abcdefgh23", "name": "Wall",
+                          "by": {"participant": "agent", "kind": "agent"}, "at": "2026-12-02T10:00:00Z",
+                          "part": "p", "spec": {"picks": ["p/b/1", "p/b/2"]}});
+        let mut ours = base.clone();
+        ours["name"] = json!("Wall thickness");
+        let mut theirs = base.clone();
+        theirs["range"] = json!({"max": "3 mm"});
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(
+            (m.value["name"].as_str(), &m.value["range"]),
+            (Some("Wall thickness"), &json!({"max": "3 mm"}))
+        );
+        // The spec is one value: changed differently on both sides, it
+        // conflicts there, not inside it.
+        let mut ours = base.clone();
+        ours["spec"] = json!({"picks": ["p/b/1", "p/b/3"], "mode": "max"});
+        let mut theirs = base.clone();
+        theirs["spec"] = json!({"picks": ["p/b/4", "p/b/2"]});
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(
+            m.conflicts.keys().collect::<Vec<_>>(),
+            ["/spec"],
+            "{:?}",
+            m.conflicts
+        );
+        assert!(driven("measures/abcdefgh23.json"));
     }
 }

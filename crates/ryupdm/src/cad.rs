@@ -163,4 +163,14 @@ mod tests {
         assert_eq!(crate::product::identity::<Cad>(&f), Some(i));
         assert_eq!(Cad::identity(&json!({"kind": "ryueda.project"})), None);
     }
+
+    /// Saved measurements (35.E) and annotations belong to no part: no
+    /// release check or content hash reads them.
+    #[test]
+    fn saved_measurements_belong_to_no_part() {
+        use crate::product::Product;
+        assert_eq!(Cad::part_of("measures/abcdefgh23.json"), None);
+        assert_eq!(Cad::part_of("annotations/abcdefgh23.json"), None);
+        assert!(Cad::part_of("parts/p/part.json").is_some());
+    }
 }

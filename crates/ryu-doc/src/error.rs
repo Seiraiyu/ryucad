@@ -908,6 +908,9 @@ pub enum Code {
     /// `delete`, that its author can no longer change): the details name
     /// who (`claimed_by`) and the annotation.
     AnnotationClaimed,
+    /// No saved measurement by that ID in `measures/` (ryucad 35.E); the
+    /// details name the ID asked for (`measure`).
+    MeasureNotFound,
     /// A human participant's request its mode doesn't allow: writing the
     /// model outside Direct edit, or annotating in View. The details give
     /// the participant, its `mode` and the mode the request `needs`.
@@ -1774,6 +1777,7 @@ impl Code {
         Code::AnnotationNotFound,
         Code::AnnotationStale,
         Code::AnnotationClaimed,
+        Code::MeasureNotFound,
         Code::ParticipantMode,
         Code::ReferenceBody,
         Code::ReferenceNotSolid,
@@ -2427,6 +2431,16 @@ mod tests {
             assert_eq!(json!(code), json!(name));
             assert_eq!(code.exit_code(), exit, "{name}");
         }
+    }
+
+    #[test]
+    fn measure_codes() {
+        assert_eq!(
+            serde_json::to_value(Code::MeasureNotFound).unwrap(),
+            "measure_not_found"
+        );
+        assert!(Code::ALL.contains(&Code::MeasureNotFound));
+        assert_eq!(Code::MeasureNotFound.exit_code(), 1);
     }
 
     #[test]

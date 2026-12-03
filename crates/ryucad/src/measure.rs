@@ -1020,6 +1020,71 @@ fn restyle(v: &mut Value, unit: Unit, decimals: usize) {
 /// The most decimals `precision` gives: past f64's own.
 const MAX_PRECISION: u32 = 17;
 
+/// A pick as the CLI writes it: `REF`, `REF@centre`, `REF@q1`,
+/// `REF@x,y,z`, `EDGE^FACE`, `@x,y,z`.
+pub fn pick_text(p: &Value) -> String {
+    if let Some(r) = p.as_str() {
+        return r.to_owned();
+    }
+    let pt = |q: &Value| {
+        q.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default()
+    };
+    if let Some(m) = p["intersection"].as_array() {
+        let r = |k: usize| m.get(k).and_then(Value::as_str).unwrap_or("");
+        return format!("{}^{}", r(0), r(1));
+    }
+    if p.get("ref").is_none() {
+        return format!("@{}", pt(&p["point"]));
+    }
+    let r = p["ref"].as_str().unwrap_or("");
+    match p["at"].as_str() {
+        Some("quadrant") => format!("{r}@q{}", p["n"]),
+        Some("point") => format!("{r}@{}", pt(&p["point"])),
+        Some(at) => format!("{r}@{at}"),
+        None => r.to_owned(),
+    }
+}
+
+/// The CLI line for a spec: `ryucad measure` and its picks, then its
+/// options.
+pub fn command(spec: &Value) -> String {
+    let mut out = vec!["ryucad measure".to_owned()];
+    out.extend(
+        spec["picks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(pick_text),
+    );
+    for (k, flag) in [
+        ("mode", "--mode"),
+        ("onto", "--onto"),
+        ("frame", "--frame"),
+        ("unit", "--unit"),
+        ("precision", "--precision"),
+    ] {
+        match &spec[k] {
+            Value::Null => {}
+            Value::String(s) => out.push(format!("{flag} {s}")),
+            Value::Object(o) if o.get("from").and_then(Value::as_str) == Some("screen") => {
+                out.push(format!("{flag} screen"))
+            }
+            v => out.push(format!("{flag} {v}")),
+        }
+    }
+    if spec["in_plane"] == true {
+        out.push("--in-plane".into());
+    }
+    out.join(" ")
+}
+
 /// Today's `measure` over plain references (one or two), unchanged: holes,
 /// paths, datums, properties, the distance, angle and centres.
 fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Result<Value> {
@@ -1639,6 +1704,18 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
         assert!(call(&mut s, "measure", json!({"picks": pts, "precision": 17})).is_ok());
+    }
+
+    #[test]
+    fn a_spec_is_written_as_the_cli_line_that_makes_it() {
+        let spec = json!({"picks": ["p/b/1", {"ref": "p/b/2", "at": "quadrant", "n": 1},
+                                    {"intersection": ["p/b/3", "p/b/4"]}, {"point": ["1 mm", 0, 0]}],
+                          "mode": "projected", "onto": {"direction": [0.0, 0.0, -1.0], "from": "screen"},
+                          "in_plane": true, "unit": "in", "precision": 3});
+        assert_eq!(
+            super::command(&spec),
+            "ryucad measure p/b/1 p/b/2@q1 p/b/3^p/b/4 @1 mm,0,0 --mode projected --onto screen --unit in --precision 3 --in-plane"
+        );
     }
 
     fn measure(s: &mut crate::session::Session, refs: &[String]) -> Value {

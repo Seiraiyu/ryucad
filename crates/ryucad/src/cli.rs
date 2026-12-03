@@ -406,6 +406,12 @@ enum Command {
         #[command(flatten)]
         rev: RevArg,
     },
+    /// Saved measurements (design 1087): kept in measures/, worked out
+    /// against the model each time they're read, with an optional range
+    /// (a sensor): save, list, get, edit, delete.
+    #[command(subcommand)]
+    Measures(MeasuresCmd),
+
     /// How far apart an assembly's instances are: the minimum distance between each pair
     /// of solids whose boxes come within --below (a hundredth of the assembly's diagonal
     /// by default), closest first, with the nearest points. Pairs at 0 touch or interfere.
@@ -2648,8 +2654,12 @@ enum DrawingDimCmd {
         drawing: String,
         #[arg(long)]
         view: String,
-        #[arg(long = "type", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout"])]
-        kind: String,
+        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout"])]
+        kind: Option<String>,
+        /// A saved measurement as the dimension (35.E): its picks and mode
+        /// give the type and references; a copy, not a link.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["kind", "a", "b", "of", "datum", "vertex", "along"])]
+        measure: Option<String>,
         #[arg(long)]
         id: Option<String>,
         #[arg(long)]
@@ -4575,6 +4585,108 @@ enum MeasureCmd {
     Hide,
 }
 
+/// `measure`'s arguments from the CLI: its picks and options, or a spec
+/// file (`--spec`); an unreadable spec is sent so the daemon says why.
+#[allow(clippy::too_many_arguments)]
+fn measure_args(
+    picks: &[String],
+    mode: &Option<String>,
+    onto: &Option<String>,
+    in_plane: bool,
+    frame: &Option<String>,
+    unit: &Option<String>,
+    precision: Option<u32>,
+    spec: &Option<std::path::PathBuf>,
+) -> crate::proto::MeasureArgs {
+    match spec {
+        Some(file) => match std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<crate::proto::MeasureArgs>(&t).ok())
+        {
+            Some(a) => a,
+            None => crate::proto::MeasureArgs {
+                picks: vec![serde_json::json!({"spec": file.display().to_string()})],
+                ..Default::default()
+            },
+        },
+        None => crate::proto::MeasureArgs {
+            picks: picks.iter().map(|p| pick_arg(p)).collect(),
+            mode: mode.clone(),
+            onto: onto.as_ref().map(|o| serde_json::json!(o)),
+            in_plane,
+            frame: frame.clone(),
+            unit: unit.clone(),
+            precision,
+            ..Default::default()
+        },
+    }
+}
+
+#[derive(Subcommand)]
+enum MeasuresCmd {
+    /// Save a measurement: its picks and options as `ryucad measure`
+    /// takes them, --spec FILE, or with neither what you show.
+    Save {
+        #[arg(value_name = "PICK", num_args = 0..=8)]
+        picks: Vec<String>,
+        #[arg(long, value_parser = ["auto", "min", "max", "centre", "min_arc", "max_arc", "projected", "along", "clearance"])]
+        mode: Option<String>,
+        #[arg(long)]
+        onto: Option<String>,
+        #[arg(long)]
+        in_plane: bool,
+        #[arg(long)]
+        frame: Option<String>,
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["picks", "mode", "onto", "in_plane", "frame"])]
+        spec: Option<std::path::PathBuf>,
+        #[arg(long)]
+        name: Option<String>,
+        /// The range's lower limit (a length in the default unit, an
+        /// angle for --quantity angle; parameters allowed).
+        #[arg(long, allow_hyphen_values = true)]
+        min: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        max: Option<String>,
+        /// The answer's field the range checks: distance (the default),
+        /// angle, diameter, components/dx, …
+        #[arg(long)]
+        quantity: Option<String>,
+    },
+    /// Every saved measurement, each worked out with its status.
+    List {
+        #[command(flatten)]
+        rev: RevArg,
+    },
+    /// One saved measurement, worked out now or at --rev.
+    Get {
+        id: String,
+        #[command(flatten)]
+        rev: RevArg,
+    },
+    /// Change a saved measurement's name, range or quantity.
+    Edit {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, allow_hyphen_values = true, conflicts_with = "no_range")]
+        min: Option<String>,
+        #[arg(long, allow_hyphen_values = true, conflicts_with = "no_range")]
+        max: Option<String>,
+        #[arg(long)]
+        no_range: bool,
+        #[arg(long)]
+        quantity: Option<String>,
+        #[arg(long, value_name = "BLAKE3")]
+        expect: Option<String>,
+    },
+    /// Delete a saved measurement.
+    Delete {
+        id: String,
+        #[arg(long, value_name = "BLAKE3")]
+        expect: Option<String>,
+    },
+}
+
 /// A pick as the CLI writes it (design 1087): `REF`, `REF@centre`
 /// (`center` too), `REF@mid`, `REF@start`, `REF@end`, `REF@q0`…`q3`,
 /// `REF@x,y,z` (a point on it), `EDGE^FACE` (where they meet), `@x,y,z` (a
@@ -5980,33 +6092,93 @@ fn request(cmd: &Command) -> Option<Request> {
             spec,
             rev,
         } => {
-            let mut args = match spec {
-                Some(file) => match std::fs::read_to_string(file)
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<crate::proto::MeasureArgs>(&t).ok())
-                {
-                    Some(a) => a,
-                    // An unreadable spec: the daemon says why, from an empty one.
-                    None => crate::proto::MeasureArgs {
-                        picks: vec![serde_json::json!({"spec": file.display().to_string()})],
-                        ..Default::default()
-                    },
-                },
-                None => crate::proto::MeasureArgs {
-                    picks: picks.iter().map(|p| pick_arg(p)).collect(),
-                    mode: mode.clone(),
-                    onto: onto.as_ref().map(|o| serde_json::json!(o)),
-                    in_plane: *in_plane,
-                    frame: frame.clone(),
-                    unit: unit.clone(),
-                    precision: *precision,
-                    ..Default::default()
-                },
-            };
+            let mut args =
+                measure_args(picks, mode, onto, *in_plane, frame, unit, *precision, spec);
             args.show = *show;
             args.rev = rev.rev.clone();
             Request::Measure(args)
         }
+        Command::Measures(c) => match c {
+            MeasuresCmd::Save {
+                picks,
+                mode,
+                onto,
+                in_plane,
+                frame,
+                spec,
+                name,
+                min,
+                max,
+                quantity,
+            } => {
+                let spec = (!picks.is_empty() || spec.is_some()).then(|| {
+                    let a = measure_args(picks, mode, onto, *in_plane, frame, &None, None, spec);
+                    serde_json::to_value(a).expect("measure's args")
+                });
+                let range = (min.is_some() || max.is_some()).then(|| {
+                    let mut r = serde_json::Map::new();
+                    if let Some(x) = min {
+                        r.insert("min".into(), json!(x));
+                    }
+                    if let Some(x) = max {
+                        r.insert("max".into(), json!(x));
+                    }
+                    Value::Object(r)
+                });
+                Request::MeasureSave {
+                    spec,
+                    name: name.clone(),
+                    range,
+                    quantity: quantity.clone(),
+                    author: None,
+                }
+            }
+            MeasuresCmd::List { rev } => Request::MeasureList {
+                rev: rev.rev.clone(),
+            },
+            MeasuresCmd::Get { id, rev } => Request::MeasureGet {
+                id: id.clone(),
+                rev: rev.rev.clone(),
+            },
+            MeasuresCmd::Edit {
+                id,
+                name,
+                min,
+                max,
+                no_range,
+                quantity,
+                expect,
+            } => {
+                let range = if *no_range {
+                    Some(None)
+                } else if min.is_some() || max.is_some() {
+                    let mut r = serde_json::Map::new();
+                    if let Some(x) = min {
+                        r.insert("min".into(), json!(x));
+                    }
+                    if let Some(x) = max {
+                        r.insert("max".into(), json!(x));
+                    }
+                    Some(Some(Value::Object(r)))
+                } else {
+                    None
+                };
+                Request::MeasureEdit {
+                    id: id.clone(),
+                    name: name.clone(),
+                    range,
+                    quantity: quantity.clone().map(Some),
+                    expect: expect.clone(),
+                    author: None,
+                }
+            }
+            MeasuresCmd::Delete { id, expect } => Request::MeasureDelete {
+                id: id.clone(),
+                expect: expect.clone(),
+                author: None,
+            },
+        },
+
         Command::Interference {
             part,
             instances,
@@ -7259,6 +7431,7 @@ fn drawing_request(d: &DrawingCmd) -> Result<Request> {
             drawing,
             view,
             kind,
+            measure,
             id,
             a,
             b,
@@ -7280,7 +7453,10 @@ fn drawing_request(d: &DrawingCmd) -> Result<Request> {
             precision,
             expect,
         }) => {
-            let mut v = json!({"type": kind, "view": view});
+            let mut v = match measure {
+                Some(m) => json!({"measure": m, "view": view}),
+                None => json!({"type": kind, "view": view}),
+            };
             for (k, x) in [
                 ("a", a),
                 ("b", b),

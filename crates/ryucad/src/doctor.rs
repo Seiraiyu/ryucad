@@ -536,6 +536,7 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
     diagnose_items(&mut issues, root);
     diagnose_imports(root, &part_ids, unit, &mut issues);
     diagnose_annotations(root, &mut issues);
+    diagnose_measures(root, &mut issues);
     diagnose_templates(root, &mut issues);
     diagnose_placements(root, &mut issues);
     diagnose_pdm(root, manifest.as_ref(), &part_ids, &mut issues);
@@ -1646,6 +1647,48 @@ fn diagnose_annotations(root: &Path, issues: &mut Vec<Issue>) {
                     &Error::new(
                         Code::InvalidDocument,
                         format!("{rel} holds annotation {}", a.id),
+                    )
+                    .with("pointer", "/id"),
+                )),
+                Ok(_) if !canonical => issues.push(non_canonical(&rel)),
+                Ok(_) => {}
+                Err(e) => issues.push(document_issue(&rel, &e)),
+            },
+        }
+    }
+}
+
+/// `measures/` (35.E), as `annotations/` is checked.
+fn diagnose_measures(root: &Path, issues: &mut Vec<Issue>) {
+    use crate::doc::annotation::check_id;
+    use crate::doc::measure::{MEASURES, Saved};
+    let files = names(&root.join(MEASURES));
+    let ids: Vec<&str> = files
+        .iter()
+        .filter_map(|(n, d)| {
+            (!d).then_some(n.strip_suffix(".json")?)
+                .filter(|s| check_id(s).is_ok())
+        })
+        .collect();
+    classify(
+        root,
+        MEASURES,
+        &files,
+        |n, d| !d && n.strip_suffix(".json").is_some_and(|s| check_id(s).is_ok()),
+        &ids,
+        issues,
+    );
+    for id in &ids {
+        let rel = format!("{MEASURES}/{id}.json");
+        match read(root, &rel) {
+            Read::Missing => {}
+            Read::Bad(i) => issues.push(i),
+            Read::Json(json, canonical) => match Saved::from_json(&json) {
+                Ok(a) if a.id.as_str() != *id => issues.push(document_issue(
+                    &rel,
+                    &Error::new(
+                        Code::InvalidDocument,
+                        format!("{rel} holds measurement {}", a.id),
                     )
                     .with("pointer", "/id"),
                 )),
@@ -2812,6 +2855,36 @@ pub(crate) mod tests {
             found[0].message.contains("split or merged by c"),
             "{}",
             found[0].message
+        );
+    }
+
+    #[test]
+    fn saved_measurements_that_dont_read_are_reported() {
+        let (dir, _s) = crate::testing::fresh();
+        let root = dir.path();
+        let m = root.join("measures");
+        std::fs::create_dir_all(&m).unwrap();
+        std::fs::write(
+            m.join("cccccccccc.json"),
+            b"{\"kind\": \"ryucad.measure\"}\n",
+        )
+        .unwrap();
+        std::fs::write(m.join("notes.txt"), b"hi").unwrap();
+        let issues = diagnose(root);
+        let of = |code: &str| -> Vec<String> {
+            issues
+                .iter()
+                .filter(|i| i.code == code)
+                .flat_map(|i| i.files.clone())
+                .collect()
+        };
+        assert!(
+            of("invalid_document").contains(&"measures/cccccccccc.json".to_owned()),
+            "{issues:?}"
+        );
+        assert!(
+            of("unknown_file").contains(&"measures/notes.txt".to_owned()),
+            "{issues:?}"
         );
     }
 

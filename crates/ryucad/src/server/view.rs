@@ -1399,3 +1399,25 @@ pub(crate) fn measure_hide(live: Option<&mut Live>, me: Option<&str>) -> Result<
     live.get_mut(&id)?.view.measure = None;
     Ok(json!({"participant": id}))
 }
+
+/// `measure.save`: what the caller shows when no spec is given; the
+/// author as an annotation's is found.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_save(
+    session: &mut Session,
+    live: Option<&mut Live>,
+    me: Option<&str>,
+    spec: Option<Value>,
+    name: Option<String>,
+    range: Option<Value>,
+    quantity: Option<String>,
+    author: Option<String>,
+) -> Result<Value> {
+    let live = live.map(|l| &*l);
+    let by = crate::annotation::author(live, me, author.as_deref());
+    let shown = live
+        .zip(me)
+        .and_then(|(l, me)| l.get(me).ok())
+        .and_then(|p| p.view.measure.clone());
+    crate::measures::save(session, shown, spec, name, range, quantity, by)
+}
