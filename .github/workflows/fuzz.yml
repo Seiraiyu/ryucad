@@ -63,11 +63,13 @@ jobs:
         shell: bash
         env:
           CARGO_BUILD_JOBS: 2
-        # A line a minute of memory, swap and disk, so a build that starves
-        # says how far it got.
+        # A line a minute of memory, swap and disk, and the crates rustc is
+        # compiling with their RSS, so a build that starves says how far it
+        # got and which crate took the memory.
         run: |
           (while sleep 60; do
-            echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free"
+            echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free," \
+              "rustc $(ps -C rustc -o rss=,args= | awk '{n="?"; for (i = 2; i < NF; i++) if ($i == "--crate-name") n = $(i+1); printf "%s:%dMB ", n, $1/1024}')"
           done) &
           s=$!
           trap 'kill $s' EXIT
@@ -139,10 +141,17 @@ jobs:
           ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000
           RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096}')[matrix.target] || 2048 }}
           TIMEOUT_S: ${{ fromJSON('{"feature":600,"sweep":600,"offset":600,"tweak":600,"edit":600,"projection":600,"self_union":600,"tolerant":600}')[matrix.target] || 1200 }}
-        run: >-
-          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600
-          -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S
-          2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+        # The same line a minute as Build's, so a run near the runner's
+        # edge says so.
+        run: |
+          (while sleep 60; do
+            echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free"
+          done) &
+          s=$!
+          trap 'kill $s' EXIT
+          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600 \
+            -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S \
+            2>&1 | tee "$RUNNER_TEMP/fuzz.log"
       - name: Upload crashes
         if: failure()
         uses: actions/upload-artifact@v4
