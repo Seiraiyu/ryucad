@@ -655,6 +655,182 @@ pub fn brief_section(boards: &Value) -> Value {
     )
 }
 
+/// How a working owner is marked against a revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mark {
+    Added,
+    Changed,
+    Moved,
+}
+
+impl Mark {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mark::Added => "added",
+            Mark::Changed => "changed",
+            Mark::Moved => "moved",
+        }
+    }
+}
+
+/// What a compare counts: objects, as `diff` counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Counts {
+    pub added: usize,
+    pub changed: usize,
+    pub moved: usize,
+    pub removed: usize,
+}
+
+/// A board's compare, decided once (plan 14.B): each working owner's
+/// mark, the revision's owners drawn as ghosts, and each moved part's
+/// leader (its reference, from, to), sorted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Compare {
+    pub marks: BTreeMap<String, Mark>,
+    pub ghosts: BTreeSet<String>,
+    pub leaders: Vec<(String, [i64; 2], [i64; 2])>,
+    pub counts: Counts,
+}
+
+/// The owners of `list` (sorted by reference) that `r` names: `r` itself
+/// and every owner under it (`r/…`, `r#…`).
+fn under<'a>(
+    list: &'a [super::scene::Owner],
+    r: &'a str,
+) -> impl Iterator<Item = &'a super::scene::Owner> {
+    let start = list.partition_point(|o| o.reference.as_str() < r);
+    list[start..]
+        .iter()
+        .take_while(move |o| o.reference.starts_with(r))
+        .filter(move |o| {
+            let rest = &o.reference[r.len()..];
+            rest.is_empty() || rest.starts_with('/') || rest.starts_with('#')
+        })
+}
+
+/// The compare of board `board`: its `objects` that changed, `now` the
+/// working owners and `then` the revision's (both sorted by reference),
+/// `board_file` `board.json`'s entry ([`board_files`]) when it changed.
+/// An object added marks its owners `added`; changed, `changed`, or
+/// `moved` for a placement that only moved; removed, its old owners are
+/// ghosts. A changed track, via, hole, keepout or drawing ghosts its old
+/// owners, as a moved placement does (with a leader when its `at`
+/// moved); a changed pour only with `old_fills`. A pour whose file is
+/// the same but whose fill (owner hash) differs is `changed`; a moved
+/// outline marks and ghosts `<board>:outline`. Counts are objects'.
+pub fn compare(
+    board: &str,
+    objects: &[Object],
+    labels: &Labels,
+    now: &[super::scene::Owner],
+    then: &[super::scene::Owner],
+    board_file: Option<&Value>,
+    old_fills: bool,
+) -> Compare {
+    let mut c = Compare::default();
+    let mark = |c: &mut Compare, r: &str, m: Mark| {
+        for o in under(now, r) {
+            c.marks.entry(o.reference.clone()).or_insert(m);
+        }
+    };
+    let ghost = |c: &mut Compare, r: &str| {
+        for o in under(then, r) {
+            c.ghosts.insert(o.reference.clone());
+        }
+    };
+    for o in objects {
+        let placement_object = o.kind == "placements";
+        let (r_now, r_then) = if placement_object {
+            (
+                format!("{board}:{}", labels.on(&o.key, false)),
+                format!("{board}:{}", labels.on(&o.key, true)),
+            )
+        } else {
+            let r = reference(board, o, labels);
+            (r.clone(), r)
+        };
+        match o.status {
+            "added" => {
+                mark(&mut c, &r_now, Mark::Added);
+                c.counts.added += 1;
+            }
+            "removed" => {
+                ghost(&mut c, &r_then);
+                c.counts.removed += 1;
+            }
+            "changed" if placement_object => {
+                let moved = only_placed(o.from.as_ref(), o.to.as_ref());
+                mark(
+                    &mut c,
+                    &r_now,
+                    if moved { Mark::Moved } else { Mark::Changed },
+                );
+                if moved {
+                    c.counts.moved += 1;
+                } else {
+                    c.counts.changed += 1;
+                }
+                let e = placement(o.from.as_ref(), o.to.as_ref());
+                if e.contains_key("moved") || e.contains_key("rotated") || e.contains_key("flipped")
+                {
+                    ghost(&mut c, &r_then);
+                }
+                if let Some(m) = e.get("moved") {
+                    let xy = |v: &Value| [v[0].as_i64().unwrap_or(0), v[1].as_i64().unwrap_or(0)];
+                    c.leaders
+                        .push((r_now.clone(), xy(&m["from"]), xy(&m["to"])));
+                }
+            }
+            "changed" => {
+                mark(&mut c, &r_now, Mark::Changed);
+                c.counts.changed += 1;
+                if o.kind != "pours" || old_fills {
+                    ghost(&mut c, &r_then);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Pours whose file is the same but whose fill differs.
+    let filed: BTreeSet<String> = objects
+        .iter()
+        .filter(|o| o.kind == "pours")
+        .map(|o| format!("{board}:pour/{}", o.key))
+        .collect();
+    let prefix = format!("{board}:pour/");
+    for o in now
+        .iter()
+        .filter(|o| o.reference.starts_with(&prefix) && !filed.contains(&o.reference))
+    {
+        let was = then
+            .binary_search_by(|t| t.reference.cmp(&o.reference))
+            .ok()
+            .map(|i| &then[i]);
+        if was.is_some_and(|w| w.hash != o.hash) {
+            c.marks.insert(o.reference.clone(), Mark::Changed);
+            c.counts.changed += 1;
+            if old_fills {
+                c.ghosts.insert(o.reference.clone());
+            }
+        }
+    }
+    let outline_moved = board_file
+        .and_then(|e| e["changes"].as_array())
+        .is_some_and(|l| {
+            l.iter()
+                .any(|x| matches!(x["at"].as_str(), Some("/outline") | Some("/cutouts")))
+        });
+    if outline_moved {
+        let r = format!("{board}:outline");
+        mark(&mut c, &r, Mark::Changed);
+        ghost(&mut c, &r);
+        c.counts.changed += 1;
+    }
+    c.leaders.sort();
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -886,5 +1062,119 @@ mod tests {
         let e = crate::error::Error::new(crate::error::Code::NotFound, "x");
         let bad = drc(&Some(Err(e)), &Some(Ok(b)));
         assert!(bad["unchecked"]["from"].is_object());
+    }
+
+    fn owner(r: &str, hash: &str) -> crate::board::scene::Owner {
+        crate::board::scene::Owner {
+            reference: r.into(),
+            kind: crate::board::scene::kind_of(r),
+            net: None,
+            layers: BTreeMap::new(),
+            bbox: [0, 0, 1, 1],
+            hash: hash.into(),
+        }
+    }
+
+    #[test]
+    fn marks_follow_files_and_pours_follow_their_fill() {
+        let then = vec![
+            owner("b:C7", "c"),
+            owner("b:C7/1", "c1"),
+            owner("b:C70", "x"),
+            owner("b:outline", "o"),
+            owner("b:pour/p1", "f1"),
+            owner("b:pour/p2", "g1"),
+            owner("b:track/t1", "t"),
+            owner("b:via/v9", "v"),
+        ];
+        let now = vec![
+            owner("b:C7", "c'"),
+            owner("b:C7/1", "c1'"),
+            owner("b:C70", "x"),
+            owner("b:outline", "o"),
+            owner("b:pour/p1", "f2"),
+            owner("b:pour/p2", "g1"),
+            owner("b:track/t1", "t'"),
+            owner("b:via/v1", "w"),
+        ];
+        let place = |x: i64| json!({"kind": "ryueda.placement", "format": 1, "at": [x, 0]});
+        let objs = vec![
+            Object {
+                kind: "placements",
+                key: "s1.c7".into(),
+                path: "p".into(),
+                status: "changed",
+                from: Some(place(0)),
+                to: Some(place(2_000_000)),
+            },
+            Object {
+                kind: "tracks",
+                key: "t1".into(),
+                path: "t".into(),
+                status: "changed",
+                from: Some(json!({"width_nm": 1})),
+                to: Some(json!({"width_nm": 2})),
+            },
+            Object {
+                kind: "vias",
+                key: "v1".into(),
+                path: "v".into(),
+                status: "added",
+                from: None,
+                to: Some(json!({})),
+            },
+            Object {
+                kind: "vias",
+                key: "v9".into(),
+                path: "w".into(),
+                status: "removed",
+                from: Some(json!({})),
+                to: None,
+            },
+        ];
+        let labels = Labels {
+            from: BTreeMap::from([("s1/c7".into(), "C7".into())]),
+            to: BTreeMap::from([("s1/c7".into(), "C7".into())]),
+        };
+        let c = compare("b", &objs, &labels, &now, &then, None, false);
+        assert_eq!(c.marks["b:C7"], Mark::Moved);
+        assert_eq!(c.marks["b:C7/1"], Mark::Moved);
+        assert!(!c.marks.contains_key("b:C70"), "C70 isn't under C7");
+        assert_eq!(c.marks["b:track/t1"], Mark::Changed);
+        assert_eq!(c.marks["b:via/v1"], Mark::Added);
+        assert_eq!(c.marks["b:pour/p1"], Mark::Changed, "its fill moved");
+        assert!(!c.marks.contains_key("b:pour/p2"));
+        assert_eq!(
+            c.ghosts,
+            BTreeSet::from([
+                "b:C7".to_string(),
+                "b:C7/1".into(),
+                "b:track/t1".into(),
+                "b:via/v9".into()
+            ])
+        );
+        assert_eq!(
+            c.leaders,
+            vec![("b:C7".to_string(), [0, 0], [2_000_000, 0])]
+        );
+        assert_eq!(
+            c.counts,
+            Counts {
+                added: 1,
+                changed: 2,
+                moved: 1,
+                removed: 1
+            }
+        );
+        // With old fills asked for, the pour's old fill is a ghost too.
+        let with = compare("b", &objs, &labels, &now, &then, None, true);
+        assert!(with.ghosts.contains("b:pour/p1"));
+        // The outline moved: marked and ghosted.
+        let e = json!({"changes": [{"at": "/outline"}]});
+        let o = compare("b", &[], &labels, &now, &then, Some(&e), false);
+        assert_eq!(o.marks["b:outline"], Mark::Changed);
+        assert!(o.ghosts.contains("b:outline"));
+        // The outline and p1's fill, which still differs.
+        assert_eq!(o.counts.changed, 2);
     }
 }
