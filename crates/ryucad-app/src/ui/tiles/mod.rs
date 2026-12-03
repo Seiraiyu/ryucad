@@ -11,6 +11,7 @@ pub mod drawings;
 pub mod equations;
 pub mod explode;
 pub mod history;
+pub mod measures;
 pub mod motion;
 pub mod parameters;
 pub mod part;
@@ -157,6 +158,7 @@ pub fn show(
         "annotations" => scroll(ui, &mut |ui| {
             annotations::annotations(ui, &mut o.ws, &mut o.view)
         }),
+        "measures" => scroll(ui, &mut |ui| measures::measures(ui, &mut o.ws)),
         _ => {}
     }
 }
