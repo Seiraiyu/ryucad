@@ -304,7 +304,8 @@ enum Command {
     /// working files by default): files by JSON pointer, each block's
     /// components, nets, instances, ports and buses by reference path,
     /// layouts and the library counted (--layout, --library for each
-    /// key), and with --netlist each design flattened and compared.
+    /// key), with --netlist each design flattened and compared, and
+    /// boards counted (--boards for each object, --drc for their DRC).
     Diff {
         /// The older revision (HEAD by default; `working` is the files on disk).
         #[arg(long, value_name = "REV")]
@@ -327,6 +328,17 @@ enum Command {
         /// List what is the same too.
         #[arg(long)]
         all: bool,
+        /// Each board's objects by key: placements moved, rotated, flipped;
+        /// tracks, vias, pours… by member.
+        #[arg(long)]
+        boards: bool,
+        /// Only this board (by ID or name), its objects listed.
+        #[arg(long)]
+        board: Option<String>,
+        /// Each board's DRC on both sides: findings appeared and gone, nets
+        /// opened and closed.
+        #[arg(long)]
+        drc: bool,
     },
     /// Lay out a design's schematics (the project's one design, or
     /// --design), or one --block, over their layout files, writing those
@@ -4525,7 +4537,19 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             against: against.clone(),
             rev: rev.rev.clone(),
         },
-        Command::Diff { from, to, design, block, netlist, layout, library, all } => Request::Diff {
+        Command::Diff {
+            from,
+            to,
+            design,
+            block,
+            netlist,
+            layout,
+            library,
+            all,
+            boards,
+            board,
+            drc,
+        } => Request::Diff {
             from: from.clone(),
             to: to.clone(),
             design: design.clone(),
@@ -4534,6 +4558,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layout: *layout,
             library: *library,
             all: *all,
+            boards: *boards,
+            board: board.clone(),
+            drc: *drc,
         },
         Command::Layout {
             design,

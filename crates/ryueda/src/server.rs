@@ -2206,6 +2206,9 @@ fn dispatch(
             layout,
             library,
             all,
+            boards,
+            board,
+            drc,
         } => crate::diff::between(
             session,
             from.as_deref().unwrap_or("HEAD"),
@@ -2218,6 +2221,9 @@ fn dispatch(
                 library,
                 all,
                 sheets: netlist,
+                boards,
+                board,
+                drc,
             },
         ),
         Request::Check { against, .. } => {

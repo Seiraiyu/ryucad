@@ -539,6 +539,122 @@ pub fn drc(from: &Checked, to: &Checked) -> Value {
     v
 }
 
+/// `diff`'s `boards` section (plan 14.B): each board that differs (every
+/// board with `all` or `drc`; only `opts.board` when named), with its
+/// counts, `board.json`'s and `rules.json`'s entries, its objects with
+/// `boards` or `board`, the occurrences it left unplaced and orphaned,
+/// and its DRC with `drc`. `None` when no side has a board, or none
+/// differs and none was asked for, so a project whose boards didn't
+/// change diffs as it did before.
+pub fn section(
+    from: &crate::diff::Side,
+    to: &crate::diff::Side,
+    opts: &crate::diff::Options,
+    checks: &Checks,
+) -> Option<Value> {
+    let ids = board_ids(from.files, to.files);
+    if ids.is_empty() {
+        return None;
+    }
+    let asked = opts.boards || opts.board.is_some() || opts.drc;
+    let only = opts.board.as_ref().map(|b| {
+        super::cmd::find(to.project, b)
+            .or_else(|_| super::cmd::find(from.project, b))
+            .map(|x| x.id.to_string())
+            .unwrap_or_else(|_| b.clone())
+    });
+    let list = opts.boards || only.is_some();
+    let mut out = Vec::new();
+    for id in &ids {
+        if only.as_ref().is_some_and(|o| o != id) {
+            continue;
+        }
+        let objs = objects(from.files, to.files, id, opts.all);
+        let (board, rules) = board_files(from.files, to.files, id, opts.all);
+        let prefix = format!("{BOARDS}/{id}/");
+        let here = |f: &Files| f.keys().any(|p| p.starts_with(&prefix));
+        let changed = objs.iter().any(|o| o.status != "same")
+            || board.as_ref().is_some_and(|e| e["status"] != "same")
+            || rules.as_ref().is_some_and(|e| e["status"] != "same");
+        let st = status(here(from.files), here(to.files), changed);
+        if st == "same" && !(opts.all || opts.drc || only.is_some()) {
+            continue;
+        }
+        let path = format!("{prefix}{BOARD_FILE}");
+        let name = [json_at(to.files, &path), json_at(from.files, &path)]
+            .into_iter()
+            .flatten()
+            .find_map(|v| v.get("name").and_then(Value::as_str).map(str::to_owned));
+        let parsed = crate::id::Id::parse(id, "board").ok();
+        let stand = |s: &crate::diff::Side| {
+            parsed
+                .as_ref()
+                .and_then(|i| s.project.boards.get(i))
+                .and_then(|b| standing(s.project, b))
+        };
+        let (sa, sb) = (stand(from), stand(to));
+        let labels = Labels {
+            from: sa.as_ref().map(|s| s.2.clone()).unwrap_or_default(),
+            to: sb.as_ref().map(|s| s.2.clone()).unwrap_or_default(),
+        };
+        let mut e = json!({
+            "board": id,
+            "ref": format!("board/{id}"),
+            "name": name,
+            "status": st,
+            "counts": counts(&objs),
+        });
+        if let Some(b) = board {
+            e["board_file"] = b;
+        }
+        if let Some(r) = rules {
+            e["rules"] = r;
+        }
+        if list {
+            e["objects"] = json!(
+                objs.iter()
+                    .map(|o| entry(id, o, &labels))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if sa.is_some() || sb.is_some() {
+            let empty = Standing::default();
+            let s = stood(sa.as_ref().unwrap_or(&empty), sb.as_ref().unwrap_or(&empty));
+            e["unplaced"] = s["unplaced"].clone();
+            e["orphaned"] = s["orphaned"].clone();
+        }
+        if opts.drc {
+            let none: Checked = None;
+            e["drc"] = drc(
+                checks.from.get(id).unwrap_or(&none),
+                checks.to.get(id).unwrap_or(&none),
+            );
+        }
+        out.push(e);
+    }
+    (asked || !out.is_empty()).then(|| json!(out))
+}
+
+/// The project's presets (`presets/*.json`) that differ, as
+/// [`crate::diff::folder`] lists a folder; `None` when none does.
+pub fn presets(from: &Files, to: &Files, all: bool) -> Option<Value> {
+    let list = crate::diff::folder(from, to, super::preset::PRESETS, all);
+    (!list.is_empty()).then(|| json!(list))
+}
+
+/// `check --against`'s boards: each board's `board`, `name` and `drc`.
+pub fn brief_section(boards: &Value) -> Value {
+    json!(
+        boards
+            .as_array()
+            .map(|l| l
+                .iter()
+                .map(|b| json!({"board": b["board"], "name": b["name"], "drc": b["drc"]}))
+                .collect::<Vec<_>>())
+            .unwrap_or_default()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

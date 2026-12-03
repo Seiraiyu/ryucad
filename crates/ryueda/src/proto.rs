@@ -2042,8 +2042,10 @@ pub enum Request {
     /// What changed between two revisions (`HEAD` and the working files
     /// by default), as values: the root files, each block by object and
     /// reference path, its layout's counts (by key with `layout`), the
-    /// library's counts (by member with `library`), and with `netlist`
-    /// each design flattened and compared.
+    /// library's counts (by member with `library`), with `netlist`
+    /// each design flattened and compared, each board's objects counted
+    /// (by key with `boards`), and with `drc` its findings and open nets
+    /// compared.
     #[serde(rename = "diff")]
     Diff {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2062,6 +2064,16 @@ pub enum Request {
         library: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
+        /// Each board's objects by key, not only their counts (plan 14.B).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        boards: bool,
+        /// Only this board (by ID or name), its objects listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        /// Each board's DRC on both sides: findings appeared and gone, nets
+        /// opened and closed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        drc: bool,
     },
     /// The project loaded from nothing: every file's faults and every
     /// design's ERC; `check_failed` on any error.
@@ -2604,6 +2616,19 @@ mod tests {
     fn requests_round_trip_through_rpc() {
         let reqs = [
             Request::ProjectInfo {},
+            Request::Diff {
+                from: Some("HEAD~1".into()),
+                to: None,
+                design: None,
+                block: None,
+                netlist: false,
+                layout: false,
+                library: false,
+                all: false,
+                boards: true,
+                board: Some("buck".into()),
+                drc: true,
+            },
             Request::BoardCreate {
                 name: "Main".into(),
                 design: "board".into(),
