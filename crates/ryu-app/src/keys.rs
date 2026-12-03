@@ -95,6 +95,40 @@ impl Chord {
         out
     }
 
+    /// The chord as its platform writes one, for menus (#1325): ⇧⌘Z on
+    /// macOS (Control, Option, Shift, Command, then the key), Ctrl+Shift+Z
+    /// elsewhere, where Mod is Ctrl. `text` is what ui.keys stores.
+    pub fn label(&self, mac: bool) -> String {
+        if mac {
+            let mut out = String::new();
+            for (on, sym) in [
+                (self.ctrl, "⌃"),
+                (self.alt, "⌥"),
+                (self.shift, "⇧"),
+                (self.command, "⌘"),
+            ] {
+                if on {
+                    out.push_str(sym);
+                }
+            }
+            out.push_str(self.key.name());
+            out
+        } else {
+            let mut out = String::new();
+            for (on, name) in [
+                (self.command || self.ctrl, "Ctrl+"),
+                (self.alt, "Alt+"),
+                (self.shift, "Shift+"),
+            ] {
+                if on {
+                    out.push_str(name);
+                }
+            }
+            out.push_str(self.key.name());
+            out
+        }
+    }
+
     /// Whether it has a modifier other than Shift: only such chords fire
     /// while a text field has the keyboard.
     pub fn modified(&self) -> bool {
@@ -515,6 +549,21 @@ mod tests {
             taken(Key::Plus, Modifiers::COMMAND | Modifiers::SHIFT, &[plus]),
             [true]
         );
+    }
+
+    /// #1325: a menu shows a chord as its platform writes one: ⇧⌘Z on
+    /// macOS (Control, Option, Shift, Command, then the key), Ctrl+Shift+Z
+    /// elsewhere. `text` stays the portable form that ui.keys stores.
+    #[test]
+    fn a_chord_is_labelled_as_its_platform_writes_it() {
+        let label = |s: &str, mac: bool| Chord::parse(s).unwrap().label(mac);
+        assert_eq!(label("Mod+Shift+Z", true), "⇧⌘Z");
+        assert_eq!(label("Mod+Alt+C", true), "⌥⌘C");
+        assert_eq!(label("Ctrl+K", true), "⌃K");
+        assert_eq!(label("F6", true), "F6");
+        assert_eq!(label("Mod+Shift+Z", false), "Ctrl+Shift+Z");
+        assert_eq!(label("Mod+F", false), "Ctrl+F");
+        assert_eq!(Chord::parse("Mod+Shift+Z").unwrap().text(), "Mod+Shift+Z");
     }
 
     #[test]
