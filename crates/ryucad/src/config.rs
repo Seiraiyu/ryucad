@@ -308,6 +308,13 @@ const KEYS: &[Key] = &[
         about: "whether the app draws annotations' pins over the model",
     },
     Key {
+        name: "display.assumptions",
+        scope: Scope::User,
+        rule: Rule::Bool,
+        default: || json!(true),
+        about: "whether the app draws uncertainty marks (design 1087) over the model",
+    },
+    Key {
         name: "display.nav_cube",
         scope: Scope::User,
         rule: Rule::Bool,
@@ -1417,6 +1424,7 @@ pub(crate) mod tests {
             ("display.datums", true),
             ("display.threads", true),
             ("display.annotations", true),
+            ("display.assumptions", true),
         ] {
             assert_eq!(scope_of(key).unwrap(), Scope::User, "{key}");
             assert_eq!(<Cad as Schema>::default_of(key), Some(json!(default)));

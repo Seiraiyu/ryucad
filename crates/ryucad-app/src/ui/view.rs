@@ -36,6 +36,8 @@ pub struct View {
     pub threads: bool,
     /// Draw annotations' pins (`display.annotations`).
     pub annotations: bool,
+    /// Draw uncertainty marks (`display.assumptions`).
+    pub assumptions: bool,
     /// Draw the navigation cube (`display.nav_cube`), the axis triad
     /// (`display.triad`) and the origin's axes and planes
     /// (`display.origin`).
@@ -362,6 +364,7 @@ impl View {
             datums: true,
             threads: true,
             annotations: true,
+            assumptions: true,
             cube: true,
             triad: true,
             origin: false,

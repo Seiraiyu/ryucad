@@ -369,6 +369,7 @@ pub fn preferences(ctx: &egui::Context, ws: &mut Workspace, open: &mut bool, vie
                     toggle(ui, ws, "display.datums", "Draw datums, paths and helices");
                     toggle(ui, ws, "display.threads", "Draw cosmetic threads");
                     toggle(ui, ws, "display.annotations", "Draw annotations' pins");
+                    toggle(ui, ws, "display.assumptions", "Draw uncertainty marks");
                     toggle(ui, ws, "display.nav_cube", "Navigation cube");
                     toggle(ui, ws, "display.triad", "Axis triad");
                     toggle(ui, ws, "display.origin", "Origin axes and planes");

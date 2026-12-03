@@ -22,7 +22,7 @@ pub const SPEC: Spec = Spec {
 
 /// Every tile, by id, with its tab title: the order View > Panels lists
 /// them in.
-pub const TILES: [(&str, &str); 21] = [
+pub const TILES: [(&str, &str); 22] = [
     ("viewport", "Viewport"),
     ("tree", "Tree"),
     ("properties", "Properties"),
@@ -44,6 +44,7 @@ pub const TILES: [(&str, &str); 21] = [
     ("annotations", "Annotations"),
     ("drawings", "Drawings"),
     ("measures", "Measures"),
+    ("assumptions", "Assumptions"),
 ];
 
 /// A tile's title.
@@ -151,6 +152,7 @@ mod tests {
                 "annotations",
                 "drawings",
                 "measures",
+                "assumptions",
             ]
             .contains(&id);
             assert_eq!(d.tiles().contains(&id), !on_demand, "{id}");
@@ -216,5 +218,16 @@ mod tests {
         );
         assert_eq!(home("measures"), Home::Bottom);
         assert!(!default().tiles().contains(&"measures"));
+    }
+
+    #[test]
+    fn the_assumptions_tile_opens_at_the_bottom_on_demand() {
+        assert!(
+            TILES
+                .iter()
+                .any(|(id, title)| *id == "assumptions" && *title == "Assumptions")
+        );
+        assert_eq!(home("assumptions"), Home::Bottom);
+        assert!(!default().tiles().contains(&"assumptions"));
     }
 }

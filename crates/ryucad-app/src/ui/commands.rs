@@ -58,6 +58,8 @@ pub fn state(o: &mut Opened) -> State {
         )),
         mode: o.ws.session.mode,
         annotations: o.view.annotations,
+        assumptions: o.view.assumptions,
+        open_assumptions: o.ws.annotations.open_assumptions().len(),
         flat: o.ws.model.flat_view.is_some(),
         flattenable: o.ws.flat_candidate(o.view.chosen.as_ref()).is_some(),
         movable: move_target(&o.ws, o.view.chosen.as_ref()),
@@ -514,6 +516,11 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             o.layout_dirty = true;
         }
         "view.annotations" => toggle(o, "display.annotations", o.view.annotations),
+        "annotations.assumptions" => {
+            crate::ui::shell::open(&mut o.tiles, "assumptions");
+            o.layout_dirty = true;
+        }
+        "view.assumptions" => toggle(o, "display.assumptions", o.view.assumptions),
         "annotation.add" | "annotation.here" => o.view.compose(&mut o.ws, id, target),
         "edit.move" if o.ws.assembly.mover.is_some() && target.is_none() => o.ws.cancel_move(),
         // On the shown assembly, from what was right-clicked: an instance's
