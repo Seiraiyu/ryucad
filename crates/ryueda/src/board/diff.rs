@@ -462,6 +462,14 @@ pub fn stood(then: &Standing, now: &Standing) -> Value {
     })
 }
 
+/// A board as a revision has it (plan 14.B): its check and its scene's
+/// owners, built once per revision and board
+/// ([`crate::session::Session::board_at`]).
+pub struct BoardAt {
+    pub check: std::sync::Arc<super::drc::BoardCheck>,
+    pub owners: std::sync::Arc<Vec<super::scene::Owner>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

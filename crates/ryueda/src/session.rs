@@ -38,7 +38,8 @@ pub struct Session {
     catalogues: Option<crate::parts::Catalogues>,
     /// The last [`REVISIONS`] revisions read ([`Session::at`]), by what
     /// they read, most recently used first.
-    pub(crate) revisions: Vec<(String, std::sync::Arc<Project>)>,
+    #[allow(clippy::type_complexity)]
+    pub(crate) revisions: Vec<(String, std::sync::Arc<Project>, std::sync::Arc<Files>)>,
     /// The last `merge.status` answer, by the key it was read at
     /// ([`crate::validate::key`]).
     pub(crate) merge_status: Option<(String, serde_json::Value)>,
@@ -89,6 +90,14 @@ pub struct Session {
     /// answered, so a window's `since` gets only what moved. At any
     /// revision: a token names its content, not where it came from.
     scene_tokens: Vec<(crate::id::Id, crate::board::scene::Tokens)>,
+    /// Boards checked at a revision, by `<revision key>\0<board>`, most
+    /// recently used first (plan 14.B): a compare's scenes and `diff
+    /// --drc` ask the same revision again.
+    #[allow(clippy::type_complexity)]
+    pub(crate) boards_at: Vec<(
+        String,
+        Result<Option<std::sync::Arc<crate::board::diff::BoardAt>>>,
+    )>,
 }
 
 /// Whether the manifest names a library read from a folder, which the
@@ -207,6 +216,9 @@ pub const NETLISTS: usize = 4;
 /// How many boards' kept states a session keeps.
 const BOARDS: usize = 4;
 
+/// How many revisions' boards a session keeps checked (plan 14.B).
+const BOARDS_AT: usize = 4;
+
 /// The refs every same-repository pinned library's release branch is
 /// read at, joined: when they move, a label may have become official or
 /// obsolete, and the project is read again. Empty, without opening the
@@ -298,6 +310,7 @@ impl Session {
             lives: Vec::new(),
             flattened: Vec::new(),
             scene_tokens: Vec::new(),
+            boards_at: Vec::new(),
             befores: Vec::new(),
             dry: None,
             brief: false,
@@ -441,12 +454,27 @@ impl Session {
 
     /// [`Session::at`], with the key it is kept by.
     pub fn at_keyed(&mut self, rev: &str) -> Result<(String, String, std::sync::Arc<Project>)> {
+        self.at_files(rev).map(|(c, k, p, _)| (c, k, p))
+    }
+
+    /// [`Session::at_keyed`] with the revision's files as written, kept
+    /// with its project (plan 14.B): what `diff` and a board compare read.
+    #[allow(clippy::type_complexity)]
+    pub fn at_files(
+        &mut self,
+        rev: &str,
+    ) -> Result<(
+        String,
+        String,
+        std::sync::Arc<Project>,
+        std::sync::Arc<Files>,
+    )> {
         let (commit, key) = crate::git::key(&self.root, rev)?;
-        if let Some(i) = self.revisions.iter().position(|(k, _)| *k == key) {
+        if let Some(i) = self.revisions.iter().position(|(k, _, _)| *k == key) {
             let hit = self.revisions.remove(i);
-            let p = hit.1.clone();
+            let (p, f) = (hit.1.clone(), hit.2.clone());
             self.revisions.insert(0, hit);
-            return Ok((commit, key, p));
+            return Ok((commit, key, p, f));
         }
         let r = crate::git::revision(&self.root, &commit)?;
         let p = std::sync::Arc::new(Project::load_from(
@@ -455,9 +483,44 @@ impl Session {
             &r.aliases,
             &*self.pins,
         )?);
-        self.revisions.insert(0, (key.clone(), p.clone()));
+        let f = std::sync::Arc::new(r.files);
+        self.revisions
+            .insert(0, (key.clone(), p.clone(), f.clone()));
         self.revisions.truncate(REVISIONS);
-        Ok((commit, key, p))
+        Ok((commit, key, p, f))
+    }
+
+    /// Board `board` of the revision `key` names (`then`, from
+    /// [`Session::at_keyed`]), checked and its scene's owners built (plan
+    /// 14.B): kept, else built and kept, forgetting the least recently
+    /// used past [`BOARDS_AT`]. `None` when the revision hasn't the
+    /// board; its error when it doesn't check there.
+    pub fn board_at(
+        &mut self,
+        key: &str,
+        then: &Project,
+        board: &crate::id::Id,
+    ) -> Result<Option<std::sync::Arc<crate::board::diff::BoardAt>>> {
+        let k = format!("{key}\u{0}{board}");
+        if let Some(i) = self.boards_at.iter().position(|(x, _)| *x == k) {
+            let hit = self.boards_at.remove(i);
+            let r = hit.1.clone();
+            self.boards_at.insert(0, hit);
+            return r;
+        }
+        let r = match then.boards.get(board) {
+            None => Ok(None),
+            Some(b) => crate::board::drc::check(then, b).map(|c| {
+                let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
+                Some(std::sync::Arc::new(crate::board::diff::BoardAt {
+                    check: std::sync::Arc::new(c),
+                    owners: std::sync::Arc::new(owners),
+                }))
+            }),
+        };
+        self.boards_at.insert(0, (k, r.clone()));
+        self.boards_at.truncate(BOARDS_AT);
+        r
     }
 
     /// The project as `rev` has it, and the commit it names: one of the
@@ -1189,5 +1252,23 @@ mod tests {
             [("blocks/top/nets/sda.json".to_owned(), "deleted")]
         );
         assert_ne!(s.project().conn.blocks[&top].revision, before);
+    }
+
+    #[test]
+    fn a_board_at_a_revision_is_checked_once_and_kept() {
+        let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let id = s.project().boards.keys().next().unwrap().clone();
+        let then = std::sync::Arc::new(s.project().clone());
+        let a = s
+            .board_at("k1", &then, &id)
+            .unwrap()
+            .expect("the revision has the board");
+        let b = s.board_at("k1", &then, &id).unwrap().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "kept by its revision's key");
+        assert!(!a.owners.is_empty());
+        let c = s.board_at("k2", &then, &id).unwrap().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&a, &c));
+        let gone = crate::id::Id::parse("nosuchboard", "board").unwrap();
+        assert!(s.board_at("k1", &then, &gone).unwrap().is_none());
     }
 }
