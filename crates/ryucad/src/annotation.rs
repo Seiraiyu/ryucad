@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// How an agent works through annotations: written where agents read
 /// (`ryucad annotations --help`, the app's Driving ryucad from an agent
-/// window), never enforced. ryucad does nothing with an annotation by
-/// itself.
+/// window), never enforced, and how it marks what it hasn't confirmed
+/// (design 1087). ryucad does nothing with an annotation by itself.
 pub const ETIQUETTE: &str = "\
 Annotations are a person's requests to you, pinned to the model; some carry a proposed change.
 When you start work, run `ryucad annotations list --open` and read what is open.
@@ -32,7 +32,11 @@ Some annotations carry marks: read them in words with `ryucad annotations show <
 Take the change if you agree with it (`ryucad annotations apply <id>`), or make your own edit.
 Reply saying what you did: `ryucad annotations reply <id> TEXT`.
 Close it: `ryucad annotations resolve <id> --note TEXT`, or `ryucad annotations reject <id> --reason TEXT`.
-Wait for the next one with `ryucad watch --topic annotations`.";
+Wait for the next one with `ryucad watch --topic annotations`.
+Uncertainty marks say what you have not confirmed. When you write a value you took from no source or measurement, mark it in the same write: `--assume TEXT --confirm TEXT` (with `--assume-field /params/x` for the field), or mark it on its own with `ryucad assume feature:PART/FEATURE --comment TEXT --confirm TEXT`.
+When you start, read the open marks too: `ryucad annotations list --kind assumption --open`, and claim one before checking it.
+Confirm it with evidence: `ryucad annotations resolve <id> --verdict confirmed --evidence measure:<id>` (a saved measurement with a range is the strongest), or a commit, an activity entry, a URL or words.
+Correct a wrong value in a write, then `--verdict corrected --evidence activity:<n>` (or `commit:<sha>`); or reject the mark saying what was wrong.";
 
 /// Set, annotation IDs are a fixed sequence from it: the same requests
 /// give the same IDs in any process, in a daemon or not (tests).
@@ -2759,6 +2763,13 @@ pub(crate) mod tests {
             "--reason",
             "annotations show",
             "render --annotation",
+            "--assume",
+            "--confirm",
+            "ryucad assume",
+            "annotations list --kind assumption --open",
+            "--verdict confirmed",
+            "--verdict corrected",
+            "--evidence measure:",
         ] {
             assert!(ETIQUETTE.contains(cmd), "{cmd}");
         }

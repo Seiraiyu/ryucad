@@ -11047,3 +11047,22 @@ fn a_saved_measurement_becomes_a_drawing_dimension() {
         1,
     );
 }
+
+/// 35.F: `ryucad assume --help` and `ryucad annotations --help` give the
+/// etiquette, marks' paragraph and all.
+#[test]
+fn assume_help_gives_the_etiquette() {
+    for args in [["assume", "--help"], ["annotations", "--help"]] {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains("Uncertainty marks say what you have not confirmed"),
+            "{text}"
+        );
+    }
+}
