@@ -5577,3 +5577,46 @@ fn a_writes_assumptions_are_marks_in_the_same_change() {
     let after = call(&mut s, "annotation.list", json!({})).unwrap();
     assert_eq!(after["annotations"].as_array().unwrap().len(), n);
 }
+
+/// 35.F: a batch carries `assume` per op, its marks written in the
+/// batch's one pass; a proposal refuses it (a change that isn't written
+/// can't be marked, and a proposal never writes an annotation).
+#[test]
+fn a_batch_marks_per_op_and_a_proposal_refuses_assume() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let r = call(
+        &mut s,
+        "batch",
+        json!({"ops": [
+            {"method": "param.set", "params": {"part": "p", "parameters": {"w": "3 mm"},
+              "assume": [{"comment": "w guessed", "confirm": "ask"}]}},
+            {"method": "feature.edit", "params": {"part": "p", "id": "b", "params": {"x": 2},
+              "assume": [{"comment": "x guessed", "confirm": "measure", "field": "/params/x"}]}}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        r["ops"][0]["result"]["assumed"].as_array().unwrap().len(),
+        1,
+        "{r}"
+    );
+    let marks = call(&mut s, "annotation.list", json!({"type": "assumption"})).unwrap();
+    assert_eq!(marks["annotations"].as_array().unwrap().len(), 2);
+    let e = call(
+        &mut s,
+        "annotation.propose",
+        json!({"request": {"method": "feature.edit",
+                           "params": {"part": "p", "id": "b", "params": {"x": 4},
+                                      "assume": [{"comment": "a", "confirm": "b"}]}}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["pointer"].as_str()),
+        (Code::InvalidParam, Some("/request/params/assume"))
+    );
+}

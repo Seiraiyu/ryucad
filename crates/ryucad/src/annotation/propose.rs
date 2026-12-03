@@ -141,6 +141,14 @@ pub fn propose(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let inner = crate::proto::Request::from_rpc(&method, Some(params.clone()))?;
+    if matches!(inner, crate::proto::Request::Assuming { .. }) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a proposal makes no marks: propose the write without assume, and mark it once it is applied",
+        )
+        .with("param", "assume")
+        .with("pointer", "/request/params/assume"));
+    }
     let (drafted, earlier) = laid(session, &ask.by);
     let mut capture = session.capturing(drafted.clone())?;
     let pins = super::pins_from(&mut capture, &ask.pins, false)?;
