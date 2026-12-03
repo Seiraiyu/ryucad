@@ -199,6 +199,10 @@ check "checksum mismatch installs nothing" '[ ! -e "$work/home-corrupt/.ryuplm/b
 run custom "$good" RYUPLM_HOME="$work/elsewhere" RYUPLM_NO_MODIFY_PATH=1
 check "RYUPLM_HOME is honoured" '[ -x "$work/elsewhere/bin/ryuplm" ]'
 check "RYUPLM_NO_MODIFY_PATH leaves profiles alone" '[ ! -e "$work/home-custom/.profile" ]'
+# #1326: nor the desktop's registration, which would point at this home.
+check "RYUPLM_NO_MODIFY_PATH leaves the desktop registration alone" '[ ! -e "$work/home-custom/.local/share/applications" ] && [ ! -e "$work/home-custom/Applications" ]'
+check "RYUPLM_NO_MODIFY_PATH says the registration was left" 'grep -q "RYUPLM_NO_MODIFY_PATH=1: the desktop registration is left as it was" "$work/out"'
+check "RYUPLM_NO_MODIFY_PATH still installs the app" '[ -x "$work/elsewhere/bin/ryuplm-app" ]'
 run onpath "$good" PATH="$work/home-onpath/.ryuplm/bin:/usr/bin:/bin"
 check "no PATH edit when already on PATH" '[ "$status" -eq 0 ] && [ ! -e "$work/home-onpath/.profile" ]'
 
