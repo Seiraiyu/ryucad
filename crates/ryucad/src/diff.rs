@@ -2141,8 +2141,11 @@ pub fn structural(from: &Files, to: &Files, opts: &Options, releases: &Releases)
     if let Some(d) = lock_changes(from, to) {
         v["deps"] = d;
     }
-    if let Some(a) = annotation_changes(from, to) {
+    if let Some(a) = folder_changes(from, to, crate::doc::annotation::ANNOTATIONS) {
         v["annotations"] = a;
+    }
+    if let Some(m) = folder_changes(from, to, crate::doc::measure::MEASURES) {
+        v["measures"] = m;
     }
     // The project's drawing templates, by ID, when either side has any.
     let templates = |files: &Files| -> BTreeMap<String, Value> {
@@ -2164,13 +2167,20 @@ pub fn structural(from: &Files, to: &Files, opts: &Options, releases: &Releases)
 /// Annotations added, removed and changed (by JSON pointer), by ID;
 /// `None` when none differs. A file that doesn't read is compared as
 /// its bytes' JSON, or not at all.
-fn annotation_changes(from: &Files, to: &Files) -> Option<Value> {
+/// What changed in the files of `folder` (`annotations/`, `measures/`),
+/// by ID: added, removed, and changed by JSON pointer.
+fn folder_changes(from: &Files, to: &Files, folder: &str) -> Option<Value> {
+    let prefix = format!("{folder}/");
     let of = |files: &Files| -> BTreeMap<String, Option<Value>> {
         files
             .iter()
-            .filter(|(p, _)| crate::doc::annotation::is_annotation_path(p))
+            .filter(|(p, _)| {
+                crate::doc::annotation::is_annotation_path(p)
+                    || crate::doc::measure::is_measure_path(p)
+            })
+            .filter(|(p, _)| p.starts_with(&prefix))
             .map(|(p, _)| {
-                let id = p["annotations/".len()..p.len() - ".json".len()].to_owned();
+                let id = p[prefix.len()..p.len() - ".json".len()].to_owned();
                 (id, json_at(files, p))
             })
             .collect()
@@ -5771,6 +5781,29 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
+    }
+
+    #[test]
+    fn diff_lists_saved_measurements_added_removed_and_changed() {
+        let m = |name: &str| json!({"kind": "ryucad.measure", "id": "aaaaaaaaaa", "name": name});
+        let mut from = Files::new();
+        let mut to = Files::new();
+        let put = |f: &mut Files, p: &str, v: Value| {
+            f.insert(
+                p.to_owned(),
+                crate::doc::canonical::to_string(&v).into_bytes().into(),
+            );
+        };
+        put(&mut from, "measures/aaaaaaaaaa.json", m("Wall"));
+        put(&mut to, "measures/aaaaaaaaaa.json", m("Wall thickness"));
+        put(&mut to, "measures/bbbbbbbbbb.json", m("Gap"));
+        let v = structural(&from, &to, &Options::default(), &Default::default());
+        assert_eq!(v["measures"]["added"], json!(["bbbbbbbbbb"]));
+        assert_eq!(
+            v["measures"]["changed"]["aaaaaaaaaa"][0]["at"], "/name",
+            "{v}"
+        );
+        assert!(v.get("annotations").is_none());
     }
 }
 
