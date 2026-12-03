@@ -83,10 +83,19 @@ fn item_id(s: &str) -> bool {
     s.len() == 13 && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn evidence(e: &Value) -> Evidence {
+/// `e`'s line, judged at `day` (the answer's `as_of`, `YYYY-MM-DD`, which
+/// compares as text).
+fn evidence(e: &Value, day: Option<&str>) -> Evidence {
     let doc = text(&e["document"]).unwrap_or_default();
     let name = text(&e["number"]).unwrap_or_else(|| doc.clone());
     let validity = match (text(&e["valid_from"]), text(&e["valid_until"]), &e["valid"]) {
+        // #1324: when it ended or begins, not only that it isn't valid.
+        (_, Some(u), Value::Bool(false)) if day.is_some_and(|d| d > u.as_str()) => {
+            format!("expired {u}")
+        }
+        (Some(f), _, Value::Bool(false)) if day.is_some_and(|d| d < f.as_str()) => {
+            format!("not valid until {f}")
+        }
         (_, _, Value::Bool(false)) => "not valid on this day".to_owned(),
         (Some(f), Some(u), _) => format!("valid {f} to {u}"),
         (None, Some(u), _) => format!("valid until {u}"),
@@ -152,7 +161,7 @@ pub fn read(v: &Value) -> Standing {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(evidence)
+                .map(|e| evidence(e, v["as_of"].as_str()))
                 .collect(),
         })
         .collect();
@@ -226,5 +235,24 @@ mod tests {
         assert_eq!(r.evidence[1].document, None, "another catalogue's: no Open");
         assert_eq!(s.findings.len(), 1);
         assert!(read(&json!({"regulations": []})).regs.is_empty());
+    }
+
+    /// #1324: evidence that isn't valid on the day says when it ended (or
+    /// begins), which is what a person needs to chase a new certificate.
+    #[test]
+    fn invalid_evidence_says_its_dates() {
+        let at = |day: &str, e: Value| {
+            let v = json!({"as_of": day, "regulations": [{"regulation": "rohs", "evidence": [e]}]});
+            read(&v).regs[0].evidence[0].text.clone()
+        };
+        let cert = json!({"document": "0000000000009", "number": "CERT-1",
+                          "valid_from": "2026-01-01", "valid_until": "2026-06-30", "valid": false});
+        assert_eq!(at("2026-12-03", cert.clone()), "CERT-1, expired 2026-06-30");
+        assert_eq!(at("2025-12-01", cert), "CERT-1, not valid until 2026-01-01");
+        let undated_day = json!({"document": "0000000000009", "number": "CERT-2", "valid": false});
+        assert_eq!(
+            at("2026-12-03", undated_day),
+            "CERT-2, not valid on this day"
+        );
     }
 }
