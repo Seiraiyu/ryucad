@@ -389,6 +389,181 @@ fn sync_one(f: &fs::File) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// What [`write_batch`] did: the files it wrote, and the barriers it
+/// waited on (on Linux one `syncfs` per file system per phase; on macOS
+/// one `F_FULLFSYNC` per phase; on Windows none, each file flushed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Batch {
+    pub files: usize,
+    pub barriers: usize,
+}
+
+/// The first failure in path order, so the answer doesn't depend on which
+/// thread got there first.
+type First = Mutex<Option<(PathBuf, Error)>>;
+
+fn fail_first(first: &First, p: &Path, e: Error) {
+    let mut f = first.lock().unwrap_or_else(|x| x.into_inner());
+    if f.as_ref().is_none_or(|(q, _)| p < q.as_path()) {
+        *f = Some((p.to_path_buf(), e));
+    }
+}
+
+fn take_first(first: &First) -> Option<Error> {
+    first
+        .lock()
+        .unwrap_or_else(|x| x.into_inner())
+        .take()
+        .map(|(_, e)| e)
+}
+
+/// Writes many files so each is seen old or new, never torn, and every one
+/// is durable when this returns, waiting on the disk per phase rather than
+/// per file (#847: an import's 8,002 fsyncs took 7–31 s on a shared VM
+/// disk). Every temporary is written (on up to sixteen threads), then
+/// synced together, then renamed into place, then their folders synced
+/// together. A crash before the renames leaves only temporaries, which
+/// readers skip ([`is_temporary`]). A failure while writing or syncing the
+/// temporaries removes them all and renames nothing; a failure while
+/// renaming leaves the files renamed before it in place, each whole.
+/// Either way the error is the first path's, in path order. Under a daemon
+/// that defers syncs ([`defer_syncs`]) each file is [`write_atomic`]'s,
+/// under [`hold_syncs`], as before.
+pub fn write_batch(files: &[(PathBuf, &[u8])]) -> Result<Batch> {
+    if SYNCER.get().is_some() {
+        let _hold = hold_syncs();
+        for (p, b) in files {
+            write_atomic(p, b)?;
+        }
+        return Ok(Batch {
+            files: files.len(),
+            barriers: 0,
+        });
+    }
+    let tmp = |p: &Path| {
+        let name = p.file_name().expect("a file path has a name");
+        p.parent()
+            .expect("a file path has a parent")
+            .join(temporary_name(&name.to_string_lossy()))
+    };
+    let first: First = Mutex::new(None);
+    let clean = || {
+        for (p, _) in files {
+            let _ = fs::remove_file(tmp(p));
+        }
+    };
+    // 1: the temporaries.
+    in_parallel(files, |(p, b)| {
+        let dir = p.parent().expect("a file path has a parent");
+        if let Err(e) = fs::create_dir_all(dir) {
+            return fail_first(&first, p, Error::io(dir, &e));
+        }
+        if let Err(e) = fs::write(tmp(p), b) {
+            fail_first(&first, p, Error::io(p, &e));
+        }
+    });
+    if let Some(e) = take_first(&first) {
+        clean();
+        return Err(e);
+    }
+    // 2: the temporaries' contents durable, together.
+    let temps: Vec<PathBuf> = files.iter().map(|(p, _)| tmp(p)).collect();
+    let mut barriers = match barrier(&temps, false) {
+        Ok(n) => n,
+        Err(e) => {
+            clean();
+            return Err(e);
+        }
+    };
+    // 3: into place.
+    in_parallel(files, |(p, _)| {
+        if let Err(e) = fs::rename(tmp(p), p) {
+            let _ = fs::remove_file(tmp(p));
+            fail_first(&first, p, Error::io(p, &e));
+        }
+    });
+    for (p, _) in files {
+        note_written(p);
+    }
+    if let Some(e) = take_first(&first) {
+        return Err(e);
+    }
+    // 4: the folders' entries for the renames, together.
+    let dirs: Vec<PathBuf> = files
+        .iter()
+        .filter_map(|(p, _)| p.parent().map(Path::to_path_buf))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    barriers += barrier(&dirs, true)?;
+    Ok(Batch {
+        files: files.len(),
+        barriers,
+    })
+}
+
+/// Makes `paths` (files, or folders when `dirs`) durable together, and
+/// gives the barriers waited on. Linux: one `syncfs` per file system they
+/// are on.
+#[cfg(target_os = "linux")]
+fn barrier(paths: &[PathBuf], _dirs: bool) -> Result<usize> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    unsafe extern "C" {
+        fn syncfs(fd: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    let mut one_each: BTreeMap<u64, &PathBuf> = BTreeMap::new();
+    for p in paths {
+        let m = fs::metadata(p).map_err(|e| Error::io(p, &e))?;
+        one_each.entry(m.dev()).or_insert(p);
+    }
+    for p in one_each.values() {
+        let f = fs::File::open(p).map_err(|e| Error::io(p, &e))?;
+        // SAFETY: `syncfs` takes any open descriptor, and `f` holds it
+        // open for the call.
+        if unsafe { syncfs(f.as_raw_fd()) } != 0 {
+            return Err(Error::io(p, &std::io::Error::last_os_error()));
+        }
+    }
+    Ok(one_each.len())
+}
+
+/// Elsewhere each is synced on its own (`sync_one`, on up to sixteen
+/// threads); on macOS the phase ends with one `F_FULLFSYNC` (#1044).
+/// Windows has no folder sync.
+#[cfg(not(target_os = "linux"))]
+fn barrier(paths: &[PathBuf], dirs: bool) -> Result<usize> {
+    if dirs && cfg!(windows) {
+        return Ok(0);
+    }
+    let first: Mutex<Option<Error>> = Mutex::new(None);
+    in_parallel(paths, |p| {
+        let opened = if dirs {
+            fs::File::open(p)
+        } else {
+            // Write access, which Windows' FlushFileBuffers needs.
+            fs::OpenOptions::new().write(true).open(p)
+        };
+        if let Err(e) = opened.and_then(|f| sync_one(&f)) {
+            first
+                .lock()
+                .unwrap_or_else(|x| x.into_inner())
+                .get_or_insert(Error::io(p, &e));
+        }
+    });
+    if let Some(e) = first.into_inner().unwrap_or_else(|x| x.into_inner()) {
+        return Err(e);
+    }
+    #[cfg(target_vendor = "apple")]
+    if let Some(p) = paths.first() {
+        fs::File::open(p)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| Error::io(p, &e))?;
+        return Ok(1);
+    }
+    Ok(0)
+}
+
 /// Threads [`Syncer`] syncs a batch on at most.
 const SYNC_THREADS: usize = 16;
 
@@ -876,5 +1051,70 @@ mod tests {
         assert_eq!(f.read("parts/a/part.json").unwrap(), Some(b"a".to_vec()));
         assert_eq!(f.read("parts/a/none.json").unwrap(), None);
         assert_eq!(f.read("parts/a").unwrap(), None);
+    }
+
+    fn every_file(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                every_file(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+
+    /// A batch writes every file, leaves no temporary, and waits on the
+    /// disk twice, not once a file (#847).
+    #[test]
+    fn a_batch_writes_every_file_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let contents: Vec<(PathBuf, Vec<u8>)> = (0..300)
+            .map(|k| {
+                (
+                    dir.path().join(format!("parts/p{}/f{k}.json", k % 7)),
+                    format!("{{\"k\": {k}}}").into_bytes(),
+                )
+            })
+            .collect();
+        let files: Vec<(PathBuf, &[u8])> = contents
+            .iter()
+            .map(|(p, b)| (p.clone(), b.as_slice()))
+            .collect();
+        let done = write_batch(&files).unwrap();
+        assert_eq!(done.files, 300);
+        #[cfg(target_os = "linux")]
+        assert_eq!(done.barriers, 2, "one syncfs before the renames, one after");
+        for (p, b) in &contents {
+            assert_eq!(&fs::read(p).unwrap(), b);
+        }
+        let mut all = Vec::new();
+        every_file(dir.path(), &mut all);
+        assert_eq!(all.len(), 300);
+        assert!(
+            all.iter()
+                .all(|p| !is_temporary(&p.file_name().unwrap().to_string_lossy()))
+        );
+    }
+
+    /// A write that fails before the renames renames nothing and leaves no
+    /// temporary: every file is as it was.
+    #[test]
+    fn a_batch_that_fails_renames_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("blocker"), "a file, not a folder").unwrap();
+        fs::write(dir.path().join("kept.json"), "old").unwrap();
+        let files: Vec<(PathBuf, &[u8])> = vec![
+            (dir.path().join("kept.json"), b"new".as_slice()),
+            (dir.path().join("blocker/inside.json"), b"x".as_slice()),
+        ];
+        assert!(write_batch(&files).is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("kept.json")).unwrap(),
+            "old"
+        );
+        let mut all = Vec::new();
+        every_file(dir.path(), &mut all);
+        assert_eq!(all.len(), 2, "{all:?}");
     }
 }
