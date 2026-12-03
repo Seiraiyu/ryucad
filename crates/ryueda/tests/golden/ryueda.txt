@@ -40,6 +40,7 @@ board.buck.export.buck-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.buck.export.buck-silk-top.gto 2b2fba53c42251e7334e69d876d4b2f5
 board.buck.export.manifest.json 84ed4295120d1ab32d1e95033ccca8ba
 board.buck.in1.svg 4bbe6635634f0764774ba0382ad4556c
+board.buck.ipc2581 8862e3ad22f93d37327a0730f0c9a875
 board.buck.islands 7942396de91e5cf72683bd6f8d94da07
 board.buck.layout f3fdad51f23fadd06a5a96cc9dd5e984
 board.buck.pours a78dc697b9fe8477f028c065674f3b76
@@ -87,6 +88,7 @@ board.notch.export.breakout-pth.drl 10c6641b4569b7102e95909c328f6ec6
 board.notch.export.breakout-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.notch.export.breakout-silk-top.gto 7cbf88cf44fed05d71adb4eea5d9f4a4
 board.notch.export.manifest.json e16db2367b0572e530886e16bbc6504d
+board.notch.ipc2581 cee7e037da27b9807d6a2a518b1a7c39
 board.notch.show 3924d3783a9887679db19a8eff823431
 board.notch.top.png 4d93183a66f8970aa8266826282168e2
 board.place.drc 23b62266404d76cd22f9ed270db541f2
