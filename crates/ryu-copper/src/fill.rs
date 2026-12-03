@@ -1020,6 +1020,39 @@ pub(crate) mod tests {
         assert!(!poly::difference(&f.polygons, &area).is_empty());
         assert!(outside(&f.polygons, &area).is_empty());
     }
+    /// The fuzz nightly's #1124 (`copper`, run 46102497959, input
+    /// `f5 50 50 50 8e 8e 11 8e`): a thermal pad on a triangle's corner,
+    /// its spokes turned off the axes. The bare difference with the area
+    /// keeps two slivers a nanometre wide along the sloped edges, which
+    /// the fuzz target read as fill outside its area before #1131 judged
+    /// through [`outside`]; nothing wider is outside.
+    #[test]
+    fn a_pad_on_a_corner_leaves_nothing_outside_its_area() {
+        let s = 100_000;
+        let a = Rings::new(
+            vec![vec![
+                Point::new(16 * s, 16 * s),
+                Point::new(16 * s, 14 * s),
+                Point::new(14 * s, 17 * s),
+            ]],
+            0,
+        );
+        let area = poly::simplify(&a, FillRule::NonZero);
+        let mut x = ask(area.clone());
+        x.thermals = vec![ThermalPad {
+            at: Point::new(16 * s, 16 * s),
+            rotation_mdeg: 142 * 1_411,
+            half: [s, 2 * s],
+            gap: s,
+            spoke: s,
+        }];
+        x.min_width = s;
+        x.own = vec![area.body()];
+        let f = fill(&x);
+        assert!(poly::faults(&f.polygons).is_empty());
+        assert!(!poly::difference(&f.polygons, &area).is_empty());
+        assert!(outside(&f.polygons, &area).is_empty());
+    }
     #[test]
     fn islands_without_own_copper_go_unless_kept() {
         let area = union_all(&[rect(0, 0, 4 * MM, 4 * MM), rect(6 * MM, 0, 10 * MM, 4 * MM)]);
