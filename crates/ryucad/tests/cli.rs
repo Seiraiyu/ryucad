@@ -10981,6 +10981,119 @@ fn saved_measurements_from_the_cli() {
     );
 }
 
+/// 35.F: uncertainty marks from the CLI, in process and through the
+/// daemon: made with a write and on their own, listed by kind, claimed,
+/// confirmed by a saved measurement that passes and never by one that
+/// fails, rejected; --assume refused where it can't mark.
+#[test]
+fn marks_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let e = p.ok(&[
+        "feature",
+        "edit",
+        "p",
+        "b",
+        "--param",
+        "z=12",
+        "--assume",
+        "12 mm is a guess",
+        "--confirm",
+        "the lid's drawing",
+        "--assume-field",
+        "/params/z",
+    ]);
+    let first = e["assumed"][0].as_str().unwrap().to_owned();
+    p.ok(&["param", "set", "p", "wall=2"]);
+    let m = p.ok(&[
+        "assume",
+        "param:p/wall",
+        "feature:p/b#/params/x",
+        "--comment",
+        "2 mm walls",
+        "--confirm",
+        "a molder's rule",
+    ]);
+    let second = m["annotation"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        m["annotation"]["pins"],
+        json!([{"param": "wall", "part": "p"}, {"feature": "p/b", "field": "/params/x"}])
+    );
+    let marks = p.ok(&["annotations", "list", "--kind", "assumption", "--open"]);
+    assert_eq!(marks["annotations"].as_array().unwrap().len(), 2);
+    let notes = p.ok(&["annotations", "list", "--kind", "note"]);
+    assert!(notes["annotations"].as_array().unwrap().is_empty());
+    p.ok(&["annotations", "claim", &first]);
+    // The box's side is 10 mm from (20,0,0): Gap passes 5 to 15, Tight
+    // fails at most 8.
+    let gap = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Gap", "--min", "5", "--max", "15",
+    ])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tight = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Tight", "--max", "8",
+    ])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let e = p.fails(
+        &[
+            "annotations",
+            "resolve",
+            &first,
+            "--verdict",
+            "confirmed",
+            "--evidence",
+            &format!("measure:{tight}"),
+        ],
+        "measure_check_failed",
+        1,
+    );
+    assert_eq!(e["details"]["status"], "fail");
+    let r = p.ok(&[
+        "annotations",
+        "resolve",
+        &first,
+        "--verdict",
+        "confirmed",
+        "--evidence",
+        &format!("measure:{gap}"),
+    ]);
+    assert_eq!(
+        r["annotation"]["resolution"]["evidence"],
+        json!({"measure": gap})
+    );
+    let r = p.ok(&[
+        "annotations",
+        "reject",
+        &second,
+        "--reason",
+        "the walls are 3 mm",
+    ]);
+    assert_eq!(r["annotation"]["status"], "rejected");
+    p.fails(
+        &["part", "create", "q", "--assume", "x", "--confirm", "y"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "feature", "edit", "p", "b", "--param", "z=13", "--assume", "x",
+        ],
+        "usage",
+        2,
+    );
+    p.fails(&["assume", "feature:p/b", "--comment", "x"], "usage", 2);
+    p.fails(&["version", "--assume", "x", "--confirm", "y"], "usage", 2);
+}
+
 /// 35.E: a saved measurement added to a drawing as a dimension.
 #[test]
 fn a_saved_measurement_becomes_a_drawing_dimension() {
