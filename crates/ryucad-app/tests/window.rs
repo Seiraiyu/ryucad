@@ -9264,3 +9264,87 @@ fn the_assumptions_tile_lists_open_marks() {
         ryucad_app::core::annotations::MarkShow::Rejected;
     shown(&mut h, "an 8 mm boss");
 }
+
+/// 35.F: the tile's Next walks the open marks, oldest first, each shown;
+/// with two marks drawn, the preference hides both "?" and no note's pin.
+#[test]
+fn the_assumptions_tile_walks_open_marks_and_the_toggle_hides_them() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    p.ok(&[
+        "assume",
+        "feature:p/boss",
+        "--comment",
+        "an 8 mm boss",
+        "--confirm",
+        "the lid",
+    ]);
+    let face = format!("p/base/{}", common::face_up(&p, "p", "base", 1.0));
+    p.ok(&[
+        "annotations",
+        "add",
+        &face,
+        "--comment",
+        "Here",
+        "--point",
+        "8,0,5",
+    ]);
+    let mut h = window(&p);
+    frames(&mut h, |x| {
+        loaded(x) && x.opened().ws.annotations.all.len() == 3
+    });
+    show_tab(&mut h, "assumptions");
+    shown(&mut h, "2 open");
+    // Oldest first: by time, then ID (the two may share a second).
+    let order: Vec<String> = h
+        .state()
+        .opened()
+        .ws
+        .annotations
+        .open_assumptions()
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
+    let (first, second) = (order[0].clone(), order[1].clone());
+    h.get_by_label("Next").click();
+    frames(&mut h, |x| {
+        x.opened().ws.annotations.chosen_assumption.as_deref() == Some(first.as_str())
+    });
+    h.run_steps(2);
+    h.get_by_label("Next").click();
+    frames(&mut h, |x| {
+        x.opened().ws.annotations.chosen_assumption.as_deref() == Some(second.as_str())
+    });
+    h.run_steps(2);
+    h.get_by_label("Next").click();
+    frames(&mut h, |x| {
+        x.opened().ws.annotations.chosen_assumption.as_deref() == Some(first.as_str())
+    });
+    // Two "?" over the model and the note's #1; the toggle takes the "?" only.
+    // Show framed the base alone, which can leave the boss's middle out of
+    // view: frame the whole model first.
+    {
+        let o = h.state_mut().opened_mut();
+        o.view.fit(&mut o.ws, None);
+    }
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("?").count(), 2);
+    let notes = h.query_all_by_label("#1").count();
+    p.ok(&["config", "set", "display.assumptions", "false"]);
+    frames(&mut h, |x| !x.opened().view.assumptions);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("?").count(), 0);
+    assert_eq!(h.query_all_by_label("#1").count(), notes);
+    p.ok(&["config", "set", "display.assumptions", "true"]);
+}
