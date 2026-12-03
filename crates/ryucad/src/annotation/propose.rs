@@ -143,7 +143,7 @@ pub fn propose(
     let inner = crate::proto::Request::from_rpc(&method, Some(params.clone()))?;
     let (drafted, earlier) = laid(session, &ask.by);
     let mut capture = session.capturing(drafted.clone())?;
-    let pins = super::pins_from(&mut capture, &ask.pins)?;
+    let pins = super::pins_from(&mut capture, &ask.pins, false)?;
     let answer = crate::server::dispatch(&mut capture, live, me, inner)?;
     let mut base = BTreeMap::new();
     let mut writes = BTreeMap::new();

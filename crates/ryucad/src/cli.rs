@@ -5393,6 +5393,8 @@ fn request(cmd: &Command) -> Option<Request> {
                         with_view: *view,
                         marks: marks.read().expect("checked by annotations_usage"),
                         view: of.clone(),
+                        ty: None,
+                        confirm: None,
                         author,
                     }
                 }
@@ -5421,6 +5423,7 @@ fn request(cmd: &Command) -> Option<Request> {
                     part: part.clone(),
                     by: by.clone(),
                     open: *open,
+                    ty: None,
                 },
                 AnnotationsCmd::Show { id } => Request::AnnotationShow { id: id.clone() },
                 AnnotationsCmd::Reply { id, text, expect } => Request::AnnotationReply {

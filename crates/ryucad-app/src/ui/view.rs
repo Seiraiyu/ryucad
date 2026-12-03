@@ -2776,6 +2776,7 @@ impl View {
                 reference: Some(t.to_owned()),
                 part: None,
                 point: Some(point_arg(ws.model.pin_point(t, h.point))),
+                ..PinArg::default()
             },
             ("annotation.add", _, Some(t)) => PinArg {
                 reference: Some(t.to_owned()),
@@ -2790,6 +2791,7 @@ impl View {
                     reference: None,
                     part: Some(one.to_string()),
                     point: Some(point_arg(at)),
+                    ..PinArg::default()
                 }
             }
             _ => return,

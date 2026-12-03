@@ -427,6 +427,7 @@ impl Workspace {
             part: None,
             by: None,
             open: false,
+            ty: None,
         };
         self.send(list, Route::Annotations(annotations::Asked::Annotations));
         self.list_measures();

@@ -128,8 +128,10 @@ pub struct Position {
 }
 
 /// A pin as a request gives it: an entity reference (`ref`, optionally
-/// with the clicked `point`), or a bare `point` in `part`'s frame. A
-/// point's lengths are quantities, bare numbers in the project's unit.
+/// with the clicked `point`), or a bare `point` in `part`'s frame, or for
+/// an uncertainty mark a `feature` (`<part>/<feature>`, with a `field`)
+/// or a `param` (with a `part`, else the project's). A point's lengths
+/// are quantities, bare numbers in the project's unit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinArg {
@@ -139,6 +141,12 @@ pub struct PinArg {
     pub part: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<[Value; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
 }
 
 /// Marks as a request gives them (design 423): the part or assembly
@@ -2477,6 +2485,13 @@ pub enum Request {
         /// annotation's view.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<String>,
+        /// `assumption` for an uncertainty mark (design 1087); a note when
+        /// left out (or `note`).
+        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+        ty: Option<String>,
+        /// What would confirm a mark: required with `type: assumption`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
         #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
         author: Option<String>,
     },
@@ -2492,6 +2507,9 @@ pub enum Request {
         /// `open` and `in_progress` only.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open: bool,
+        /// `assumption` (uncertainty marks only) or `note`.
+        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+        ty: Option<String>,
     },
     #[serde(rename = "annotation.show")]
     AnnotationShow { id: String },

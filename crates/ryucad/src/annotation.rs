@@ -446,7 +446,11 @@ pub fn author(live: Option<&crate::live::Live>, me: Option<&str>, named: Option<
 /// Pins as a request gives them, each checked against `session`: a
 /// reference must read and resolve (its own error otherwise), a bare
 /// point's part exist.
-pub fn pins_from(session: &mut Session, args: &[crate::proto::PinArg]) -> Result<Vec<Pin>> {
+pub fn pins_from(
+    session: &mut Session,
+    args: &[crate::proto::PinArg],
+    marks: bool,
+) -> Result<Vec<Pin>> {
     let unit = session.project().manifest.default_unit;
     let point = |p: &[Value; 3], at: usize| -> Result<[f64; 3]> {
         let mut out = [0.0; 3];
@@ -459,15 +463,23 @@ pub fn pins_from(session: &mut Session, args: &[crate::proto::PinArg]) -> Result
     };
     let mut out = Vec::new();
     for (i, a) in args.iter().enumerate() {
-        out.push(match (&a.reference, &a.part, &a.point) {
-            (Some(r), None, p) => {
+        let wrong = |why: &str| {
+            Error::new(Code::InvalidParam, why.to_owned()).with("pointer", format!("/pins/{i}"))
+        };
+        if (a.feature.is_some() || a.param.is_some()) && !marks {
+            return Err(wrong(
+                "only an uncertainty mark pins features and parameters",
+            ));
+        }
+        out.push(match (&a.reference, &a.feature, &a.param, &a.part, &a.point) {
+            (Some(r), None, None, None, p) if a.field.is_none() => {
                 crate::entity::EntityRef::parse(r)?.resolve(session)?;
                 Pin::Entity {
                     reference: r.clone(),
                     point_m: p.as_ref().map(|p| point(p, i)).transpose()?,
                 }
             }
-            (None, Some(part), Some(p)) => {
+            (None, None, None, Some(part), Some(p)) if a.field.is_none() => {
                 let id = crate::part::part_id(part)?;
                 session.project().part(&id)?;
                 Pin::Point {
@@ -475,12 +487,37 @@ pub fn pins_from(session: &mut Session, args: &[crate::proto::PinArg]) -> Result
                     point_m: point(p, i)?,
                 }
             }
+            (None, Some(f), None, None, None) => {
+                let ok = f.split_once('/').is_some_and(|(p, x)| {
+                    crate::part::part_id(p).is_ok() && crate::part::feature_id(x).is_ok()
+                });
+                if !ok {
+                    return Err(wrong("a feature is <part>/<feature>")
+                        .with("pointer", format!("/pins/{i}/feature")));
+                }
+                if a.field.as_ref().is_some_and(|x| !(x.is_empty() || x.starts_with('/'))) {
+                    return Err(wrong("field is a JSON pointer into the feature's file: /params/x")
+                        .with("pointer", format!("/pins/{i}/field")));
+                }
+                let pin = Pin::Feature {
+                    feature: f.clone(),
+                    field: a.field.clone(),
+                };
+                pin_now(session, &pin).map_err(|e| e.with("pointer", format!("/pins/{i}")))?;
+                pin
+            }
+            (None, None, Some(n), part, None) if a.field.is_none() => {
+                let pin = Pin::Param {
+                    param: n.clone(),
+                    part: part.as_deref().map(crate::part::part_id).transpose()?,
+                };
+                pin_now(session, &pin).map_err(|e| e.with("pointer", format!("/pins/{i}")))?;
+                pin
+            }
             _ => {
-                return Err(Error::new(
-                    Code::InvalidParam,
-                    "a pin is a ref (with an optional point), or a part and a point",
-                )
-                .with("pointer", format!("/pins/{i}")));
+                return Err(wrong(
+                    "a pin is a ref (with an optional point), a part and a point, or for a mark a feature (with a field) or a param (with a part)",
+                ));
             }
         });
     }
@@ -677,8 +714,8 @@ fn nonempty(text: &str, what: &str) -> Result<String> {
     Ok(t.to_owned())
 }
 
-/// `annotation.create`. Pins resolve against the author's draft, what
-/// their window shows.
+/// `annotation.create` of a note. Pins resolve against the author's
+/// draft, what their window shows.
 pub fn create(
     session: &mut Session,
     by: By,
@@ -688,17 +725,46 @@ pub fn create(
     marks: Option<&crate::proto::MarksArg>,
     from: &PickFrom,
 ) -> Result<Value> {
+    create_with(session, by, pins, comment, view, marks, from, None)
+}
+
+/// `annotation.create`: a note, or with `confirm` an uncertainty mark
+/// (design 1087), whose trail starts with its author's `open`.
+#[allow(clippy::too_many_arguments)] // one per field a request gives
+pub fn create_with(
+    session: &mut Session,
+    by: By,
+    pins: &[crate::proto::PinArg],
+    comment: &str,
+    view: Option<crate::doc::views::ViewFile>,
+    marks: Option<&crate::proto::MarksArg>,
+    from: &PickFrom,
+    confirm: Option<&str>,
+) -> Result<Value> {
     let comment = nonempty(comment, "comment")?;
+    let confirm = confirm.map(|c| nonempty(c, "confirm")).transpose()?;
     let mut drafted = session.capturing(propose::draft(session, &by))?;
-    let pins = pins_from(&mut drafted, pins)?;
+    let pins = pins_from(&mut drafted, pins, confirm.is_some())?;
     let marks = marks
         .map(|m| marks_from(&mut drafted, m, view.as_ref(), from))
         .transpose()?;
     let taken = taken(session);
+    let at = now();
+    let assumption = confirm.map(|confirm| Assumption {
+        confirm,
+        trail: vec![Step {
+            status: Status::Open,
+            by: by.clone(),
+            at: at.clone(),
+            note: None,
+            verdict: None,
+            evidence: None,
+        }],
+    });
     let a = Annotation {
         id: new_id(|s| taken.contains(s))?,
         by,
-        at: now(),
+        at,
         status: Status::Open,
         claimed_by: None,
         pins,
@@ -708,7 +774,7 @@ pub fn create(
         change: None,
         replies: Default::default(),
         resolution: None,
-        assumption: None,
+        assumption,
     };
     written(session, &a)
 }
@@ -720,7 +786,20 @@ pub fn list(
     part: Option<&str>,
     by: Option<&str>,
     open: bool,
+    ty: Option<&str>,
 ) -> Result<Value> {
+    let marks = match ty {
+        None => None,
+        Some("assumption") => Some(true),
+        Some("note") => Some(false),
+        Some(t) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("no annotation type {t:?}: note or assumption"),
+            )
+            .with("param", "type"));
+        }
+    };
     let wanted = status
         .iter()
         .map(|s| {
@@ -756,6 +835,7 @@ pub fn list(
             || (open && !a.status.is_open())
             || by.is_some_and(|b| a.by.participant != b)
             || part.is_some_and(|p| !in_part(p))
+            || marks.is_some_and(|m| m != a.assumption.is_some())
         {
             continue;
         }
@@ -1089,7 +1169,7 @@ pub fn edit(
     }
     if let Some(p) = pins {
         let mut drafted = session.capturing(propose::draft(session, &by))?;
-        a.pins = pins_from(&mut drafted, p)?;
+        a.pins = pins_from(&mut drafted, p, a.assumption.is_some())?;
     }
     if no_marks {
         a.marks = None;
@@ -1653,7 +1733,7 @@ pub(crate) mod tests {
         // proposal and the mark are made in one second and listed by time,
         // then by their random IDs, so find the mark by its own ID.
         let id = a["annotation"]["id"].clone();
-        let e = list(&mut s, &[], None, None, false).unwrap();
+        let e = list(&mut s, &[], None, None, false, None).unwrap();
         let mine = e["annotations"]
             .as_array()
             .unwrap()
@@ -1676,7 +1756,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let list = |s: &mut crate::session::Session| {
-            list(s, &[], None, None, false).unwrap()["annotations"][0].clone()
+            list(s, &[], None, None, false, None).unwrap()["annotations"][0].clone()
         };
         assert_eq!(list(&mut s)["outdated"], false);
         call(
@@ -1898,6 +1978,69 @@ pub(crate) mod tests {
         assert!(v["pins"][0]["now"]["type"].is_string(), "{v}");
         assert_eq!(v["pins"][1]["kind"], "parameter");
         assert!(v["pins"][1]["now"]["expression"].is_string(), "{v}");
+    }
+
+    #[test]
+    fn a_mark_is_made_with_what_would_confirm_it_and_listed_by_type() {
+        let (_dir, mut s) = crate::testing::with_sketch();
+        let m = call(
+            &mut s,
+            "annotation.create",
+            json!({"type": "assumption", "comment": "20 mm is a guess",
+                   "confirm": "the drawing's width",
+                   "pins": [{"param": "width", "part": "p"}, {"feature": "p/s"}]}),
+        )
+        .unwrap();
+        let a = &m["annotation"];
+        assert_eq!(
+            (a["type"].as_str(), a["confirm"].as_str()),
+            (Some("assumption"), Some("the drawing's width"))
+        );
+        assert_eq!(a["trail"][0]["status"], "open");
+        assert_eq!(a["pins"][0], json!({"param": "width", "part": "p"}));
+        let id = a["id"].as_str().unwrap();
+        let file: Value = serde_json::from_str(
+            &std::fs::read_to_string(s.root().join(format!("annotations/{id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file["format"], 3);
+        call(&mut s, "annotation.create", json!({"comment": "a note"})).unwrap();
+        let marks = call(&mut s, "annotation.list", json!({"type": "assumption"})).unwrap();
+        assert_eq!(marks["annotations"].as_array().unwrap().len(), 1);
+        let notes = call(&mut s, "annotation.list", json!({"type": "note"})).unwrap();
+        assert_eq!(notes["annotations"].as_array().unwrap().len(), 1);
+        assert_eq!(notes["annotations"][0]["comment"], "a note");
+        for (p, code) in [
+            (
+                json!({"type": "assumption", "comment": "x"}),
+                Code::InvalidParam,
+            ),
+            (json!({"comment": "x", "confirm": "y"}), Code::InvalidParam),
+            (
+                json!({"comment": "x", "pins": [{"feature": "p/s"}]}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"type": "assumption", "comment": "x", "confirm": "y",
+                       "pins": [{"feature": "p/nothing"}]}),
+                Code::NotFound,
+            ),
+            (json!({"type": "guess", "comment": "x"}), Code::InvalidParam),
+        ] {
+            assert_eq!(
+                call(&mut s, "annotation.create", p.clone())
+                    .unwrap_err()
+                    .code,
+                code,
+                "{p}"
+            );
+        }
+        assert_eq!(
+            call(&mut s, "annotation.list", json!({"type": "guess"}))
+                .unwrap_err()
+                .code,
+            Code::InvalidParam
+        );
     }
 
     #[test]

@@ -34,8 +34,35 @@ pub(crate) fn annotation_create(
     with_view: bool,
     marks: Option<MarksArg>,
     named: Option<String>,
+    ty: Option<String>,
+    confirm: Option<String>,
     author: Option<String>,
 ) -> Result<Value> {
+    let confirm = match (ty.as_deref(), confirm) {
+        (Some("assumption"), Some(c)) => Some(c),
+        (Some("assumption"), None) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "an uncertainty mark says what would confirm it: give confirm",
+            )
+            .with("param", "confirm"));
+        }
+        (None | Some("note"), None) => None,
+        (None | Some("note"), Some(_)) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "confirm is an uncertainty mark's: give type assumption",
+            )
+            .with("param", "confirm"));
+        }
+        (Some(t), _) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("no annotation type {t:?}: note or assumption"),
+            )
+            .with("param", "type"));
+        }
+    };
     let by = crate::annotation::author(live.as_deref(), me, author.as_deref());
     let unit = session.project().manifest.default_unit;
     let view = match (camera, with_view, named) {
@@ -82,7 +109,16 @@ pub(crate) fn annotation_create(
         }
     };
     let from = pick_from(live.as_deref(), me);
-    crate::annotation::create(session, by, &pins, &comment, view, marks.as_ref(), &from)
+    crate::annotation::create_with(
+        session,
+        by,
+        &pins,
+        &comment,
+        view,
+        marks.as_ref(),
+        &from,
+        confirm.as_deref(),
+    )
 }
 
 /// `annotation.reply`.

@@ -184,6 +184,7 @@ fn a_person_annotates_and_the_agent_works_through_it() {
         point: Some(ryucad_app::core::annotations::point_arg([
             0.015, 0.006, 0.005,
         ])),
+        ..Default::default()
     };
     ws.create_annotation(
         vec![pin],

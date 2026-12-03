@@ -249,6 +249,7 @@ fn an_annotation_rendered_beside_the_open_ones_is_drawn_once() {
             reference: None,
             part: Some("plate".into()),
             point: Some([x, 0.02, 0.005].map(|v| json!(format!("{v} m")))),
+            ..Default::default()
         }]
     };
     crate::annotation::create(

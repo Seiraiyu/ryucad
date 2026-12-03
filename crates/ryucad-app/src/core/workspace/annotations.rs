@@ -162,6 +162,8 @@ impl Workspace {
             with_view: false,
             marks: None,
             view: None,
+            ty: None,
+            confirm: None,
             author: None,
         };
         self.send(req, Route::Annotations(annotations::Asked::AnnotationWrite));

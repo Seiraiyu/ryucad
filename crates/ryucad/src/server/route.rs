@@ -923,16 +923,26 @@ pub(crate) fn dispatch(
             with_view,
             marks,
             view: named,
+            ty,
+            confirm,
             author,
         } => annotation::annotation_create(
-            session, live, me, pins, comment, camera, with_view, marks, named, author,
+            session, live, me, pins, comment, camera, with_view, marks, named, ty, confirm, author,
         ),
         Request::AnnotationList {
             status,
             part,
             by,
             open,
-        } => crate::annotation::list(session, &status, part.as_deref(), by.as_deref(), open),
+            ty,
+        } => crate::annotation::list(
+            session,
+            &status,
+            part.as_deref(),
+            by.as_deref(),
+            open,
+            ty.as_deref(),
+        ),
         Request::AnnotationShow { id } => crate::annotation::show(session, &id),
         Request::AnnotationReply {
             id,
