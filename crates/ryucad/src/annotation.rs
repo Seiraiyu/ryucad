@@ -804,12 +804,15 @@ pub fn pin_on(
     }
 }
 
-/// Each open annotation's number: its place among the open ones,
-/// oldest first, from 1, as `render --annotations` and the app number
-/// them.
+/// Each open note's number: its place among the open ones, oldest
+/// first, from 1, as `render --annotations` and the app number them.
+/// Uncertainty marks take none: the app draws them as "?".
 pub fn numbers(files: &Files) -> BTreeMap<Id, usize> {
     let all = readable(&read_all(files));
-    let mut open: Vec<&Annotation> = all.values().filter(|a| a.status.is_open()).collect();
+    let mut open: Vec<&Annotation> = all
+        .values()
+        .filter(|a| a.status.is_open() && a.assumption.is_none())
+        .collect();
     open.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
     open.iter()
         .enumerate()
@@ -856,23 +859,38 @@ pub fn show(session: &mut Session, id: &str) -> Result<Value> {
     let mut pins = Vec::new();
     for pin in &a.pins {
         let mut v = json!({"ref": pin_text(pin)});
-        if let Pin::Entity { reference, .. } = pin {
-            match crate::entity::EntityRef::parse(reference).and_then(|r| r.resolve(session)) {
-                Ok(t) => {
-                    v["kind"] = json!(t.as_str());
-                    let part = pin.part().to_owned();
-                    let req = crate::proto::Request::Inspect {
-                        part,
-                        feature: None,
-                        entity: Some(reference.clone()),
-                        rev: None,
-                    };
-                    if let Ok(now) = crate::server::dispatch(session, None, None, req) {
-                        v["now"] = now;
+        match pin {
+            Pin::Entity { reference, .. } => {
+                match crate::entity::EntityRef::parse(reference).and_then(|r| r.resolve(session)) {
+                    Ok(t) => {
+                        v["kind"] = json!(t.as_str());
+                        let part = pin.part().to_owned();
+                        let req = crate::proto::Request::Inspect {
+                            part,
+                            feature: None,
+                            entity: Some(reference.clone()),
+                            rev: None,
+                        };
+                        if let Ok(now) = crate::server::dispatch(session, None, None, req) {
+                            v["now"] = now;
+                        }
                     }
+                    Err(e) => v["error"] = json!(e),
+                }
+            }
+            Pin::Feature { .. } | Pin::Param { .. } => match pin_now(session, pin) {
+                Ok(now) => {
+                    let kind = if matches!(pin, Pin::Feature { .. }) {
+                        "feature"
+                    } else {
+                        "parameter"
+                    };
+                    v["kind"] = json!(kind);
+                    v["now"] = now;
                 }
                 Err(e) => v["error"] = json!(e),
-            }
+            },
+            Pin::Point { .. } => {}
         }
         pins.push(v);
     }
@@ -1838,6 +1856,48 @@ pub(crate) mod tests {
         assert_eq!(d.outdated[1]["ref"], "param:depth");
         assert!(pin_now(&s, &a.pins[0]).unwrap()["type"].is_string());
         assert!(pin_now(&s, &a.pins[2]).unwrap()["expression"].is_string());
+    }
+
+    #[test]
+    fn marks_take_no_number_and_show_names_their_feature_and_parameter() {
+        let (_dir, mut s) = crate::testing::with_sketch();
+        let p = || Id::parse("p", "part").unwrap();
+        let note = comment(
+            "aaaaaaaaaa",
+            vec![Pin::Point {
+                part: p(),
+                point_m: [0.0; 3],
+            }],
+        );
+        let mut mark = comment(
+            "bbbbbbbbbb",
+            vec![
+                Pin::Feature {
+                    feature: "p/s".into(),
+                    field: None,
+                },
+                Pin::Param {
+                    param: "width".into(),
+                    part: Some(p()),
+                },
+            ],
+        );
+        // Older than the note: it would have taken #1.
+        mark.at = "2026-11-05T13:00:00Z".into();
+        mark.assumption = Some(Assumption {
+            confirm: "the drawing".into(),
+            trail: vec![],
+        });
+        put(&mut s, &note);
+        put(&mut s, &mark);
+        let n = numbers(&s.snapshot());
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[&note.id], 1);
+        let v = show(&mut s, "bbbbbbbbbb").unwrap();
+        assert_eq!(v["pins"][0]["kind"], "feature");
+        assert!(v["pins"][0]["now"]["type"].is_string(), "{v}");
+        assert_eq!(v["pins"][1]["kind"], "parameter");
+        assert!(v["pins"][1]["now"]["expression"].is_string(), "{v}");
     }
 
     #[test]
