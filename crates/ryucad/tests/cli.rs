@@ -1580,6 +1580,11 @@ fn every_protocol_method_has_a_command() {
         ("interference", &["interference"]),
         ("measure", &["measure"]),
         ("measure.hide", &["measure", "hide"]),
+        ("measure.save", &["measures", "save"]),
+        ("measure.list", &["measures", "list"]),
+        ("measure.get", &["measures", "get"]),
+        ("measure.edit", &["measures", "edit"]),
+        ("measure.delete", &["measures", "delete"]),
         ("hole.derive", &["hole", "derive"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
@@ -10943,4 +10948,35 @@ fn measure_modes_from_the_cli() {
     assert_eq!(code, 0, "{v}");
     let (code, v) = p.run_in(&p.daemon, "", &["measure", "hide"]);
     assert_eq!(code, 0, "{v}");
+}
+
+/// 35.E: a measurement saved from the CLI, listed, edited and deleted.
+#[test]
+fn saved_measurements_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let r = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Gap", "--min", "5", "--max", "15",
+    ]);
+    assert_eq!(r["measure"]["status"], "pass", "{r}");
+    let id = r["measure"]["id"].as_str().unwrap().to_owned();
+    let l = p.ok(&["measures", "list"]);
+    assert_eq!(l["measures"][0]["name"], "Gap");
+    let r = p.ok(&["measures", "edit", &id, "--max", "8"]);
+    assert_eq!(r["measure"]["status"], "fail");
+    let r = p.ok(&["measures", "edit", &id, "--no-range"]);
+    assert_eq!(r["measure"]["status"], "measured");
+    p.ok(&["measures", "get", &id]);
+    p.ok(&["measures", "delete", &id]);
+    p.fails(&["measures", "get", &id], "measure_not_found", 1);
+    p.fails(
+        &["measures", "save", "--name", "Nothing"],
+        "invalid_param",
+        1,
+    );
 }
