@@ -127,6 +127,9 @@ pub struct Seen {
     /// Each annotation as listings give it, while anyone watches: what
     /// `annotation.changed` was last worked out from.
     pub annotations: Option<BTreeMap<String, Value>>,
+    /// Saved measurements' entries as last worked out (35.E), while anyone
+    /// watches `measures`.
+    pub measures: Option<BTreeMap<String, Value>>,
 }
 
 /// Setting what ryucad's windows show.

@@ -5409,3 +5409,48 @@ fn a_shown_measurement_is_saved_listed_and_deleted() {
     let e = call(&mut s, "measure.save", json!({})).unwrap_err();
     assert_eq!(e.code, Code::InvalidParam);
 }
+
+/// 35.E: a saved measurement whose result changes after a write reaches
+/// whoever watches `measures`; nobody watching, nothing is worked out.
+#[test]
+fn a_saved_measurement_that_starts_failing_is_announced() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    let mut live = Live::new();
+    // Nobody watching: nothing is kept.
+    crate::server::publish(&mut live, &mut s);
+    assert!(live.seen.measures.is_none());
+    let sub = live.hub.subscribe("p-x", &[Topic::Measures]);
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "measure.save",
+        json!({"spec": {"picks": [top, {"point": [0, 0, 0]}]}, "range": {"max": "4 mm"}}),
+    )
+    .unwrap();
+    crate::server::publish(&mut live, &mut s);
+    assert!(live.seen.measures.is_some());
+    drained(&sub);
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.edit",
+        json!({"part": "p", "id": "b", "params": {"z": 5}}),
+    )
+    .unwrap();
+    crate::server::flush(&mut live, &mut s);
+    let notes = drained(&sub);
+    let n = notes
+        .iter()
+        .find(|v| v["method"] == "measure.changed")
+        .expect("told");
+    assert_eq!(n["params"]["measures"][0]["status"], "fail", "{n}");
+}

@@ -31,10 +31,12 @@ pub enum Topic {
     /// `annotation.changed`: annotations added, changed or removed, or
     /// whose derived states moved with the model.
     Annotations,
+    /// `measure.changed`: saved measurements whose results changed (35.E).
+    Measures,
 }
 
 impl Topic {
-    pub const ALL: [Topic; 8] = [
+    pub const ALL: [Topic; 9] = [
         Topic::Model,
         Topic::Project,
         Topic::Participants,
@@ -43,6 +45,7 @@ impl Topic {
         Topic::Pdm,
         Topic::Progress,
         Topic::Annotations,
+        Topic::Measures,
     ];
 }
 

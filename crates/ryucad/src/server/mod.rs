@@ -954,6 +954,7 @@ pub fn publish(live: &mut Live, session: &mut Session) {
         // Noted only: a subscriber hears of what changes from now on.
         live.seen.pdm = None;
         live.seen.annotations = None;
+        live.seen.measures = None;
         live.seen.at = None;
         live.seen.parts = session
             .project()
@@ -1015,6 +1016,34 @@ pub fn publish(live: &mut Live, session: &mut Session) {
         }
     }
     live.seen.annotations = Some(now);
+    // Saved measurements (35.E): worked out only while someone watches
+    // `measures`; each whose entry changed is sent.
+    if live.hub.watches_topic(Topic::Measures) {
+        let mut now: BTreeMap<String, Value> = BTreeMap::new();
+        for (id, m) in crate::measures::read_all(&session.snapshot()) {
+            if let Ok(m) = m {
+                now.insert(id.to_string(), crate::measures::entry(session, &m, None));
+            }
+        }
+        if let Some(before) = &live.seen.measures {
+            let changed: Vec<&Value> = now
+                .iter()
+                .filter(|(id, v)| before.get(*id) != Some(*v))
+                .map(|(_, v)| v)
+                .collect();
+            let removed: Vec<&String> = before.keys().filter(|id| !now.contains_key(*id)).collect();
+            if !changed.is_empty() || !removed.is_empty() {
+                live.hub.send(
+                    Topic::Measures,
+                    "measure.changed",
+                    &json!({"measures": changed, "removed": removed}),
+                );
+            }
+        }
+        live.seen.measures = Some(now);
+    } else {
+        live.seen.measures = None;
+    }
     let mut revisions: BTreeMap<Id, String> = session
         .project()
         .parts
