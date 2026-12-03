@@ -1751,6 +1751,25 @@ fn approvals_take_a_file_or_stdin() {
     assert!(said.contains("@FILE") && said.contains("stdin"), "{said}");
 }
 
+/// #1316: the ECO help says which changes need an ECO and what makes one
+/// implemented, so an agent working from --help needn't guess.
+#[test]
+fn the_eco_help_says_what_needs_one_and_when_it_is_implemented() {
+    let eco = help(&["eco"]);
+    for words in [
+        "a BOM row",
+        "a release record",
+        "Costs",
+        "--revising",
+        "implemented once its file is on the release branch",
+    ] {
+        assert!(eco.contains(words), "eco --help lacks {words:?}: {eco}");
+    }
+    assert!(help(&["eco", "check"]).contains("--uncovered"));
+    assert!(help(&["eco", "show"]).contains("implemented"));
+    assert!(help(&["settings", "edit"]).contains("needs an ECO"));
+}
+
 /// #1165: undo never takes back an official release record (committed on
 /// the release branch, tagged by sync); one deleted by hand fails
 /// `release check` and `check`.

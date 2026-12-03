@@ -124,6 +124,15 @@ enum Command {
     Document(DocumentCmd),
     /// Engineering change orders: the record of a change, committed in its
     /// pull request (design 1027).
+    ///
+    /// With eco.required on (settings edit --eco-required true), a change to
+    /// a released part needs an ECO in the same change that lists it: its
+    /// content changed, a BOM row changed, a release record proposed or
+    /// obsoleted, or the part deleted. Costs, and compliance declarations
+    /// under a regulation that isn't --revising, don't revise a part, so
+    /// they need no ECO. An ECO is implemented once its file is on the
+    /// release branch's first-parent history (its pull request merged); from
+    /// then on it can't change.
     #[command(subcommand)]
     Eco(EcoCmd),
     /// Change requests: GitHub issues with the change-request label
@@ -1032,12 +1041,18 @@ enum EcoCmd {
         item: Option<String>,
     },
     /// One ECO, its state and where it was implemented.
+    ///
+    /// An ECO is open until its file reaches the release branch; then it is
+    /// implemented, with that commit and its day.
     Show {
         /// The ECO: its ID or number.
         eco: String,
     },
     /// Coverage of the change from the base: --against REV, else the
     /// merge-base with the release branch.
+    ///
+    /// A change to a released part is uncovered until an ECO in the change
+    /// lists it: eco affect <eco> --uncovered takes every one at once.
     Check {
         /// The base: a Git revision, or label:<item>/<L>.
         #[arg(long)]
@@ -1485,7 +1500,8 @@ enum SettingsCmd {
         /// A declaration needs evidence: on or off.
         #[arg(long, value_parser = on_off, requires = "regulation")]
         evidence: Option<bool>,
-        /// Its declarations revise an item: on or off.
+        /// Its declarations revise an item: on or off. On, a declaration
+        /// changes the item's content, so under eco.required it needs an ECO.
         #[arg(long, value_parser = on_off, requires = "regulation")]
         revising: Option<bool>,
         /// How early check warns of expiring evidence, 1 to 365 days.
