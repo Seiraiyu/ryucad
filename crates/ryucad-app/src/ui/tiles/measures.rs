@@ -1,4 +1,3 @@
-
 //! The Measures tile (design 1087, ryucad 35.E): each saved measurement
 //! with its value and pass/fail badge, Show, its range, Add to drawing…
 //! and Delete.

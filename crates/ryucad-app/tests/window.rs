@@ -9039,3 +9039,46 @@ fn picks_accumulate_and_the_window_keeps_results() {
     h.get_by_label("Keep").click();
     frames(&mut h, |a| a.opened().ws.view.measure.results.len() == 1);
 }
+
+/// 35.E: an agent's saved measurement is listed in the Measures tile with
+/// its badge, and a toast says when it starts failing its range.
+#[test]
+fn a_saved_measurement_is_listed_and_its_failing_is_said() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    // The base's top (5 mm) is 25 mm below the point: at least 24 passes.
+    p.ok(&[
+        "measures",
+        "save",
+        "p/base",
+        "@15,5,30",
+        "--name",
+        "Clear above",
+        "--min",
+        "24",
+    ]);
+    show_tab(&mut h, "measures");
+    frames(&mut h, |a| {
+        let rows = &a.opened().ws.view.measures.rows;
+        rows.iter()
+            .any(|r| r.name == "Clear above" && r.status == "pass")
+    });
+    shown(&mut h, "Clear above");
+    // The base grows to 8 mm: 22 mm is under the range, and a toast says so.
+    p.ok(&["feature", "edit", "p", "base", "--param", "z=8"]);
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .view
+            .measures
+            .rows
+            .iter()
+            .any(|r| r.status == "fail")
+    });
+    shown(&mut h, "Clear above fails its range");
+}
