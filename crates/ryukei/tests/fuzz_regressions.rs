@@ -1068,6 +1068,19 @@ fn tolerant_unions_whose_meshes_opened() {
     }
 }
 
+/// #1031's find of 2026-11-22 without its tolerances: a torus less a
+/// cone whose rim lies all along the torus's inner equator, and a block
+/// with a corner on that rim. The rim was left as an edge with the torus
+/// face on both sides, in a loop of its own and in the loop round the
+/// block's cut, pinched at the corner, and the face meshed `BadDomain`.
+#[test]
+fn a_cone_rim_along_a_torus_equator_is_merged_away() {
+    boolean_sound(concat!(
+        "ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
+        "ebebebebebebebebebebebebebebebffffffffffdf2cffffffebebebebebeb",
+    ));
+}
+
 /// #1031: the `tolerant` target's find of 2026-11-22 (run 44980312155,
 /// `crash-26669866…`), a mutation of #909's torus and cone: the result
 /// meshed with face 0's domain bad (`BadDomain`). It must refuse typed or
