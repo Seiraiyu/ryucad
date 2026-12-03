@@ -470,6 +470,75 @@ pub struct BoardAt {
     pub owners: std::sync::Arc<Vec<super::scene::Owner>>,
 }
 
+/// A board's check on one side: absent (`None`) when the side hasn't the
+/// board, its error when it doesn't check there.
+pub type Checked =
+    Option<std::result::Result<std::sync::Arc<super::drc::BoardCheck>, crate::error::Error>>;
+
+/// Each board's [`Checked`] on each side, by board ID.
+#[derive(Default)]
+pub struct Checks {
+    pub from: BTreeMap<String, Checked>,
+    pub to: BTreeMap<String, Checked>,
+}
+
+/// A finding as `--drc` lists it.
+fn brief(f: &super::drc::Finding) -> Value {
+    json!({"id": f.id, "code": f.code, "severity": f.severity, "refs": f.refs,
+           "message": f.message, "waived": f.waived.is_some()})
+}
+
+/// `--drc` for one board: findings `appeared` and `gone` by ID (each the
+/// side's own), nets `opened` and `closed` (open on one side and not the
+/// other), and `unchecked: {from|to: error}` for a side that doesn't
+/// check. An absent side reads as nothing found and nothing open.
+pub fn drc(from: &Checked, to: &Checked) -> Value {
+    let found = |c: &Checked| -> BTreeMap<String, Value> {
+        match c {
+            Some(Ok(c)) => c
+                .findings
+                .iter()
+                .map(|f| (f.id.clone(), brief(f)))
+                .collect(),
+            _ => BTreeMap::new(),
+        }
+    };
+    let open = |c: &Checked| -> BTreeSet<String> {
+        match c {
+            Some(Ok(c)) => c.conn.report.opens.iter().map(|o| o.net.clone()).collect(),
+            _ => BTreeSet::new(),
+        }
+    };
+    let (fa, fb) = (found(from), found(to));
+    let (oa, ob) = (open(from), open(to));
+    let appeared: Vec<&Value> = fb
+        .iter()
+        .filter(|(k, _)| !fa.contains_key(*k))
+        .map(|(_, f)| f)
+        .collect();
+    let gone: Vec<&Value> = fa
+        .iter()
+        .filter(|(k, _)| !fb.contains_key(*k))
+        .map(|(_, f)| f)
+        .collect();
+    let mut v = json!({
+        "appeared": appeared,
+        "gone": gone,
+        "opened": ob.difference(&oa).collect::<Vec<_>>(),
+        "closed": oa.difference(&ob).collect::<Vec<_>>(),
+    });
+    let mut bad = Map::new();
+    for (side, c) in [("from", from), ("to", to)] {
+        if let Some(Err(e)) = c {
+            bad.insert(side.into(), json!(e));
+        }
+    }
+    if !bad.is_empty() {
+        v["unchecked"] = Value::Object(bad);
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,5 +728,47 @@ mod tests {
         );
         assert_eq!(s["orphaned"], json!(["s1/c3"]));
         assert_eq!(stood(&now, &now), json!({"unplaced": [], "orphaned": []}));
+    }
+
+    #[test]
+    fn drc_says_findings_appeared_and_gone_and_nets_opened_and_closed() {
+        use std::sync::Arc;
+        type Fixture = fn() -> (
+            tempfile::TempDir,
+            crate::project::Project,
+            crate::board::load::BoardFiles,
+        );
+        let check = |f: Fixture| {
+            let (_d, p, b) = f();
+            Arc::new(crate::board::drc::check(&p, &b).unwrap())
+        };
+        let a = check(crate::board::shapes::tests::via_in_pour);
+        let b = check(crate::board::shapes::tests::via_in_pour_moved);
+        let d = drc(&Some(Ok(a.clone())), &Some(Ok(b.clone())));
+        let ids = |v: &Value| -> BTreeSet<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let fa: BTreeSet<String> = a.findings.iter().map(|f| f.id.clone()).collect();
+        let fb: BTreeSet<String> = b.findings.iter().map(|f| f.id.clone()).collect();
+        assert_eq!(ids(&d["appeared"]), &fb - &fa);
+        assert_eq!(ids(&d["gone"]), &fa - &fb);
+        // The same check on both sides: nothing.
+        let same = drc(&Some(Ok(a.clone())), &Some(Ok(a.clone())));
+        assert_eq!(
+            same,
+            json!({"appeared": [], "gone": [], "opened": [], "closed": []})
+        );
+        // The board added: every finding of the new side appeared, its
+        // open nets opened.
+        let added = drc(&None, &Some(Ok(a.clone())));
+        assert_eq!(ids(&added["appeared"]), fa);
+        // A side that doesn't check says so.
+        let e = crate::error::Error::new(crate::error::Code::NotFound, "x");
+        let bad = drc(&Some(Err(e)), &Some(Ok(b)));
+        assert!(bad["unchecked"]["from"].is_object());
     }
 }
