@@ -16,6 +16,7 @@ pub mod fab;
 pub mod file;
 pub mod graphic;
 pub mod group;
+pub mod ipc;
 pub mod keepcmd;
 pub mod keepout;
 pub mod layout;

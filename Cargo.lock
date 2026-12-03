@@ -5133,6 +5133,7 @@ dependencies = [
  "ryu-draw",
  "ryu-gerber",
  "ryu-git",
+ "ryu-ipc2581",
  "ryu-math",
  "ryu-part21",
  "ryu-review",

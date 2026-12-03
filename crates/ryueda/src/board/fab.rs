@@ -47,7 +47,7 @@ pub const LAYERS: [(&str, &str, &str, &str, bool); 9] = [
 
 /// A copper layer's items: each pad on it (`.P`, `.N`, `.C`), then its
 /// tracks and the vias whose span holds it (`.N`).
-fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
+pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
     let n = s.n();
     let prefix = format!("{board}:");
     let mut out = Vec::new();
@@ -106,7 +106,7 @@ fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
 }
 
 /// A layer drawn as it is, with no attributes.
-fn plain(s: &BoardShapes, name: &str) -> Vec<Item> {
+pub(crate) fn plain(s: &BoardShapes, name: &str) -> Vec<Item> {
     s.layers
         .get(name)
         .map(|v| {
