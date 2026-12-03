@@ -1777,3 +1777,57 @@ fn git_diff_reads_boards_by_reference() {
         "{diff}"
     );
 }
+
+/// `diff --boards` lists a board's objects by reference, both ways, and
+/// `--board` by name with `--drc` (plan 14.B).
+#[test]
+fn diff_lists_a_boards_objects_both_ways() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        ok(&[
+            "board",
+            "place",
+            "main",
+            "R1",
+            "--at",
+            "12,10",
+            "--rotation",
+            "90",
+        ]);
+        let v = ok(&["diff", "--boards"]);
+        let o = &v["boards"][0]["objects"][0];
+        assert_eq!(o["ref"], "main:R1", "{v}");
+        assert_eq!(o["moved"]["by"], json!([2_000_000, 0]), "{o}");
+        assert_eq!(o["rotated"]["to"], 90_000, "{o}");
+        // Back the other way: from the working files to HEAD.
+        let back = ok(&["diff", "--from", "working", "--to", "HEAD", "--boards"]);
+        assert_eq!(
+            back["boards"][0]["objects"][0]["moved"]["by"],
+            json!([-2_000_000, 0]),
+            "{back}"
+        );
+        // Plain: counted, not listed.
+        let plain = ok(&["diff"]);
+        assert_eq!(plain["boards"][0]["counts"]["placements"]["changed"], 1);
+        assert!(plain["boards"][0].get("objects").is_none());
+        // --board by name, and --drc.
+        let one = ok(&["diff", "--board", "Main", "--drc"]);
+        assert_eq!(one["boards"][0]["board"], "main", "{one}");
+        assert!(one["boards"][0]["drc"]["appeared"].is_array(), "{one}");
+    }
+}

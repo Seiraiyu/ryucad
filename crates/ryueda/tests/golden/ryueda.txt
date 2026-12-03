@@ -133,6 +133,9 @@ breakout.netlist 16daf5eca5b841dca1e0b3b6ee23a6b0
 diff.breakout 30033c5a49db0662530e52bd059a4aa8
 diff.breakout.layout f0e5ff9b95e64ff77cc10d8cdd4b133a
 diff.breakout.netlist d3417f340a6c613970f6810cff47c5b9
+diff.buck.boards 3d49d15161d0a414f97d6230c52a9b70
+diff.buck.boards.drc e83b5e755aac8b52ecf14b5a3efe3795
+diff.buck.boards.list 074aca453088a3d3f40d990dcb68fdcf
 footprint.authored f1edc0506a949fd7364c6b62e676d970
 footprint.authored.lint 446e3b6f00ce554fa35726df0575181f
 footprint.authored.svg 101593487d818f930b3d15dff1ac6d57
