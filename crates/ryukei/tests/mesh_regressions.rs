@@ -135,3 +135,85 @@ fn race_body_482s_ruled_face_meshes_at_a_millimetre() {
     assert!(n < 100_000, "{n} triangles");
     assert!(work.spent() < 1 << 18, "{} units", work.spent());
 }
+
+/// Issue #1253: a connector contact's face, read as a reference (no
+/// pcurves, so the mesher puts each edge sample on a face by projection),
+/// on a rational bicubic bend: a semicircle each way, both its `v`
+/// boundaries semicircles in the plane x = -3 mm, 3 mm apart. Its `v = 1`
+/// edge lay a few tenths of a nanometre off the surface, a rounding inside
+/// that plane, and projecting its middle sample kept only the far side's
+/// foot, 3 mm away: the face was `EdgeOffSurface` and the neighbour across
+/// the edge, its refinement wrong-footed, `RefinementStalled`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+fn a_reference_bend_whose_edge_lies_a_rounding_inside_its_boundary_meshes() {
+    use ryukei::geom::{KnotVector, NurbsSurface, Point3, Rigid, Surface, Vector3};
+    use ryukei::heal::{ReferenceOptions, reference, seamed};
+    use ryukei::name::OpKey;
+    let third = 1.0 / 3.0;
+    let w4 = [1.0, third, third, 1.0];
+    let rows: [(f64, f64, f64, f64); 4] = [
+        (0.0, -1.0, 2.0, 1.8),
+        (0.0, -1.0, 2.0, 2.1),
+        (0.3, -1.3, 2.3, 2.1),
+        (0.3, -1.3, 2.3, 1.8),
+    ];
+    let mut pts = Vec::new();
+    let mut w = Vec::new();
+    for (i, &(x1, y0, y1, z)) in rows.iter().enumerate() {
+        for (j, (x, y)) in [(-3.0, y0), (x1, y0), (x1, y1), (-3.0, y1)]
+            .into_iter()
+            .enumerate()
+        {
+            pts.push(Point3::new(x * 1e-3, y * 1e-3, z * 1e-3));
+            w.push(w4[i] * w4[j]);
+        }
+    }
+    let k = || KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+    let surface = Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new([k(), k()], pts, Some(w)).unwrap(),
+    ));
+    let (sheet, _) =
+        ryukei::sheet::from_surface(OpKey(1), &surface, [[0.0, 1.0], [0.0, 1.0]]).unwrap();
+    let mut shape = seamed(&sheet, 1e-7).unwrap();
+    // As a file's reference leaves it: no pcurves.
+    for f in &mut shape.faces {
+        for l in &mut f.loops {
+            if let ryukei::heal::Loop::Edges(us) = l {
+                for u in us {
+                    u.pcurve = None;
+                }
+            }
+        }
+    }
+    // The `v = 1` edge: both its ends at y >= 2 mm in the plane x = -3 mm,
+    // moved a rounding inside the plane and 0.5 nm across the surface.
+    let e = (0..shape.edges.len())
+        .find(|&e| {
+            let c = &shape.curves[shape.edges[e].curve];
+            let [t0, t1] = shape.edges[e].interval;
+            [t0, 0.5 * (t0 + t1), t1].iter().all(|&t| {
+                let p = c.point(t);
+                (p.x + 3e-3).abs() < 1e-12 && p.y > 1.9e-3
+            })
+        })
+        .expect("the v = 1 edge");
+    let moved = shape.curves[shape.edges[e].curve]
+        .transformed(&Rigid::translation(Vector3::new(5e-15, 4e-10, -3e-10)));
+    shape.curves.push(moved);
+    shape.edges[e].curve = shape.curves.len() - 1;
+    let (body, _) = reference(
+        OpKey(2),
+        &shape,
+        &ReferenceOptions {
+            tolerance_cap: 1e-4,
+        },
+    )
+    .unwrap();
+    // ryucad's normal and fine qualities for a body of this size.
+    for (chord, angle) in [(2.5e-6, 15f64), (6e-7, 8f64)] {
+        let m = tessellate(&body, &MeshParams::new(chord, angle.to_radians())).unwrap();
+        assert_eq!(m.faults, [], "chord {chord}");
+        check_mesh(&body, &m).unwrap();
+    }
+}
