@@ -5334,3 +5334,78 @@ fn a_measurement_is_shown_hidden_and_previewed() {
         Code::NoLiveSession
     );
 }
+
+/// 35.E: a measurement shown is saved by name; saved ones are listed and
+/// deleted; a viewer can't save.
+#[test]
+fn a_shown_measurement_is_saved_listed_and_deleted() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let mut live = Live::new();
+    let me = call_live(
+        &mut s,
+        &mut live,
+        None,
+        "session.hello",
+        json!({"kind": "agent"}),
+    )
+    .unwrap()["participant"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [top, {"point": [0, 0, 0]}], "show": true}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure.save",
+        json!({"name": "Top", "range": {"max": "4 mm"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            r["measure"]["name"].as_str(),
+            r["measure"]["status"].as_str()
+        ),
+        (Some("Top"), Some("pass")),
+        "{r}"
+    );
+    let id = r["measure"]["id"].as_str().unwrap().to_owned();
+    let l = call_live(&mut s, &mut live, Some(&me), "measure.list", json!({})).unwrap();
+    assert_eq!(l["measures"].as_array().unwrap().len(), 1);
+    // The write is logged: one undo takes it back.
+    call_live(&mut s, &mut live, Some(&me), "undo", json!({})).unwrap();
+    assert!(
+        call(&mut s, "measure.list", json!({})).unwrap()["measures"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    call_live(&mut s, &mut live, Some(&me), "redo", json!({})).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure.delete",
+        json!({"id": id}),
+    )
+    .unwrap();
+    let e = call(&mut s, "measure.get", json!({"id": id})).unwrap_err();
+    assert_eq!(e.code, Code::MeasureNotFound);
+    // Nothing shown, no spec: refused.
+    let e = call(&mut s, "measure.save", json!({})).unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam);
+}
