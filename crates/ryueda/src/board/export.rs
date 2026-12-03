@@ -416,6 +416,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn utc_is_a_date_and_time_to_the_second() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(1_795_910_400), "2026-11-29T00:00:00Z");
+        assert_eq!(utc(1_795_910_400 - 1), "2026-11-28T23:59:59Z");
+        assert_eq!(utc(-1), "1969-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn a_given_time_stamp_is_checked_and_kept() {
+        assert_eq!(
+            given("2026-11-30T12:00:00Z").unwrap(),
+            "2026-11-30T12:00:00Z"
+        );
+        for bad in [
+            "2026-11-30",
+            "2026-11-30T12:00:00",
+            "2026-13-30T12:00:00Z",
+            "2026-11-30T24:00:00Z",
+            "2026-11-30 12:00:00Z",
+            "２026-11-30T12:00:00Z",
+        ] {
+            assert_eq!(given(bad).unwrap_err().code, Code::InvalidParam, "{bad}");
+        }
+    }
+
+    #[test]
     fn fabrication_files_are_named_for_the_board_and_read_back() {
         let (_d, p, id) = crate::board::shapes::tests::placed();
         let s = crate::board::shapes::build(&p, &p.boards[&id]).unwrap();
