@@ -120,7 +120,7 @@ fn check(method: &str, t: &Target, assume: &[AssumeArg]) -> Result<()> {
 /// gains `assumed`, their IDs.
 pub fn run(
     session: &mut Session,
-    mut live: Option<&mut Live>,
+    live: Option<&mut Live>,
     me: Option<&str>,
     request: Request,
     assume: Vec<AssumeArg>,
@@ -129,7 +129,7 @@ pub fn run(
     let t = target(&request)?;
     check(&method, &t, &assume)?;
     let by = crate::annotation::author(live.as_deref(), me, None);
-    let mut answer = crate::server::dispatch(session, live.as_deref_mut(), me, request)?;
+    let mut answer = crate::server::dispatch(session, live, me, request)?;
     let pins: Vec<Pin> = match t {
         Target::Feature { part, id, .. } => {
             let id = id
