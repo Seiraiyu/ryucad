@@ -12,21 +12,24 @@ fn text(v: &Value) -> Option<String> {
 /// A path below the item, as a person reads it: where it ends, and how
 /// many items down. Only items count as levels: an AML entry or a
 /// representation at the end is its item's, not a level of its own.
-fn path(v: &Value) -> String {
+/// Where a path ends and how deep, its last step by number where
+/// `numbers` (the answer's `numbers`, #1322) names it.
+fn path(v: &Value, numbers: &Value) -> String {
     let p: Vec<&str> = v
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let Some(last) = p.last() else {
+    let Some(&end) = p.last() else {
         return "this item".to_owned();
     };
+    let last = numbers[end].as_str().unwrap_or(end);
     let levels = p.iter().filter(|s| item_step(s)).count();
     // The whole chain floods the tile: where it ends, and how deep.
     match levels {
-        0 => (*last).to_owned(),
-        1 if item_step(last) => (*last).to_owned(),
+        0 => last.to_owned(),
+        1 if item_step(end) => last.to_owned(),
         1 => format!("{last}, 1 level down"),
         n => format!("{last}, {n} levels down"),
     }
@@ -127,7 +130,12 @@ pub fn read(v: &Value) -> Standing {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|x| (text(&x["exemption"]).unwrap_or_default(), path(&x["path"])))
+                .map(|x| {
+                    (
+                        text(&x["exemption"]).unwrap_or_default(),
+                        path(&x["path"], &v["numbers"]),
+                    )
+                })
                 .collect(),
             substances: r["substances"]
                 .as_array()
@@ -138,7 +146,7 @@ pub fn read(v: &Value) -> Standing {
                         .into_iter()
                         .filter_map(text)
                         .collect();
-                    (parts.join(", "), path(&x["path"]))
+                    (parts.join(", "), path(&x["path"], &v["numbers"]))
                 })
                 .collect(),
             unknown: r["unknown"]
@@ -152,7 +160,7 @@ pub fn read(v: &Value) -> Standing {
                         .and_then(Value::as_str);
                     Unknown {
                         item: last.filter(|l| item_id(l)).map(|l| format!("item/{l}")),
-                        path: path(&x["path"]),
+                        path: path(&x["path"], &v["numbers"]),
                         why: text(&x["why"]).unwrap_or_default(),
                     }
                 })
@@ -222,10 +230,14 @@ mod tests {
             "0123456789abcdef0123456789abcdef:0000000000003",
             "ryucad"
         ]);
-        assert_eq!(path(&deep), "ryucad, 2 levels down");
-        assert_eq!(path(&json!(["ryucad"])), "ryucad", "this item's own");
+        assert_eq!(path(&deep, &Value::Null), "ryucad, 2 levels down");
         assert_eq!(
-            path(&json!(["0000000000002", "0000000000003"])),
+            path(&json!(["ryucad"]), &Value::Null),
+            "ryucad",
+            "this item's own"
+        );
+        assert_eq!(
+            path(&json!(["0000000000002", "0000000000003"]), &Value::Null),
             "0000000000003, 2 levels down"
         );
         assert_eq!(r.substances[0].1, "0000000000002");
@@ -235,6 +247,20 @@ mod tests {
         assert_eq!(r.evidence[1].document, None, "another catalogue's: no Open");
         assert_eq!(s.findings.len(), 1);
         assert!(read(&json!({"regulations": []})).regs.is_empty());
+    }
+
+    /// #1322: a path ends at a number where the answer names one; an ID
+    /// only where there is none.
+    #[test]
+    fn a_path_ends_at_a_number() {
+        let numbers = json!({"0000000000002": "SUB-1", "0000000000003": "SCR-1"});
+        let p = json!(["0000000000002", "0000000000003"]);
+        assert_eq!(path(&p, &numbers), "SCR-1, 2 levels down");
+        assert_eq!(path(&json!(["0000000000002"]), &numbers), "SUB-1");
+        assert_eq!(path(&json!(["0000000000004"]), &numbers), "0000000000004");
+        let v = json!({"numbers": numbers, "regulations": [{"regulation": "rohs",
+            "exemptions": [{"exemption": "7(a)", "path": p}]}]});
+        assert_eq!(read(&v).regs[0].exemptions[0].1, "SCR-1, 2 levels down");
     }
 
     /// #1324: evidence that isn't valid on the day says when it ended (or

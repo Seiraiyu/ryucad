@@ -795,7 +795,12 @@ fn the_item_tile_s_show_selects_an_unknown_child_and_open_waits_for_the_card() {
             .is_some_and(|s| !s.regs.is_empty())
     });
     h.step();
-    let show = format!("Show {child}");
+    // #1322: the path names the child by its number.
+    let number = cli(&root, &["item", "show", &child])["item"]["number"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let show = format!("Show {number}");
     h.get_by_label(&show).scroll_to_me();
     for _ in 0..4 {
         h.step();
