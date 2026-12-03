@@ -1409,6 +1409,7 @@ enum SettingsCmd {
         class_properties: Option<Vec<String>>,
         /// A numbering scheme to add or change (with --pattern,
         /// --next-template, --scheme-class, --scheme-kind), or to --remove.
+        /// A change keeps what it doesn't name; a new scheme needs --pattern.
         #[arg(long)]
         scheme: Option<String>,
         /// With --scheme: a regular expression the whole number must match,
