@@ -189,7 +189,12 @@ impl Entry {
                 .into_iter()
                 .flatten()
                 .map(|r| RowOverride {
-                    row: text(&r["row"]).unwrap_or_default(),
+                    // #1322: the child and quantity `eco.show` names, else
+                    // the row's key.
+                    row: match (text(&r["child"]), text(&r["quantity"])) {
+                        (Some(c), Some(q)) => format!("{c} × {q}"),
+                        _ => text(&r["row"]).unwrap_or_default(),
+                    },
                     disposition: disposition(&r["disposition"]).unwrap_or_default(),
                     effectivity: effectivity(&r["effectivity"]),
                 })
@@ -280,6 +285,8 @@ pub struct Approval {
     pub rules: Vec<String>,
     /// `alice via @acme/quality`, `bob (self)`.
     pub approvers: Vec<String>,
+    /// The rules let the ECO's author approve it (`approvals.self`, #1323).
+    pub self_allowed: bool,
 }
 
 impl Approval {
@@ -314,6 +321,7 @@ impl Approval {
                     }
                 })
                 .collect(),
+            self_allowed: v["self"] == true,
         })
     }
 }
@@ -698,6 +706,24 @@ mod tests {
         assert_eq!(a.status, "approved");
         assert_eq!(a.rules, ["1 of alice for high ECOs of *"]);
         assert_eq!(a.approvers, ["alice via @acme/quality", "bob (self)"]);
+        assert!(!a.self_allowed, "the rules don't say self");
+        // #1322: a row the answer names by its child reads as that child
+        // and its quantity, not its key.
+        let named = Entry::read(&json!({"item": "0000000000001", "number": "KIT-1",
+            "disposition": {"stock": "scrap", "wip": "scrap", "field": "use_as_is"},
+            "rows": [{"row": "own:8x2m4c1pk3v9q", "child": "SCR-1", "quantity": "4",
+                      "disposition": {"stock": "scrap", "wip": "scrap", "field": "use_as_is"}}]}))
+        .unwrap();
+        assert_eq!(
+            named.lines()[1],
+            "row SCR-1 × 4: stock scrap · wip scrap · field use as is"
+        );
+        // #1323: rules that let the author approve their own ECO say so.
+        let open = json!({"required": true, "self": true, "record": "r",
+            "rules": [{"parts": ["*"], "count": 1, "from": ["dana"], "priority": ["critical"]}]});
+        let o = Approval::read(&open).unwrap();
+        assert!(o.self_allowed);
+        assert_eq!(o.rules, ["1 of dana for critical ECOs of *"]);
         assert_eq!(c.faults[0].code, "eco_row_unknown");
         assert_eq!(c.reference(), "eco/e000000000001");
     }

@@ -344,7 +344,23 @@ pub fn show_of(
             "aml": aml, "evidence": evidence,
         }));
     }
-    json!({"schema": crate::OUTPUT_SCHEMA, "item": id, "number": item.number, "as_of": day.as_str(), "regulations": regs})
+    // #1322: the numbers of this catalogue's items the paths step through,
+    // so a reader shows numbers, not IDs.
+    let mut numbers = serde_json::Map::new();
+    for r in &regs {
+        for list in ["exemptions", "substances", "unknown"] {
+            for x in r[list].as_array().into_iter().flatten() {
+                for step in x["path"].as_array().into_iter().flatten() {
+                    let Some(s) = step.as_str() else { continue };
+                    if let Some(i) = Id::parse(s, "item").ok().and_then(|i| cat.items.get(&i)) {
+                        numbers.insert(s.to_owned(), json!(i.number));
+                    }
+                }
+            }
+        }
+    }
+    json!({"schema": crate::OUTPUT_SCHEMA, "item": id, "number": item.number, "as_of": day.as_str(),
+           "regulations": regs, "numbers": numbers})
 }
 
 pub fn show(
@@ -661,6 +677,64 @@ pub(crate) mod tests {
             crate::server::tests::create(&root, n);
         }
         (d, root)
+    }
+
+    /// #1322: `compliance show` names the items its paths step through, so
+    /// a window can show numbers, not IDs.
+    #[test]
+    fn show_names_the_items_on_its_paths() {
+        let (_d, root) = declared();
+        crate::server::tests::create(&root, "A-3");
+        for (p, c) in [("A-1", "A-2"), ("A-2", "A-3")] {
+            ask(
+                &root,
+                Request::BomAdd {
+                    item: p.into(),
+                    fields: crate::bom::LineFields {
+                        child: Some(c.into()),
+                        quantity: Some("1".into()),
+                        ..Default::default()
+                    },
+                    expected_revision: None,
+                },
+            )
+            .unwrap();
+        }
+        ask(
+            &root,
+            Request::ComplianceDeclare {
+                items: vec!["A-3".into()],
+                regulation: "rohs".into(),
+                declaration: Declare {
+                    status: "exempt".into(),
+                    exemptions: vec!["7(a)".into()],
+                    ..Default::default()
+                },
+                aml: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        let v = ask(
+            &root,
+            Request::ComplianceShow {
+                item: "A-1".into(),
+                regulation: Some("rohs".into()),
+                rev: None,
+                as_of: Some("2026-12-01".into()),
+                within: vec![],
+            },
+        )
+        .unwrap();
+        let path = v["regulations"][0]["exemptions"][0]["path"].clone();
+        assert_eq!(path.as_array().map(Vec::len), Some(2), "{v}");
+        let numbers: Vec<&str> = path
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| v["numbers"][id.as_str().unwrap()].as_str().unwrap())
+            .collect();
+        assert_eq!(numbers, ["A-2", "A-3"], "{v}");
     }
 
     /// A document valid until `until` added, and `rohs` declared

@@ -124,6 +124,15 @@ enum Command {
     Document(DocumentCmd),
     /// Engineering change orders: the record of a change, committed in its
     /// pull request (design 1027).
+    ///
+    /// With eco.required on (settings edit --eco-required true), a change to
+    /// a released part needs an ECO in the same change that lists it: its
+    /// content changed, a BOM row changed, a release record proposed or
+    /// obsoleted, or the part deleted. Costs, and compliance declarations
+    /// under a regulation that isn't --revising, don't revise a part, so
+    /// they need no ECO. An ECO is implemented once its file is on the
+    /// release branch's first-parent history (its pull request merged); from
+    /// then on it can't change.
     #[command(subcommand)]
     Eco(EcoCmd),
     /// Change requests: GitHub issues with the change-request label
@@ -1032,12 +1041,18 @@ enum EcoCmd {
         item: Option<String>,
     },
     /// One ECO, its state and where it was implemented.
+    ///
+    /// An ECO is open until its file reaches the release branch; then it is
+    /// implemented, with that commit and its day.
     Show {
         /// The ECO: its ID or number.
         eco: String,
     },
     /// Coverage of the change from the base: --against REV, else the
     /// merge-base with the release branch.
+    ///
+    /// A change to a released part is uncovered until an ECO in the change
+    /// lists it: eco affect <eco> --uncovered takes every one at once.
     Check {
         /// The base: a Git revision, or label:<item>/<L>.
         #[arg(long)]
@@ -1409,6 +1424,7 @@ enum SettingsCmd {
         class_properties: Option<Vec<String>>,
         /// A numbering scheme to add or change (with --pattern,
         /// --next-template, --scheme-class, --scheme-kind), or to --remove.
+        /// A change keeps what it doesn't name; a new scheme needs --pattern.
         #[arg(long)]
         scheme: Option<String>,
         /// With --scheme: a regular expression the whole number must match,
@@ -1459,7 +1475,7 @@ enum SettingsCmd {
         /// Who must approve releases and ECOs, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice"],"parts":["*"],"priority":["*"]}],"self":true}'.
         /// A rule with "priority" judges ECOs of those priorities, one without
-        /// judges releases.
+        /// judges releases. @FILE reads it from FILE and - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "no_approvals")]
         approvals: Option<String>,
         /// Remove the approval rules.
@@ -1484,7 +1500,8 @@ enum SettingsCmd {
         /// A declaration needs evidence: on or off.
         #[arg(long, value_parser = on_off, requires = "regulation")]
         evidence: Option<bool>,
-        /// Its declarations revise an item: on or off.
+        /// Its declarations revise an item: on or off. On, a declaration
+        /// changes the item's content, so under eco.required it needs an ECO.
         #[arg(long, value_parser = on_off, requires = "regulation")]
         revising: Option<bool>,
         /// How early check warns of expiring evidence, 1 to 365 days.
@@ -1507,7 +1524,8 @@ enum ComplianceCmd {
         /// One or more items, then the regulation: `declare A-1 A-2 rohs`.
         #[arg(required = true, num_args = 1..)]
         items: Vec<String>,
-        /// The regulation's key, as ryuplm.json declares it (rohs).
+        /// The regulation's key, as ryuplm.json declares it (rohs). None is
+        /// built in: settings edit --regulation KEY --title T declares one.
         regulation: String,
         /// compliant, exempt, contains, not_compliant or not_applicable.
         #[arg(long)]
@@ -1542,6 +1560,10 @@ enum ComplianceCmd {
     Show {
         /// The item: its ID or number.
         item: String,
+        /// Only this regulation (or --regulation): `show A-1 rohs`, as
+        /// declare takes it (#1327).
+        #[arg(value_name = "REGULATION", conflicts_with = "regulation")]
+        reg: Option<String>,
         /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
@@ -1557,6 +1579,10 @@ enum ComplianceCmd {
     },
     /// Items by their effective status under each regulation (or one).
     List {
+        /// Only this regulation (or --regulation): `list rohs`, as
+        /// declare takes it (#1327).
+        #[arg(value_name = "REGULATION", conflicts_with = "regulation")]
+        reg: Option<String>,
         /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
@@ -1591,6 +1617,10 @@ enum ComplianceCmd {
         /// A Git revision, or label:<item>/<L>: the working files by default.
         #[arg(long, value_name = "REV")]
         to: Option<String>,
+        /// Only this regulation (or --regulation): `diff rohs`, as
+        /// declare takes it (#1327).
+        #[arg(value_name = "REGULATION", conflicts_with = "regulation")]
+        reg: Option<String>,
         /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
@@ -2630,9 +2660,12 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             let approvals = if *no_approvals {
                 Some(Value::Bool(false))
             } else {
+                // #1311: @FILE and - as #1193's flags take them.
                 approvals
                     .as_deref()
-                    .map(ryuplm::canonical::parse)
+                    .map(|a| -> Result<Value> {
+                        ryuplm::canonical::parse(&json_text("--approvals", a, here, &mut stdin)?)
+                    })
                     .transpose()?
             };
             (
@@ -2702,6 +2735,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         ),
         Command::Compliance(ComplianceCmd::Show {
             item,
+            reg,
             regulation,
             rev,
             as_of,
@@ -2710,13 +2744,14 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             root()?,
             Request::ComplianceShow {
                 item: item.clone(),
-                regulation: regulation.clone(),
+                regulation: regulation.clone().or_else(|| reg.clone()),
                 rev: rev.clone(),
                 as_of: Some(today_or(as_of)),
                 within: absolute(here, within),
             },
         ),
         Command::Compliance(ComplianceCmd::List {
+            reg,
             regulation,
             status,
             declared,
@@ -2728,7 +2763,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         }) => (
             root()?,
             Request::ComplianceList {
-                regulation: regulation.clone(),
+                regulation: regulation.clone().or_else(|| reg.clone()),
                 status: status.clone(),
                 declared: declared.clone(),
                 expiring: *expiring,
@@ -2741,6 +2776,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         Command::Compliance(ComplianceCmd::Diff {
             from,
             to,
+            reg,
             regulation,
             within,
         }) => (
@@ -2748,7 +2784,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             Request::ComplianceDiff {
                 from: from.clone(),
                 to: to.clone(),
-                regulation: regulation.clone(),
+                regulation: regulation.clone().or_else(|| reg.clone()),
                 within: absolute(here, within),
             },
         ),

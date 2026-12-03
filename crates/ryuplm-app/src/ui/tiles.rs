@@ -734,12 +734,10 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
         }
         for (k, l) in c.links.iter().enumerate() {
             ui.push_id(k, |ui| {
+                // #1320: Open first, the project's hash only on hover and
+                // the folder on a line of its own, so nothing pushes Open
+                // off a narrow tile.
                 ui.horizontal(|ui| {
-                    ui.label(format!("{} {} in {}", l.product, l.part, l.project));
-                    match &l.folder {
-                        Some(f) => ui.weak(f),
-                        None => ui.colored_label(ui.visuals().warn_fg_color, "not found"),
-                    };
                     let can = l.folder.is_some() && launch::installed(&l.product);
                     let b = ui.add_enabled(can, egui::Button::new("Open").small());
                     let b = if can {
@@ -753,7 +751,13 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
                     if b.clicked() {
                         open = Some((l.product.clone(), l.folder.clone().unwrap_or_default()));
                     }
+                    ui.label(format!("{} {}", l.product, l.part))
+                        .on_hover_text(format!("in project {}", l.project));
                 });
+                match &l.folder {
+                    Some(f) => ui.weak(f),
+                    None => ui.colored_label(ui.visuals().warn_fg_color, "not found"),
+                };
             });
         }
         if !c.previous.is_empty() {
@@ -1616,6 +1620,9 @@ fn eco(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             ui.label(&a.status);
             for r in &a.rules {
                 ui.weak(r);
+            }
+            if a.self_allowed {
+                ui.weak("The author may approve it (self-approval allowed)");
             }
             for p in &a.approvers {
                 ui.label(p);

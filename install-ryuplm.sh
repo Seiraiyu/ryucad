@@ -11,7 +11,8 @@
 #   RYUPLM_VERSION          version or tag to install: 0.1.0, v0.1.0 or
 #                           ryuplm-v0.1.0 (default: the newest release)
 #   RYUPLM_HOME             install root (default: ~/.ryuplm); the binary goes in bin/
-#   RYUPLM_NO_MODIFY_PATH   set to 1 to leave shell profiles alone
+#   RYUPLM_NO_MODIFY_PATH   set to 1 to leave shell profiles alone, and the
+#                           desktop's registration of the app (#1326)
 #   RYUPLM_NO_APP           set to 1 to install the ryuplm command only, not
 #                           the desktop app (servers, CI)
 #   GH_TOKEN, GITHUB_TOKEN  a token for a private repository (else `gh auth token`)
@@ -245,7 +246,13 @@ main() {
         cp "$staged/ryuplm-app" "$bin/.ryuplm-app.new"
         chmod 755 "$bin/.ryuplm-app.new"
         mv -f "$bin/.ryuplm-app.new" "$bin/ryuplm-app"
-        register "$bin" "$staged/share"
+        # #1326: the desktop has one registration, the user's; an install
+        # told to leave the environment alone leaves it too.
+        if [ "${RYUPLM_NO_MODIFY_PATH:-0}" = 1 ]; then
+            say "RYUPLM_NO_MODIFY_PATH=1: the desktop registration is left as it was; run $bin/ryuplm-app directly"
+        else
+            register "$bin" "$staged/share"
+        fi
         "$bin/ryuplm-app" --version >/dev/null 2>&1 ||
             say "warning: ryuplm-app doesn't run on this machine (on Linux it needs glibc 2.35 or newer); the ryuplm command works without it"
     fi

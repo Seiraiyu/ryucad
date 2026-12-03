@@ -89,6 +89,21 @@ fn string_text(n: roxmltree::Node) -> String {
 }
 
 /// The 0-based column of a reference like `AB12`.
+/// A number cell's `<v>` as the shortest decimal that is the same double,
+/// with no exponent (#1318). Excel writes 17 significant digits, so a typed
+/// 1.1 is stored as 1.1000000000000001 and 0.0021 as 2.0999999999999999E-3;
+/// both read back as typed. Rust's `{}` for `f64` is that shortest
+/// round-trip form, the same on every platform. A `<v>` that isn't a
+/// finite number is kept as written.
+fn number_text(v: &str) -> String {
+    match v.trim().parse::<f64>() {
+        // -0 reads as 0.
+        Ok(0.0) => "0".to_owned(),
+        Ok(f) if f.is_finite() => format!("{f}"),
+        _ => v.to_owned(),
+    }
+}
+
 fn column_of(r: &str) -> Option<usize> {
     let letters: String = r.chars().take_while(char::is_ascii_alphabetic).collect();
     if letters.is_empty() || letters.len() > 3 {
@@ -202,6 +217,7 @@ pub fn read_book(bytes: &[u8], sheet: Option<&str>) -> Result<(Vec<Raw>, bool), 
                         "FALSE".into()
                     }
                 }
+                "n" => number_text(v),
                 _ => v.to_owned(),
             };
             if cells.len() <= col {
@@ -252,13 +268,41 @@ mod tests {
             [
                 (1, vec!["Part", "Qty", "Ok"]),
                 (2, vec!["A-1", "4", "TRUE"]),
-                (3, vec!["Größe M3", "1E-3", "FALSE"]),
+                (3, vec!["Größe M3", "0.001", "FALSE"]),
                 (5, vec!["", "", "only C"]),
             ]
         );
         assert_eq!(read(&book, None).unwrap()[0].1, ["ignore me"]);
         let e = read(&book, Some("Nope")).unwrap_err();
         assert!(e.message.contains("\"Items\""), "{}", e.message);
+    }
+
+    /// #1318: Excel writes a number cell's `<v>` with 17 significant
+    /// digits, so a typed 1.1 is stored as 1.1000000000000001 and 0.0021 as
+    /// 2.0999999999999999E-3. A number cell reads as the shortest decimal
+    /// that is the same double: what the person typed, with no exponent.
+    #[test]
+    fn a_number_cell_reads_as_the_shortest_decimal_of_its_double() {
+        let excel = [
+            ("2.0999999999999999E-3", "0.0021"),
+            ("7.0000000000000007E-2", "0.07"),
+            ("1.1000000000000001", "1.1"),
+            ("0.3", "0.3"),
+            ("12.345000000000001", "12.345"),
+            ("5.0000000000000001E-4", "0.0005"),
+            ("1.4999999999999999E-2", "0.015"),
+            ("0.85", "0.85"),
+            ("46296", "46296"),
+            ("1E+21", "1000000000000000000000"),
+            ("-0", "0"),
+            ("0.30000000000000004", "0.30000000000000004"),
+        ];
+        let row: Vec<Cell> = excel.iter().map(|(v, _)| Cell::Num(v)).collect();
+        let book = xlsx(&[("Costs", vec![row])]);
+        let rows = read(&book, None).unwrap();
+        let got: Vec<&str> = rows[0].1.iter().map(String::as_str).collect();
+        let want: Vec<&str> = excel.iter().map(|(_, w)| *w).collect();
+        assert_eq!(got, want);
     }
 
     #[test]

@@ -26,6 +26,12 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
   - At v0.2.0 (ryuplm-release 2.A, design 1091), same box and adapter (the RTX 5060; `frames` skips a software adapter), load 1.31-1.69, five strict runs at b9d2f3876: first rows 70.6-80.4 ms, a scrolled frame's median 340-351 µs, a search's rows 18.9-44.5 ms, a pick seen by an agent 19.1-78.1 ms. All four met strict, round 6's two misses included (#1018, the freshness scan behind them, is closed).
 
   Both strict misses are ryu-session's freshness scan (#1018), 250-470 ms a request at 100,000 items, while every request and every 250 ms poll pays one: a search is one request, a pick two (the window's `selection.set`, the agent's `selection.get`). What the window could do it does: the rows first, readers and pointing aside, one request for the Navigator's counts, a scrolled list asking once it rests (80 ms), a pick sent at once on the list's idle connection, and ryuplm's `publish` hashing revisions once per generation.
+- **At v0.2.0 (ryuplm-release 2.C).**
+  - Menus label shortcuts with `ryu_app::keys::Chord::label`, as the platform writes them: ⇧⌘Z on macOS, Ctrl+Shift+Z elsewhere (#1325). A count of one reads "1 item".
+  - A representation's Open leads its row; the project's hash is on hover, and the folder, or "not found", on a line of its own (#1320).
+  - Evidence that isn't valid at the window's day says when it expired, or when it begins (#1324).
+  - An ECO's card says when the rules let its author approve it (`Approval::self_allowed`, #1323).
+  - Numbers, not IDs (#1322): a toast names the part by the number its request gave (the activity entry's `params`), and an ECO's change names the ECO; compliance paths name their items by `compliance.show`'s `numbers`; an ECO's rows read `<child> × <quantity>`.
 - **Shipping.** See `ryuplm.md`'s live session section: ryuplm's archives carry the app from v0.2.0 (question 1219).
 - **Commands.**
   - `cargo run -p ryuplm-app -- <catalogue folder>` (`cargo build -p ryuplm` first; it needs `ryuplm` beside it).
