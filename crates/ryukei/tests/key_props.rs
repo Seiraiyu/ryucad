@@ -4,13 +4,23 @@
 //! listed must give one result after renaming.
 
 use ryukei::Error;
+use ryukei::blend::blend_with;
+use ryukei::boolean::boolean_with;
 use ryukei::geom::Rigid;
-use ryukei::heal::{HealOptions, heal, seamed};
+use ryukei::heal::{HealOptions, heal, heal_with, seamed};
 use ryukei::name::Journal;
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei::work::Work;
+use ryukei_testkit::Lcg;
+use ryukei_testkit::blend_bytes::blend_case;
+use ryukei_testkit::boolean_bytes::boolean_case;
+use ryukei_testkit::edit_bytes::{edit_case, run};
+use ryukei_testkit::heal_bytes::heal_case;
 use ryukei_testkit::rekeyed::{Verdict, independent, keys, sweep};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const KEYS: usize = 8;
 
@@ -18,9 +28,12 @@ const KEYS: usize = 8;
 type Case = Box<dyn Fn(OpKey) -> Result<(Body, Journal), Error> + Sync>;
 
 /// The families whose results follow their key today (census XIV, plan
-/// 25.A). A family here must still have a case that differs; a family
-/// not here must have none. Plan 25.C removes heals, deletes and tweaks.
-const KEYED: &[&str] = &["heal"];
+/// 25.A): heals, which break ties by name (the same names, the entities
+/// in another order or sense). Booleans, blends, deletes and tweaks give
+/// one result after renaming on their seeded cases. A family here must
+/// still have a case that differs; a family not here must have none.
+/// Plan 25.C's neutral keys remove the heals.
+const KEYED: &[&str] = &["heal", "heal-seeded"];
 
 /// Sweeps `cases` of `family` and holds it to `KEYED`.
 fn family(name: &str, cases: Vec<(String, Case)>) {
@@ -141,4 +154,87 @@ fn a_refusal_is_the_same_under_any_key() {
         primitive::block(k, -1.0, 2.0, 3.0, &Rigid::IDENTITY)
     });
     assert!(independent(&verdicts), "{verdicts:?}");
+}
+
+/// How long a case may run before it is cancelled (`edit_props`').
+const DEADLINE: Duration = Duration::from_secs(120);
+
+/// `f` under a cancel set at [`DEADLINE`] (`edit_props`'): a cancelled
+/// case is `Verdict::Stopped`, not counted.
+fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Error> {
+    let flag = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    let start = Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::Relaxed) && start.elapsed() < DEADLINE {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            flag.store(true, Ordering::Relaxed);
+        });
+        let r = f(&Work::unlimited().with_cancel(&flag));
+        done.store(true, Ordering::Relaxed);
+        r
+    })
+}
+
+fn seeded(seed: u64, n: usize) -> Vec<u8> {
+    let mut g = Lcg::new(seed);
+    (0..n).map(|_| (g.next_u64() >> 56) as u8).collect()
+}
+
+/// `count` seeded cases of `make`, labelled by seed.
+fn seeds(count: u64, make: impl Fn(&[u8]) -> Option<Case>) -> Vec<(String, Case)> {
+    (0..count)
+        .filter_map(|s| make(&seeded(0x25a00 + s, 96)).map(|c| (format!("seed {s}"), c)))
+        .collect()
+}
+
+/// Seeded heals, booleans, blends, deletes and tweaks (the fuzz targets'
+/// cases), each under eight keys.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "minutes in a debug build: full.yml runs it in release"
+)]
+fn operations_are_key_independent() {
+    family(
+        "heal-seeded",
+        seeds(64, |d| {
+            let c = heal_case(d)?;
+            Some(Box::new(move |k| {
+                within_deadline(|w| heal_with(k, &c.shape, &HealOptions::default(), w))
+                    .map(|x| (x.0, x.1))
+            }))
+        }),
+    );
+    family(
+        "boolean",
+        seeds(64, |d| {
+            let c = boolean_case(d)?;
+            Some(Box::new(move |k| {
+                within_deadline(|w| boolean_with(k, c.op, &c.target, &c.tools(), w))
+            }))
+        }),
+    );
+    family(
+        "blend",
+        seeds(64, |d| {
+            let c = blend_case(d)?;
+            Some(Box::new(move |k| {
+                within_deadline(|w| blend_with(k, &c.body, &c.blends, w))
+            }))
+        }),
+    );
+    for kind in ["delete", "tweak"] {
+        family(
+            kind,
+            seeds(48, |d| {
+                let c = edit_case(d)?;
+                let is_delete = c.op.kind().starts_with("delete");
+                ((kind == "delete") == is_delete)
+                    .then(|| Box::new(move |k| within_deadline(|w| run(&c, k, w))) as Case)
+            }),
+        );
+    }
 }
