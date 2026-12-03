@@ -9,7 +9,7 @@ use super::file::{BOARDS, DRAWINGS, HOLES, KEEPOUTS, PLACEMENTS, POURS, TRACKS, 
 use crate::diff::{changes, file, ids_in, json_at};
 use ryu_session::fresh::Files;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A board's object folders: the name `diff` gives their kind, the
 /// folder, and an object's reference word (`<board>:<word>/<id>`; a
@@ -171,6 +171,118 @@ pub fn only_placed(a: Option<&Value>, b: Option<&Value>) -> bool {
     a.is_some() && b.is_some() && unplaced_members(a) == unplaced_members(b) && place(a) != place(b)
 }
 
+/// Each top-level member of an object's file that differs, whole, by
+/// pointer (`/points`, `/path`): an object's members are one value each.
+pub fn top_level(a: Option<&Value>, b: Option<&Value>) -> Vec<Value> {
+    let empty = Map::new();
+    let (x, y) = (
+        a.and_then(Value::as_object).unwrap_or(&empty),
+        b.and_then(Value::as_object).unwrap_or(&empty),
+    );
+    let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+    keys.into_iter()
+        .filter(|k| x.get(*k) != y.get(*k))
+        .map(|k| {
+            let mut c = json!({"at": format!("/{}", k.replace('~', "~0").replace('/', "~1"))});
+            if let Some(v) = x.get(k) {
+                c["from"] = v.clone();
+            }
+            if let Some(v) = y.get(k) {
+                c["to"] = v.clone();
+            }
+            c
+        })
+        .collect()
+}
+
+/// Each occurrence's label on a side (its designator, else its path):
+/// what a placement's reference names. Empty where the design doesn't
+/// flatten.
+#[derive(Clone, Debug, Default)]
+pub struct Labels {
+    pub from: BTreeMap<String, String>,
+    pub to: BTreeMap<String, String>,
+}
+
+impl Labels {
+    /// The occurrence a placement stem `key` names, labelled on the
+    /// `from` side or the `to`, else the other, else its path.
+    pub fn on(&self, key: &str, from: bool) -> String {
+        let occ = super::file::occurrence_of(key).unwrap_or_else(|| key.to_owned());
+        let (here, there) = if from {
+            (&self.from, &self.to)
+        } else {
+            (&self.to, &self.from)
+        };
+        here.get(&occ)
+            .or_else(|| there.get(&occ))
+            .cloned()
+            .unwrap_or(occ)
+    }
+}
+
+/// An object's reference: its part's owner for a placement
+/// (`<board>:<label>`, labelled on the side it is read from: `from` for
+/// a removed one, else `to`), else `<board>:<word>/<id>`.
+pub fn reference(board: &str, o: &Object, labels: &Labels) -> String {
+    match KINDS.iter().find(|(k, _, _)| *k == o.kind) {
+        Some(("placements", _, _)) => {
+            format!("{board}:{}", labels.on(&o.key, o.status == "removed"))
+        }
+        Some((_, _, word)) => format!("{board}:{word}/{}", o.key),
+        None => format!("{board}:{}", o.key),
+    }
+}
+
+/// One object as `diff --boards` lists it: `kind` (singular), `key`,
+/// `ref`, `file`, `status`, a placement's `occurrence`; added and
+/// removed, the side's `net`, `layer` and a via's span (`from`, `to`:
+/// the via's members, not the diff's sides); changed, a placement's
+/// `moved`, `rotated`, `flipped` and `changes`, another object's
+/// top-level members in `changes`; invalid, the sides that don't read.
+pub fn entry(board: &str, o: &Object, labels: &Labels) -> Value {
+    let word = KINDS
+        .iter()
+        .find(|(k, _, _)| *k == o.kind)
+        .map_or("object", |(_, _, w)| *w);
+    let mut e = json!({
+        "kind": word,
+        "key": o.key,
+        "ref": reference(board, o, labels),
+        "file": o.path,
+        "status": o.status,
+    });
+    if o.kind == "placements" {
+        e["occurrence"] =
+            json!(super::file::occurrence_of(&o.key).unwrap_or_else(|| o.key.clone()));
+    }
+    match o.status {
+        "added" | "removed" => {
+            let side = if o.status == "added" { &o.to } else { &o.from };
+            for k in ["net", "layer", "from", "to"] {
+                if let Some(v) = side.as_ref().and_then(|v| v.get(k)) {
+                    e[k] = v.clone();
+                }
+            }
+        }
+        "changed" if o.kind == "placements" => {
+            for (k, v) in placement(o.from.as_ref(), o.to.as_ref()) {
+                e[k] = v;
+            }
+        }
+        "changed" => e["changes"] = json!(top_level(o.from.as_ref(), o.to.as_ref())),
+        "invalid" => {
+            let bad: Vec<&str> = [("from", o.from.is_none()), ("to", o.to.is_none())]
+                .into_iter()
+                .filter_map(|(s, x)| x.then_some(s))
+                .collect();
+            e["invalid"] = json!(bad);
+        }
+        _ => {}
+    }
+    e
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +358,46 @@ mod tests {
         let c = json!({"kind": "ryueda.placement", "format": 1, "at": [1000, 5000]});
         assert!(only_placed(Some(&a), Some(&c)));
         assert!(Value::Object(placement(Some(&a), Some(&c))).get("rotated").is_none());
+    }
+
+    #[test]
+    fn an_object_lists_its_top_level_members_whole() {
+        let a = json!({"net": "a", "layer": "top", "width_nm": 250000, "points": [[0, 0], [1, 0]]});
+        let b = json!({"net": "a", "layer": "top", "width_nm": 300000,
+                       "path": {"start": [0, 0], "edges": [{"type": "line", "to": [2, 0]}]}, "locked": true});
+        let c = top_level(Some(&a), Some(&b));
+        let at: Vec<&str> = c.iter().map(|x| x["at"].as_str().unwrap()).collect();
+        assert_eq!(at, ["/locked", "/path", "/points", "/width_nm"]);
+        assert_eq!(c[1]["to"]["edges"][0]["to"], json!([2, 0]));
+        let o = Object {
+            kind: "tracks",
+            key: "t1".into(),
+            path: "boards/b/tracks/t1.json".into(),
+            status: "added",
+            from: None,
+            to: Some(a.clone()),
+        };
+        let e = entry("b", &o, &Labels::default());
+        assert_eq!(e["ref"], "b:track/t1");
+        assert_eq!(e["kind"], "track");
+        assert_eq!(e["net"], "a");
+        assert_eq!(e["layer"], "top");
+        // A placement is named by its part's label, from the side it is on.
+        let p = Object {
+            kind: "placements",
+            key: "s1.u1".into(),
+            path: "boards/b/placements/s1.u1.json".into(),
+            status: "removed",
+            from: Some(json!({"at": [0, 0]})),
+            to: None,
+        };
+        let labels = Labels {
+            from: [("s1/u1".to_string(), "U1".to_string())].into(),
+            to: Default::default(),
+        };
+        let e = entry("b", &p, &labels);
+        assert_eq!(e["ref"], "b:U1");
+        assert_eq!(e["occurrence"], "s1/u1");
+        assert_eq!(entry("b", &p, &Labels::default())["ref"], "b:s1/u1");
     }
 }
