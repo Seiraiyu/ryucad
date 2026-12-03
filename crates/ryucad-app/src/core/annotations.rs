@@ -18,6 +18,13 @@ pub struct Pin {
     /// In meters: in the frame of the part at the reference's end (an
     /// occurrence's own part), or the bare point's part's.
     pub point: Option<[f64; 3]>,
+    /// An uncertainty mark's feature pin, `<part>/<feature>`, and the
+    /// field of its file it is about.
+    pub feature: Option<String>,
+    pub field: Option<String>,
+    /// An uncertainty mark's parameter pin: its name (`part` is its part,
+    /// empty for the project's).
+    pub param: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +41,34 @@ pub struct Resolution {
     pub by: String,
     pub note: Option<String>,
     pub applied: bool,
+}
+
+/// One step of an uncertainty mark's trail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrailStep {
+    pub status: String,
+    pub by: String,
+    pub at: String,
+    /// Its verdict, note and evidence in words, `; ` between them.
+    pub words: String,
+}
+
+/// What an uncertainty mark (design 1087) adds to an annotation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assumed {
+    pub confirm: String,
+    pub trail: Vec<TrailStep>,
+    pub verdict: Option<String>,
+    /// Its evidence as the CLI writes it: `measure:<id>`, a commit, words.
+    pub evidence: Option<String>,
+    /// A confirmed mark whose saved measurement fails now.
+    pub evidence_failing: bool,
+}
+
+fn evidence_words(e: &Value) -> String {
+    ryucad::doc::annotation::Evidence::from_json(e, "")
+        .map(|x| x.text())
+        .unwrap_or_else(|_| e.to_string())
 }
 
 /// One annotation, as a listing gives it.
@@ -64,6 +99,8 @@ pub struct Entry {
     pub marks: Option<ryucad::redline::Marks>,
     /// Each mark's touch that no longer resolves, in words.
     pub outdated_marks: Vec<String>,
+    /// An uncertainty mark's, `None` for a note.
+    pub assumption: Option<Assumed>,
     /// The listing's JSON, whole.
     pub raw: Value,
 }
@@ -113,14 +150,23 @@ impl Entry {
             .flatten()
             .filter_map(|p| {
                 let reference = p["ref"].as_str().map(str::to_owned);
-                let part = match &reference {
-                    Some(r) => r.split('/').next()?.to_owned(),
-                    None => p["part"].as_str()?.to_owned(),
+                let feature = p["feature"].as_str().map(str::to_owned);
+                let param = p["param"].as_str().map(str::to_owned);
+                let part = match (&reference, &feature) {
+                    (Some(r), _) => r.split('/').next()?.to_owned(),
+                    (None, Some(f)) => f.split('/').next()?.to_owned(),
+                    (None, None) if param.is_some() => {
+                        p["part"].as_str().unwrap_or_default().to_owned()
+                    }
+                    (None, None) => p["part"].as_str()?.to_owned(),
                 };
                 Some(Pin {
                     reference,
                     part,
                     point: three(&p["point_m"]),
+                    feature,
+                    field: p["field"].as_str().map(str::to_owned),
+                    param,
                 })
             })
             .collect();
@@ -182,6 +228,37 @@ impl Entry {
                 )
             })
             .collect();
+        let assumption = (v["type"] == "assumption").then(|| Assumed {
+            confirm: v["confirm"].as_str().unwrap_or_default().to_owned(),
+            trail: v["trail"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| {
+                    let words: Vec<String> = [
+                        s["verdict"].as_str().map(str::to_owned),
+                        s["note"].as_str().map(str::to_owned),
+                        s["evidence"]
+                            .is_object()
+                            .then(|| format!("evidence {}", evidence_words(&s["evidence"]))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    TrailStep {
+                        status: s["status"].as_str().unwrap_or_default().to_owned(),
+                        by: author(&s["by"]).0,
+                        at: s["at"].as_str().unwrap_or_default().to_owned(),
+                        words: words.join("; "),
+                    }
+                })
+                .collect(),
+            verdict: v["resolution"]["verdict"].as_str().map(str::to_owned),
+            evidence: v["resolution"]["evidence"]
+                .is_object()
+                .then(|| evidence_words(&v["resolution"]["evidence"])),
+            evidence_failing: v["evidence_failing"] == true,
+        });
         Some(Entry {
             id: v["id"].as_str()?.to_owned(),
             by,
@@ -205,6 +282,7 @@ impl Entry {
             applied: v["applied"] == true,
             marks,
             outdated_marks,
+            assumption,
             raw: v.clone(),
         })
     }
@@ -372,13 +450,18 @@ impl Annotations {
     }
 
     fn open_oldest_first(&self) -> Vec<&Entry> {
-        let mut open: Vec<&Entry> = self.all.values().filter(|e| e.is_open()).collect();
+        let mut open: Vec<&Entry> = self
+            .all
+            .values()
+            .filter(|e| e.is_open() && e.assumption.is_none())
+            .collect();
         open.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
         open
     }
 
-    /// Each open annotation's number: its place among the open ones,
-    /// oldest first, from 1, as `render --annotations` numbers them.
+    /// Each open note's number: its place among the open ones, oldest
+    /// first, from 1, as `render --annotations` numbers them. Uncertainty
+    /// marks take none: the app draws them as "?".
     pub fn numbers(&self) -> BTreeMap<String, usize> {
         self.open_oldest_first()
             .iter()
@@ -387,11 +470,11 @@ impl Annotations {
             .collect()
     }
 
-    /// How many of `me`'s annotations are open.
+    /// How many of `me`'s notes are open.
     pub fn open_mine(&self, me: &str) -> usize {
         self.all
             .values()
-            .filter(|e| e.is_open() && e.by == me)
+            .filter(|e| e.is_open() && e.by == me && e.assumption.is_none())
             .count()
     }
 
@@ -405,11 +488,13 @@ impl Annotations {
     }
 
     /// What the tile lists under `f`: open ones first, then the rest,
-    /// each newest first.
+    /// each newest first. The Annotations tile lists notes; marks have
+    /// the Assumptions tile.
     pub fn shown(&self, f: &Filter, me: &str) -> Vec<&Entry> {
         let mut out: Vec<&Entry> = self
             .all
             .values()
+            .filter(|e| e.assumption.is_none())
             .filter(|e| match f.show {
                 Show::Open => e.is_open(),
                 Show::All => true,
@@ -597,6 +682,53 @@ mod tests {
             "view": null, "change": null, "replies": {}, "resolution": null,
             "outdated": false, "stale": false
         })
+    }
+
+    /// An agent's uncertainty mark (design 1087) on `p/base`'s height and
+    /// the parameter `wall`.
+    fn assumed(id: &str, at: &str, status: &str) -> Value {
+        let mut v = entry(id, "agent", at, status);
+        v["by"]["kind"] = json!("agent");
+        v["type"] = json!("assumption");
+        v["confirm"] = json!("the drawing");
+        v["trail"] = json!([{"status": "open", "by": {"participant": "agent", "kind": "agent"},
+                             "at": at}]);
+        v["pins"] = json!([{"feature": "p/base", "field": "/params/z"},
+                           {"param": "wall", "part": "p"}]);
+        v
+    }
+
+    #[test]
+    fn marks_are_read_and_kept_out_of_the_notes_lists() {
+        let before = sample();
+        let mut all: Vec<Value> = before.all.values().map(|e| e.raw.clone()).collect();
+        all.push(assumed("eeeeeeeeee", "2026-11-05T11:00:00Z", "open"));
+        let mut a = Annotations::default();
+        a.reset(&json!({"schema": 1, "annotations": all}));
+        let m = a.all["eeeeeeeeee"].clone();
+        let s = m.assumption.as_ref().unwrap();
+        assert_eq!((s.confirm.as_str(), s.trail.len()), ("the drawing", 1));
+        assert_eq!(s.trail[0].status, "open");
+        assert_eq!(m.pins[0].feature.as_deref(), Some("p/base"));
+        assert_eq!(m.pins[0].field.as_deref(), Some("/params/z"));
+        assert_eq!(
+            (m.pins[1].param.as_deref(), m.pins[1].part.as_str()),
+            (Some("wall"), "p")
+        );
+        // The notes keep their numbers, their list and their markers.
+        assert_eq!(a.numbers(), before.numbers());
+        let every = Filter {
+            show: Show::All,
+            ..Filter::default()
+        };
+        assert!(
+            a.shown(&every, "agent")
+                .iter()
+                .all(|e| e.id != "eeeeeeeeee")
+        );
+        let markers = a.markers(&["p"], |_| Pose::IDENTITY, |_| Pose::IDENTITY, None);
+        assert!(markers.iter().all(|m| m.id != "eeeeeeeeee"));
+        assert_eq!(a.open_mine("agent"), 0);
     }
 
     fn sample() -> Annotations {
