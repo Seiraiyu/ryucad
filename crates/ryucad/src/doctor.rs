@@ -2932,6 +2932,40 @@ pub(crate) mod tests {
         assert_eq!(of("unknown_file"), ["annotations/notes.txt"]);
     }
 
+    /// 35.F: doctor reads format 3 as it reads 1 and 2; a format-3 file
+    /// without its type, or a mark without what would confirm it, is
+    /// `invalid_document`.
+    #[test]
+    fn marks_that_dont_read_are_reported() {
+        let (dir, _s) = crate::testing::fresh();
+        let root = dir.path();
+        let a = root.join("annotations");
+        std::fs::create_dir_all(&a).unwrap();
+        let mut good = crate::annotation::tests::comment("aaaaaaaaaa", vec![]);
+        good.assumption = Some(crate::doc::annotation::Assumption {
+            confirm: "the drawing".into(),
+            trail: vec![],
+        });
+        crate::doc::project::write_json(&a.join("aaaaaaaaaa.json"), &good.to_json()).unwrap();
+        for (id, key) in [("bbbbbbbbbb", "type"), ("cccccccccc", "confirm")] {
+            let mut v = good.to_json();
+            v["id"] = json!(id);
+            v.as_object_mut().unwrap().remove(key);
+            crate::doc::project::write_json(&a.join(format!("{id}.json")), &v).unwrap();
+        }
+        let issues = diagnose(root);
+        let bad: Vec<(Vec<String>, String)> = issues
+            .iter()
+            .filter(|i| i.code == "invalid_document")
+            .map(|i| (i.files.clone(), i.message.clone()))
+            .collect();
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert_eq!(bad[0].0, ["annotations/bbbbbbbbbb.json"]);
+        assert!(bad[0].1.contains("type \"assumption\""), "{bad:?}");
+        assert_eq!(bad[1].0, ["annotations/cccccccccc.json"]);
+        assert!(bad[1].1.contains("what would confirm the mark"), "{bad:?}");
+    }
+
     #[test]
     fn a_drawing_lint_file_that_doesnt_read_is_reported() {
         let dir = tempfile::tempdir().unwrap();
