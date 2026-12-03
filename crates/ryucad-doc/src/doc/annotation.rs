@@ -16,7 +16,9 @@
 //! ```
 //!
 //! Format 2 adds `marks`, redline marks drawn in `view` (see
-//! `doc::redline`); a file with none is written at format 1.
+//! `doc::redline`); a file with none is written at format 1. Format 3 is
+//! an uncertainty mark (design 1087): `type: "assumption"`, `confirm` and
+//! `trail`.
 //!
 //! Derived states (`outdated`, `stale`, `applied`) are never written:
 //! `ryucad::annotation` works them out from the model.
@@ -33,9 +35,12 @@ use std::path::{Path, PathBuf};
 
 pub const KIND: &str = "ryucad.annotation";
 
-/// The newest format this build reads: 2 holds marks (design 423); a file
-/// with none is written at 1.
-pub const FORMAT: u64 = 2;
+/// The newest format this build reads: 2 holds marks (design 423), 3 is
+/// an uncertainty mark (design 1087); a note with no marks is written at 1.
+pub const FORMAT: u64 = 3;
+
+/// An uncertainty mark's `type`.
+pub const ASSUMPTION: &str = "assumption";
 
 /// The folder of the project's annotations, beside the manifest.
 pub const ANNOTATIONS: &str = "annotations";
@@ -136,7 +141,8 @@ impl Status {
 
 /// Where an annotation points: an entity reference as requests write it,
 /// with the clicked point in that part's frame if any, or a bare point in
-/// a part's or assembly's frame.
+/// a part's or assembly's frame; or, for uncertainty marks only, a
+/// feature or a parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pin {
     Entity {
@@ -146,6 +152,17 @@ pub enum Pin {
     Point {
         part: Id,
         point_m: [f64; 3],
+    },
+    /// A feature (`<part>/<feature>`), and a field of its file (a JSON
+    /// pointer) when given: uncertainty marks only.
+    Feature {
+        feature: String,
+        field: Option<String>,
+    },
+    /// A parameter: the project's, or `part`'s. Uncertainty marks only.
+    Param {
+        param: String,
+        part: Option<Id>,
     },
 }
 
@@ -161,6 +178,20 @@ impl Pin {
                 v
             }
             Pin::Point { part, point_m } => json!({"part": part, "point_m": three(point_m)}),
+            Pin::Feature { feature, field } => {
+                let mut v = json!({"feature": feature});
+                if let Some(f) = field {
+                    v["field"] = json!(f);
+                }
+                v
+            }
+            Pin::Param { param, part } => {
+                let mut v = json!({"param": param});
+                if let Some(p) = part {
+                    v["part"] = json!(p);
+                }
+                v
+            }
         }
     }
 
@@ -169,6 +200,8 @@ impl Pin {
         match self {
             Pin::Entity { reference, .. } => reference.split('/').next().unwrap_or_default(),
             Pin::Point { part, .. } => part.as_str(),
+            Pin::Feature { feature, .. } => feature.split('/').next().unwrap_or_default(),
+            Pin::Param { part, .. } => part.as_ref().map_or("", Id::as_str),
         }
     }
 
@@ -187,28 +220,61 @@ impl Pin {
             };
             three(&p, &format!("{at}/point_m")).map(Some)
         };
-        let pin = match o.take_opt("ref") {
-            Some(r) => {
-                let reference = r
-                    .as_str()
-                    .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
-                    .ok_or_else(|| invalid(&format!("{at}/ref"), "an entity reference"))?
-                    .to_owned();
-                Pin::Entity {
-                    reference,
-                    point_m: point(&mut o, false)?,
-                }
+        let pin = if let Some(r) = o.take_opt("ref") {
+            let reference = r
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+                .ok_or_else(|| invalid(&format!("{at}/ref"), "an entity reference"))?
+                .to_owned();
+            Pin::Entity {
+                reference,
+                point_m: point(&mut o, false)?,
             }
-            None => {
-                let part = o
-                    .take("part")?
-                    .as_str()
-                    .and_then(|s| Id::parse(s, "part").ok())
-                    .ok_or_else(|| invalid(&format!("{at}/part"), "a part's ID"))?;
-                Pin::Point {
-                    part,
-                    point_m: point(&mut o, true)?.expect("required"),
+        } else if let Some(f) = o.take_opt("feature") {
+            let feature = f
+                .as_str()
+                .filter(|s| {
+                    s.split_once('/').is_some_and(|(p, x)| {
+                        Id::parse(p, "part").is_ok() && Id::parse(x, "feature").is_ok()
+                    })
+                })
+                .ok_or_else(|| invalid(&format!("{at}/feature"), "a feature: <part>/<feature>"))?
+                .to_owned();
+            let field = match o.take_opt("field") {
+                None => None,
+                Some(Value::String(s)) if s.is_empty() || s.starts_with('/') => Some(s),
+                Some(_) => {
+                    return Err(invalid(
+                        &format!("{at}/field"),
+                        "a JSON pointer into the feature's file: /params/x",
+                    ));
                 }
+            };
+            Pin::Feature { feature, field }
+        } else if let Some(n) = o.take_opt("param") {
+            let param = n
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace) && !s.contains('/'))
+                .ok_or_else(|| invalid(&format!("{at}/param"), "a parameter's name"))?
+                .to_owned();
+            let part = match o.take_opt("part") {
+                None => None,
+                Some(p) => Some(
+                    p.as_str()
+                        .and_then(|s| Id::parse(s, "part").ok())
+                        .ok_or_else(|| invalid(&format!("{at}/part"), "a part's ID"))?,
+                ),
+            };
+            Pin::Param { param, part }
+        } else {
+            let part = o
+                .take("part")?
+                .as_str()
+                .and_then(|s| Id::parse(s, "part").ok())
+                .ok_or_else(|| invalid(&format!("{at}/part"), "a part's ID"))?;
+            Pin::Point {
+                part,
+                point_m: point(&mut o, true)?.expect("required"),
             }
         };
         o.finish()?;
@@ -319,6 +385,215 @@ pub struct Resolution {
     pub note: Option<String>,
     /// Whether `annotation.apply` closed it.
     pub applied: bool,
+    /// An uncertainty mark's: confirmed or corrected (done only).
+    pub verdict: Option<Verdict>,
+    /// An uncertainty mark's: what confirmed it or corrected its value.
+    pub evidence: Option<Evidence>,
+}
+
+/// How an uncertainty mark was closed done: its value was right, or it
+/// was wrong and has been corrected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Confirmed,
+    Corrected,
+}
+
+impl Verdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Confirmed => "confirmed",
+            Verdict::Corrected => "corrected",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Verdict> {
+        match s {
+            "confirmed" => Some(Verdict::Confirmed),
+            "corrected" => Some(Verdict::Corrected),
+            _ => None,
+        }
+    }
+}
+
+/// What confirmed an uncertainty mark, or corrected its value: a saved
+/// measurement, an activity entry (its `seq`), a commit, a URL or words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    Measure(Id),
+    Activity(u64),
+    Commit(String),
+    Url(String),
+    Text(String),
+}
+
+impl Evidence {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Evidence::Measure(id) => json!({"measure": id}),
+            Evidence::Activity(n) => json!({"activity": n}),
+            Evidence::Commit(c) => json!({"commit": c}),
+            Evidence::Url(u) => json!({"url": u}),
+            Evidence::Text(t) => json!({"text": t}),
+        }
+    }
+
+    pub fn from_json(v: &Value, at: &str) -> Result<Evidence> {
+        let o = v.as_object().filter(|o| o.len() == 1).ok_or_else(|| {
+            invalid(
+                at,
+                "one of {measure}, {activity}, {commit}, {url} and {text}",
+            )
+        })?;
+        let (k, x) = o.iter().next().expect("one key");
+        let here = format!("{at}/{k}");
+        let hex = |s: &str| {
+            (7..=64).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        Ok(match (k.as_str(), x) {
+            ("measure", Value::String(s)) => Evidence::Measure(
+                check_id(s).map_err(|_| invalid(&here, "a saved measurement's ID"))?,
+            ),
+            ("activity", Value::Number(n)) => Evidence::Activity(
+                n.as_u64()
+                    .ok_or_else(|| invalid(&here, "an activity entry's number"))?,
+            ),
+            ("commit", Value::String(s)) if hex(s) => Evidence::Commit(s.clone()),
+            ("url", Value::String(s))
+                if (s.starts_with("https://") || s.starts_with("http://"))
+                    && !s.contains(char::is_whitespace) =>
+            {
+                Evidence::Url(s.clone())
+            }
+            ("text", Value::String(s)) if !s.trim().is_empty() => Evidence::Text(s.clone()),
+            _ => {
+                return Err(invalid(
+                    &here,
+                    "a measure ID, an activity entry's number, a commit (7 to 64 lower-case hex), an http(s) URL or words",
+                ));
+            }
+        })
+    }
+
+    /// As the CLI and the window write it: `measure:<id>`,
+    /// `activity:<n>`, `commit:<sha>`, the URL, or the words.
+    pub fn text(&self) -> String {
+        match self {
+            Evidence::Measure(id) => format!("measure:{id}"),
+            Evidence::Activity(n) => format!("activity:{n}"),
+            Evidence::Commit(c) => format!("commit:{c}"),
+            Evidence::Url(s) | Evidence::Text(s) => s.clone(),
+        }
+    }
+
+    /// What [`Evidence::text`] wrote, as a request gives it; anything
+    /// else is words.
+    pub fn of_text(s: &str) -> Value {
+        let s = s.trim();
+        if let Some(id) = s.strip_prefix("measure:") {
+            return json!({"measure": id});
+        }
+        if let Some(n) = s
+            .strip_prefix("activity:")
+            .and_then(|n| n.parse::<u64>().ok())
+        {
+            return json!({"activity": n});
+        }
+        if let Some(c) = s.strip_prefix("commit:") {
+            return json!({"commit": c});
+        }
+        if s.starts_with("https://") || s.starts_with("http://") {
+            return json!({"url": s});
+        }
+        json!({"text": s})
+    }
+
+    /// Whether it can show a value was corrected: an activity entry or a
+    /// commit.
+    pub fn corrects(&self) -> bool {
+        matches!(self, Evidence::Activity(_) | Evidence::Commit(_))
+    }
+}
+
+fn verdict_of(v: Option<Value>, at: &str) -> Result<Option<Verdict>> {
+    match v {
+        None => Ok(None),
+        Some(Value::String(s)) => Verdict::parse(&s)
+            .map(Some)
+            .ok_or_else(|| invalid(at, "expected confirmed or corrected")),
+        Some(_) => Err(invalid(at, "expected confirmed or corrected")),
+    }
+}
+
+/// One status change of an uncertainty mark: who moved it, when, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub status: Status,
+    pub by: By,
+    pub at: String,
+    pub note: Option<String>,
+    pub verdict: Option<Verdict>,
+    pub evidence: Option<Evidence>,
+}
+
+impl Step {
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({"status": self.status.as_str(), "by": self.by.to_json(), "at": self.at});
+        if let Some(n) = &self.note {
+            v["note"] = json!(n);
+        }
+        if let Some(x) = self.verdict {
+            v["verdict"] = json!(x.as_str());
+        }
+        if let Some(e) = &self.evidence {
+            v["evidence"] = e.to_json();
+        }
+        v
+    }
+
+    fn from_json(v: &Value, at: &str) -> Result<Step> {
+        let mut o = Obj::new(v, at)?;
+        let status = o
+            .take("status")?
+            .as_str()
+            .and_then(Status::parse)
+            .ok_or_else(|| {
+                invalid(
+                    &format!("{at}/status"),
+                    "expected open, in_progress, done or rejected",
+                )
+            })?;
+        let by = By::from_json(&o.take("by")?, &format!("{at}/by"))?;
+        let when = time(o.take("at")?, &format!("{at}/at"))?;
+        let note = match o.take_opt("note") {
+            None => None,
+            Some(n) => Some(text(n, &format!("{at}/note"))?),
+        };
+        let verdict = verdict_of(o.take_opt("verdict"), &format!("{at}/verdict"))?;
+        let evidence = o
+            .take_opt("evidence")
+            .map(|e| Evidence::from_json(&e, &format!("{at}/evidence")))
+            .transpose()?;
+        o.finish()?;
+        Ok(Step {
+            status,
+            by,
+            at: when,
+            note,
+            verdict,
+            evidence,
+        })
+    }
+}
+
+/// What an uncertainty mark (design 1087) adds to an annotation: what
+/// would confirm it, and every status change in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assumption {
+    pub confirm: String,
+    pub trail: Vec<Step>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -338,6 +613,9 @@ pub struct Annotation {
     pub change: Option<Change>,
     pub replies: BTreeMap<String, Reply>,
     pub resolution: Option<Resolution>,
+    /// An uncertainty mark's (design 1087); `None` for a note, written at
+    /// format 1 or 2 as before.
+    pub assumption: Option<Assumption>,
 }
 
 /// An annotation's ID: 10 characters of RFC 4648's base32, lower case.
@@ -506,13 +784,27 @@ impl Annotation {
             "view": view,
             "change": self.change.as_ref().map(Change::to_json),
             "replies": replies,
-            "resolution": self.resolution.as_ref().map(|r| json!({
-                "by": r.by.to_json(), "at": r.at, "note": r.note, "applied": r.applied,
-            })),
+            "resolution": self.resolution.as_ref().map(|r| {
+                let mut v = json!({"by": r.by.to_json(), "at": r.at, "note": r.note,
+                                   "applied": r.applied});
+                if let Some(x) = r.verdict {
+                    v["verdict"] = json!(x.as_str());
+                }
+                if let Some(e) = &r.evidence {
+                    v["evidence"] = e.to_json();
+                }
+                v
+            }),
         });
         if let Some(m) = &self.marks {
-            v["format"] = json!(FORMAT);
+            v["format"] = json!(2);
             v["marks"] = m.to_json();
+        }
+        if let Some(a) = &self.assumption {
+            v["format"] = json!(FORMAT);
+            v["type"] = json!(ASSUMPTION);
+            v["confirm"] = json!(a.confirm);
+            v["trail"] = json!(a.trail.iter().map(Step::to_json).collect::<Vec<_>>());
         }
         v
     }
@@ -572,6 +864,44 @@ impl Annotation {
             }
             Some(m) => Some(Marks::from_json(&m, "/marks", true)?),
         };
+        let assumption = match o.take_opt("type") {
+            None if format >= 3 => {
+                return Err(invalid(
+                    "/type",
+                    "format 3 is an uncertainty mark's: type \"assumption\"",
+                ));
+            }
+            None => None,
+            Some(_) if format < 3 => {
+                return Err(invalid("/type", "a mark needs format 3 of the file"));
+            }
+            Some(Value::String(t)) if t == ASSUMPTION => {
+                let confirm = match o.take_opt("confirm") {
+                    Some(Value::String(c)) if !c.trim().is_empty() => c,
+                    _ => return Err(invalid("/confirm", "what would confirm the mark")),
+                };
+                let trail = o.take("trail")?;
+                let trail = trail
+                    .as_array()
+                    .ok_or_else(|| invalid("/trail", "a list of status changes"))?
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Step::from_json(s, &format!("/trail/{i}")))
+                    .collect::<Result<Vec<_>>>()?;
+                Some(Assumption { confirm, trail })
+            }
+            Some(_) => return Err(invalid("/type", "expected \"assumption\"")),
+        };
+        if assumption.is_none()
+            && let Some(i) = pins
+                .iter()
+                .position(|p| matches!(p, Pin::Feature { .. } | Pin::Param { .. }))
+        {
+            return Err(invalid(
+                &format!("/pins/{i}"),
+                "only an uncertainty mark pins features and parameters",
+            ));
+        }
         if marks.is_some() && view.is_none() {
             return Err(invalid("/view", "marks need the view they were drawn in"));
         }
@@ -611,6 +941,11 @@ impl Annotation {
                         .take("applied")?
                         .as_bool()
                         .ok_or_else(|| invalid("/resolution/applied", "expected true or false"))?,
+                    verdict: verdict_of(ro.take_opt("verdict"), "/resolution/verdict")?,
+                    evidence: ro
+                        .take_opt("evidence")
+                        .map(|e| Evidence::from_json(&e, "/resolution/evidence"))
+                        .transpose()?,
                 };
                 ro.finish()?;
                 Some(res)
@@ -628,6 +963,41 @@ impl Annotation {
         {
             return Err(invalid("/resolution/note", "a rejection gives its reason"));
         }
+        if let Some(r) = &resolution {
+            let pointer = match (&assumption, status, r.verdict, &r.evidence) {
+                (None, _, Some(_), _) => Some((
+                    "/resolution/verdict",
+                    "only an uncertainty mark has a verdict",
+                )),
+                (None, _, None, Some(_)) => Some((
+                    "/resolution/evidence",
+                    "only an uncertainty mark has evidence",
+                )),
+                (Some(_), Status::Done, None, _) => Some((
+                    "/resolution/verdict",
+                    "a mark is done confirmed or corrected",
+                )),
+                (Some(_), Status::Done, Some(Verdict::Confirmed), None) => Some((
+                    "/resolution/evidence",
+                    "a confirmed mark gives its evidence",
+                )),
+                (Some(_), Status::Done, Some(Verdict::Corrected), e)
+                    if !e.as_ref().is_some_and(Evidence::corrects) =>
+                {
+                    Some((
+                        "/resolution/evidence",
+                        "a corrected mark names the activity entry or commit that fixed it",
+                    ))
+                }
+                (Some(_), Status::Rejected, Some(_), _) => {
+                    Some(("/resolution/verdict", "a rejected mark has no verdict"))
+                }
+                _ => None,
+            };
+            if let Some((at, why)) = pointer {
+                return Err(invalid(at, why));
+            }
+        }
         o.finish()?;
         Ok(Annotation {
             id,
@@ -642,6 +1012,7 @@ impl Annotation {
             change,
             replies,
             resolution,
+            assumption,
         })
     }
 
@@ -813,6 +1184,215 @@ mod tests {
         v
     }
 
+    /// An uncertainty mark (design 1087): format 3, `type`, `confirm` and
+    /// its trail.
+    fn mark() -> Value {
+        let mut v = sample();
+        v["format"] = json!(3);
+        v["change"] = Value::Null;
+        v["type"] = json!("assumption");
+        v["confirm"] = json!("The supplier's drawing gives the bore");
+        v["trail"] = json!([{"status": "open", "by": {"participant": "agent", "kind": "agent"},
+                             "at": "2026-11-05T14:02:11Z"}]);
+        v
+    }
+
+    #[test]
+    fn a_mark_is_format_3_and_a_note_keeps_its_format() {
+        let a = Annotation::from_json(&mark()).unwrap();
+        let m = a.assumption.as_ref().unwrap();
+        assert_eq!(m.confirm, "The supplier's drawing gives the bore");
+        assert_eq!((m.trail.len(), m.trail[0].status), (1, Status::Open));
+        let j = a.to_json();
+        assert_eq!(
+            (j["format"].clone(), j["type"].clone()),
+            (json!(3), json!("assumption"))
+        );
+        assert_eq!(j["trail"], mark()["trail"]);
+        assert_eq!(Annotation::from_json(&j).unwrap(), a);
+        // Notes keep the format and the keys stages 19 and 20 wrote.
+        for v in [sample(), with_marks()] {
+            let n = Annotation::from_json(&v).unwrap().to_json();
+            assert_eq!(n["format"], v["format"]);
+            for k in ["type", "confirm", "trail"] {
+                assert!(n.get(k).is_none(), "{k}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_marks_faults_are_invalid_documents_at_their_pointer() {
+        let bad = |edit: &dyn Fn(&mut Value), at: &str| {
+            let mut v = mark();
+            edit(&mut v);
+            let e = Annotation::from_json(&v).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::InvalidDocument, Some(at)),
+                "{e:?}"
+            );
+        };
+        bad(
+            &|v| {
+                v.as_object_mut().unwrap().remove("type");
+            },
+            "/type",
+        );
+        bad(&|v| v["type"] = json!("guess"), "/type");
+        bad(&|v| v["format"] = json!(2), "/type");
+        bad(
+            &|v| {
+                v.as_object_mut().unwrap().remove("confirm");
+            },
+            "/confirm",
+        );
+        bad(&|v| v["confirm"] = json!(" "), "/confirm");
+        bad(
+            &|v| v["trail"][0]["status"] = json!("closed"),
+            "/trail/0/status",
+        );
+        bad(
+            &|v| v["trail"][0]["by"] = json!({}),
+            "/trail/0/by/participant",
+        );
+        // A note carries none of a mark's keys.
+        let mut v = sample();
+        v["confirm"] = json!("x");
+        assert_eq!(
+            Annotation::from_json(&v).unwrap_err().details["pointer"],
+            "/confirm"
+        );
+    }
+
+    fn confirmed(evidence: Value) -> Value {
+        let mut v = mark();
+        v["status"] = json!("done");
+        v["resolution"] = json!({"by": {"participant": "agent", "kind": "agent"},
+                                 "at": "2026-11-05T15:00:00Z", "note": null, "applied": false,
+                                 "verdict": "confirmed", "evidence": evidence});
+        v
+    }
+
+    #[test]
+    fn a_done_mark_has_a_verdict_and_its_evidence() {
+        for e in [
+            json!({"measure": "abcdefgh23"}),
+            json!({"activity": 12}),
+            json!({"commit": "0123abc"}),
+            json!({"url": "https://example.com/drawing.pdf"}),
+            json!({"text": "The drawing says 6 mm"}),
+        ] {
+            let a = Annotation::from_json(&confirmed(e.clone())).unwrap();
+            let r = a.resolution.as_ref().unwrap();
+            assert_eq!(r.verdict, Some(Verdict::Confirmed));
+            let ev = r.evidence.as_ref().unwrap();
+            assert_eq!(ev.to_json(), e);
+            // The CLI's and the window's text reads back the same.
+            assert_eq!(
+                Evidence::from_json(&Evidence::of_text(&ev.text()), "/e").unwrap(),
+                *ev
+            );
+            assert_eq!(a.to_json()["resolution"]["evidence"], e);
+        }
+        let bad = |v: Value, at: &str| {
+            let e = Annotation::from_json(&v).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::InvalidDocument, Some(at)),
+                "{e:?}"
+            );
+        };
+        let mut v = confirmed(json!({"text": "x"}));
+        v["resolution"].as_object_mut().unwrap().remove("verdict");
+        bad(v, "/resolution/verdict");
+        let mut v = confirmed(json!({"text": "x"}));
+        v["resolution"].as_object_mut().unwrap().remove("evidence");
+        bad(v, "/resolution/evidence");
+        let mut v = confirmed(json!({"text": "x"}));
+        v["resolution"]["verdict"] = json!("corrected");
+        bad(v, "/resolution/evidence");
+        bad(
+            confirmed(json!({"commit": "XYZ"})),
+            "/resolution/evidence/commit",
+        );
+        bad(
+            confirmed(json!({"url": "ftp://x"})),
+            "/resolution/evidence/url",
+        );
+        bad(
+            confirmed(json!({"text": "a", "url": "https://x"})),
+            "/resolution/evidence",
+        );
+        // A note takes no verdict; a rejected mark none either.
+        let mut v = sample();
+        v["status"] = json!("done");
+        v["resolution"] = confirmed(json!({"text": "x"}))["resolution"].clone();
+        bad(v, "/resolution/verdict");
+        let mut v = confirmed(json!({"text": "x"}));
+        v["status"] = json!("rejected");
+        v["resolution"]["note"] = json!("wrong");
+        bad(v, "/resolution/verdict");
+        // Corrected by a commit; the trail keeps verdicts and evidence too.
+        let mut v = confirmed(json!({"commit": "0123abc"}));
+        v["resolution"]["verdict"] = json!("corrected");
+        v["trail"].as_array_mut().unwrap().push(json!({
+            "status": "done", "by": {"participant": "agent", "kind": "agent"},
+            "at": "2026-11-05T15:00:00Z", "verdict": "corrected", "evidence": {"commit": "0123abc"}}));
+        let a = Annotation::from_json(&v).unwrap();
+        assert_eq!(
+            a.assumption.as_ref().unwrap().trail[1].verdict,
+            Some(Verdict::Corrected)
+        );
+        assert_eq!(a.to_json()["trail"], v["trail"]);
+    }
+
+    #[test]
+    fn a_mark_pins_features_and_parameters_and_a_note_doesnt() {
+        let mut v = mark();
+        v["pins"] = json!([{"feature": "bracket/fillet1", "field": "/params/radius"},
+                           {"feature": "bracket/base"}, {"param": "wall"},
+                           {"param": "bore", "part": "bracket"}]);
+        let a = Annotation::from_json(&v).unwrap();
+        assert_eq!(
+            a.pins[0],
+            Pin::Feature {
+                feature: "bracket/fillet1".into(),
+                field: Some("/params/radius".into())
+            }
+        );
+        assert_eq!(
+            a.pins[2],
+            Pin::Param {
+                param: "wall".into(),
+                part: None
+            }
+        );
+        assert_eq!(
+            (a.pins[0].part(), a.pins[2].part(), a.pins[3].part()),
+            ("bracket", "", "bracket")
+        );
+        assert_eq!(a.to_json()["pins"], v["pins"]);
+        let bad = |pins: Value, at: &str, note: bool| {
+            let mut v = if note { sample() } else { mark() };
+            v["pins"] = pins;
+            let e = Annotation::from_json(&v).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::InvalidDocument, Some(at)),
+                "{e:?}"
+            );
+        };
+        bad(json!([{"feature": "bracket/fillet1"}]), "/pins/0", true);
+        bad(json!([{"param": "wall"}]), "/pins/0", true);
+        bad(json!([{"feature": "bracket"}]), "/pins/0/feature", false);
+        bad(
+            json!([{"feature": "bracket/f", "field": "params"}]),
+            "/pins/0/field",
+            false,
+        );
+        bad(json!([{"param": ""}]), "/pins/0/param", false);
+    }
+
     #[test]
     fn marks_are_format_2_and_none_are_format_1_byte_for_byte() {
         let a = Annotation::from_json(&with_marks()).unwrap();
@@ -852,7 +1432,7 @@ mod tests {
     #[test]
     fn a_newer_format_is_refused() {
         let mut v = sample();
-        v["format"] = json!(3);
+        v["format"] = json!(4);
         assert_eq!(
             Annotation::from_json(&v).unwrap_err().code,
             Code::FormatTooNew

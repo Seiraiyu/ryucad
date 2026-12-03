@@ -141,9 +141,17 @@ pub fn propose(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let inner = crate::proto::Request::from_rpc(&method, Some(params.clone()))?;
+    if matches!(inner, crate::proto::Request::Assuming { .. }) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a proposal makes no marks: propose the write without assume, and mark it once it is applied",
+        )
+        .with("param", "assume")
+        .with("pointer", "/request/params/assume"));
+    }
     let (drafted, earlier) = laid(session, &ask.by);
     let mut capture = session.capturing(drafted.clone())?;
-    let pins = super::pins_from(&mut capture, &ask.pins)?;
+    let pins = super::pins_from(&mut capture, &ask.pins, false)?;
     let answer = crate::server::dispatch(&mut capture, live, me, inner)?;
     let mut base = BTreeMap::new();
     let mut writes = BTreeMap::new();
@@ -206,6 +214,7 @@ pub fn propose(
         }),
         replies: BTreeMap::new(),
         resolution: None,
+        assumption: None,
     };
     super::save(session, &a)?;
     let all = read_all(&session.snapshot());
@@ -285,6 +294,8 @@ pub fn apply(
                 at: at.clone(),
                 note: None,
                 applied: true,
+                verdict: None,
+                evidence: None,
             });
         }
         super::save(session, &s)?;

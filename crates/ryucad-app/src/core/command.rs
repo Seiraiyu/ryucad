@@ -503,6 +503,10 @@ pub const COMMANDS: &[Command] = &[
     cmd("measure.clearance", "Clearance", Tools).icon("arrows-left-right"),
     cmd("annotations.show", "Annotations", Tools).icon("chat-circle-text"),
     cmd("view.annotations", "Annotations' pins", View).toggle(),
+    cmd("annotations.assumptions", "Assumptions", Tools).icon("question"),
+    cmd("view.assumptions", "Uncertainty marks", View).toggle(),
+    cmd("assumption.next", "Next uncertainty mark", Tools),
+    cmd("assumption.previous", "Previous uncertainty mark", Tools),
     // #812: keep what agents change in frame (`view.follow_work`).
     cmd("view.follow_work", "Follow agents' work", View).toggle(),
     cmd("annotation.add", "Annotate…", Edit)
@@ -681,6 +685,10 @@ pub struct State {
     pub mode: crate::core::modes::Mode,
     /// Annotations' pins are drawn (`display.annotations`).
     pub annotations: bool,
+    /// Uncertainty marks are drawn (`display.assumptions`).
+    pub assumptions: bool,
+    /// How many marks are open: Next and Previous walk them.
+    pub open_assumptions: usize,
     /// The flat view is on, and whether there is a solid to lay flat (the
     /// chosen feature's, or the one part shown).
     pub flat: bool,
@@ -849,6 +857,9 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
             None => Err("Select one instance of the shown assembly."),
         },
         "edit.mate" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
+        "assumption.next" | "assumption.previous" => {
+            need(s.open_assumptions > 0, "No open uncertainty marks.")
+        }
         "view.scale_up" => need(
             s.scale < ryucad::config::MAX_SCALE,
             "The window is as large as it goes.",
@@ -921,6 +932,7 @@ pub fn checked(id: &str, s: &State) -> Option<bool> {
         "mode.annotate" => s.mode == crate::core::modes::Mode::Annotate,
         "mode.edit" => s.mode == crate::core::modes::Mode::Edit,
         "view.annotations" => s.annotations,
+        "view.assumptions" => s.assumptions,
         "view.flat" => s.flat,
         "edit.move" => s.moving,
         "annotation.markup" => s.marking.is_some(),
@@ -958,6 +970,24 @@ pub fn toolbar() -> impl Iterator<Item = &'static Command> {
 mod tests {
     use super::*;
     use crate::core::keys::Chord;
+
+    #[test]
+    fn uncertainty_marks_have_their_commands() {
+        assert!(menu(Category::Tools).any(|c| c.id == "annotations.assumptions"));
+        assert!(menu(Category::View).any(|c| c.id == "view.assumptions"));
+        let s = State {
+            assumptions: true,
+            ..State::default()
+        };
+        assert_eq!(checked("view.assumptions", &s), Some(true));
+        assert!(enabled("assumption.next", &s).is_err());
+        let s = State {
+            open_assumptions: 2,
+            ..s
+        };
+        assert!(enabled("assumption.next", &s).is_ok());
+        assert!(enabled("assumption.previous", &s).is_ok());
+    }
 
     #[test]
     fn rotate_about_is_an_entity_s_and_orbit_axis_a_choice() {
@@ -1264,6 +1294,7 @@ mod tests {
             flattenable: true,
             movable: Some(Ok(("frame".into(), "b2".into()))),
             measuring: true,
+            open_assumptions: 1,
             ..State::default()
         };
         // The Markup bar's own need it open, and are judged apart.

@@ -11,6 +11,12 @@ pub const CHOSEN: Rgb = [0.62, 0.68, 0.79];
 /// target keeps, and the side in front, the solid it founds.
 pub const SPLIT_BEHIND: Rgb = [0.86, 0.62, 0.30];
 pub const SPLIT_FRONT: Rgb = [0.55, 0.40, 0.80];
+/// Uncertainty marks' "?" markers (design 1087): amber, one colour in
+/// every look as participants' are (each look's own `warning` is a text
+/// colour, some too dark on the dark viewport), apart from every
+/// viewport background, the model and the selection for every simulated
+/// vision.
+pub const ASSUMPTION: Rgb = [0.90, 0.62, 0.0];
 /// A frame's x, y and z axes, as CAD draws them: red, green, blue.
 pub const AXES: [Rgb; 3] = [[0.85, 0.20, 0.20], [0.20, 0.65, 0.25], [0.20, 0.40, 0.90]];
 
@@ -48,13 +54,14 @@ mod tests {
     /// simulated protanopia, deuteranopia and tritanopia: the selection,
     /// hover and chosen colours against each other and every colour
     /// below; each group's colours against each other (compare's, the
-    /// sketch states', a split's two sides', the participants'); and each against every
+    /// sketch states', a split's two sides', the participants', the
+    /// uncertainty marks' colour); and each against every
     /// viewport background and the model's own colour, which they paint
     /// over. CIEDE2000 at least 10 for every pair.
     #[test]
     fn colours_stay_apart_for_colour_blind_eyes() {
         use ryucad::render as r;
-        let groups: [(&str, Vec<(&str, Rgb)>); 5] = [
+        let groups: [(&str, Vec<(&str, Rgb)>); 6] = [
             (
                 "selection",
                 vec![("selected", SELECTED), ("hover", HOVER), ("chosen", CHOSEN)],
@@ -81,6 +88,7 @@ mod tests {
                 "split",
                 vec![("behind", SPLIT_BEHIND), ("front", SPLIT_FRONT)],
             ),
+            ("marks", vec![("assumption", ASSUMPTION)]),
             (
                 "participants",
                 PALETTE

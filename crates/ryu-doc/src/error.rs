@@ -911,6 +911,11 @@ pub enum Code {
     /// No saved measurement by that ID in `measures/` (ryucad 35.E); the
     /// details name the ID asked for (`measure`).
     MeasureNotFound,
+    /// A saved measurement given as an uncertainty mark's evidence that
+    /// doesn't pass now (ryucad 35.F): the details name it (`measure`),
+    /// its `value`, its `range` and its `status` (`fail`, `failed`,
+    /// `measured` without a range, `outdated`).
+    MeasureCheckFailed,
     /// A human participant's request its mode doesn't allow: writing the
     /// model outside Direct edit, or annotating in View. The details give
     /// the participant, its `mode` and the mode the request `needs`.
@@ -1778,6 +1783,7 @@ impl Code {
         Code::AnnotationStale,
         Code::AnnotationClaimed,
         Code::MeasureNotFound,
+        Code::MeasureCheckFailed,
         Code::ParticipantMode,
         Code::ReferenceBody,
         Code::ReferenceNotSolid,
@@ -2435,12 +2441,21 @@ mod tests {
 
     #[test]
     fn measure_codes() {
-        assert_eq!(
-            serde_json::to_value(Code::MeasureNotFound).unwrap(),
-            "measure_not_found"
-        );
-        assert!(Code::ALL.contains(&Code::MeasureNotFound));
-        assert_eq!(Code::MeasureNotFound.exit_code(), 1);
+        for (code, name) in [
+            (Code::MeasureNotFound, "measure_not_found"),
+            (Code::MeasureCheckFailed, "measure_check_failed"),
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), name);
+            assert!(Code::ALL.contains(&code));
+            assert_eq!(code.exit_code(), 1);
+        }
+        // Declared: the measurement, its value, its range and its status.
+        for key in ["measure", "value", "range", "status"] {
+            assert!(
+                details::find(Code::MeasureCheckFailed, key).is_some(),
+                "{key}"
+            );
+        }
     }
 
     #[test]

@@ -6,6 +6,16 @@ use ryucad::error::Error;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+/// The Measures tile's Set range as `measure.edit` merges it: both
+/// fields, an empty one `null` (that limit removed).
+pub fn range_patch(lo: &str, hi: &str) -> Value {
+    let limit = |s: &str| match s.trim() {
+        "" => Value::Null,
+        t => Value::from(t),
+    };
+    serde_json::json!({"min": limit(lo), "max": limit(hi)})
+}
+
 /// One saved measurement's row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -122,6 +132,12 @@ impl Measures {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_tiles_range_sends_both_limits_an_empty_one_as_null() {
+        assert_eq!(range_patch(" 2 ", ""), json!({"min": "2", "max": null}));
+        assert_eq!(range_patch("", ""), json!({"min": null, "max": null}));
+    }
 
     fn entry(id: &str, status: &str, value: &str) -> Value {
         json!({"id": id, "name": format!("M {id}"), "status": status, "part": "p",

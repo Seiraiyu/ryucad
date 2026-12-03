@@ -2381,6 +2381,64 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     assert_eq!(shown["params"]["x"]["value"], "wall * 2");
 }
 
+/// 35.F: a parameter with an open mark reads "unconfirmed" in the
+/// Parameters tile (the tree has no parameter rows), and a project
+/// parameter's mark, a pin with no part, reads so in the Equations tile.
+#[test]
+fn a_parameter_with_an_open_mark_reads_unconfirmed() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_sketch();
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+    let part = p.ok(&[
+        "assume",
+        "param:p/width",
+        "--comment",
+        "a 20 mm width",
+        "--confirm",
+        "the drawing",
+    ]);
+    let project = p.ok(&[
+        "assume",
+        "param:wall",
+        "--comment",
+        "4 mm walls",
+        "--confirm",
+        "the molder",
+    ]);
+    let ids = [&part, &project].map(|m| m["annotation"]["id"].as_str().unwrap().to_owned());
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        // A sketch only: no solid to mesh.
+        a.opened().ws.idle()
+            && ids
+                .iter()
+                .all(|id| a.opened().ws.annotations.all.contains_key(id))
+    });
+    show_tab(&mut h, "parameters");
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.ws.idle() && o.ws.parameters.params.is_some()
+    });
+    h.step();
+    h.get_by_label("Parameters of p");
+    h.get_by_label("unconfirmed");
+    menu(&mut h, "Tools", "Equations");
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .parameters
+            .equations
+            .as_ref()
+            .is_some_and(|e| e.rows.len() >= 2)
+    });
+    h.step();
+    h.get_by_label("wall (unconfirmed)");
+    h.get_by_label("width (unconfirmed)");
+}
+
 /// The compare has its diff and every ghost it wants.
 fn compared(app: &App) -> bool {
     let o = app.opened();
@@ -9081,4 +9139,212 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
             .any(|r| r.status == "fail")
     });
     shown(&mut h, "Clear above fails its range");
+}
+
+/// 35.F: Show chooses a mark and frames its feature's body; in Annotate
+/// the window claims it and confirms it with the words typed.
+#[test]
+fn a_mark_is_shown_claimed_and_confirmed_from_the_window() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let m = p.ok(&[
+        "assume",
+        "feature:p/base#/params/z",
+        "--comment",
+        "a 5 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    let id = m["annotation"]["id"].as_str().unwrap().to_owned();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.contains_key(&id)
+    });
+    {
+        let o = h.state_mut().opened_mut();
+        o.ws.set_mode(ryucad_app::core::modes::Mode::Annotate);
+        o.view.show_assumption(&mut o.ws, &id);
+    }
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.chosen_assumption.as_deref() == Some(id.as_str())
+            && a.opened().view.chosen.is_some()
+    });
+    h.state_mut().opened_mut().ws.claim_annotation(&id);
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.all[&id].status == "in_progress"
+    });
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .resolve_assumption(&id, "confirmed", "the drawing, rev B");
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.all[&id].status == "done"
+    });
+    let r = p.ok(&["annotations", "show", &id]);
+    assert_eq!(
+        r["annotation"]["resolution"]["evidence"],
+        serde_json::json!({"text": "the drawing, rev B"})
+    );
+}
+
+/// 35.F: an open mark is a "?" over the model; clicking it chooses the
+/// mark; Preferences hide every mark and no note's pin.
+#[test]
+fn a_marks_marker_is_drawn_and_chooses_it() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let m = p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    let id = m["annotation"]["id"].as_str().unwrap().to_owned();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.contains_key(&id)
+    });
+    h.run_steps(3);
+    h.get_by_label("?").click();
+    frames(&mut h, |a| {
+        a.opened().ws.annotations.chosen_assumption.as_deref() == Some(id.as_str())
+    });
+    p.ok(&["config", "set", "display.assumptions", "false"]);
+    frames(&mut h, |a| !a.opened().view.assumptions);
+    h.run_steps(2);
+    assert!(h.query_by_label("?").is_none());
+    p.ok(&["config", "set", "display.assumptions", "true"]);
+}
+
+/// 35.F: the Assumptions tile lists open marks by default, newest first,
+/// each with what would confirm it and its trail; rejected ones under
+/// their filter.
+#[test]
+fn the_assumptions_tile_lists_open_marks() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    let gone = p.ok(&[
+        "assume",
+        "feature:p/boss",
+        "--comment",
+        "an 8 mm boss",
+        "--confirm",
+        "the lid",
+    ]);
+    let gone = gone["annotation"]["id"].as_str().unwrap().to_owned();
+    p.ok(&["annotations", "reject", &gone, "--reason", "it is 10 mm"]);
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.len() == 2
+    });
+    show_tab(&mut h, "assumptions");
+    shown(&mut h, "a 20 mm base");
+    shown(&mut h, "Would confirm it: the drawing");
+    assert!(h.query_by_label("an 8 mm boss").is_none());
+    h.state_mut().opened_mut().ws.annotations.assumption_show =
+        ryucad_app::core::annotations::MarkShow::Rejected;
+    shown(&mut h, "an 8 mm boss");
+}
+
+/// 35.F: the tile's Next walks the open marks, oldest first, each shown;
+/// with two marks drawn, the preference hides both "?" and no note's pin.
+#[test]
+fn the_assumptions_tile_walks_open_marks_and_the_toggle_hides_them() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    p.ok(&[
+        "assume",
+        "feature:p/boss",
+        "--comment",
+        "an 8 mm boss",
+        "--confirm",
+        "the lid",
+    ]);
+    let face = format!("p/base/{}", common::face_up(&p, "p", "base", 1.0));
+    p.ok(&[
+        "annotations",
+        "add",
+        &face,
+        "--comment",
+        "Here",
+        "--point",
+        "8,0,5",
+    ]);
+    let mut h = window(&p);
+    frames(&mut h, |x| {
+        loaded(x) && x.opened().ws.annotations.all.len() == 3
+    });
+    show_tab(&mut h, "assumptions");
+    shown(&mut h, "2 open");
+    // Oldest first: by time, then ID (the two may share a second).
+    let order: Vec<String> = h
+        .state()
+        .opened()
+        .ws
+        .annotations
+        .open_assumptions()
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
+    let (first, second) = (order[0].clone(), order[1].clone());
+    h.get_by_label("Next").click();
+    frames(&mut h, |x| {
+        x.opened().ws.annotations.chosen_assumption.as_deref() == Some(first.as_str())
+    });
+    h.run_steps(2);
+    h.get_by_label("Next").click();
+    frames(&mut h, |x| {
+        x.opened().ws.annotations.chosen_assumption.as_deref() == Some(second.as_str())
+    });
+    h.run_steps(2);
+    h.get_by_label("Next").click();
+    frames(&mut h, |x| {
+        x.opened().ws.annotations.chosen_assumption.as_deref() == Some(first.as_str())
+    });
+    // Two "?" over the model and the note's #1; the toggle takes the "?" only.
+    // Show framed the base alone, which can leave the boss's middle out of
+    // view: frame the whole model first.
+    {
+        let o = h.state_mut().opened_mut();
+        o.view.fit(&mut o.ws, None);
+    }
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("?").count(), 2);
+    let notes = h.query_all_by_label("#1").count();
+    p.ok(&["config", "set", "display.assumptions", "false"]);
+    frames(&mut h, |x| !x.opened().view.assumptions);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("?").count(), 0);
+    assert_eq!(h.query_all_by_label("#1").count(), notes);
+    p.ok(&["config", "set", "display.assumptions", "true"]);
 }

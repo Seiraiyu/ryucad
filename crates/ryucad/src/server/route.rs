@@ -552,7 +552,10 @@ pub(crate) fn dispatch(
         Request::MergeResolve {
             resolutions,
             expected_revisions,
-        } => crate::validate::resolve(session, &resolutions, &expected_revisions),
+        } => {
+            let by = crate::annotation::author(live.as_deref(), me, None);
+            crate::validate::resolve(session, &resolutions, &expected_revisions, &by)
+        }
         Request::Batch {
             ops,
             expect,
@@ -571,6 +574,10 @@ pub(crate) fn dispatch(
                 prune,
             },
         ),
+        // A write and the uncertainty marks it makes (design 1087).
+        Request::Assuming { request, assume } => {
+            crate::assume::run(session, live, me, *request, assume)
+        }
         Request::DaemonStatus { .. } | Request::DaemonShutdown {} => Err(Error::new(
             Code::Usage,
             "only a running daemon answers daemon requests",
@@ -923,16 +930,26 @@ pub(crate) fn dispatch(
             with_view,
             marks,
             view: named,
+            ty,
+            confirm,
             author,
         } => annotation::annotation_create(
-            session, live, me, pins, comment, camera, with_view, marks, named, author,
+            session, live, me, pins, comment, camera, with_view, marks, named, ty, confirm, author,
         ),
         Request::AnnotationList {
             status,
             part,
             by,
             open,
-        } => crate::annotation::list(session, &status, part.as_deref(), by.as_deref(), open),
+            ty,
+        } => crate::annotation::list(
+            session,
+            &status,
+            part.as_deref(),
+            by.as_deref(),
+            open,
+            ty.as_deref(),
+        ),
         Request::AnnotationShow { id } => crate::annotation::show(session, &id),
         Request::AnnotationReply {
             id,
@@ -946,17 +963,21 @@ pub(crate) fn dispatch(
         Request::AnnotationResolve {
             id,
             note,
+            verdict,
+            evidence,
             expect,
             author,
-        } => annotation::annotation_resolve(session, live, me, id, note, expect, author),
+        } => annotation::annotation_resolve(
+            session, live, me, id, note, verdict, evidence, expect, author,
+        ),
         Request::AnnotationReject {
             id,
             reason,
             expect,
             author,
         } => annotation::annotation_reject(session, live, me, id, reason, expect, author),
-        Request::AnnotationReopen { id, expect, .. } => {
-            crate::annotation::reopen(session, &id, expect.as_deref())
+        Request::AnnotationReopen { id, expect, author } => {
+            annotation::annotation_reopen(session, live, me, id, expect, author)
         }
         Request::AnnotationEdit {
             id,

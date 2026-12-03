@@ -7,7 +7,7 @@ use ryucad::doc::project::{find_project, find_root, plain};
 use ryucad::error::{Code, Error, Result};
 use ryucad::live::{SelectMode, Style};
 use ryucad::proto::{
-    Answer, FeatureFields, PlacementArg, Position, Request, Transfer, VersionInfo,
+    Answer, AssumeArg, FeatureFields, PlacementArg, Position, Request, Transfer, VersionInfo,
 };
 use ryucad::units::Unit;
 use ryucad::view::{CameraArg, ProjectionArg};
@@ -44,6 +44,20 @@ struct Cli {
     /// document.
     #[arg(long, global = true)]
     progress: bool,
+    /// Mark what this write assumed, a value you took from no source or
+    /// measurement (an uncertainty mark, design 1087). Repeatable, each
+    /// with its --confirm.
+    #[arg(long, global = true, value_name = "TEXT")]
+    assume: Vec<String>,
+    /// What would confirm the --assume in the same place; for `ryucad
+    /// assume`, what would confirm its mark.
+    #[arg(long, global = true, value_name = "TEXT")]
+    confirm: Vec<String>,
+    /// The field of the feature written that each --assume is about, a
+    /// JSON pointer into its file (/params/x): once per --assume, or not
+    /// at all.
+    #[arg(long = "assume-field", global = true, value_name = "POINTER")]
+    assume_field: Vec<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -139,6 +153,17 @@ enum Command {
     /// carrying a proposed change.
     #[command(subcommand, long_about = ryucad::annotation::ETIQUETTE)]
     Annotations(AnnotationsCmd),
+    /// Mark what you haven't confirmed (an uncertainty mark): pinned to entities (REF),
+    /// features (feature:PART/FEATURE, or feature:PART/FEATURE#/params/x for one field) or
+    /// parameters (param:NAME for the project's, param:PART/NAME), with --comment (what was
+    /// assumed) and --confirm (what would confirm it).
+    #[command(long_about = ryucad::annotation::ETIQUETTE)]
+    Assume {
+        #[arg(required = true, value_name = "PIN")]
+        pins: Vec<String>,
+        #[arg(long)]
+        comment: String,
+    },
     /// An assembly's exploded views: list, save, delete, or show one in a
     /// participant's window, part of the way through with --fraction.
     #[command(subcommand)]
@@ -2139,6 +2164,9 @@ enum AnnotationsCmd {
         /// Open and in progress only.
         #[arg(long)]
         open: bool,
+        /// Uncertainty marks (assumption) or notes (note) only.
+        #[arg(long, value_name = "KIND", value_parser = ["assumption", "note"])]
+        kind: Option<String>,
     },
     /// One annotation, its pins resolved and its change's files.
     Show { id: String },
@@ -2166,6 +2194,14 @@ enum AnnotationsCmd {
         id: String,
         #[arg(long)]
         note: Option<String>,
+        /// An uncertainty mark's: confirmed (with --evidence) or corrected (with the
+        /// activity:<n> or commit:<sha> that fixed it).
+        #[arg(long, value_parser = ["confirmed", "corrected"])]
+        verdict: Option<String>,
+        /// measure:<id> (a saved measurement that passes now), activity:<n>,
+        /// commit:<sha>, a URL, or words.
+        #[arg(long, requires = "verdict")]
+        evidence: Option<String>,
         #[arg(long, value_name = "BLAKE3")]
         expect: Option<String>,
     },
@@ -4674,6 +4710,12 @@ enum MeasuresCmd {
         max: Option<String>,
         #[arg(long)]
         no_range: bool,
+        /// Drop the lower limit, keeping the upper.
+        #[arg(long, conflicts_with_all = ["min", "no_range"])]
+        no_min: bool,
+        /// Drop the upper limit, keeping the lower.
+        #[arg(long, conflicts_with_all = ["max", "no_range"])]
+        no_max: bool,
         #[arg(long)]
         quantity: Option<String>,
         #[arg(long, value_name = "BLAKE3")]
@@ -5029,7 +5071,8 @@ fn request(cmd: &Command) -> Option<Request> {
         | Command::Cancel { .. }
         | Command::Batch { .. }
         | Command::Part(PartCmd::Ensure { .. })
-        | Command::Open { .. } => {
+        | Command::Open { .. }
+        | Command::Assume { .. } => {
             return None;
         }
         Command::Part(PartCmd::Create { part, assembly }) => Request::PartCreate {
@@ -5393,6 +5436,8 @@ fn request(cmd: &Command) -> Option<Request> {
                         with_view: *view,
                         marks: marks.read().expect("checked by annotations_usage"),
                         view: of.clone(),
+                        ty: None,
+                        confirm: None,
                         author,
                     }
                 }
@@ -5416,11 +5461,13 @@ fn request(cmd: &Command) -> Option<Request> {
                     part,
                     by,
                     open,
+                    kind,
                 } => Request::AnnotationList {
                     status: status.clone(),
                     part: part.clone(),
                     by: by.clone(),
                     open: *open,
+                    ty: kind.clone(),
                 },
                 AnnotationsCmd::Show { id } => Request::AnnotationShow { id: id.clone() },
                 AnnotationsCmd::Reply { id, text, expect } => Request::AnnotationReply {
@@ -5444,9 +5491,19 @@ fn request(cmd: &Command) -> Option<Request> {
                     expect: expect.clone(),
                     author,
                 },
-                AnnotationsCmd::Resolve { id, note, expect } => Request::AnnotationResolve {
+                AnnotationsCmd::Resolve {
+                    id,
+                    note,
+                    verdict,
+                    evidence,
+                    expect,
+                } => Request::AnnotationResolve {
                     id: id.clone(),
                     note: note.clone(),
+                    verdict: verdict.clone(),
+                    evidence: evidence
+                        .as_deref()
+                        .map(ryucad::doc::annotation::Evidence::of_text),
                     expect: expect.clone(),
                     author,
                 },
@@ -6146,18 +6203,24 @@ fn request(cmd: &Command) -> Option<Request> {
                 min,
                 max,
                 no_range,
+                no_min,
+                no_max,
                 quantity,
                 expect,
             } => {
                 let range = if *no_range {
                     Some(None)
-                } else if min.is_some() || max.is_some() {
+                } else if min.is_some() || max.is_some() || *no_min || *no_max {
                     let mut r = serde_json::Map::new();
                     if let Some(x) = min {
                         r.insert("min".into(), json!(x));
+                    } else if *no_min {
+                        r.insert("min".into(), Value::Null);
                     }
                     if let Some(x) = max {
                         r.insert("max".into(), json!(x));
+                    } else if *no_max {
+                        r.insert("max".into(), Value::Null);
                     }
                     Some(Some(Value::Object(r)))
                 } else {
@@ -6734,6 +6797,120 @@ fn participant(cli: &Cli) -> Option<String> {
         .or_else(|| std::env::var("RYUCAD_PARTICIPANT").ok())
 }
 
+/// The write `req` with the marks `--assume`, `--confirm` and
+/// `--assume-field` ask for (design 1087): each `--assume` with the
+/// `--confirm` in its place, and its `--assume-field` when every one has
+/// one.
+fn assuming(cli: &Cli, req: Request) -> Result<Request> {
+    if cli.assume.is_empty() && cli.confirm.is_empty() && cli.assume_field.is_empty() {
+        return Ok(req);
+    }
+    if cli.assume.len() != cli.confirm.len() {
+        return Err(Error::new(
+            Code::Usage,
+            "give each --assume its --confirm: what would confirm it",
+        ));
+    }
+    if !cli.assume_field.is_empty() && cli.assume_field.len() != cli.assume.len() {
+        return Err(Error::new(
+            Code::Usage,
+            "give --assume-field once for every --assume, or not at all",
+        ));
+    }
+    let assume = cli
+        .assume
+        .iter()
+        .zip(&cli.confirm)
+        .enumerate()
+        .map(|(i, (comment, confirm))| AssumeArg {
+            comment: comment.clone(),
+            confirm: confirm.clone(),
+            field: cli.assume_field.get(i).cloned(),
+        })
+        .collect();
+    Ok(Request::assuming(req, assume))
+}
+
+/// The commands that send no request, which `--assume` can't mark.
+fn sends_none(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Init { .. }
+            | Command::Version
+            | Command::Errors { .. }
+            | Command::Daemon(_)
+            | Command::Session { .. }
+            | Command::Git(_)
+            | Command::Review(_)
+            | Command::Cache(CacheCmd::Push { .. })
+            | Command::Worktree(_)
+            | Command::Watch { .. }
+            | Command::Cancel { .. }
+            | Command::Open { .. }
+            | Command::WhereUsed { org: true, .. }
+    )
+}
+
+/// A pin as the CLI writes it: `feature:PART/FEATURE[#POINTER]`,
+/// `param:[PART/]NAME`, else an entity reference.
+fn pin_arg(p: &str) -> ryucad::proto::PinArg {
+    use ryucad::proto::PinArg;
+    if let Some(f) = p.strip_prefix("feature:") {
+        let (feature, field) = match f.split_once('#') {
+            Some((a, b)) => (a, Some(b.to_owned())),
+            None => (f, None),
+        };
+        return PinArg {
+            feature: Some(feature.to_owned()),
+            field,
+            ..Default::default()
+        };
+    }
+    if let Some(n) = p.strip_prefix("param:") {
+        let (part, name) = match n.split_once('/') {
+            Some((a, b)) => (Some(a.to_owned()), b),
+            None => (None, n),
+        };
+        return PinArg {
+            param: Some(name.to_owned()),
+            part,
+            ..Default::default()
+        };
+    }
+    PinArg {
+        reference: Some(p.to_owned()),
+        ..Default::default()
+    }
+}
+
+/// `ryucad assume`: `annotation.create` of an uncertainty mark, with the
+/// global `--confirm` (clap gives a subcommand no flag a global one has).
+fn assume_request(cli: &Cli, pins: &[String], comment: &str) -> Result<Request> {
+    if !cli.assume.is_empty() || !cli.assume_field.is_empty() {
+        return Err(Error::new(
+            Code::Usage,
+            "ryucad assume makes a mark of its own: give --comment and --confirm, not --assume",
+        ));
+    }
+    let [confirm] = cli.confirm.as_slice() else {
+        return Err(Error::new(
+            Code::Usage,
+            "give --confirm once: what would confirm the mark",
+        ));
+    };
+    Ok(Request::AnnotationCreate {
+        pins: pins.iter().map(|p| pin_arg(p)).collect(),
+        comment: comment.to_owned(),
+        camera: None,
+        with_view: false,
+        marks: None,
+        view: None,
+        ty: Some("assumption".into()),
+        confirm: Some(confirm.clone()),
+        author: None,
+    })
+}
+
 /// The folder the command runs as: `-C`'s, else the current one.
 fn here(cli: &Cli) -> Result<PathBuf> {
     match &cli.dir {
@@ -6745,6 +6922,13 @@ fn here(cli: &Cli) -> Result<PathBuf> {
 /// Runs the command, collecting warnings for the output.
 fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
     let here = here(cli)?;
+    let marked = !(cli.assume.is_empty() && cli.confirm.is_empty() && cli.assume_field.is_empty());
+    if marked && sends_none(&cli.command) {
+        return Err(Error::new(
+            Code::Usage,
+            "--assume marks a write, and this command sends none",
+        ));
+    }
     match &cli.command {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryucad::error::details::listing(code.as_deref()),
@@ -6961,17 +7145,24 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             }
             // The daemon's folder isn't the caller's: every path the
             // request names is made absolute against `here` (`-C`'s).
-            let req = match batch_request(cmd, &here)? {
-                Some(r) => r,
-                None => match ensure_request(cmd, &here)? {
+            let req = match cmd {
+                Command::Assume { pins, comment } => assume_request(cli, pins, comment)?,
+                _ => match batch_request(cmd, &here)? {
                     Some(r) => r,
-                    None => request(cmd).expect("every other command is a request"),
+                    None => match ensure_request(cmd, &here)? {
+                        Some(r) => r,
+                        None => request(cmd).expect("every other command is a request"),
+                    },
                 },
             };
             let req = client::absolute(req, &here)?;
             let root = find_root(&here)?;
             let me = participant(cli);
             let req = client::with_author(req, me.as_deref());
+            let req = match cmd {
+                Command::Assume { .. } => req,
+                _ => assuming(cli, req)?,
+            };
             let method = req.method();
             // A long request has a token, which Ctrl+C cancels, and its
             // progress on stderr with --progress.
@@ -7905,6 +8096,133 @@ mod tests {
             .expect("a thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    #[test]
+    fn assume_reads_its_pins_and_resolve_its_evidence() {
+        on_cli_stack(|| {
+            let cli = Cli::try_parse_from([
+                "ryucad",
+                "assume",
+                "param:p/wall",
+                "feature:p/b#/params/x",
+                "param:depth",
+                "p/b/0123456789abcdef0123456789abcdef",
+                "--comment",
+                "2 mm walls",
+                "--confirm",
+                "a molder's rule",
+            ])
+            .unwrap();
+            let Command::Assume { pins, comment } = &cli.command else {
+                panic!()
+            };
+            let r = assume_request(&cli, pins, comment).unwrap();
+            let v = r.params();
+            assert_eq!(
+                (v["type"].as_str(), v["confirm"].as_str()),
+                (Some("assumption"), Some("a molder's rule"))
+            );
+            assert_eq!(
+                v["pins"],
+                json!([{"param": "wall", "part": "p"}, {"feature": "p/b", "field": "/params/x"},
+                       {"param": "depth"}, {"ref": "p/b/0123456789abcdef0123456789abcdef"}])
+            );
+            // assume makes a mark of its own: no --assume, one --confirm.
+            let cli =
+                Cli::try_parse_from(["ryucad", "assume", "feature:p/b", "--comment", "x"]).unwrap();
+            let Command::Assume { pins, comment } = &cli.command else {
+                panic!()
+            };
+            assert_eq!(
+                assume_request(&cli, pins, comment).unwrap_err().code,
+                Code::Usage
+            );
+            let cli = Cli::try_parse_from([
+                "ryucad",
+                "annotations",
+                "resolve",
+                "abcdefgh23",
+                "--verdict",
+                "confirmed",
+                "--evidence",
+                "measure:bcdefgh234",
+            ])
+            .unwrap();
+            let v = request(&cli.command).unwrap().params();
+            assert_eq!(
+                (v["verdict"].as_str(), v["evidence"].clone()),
+                (Some("confirmed"), json!({"measure": "bcdefgh234"}))
+            );
+            let cli =
+                Cli::try_parse_from(["ryucad", "annotations", "list", "--kind", "assumption"])
+                    .unwrap();
+            assert_eq!(
+                request(&cli.command).unwrap().params()["type"],
+                "assumption"
+            );
+        });
+    }
+
+    #[test]
+    fn assume_flags_ride_on_the_write() {
+        on_cli_stack(|| {
+            let cli = Cli::try_parse_from([
+                "ryucad",
+                "feature",
+                "edit",
+                "p",
+                "b",
+                "--param",
+                "x=2",
+                "--assume",
+                "2 mm is a guess",
+                "--confirm",
+                "the drawing",
+                "--assume-field",
+                "/params/x",
+            ])
+            .unwrap();
+            let r = assuming(&cli, request(&cli.command).unwrap()).unwrap();
+            assert_eq!(r.method(), "feature.edit");
+            assert_eq!(
+                r.params()["assume"],
+                json!([{"comment": "2 mm is a guess", "confirm": "the drawing", "field": "/params/x"}])
+            );
+            // Each --assume needs its --confirm; --assume-field once each or not at all.
+            for args in [
+                &["ryucad", "feature", "edit", "p", "b", "--assume", "a"][..],
+                &[
+                    "ryucad",
+                    "feature",
+                    "edit",
+                    "p",
+                    "b",
+                    "--assume",
+                    "a",
+                    "--confirm",
+                    "b",
+                    "--assume",
+                    "c",
+                    "--confirm",
+                    "d",
+                    "--assume-field",
+                    "/x",
+                ][..],
+            ] {
+                let cli = Cli::try_parse_from(args).unwrap();
+                let e = assuming(&cli, request(&cli.command).unwrap()).unwrap_err();
+                assert_eq!(e.code, Code::Usage, "{args:?}");
+            }
+            // None given: the request as it was.
+            let cli = Cli::try_parse_from(["ryucad", "part", "list"]).unwrap();
+            let r = assuming(&cli, request(&cli.command).unwrap()).unwrap();
+            assert!(matches!(r, Request::PartList {}));
+            // A command that sends no request refuses them.
+            let cli = Cli::try_parse_from(["ryucad", "version", "--assume", "a", "--confirm", "b"])
+                .unwrap();
+            assert!(sends_none(&cli.command));
+        });
     }
 
     #[test]

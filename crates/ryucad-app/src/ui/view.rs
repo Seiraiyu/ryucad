@@ -36,6 +36,8 @@ pub struct View {
     pub threads: bool,
     /// Draw annotations' pins (`display.annotations`).
     pub annotations: bool,
+    /// Draw uncertainty marks (`display.assumptions`).
+    pub assumptions: bool,
     /// Draw the navigation cube (`display.nav_cube`), the axis triad
     /// (`display.triad`) and the origin's axes and planes
     /// (`display.origin`).
@@ -362,6 +364,7 @@ impl View {
             datums: true,
             threads: true,
             annotations: true,
+            assumptions: true,
             cube: true,
             triad: true,
             origin: false,
@@ -807,6 +810,39 @@ impl View {
         let picker = self.picker(ws);
         let points: Vec<[f64; 3]> = bodies.iter().flat_map(|b| picker.points(Some(b))).collect();
         self.frame_to(ws, &points);
+    }
+
+    /// Shows uncertainty mark `id` (design 1087): chosen, its entity pins
+    /// selected and framed, else its first feature pin's body chosen (its
+    /// feature painted) and framed. A mark on a part not shown shows that
+    /// part first; Show again frames it once it is drawn.
+    pub fn show_assumption(&mut self, ws: &mut Workspace, id: &str) {
+        let Some(e) = ws.annotations.all.get(id).cloned() else {
+            return;
+        };
+        ws.annotations.chosen_assumption = Some(id.to_owned());
+        let away = e
+            .part()
+            .filter(|p| !ws.model.shown().contains(p) && ws.model.listed.contains_key(*p))
+            .map(str::to_owned);
+        if let Some(part) = away {
+            ws.set_focus(Some(part));
+            return;
+        }
+        let refs: Vec<String> = e.pins.iter().filter_map(|p| p.reference.clone()).collect();
+        if !refs.is_empty() {
+            ws.select(refs.clone(), SelectMode::Replace);
+            self.fit_entities(ws, &refs);
+            return;
+        }
+        if let Some(key) = e
+            .pins
+            .iter()
+            .find_map(|p| feature_body(ws, p.feature.as_deref()?))
+        {
+            self.chosen = Some(key.clone());
+            self.fit(ws, Some(&key));
+        }
     }
 
     /// Frames the given entities, occurrences (`<asm>/<path>`) whole.
@@ -1376,6 +1412,84 @@ impl View {
         if let Some(id) = chosen {
             ws.choose_annotation(Some(&id));
             self.ran = Some(("annotations.show", None));
+        }
+    }
+
+    /// Each open uncertainty mark's pins on what is shown (design 1087):
+    /// a "?" on a rounded square in the marks' colour, apart from notes'
+    /// numbered round pins, under `display.assumptions`. An entity pin
+    /// stands at the middle of its entity's mesh points, a feature pin at
+    /// its body's, a parameter pin nowhere. A click shows the mark and
+    /// opens the Assumptions tile.
+    fn assumption_markers(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &mut Workspace,
+        rect: egui::Rect,
+        pr: &Projector,
+    ) {
+        use crate::core::annotations::MarkAt;
+        if !self.assumptions {
+            return;
+        }
+        let shown: Vec<String> = ws.model.shown().iter().map(|s| s.to_string()).collect();
+        let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+        let places = ws.annotations.assumption_places(&shown);
+        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        let mut chosen = None;
+        for (k, (id, comment, at)) in places.into_iter().enumerate() {
+            let pts = match &at {
+                MarkAt::Point(p) => vec![*p],
+                MarkAt::Entity(r) => self.picker(ws).points_of(std::slice::from_ref(r)),
+                MarkAt::Feature(f) => match feature_body(ws, f) {
+                    Some(key) => self.picker(ws).points(Some(&key)),
+                    None => Vec::new(),
+                },
+            };
+            if pts.is_empty() {
+                continue;
+            }
+            let n = pts.len() as f64;
+            let sum = pts
+                .iter()
+                .fold([0.0; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+            let Some(ndc) = pr.ndc([sum[0] / n, sum[1] / n, sum[2] / n]) else {
+                continue;
+            };
+            let s = egui::pos2(
+                rect.min.x + ((ndc[0] + 1.0) / 2.0 * size[0]) as f32,
+                rect.min.y + ((1.0 - ndc[1]) / 2.0 * size[1]) as f32,
+            );
+            if !rect.contains(s) {
+                continue;
+            }
+            let picked = ws.annotations.chosen_assumption.as_deref() == Some(id.as_str());
+            egui::Area::new(ui.scope_id().with(("assumption", &id, k)))
+                .fixed_pos(s)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .constrain_to(rect)
+                .order(egui::Order::Middle)
+                .show(ui.ctx(), |ui| {
+                    let text = egui::RichText::new("?")
+                        .strong()
+                        .color(egui::Color32::BLACK);
+                    // A rounded square, where notes' pins are round.
+                    let mut b = egui::Button::new(text)
+                        .small()
+                        .corner_radius(3.0)
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .fill(style::color32(style::ASSUMPTION));
+                    if picked {
+                        b = b.stroke(egui::Stroke::new(2.0, style::color32(style::SELECTED)));
+                    }
+                    if ui.add(b).on_hover_text(&comment).clicked() {
+                        chosen = Some(id.clone());
+                    }
+                });
+        }
+        if let Some(id) = chosen {
+            self.show_assumption(ws, &id);
+            self.ran = Some(("annotations.assumptions", None));
         }
     }
 
@@ -2166,6 +2280,7 @@ impl View {
         }
         self.bend_notes(ui, ws, rect, &pr);
         self.annotation_markers(ui, ws, rect, &pr);
+        self.assumption_markers(ui, ws, rect, &pr);
         self.redline_marks(ui, ws, rect, &pr);
         // The active section plane's handles, a new step's arrows, and an
         // explode's trails from where occurrences are to where it puts
@@ -2776,6 +2891,7 @@ impl View {
                 reference: Some(t.to_owned()),
                 part: None,
                 point: Some(point_arg(ws.model.pin_point(t, h.point))),
+                ..PinArg::default()
             },
             ("annotation.add", _, Some(t)) => PinArg {
                 reference: Some(t.to_owned()),
@@ -2790,6 +2906,7 @@ impl View {
                     reference: None,
                     part: Some(one.to_string()),
                     point: Some(point_arg(at)),
+                    ..PinArg::default()
                 }
             }
             _ => return,
@@ -3382,4 +3499,15 @@ fn head(painter: &egui::Painter, from: egui::Pos2, tip: egui::Pos2, ink: egui::C
         ink,
         egui::Stroke::NONE,
     ));
+}
+
+/// The body a feature pin (`<part>/<feature>`) is drawn by: the first
+/// solid the feature founds or acts on, else its own (a sketch's).
+pub fn feature_body(ws: &Workspace, feature: &str) -> Option<BodyKey> {
+    let (part, id) = feature.split_once('/')?;
+    let p = ws.model.parts.get(part)?;
+    Some(match p.solids_of(id).first() {
+        Some(s) => (part.to_owned(), s.id.clone()),
+        None => (part.to_owned(), id.to_owned()),
+    })
 }
