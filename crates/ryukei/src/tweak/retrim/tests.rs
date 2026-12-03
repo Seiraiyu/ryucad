@@ -2644,3 +2644,52 @@ fn ftc_07s_nurbs_cannot_be_kept_off_its_pin() {
         None
     );
 }
+
+/// Plan 25.B (#1176): an ambiguous walk retries with the held seams the
+/// table met past the cap, once, and from a build that capped nothing;
+/// no other walk failure does, and no build with nothing to cap.
+#[test]
+fn an_ambiguous_walk_retries_once_with_its_seams_past_the_cap() {
+    use super::ambiguous_retry;
+    use super::walk::WalkError;
+    use std::collections::BTreeSet;
+    let b = block();
+    let e: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let none = BTreeSet::new();
+    let some = BTreeSet::from([e[0]]);
+    let ambiguous = WalkError::Ambiguous { piece: 3 };
+    assert_eq!(
+        ambiguous_retry(ambiguous, &none, some.clone()),
+        Some(some.clone())
+    );
+    // Nothing past the cap there: no retry.
+    assert_eq!(ambiguous_retry(ambiguous, &none, BTreeSet::new()), None);
+    // A build that capped seams never retries again.
+    assert_eq!(
+        ambiguous_retry(ambiguous, &some, BTreeSet::from([e[1]])),
+        None
+    );
+    // Other walk failures don't.
+    for other in [
+        WalkError::Open { piece: 3 },
+        WalkError::Clipped { piece: 3 },
+        WalkError::Halted { piece: 3 },
+    ] {
+        assert_eq!(
+            ambiguous_retry(other, &none, some.clone()),
+            None,
+            "{other:?}"
+        );
+    }
+}
+
+/// Plan 25.B: a retry answers only if it built; anything else leaves the
+/// first failure.
+#[test]
+fn only_a_retry_that_builds_answers() {
+    use super::built;
+    assert!(built(built_rung()).is_some());
+    assert!(built(walked_rung()).is_none());
+    assert!(built(refused_rung()).is_none());
+    assert!(built(super::Rung::Unchanged).is_none());
+}

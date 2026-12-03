@@ -1143,6 +1143,30 @@ fn capped_retry(
     (capped.is_empty() && !past.is_empty()).then_some(past)
 }
 
+/// The held seams an ambiguous walk's build retries with, certified to
+/// the cap (#1176, plan 25.B): `past`, the seams the table met past the
+/// cap at the failing piece, where the walk failed `Ambiguous`, the build
+/// capped none and `past` isn't empty; `None` otherwise. One retry, never
+/// a second, by this trigger or 24.D's.
+#[cfg_attr(not(test), allow(dead_code))]
+fn ambiguous_retry(
+    e: WalkError,
+    capped: &std::collections::BTreeSet<EdgeId>,
+    past: std::collections::BTreeSet<EdgeId>,
+) -> Option<std::collections::BTreeSet<EdgeId>> {
+    if !matches!(e, WalkError::Ambiguous { .. }) {
+        return None;
+    }
+    capped_retry(capped, past)
+}
+
+/// A retried build's answer where it built (plan 25.B); `None` leaves
+/// the first build's failure, and its asks, standing.
+#[cfg_attr(not(test), allow(dead_code))]
+fn built(r: Rung) -> Option<Rung> {
+    matches!(&r, Rung::Done(d) if d.is_ok()).then_some(r)
+}
+
 /// The pins a walk's failure lies at (design 919, plan 23.A), as
 /// working-body faces: the failing piece's own face `own` where it is
 /// pinned; else every pinned face among `lies_in`, the faces the piece's
