@@ -73,6 +73,11 @@ pub fn objects(from: &Files, to: &Files, board: &str, all: bool) -> Vec<Object> 
     for (kind, folder, _) in KINDS {
         for key in ids_in(from, to, &format!("{dir}/{folder}")) {
             let path = format!("{dir}/{folder}/{key}.json");
+            // The same bytes are the same object: nothing parsed (the
+            // scale board has fifty thousand of them, plan 14.B's bar).
+            if !all && from.get(&path) == to.get(&path) {
+                continue;
+            }
             let st = status_of(&file(from, to, &path));
             if st == "same" && !all {
                 continue;

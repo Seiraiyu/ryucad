@@ -903,14 +903,19 @@ pub fn compared(
     let id = board.to_string();
     let objs = crate::board::diff::objects(&then_files, &now_files, &id, false);
     let (board_file, _) = crate::board::diff::board_files(&then_files, &now_files, &id, false);
+    // Labels name placements' parts: flattened only when one changed.
     let stand = |p: &crate::project::Project| {
         p.boards
             .get(board)
             .and_then(|b| crate::board::diff::standing(p, b))
     };
-    let labels = crate::board::diff::Labels {
-        from: stand(&then).map(|s| s.2).unwrap_or_default(),
-        to: stand(session.project()).map(|s| s.2).unwrap_or_default(),
+    let labels = if objs.iter().any(|o| o.kind == "placements") {
+        crate::board::diff::Labels {
+            from: stand(&then).map(|s| s.2).unwrap_or_default(),
+            to: stand(session.project()).map(|s| s.2).unwrap_or_default(),
+        }
+    } else {
+        Default::default()
     };
     let (then_owners, invalid) = match at {
         Ok(Some(a)) => (a.owners.clone(), None),
