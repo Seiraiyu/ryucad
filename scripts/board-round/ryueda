@@ -46,6 +46,17 @@ def main():
         # --out); a huge answer isn't kept.
         "answer": env if len(p.stdout) <= 1_000_000 else None,
     }
+    # An `--ops @FILE`'s contents as they were (ryueda 8.D: a round wrote
+    # its files over and deleted them, so the fixture couldn't read them).
+    for i, a in enumerate(args):
+        text = a[len("--ops="):] if a.startswith("--ops=@") else (
+            args[i + 1] if a == "--ops" and i + 1 < len(args) else "")
+        if text.startswith("@"):
+            try:
+                with open(text[1:], encoding="utf-8") as f:
+                    entry["ops_file"] = f.read()
+            except OSError:
+                pass
     with open(log, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
     sys.exit(p.returncode)

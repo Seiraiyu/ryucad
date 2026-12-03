@@ -47,6 +47,7 @@ impl ryu_session::Product for Cad {
         into.insert("mode".into(), json!(view.mode));
         into.insert("following".into(), json!(view.following));
         into.insert("orbit_about".into(), json!(view.orbit_about));
+        into.insert("measure".into(), json!(view.measure));
     }
 
     /// Whoever leaves, a window following them stops (#812).
@@ -62,6 +63,7 @@ pub mod along;
 pub mod annotation;
 pub mod appearance;
 pub mod assembly;
+pub mod assume;
 pub mod batch;
 #[cfg(feature = "bench")]
 pub mod bench;
@@ -110,6 +112,7 @@ pub mod mass;
 pub mod mate;
 pub mod materials;
 pub mod measure;
+pub mod measures;
 pub mod merge;
 pub mod mesh;
 pub mod motion;

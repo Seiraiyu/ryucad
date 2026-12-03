@@ -34,6 +34,7 @@ invalid_param exit 1 "Invalid param"
   first str Where the clashing value was first given.
   rev str The revision asked for.
   annotation str The annotation at fault.
+  measure str The saved measurement at fault.
   participant str The participant at fault.
   role str The role the value plays in its feature (`axis`, `on`).
   seed any The reference's seed.
@@ -313,6 +314,15 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   url str The dependency's URL.
   alias str The dependency's alias.
 
+measure_not_found exit 1 "Measure not found"
+  measure str The saved measurement's ID asked for.
+
+measure_check_failed exit 1 "Measure check failed"
+  measure str The saved measurement given as evidence.
+  value any Its checked value now, as its listing gives it (null when it doesn't measure).
+  range any Its range as written (null without one).
+  status str Its status now: fail, failed, measured or outdated.
+
 board_reference_not_found exit 1 "Board reference not found"
   board str The board's ID.
   reference str The reference, which nothing on the board answers to.
@@ -387,6 +397,7 @@ pour_empty exit 1 "Pour empty"
 
 pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
+  wanted num The spokes wanted: 2.
 
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.

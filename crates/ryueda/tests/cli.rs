@@ -16,6 +16,12 @@ mod buck_board;
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/rp2040.rs"]
+mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
+#[path = "support/rp2040_parts.rs"]
+mod rp2040_parts;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -2233,6 +2239,21 @@ impl Pair {
             p.write(&format!("board/{path}"), &text);
         }
         for args in breakout::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The RP2040 (`support/rp2040.rs`) made ready for a board
+    /// (`support/rp2040_parts.rs`): footprints, the USB pairs at 90 Ω and
+    /// the qspi class.
+    fn rp2040() -> Pair {
+        let p = Pair::projects();
+        for (path, text) in rp2040_parts::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in rp2040::script().into_iter().chain(rp2040_parts::script()) {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             p.ok(&args);
         }
@@ -6530,6 +6551,172 @@ fn the_breakout_board_is_clean_and_exports() {
 /// The buck made ready for its board (ryueda 7.G): every part has a
 /// footprint whose pads all have a pin, every pad has a net, the lint
 /// finds no unmapped pad, and +5V, +3V3, GND and PH are in `power`.
+/// The RP2040's board as agent round 8.D routed it
+/// (`support/rp2040_board.rs`), replayed both ways (design 1036's gate):
+/// four layers on `jlc-4l`, GND on `in1` and +3V3 on `in2`, both USB
+/// pairs on the top by `board pair`, `qspi` matched to 1 mm, every track
+/// by `route`, `pair` or `tune`; every part placed, every net routed,
+/// nothing found, and the package written without `--allow-errors`.
+/// Release only: in ci.yml's `ci` profile it passed nextest's 300 s on
+/// cox-worker-2 (243 s) but not on GitHub's runners; full.yml runs it.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040"
+)]
+fn the_rp2040_board_is_routed_clean_and_exports() {
+    use ryueda::board::file::CopperLayer;
+    let p = Pair::rp2040();
+    let script = rp2040_board::script();
+    let verb = |c: &Vec<String>| {
+        c.iter()
+            .skip(1)
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        !script
+            .iter()
+            .any(|c| verb(c) == "waive" || c.get(1).map(String::as_str) == Some("waive"))
+    );
+    assert!(
+        !script
+            .iter()
+            .any(|c| matches!(verb(c).as_str(), "track add" | "track edit")),
+        "a track written by hand"
+    );
+    assert!(
+        script
+            .iter()
+            .filter(|c| verb(c).starts_with("pair"))
+            .count()
+            >= 2
+    );
+    for args in &script {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    assert_eq!(
+        (&s["errors"], &s["warnings"]),
+        (&json!(0), &json!(0)),
+        "{s}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["findings"], json!([]), "{d}");
+    // The pairs' numbers, from the board's own reads.
+    for net in ["usb_dp", "n_r5_2"] {
+        let z = p.ok(&["board", "impedance", id, "--net", net, "--layer", "top"]);
+        assert!(z.to_string().contains("coupled-coated-microstrip"), "{z}");
+    }
+    let l = p.ok(&["board", "length", id, "--class", "qspi"]);
+    assert_eq!(l["nets"].as_array().map(Vec::len), Some(6), "{l}");
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let b = &proj.boards[&bid];
+        let board = b.board.item.as_ref().unwrap();
+        assert_eq!(board.preset, "jlc-4l");
+        assert_eq!(ryueda::board::stackup::copper_count(board), 4);
+        let pours: Vec<(String, CopperLayer)> = b
+            .pours
+            .values()
+            .map(|l| {
+                let x = l.item.as_ref().unwrap();
+                (x.net.clone(), x.layer)
+            })
+            .collect();
+        let on = |net: &str, l: CopperLayer| {
+            pours
+                .iter()
+                .any(|(n, x)| n.rsplit([':', '/']).next() == Some(net) && *x == l)
+        };
+        assert!(on("gnd", CopperLayer::Inner(1)), "GND on in1: {pours:?}");
+        assert!(on("v3v3", CopperLayer::Inner(2)), "+3V3 on in2: {pours:?}");
+        for t in b.tracks.values() {
+            let t = t.item.as_ref().unwrap();
+            if ["usb_dp", "usb_dm", "n_r5_2", "n_r6_2"].contains(&t.net.as_str()) {
+                assert_eq!(t.layer, CopperLayer::Top, "a USB track off the top: {t:?}");
+            }
+        }
+        let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        let qspi = rules
+            .classes
+            .iter()
+            .find(|(k, _)| k.as_str() == "qspi")
+            .map(|(_, r)| r);
+        let qspi = serde_json::to_value(qspi.expect("qspi's rules")).unwrap();
+        assert_eq!(qspi["length"]["match_nm"], 1_000_000, "{qspi}");
+    }
+    let r = p.ok(&["board", "export", id, "--out", "fab"]);
+    assert_eq!(r["allow_errors"], false, "{r}");
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(m["allow_errors"], false, "{m}");
+        assert_eq!(m["left_out"], json!([]), "{m}");
+        // Named after the board's name (`pico`), as the buck's are.
+        for f in ["copper-in1.g2", "copper-in2.g3"] {
+            assert!(dir.join(format!("pico-{f}")).is_file(), "{f}");
+        }
+    }
+}
+
+/// The RP2040 made ready for its board (ryueda 8.D): every pad of every
+/// part has a net or is mechanical, the library lint finds no unmapped
+/// pad or pin, the four USB nets are paired at 90 Ω, and the six QSPI
+/// nets are in `qspi`.
+#[test]
+fn the_rp2040_is_ready_for_its_board() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    // Pads are listed once placed: here every occurrence has its
+    // footprint.
+    let s = p.ok(&["board", "show", "b"]);
+    let occ = s["occurrences"].as_array().unwrap();
+    assert_eq!(occ.len(), 53, "{s}");
+    assert!(occ.iter().all(|o| o["footprint"].is_string()), "{s}");
+    let check = p.ok(&["lib", "check"]).to_string();
+    for code in [
+        "footprint_pad_unmapped",
+        "footprint_pin_unmapped",
+        "libcomp_no_footprint",
+    ] {
+        assert!(!check.contains(code), "{code}: {check}");
+    }
+    let netlist = p.ok(&["netlist", "pico"]).to_string();
+    assert_eq!(
+        netlist.matches("\"class\":\"qspi\"").count(),
+        6,
+        "{netlist}"
+    );
+    assert_eq!(
+        netlist.matches("\"polarity\":\"p\"").count(),
+        2,
+        "{netlist}"
+    );
+    assert_eq!(
+        netlist.matches("\"polarity\":\"n\"").count(),
+        2,
+        "{netlist}"
+    );
+    for net in ["usb_dp", "usb_dm", "n_r5_2", "n_r6_2"] {
+        let z = p.ok(&["board", "impedance", "b", "--net", net]);
+        assert_eq!(z["target_mohm"], 90_000, "{net}: {z}");
+    }
+    p.ok(&["board", "delete", "b"]);
+}
+
 #[test]
 fn the_buck_is_ready_for_its_board() {
     let p = Pair::buck();
@@ -6846,6 +7033,397 @@ const BUCK_PAIR: &[&str] = &[
     "14,11.1",
 ];
 
+/// A route whose via lands on another net's copper joins the two: no
+/// clearance finding names the via (they're one island), only a
+/// connectivity error (`net_short`, `net_claim_mismatch`) whose
+/// references are the other net's items. The certificate refuses it all
+/// the same (ryueda 8.D, round 1's finding 1: eight such routes were
+/// written).
+#[test]
+fn a_route_that_shorts_two_nets_is_refused() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    // Another net's stub on the bottom, under the via the route ends on:
+    // the legs (on the top) never touch it, only the via's barrel does,
+    // as in round 1's calls 311 to 349.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "ss",
+        "--layer",
+        "bottom",
+        "--path",
+        "20.225,3.6",
+        "20.225,3.0",
+        "--id",
+        "stub",
+    ]);
+    let args = [
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "20.225,3.6",
+        "--layer",
+        "top",
+        "--via",
+        "20.225,3.6",
+        "--to-layer",
+        "bottom",
+        "--corners",
+        "any",
+        "--mode",
+        "strict",
+    ];
+    let (_, v) = p.both_in("board", &args);
+    assert_eq!(v["ok"], false, "the route was written: {v}");
+    assert_eq!(v["error"]["code"], "route_blocked", "{v}");
+    let s = p.ok(&["board", "drc", id]);
+    for code in ["net_short", "net_claim_mismatch"] {
+        assert!(!s.to_string().contains(code), "nothing written: {s}");
+    }
+}
+
+/// `keepout add --ops` refuses a key it doesn't know rather than drop it
+/// (ryueda 8.D, round 1's finding 7: `layers` for `layer` wrote a
+/// keepout on every layer).
+#[test]
+fn a_keepouts_unknown_key_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "B", "--design", "board", "--rect", "20,20", "--id", "b",
+    ]);
+    let ops = r#"[{"rect":[1,1,2,2],"keep":["vias"],"layers":["top"]}]"#;
+    let e = p.fails(
+        &["board", "keepout", "add", "b", "--ops", ops],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "layers", "{e}");
+    let ops = r#"[{"rect":[1,1,2,2],"keep":["vias"],"layer":["top"]}]"#;
+    p.ok(&["board", "keepout", "add", "b", "--ops", ops]);
+}
+
+/// A route starts at a point on a track (`track/<id>@X,Y`, design 1036's
+/// anchor), from the CLI and in `--ops` alike (ryueda 8.D, round 1's
+/// finding 5: the CLI took the comma for a point, and `--ops` wanted
+/// `[x, y]`).
+#[test]
+fn a_route_starts_at_a_point_on_a_track() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    // A first leg, R8/2 to R7/1, named rq-0.
+    p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--connection",
+        "ratsnest:n_r7_1:0",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rq",
+    ]);
+    let flag = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "track/rq-0@20.9,4.8",
+        "--to",
+        "20.9,3.9",
+        "--layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--dry-run",
+    ]);
+    let ops = serde_json::json!({
+        "net": "n_r7_1", "from": "track/rq-0@20.9,4.8", "to": [20_900_000, 3_900_000],
+        "layer": "top", "mode": "walkaround",
+    })
+    .to_string();
+    let by_ops = p.ok(&["board", "route", id, "--ops", &ops, "--dry-run"]);
+    let bodies = |v: &Value| -> Vec<Value> {
+        v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["track"].clone())
+            .collect()
+    };
+    assert_eq!(bodies(&flag), bodies(&by_ops));
+    assert_eq!(
+        bodies(&flag)[0]["points"][0],
+        serde_json::json!([20_900_000, 4_800_000]),
+        "{flag}"
+    );
+}
+
+/// The RP2040's USB-C receptacle meets jlc-4l's 200 µm hole clearance on
+/// its own: its outer GND pads, as transcribed, keep clear of its own
+/// locating pegs (ryueda 8.D, round 1's finding 9; the owner: "a drc is a
+/// drc", so the footprint passes, DRC isn't relaxed).
+#[test]
+fn the_usb_c_footprint_keeps_its_own_hole_clearance() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "b",
+        "J2",
+        "--at",
+        "3,11",
+        "--rotation",
+        "270",
+    ]);
+    let (_, v) = p.both_in("board", &["board", "drc", "b"]);
+    let d = &v["error"]["details"]["report"];
+    let bad: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "drc_hole_clearance")
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// A pour keeps the hole clearance from a footprint's unplated holes on
+/// every copper layer (ryueda 8.D, round 1's finding 4: the in1 plane
+/// filled over the USB-C receptacle's two locating pegs).
+#[test]
+fn a_pour_clears_a_footprints_unplated_holes() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "b",
+        "J2",
+        "--at",
+        "3,11",
+        "--rotation",
+        "270",
+    ]);
+    p.ok(&[
+        "board", "pour", "add", "b", "--net", "rail:gnd", "--layer", "in1", "--whole", "--id", "g",
+    ]);
+    // The board has other errors (unplaced parts): DRC's report comes
+    // with `check_failed`.
+    let (_, v) = p.both_in("board", &["board", "drc", "b"]);
+    let d = &v["error"]["details"]["report"];
+    let bad: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            f["code"] == "drc_hole_clearance"
+                && f["refs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r == "b:pour/g")
+        })
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// A pair's end names a pad per half (ryueda 8.D, round 1): the RP2040's
+/// USB-C has two pads of each half (J2/A6 and B6 for D+, A7 and B7 for D-)
+/// and its halves end on two series resistors (R5, R6). A part or one pad
+/// that leaves a half ambiguous is refused, naming the per-half form.
+#[test]
+fn a_pair_takes_a_pad_per_half_at_each_end() {
+    let p = Pair::rp2040();
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    // J2's pads run B6, A7, A6, B7 (D+, D-, D+, D-) down x = 6.68; R5/1
+    // (D+) above R6/1 (D-), so D+ is above D- at both ends.
+    p.ok(&[
+        "board",
+        "place",
+        "b",
+        "J2",
+        "--at",
+        "3,11",
+        "--rotation",
+        "270",
+    ]);
+    p.ok(&["board", "place", "b", "R5", "--at", "10,11.6"]);
+    p.ok(&["board", "place", "b", "R6", "--at", "10,10.4"]);
+    for from in ["J2", "J2/B6"] {
+        let e = p.fails(
+            &[
+                "board",
+                "pair",
+                "b",
+                "usb_dp",
+                "--from",
+                from,
+                "--to",
+                "R5/1,R6/1",
+                "--dry-run",
+            ],
+            "invalid_param",
+            1,
+        );
+        assert!(
+            e["message"]
+                .as_str()
+                .unwrap()
+                .contains("name one pad per half"),
+            "{from}: {e}"
+        );
+    }
+    let v = p.ok(&[
+        "board",
+        "pair",
+        "b",
+        "usb_dp",
+        "--from",
+        "J2/A6,J2/A7",
+        "--to",
+        "R5/1,R6/1",
+        "--dry-run",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    let nets: std::collections::BTreeSet<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["track"]["net"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        nets,
+        std::collections::BTreeSet::from(["usb_dp", "usb_dm"]),
+        "{v}"
+    );
+}
+
+/// 8.C's form, one pad naming its part (`--from C7/1`), answers as the
+/// part does: the single-pad form is unchanged by 8.D's per-half pads.
+#[test]
+fn a_pairs_single_pad_end_is_its_part_as_before() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let ask = |from: &str| {
+        let mut args = vec!["board", "pair", id, "boot", "--from", from];
+        args.extend(&BUCK_PAIR[2..]);
+        args.push("--dry-run");
+        let v = p.ok(&args);
+        // Fresh IDs each time: the copper, not its names.
+        let bodies = |k: &str, body: &str| -> Vec<Value> {
+            v[k].as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t[body].clone())
+                .collect()
+        };
+        (bodies("tracks", "track"), bodies("vias", "via"))
+    };
+    assert_eq!(ask("C7/1"), ask("C7"));
+}
+
+/// `--id P` names a route's tracks P-0, P-1 … and its vias P-v0 … in the
+/// answer's order with no gaps, so a fixture can pin what a route without
+/// `--id` was answered (ryueda 8.D). A via on the start pad leaves the
+/// first run empty.
+#[test]
+fn routed_ids_are_numbered_without_gaps() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let pads = p.ok(&["board", "show", id, "--pads"]);
+    let centre = |pad: &str| {
+        let at = pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{id}:{pad}"))
+            .map(|x| x["at"].clone())
+            .unwrap_or_else(|| panic!("{pad}: {pads}"));
+        let mm = |v: &Value| v.as_i64().unwrap() as f64 / 1e6;
+        format!("{},{}", mm(&at[0]), mm(&at[1]))
+    };
+    // Down to the bottom on R8/2 and up again on R7/1: the first and last
+    // runs are empty.
+    let (down, up) = (centre("R8/2"), centre("R7/1"));
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "R7/1",
+        "--layer",
+        "top",
+        "--via",
+        &down,
+        "--to-layer",
+        "bottom",
+        "--via",
+        &up,
+        "--to-layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rq",
+    ]);
+    let tracks: Vec<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    let want: Vec<String> = (0..tracks.len()).map(|k| format!("rq-{k}")).collect();
+    assert_eq!(tracks, want, "{v}");
+    let vias: Vec<&str> = v["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    let want: Vec<String> = (0..vias.len()).map(|k| format!("rq-v{k}")).collect();
+    assert_eq!(vias, want, "{v}");
+}
+
 #[test]
 fn a_pair_is_routed_coupled_with_its_fan_outs() {
     let p = Pair::buck_paired();
@@ -6895,9 +7473,11 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
         "--width",
         "0.2mm",
     ]);
-    assert_eq!(c["single"]["model"], "microstrip", "{c}");
-    assert_eq!(c["single"]["impedance_mohm"], 67_941, "{c}");
+    // Coated under jlc-4l's mask (#1246): 65.889 Ω, 67.941 bare.
+    assert_eq!(c["single"]["model"], "coated-microstrip", "{c}");
+    assert_eq!(c["single"]["impedance_mohm"], 65_889, "{c}");
     assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
+    assert_eq!(c["inputs"]["mask"]["thickness_nm"], 25_400, "{c}");
     let c = p.ok(&[
         "board",
         "impedance",

@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod annotations;
+pub mod assumptions;
 pub mod branches;
 pub mod changes;
 pub mod conflicts;
@@ -11,6 +12,7 @@ pub mod drawings;
 pub mod equations;
 pub mod explode;
 pub mod history;
+pub mod measures;
 pub mod motion;
 pub mod parameters;
 pub mod part;
@@ -156,6 +158,10 @@ pub fn show(
         "drawings" => drawings::drawings(ui, &mut o.ws, &mut o.view),
         "annotations" => scroll(ui, &mut |ui| {
             annotations::annotations(ui, &mut o.ws, &mut o.view)
+        }),
+        "measures" => scroll(ui, &mut |ui| measures::measures(ui, &mut o.ws)),
+        "assumptions" => scroll(ui, &mut |ui| {
+            assumptions::assumptions(ui, &mut o.ws, &mut o.view)
         }),
         _ => {}
     }

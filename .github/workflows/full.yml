@@ -201,6 +201,8 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test measure_props
       - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test extent_props
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test fuzz_regressions
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test snug_fits
@@ -293,6 +295,10 @@ jobs:
         run: cargo test -p ryucad --features bench --release --test answer_peak -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test bar -- --nocapture
+      # Plan 8.D: the RP2040's board replayed both ways, clean and exported
+      # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
+      - if: matrix.part != 1
+        run: cargo test -p ryueda --release --test cli the_rp2040_board_is_routed_clean_and_exports
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one

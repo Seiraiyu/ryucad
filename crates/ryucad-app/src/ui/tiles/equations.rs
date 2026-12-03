@@ -13,6 +13,9 @@ pub fn equations(ui: &mut egui::Ui, ws: &mut Workspace) {
     ws.show_equations();
     let parts: Vec<String> = ws.model.parts.keys().cloned().collect();
     let gate = ws.control("param.set");
+    // Open uncertainty marks on parameters, the project's among them
+    // (design 1087).
+    let marks = ws.annotations.assumed();
     let Some(e) = &mut ws.parameters.equations else {
         ui.spinner();
         return;
@@ -66,7 +69,18 @@ pub fn equations(ui: &mut egui::Ui, ws: &mut Workspace) {
                     Place::Dimension { part, sketch, .. } => format!("{part}/{sketch}"),
                 };
                 ui.weak(place);
-                let name = ui.label(row.place.name());
+                let mark = match &row.place {
+                    Place::Parameter { part, name } => {
+                        marks.get(&crate::core::annotations::param_key(part.as_deref(), name))
+                    }
+                    _ => None,
+                };
+                let name = match mark {
+                    Some(c) => ui
+                        .label(format!("{} (unconfirmed)", row.place.name()))
+                        .on_hover_text(c.join("\n")),
+                    None => ui.label(row.place.name()),
+                };
                 let edit = egui::TextEdit::singleline(&mut row.field.text);
                 let r = sized(ui, edit, value_w).labelled_by(name.id);
                 let dirty = row.field.dirty();

@@ -32,7 +32,7 @@ pub use crate::doc::project::ATTRIBUTES;
 /// attributes file itself, which ryucad writes too. `eol=lf` keeps them
 /// canonical in every checkout: Git for Windows would otherwise check them
 /// out with CRLF.
-pub const LINES: [&str; 11] = [
+pub const LINES: [&str; 12] = [
     "ryucad.json merge=ryucad diff=ryucad text eol=lf",
     "ryupdm.json merge=ryucad diff=ryucad text eol=lf",
     "materials.json merge=ryucad diff=ryucad text eol=lf",
@@ -44,6 +44,7 @@ pub const LINES: [&str; 11] = [
     "parts/**/*.json merge=ryucad diff=ryucad text eol=lf",
     "releases/**/*.json merge=ryucad diff=ryucad text eol=lf",
     "annotations/*.json merge=ryucad diff=ryucad text eol=lf",
+    "measures/*.json merge=ryucad diff=ryucad text eol=lf",
     "templates/*.json merge=ryucad diff=ryucad text eol=lf",
     ".gitattributes text eol=lf",
 ];
@@ -194,7 +195,7 @@ mod tests {
         let theirs = "*.png binary";
         let both = with_lines(theirs);
         assert!(both.starts_with("*.png binary\n# ryucad"), "{both}");
-        assert_eq!(both.lines().count(), 13);
+        assert_eq!(both.lines().count(), 14);
         // One line already there, written by hand with spaces.
         let one = with_lines("  ryucad.json merge=ryucad diff=ryucad text eol=lf  \n");
         assert_eq!(missing(&one), Vec::<&str>::new());
@@ -392,5 +393,10 @@ mod tests {
             std::fs::read_to_string(theirs).unwrap(),
             ryu_git::drivers::hook_script("ryucad").unwrap()
         );
+    }
+
+    #[test]
+    fn saved_measurements_merge_and_diff_with_ryucad() {
+        assert!(LINES.contains(&"measures/*.json merge=ryucad diff=ryucad text eol=lf"));
     }
 }

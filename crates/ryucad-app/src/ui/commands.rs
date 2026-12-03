@@ -46,6 +46,7 @@ pub fn state(o: &mut Opened) -> State {
         origin: o.view.origin,
         follow_work: o.ws.follows_work(),
         measuring: o.ws.view.measure.on,
+        points_only: o.ws.view.measure.points_only,
         rotating: o.ws.myself().is_some_and(|m| m.orbit_about.is_some()),
         selector: o.view.selector.is_some() || o.view.others.is_some(),
         sectioned: !o.ws.view.sections.planes.is_empty(),
@@ -57,6 +58,8 @@ pub fn state(o: &mut Opened) -> State {
         )),
         mode: o.ws.session.mode,
         annotations: o.view.annotations,
+        assumptions: o.view.assumptions,
+        open_assumptions: o.ws.annotations.open_assumptions().len(),
         flat: o.ws.model.flat_view.is_some(),
         flattenable: o.ws.flat_candidate(o.view.chosen.as_ref()).is_some(),
         movable: move_target(&o.ws, o.view.chosen.as_ref()),
@@ -355,7 +358,12 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             } else if o.view.selector.is_some() {
                 o.view.selector = None;
             } else if o.ws.view.measure.on {
-                o.ws.view.measure.set(false);
+                // The picks first, then the tool.
+                if o.ws.view.measure.escape() {
+                    o.ws.measure_hide();
+                } else {
+                    o.ws.measure_off();
+                }
             } else if o.ws.myself().is_some_and(|m| m.orbit_about.is_some()) {
                 // A rotation centre or axis goes before the selection.
                 o.ws.rotate_about(None);
@@ -474,9 +482,15 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
         "view.compare_swap" => o.ws.swap_compare(),
         "view.compare_only_rev" => o.ws.compare_only(crate::core::compare::Front::Rev),
         "view.compare_only_working" => o.ws.compare_only(crate::core::compare::Front::Working),
+        "measure.points" => {
+            o.ws.view.measure.points_only = !o.ws.view.measure.points_only;
+        }
         "measure.tool" => {
-            let on = !o.ws.view.measure.on;
-            o.ws.view.measure.set(on);
+            if o.ws.view.measure.on {
+                o.ws.measure_off();
+            } else {
+                o.ws.view.measure.set(true);
+            }
         }
         "measure.mass" => {
             if let Some(of) = o.ws.mass_target() {
@@ -502,6 +516,18 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             o.layout_dirty = true;
         }
         "view.annotations" => toggle(o, "display.annotations", o.view.annotations),
+        "annotations.assumptions" => {
+            crate::ui::shell::open(&mut o.tiles, "assumptions");
+            o.layout_dirty = true;
+        }
+        "view.assumptions" => toggle(o, "display.assumptions", o.view.assumptions),
+        // Walk the open marks, oldest first, each shown in turn.
+        "assumption.next" | "assumption.previous" => {
+            let step = if id == "assumption.next" { 1 } else { -1 };
+            if let Some(mark) = o.ws.annotations.walk(step) {
+                o.view.show_assumption(&mut o.ws, &mark);
+            }
+        }
         "annotation.add" | "annotation.here" => o.view.compose(&mut o.ws, id, target),
         "edit.move" if o.ws.assembly.mover.is_some() && target.is_none() => o.ws.cancel_move(),
         // On the shown assembly, from what was right-clicked: an instance's

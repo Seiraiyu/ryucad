@@ -126,7 +126,9 @@ fn anchor(
             Some(":start") => edges.first().map(Edge::start),
             Some(":end") | None => edges.last().map(Edge::end),
             Some(h) if h.starts_with('@') => {
-                let q = coord::point(&json!(&h[1..]), unit)?;
+                // `@X,Y`, its coordinates as lengths (ryueda 8.D).
+                let xy: Vec<&str> = h[1..].split(',').map(str::trim).collect();
+                let q = coord::point(&json!(xy), unit)?;
                 let q = pt(q);
                 // The nearest point of the track's segments (arcs by their
                 // ends), rounded.
@@ -578,10 +580,9 @@ pub fn route(
     let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
     let mut lengths = serde_json::Map::new();
     let mut made_t: BTreeSet<String> = BTreeSet::new();
-    for (k, run) in routed.runs.iter().enumerate() {
-        if run.ops.is_empty() {
-            continue;
-        }
+    // Written runs numbered without gaps (ryueda 8.D): `<id>-0`, `-1` … in
+    // the answer's order, so a fixture can pin a route's answer.
+    for (k, run) in routed.runs.iter().filter(|r| !r.ops.is_empty()).enumerate() {
         let asked = prefix.map(|p| format!("{p}-{k}"));
         let tid = new_id(asked.as_deref(), "track", |s| {
             taken_t.contains(s) || made_t.contains(s)
@@ -646,6 +647,10 @@ pub(crate) const NOT_LEGALITY: [Code; 7] = [
     Code::DrcReferenceVoid,
 ];
 
+/// Connectivity errors a write causes by joining copper: refused when
+/// new, whatever they name (ryueda 8.D).
+const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
+
 /// The certificate (ryueda 8.A, shared in 8.B): the would-be write
 /// judged by DRC in a dry run; refused with `route_blocked` and DRC's
 /// findings when it adds an error naming anything written, else kept as
@@ -675,7 +680,10 @@ pub(crate) fn certify(
                 .filter(|f| {
                     f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str())
                 })
-                .filter(|f| f.refs.iter().any(|r| ours.contains(r)))
+                // An error naming what the route wrote; or copper joined
+                // to another net's, whose finding names the other net's
+                // items, never the via that joined them (ryueda 8.D).
+                .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
                 .cloned()
                 .collect()
         }

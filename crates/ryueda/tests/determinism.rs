@@ -30,6 +30,10 @@ mod generated;
 mod parts;
 #[path = "support/rp2040.rs"]
 mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
+#[path = "support/rp2040_parts.rs"]
+mod rp2040_parts;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -709,6 +713,142 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.scene.token", &token);
 }
 
+/// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it
+/// (`support/rp2040_board.rs`): its pads, pours as filled, rules as
+/// resolved, renders, DRC (clean), copper, `board length --class qspi`,
+/// `board impedance` for both USB pairs, and every exported file, alike
+/// on one thread and eight.
+fn rp2040_board(golden: &mut Golden, at: &Path) {
+    type Got = (
+        Value,
+        Value,
+        Value,
+        BTreeMap<String, String>,
+        Value,
+        Value,
+        Value,
+        BTreeMap<String, String>,
+        Value,
+    );
+    let id = rp2040_board::BOARD;
+    let mut first: Option<Got> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in rp2040_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in rp2040::script()
+            .into_iter()
+            .chain(rp2040_parts::script())
+            .chain(rp2040_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+                o.remove("schema");
+            }
+            v
+        };
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        assert_eq!(show["unplaced"], 0, "{show}");
+        let pours =
+            strip(ryueda(&board, threads, &["board", "show", id, "--pours"]))["pours"].clone();
+        let rules = strip(ryueda(&board, threads, &["board", "rules", "show", id]));
+        let mut renders = BTreeMap::new();
+        for (name, extra) in [
+            ("top.png", &[][..]),
+            ("bottom.svg", &["--side", "bottom"][..]),
+            (
+                "in1.svg",
+                &["--layer", "copper.in1", "--layer", "outline"][..],
+            ),
+        ] {
+            let mut args = vec!["board", "render", id, "--out", name];
+            args.extend_from_slice(extra);
+            ryueda(&board, threads, &args);
+            renders.insert(
+                name.to_owned(),
+                blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned(),
+            );
+        }
+        let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        let extra = serde_json::json!({
+            "length": strip(ryueda(&board, threads, &["board", "length", id, "--class", "qspi"])),
+            "pairs": {
+                "usb": strip(ryueda(&board, threads, &["board", "impedance", id, "--net", "usb_dp"])),
+                "rp": strip(ryueda(&board, threads, &["board", "impedance", id, "--net", "n_r5_2"])),
+            },
+        });
+        ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
+        let mut exported = BTreeMap::new();
+        for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            exported.insert(
+                name.clone(),
+                export_hash(&name, &std::fs::read(e.path()).unwrap()),
+            );
+        }
+        let p = ryueda::project::Project::load(&board).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let c = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| ryueda::board::drc::check(&p, &p.boards[&bid]).unwrap());
+        let layout = serde_json::json!({
+            "items": c.conn.built.layout.items.iter().map(|(k, it)| serde_json::json!([c.conn.built.reference(k), it.layer, it.net])).collect::<Vec<_>>(),
+            "holes": c.conn.built.layout.holes.iter().map(|(k, h)| serde_json::json!([c.conn.built.reference(k), h.plated])).collect::<Vec<_>>(),
+        });
+        let islands: Vec<Vec<String>> = c
+            .conn
+            .copper
+            .islands()
+            .iter()
+            .map(|i| i.items.iter().map(|k| c.conn.built.reference(k)).collect())
+            .collect();
+        let got = (
+            show,
+            pours,
+            rules,
+            renders,
+            drc,
+            layout,
+            serde_json::json!(islands),
+            exported,
+            extra,
+        );
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (show, pours, rules, renders, drc, layout, islands, exported, extra) = first.unwrap();
+    golden.json("board.rp2040.show", &show);
+    golden.json("board.rp2040.pours", &pours);
+    golden.json("board.rp2040.rules", &rules);
+    for (name, hash) in renders {
+        golden.got.insert(format!("board.rp2040.{name}"), hash);
+    }
+    golden.json("board.rp2040.drc", &drc);
+    golden.json("board.rp2040.layout", &layout);
+    golden.json("board.rp2040.islands", &islands);
+    golden.json("board.rp2040.length", &extra["length"]);
+    golden.json("board.rp2040.pairs", &extra["pairs"]);
+    for (name, hash) in exported {
+        golden
+            .got
+            .insert(format!("board.rp2040.export.{name}"), hash);
+    }
+}
+
 /// Board rules (ryueda 7.B): the round's board with a power class, a
 /// board-wide clearance of 0.3 mm (which some of its gaps don't meet) and
 /// a wider track for the class, each error then waived with a fixed
@@ -1384,6 +1524,16 @@ fn impedance_grid(golden: &mut Golden) {
         t: 35_000.0,
         er: 4.4,
     };
+    // An outer layer under jlc-4l's solder mask (ryueda 8.D, #1246).
+    let cms = Geometry::CoatedMicrostrip {
+        h: 210_400.0,
+        t: 35_000.0,
+        er: 4.4,
+        mask: Mask {
+            c: 25_400.0,
+            er: 3.8,
+        },
+    };
     let mut rows = Vec::new();
     for w in [50_000.0, 100_000.0, 200_000.0, 400_000.0, 800_000.0] {
         for (name, g) in [
@@ -1406,6 +1556,7 @@ fn impedance_grid(golden: &mut Golden) {
                     er: 4.517,
                 },
             ),
+            ("cms", cms),
         ] {
             let (m, z) = g.single(w);
             let (dm, dz) = g.diff(w, 150_000.0);
@@ -1419,6 +1570,8 @@ fn impedance_grid(golden: &mut Golden) {
         "w50": format!("{:?}", solve_width(&ms, 50_000, 90_000)),
         "pair90": format!("{:?}", solve_pair_width(&ms, 90_000, 150_000, 90_000)),
         "gap90": format!("{:?}", solve_pair_gap(&ms, 90_000, 200_000, 90_000)),
+        "w50c": format!("{:?}", solve_width(&cms, 50_000, 90_000)),
+        "pair90c": format!("{:?}", solve_pair_width(&cms, 90_000, 150_000, 90_000)),
     });
     golden.json(
         "impedance.grid",
@@ -1446,6 +1599,117 @@ const FOUR: &[&[&str]] = &[
         "gnd_in1",
     ],
 ];
+
+/// The impedance judge's cached gathering (each reference layer flattened
+/// once, cut to each region's box) finds exactly what the uncached one
+/// does (ryueda 8.D: its cost, not its verdicts, changed), on the buck,
+/// on the RP2040 as round 8.D routed it, and on the RP2040 with a via
+/// dropped on a USB D+ track's end (the own-via holes compared too).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_impedance_judges_cache_changes_no_verdict() {
+    let judge_both = |board: &Path, id: &str| {
+        let p = ryueda::project::Project::load(board).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let c = ryueda::board::drc::check(&p, &p.boards[&bid]).unwrap();
+        let layout = &c.conn.built.layout;
+        let new = ryueda::board::controlled::judge(&c.shapes, layout, id, &c.rules);
+        let old = ryueda::board::controlled::judge_uncached(&c.shapes, layout, id, &c.rules);
+        assert_eq!(format!("{new:?}"), format!("{old:?}"), "{id}");
+        new.len()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // The buck: no targets, nothing judged either way.
+    let buck_at = dir.path().join("buck");
+    std::fs::create_dir_all(&buck_at).unwrap();
+    ryueda(&buck_at, 1, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = buck_at.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&buck_at, 1, &args);
+    }
+    judge_both(&buck_at, buck_board::BOARD);
+    // The RP2040, clean.
+    let rp = dir.path().join("rp2040");
+    std::fs::create_dir_all(&rp).unwrap();
+    ryueda(&rp, 1, &["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = rp.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&rp, 1, &args);
+    }
+    let id = rp2040_board::BOARD;
+    assert_eq!(judge_both(&rp, id), 0, "the routed RP2040 is clean");
+    // A via of D+ on the end of one of its tracks.
+    let p = ryueda::project::Project::load(&rp).unwrap();
+    let bid = ryueda::id::Id::parse(id, "board").unwrap();
+    let end = p.boards[&bid]
+        .tracks
+        .values()
+        .filter_map(|t| t.item.as_ref().ok())
+        .filter(|t| t.net == "usb_dp")
+        .find_map(|t| t.edges().ok().and_then(|e| e.last().map(|x| x.end())))
+        .expect("a D+ track");
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    ryueda_out(
+        &rp,
+        1,
+        &[
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "usb_dp",
+            "--at",
+            &format!("{},{}", mm(end.x), mm(end.y)),
+        ],
+        &[],
+    );
+    assert!(
+        judge_both(&rp, id) > 0,
+        "the D+ via is judged, so the two gatherings are compared on a verdict"
+    );
+}
+
+/// The RP2040's board (ryueda 8.D), in a golden file of its own and in
+/// release builds only: its 450 replayed writes at one thread and eight
+/// took 949 s under CI's `ci` profile (cox-worker-2), against about 3 min
+/// for the rest of this file. full.yml's release determinism steps run it
+/// on every CPU level.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rp2040_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rp2040.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    rp2040_board(&mut golden, &dir.path().join("rp2040"));
+    golden.finish();
+}
 
 #[test]
 fn netlists_and_erc_are_bit_exact() {

@@ -18,6 +18,13 @@ pub struct Pin {
     /// In meters: in the frame of the part at the reference's end (an
     /// occurrence's own part), or the bare point's part's.
     pub point: Option<[f64; 3]>,
+    /// An uncertainty mark's feature pin, `<part>/<feature>`, and the
+    /// field of its file it is about.
+    pub feature: Option<String>,
+    pub field: Option<String>,
+    /// An uncertainty mark's parameter pin: its name (`part` is its part,
+    /// empty for the project's).
+    pub param: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +41,43 @@ pub struct Resolution {
     pub by: String,
     pub note: Option<String>,
     pub applied: bool,
+}
+
+/// One step of an uncertainty mark's trail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrailStep {
+    pub status: String,
+    pub by: String,
+    pub at: String,
+    /// Its verdict, note and evidence in words, `; ` between them.
+    pub words: String,
+}
+
+/// What an uncertainty mark (design 1087) adds to an annotation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assumed {
+    pub confirm: String,
+    pub trail: Vec<TrailStep>,
+    pub verdict: Option<String>,
+    /// Its evidence as the CLI writes it: `measure:<id>`, a commit, words.
+    pub evidence: Option<String>,
+    /// A confirmed mark whose saved measurement fails now.
+    pub evidence_failing: bool,
+}
+
+/// A parameter's key among [`Annotations::assumed`]'s: `param:<part>/<name>`
+/// for a part's, `param:<name>` for the project's (a pin with no part).
+pub fn param_key(part: Option<&str>, name: &str) -> String {
+    match part {
+        Some(p) => format!("param:{p}/{name}"),
+        None => format!("param:{name}"),
+    }
+}
+
+fn evidence_words(e: &Value) -> String {
+    ryucad::doc::annotation::Evidence::from_json(e, "")
+        .map(|x| x.text())
+        .unwrap_or_else(|_| e.to_string())
 }
 
 /// One annotation, as a listing gives it.
@@ -64,6 +108,8 @@ pub struct Entry {
     pub marks: Option<ryucad::redline::Marks>,
     /// Each mark's touch that no longer resolves, in words.
     pub outdated_marks: Vec<String>,
+    /// An uncertainty mark's, `None` for a note.
+    pub assumption: Option<Assumed>,
     /// The listing's JSON, whole.
     pub raw: Value,
 }
@@ -113,14 +159,23 @@ impl Entry {
             .flatten()
             .filter_map(|p| {
                 let reference = p["ref"].as_str().map(str::to_owned);
-                let part = match &reference {
-                    Some(r) => r.split('/').next()?.to_owned(),
-                    None => p["part"].as_str()?.to_owned(),
+                let feature = p["feature"].as_str().map(str::to_owned);
+                let param = p["param"].as_str().map(str::to_owned);
+                let part = match (&reference, &feature) {
+                    (Some(r), _) => r.split('/').next()?.to_owned(),
+                    (None, Some(f)) => f.split('/').next()?.to_owned(),
+                    (None, None) if param.is_some() => {
+                        p["part"].as_str().unwrap_or_default().to_owned()
+                    }
+                    (None, None) => p["part"].as_str()?.to_owned(),
                 };
                 Some(Pin {
                     reference,
                     part,
                     point: three(&p["point_m"]),
+                    feature,
+                    field: p["field"].as_str().map(str::to_owned),
+                    param,
                 })
             })
             .collect();
@@ -182,6 +237,37 @@ impl Entry {
                 )
             })
             .collect();
+        let assumption = (v["type"] == "assumption").then(|| Assumed {
+            confirm: v["confirm"].as_str().unwrap_or_default().to_owned(),
+            trail: v["trail"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| {
+                    let words: Vec<String> = [
+                        s["verdict"].as_str().map(str::to_owned),
+                        s["note"].as_str().map(str::to_owned),
+                        s["evidence"]
+                            .is_object()
+                            .then(|| format!("evidence {}", evidence_words(&s["evidence"]))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    TrailStep {
+                        status: s["status"].as_str().unwrap_or_default().to_owned(),
+                        by: author(&s["by"]).0,
+                        at: s["at"].as_str().unwrap_or_default().to_owned(),
+                        words: words.join("; "),
+                    }
+                })
+                .collect(),
+            verdict: v["resolution"]["verdict"].as_str().map(str::to_owned),
+            evidence: v["resolution"]["evidence"]
+                .is_object()
+                .then(|| evidence_words(&v["resolution"]["evidence"])),
+            evidence_failing: v["evidence_failing"] == true,
+        });
         Some(Entry {
             id: v["id"].as_str()?.to_owned(),
             by,
@@ -205,6 +291,7 @@ impl Entry {
             applied: v["applied"] == true,
             marks,
             outdated_marks,
+            assumption,
             raw: v.clone(),
         })
     }
@@ -256,6 +343,58 @@ pub enum Show {
     All,
     Done,
     Rejected,
+}
+
+/// Which uncertainty marks the Assumptions tile lists: open ones by
+/// default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkShow {
+    #[default]
+    Open,
+    Confirmed,
+    Corrected,
+    Rejected,
+    All,
+}
+
+impl MarkShow {
+    pub const EVERY: [MarkShow; 5] = [
+        MarkShow::Open,
+        MarkShow::Confirmed,
+        MarkShow::Corrected,
+        MarkShow::Rejected,
+        MarkShow::All,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            MarkShow::Open => "Open",
+            MarkShow::Confirmed => "Confirmed",
+            MarkShow::Corrected => "Corrected",
+            MarkShow::Rejected => "Rejected",
+            MarkShow::All => "All",
+        }
+    }
+
+    fn keeps(self, e: &Entry) -> bool {
+        let verdict = e.assumption.as_ref().and_then(|a| a.verdict.as_deref());
+        match self {
+            MarkShow::Open => e.is_open(),
+            MarkShow::Confirmed => e.status == "done" && verdict == Some("confirmed"),
+            MarkShow::Corrected => e.status == "done" && verdict == Some("corrected"),
+            MarkShow::Rejected => e.status == "rejected",
+            MarkShow::All => true,
+        }
+    }
+}
+
+/// Where an open mark's "?" stands: a point, an entity's mesh points, or
+/// a feature's (`<part>/<feature>`) body.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MarkAt {
+    Point([f64; 3]),
+    Entity(String),
+    Feature(String),
 }
 
 /// The tile's filter.
@@ -318,9 +457,102 @@ pub struct Annotations {
     pub annotation_ui: crate::core::annotations::Typed,
     /// The Markup bar, while it is open (design 423).
     pub markup: Option<crate::core::markup::Markup>,
+    /// The uncertainty mark chosen in the Assumptions tile, by its marker
+    /// or by Next and Previous.
+    pub chosen_assumption: Option<String>,
+    /// The Assumptions tile's status filter, and the evidence or reason
+    /// typed for each mark.
+    pub assumption_show: MarkShow,
+    pub assumption_ui: BTreeMap<String, String>,
 }
 
 impl Annotations {
+    /// The open uncertainty marks, oldest first: what Next and Previous
+    /// walk.
+    pub fn open_assumptions(&self) -> Vec<&Entry> {
+        let mut open: Vec<&Entry> = self
+            .all
+            .values()
+            .filter(|e| e.assumption.is_some() && e.is_open())
+            .collect();
+        open.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
+        open
+    }
+
+    /// The marks the Assumptions tile lists under `show`, newest first.
+    pub fn assumptions(&self, show: MarkShow) -> Vec<&Entry> {
+        let mut out: Vec<&Entry> = self
+            .all
+            .values()
+            .filter(|e| e.assumption.is_some() && show.keeps(e))
+            .collect();
+        out.sort_by(|a, b| (&b.at, &b.id).cmp(&(&a.at, &a.id)));
+        out
+    }
+
+    /// The open mark `step` places after the chosen one (before it, for a
+    /// negative step), oldest first, wrapping; with none chosen, the
+    /// oldest for Next and the newest for Previous.
+    pub fn walk(&self, step: i64) -> Option<String> {
+        let open = self.open_assumptions();
+        if open.is_empty() {
+            return None;
+        }
+        let n = open.len() as i64;
+        let at = self
+            .chosen_assumption
+            .as_deref()
+            .and_then(|c| open.iter().position(|e| e.id == c));
+        let i = match at {
+            Some(i) => (i as i64 + step).rem_euclid(n),
+            None if step < 0 => n - 1,
+            None => 0,
+        };
+        Some(open[i as usize].id.clone())
+    }
+
+    /// Each open mark's places on the parts `shown`, oldest first: its
+    /// ID, its comment and where its "?" stands. A parameter pin has none.
+    pub fn assumption_places(&self, shown: &[&str]) -> Vec<(String, String, MarkAt)> {
+        let mut out = Vec::new();
+        for e in self.open_assumptions() {
+            for p in &e.pins {
+                if !shown.contains(&p.part.as_str()) {
+                    continue;
+                }
+                let at = match (&p.reference, &p.feature, p.point) {
+                    (Some(r), _, _) => MarkAt::Entity(r.clone()),
+                    (None, Some(f), _) => MarkAt::Feature(f.clone()),
+                    (None, None, Some(pt)) if p.param.is_none() => MarkAt::Point(pt),
+                    _ => continue,
+                };
+                out.push((e.id.clone(), e.comment.clone(), at));
+            }
+        }
+        out
+    }
+
+    /// The open marks' comments by what they pin: a feature as
+    /// `<part>/<feature>`, a parameter as `param:<part>/<name>` (or
+    /// `param:<name>`, the project's). The tree's and the Parameters
+    /// tile's badges.
+    pub fn assumed(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for e in self.open_assumptions() {
+            for p in &e.pins {
+                let key = match (&p.feature, &p.param) {
+                    (Some(f), _) => f.clone(),
+                    (None, Some(n)) => {
+                        param_key(Some(p.part.as_str()).filter(|x| !x.is_empty()), n)
+                    }
+                    _ => continue,
+                };
+                out.entry(key).or_default().push(e.comment.clone());
+            }
+        }
+        out
+    }
+
     /// Takes an `annotation.list` answer.
     pub fn reset(&mut self, list: &Value) {
         self.all = list["annotations"]
@@ -372,13 +604,18 @@ impl Annotations {
     }
 
     fn open_oldest_first(&self) -> Vec<&Entry> {
-        let mut open: Vec<&Entry> = self.all.values().filter(|e| e.is_open()).collect();
+        let mut open: Vec<&Entry> = self
+            .all
+            .values()
+            .filter(|e| e.is_open() && e.assumption.is_none())
+            .collect();
         open.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
         open
     }
 
-    /// Each open annotation's number: its place among the open ones,
-    /// oldest first, from 1, as `render --annotations` numbers them.
+    /// Each open note's number: its place among the open ones, oldest
+    /// first, from 1, as `render --annotations` numbers them. Uncertainty
+    /// marks take none: the app draws them as "?".
     pub fn numbers(&self) -> BTreeMap<String, usize> {
         self.open_oldest_first()
             .iter()
@@ -387,11 +624,11 @@ impl Annotations {
             .collect()
     }
 
-    /// How many of `me`'s annotations are open.
+    /// How many of `me`'s notes are open.
     pub fn open_mine(&self, me: &str) -> usize {
         self.all
             .values()
-            .filter(|e| e.is_open() && e.by == me)
+            .filter(|e| e.is_open() && e.by == me && e.assumption.is_none())
             .count()
     }
 
@@ -405,11 +642,13 @@ impl Annotations {
     }
 
     /// What the tile lists under `f`: open ones first, then the rest,
-    /// each newest first.
+    /// each newest first. The Annotations tile lists notes; marks have
+    /// the Assumptions tile.
     pub fn shown(&self, f: &Filter, me: &str) -> Vec<&Entry> {
         let mut out: Vec<&Entry> = self
             .all
             .values()
+            .filter(|e| e.assumption.is_none())
             .filter(|e| match f.show {
                 Show::Open => e.is_open(),
                 Show::All => true,
@@ -597,6 +836,130 @@ mod tests {
             "view": null, "change": null, "replies": {}, "resolution": null,
             "outdated": false, "stale": false
         })
+    }
+
+    /// An agent's uncertainty mark (design 1087) on `p/base`'s height and
+    /// the parameter `wall`.
+    fn assumed(id: &str, at: &str, status: &str) -> Value {
+        let mut v = entry(id, "agent", at, status);
+        v["by"]["kind"] = json!("agent");
+        v["type"] = json!("assumption");
+        v["confirm"] = json!("the drawing");
+        v["trail"] = json!([{"status": "open", "by": {"participant": "agent", "kind": "agent"},
+                             "at": at}]);
+        v["pins"] = json!([{"feature": "p/base", "field": "/params/z"},
+                           {"param": "wall", "part": "p"}]);
+        v
+    }
+
+    #[test]
+    fn marks_are_read_and_kept_out_of_the_notes_lists() {
+        let before = sample();
+        let mut all: Vec<Value> = before.all.values().map(|e| e.raw.clone()).collect();
+        all.push(assumed("eeeeeeeeee", "2026-11-05T11:00:00Z", "open"));
+        let mut a = Annotations::default();
+        a.reset(&json!({"schema": 1, "annotations": all}));
+        let m = a.all["eeeeeeeeee"].clone();
+        let s = m.assumption.as_ref().unwrap();
+        assert_eq!((s.confirm.as_str(), s.trail.len()), ("the drawing", 1));
+        assert_eq!(s.trail[0].status, "open");
+        assert_eq!(m.pins[0].feature.as_deref(), Some("p/base"));
+        assert_eq!(m.pins[0].field.as_deref(), Some("/params/z"));
+        assert_eq!(
+            (m.pins[1].param.as_deref(), m.pins[1].part.as_str()),
+            (Some("wall"), "p")
+        );
+        // The notes keep their numbers, their list and their markers.
+        assert_eq!(a.numbers(), before.numbers());
+        let every = Filter {
+            show: Show::All,
+            ..Filter::default()
+        };
+        assert!(
+            a.shown(&every, "agent")
+                .iter()
+                .all(|e| e.id != "eeeeeeeeee")
+        );
+        let markers = a.markers(&["p"], |_| Pose::IDENTITY, |_| Pose::IDENTITY, None);
+        assert!(markers.iter().all(|m| m.id != "eeeeeeeeee"));
+        assert_eq!(a.open_mine("agent"), 0);
+    }
+
+    #[test]
+    fn the_assumptions_list_walks_its_open_marks_oldest_first() {
+        let mut done = assumed("cccccccccc", "2026-11-05T12:00:00Z", "done");
+        done["resolution"] = json!({"by": {"participant": "b", "kind": "agent"},
+                                    "at": "2026-11-05T13:00:00Z", "note": null, "applied": false,
+                                    "verdict": "confirmed", "evidence": {"text": "seen"}});
+        done["evidence_failing"] = json!(false);
+        let mut a = Annotations::default();
+        a.reset(&json!({"schema": 1, "annotations": [
+            assumed("aaaaaaaaaa", "2026-11-05T10:00:00Z", "open"),
+            assumed("bbbbbbbbbb", "2026-11-05T11:00:00Z", "in_progress"),
+            done,
+            entry("dddddddddd", "dana", "2026-11-05T09:00:00Z", "open")]}));
+        let ids = |v: Vec<&Entry>| v.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            ids(a.assumptions(MarkShow::Open)),
+            ["bbbbbbbbbb", "aaaaaaaaaa"]
+        );
+        assert_eq!(ids(a.assumptions(MarkShow::Confirmed)), ["cccccccccc"]);
+        assert!(a.assumptions(MarkShow::Corrected).is_empty());
+        assert_eq!(a.assumptions(MarkShow::All).len(), 3);
+        assert_eq!(
+            a.all["cccccccccc"]
+                .assumption
+                .as_ref()
+                .unwrap()
+                .evidence
+                .as_deref(),
+            Some("seen")
+        );
+        // Next from none is the oldest; it wraps; Previous goes back.
+        assert_eq!(a.walk(1).as_deref(), Some("aaaaaaaaaa"));
+        assert_eq!(a.walk(-1).as_deref(), Some("bbbbbbbbbb"));
+        a.chosen_assumption = Some("aaaaaaaaaa".into());
+        assert_eq!(a.walk(1).as_deref(), Some("bbbbbbbbbb"));
+        a.chosen_assumption = Some("bbbbbbbbbb".into());
+        assert_eq!(a.walk(1).as_deref(), Some("aaaaaaaaaa"));
+        assert_eq!(a.walk(-1).as_deref(), Some("aaaaaaaaaa"));
+        // Places: a feature pin stands on its feature, a parameter nowhere.
+        let places: Vec<(String, MarkAt)> = a
+            .assumption_places(&["p"])
+            .into_iter()
+            .map(|(id, _, at)| (id, at))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                ("aaaaaaaaaa".to_owned(), MarkAt::Feature("p/base".into())),
+                ("bbbbbbbbbb".to_owned(), MarkAt::Feature("p/base".into()))
+            ]
+        );
+        assert!(a.assumption_places(&["q"]).is_empty());
+        // Badges by feature and by parameter: the open marks' comments.
+        let badges = a.assumed();
+        assert_eq!(badges["p/base"], ["about aaaaaaaaaa", "about bbbbbbbbbb"]);
+        assert_eq!(badges["param:p/wall"].len(), 2);
+        assert_eq!(badges.len(), 2);
+    }
+
+    /// 35.F: a parameter's mark is keyed by where the parameter lives, so
+    /// a part's tile finds its own and a project parameter's (a pin with
+    /// no part) is `param:<name>`, which no part's row takes.
+    #[test]
+    fn a_parameters_mark_is_keyed_by_where_it_lives() {
+        assert_eq!(param_key(Some("p"), "wall"), "param:p/wall");
+        assert_eq!(param_key(None, "depth"), "param:depth");
+        let mut project = assumed("ffffffffff", "2026-11-05T12:00:00Z", "open");
+        project["pins"] = json!([{"param": "depth"}]);
+        let mut a = Annotations::default();
+        a.reset(&json!({"schema": 1, "annotations": [
+            assumed("aaaaaaaaaa", "2026-11-05T10:00:00Z", "open"), project]}));
+        let marks = a.assumed();
+        assert_eq!(marks[&param_key(None, "depth")], ["about ffffffffff"]);
+        assert_eq!(marks[&param_key(Some("p"), "wall")], ["about aaaaaaaaaa"]);
+        assert!(!marks.contains_key(&param_key(Some("p"), "depth")));
     }
 
     fn sample() -> Annotations {

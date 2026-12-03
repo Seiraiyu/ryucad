@@ -98,6 +98,8 @@ pub struct View {
     pub following: Option<String>,
     /// What the participant's orbits turn about, if chosen (#1275).
     pub orbit_about: Option<OrbitAbout>,
+    /// The measurement the participant shows (its spec), if any (35.D).
+    pub measure: Option<serde_json::Value>,
 }
 
 /// The project and part revisions subscribers were last told about, and
@@ -125,6 +127,9 @@ pub struct Seen {
     /// Each annotation as listings give it, while anyone watches: what
     /// `annotation.changed` was last worked out from.
     pub annotations: Option<BTreeMap<String, Value>>,
+    /// Saved measurements' entries as last worked out (35.E), while anyone
+    /// watches `measures`.
+    pub measures: Option<BTreeMap<String, Value>>,
 }
 
 /// Setting what ryucad's windows show.
@@ -247,6 +252,7 @@ mod tests {
                 "mode": "view",
                 "following": null,
                 "orbit_about": null,
+                "measure": null,
             })
         );
         live.set_focus(&h, Some(Id::parse("frame", "part").unwrap()))

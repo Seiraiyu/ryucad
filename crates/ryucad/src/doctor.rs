@@ -536,6 +536,7 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
     diagnose_items(&mut issues, root);
     diagnose_imports(root, &part_ids, unit, &mut issues);
     diagnose_annotations(root, &mut issues);
+    diagnose_measures(root, &mut issues);
     diagnose_templates(root, &mut issues);
     diagnose_placements(root, &mut issues);
     diagnose_pdm(root, manifest.as_ref(), &part_ids, &mut issues);
@@ -1646,6 +1647,48 @@ fn diagnose_annotations(root: &Path, issues: &mut Vec<Issue>) {
                     &Error::new(
                         Code::InvalidDocument,
                         format!("{rel} holds annotation {}", a.id),
+                    )
+                    .with("pointer", "/id"),
+                )),
+                Ok(_) if !canonical => issues.push(non_canonical(&rel)),
+                Ok(_) => {}
+                Err(e) => issues.push(document_issue(&rel, &e)),
+            },
+        }
+    }
+}
+
+/// `measures/` (35.E), as `annotations/` is checked.
+fn diagnose_measures(root: &Path, issues: &mut Vec<Issue>) {
+    use crate::doc::annotation::check_id;
+    use crate::doc::measure::{MEASURES, Saved};
+    let files = names(&root.join(MEASURES));
+    let ids: Vec<&str> = files
+        .iter()
+        .filter_map(|(n, d)| {
+            (!d).then_some(n.strip_suffix(".json")?)
+                .filter(|s| check_id(s).is_ok())
+        })
+        .collect();
+    classify(
+        root,
+        MEASURES,
+        &files,
+        |n, d| !d && n.strip_suffix(".json").is_some_and(|s| check_id(s).is_ok()),
+        &ids,
+        issues,
+    );
+    for id in &ids {
+        let rel = format!("{MEASURES}/{id}.json");
+        match read(root, &rel) {
+            Read::Missing => {}
+            Read::Bad(i) => issues.push(i),
+            Read::Json(json, canonical) => match Saved::from_json(&json) {
+                Ok(a) if a.id.as_str() != *id => issues.push(document_issue(
+                    &rel,
+                    &Error::new(
+                        Code::InvalidDocument,
+                        format!("{rel} holds measurement {}", a.id),
                     )
                     .with("pointer", "/id"),
                 )),
@@ -2816,6 +2859,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn saved_measurements_that_dont_read_are_reported() {
+        let (dir, _s) = crate::testing::fresh();
+        let root = dir.path();
+        let m = root.join("measures");
+        std::fs::create_dir_all(&m).unwrap();
+        std::fs::write(
+            m.join("cccccccccc.json"),
+            b"{\"kind\": \"ryucad.measure\"}\n",
+        )
+        .unwrap();
+        std::fs::write(m.join("notes.txt"), b"hi").unwrap();
+        let issues = diagnose(root);
+        let of = |code: &str| -> Vec<String> {
+            issues
+                .iter()
+                .filter(|i| i.code == code)
+                .flat_map(|i| i.files.clone())
+                .collect()
+        };
+        assert!(
+            of("invalid_document").contains(&"measures/cccccccccc.json".to_owned()),
+            "{issues:?}"
+        );
+        assert!(
+            of("unknown_file").contains(&"measures/notes.txt".to_owned()),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
     fn annotations_that_dont_read_are_reported() {
         let (dir, _s) = crate::testing::fresh();
         let root = dir.path();
@@ -2857,6 +2930,40 @@ pub(crate) mod tests {
             ["annotations/cccccccccc.json", "annotations/dddddddddd.json"]
         );
         assert_eq!(of("unknown_file"), ["annotations/notes.txt"]);
+    }
+
+    /// 35.F: doctor reads format 3 as it reads 1 and 2; a format-3 file
+    /// without its type, or a mark without what would confirm it, is
+    /// `invalid_document`.
+    #[test]
+    fn marks_that_dont_read_are_reported() {
+        let (dir, _s) = crate::testing::fresh();
+        let root = dir.path();
+        let a = root.join("annotations");
+        std::fs::create_dir_all(&a).unwrap();
+        let mut good = crate::annotation::tests::comment("aaaaaaaaaa", vec![]);
+        good.assumption = Some(crate::doc::annotation::Assumption {
+            confirm: "the drawing".into(),
+            trail: vec![],
+        });
+        crate::doc::project::write_json(&a.join("aaaaaaaaaa.json"), &good.to_json()).unwrap();
+        for (id, key) in [("bbbbbbbbbb", "type"), ("cccccccccc", "confirm")] {
+            let mut v = good.to_json();
+            v["id"] = json!(id);
+            v.as_object_mut().unwrap().remove(key);
+            crate::doc::project::write_json(&a.join(format!("{id}.json")), &v).unwrap();
+        }
+        let issues = diagnose(root);
+        let bad: Vec<(Vec<String>, String)> = issues
+            .iter()
+            .filter(|i| i.code == "invalid_document")
+            .map(|i| (i.files.clone(), i.message.clone()))
+            .collect();
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert_eq!(bad[0].0, ["annotations/bbbbbbbbbb.json"]);
+        assert!(bad[0].1.contains("type \"assumption\""), "{bad:?}");
+        assert_eq!(bad[1].0, ["annotations/cccccccccc.json"]);
+        assert!(bad[1].1.contains("what would confirm the mark"), "{bad:?}");
     }
 
     #[test]

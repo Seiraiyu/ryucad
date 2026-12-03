@@ -1579,6 +1579,12 @@ fn every_protocol_method_has_a_command() {
         ("assembly.sweep", &["assembly", "sweep"]),
         ("interference", &["interference"]),
         ("measure", &["measure"]),
+        ("measure.hide", &["measure", "hide"]),
+        ("measure.save", &["measures", "save"]),
+        ("measure.list", &["measures", "list"]),
+        ("measure.get", &["measures", "get"]),
+        ("measure.edit", &["measures", "edit"]),
+        ("measure.delete", &["measures", "delete"]),
         ("hole.derive", &["hole", "derive"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
@@ -10887,4 +10893,294 @@ fn errors_lists_every_code_and_its_keys() {
     );
     let e = p.fails(&["errors", "nope"], "invalid_param", 1);
     assert_eq!(e["details"]["param"], "code");
+}
+
+/// 35.D: picks, modes and options from the CLI; a spec run again; shown
+/// and hidden in a session.
+#[test]
+fn measure_modes_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let r = p.ok(&["measure", "@0,0,0", "@3,4,12"]);
+    assert_eq!(
+        (r["rule"].as_str(), &r["distance"]["value"]),
+        (Some("points"), &Value::from("13 mm"))
+    );
+    assert_eq!(r["components"]["dz"]["value"], "12 mm");
+    let r = p.ok(&[
+        "measure",
+        "@0,0,0",
+        "@3,4,12",
+        "--mode",
+        "projected",
+        "--onto",
+        "z",
+        "--in-plane",
+    ]);
+    assert_eq!(r["distance"]["value"], "5 mm");
+    let r = p.ok(&[
+        "measure",
+        "p/b",
+        "@20,0,0",
+        "--mode",
+        "max",
+        "--precision",
+        "2",
+    ]);
+    let spec = r["spec"].clone();
+    let file = p.direct.join("spec.json");
+    fs::write(&file, spec.to_string()).unwrap();
+    let again = p.ok(&["measure", "--spec", file.to_str().unwrap()]);
+    assert_eq!(again["distance"], r["distance"]);
+    p.fails(
+        &["measure", "@0,0,0", "@1,1,1", "--mode", "widest"],
+        "usage",
+        2,
+    );
+    p.fails(&["measure", "p/b", "--mode", "along"], "invalid_param", 1);
+    // Shown, then hidden: a session's.
+    let (code, v) = p.run_in(&p.daemon, "", &["measure", "@0,0,0", "@3,4,12", "--show"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(&p.daemon, "", &["measure", "hide"]);
+    assert_eq!(code, 0, "{v}");
+}
+
+/// 35.E: a measurement saved from the CLI, listed, edited and deleted.
+#[test]
+fn saved_measurements_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let r = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Gap", "--min", "5", "--max", "15",
+    ]);
+    assert_eq!(r["measure"]["status"], "pass", "{r}");
+    let id = r["measure"]["id"].as_str().unwrap().to_owned();
+    let l = p.ok(&["measures", "list"]);
+    assert_eq!(l["measures"][0]["name"], "Gap");
+    let r = p.ok(&["measures", "edit", &id, "--max", "8"]);
+    assert_eq!(r["measure"]["status"], "fail");
+    // A limit given alone keeps the other: still at least 5.
+    let r = p.ok(&["measures", "edit", &id, "--no-max"]);
+    assert_eq!(r["measure"]["range"], json!({"min": "5"}));
+    let r = p.ok(&["measures", "edit", &id, "--max", "15"]);
+    assert_eq!(r["measure"]["range"], json!({"min": "5", "max": "15"}));
+    let r = p.ok(&["measures", "edit", &id, "--no-range"]);
+    assert_eq!(r["measure"]["status"], "measured");
+    p.ok(&["measures", "get", &id]);
+    p.ok(&["measures", "delete", &id]);
+    p.fails(&["measures", "get", &id], "measure_not_found", 1);
+    p.fails(
+        &["measures", "save", "--name", "Nothing"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// 35.F: uncertainty marks from the CLI, in process and through the
+/// daemon: made with a write and on their own, listed by kind, claimed,
+/// confirmed by a saved measurement that passes and never by one that
+/// fails, rejected; --assume refused where it can't mark.
+#[test]
+fn marks_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let e = p.ok(&[
+        "feature",
+        "edit",
+        "p",
+        "b",
+        "--param",
+        "z=12",
+        "--assume",
+        "12 mm is a guess",
+        "--confirm",
+        "the lid's drawing",
+        "--assume-field",
+        "/params/z",
+    ]);
+    let first = e["assumed"][0].as_str().unwrap().to_owned();
+    p.ok(&["param", "set", "p", "wall=2"]);
+    let m = p.ok(&[
+        "assume",
+        "param:p/wall",
+        "feature:p/b#/params/x",
+        "--comment",
+        "2 mm walls",
+        "--confirm",
+        "a molder's rule",
+    ]);
+    let second = m["annotation"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        m["annotation"]["pins"],
+        json!([{"param": "wall", "part": "p"}, {"feature": "p/b", "field": "/params/x"}])
+    );
+    let marks = p.ok(&["annotations", "list", "--kind", "assumption", "--open"]);
+    assert_eq!(marks["annotations"].as_array().unwrap().len(), 2);
+    let notes = p.ok(&["annotations", "list", "--kind", "note"]);
+    assert!(notes["annotations"].as_array().unwrap().is_empty());
+    p.ok(&["annotations", "claim", &first]);
+    // The box's side is 10 mm from (20,0,0): Gap passes 5 to 15, Tight
+    // fails at most 8.
+    let gap = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Gap", "--min", "5", "--max", "15",
+    ])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tight = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Tight", "--max", "8",
+    ])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let e = p.fails(
+        &[
+            "annotations",
+            "resolve",
+            &first,
+            "--verdict",
+            "confirmed",
+            "--evidence",
+            &format!("measure:{tight}"),
+        ],
+        "measure_check_failed",
+        1,
+    );
+    assert_eq!(e["details"]["status"], "fail");
+    let r = p.ok(&[
+        "annotations",
+        "resolve",
+        &first,
+        "--verdict",
+        "confirmed",
+        "--evidence",
+        &format!("measure:{gap}"),
+    ]);
+    assert_eq!(
+        r["annotation"]["resolution"]["evidence"],
+        json!({"measure": gap})
+    );
+    let r = p.ok(&[
+        "annotations",
+        "reject",
+        &second,
+        "--reason",
+        "the walls are 3 mm",
+    ]);
+    assert_eq!(r["annotation"]["status"], "rejected");
+    p.fails(
+        &["part", "create", "q", "--assume", "x", "--confirm", "y"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "feature", "edit", "p", "b", "--param", "z=13", "--assume", "x",
+        ],
+        "usage",
+        2,
+    );
+    p.fails(&["assume", "feature:p/b", "--comment", "x"], "usage", 2);
+    p.fails(&["version", "--assume", "x", "--confirm", "y"], "usage", 2);
+}
+
+/// 35.E: a saved measurement added to a drawing as a dimension.
+#[test]
+fn a_saved_measurement_becomes_a_drawing_dimension() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=40", "--param", "y=20", "--param",
+        "z=10",
+    ]);
+    // A drawing with a front view, in both projects.
+    let file = json!({"format": 1, "kind": "ryucad.drawing", "name": "Block",
+        "sheets": {"s1": {"name": "Sheet 1", "size": "ansi_b"}},
+        "views": {"v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"}}});
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("parts/p/drawings");
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("d.json"), ryucad::doc::canonical::to_string(&file)).unwrap();
+    }
+    let body = p.ok(&["inspect", "p"])["bodies"][0].clone();
+    let xs: Vec<String> = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .filter(|f| {
+            let v = p.ok(&["measure", f]);
+            v["shape"]["normal"][0]
+                .as_f64()
+                .is_some_and(|x| x.abs() > 0.5)
+        })
+        .collect();
+    let id = p.ok(&["measures", "save", &xs[0], &xs[1]])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "drawing",
+        "dim",
+        "add",
+        "p",
+        "d",
+        "--view",
+        "v1",
+        "--measure",
+        &id,
+    ]);
+    let drawn = fs::read_to_string(p.direct.join("parts/p/drawings/d.json")).unwrap();
+    assert!(drawn.contains("\"linear\""), "{drawn}");
+    assert!(!drawn.contains("measure"), "a copy, not a link: {drawn}");
+    p.fails(
+        &[
+            "drawing",
+            "dim",
+            "add",
+            "p",
+            "d",
+            "--view",
+            "v1",
+            "--measure",
+            "zzzzzzzzzz",
+        ],
+        "measure_not_found",
+        1,
+    );
+}
+
+/// 35.F: `ryucad assume --help` and `ryucad annotations --help` give the
+/// etiquette, marks' paragraph and all.
+#[test]
+fn assume_help_gives_the_etiquette() {
+    for args in [["assume", "--help"], ["annotations", "--help"]] {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains("Uncertainty marks say what you have not confirmed"),
+            "{text}"
+        );
+    }
 }

@@ -309,6 +309,23 @@ pub fn edit(
     let p = session.project().part(&pid)?;
     crate::part::check_revision(p, expected)?;
     let (did, file) = file_of(session, &pid, drawing)?;
+    // A saved measurement's dimension (35.E): expanded here into an
+    // ordinary dimension, its other keys (offset, at, text) kept over it.
+    let mut expanded = ops.clone();
+    for op in expanded.as_array_mut().into_iter().flatten() {
+        let Some(mid) = op["value"]["measure"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let view = op["value"]["view"].as_str().unwrap_or_default().to_owned();
+        let mut dim = crate::measures::dimension(session, &pid, &did, &view, &mid)?;
+        for (k, x) in op["value"].as_object().cloned().unwrap_or_default() {
+            if k != "measure" {
+                dim[k] = x;
+            }
+        }
+        op["value"] = dim;
+    }
+    let ops = &expanded;
     let mut v = file.to_json();
     let ops = ops.as_array().ok_or_else(|| {
         Error::new(Code::InvalidParam, "ops is a list of operations").with("param", "ops")

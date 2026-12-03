@@ -22,7 +22,7 @@ pub const SPEC: Spec = Spec {
 
 /// Every tile, by id, with its tab title: the order View > Panels lists
 /// them in.
-pub const TILES: [(&str, &str); 20] = [
+pub const TILES: [(&str, &str); 22] = [
     ("viewport", "Viewport"),
     ("tree", "Tree"),
     ("properties", "Properties"),
@@ -43,6 +43,8 @@ pub const TILES: [(&str, &str); 20] = [
     ("equations", "Equations"),
     ("annotations", "Annotations"),
     ("drawings", "Drawings"),
+    ("measures", "Measures"),
+    ("assumptions", "Assumptions"),
 ];
 
 /// A tile's title.
@@ -149,6 +151,8 @@ mod tests {
                 "equations",
                 "annotations",
                 "drawings",
+                "measures",
+                "assumptions",
             ]
             .contains(&id);
             assert_eq!(d.tiles().contains(&id), !on_demand, "{id}");
@@ -203,5 +207,27 @@ mod tests {
             read(&v).root,
             Node::Tabs(vec![tile("viewport"), tile("tree")], 1)
         );
+    }
+
+    #[test]
+    fn the_measures_tile_opens_at_the_bottom_on_demand() {
+        assert!(
+            TILES
+                .iter()
+                .any(|(id, title)| *id == "measures" && *title == "Measures")
+        );
+        assert_eq!(home("measures"), Home::Bottom);
+        assert!(!default().tiles().contains(&"measures"));
+    }
+
+    #[test]
+    fn the_assumptions_tile_opens_at_the_bottom_on_demand() {
+        assert!(
+            TILES
+                .iter()
+                .any(|(id, title)| *id == "assumptions" && *title == "Assumptions")
+        );
+        assert_eq!(home("assumptions"), Home::Bottom);
+        assert!(!default().tiles().contains(&"assumptions"));
     }
 }

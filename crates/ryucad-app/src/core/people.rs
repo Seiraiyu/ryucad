@@ -33,6 +33,8 @@ pub struct CadView {
     pub following: Option<String>,
     /// What their orbits turn about, if they chose (#1275).
     pub orbit_about: Option<ryucad::live::OrbitAbout>,
+    /// The measurement they show, as its spec (35.D, design 1087).
+    pub measure: Option<Value>,
 }
 
 impl ryu_app::people::View for CadView {
@@ -48,6 +50,7 @@ impl ryu_app::people::View for CadView {
             motion: crate::core::motion::Shown::from_json(&v["motion"]),
             following: v["following"].as_str().map(str::to_owned),
             orbit_about: serde_json::from_value(v["orbit_about"].clone()).unwrap_or(None),
+            measure: Some(v["measure"].clone()).filter(|m| !m.is_null()),
         }
     }
     fn followable(&self) -> bool {
@@ -134,5 +137,20 @@ mod tests {
         people.changed(&json!({"participant": {"id": "p-00000002"}, "left": true}));
         assert!(people.get("p-00000002").is_none());
         assert_eq!(people.generation, 3);
+    }
+
+    #[test]
+    fn a_person_shows_a_measurement() {
+        let spec = json!({"picks": ["p/b/1", "p/b/2"], "mode": "max"});
+        let p = Person::from_json(
+            &json!({"id": "p-1", "kind": "agent", "name": "agent", "measure": spec}),
+        )
+        .unwrap();
+        assert_eq!(p.measure, Some(spec));
+        let q = Person::from_json(
+            &json!({"id": "p-2", "kind": "agent", "name": "agent", "measure": null}),
+        )
+        .unwrap();
+        assert_eq!(q.measure, None);
     }
 }
