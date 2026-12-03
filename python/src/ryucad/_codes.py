@@ -380,6 +380,7 @@ class Code(str, Enum):
     BOARD_OUTLINE_INVALID = "board_outline_invalid"
     BOARD_OUT_OF_RANGE = "board_out_of_range"
     BOARD_REF_AMBIGUOUS = "board_ref_ambiguous"
+    BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
     BOARD_NET_NOT_FOUND = "board_net_not_found"
@@ -867,6 +868,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_OUTLINE_INVALID: 1,
     Code.BOARD_OUT_OF_RANGE: 1,
     Code.BOARD_REF_AMBIGUOUS: 1,
+    Code.BOARD_REFERENCE_NOT_FOUND: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
     Code.BOARD_NET_NOT_FOUND: 1,

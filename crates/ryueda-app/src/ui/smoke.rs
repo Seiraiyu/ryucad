@@ -32,6 +32,13 @@ pub fn headless() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     Some((adapter, device, queue))
 }
 
+/// Lavapipe segfaults with draws in parallel (#230): one at a time. The
+/// unit tests' and the window tests' lock (`tests/common` re-exports it).
+pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn run(dir: &Path) -> Result<Value> {
     run_with(dir, &find_ryueda()?)
 }
@@ -68,8 +75,8 @@ pub fn run_with(dir: &Path, daemon: &Daemon) -> Result<Value> {
     // Two frames: the second has the tiles' sizes and the canvas's fit.
     // Both frames' textures are applied (the first's hold the fonts): a
     // delta dropped unapplied is a debug assertion in egui.
-    let mut first = ctx.run_ui(input.clone(), |ui| app.frame(ui));
-    let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+    let mut first = ctx.run_ui(input.clone(), |ui| app.frame(ui, None));
+    let mut out = ctx.run_ui(input, |ui| app.frame(ui, None));
     first
         .textures_delta
         .append(std::mem::take(&mut out.textures_delta));

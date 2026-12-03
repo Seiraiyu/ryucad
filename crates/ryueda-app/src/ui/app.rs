@@ -129,7 +129,8 @@ impl App {
             "view.compare_head" => w.set_compare(Some("HEAD".into())),
             "view.compare_with" => self.compare_with = Some(String::new()),
             "view.compare_stop" => w.set_compare(None),
-            "view.blink" => w.flip(),
+            "view.blink" => w.flip_key(),
+            "view.flip_board" => w.flip_board(),
             _ => {}
         }
     }
@@ -435,8 +436,18 @@ impl App {
         self.merging = Some(merging);
     }
 
-    /// One frame: what eframe's `ui` and the tests' harness call.
-    pub fn frame(&mut self, ui: &mut egui::Ui) {
+    /// The Board tile opens when a board was opened (the navigator, a
+    /// show), as `follow_merge` opens Conflicts.
+    fn follow_board(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_board()) {
+            shell::open(&SPEC, &mut self.tree, "board");
+        }
+    }
+
+    /// One frame: what eframe's `ui` and the tests' harness call. `gpu`
+    /// is the window's wgpu state, which the Board tile draws with
+    /// (`None` with none: `--smoke`).
+    pub fn frame(&mut self, ui: &mut egui::Ui, gpu: Option<&eframe::egui_wgpu::RenderState>) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         let dark = ctx.global_style().visuals.dark_mode;
@@ -444,7 +455,13 @@ impl App {
         let focused = ctx.input(|i| i.focused);
         let regained = focused && !self.focused;
         self.focused = focused;
+        // The Board tile is the centre's active tab when it shows and the
+        // Sheet doesn't: the view sent is then the board's.
+        let active = self.tree.active_tiles();
+        let shows = |id| shell::find(&self.tree, id).is_some_and(|t| active.contains(&t));
+        let board_active = shows("board") && !shows("canvas");
         if let Some(w) = self.opened_mut() {
+            w.board_active(board_active);
             if regained {
                 w.focused();
             }
@@ -455,6 +472,7 @@ impl App {
             }
         }
         self.follow_merge();
+        self.follow_board();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -482,6 +500,7 @@ impl App {
                     local: &mut self.local,
                     now,
                     copy: &mut copy,
+                    gpu,
                 };
                 self.tree.ui(&mut b, ui);
                 if let Some(r) = copy {
@@ -503,8 +522,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.frame(ui);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let gpu = frame.wgpu_render_state().cloned();
+        self.frame(ui, gpu.as_ref());
     }
 
     fn on_exit(&mut self) {

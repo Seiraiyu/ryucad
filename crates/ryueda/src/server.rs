@@ -253,7 +253,10 @@ pub fn answer(
             // What a change from outside took away leaves every
             // selection, highlight and status before the request reads
             // them (plan 3.B).
-            l.prune(|r| crate::refs::resolve(session.project(), r).is_ok());
+            {
+                let mut kept = Kept::default();
+                l.prune(|r| kept.names(session, r));
+            }
         }
         if let Some(me) = me {
             l.touch(me);
@@ -343,7 +346,10 @@ pub fn answer(
         // References a write took away drop out of every selection,
         // highlight and status (plan 3.B).
         if writes {
-            l.prune(|r| crate::refs::resolve(session.project(), r).is_ok());
+            {
+                let mut kept = Kept::default();
+                l.prune(|r| kept.names(session, r));
+            }
         }
         let _s = crate::profile::stage("publish");
         l.announce(&before);
@@ -393,6 +399,28 @@ fn working(
             size,
             &format,
         ),
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::reply(
+                session,
+                &id,
+                &crate::board::scene::Ask {
+                    layers,
+                    have,
+                    since,
+                    planes,
+                },
+            )
+        }
         Request::BoardRender {
             board,
             layers,
@@ -403,16 +431,19 @@ fn working(
             format,
             ratsnest,
             findings,
+            ..
         } => crate::board::cmd::render(
             session,
             &board,
-            &layers,
-            side.as_deref(),
-            net.as_deref(),
-            window.as_ref(),
-            size,
-            &format,
-            crate::board::cmd::Marks { ratsnest, findings },
+            &crate::board::cmd::RenderAsk {
+                layers: &layers,
+                side: side.as_deref(),
+                net: net.as_deref(),
+                window: window.as_ref(),
+                size,
+                format: &format,
+                marks: crate::board::cmd::Marks { ratsnest, findings },
+            },
         ),
         Request::Render {
             design,
@@ -671,8 +702,83 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         Request::NetShow { net, .. } => partcmd::net_show(p, &net).map(Answer::json),
         Request::BoardList { .. } => Ok(Answer::json(crate::board::cmd::list(p))),
         Request::BoardShow {
-            board, pads, pours, ..
-        } => crate::board::cmd::show(p, &board, pads, pours).map(Answer::json),
+            board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            ..
+        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias).map(Answer::json),
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            ..
+        } => {
+            let ask = crate::board::scene::Ask {
+                layers,
+                have,
+                since,
+                planes,
+            };
+            crate::board::scene::check(&ask)?;
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            let owners = std::sync::Arc::new(crate::board::scene::owners(
+                &c.shapes,
+                &mut Default::default(),
+            ));
+            Ok(crate::board::scene::assemble(
+                &b.id,
+                &c,
+                &owners,
+                &ask,
+                b.revision.clone(),
+                session.board_scene_tokens(&b.id),
+            ))
+        }
+        Request::BoardDrc {
+            board,
+            codes,
+            brief,
+            ..
+        } => {
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            crate::board::cmd::drc_of(b, &c, &codes, brief).map(Answer::json)
+        }
+        Request::BoardRender {
+            board,
+            layers,
+            side,
+            net,
+            window,
+            size,
+            format,
+            ratsnest,
+            findings,
+            ..
+        } => {
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            crate::board::cmd::render_of(
+                p,
+                b,
+                &c.shapes,
+                Some(&c),
+                &crate::board::cmd::RenderAsk {
+                    layers: &layers,
+                    side: side.as_deref(),
+                    net: net.as_deref(),
+                    window: window.as_ref(),
+                    size,
+                    format: &format,
+                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                },
+            )
+        }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(p, &libcomp).map(Answer::json),
         Request::LibCheck {
@@ -1900,8 +2006,13 @@ fn dispatch(
         }
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
-            board, pads, pours, ..
-        } => crate::board::cmd::show(session.project(), &board, pads, pours),
+            board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            ..
+        } => crate::board::cmd::show(session.project(), &board, pads, pours, tracks, vias),
         Request::BlockCreate {
             name,
             id,
@@ -2250,6 +2361,7 @@ fn dispatch(
         ),
         Request::Render { .. }
         | Request::BoardRender { .. }
+        | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
         | Request::Output { .. }
         | Request::Scene { .. }
@@ -2345,9 +2457,11 @@ fn dispatch(
         Request::SelectionSet { refs, mode } => {
             let live = live.ok_or_else(|| live::no_live_session("selection.set"))?;
             // What is taken out may be gone already.
-            if mode != SelectMode::Remove {
-                crate::refs::resolve_all(session.project(), &refs)?;
-            }
+            let refs = if mode == SelectMode::Remove {
+                refs
+            } else {
+                selectable(session, &refs)?
+            };
             let id = live.caller(me);
             let selection = live.select(&id, refs, mode)?.to_vec();
             Ok(json!({"participant": id, "selection": selection}))
@@ -2385,8 +2499,34 @@ fn dispatch(
             sheet,
             layer,
             camera,
+            board,
         } => {
             let live = live.ok_or_else(|| live::no_live_session("view.set"))?;
+            if let Some(b) = board {
+                if design.is_some()
+                    || block.is_some()
+                    || sheet.is_some()
+                    || layer.is_some()
+                    || camera.is_some()
+                {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        "a board is shown with its own camera: give board alone, or the sheet's params",
+                    )
+                    .with("param", "board"));
+                }
+                b.check()?;
+                let found = crate::board::cmd::find(session.project(), &b.id)?;
+                let shown = crate::view::BoardView {
+                    id: found.id.to_string(),
+                    ..b
+                };
+                let id = live.caller(me);
+                let v = &mut live.get_mut(&id)?.view;
+                v.board = Some(shown);
+                v.shown_by = Some(id.clone());
+                return Ok(json!({"participant": id, "view": crate::view::to_json(v)}));
+            }
             if let Some(c) = &camera {
                 c.check()?;
             }
@@ -2421,6 +2561,7 @@ fn dispatch(
             v.sheet = Some(shown.sheet);
             v.layer = shown.layer;
             v.camera = camera;
+            v.board = None;
             v.shown_by = Some(id.clone());
             Ok(json!({"participant": id, "view": crate::view::to_json(v)}))
         }
@@ -2429,13 +2570,16 @@ fn dispatch(
             participant,
         } => {
             let live = live.ok_or_else(|| live::no_live_session("view.show"))?;
-            let p = session.project();
-            let r = crate::refs::resolve(p, &reference)?;
             let by = live.caller(me);
             let who: Vec<String> = match &participant {
                 Some(id) => vec![live.get(id)?.id.clone()],
                 None => live.humans().map(|h| h.id.clone()).collect(),
             };
+            if let Some((board, reference)) = board_reference(session.project(), &reference)? {
+                return show_on_board(session, live, &board, &reference, &who, &by);
+            }
+            let p = session.project();
+            let r = crate::refs::resolve(p, &reference)?;
             // Where it is for no one in particular: the answer's, and a
             // refusal before anyone's view moves if it is drawn nowhere.
             let at = crate::scene::locate(p, &r, &reference, &crate::view::View::default())?;
@@ -2476,6 +2620,7 @@ fn dispatch(
                 v.sheet = Some(f.shown.sheet);
                 v.layer = f.shown.layer;
                 v.camera = Some(f.camera);
+                v.board = None;
                 v.shown_by = Some(by.clone());
             }
             Ok(json!({
@@ -2499,6 +2644,119 @@ fn dispatch(
             "only a running daemon answers daemon requests",
         )),
     }
+}
+
+/// `reference` as a board reference (`<board>:U1/1`, the board by ID or
+/// by name), with the board's ID before the colon; `None` when what is
+/// before the colon names no board (a sheet's reference). Design and
+/// board IDs share the project's ID space, so a prefix is at most one.
+fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
+    let Some((prefix, rest)) = reference.split_once(':') else {
+        return Ok(None);
+    };
+    match crate::board::cmd::find(p, prefix) {
+        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
+        Err(e) if e.code == Code::BoardNotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `refs` as a selection holds them: a sheet's reference resolved, a
+/// board's (design 1035) naming something the board draws, by its
+/// board's ID.
+fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        match board_reference(session.project(), r)? {
+            Some((board, r)) => {
+                let owners = session.board_scene_owners(&board)?;
+                if crate::board::scene::locate(&owners, &r).is_none() {
+                    return Err(Error::new(
+                        Code::BoardReferenceNotFound,
+                        format!(
+                            "nothing on the board answers to {r}; `ryueda board scene` lists its owners"
+                        ),
+                    )
+                    .with("board", board.to_string())
+                    .with("reference", r));
+                }
+                out.push(r);
+            }
+            None => {
+                crate::refs::resolve(session.project(), r)?;
+                out.push(r.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Which references a write left naming something, for pruning
+/// selections: a sheet's that resolve, and a board's whose board still
+/// draws it, each board's owners asked once.
+#[derive(Default)]
+struct Kept {
+    owners: BTreeMap<String, Option<Vec<crate::board::scene::Owner>>>,
+}
+
+impl Kept {
+    fn names(&mut self, session: &mut Session, r: &str) -> bool {
+        match board_reference(session.project(), r) {
+            Ok(Some((board, r))) => self
+                .owners
+                .entry(board.to_string())
+                .or_insert_with(|| session.board_scene_owners(&board).ok())
+                .as_deref()
+                .is_some_and(|o| crate::board::scene::locate(o, &r).is_some()),
+            Ok(None) => crate::refs::resolve(session.project(), r).is_ok(),
+            Err(_) => false,
+        }
+    }
+}
+
+/// `view.show` of a board reference: each of `who` shows the board on
+/// the side the reference is on, framing it, and selects it.
+fn show_on_board(
+    session: &mut Session,
+    live: &mut Live<Eda>,
+    board: &Id,
+    reference: &str,
+    who: &[String],
+    by: &str,
+) -> Result<Value> {
+    let owners = session.board_scene_owners(board)?;
+    let Some(at) = crate::board::scene::locate(&owners, reference) else {
+        return Err(Error::new(
+            Code::BoardReferenceNotFound,
+            format!(
+                "nothing on the board answers to {reference}; `ryueda board scene` lists its owners"
+            ),
+        )
+        .with("board", board.to_string())
+        .with("reference", reference));
+    };
+    let [x0, y0, x1, y1] = at.bbox;
+    let camera = crate::view::Camera::framing(ryusch::geom::Rect::new([x0, y0], [x1, y1]));
+    let shown = crate::view::BoardView {
+        id: board.to_string(),
+        side: at.side.to_owned(),
+        layers: Vec::new(),
+        camera: Some(camera),
+    };
+    for id in who {
+        live.select(id, vec![reference.to_owned()], SelectMode::Replace)?;
+        let v = &mut live.get_mut(id)?.view;
+        v.board = Some(shown.clone());
+        v.shown_by = Some(by.to_owned());
+    }
+    Ok(json!({
+        "ref": reference,
+        "shown": who,
+        "board": board.to_string(),
+        "side": at.side,
+        "box": [[x0, y0], [x1, y1]],
+        "camera": camera,
+    }))
 }
 
 /// The name of the participant asking: through the daemon, the attached
@@ -2879,7 +3137,8 @@ pub fn settle(slot: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {
         let external = s.refresh_changes()?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
-            live.prune(|r| crate::refs::resolve(s.project(), r).is_ok());
+            let mut kept = Kept::default();
+            live.prune(|r| kept.names(s, r));
         }
         live.announce(&before);
         publish(live, s);

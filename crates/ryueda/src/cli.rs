@@ -1888,6 +1888,8 @@ enum BoardCmd {
         /// Mark each finding's place.
         #[arg(long)]
         findings: bool,
+        #[command(flatten)]
+        rev: Rev,
     },
     /// Remove a part's placement.
     Unplace {
@@ -1904,13 +1906,43 @@ enum BoardCmd {
         rev: Rev,
     },
     /// A board: its file, each occurrence's placement, with --pads every
-    /// pad, with --pours every pour as filled.
+    /// pad, with --pours every pour as filled, with --tracks every track
+    /// and with --vias every via.
     Show {
         board: String,
         #[arg(long)]
         pads: bool,
         #[arg(long)]
         pours: bool,
+        #[arg(long)]
+        tracks: bool,
+        #[arg(long)]
+        vias: bool,
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A board's layers as polygons by owner, as ryueda-app draws them,
+    /// with the ratsnest and findings.
+    Scene {
+        board: String,
+        /// Only these layers (`copper.top`, `mask.bottom`); every layer by
+        /// default.
+        #[arg(long = "layer")]
+        layers: Vec<String>,
+        /// Owner hashes already held: those owners come without polygons.
+        #[arg(long = "have")]
+        have: Vec<String>,
+        /// A token an earlier scene gave: only the owners changed since,
+        /// and `removed` (never with --have).
+        #[arg(long)]
+        since: Option<String>,
+        /// json (the default) or binary: the polygons as
+        /// `ryueda.board-planes.1` bytes, written to --out.
+        #[arg(long)]
+        planes: Option<String>,
+        /// Where binary planes go.
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -2120,6 +2152,8 @@ enum BoardCmd {
         /// Only findings of this code; repeat for more.
         #[arg(long = "code")]
         codes: Vec<String>,
+        #[command(flatten)]
+        rev: Rev,
     },
     /// The board's rules: defaults and per net class over its preset's floor.
     #[command(subcommand)]
@@ -3767,6 +3801,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             block: block.clone(),
             sheet: sheet.clone(),
             layer: layer.clone(),
+            board: None,
             camera: match (centre, zoom) {
                 (Some(c), Some(z)) => Some(ryueda::view::Camera {
                     centre_nm: point_nm(c)?,
@@ -4924,7 +4959,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             ratsnest,
             findings,
+            rev,
         }) => Request::BoardRender {
+            rev: rev.rev.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
             board: board.clone(),
@@ -4964,11 +5001,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             pads,
             pours,
+            tracks,
+            vias,
             rev,
         }) => Request::BoardShow {
             board: board.clone(),
             pads: *pads,
             pours: *pours,
+            tracks: *tracks,
+            vias: *vias,
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
@@ -5140,10 +5181,46 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Drc { board, codes }) => Request::BoardDrc { brief: false,
+        Command::Board(BoardCmd::Drc { board, codes, rev }) => Request::BoardDrc {
+            brief: false,
             board: board.clone(),
             codes: codes.clone(),
+            rev: rev.rev.clone(),
         },
+        Command::Board(BoardCmd::Scene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            out,
+            rev,
+        }) => {
+            let planes = match planes.as_deref() {
+                None | Some("json") => ryueda::board::scene::Planes::Json,
+                Some("binary") => ryueda::board::scene::Planes::Binary,
+                Some(p) => {
+                    return Err(Error::new(
+                        Code::Usage,
+                        format!("{p:?} isn't a form of planes: json or binary"),
+                    ));
+                }
+            };
+            if (planes == ryueda::board::scene::Planes::Binary) != out.is_some() {
+                return Err(Error::new(
+                    Code::Usage,
+                    "--planes binary writes its bytes to --out, and --out needs --planes binary",
+                ));
+            }
+            Request::BoardScene {
+                board: board.clone(),
+                layers: layers.clone(),
+                have: have.clone(),
+                since: since.clone(),
+                planes,
+                rev: rev.rev.clone(),
+            }
+        }
         Command::Board(BoardCmd::Ratsnest {
             board,
             net,
@@ -5761,6 +5838,7 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     };
     let (Command::Render { out, .. }
     | Command::Board(BoardCmd::Render { out, .. })
+    | Command::Board(BoardCmd::Scene { out: Some(out), .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Output { out, .. }
     | Command::Place {

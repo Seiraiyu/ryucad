@@ -343,7 +343,13 @@ fuzz_target!(|data: &[u8]| {
                             }
                         })
                     });
-                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal))
+                    // The board's scene: every owner and its hash, the
+                    // same on one thread and eight (14.A).
+                    let scene = ryueda::board::scene::owners(&c.shapes, &mut Default::default())
+                        .into_iter()
+                        .map(|o| format!("{} {}\n", o.reference, o.hash))
+                        .collect::<String>();
+                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal, scene))
                 }
                 Err(e) => Err(e.code),
             })

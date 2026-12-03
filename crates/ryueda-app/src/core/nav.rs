@@ -61,6 +61,9 @@ pub struct Navigator {
     /// of each block; a plain scene of a block clears them.
     counts: BTreeMap<String, BTreeMap<String, crate::core::scene::Counts>>,
     removed: BTreeMap<String, Vec<(String, String)>>,
+    /// `board.list`'s boards: ID, name (the ID when it has none) and
+    /// design, in the answer's order.
+    pub boards: Vec<(String, String, String)>,
     /// Why a design's netlist was refused (a file mid-merge, #1103), until
     /// one is answered.
     refused: BTreeMap<String, String>,
@@ -94,6 +97,28 @@ impl Navigator {
                     .or_insert_with(|| r.to_owned());
             }
         }
+    }
+
+    /// `board.list`: every board, each under its design.
+    pub fn boards(&mut self, v: &Value) {
+        self.boards = v["boards"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|b| {
+                let id = s(&b["id"]);
+                let name = b["name"].as_str().map_or_else(|| id.clone(), str::to_owned);
+                (id, name, s(&b["design"]))
+            })
+            .collect();
+    }
+
+    /// The boards of `design`: ID and name.
+    pub fn boards_of<'a>(&'a self, design: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.boards
+            .iter()
+            .filter(move |(_, _, d)| d == design)
+            .map(|(id, name, _)| (id.as_str(), name.as_str()))
     }
 
     /// `netlist` of `design` refused: why, for Components to say.
