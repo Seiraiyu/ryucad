@@ -863,6 +863,31 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A board as the window draws it (design 1035): each owner's
+    /// polygons by layer, the ratsnest and findings. Owners whose hash is
+    /// in `have` are sent without their polygons.
+    #[serde(rename = "board.scene")]
+    BoardScene {
+        board: String,
+        /// Only these layers; every layer by default.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        /// Owner hashes the caller already holds.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        have: Vec<String>,
+        /// A token an earlier answer gave: only the owners changed since
+        /// are sent, those gone in `removed` (never with `have`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        /// `json` (the default) or `binary`: the polygons as
+        /// `ryueda.board-planes.1` bytes after the answer.
+        #[serde(default, skip_serializing_if = "crate::board::scene::Planes::is_json")]
+        planes: crate::board::scene::Planes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     #[serde(rename = "board.list")]
     BoardList {
@@ -876,6 +901,10 @@ pub enum Request {
         pads: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pours: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tracks: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vias: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -1126,6 +1155,8 @@ pub enum Request {
         /// Only findings of these codes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         codes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     #[serde(rename = "board.rules.show")]
     BoardRulesShow { board: String },
@@ -2174,7 +2205,9 @@ pub enum Request {
     },
     /// The caller's window's view as it navigates: a block (a design's
     /// root unless named), its sheet (the first unless named), the layer
-    /// and the camera. Needs the daemon.
+    /// and the camera; or, with `board`, the board shown (its sheet kept).
+    /// Sheet params without `board` stop showing a board. Needs the
+    /// daemon.
     #[serde(rename = "view.set")]
     ViewSet {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2187,10 +2220,15 @@ pub enum Request {
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<crate::view::Camera>,
+        /// The board shown, by ID or name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<crate::view::BoardView>,
     },
     /// Shows a reference to `participant`, else to every person attached:
     /// their views move to its sheet and frame it, and their selection
-    /// becomes it. Needs the daemon.
+    /// becomes it. A board reference (`<board>:U1/1`, the board by ID or
+    /// name) moves them to the board instead, framing what it names.
+    /// Needs the daemon.
     #[serde(rename = "view.show")]
     ViewShow {
         #[serde(rename = "ref")]
@@ -2268,6 +2306,9 @@ impl Request {
             | Request::NetShow { rev, .. }
             | Request::BoardList { rev }
             | Request::BoardShow { rev, .. }
+            | Request::BoardScene { rev, .. }
+            | Request::BoardDrc { rev, .. }
+            | Request::BoardRender { rev, .. }
             | Request::SymbolShow { rev, .. }
             | Request::LibcompShow { rev, .. }
             | Request::LibCheck { rev, .. }
@@ -2579,6 +2620,8 @@ mod tests {
                 board: "main".into(),
                 pads: true,
                 pours: true,
+                tracks: true,
+                vias: true,
                 rev: None,
             },
             Request::BoardTrackAdd {

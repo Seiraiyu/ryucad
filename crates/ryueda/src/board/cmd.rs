@@ -304,6 +304,20 @@ pub(crate) fn counts(f: &[super::drc::Finding]) -> Value {
 /// with `check_failed`, the answer in its details, when one is an error.
 pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
+    let c = session.board_check(&id)?;
+    drc_of(&session.project().boards[&id], &c, codes, session.brief)
+}
+
+/// `board drc`'s answer for `b` (in the working files or a revision's
+/// project), from its check `c`; counts and the first five when `brief`
+/// (ryueda 8.A, #1170).
+pub fn drc_of(
+    b: &BoardFiles,
+    c: &super::drc::BoardCheck,
+    codes: &[String],
+    brief: bool,
+) -> Result<Value> {
+    let id = &b.id;
     let wanted: Vec<Code> = codes
         .iter()
         .map(|c| {
@@ -313,7 +327,6 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
             })
         })
         .collect::<Result<_>>()?;
-    let c = session.board_check(&id)?;
     let findings: Vec<&super::drc::Finding> = c
         .findings
         .iter()
@@ -323,7 +336,7 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
     let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     let mut v = json!({
         "board": format!("board/{id}"),
-        "revision": session.project().boards[&id].revision,
+        "revision": b.revision,
         "rules": c.preset.rules_json(),
         "findings": owned,
         "counts": counts(&owned),
@@ -342,15 +355,15 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
     }
     // ryueda 7.A's rules, shown for boards with a stackup of their own:
     // added to `rules` they would move every stage 5 answer.
-    if board_of(&session.project().boards[&id]).is_ok_and(|f| f.stackup.is_some()) {
+    if board_of(b).is_ok_and(|f| f.stackup.is_some()) {
         v["layer_rules"] = c.preset.layer_rules_json();
     }
     // ryueda 7.B: the board's own rules, resolved, when it has them.
-    if session.project().boards[&id].rules.is_some() {
+    if b.rules.is_some() {
         v["board_rules"] = c.rules.to_json();
     }
     // ryueda 8.A (#1170): counts and the first five, when asked.
-    if session.brief {
+    if brief {
         let counts = v["counts"].clone();
         let incomplete = v["incomplete"].clone();
         v = super::drc::brief(&v);
@@ -422,23 +435,19 @@ pub fn ratsnest(
         }
         None => None,
     };
-    let mut out = Vec::new();
-    for o in &c.conn.report.opens {
-        if net.as_ref().is_some_and(|n| *n != o.net) {
-            continue;
-        }
-        for x in super::connect::connections(&c.conn, o) {
-            let mut v = super::connect::connection_json(&c.conn, &x);
-            if let Some(pre) = &prefix
-                && !(v["a"].as_str().is_some_and(|a| a.starts_with(pre.as_str()))
-                    || v["b"].as_str().is_some_and(|b| b.starts_with(pre.as_str())))
-            {
-                continue;
-            }
-            v["net"] = json!(o.net);
-            out.push(v);
-        }
-    }
+    let out: Vec<Value> = connections(&c)
+        .into_iter()
+        .filter(|v| {
+            net.as_ref()
+                .is_none_or(|n| v["net"].as_str() == Some(n.as_str()))
+        })
+        .filter(|v| {
+            prefix.as_ref().is_none_or(|pre| {
+                v["a"].as_str().is_some_and(|a| a.starts_with(pre.as_str()))
+                    || v["b"].as_str().is_some_and(|b| b.starts_with(pre.as_str()))
+            })
+        })
+        .collect();
     let unplaced = occs
         .iter()
         .filter(|o| o.footprint_ref.is_some() && !b.placements.contains_key(&o.reference))
@@ -449,6 +458,30 @@ pub fn ratsnest(
         "connections": out,
         "unplaced": unplaced,
     }))
+}
+
+/// Every open net's unrouted connections, as `board ratsnest` lists
+/// them, each with its net.
+pub(crate) fn connections(c: &super::drc::BoardCheck) -> Vec<Value> {
+    let mut out = Vec::new();
+    for o in &c.conn.report.opens {
+        for x in super::connect::connections(&c.conn, o) {
+            let mut v = super::connect::connection_json(&c.conn, &x);
+            v["net"] = json!(o.net);
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// `<board>:<label>` of each occurrence the board doesn't place, as its
+/// `board_unplaced` findings name them.
+pub(crate) fn unplaced_refs(c: &super::drc::BoardCheck) -> Vec<String> {
+    c.findings
+        .iter()
+        .filter(|f| f.code == Code::BoardUnplaced)
+        .flat_map(|f| f.refs.iter().cloned())
+        .collect()
 }
 
 /// `board status`: placed and unplaced parts, nets routed and open, and
@@ -860,10 +893,24 @@ pub fn unplace(
 
 /// `board show`: the board's file and, per occurrence of its design with a
 /// footprint, its placement or none; how many are unplaced, and the
-/// placements whose occurrence is gone.
-pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> {
+/// placements whose occurrence is gone. Asked, its pads, pours, tracks
+/// and vias.
+pub fn show(
+    p: &Project,
+    board: &str,
+    pads: bool,
+    pours: bool,
+    tracks: bool,
+    vias: bool,
+) -> Result<Value> {
     let b = find(p, board)?;
     let mut v = answer(p, &b.id);
+    if tracks {
+        v["tracks"] = tracks_json(b);
+    }
+    if vias {
+        v["vias"] = vias_json(b);
+    }
     let Ok(file) = board_of(b) else {
         return Ok(v);
     };
@@ -916,7 +963,7 @@ pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> 
                         v["pads"] = super::shapes::pads_json(&s);
                     }
                     if pours {
-                        v["pours"] = pours_json(&s, &b.id);
+                        v["pours"] = pours_json(&s, b);
                     }
                 }
                 Err(e) => v["shapes_error"] = json!(e),
@@ -926,16 +973,74 @@ pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> 
     Ok(v)
 }
 
-/// `board show --pours`' list: each fill's net, layer, regions, area,
-/// islands removed, thermals and resolved rules. The area is a string:
-/// it can pass 2^53.
-pub fn pours_json(s: &super::shapes::BoardShapes, id: &crate::id::Id) -> Value {
+/// `board show --tracks`' list: each track's reference, net, layer,
+/// width and points; a track file that doesn't read, its error.
+pub fn tracks_json(b: &BoardFiles) -> Value {
+    let id = &b.id;
+    json!(
+        b.tracks
+            .iter()
+            .map(|(t, l)| {
+                let mut v = json!({"id": t, "reference": format!("{id}:track/{t}")});
+                match &l.item {
+                    Ok(x) => {
+                        v["net"] = json!(x.net);
+                        v["layer"] = json!(x.layer.name());
+                        v["width_nm"] = json!(x.width_nm);
+                        v["points"] = json!(x.points.len());
+                    }
+                    Err(e) => v["error"] = json!(e),
+                }
+                v
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// `board show --vias`' list: each via's reference, net, place, span
+/// (its first and last copper layers), drill and diameter; a via file
+/// that doesn't read, its error.
+pub fn vias_json(b: &BoardFiles) -> Value {
+    let id = &b.id;
+    json!(
+        b.vias
+            .iter()
+            .map(|(t, l)| {
+                let mut v = json!({"id": t, "reference": format!("{id}:via/{t}")});
+                match &l.item {
+                    Ok(x) => {
+                        v["net"] = json!(x.net);
+                        v["at"] = json!(x.at);
+                        v["from"] = json!(x.from.unwrap_or(CopperLayer::Top).name());
+                        v["to"] = json!(x.to.unwrap_or(CopperLayer::Bottom).name());
+                        v["drill_nm"] = json!(x.drill_nm);
+                        v["diameter_nm"] = json!(x.diameter_nm);
+                    }
+                    Err(e) => v["error"] = json!(e),
+                }
+                v
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// `board show --pours`' list: each fill's net, layer, priority,
+/// regions, area, islands removed, thermals and resolved rules. The
+/// area is a string: it can pass 2^53.
+pub fn pours_json(s: &super::shapes::BoardShapes, b: &BoardFiles) -> Value {
+    let id = &b.id;
     let names = super::stackup::names(s.n());
+    let priority = |f: &crate::id::Id| {
+        b.pours
+            .get(f)
+            .and_then(|l| l.item.as_ref().ok())
+            .map_or(0, |p| p.priority)
+    };
     json!(s
         .pours
         .iter()
         .map(|f| json!({"id": f.id, "reference": format!("{id}:pour/{}", f.id), "net": f.net,
-            "layer": names[f.layer],
+            "layer": names[f.layer], "priority": priority(&f.id),
             "regions": (0..f.regions.len()).map(|k| format!("{id}:pour/{}#{k}", f.id)).collect::<Vec<_>>(),
             "area_nm2": (f.polygons.area2() / 2).to_string(),
             "islands_removed": f.islands_removed,
@@ -957,7 +1062,7 @@ type Point = ryu_board::geom::Point;
 /// Where a finding is: the centre of the bounds of the shapes its refs
 /// name (pads, tracks, vias, holes, pours, courtyards by owner); none
 /// when it names no shape.
-fn place_of(s: &super::shapes::BoardShapes, refs: &[String]) -> Option<Point> {
+pub(crate) fn place_of(s: &super::shapes::BoardShapes, refs: &[String]) -> Option<Point> {
     let mut b: Option<ryu_board::geom::Rect> = None;
     let mut take = |r: Option<ryu_board::geom::Rect>| {
         if let Some(r) = r {
@@ -1007,25 +1112,54 @@ pub(crate) fn svg_param(format: &str) -> Result<bool> {
     }
 }
 
+/// What `board render` is asked to draw, apart from the board.
+pub struct RenderAsk<'a> {
+    pub layers: &'a [String],
+    pub side: Option<&'a str>,
+    pub net: Option<&'a str>,
+    pub window: Option<&'a [String; 4]>,
+    pub size: Option<u32>,
+    pub format: &'a str,
+    pub marks: Marks,
+}
+
 /// `board render`: the board's shapes (kept by the session) drawn.
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     session: &mut Session,
     board: &str,
-    layers: &[String],
-    side: Option<&str>,
-    net: Option<&str>,
-    window: Option<&[String; 4]>,
-    size: Option<u32>,
-    format: &str,
-    marks: Marks,
+    ask: &RenderAsk,
 ) -> Result<ryu_session::rpc::Answer> {
-    let p = session.project();
+    let id = find(session.project(), board)?.id.clone();
+    let shapes = session.board_shapes(&id)?;
+    let check = if ask.marks.ratsnest || ask.marks.findings {
+        Some(session.board_check(&id)?)
+    } else {
+        None
+    };
+    render_of(
+        session.project(),
+        &session.project().boards[&id],
+        &shapes,
+        check.as_deref(),
+        ask,
+    )
+}
+
+/// `board render`'s picture of `b`, a board of `p` (the working files or
+/// a revision's), from its shapes; `check` is needed only for marks.
+pub fn render_of(
+    p: &Project,
+    b: &BoardFiles,
+    shapes: &super::shapes::BoardShapes,
+    check: Option<&super::drc::BoardCheck>,
+    ask: &RenderAsk,
+) -> Result<ryu_session::rpc::Answer> {
     let unit = p.manifest.default_unit;
-    let id = find(p, board)?.id.clone();
-    let bottom = side_param(side)?;
-    let svg = svg_param(format)?;
-    let window = match window {
+    let id = &b.id;
+    let marks = ask.marks;
+    let bottom = side_param(ask.side)?;
+    let svg = svg_param(ask.format)?;
+    let window = match ask.window {
         None => None,
         Some(w) => {
             let v: Vec<i64> = w
@@ -1045,44 +1179,43 @@ pub fn render(
             ))
         }
     };
-    let shapes = session.board_shapes(&id)?;
-    let (lines, points) = if marks.ratsnest || marks.findings {
-        let c = session.board_check(&id)?;
-        let lines: Vec<(Point, Point)> = if marks.ratsnest {
-            c.conn
-                .report
-                .opens
-                .iter()
-                .flat_map(|o| super::connect::connections(&c.conn, o))
-                .map(|x| (x.distance.a, x.distance.b))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let points: Vec<Point> = if marks.findings {
-            c.findings
-                .iter()
-                .filter_map(|f| place_of(&shapes, &f.refs))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        (lines, points)
-    } else {
-        (Vec::new(), Vec::new())
+    let (lines, points) = match check {
+        Some(c) if marks.ratsnest || marks.findings => {
+            let lines: Vec<(Point, Point)> = if marks.ratsnest {
+                c.conn
+                    .report
+                    .opens
+                    .iter()
+                    .flat_map(|o| super::connect::connections(&c.conn, o))
+                    .map(|x| (x.distance.a, x.distance.b))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let points: Vec<Point> = if marks.findings {
+                c.findings
+                    .iter()
+                    .filter_map(|f| place_of(shapes, &f.refs))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (lines, points)
+        }
+        _ => (Vec::new(), Vec::new()),
     };
     let ask = super::render::Ask {
-        layers,
+        layers: ask.layers,
         bottom,
-        net,
+        net: ask.net,
         window,
-        size: size.unwrap_or(super::render::DEFAULT_SIZE),
+        size: ask.size.unwrap_or(super::render::DEFAULT_SIZE),
         svg,
         ratsnest: &lines,
         findings: &points,
     };
-    let (mut v, mime, bytes) = super::render::render(id.as_str(), &shapes, &ask)?;
+    let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;
     v["notices"] = fault::list(&shapes.notices);
-    v["revision"] = json!(session.project().boards[&id].revision);
+    v["revision"] = json!(b.revision);
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
 }

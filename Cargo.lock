@@ -5145,6 +5145,7 @@ dependencies = [
 name = "ryueda-app"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "eframe",
  "egui_kittest",
  "egui_tiles",

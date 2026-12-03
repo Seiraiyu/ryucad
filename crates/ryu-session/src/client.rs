@@ -232,6 +232,16 @@ impl Connection {
 }
 
 impl Subscription {
+    /// A subscription to nothing, on no connection: what a detached link
+    /// holds (a window's headless tests). Its `send` fails as a lost
+    /// daemon's does.
+    pub fn detached() -> Subscription {
+        Subscription {
+            writer: None,
+            closing: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
     /// Sends a request on the subscribed connection without waiting for
     /// its answer (the reader passes answers by): `request.cancel`, which
     /// the daemon answers without its lock, from an app whose request

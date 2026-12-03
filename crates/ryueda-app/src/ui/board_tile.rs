@@ -1,0 +1,262 @@
+//! The Board tile (design 1035): the board the window shows, drawn by
+//! [`crate::ui::board::Gpu`] into a texture egui shows, as ryucad-app's
+//! viewport (`ui/view.rs`): registered once as a native texture, updated
+//! after. Without a wgpu state (`--smoke`) it says boards need a GPU.
+
+use crate::core::board::{Board, Preset, Side, alt_pick, pick};
+use crate::core::paint::board_marks;
+use crate::core::window::BoardShown;
+use crate::core::window::Window;
+use crate::ui::board::{Frame, Gpu};
+use crate::ui::canvas::REACH;
+use eframe::egui;
+use eframe::egui_wgpu::{RenderState, wgpu};
+use ryu_app::canvas::{Camera, navigate};
+
+/// What the tile keeps between frames: its pass and its texture.
+#[derive(Default)]
+pub struct Kept {
+    gpu: Option<Gpu>,
+    texture: Option<egui::TextureId>,
+}
+
+/// The whole board on a screen of `px` points, y up, in millimetres.
+fn fit(b: &Board, px: [f64; 2]) -> Camera {
+    fit_box(b.bbox, px)
+}
+
+/// A box (nm) on a screen of `px` points, y up, in millimetres.
+fn fit_box(b: [i64; 4], px: [f64; 2]) -> Camera {
+    let mm = |nm: i64| nm as f64 / 1e6;
+    let mut c = Camera::fit([mm(b[2] - b[0]), mm(b[3] - b[1])], px);
+    c.centre = [mm(b[0] + b[2]) / 2.0, mm(b[1] + b[3]) / 2.0];
+    c
+}
+
+/// The strip over the board: the side it is seen from, the presets, and
+/// a menu of every layer with its colour.
+fn strip(ui: &mut egui::Ui, b: &mut BoardShown) {
+    ui.horizontal(|ui| {
+        for (side, title) in [(Side::Top, "Top"), (Side::Bottom, "Bottom")] {
+            if ui
+                .selectable_label(b.side == side, title)
+                .on_hover_text(format!("See the board from the {} (B flips)", side.name()))
+                .clicked()
+            {
+                b.side = side;
+            }
+        }
+        ui.separator();
+        for p in Preset::ALL {
+            if ui
+                .selectable_label(b.layers.preset == p, p.title())
+                .clicked()
+            {
+                b.layers.choose(p);
+            }
+        }
+        ui.separator();
+        let Some(scene) = b.scene.as_ref() else {
+            return;
+        };
+        ui.menu_button("Layers", |ui| {
+            for l in &scene.layers {
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    let [r, g, bl] = l.colour;
+                    ui.painter()
+                        .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, bl));
+                    let mut on = b.layers.shows(l, b.side);
+                    if ui.checkbox(&mut on, &l.name).changed() {
+                        b.layers.set(&l.name, on);
+                    }
+                });
+            }
+        });
+    });
+}
+
+pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: &mut Kept) {
+    // What `view.set` sends of the board: sent again when this frame
+    // moves it.
+    let view = |w: &Window| {
+        w.board
+            .as_ref()
+            .map(|b| (b.id.clone(), b.side, b.layers.clone(), b.camera))
+    };
+    let before = view(w);
+    let me = w.me().to_owned();
+    if let Some(b) = w.board.as_mut() {
+        strip(ui, b);
+    }
+    let size = ui.available_size();
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Board"));
+    let px = [f64::from(rect.width()), f64::from(rect.height())];
+    let Some(b) = w.board.as_mut() else {
+        ui.painter_at(rect)
+            .rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+        ui.put(rect, egui::Label::new("Open a board from the Navigator"));
+        return;
+    };
+    b.hovered = r.hovered();
+    let mut drawn = false;
+    let mut clicked: Option<(Option<String>, bool)> = None;
+    if let (Some(scene), Some(cut)) = (b.scene.as_ref(), b.cut.as_ref()) {
+        let mut cam = b.camera.unwrap_or_else(|| fit(scene, px));
+        if let Some(f) = b.frame.take() {
+            cam = fit_box(f, px);
+        }
+        if r.double_clicked() {
+            cam = fit(scene, px);
+        }
+        // From below the board is mirrored about the camera's centre:
+        // navigate the mirror image, so a drag still moves it with the
+        // pointer.
+        let mirror = b.side == Side::Bottom;
+        if mirror {
+            cam.centre[0] = -cam.centre[0];
+        }
+        navigate(ui, &r, rect, &mut cam);
+        if mirror {
+            cam.centre[0] = -cam.centre[0];
+        }
+        b.camera = Some(cam);
+        // The pointer on the board, in nm: through the camera, and the
+        // mirror from below.
+        let to_board = |q: egui::Pos2| -> [i64; 2] {
+            let [mut x, y] = cam.to_sheet(
+                [f64::from(q.x - rect.left()), f64::from(q.y - rect.top())],
+                px,
+            );
+            if mirror {
+                x = 2.0 * cam.centre[0] - x;
+            }
+            [(x * 1e6).round() as i64, (y * 1e6).round() as i64]
+        };
+        let reach = (REACH / cam.zoom * 1e6).round() as i64;
+        let alt = ui.input(|i| i.modifiers.alt);
+        let visible: Vec<String> = b
+            .layers
+            .visible(scene, b.side)
+            .iter()
+            .map(|l| l.name.clone())
+            .collect();
+        let under = |q: egui::Pos2| {
+            pick(scene, &visible, to_board(q), reach)
+                .map(|x| if alt { alt_pick(scene, x) } else { x })
+        };
+        let hovered = r.hover_pos().and_then(under);
+        if let Some(h) = hovered.clone() {
+            let tip = match scene.owners.get(&h) {
+                Some(o) => format!(
+                    "{}\n{}\nnet {}",
+                    o.kind,
+                    o.reference,
+                    o.net.as_deref().unwrap_or("none")
+                ),
+                None => match crate::core::board::net_of(&h) {
+                    Some(n) => format!("net\n{n}"),
+                    None => h.clone(),
+                },
+            };
+            // At the pointer, as the sheet's: the tile is one widget.
+            r.clone().on_hover_ui_at_pointer(|ui| {
+                ui.label(tip);
+            });
+        }
+        if r.clicked() && !r.double_clicked() {
+            let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+            clicked = Some((r.interact_pointer_pos().and_then(under), add));
+        }
+        if let Some(rs) = gpu {
+            let marks = board_marks(
+                scene,
+                &me,
+                &w.selection,
+                hovered.as_deref(),
+                &w.people,
+                std::time::Instant::now(),
+            )
+            .into_iter()
+            .map(|(o, c)| (o, [c.r(), c.g(), c.b()]))
+            .collect();
+            let frame = Frame {
+                cut,
+                background: scene.background,
+                layers: Frame::shown(&b.layers, scene, b.side),
+                camera: cam,
+                screen: px,
+                mirror,
+                marks,
+            };
+            let ppp = ui.ctx().pixels_per_point();
+            let size_px = [
+                (rect.width() * ppp).round().max(1.0) as u32,
+                (rect.height() * ppp).round().max(1.0) as u32,
+            ];
+            let pass = kept
+                .gpu
+                .get_or_insert_with(|| Gpu::new(&rs.device, &rs.adapter));
+            let view = pass.render(&rs.device, &rs.queue, size_px, &frame);
+            let mut renderer = rs.renderer.write();
+            let id = match kept.texture {
+                Some(id) => {
+                    renderer.update_egui_texture_from_wgpu_texture(
+                        &rs.device,
+                        view,
+                        wgpu::FilterMode::Linear,
+                        id,
+                    );
+                    id
+                }
+                None => *kept.texture.insert(renderer.register_native_texture(
+                    &rs.device,
+                    view,
+                    wgpu::FilterMode::Linear,
+                )),
+            };
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter_at(rect)
+                .image(id, rect, uv, egui::Color32::WHITE);
+            drawn = true;
+        }
+    }
+    if let Some((reference, add)) = clicked {
+        w.pick(reference, add);
+    }
+    if view(w) != before {
+        w.board_view_changed();
+    }
+    let Some(b) = w.board.as_ref() else {
+        return;
+    };
+    if !drawn {
+        ui.painter_at(rect)
+            .rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+    }
+    let note = if gpu.is_none() {
+        Some("Boards need a GPU".to_owned())
+    } else if w.lost {
+        Some("Lost the daemon: reconnecting".to_owned())
+    } else if let Some(e) = &b.error {
+        Some(format!(
+            "Can't draw this board: {} ({})",
+            e.message,
+            crate::ui::canvas::code_word(e.code)
+        ))
+    } else if b.scene.is_none() {
+        Some("Drawing the board…".to_owned())
+    } else {
+        None
+    };
+    if let Some(note) = note {
+        if drawn {
+            // The last scene, greyed under why it isn't the latest.
+            let grey = ui.visuals().extreme_bg_color.gamma_multiply(0.7);
+            ui.painter_at(rect).rect_filled(rect, 0.0, grey);
+        }
+        ui.put(rect, egui::Label::new(note));
+    }
+}

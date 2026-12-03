@@ -3,6 +3,7 @@
 //! selection and view, and what others show. `pump` takes events, `tick`
 //! sends what is due and reconnects.
 
+use crate::core::board::{Board, Cut, Layers, Side as BoardSide};
 use crate::core::changes::{Changes, Show};
 use crate::core::compare::{Ask, Blink, Side};
 use crate::core::flash::Flash;
@@ -11,11 +12,11 @@ use crate::core::link::{Daemon, Event, Link, Wake};
 use crate::core::lists::{self, Entry, Findings, Instruction, Properties, Subject};
 use crate::core::merge::{Batch, Merge, Revisions};
 use crate::core::nav::Navigator;
-use crate::core::people::{People, SheetView};
+use crate::core::people::{BoardView, People, SheetView};
 use crate::core::product::Eda;
 use crate::core::scene::{P, Scene};
 use ryu_app::canvas::Camera;
-use ryu_doc::error::{Error, Result};
+use ryu_doc::error::{Code, Error, Result};
 use ryu_session::rpc::Answer;
 use ryueda::proto::Request;
 use serde_json::{Value, json};
@@ -136,15 +137,51 @@ impl Sent {
         me: &str,
         follow_shows: bool,
     ) -> bool {
-        if now.block.is_none() || now.sheet.is_none() || before == Some(now) {
+        let shows = now.board.is_some() || (now.block.is_some() && now.sheet.is_some());
+        if !shows || before == Some(now) {
             return false;
         }
         if now.shown_by.as_deref() == Some(me) {
-            let place =
-                |v: &SheetView| (v.block.clone(), v.sheet.clone(), v.layer.clone(), v.camera);
-            return !self.views.iter().any(|s| place(s) == place(now));
+            let here = Place::of(now);
+            return !self.views.iter().any(|s| Place::of(s) == here);
         }
         follow_shows
+    }
+}
+
+/// Where a view looks, as [`Sent::adopts`] compares an echo with what
+/// the window sent: a sheet, or a board (whose sheet the session keeps
+/// but doesn't show).
+#[derive(Debug, PartialEq)]
+enum Place<'a> {
+    Sheet {
+        block: &'a Option<String>,
+        sheet: &'a Option<String>,
+        layer: &'a Option<String>,
+        camera: Option<([i64; 2], i64)>,
+    },
+    Board {
+        id: &'a str,
+        side: BoardSide,
+        camera: Option<([i64; 2], i64)>,
+    },
+}
+
+impl Place<'_> {
+    fn of(v: &SheetView) -> Place<'_> {
+        match &v.board {
+            Some(b) => Place::Board {
+                id: &b.id,
+                side: b.side,
+                camera: b.camera,
+            },
+            None => Place::Sheet {
+                block: &v.block,
+                sheet: &v.sheet,
+                layer: &v.layer,
+                camera: v.camera,
+            },
+        }
     }
 }
 
@@ -191,6 +228,17 @@ enum Why {
     ProjectInfo,
     /// `merge.resolve` from the panel, with the conflicts it named.
     Resolve(Vec<String>),
+    /// `board.list`, for the navigator.
+    Boards,
+    /// `board.scene` of the board with this ID.
+    Board(String),
+    /// `board.show` for Properties of this board owner.
+    BoardShow(String),
+    /// `board.measure` for Properties of the second owner, from the first.
+    BoardMeasure {
+        of: String,
+        from: String,
+    },
     Quiet,
 }
 
@@ -283,6 +331,54 @@ pub struct Window {
     /// References to frame once the scene now asked for arrives (a
     /// conflict's Show).
     frame_refs: Vec<String>,
+    /// The board the Board tile shows (design 1035), if one was opened.
+    pub board: Option<BoardShown>,
+    /// A board was opened: the app opens the Board tile
+    /// ([`Window::take_open_board`]).
+    open_board: bool,
+    /// The Board tile is the centre's active tab: the view sent is the
+    /// board's ([`Window::board_active`]).
+    board_active: bool,
+    /// What a headless test's detached link was sent.
+    #[cfg(test)]
+    test: Option<tests::Line>,
+}
+
+/// The board the Board tile shows: its scene as last answered, the fans
+/// drawn from it, why it couldn't be drawn again, and the tile's view.
+#[derive(Debug, Default)]
+pub struct BoardShown {
+    pub id: String,
+    pub scene: Option<Board>,
+    /// Cut from `scene` on every answer, from the last cut.
+    pub cut: Option<Cut>,
+    /// Why the last answer couldn't be drawn: the tile greys the last
+    /// scene and says so.
+    pub error: Option<Error>,
+    /// In board millimetres, y up; `None` fits the board at the next
+    /// frame.
+    pub camera: Option<Camera>,
+    pub side: BoardSide,
+    /// The layers drawn (a preset, less those hidden).
+    pub layers: Layers,
+    /// Whether the pointer was over the board at the last frame: `B`
+    /// there flips the board's side even while comparing a sheet.
+    pub hovered: bool,
+    /// A box (nm) to frame at the next frame: a finding's Show.
+    pub frame: Option<[i64; 4]>,
+    /// A change came while a scene was in flight: asked again when it
+    /// arrives.
+    due: bool,
+    /// The board revision a change note asked the scene for, until its
+    /// answer: the same write's other note (`board.checked` and
+    /// `project.changed` both say it) asks nothing more.
+    noted: Option<String>,
+    /// Whether the scene in flight was asked since a token or by the
+    /// hashes held: if its answer can't be read, it is asked whole.
+    partial: bool,
+    /// The params of the last `board.scene` sent (the window tests read
+    /// whether a redraw asked `since`).
+    pub asked: Option<Value>,
 }
 
 impl Window {
@@ -296,9 +392,23 @@ impl Window {
         dark: bool,
     ) -> Result<Window> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        let mut w = Window::with_link(root, daemon, name, wake, dark, link);
+        w.ask_all();
+        Ok(w)
+    }
+
+    /// The window over `link`, before it asks anything.
+    fn with_link(
+        root: &Path,
+        daemon: &Daemon,
+        name: &str,
+        wake: Wake,
+        dark: bool,
+        link: Link,
+    ) -> Window {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
-        let mut w = Window {
+        Window {
             root: root.to_owned(),
             name: name.to_owned(),
             daemon: daemon.clone(),
@@ -350,9 +460,12 @@ impl Window {
             merge_polled: None,
             peek: None,
             frame_refs: Vec::new(),
-        };
-        w.ask_all();
-        Ok(w)
+            board: None,
+            open_board: false,
+            board_active: false,
+            #[cfg(test)]
+            test: None,
+        }
     }
 
     pub fn me(&self) -> &str {
@@ -373,6 +486,8 @@ impl Window {
     fn ask_all(&mut self) {
         self.ask_scene();
         self.send(req("design.list", json!({})), Why::Designs);
+        self.send(req("board.list", json!({})), Why::Boards);
+        self.ask_board();
         self.send(req("libcomp.list", json!({})), Why::Libcomps);
         self.send(req("lint.get", json!({})), Why::Rules);
         self.send(req("erc", json!({})), Why::Erc);
@@ -436,6 +551,43 @@ impl Window {
     pub fn flip(&mut self) {
         self.blink.flip();
         self.blinked();
+    }
+
+    /// "Flip board side": the shown board seen from its other side.
+    pub fn flip_board(&mut self) {
+        if let Some(b) = self.board.as_mut() {
+            b.side = b.side.flipped();
+            self.view.due();
+        }
+    }
+
+    /// Whether the Board tile is the centre's active tab, as the app
+    /// finds it each frame: the view sent with `view.set` is then the
+    /// board's, else the sheet's (which clears the session's board).
+    pub fn board_active(&mut self, on: bool) {
+        if self.board_active != on {
+            self.board_active = on;
+            self.view.due();
+        }
+    }
+
+    /// The view the Board tile changed (its side or layers): it is sent.
+    pub fn board_view_changed(&mut self) {
+        self.view.due();
+    }
+
+    /// `B` flips the board's side over the Board tile, or when no sheet
+    /// is compared; otherwise it flips the compared sides.
+    pub fn flip_key(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .is_some_and(|b| b.hovered || self.blink.of.is_none());
+        if board {
+            self.flip_board();
+        } else {
+            self.flip();
+        }
     }
 
     /// The compare bar's sides.
@@ -632,6 +784,187 @@ impl Window {
     }
 
     /// Asks the shown sheet's scene.
+    /// Shows the board `id` in the Board tile, which opens: its scene
+    /// is asked, the last one dropped when it was another board's.
+    pub fn show_board(&mut self, id: &str) {
+        if self.board.as_ref().is_none_or(|b| b.id != id) {
+            self.board = Some(BoardShown {
+                id: id.to_owned(),
+                ..BoardShown::default()
+            });
+        }
+        self.ask_board();
+        self.open_board = true;
+    }
+
+    /// Whether a board was opened since the last call: the app opens the
+    /// Board tile.
+    pub fn take_open_board(&mut self) -> bool {
+        std::mem::take(&mut self.open_board)
+    }
+
+    /// Asks the shown board's scene, if a board is shown: its polygons
+    /// as bytes, and only what changed since the scene held: since its
+    /// token, or, a scene without one, by the hashes it holds (`have`).
+    /// After an answer that couldn't be read, whole.
+    /// One is in flight at a time: asked meanwhile, it is asked again
+    /// when that one's answer arrives.
+    fn ask_board(&mut self) {
+        let Some(b) = self.board.as_mut() else {
+            return;
+        };
+        let id = b.id.clone();
+        if self
+            .pending
+            .values()
+            .any(|w| matches!(w, Why::Board(i) if *i == id))
+        {
+            b.due = true;
+            return;
+        }
+        b.due = false;
+        let mut p = json!({"board": id, "planes": "binary"});
+        if let Some(s) = b.scene.as_ref() {
+            match &s.token {
+                Some(t) => p["since"] = json!(t),
+                None if b.error.is_none() => p["have"] = json!(s.have()),
+                None => {}
+            }
+        }
+        b.partial = p.get("since").is_some() || p.get("have").is_some();
+        b.asked = Some(p.clone());
+        self.send(req("board.scene", p), Why::Board(id));
+    }
+
+    /// A note says the shown board moved to `revision`: its scene is
+    /// asked, unless this revision's other note already asked it.
+    fn board_moved_to(&mut self, revision: Option<&str>) {
+        let Some(b) = self.board.as_mut() else {
+            return;
+        };
+        if revision.is_some() && b.noted.as_deref() == revision {
+            return;
+        }
+        b.noted = revision.map(str::to_owned);
+        self.ask_board();
+    }
+
+    /// The shown board's answer: parsed whole, or merged into the scene
+    /// held, and cut again from the last cut (unchanged owners kept). One
+    /// that can't be read keeps the last scene, with why, and forgets
+    /// its token, so the next ask is whole.
+    fn board_answered(&mut self, id: &str, a: Result<Answer>) {
+        let Some(b) = self.board.as_mut().filter(|b| b.id == id) else {
+            return;
+        };
+        let parsed = a.and_then(Answer::into_json).and_then(|a| {
+            let (v, bytes) = (a.result, a.binary);
+            match &b.scene {
+                Some(held) => held.merged_with(&v, bytes.as_deref()),
+                None => Board::default().merged_with(&v, bytes.as_deref()),
+            }
+            .map_err(|m| {
+                Error::new(
+                    Code::Daemon,
+                    format!("a board scene that can't be read: {m}"),
+                )
+            })
+        });
+        match parsed {
+            Ok(scene) => {
+                // Cut again on every answer, not only when the revision
+                // (the board folder's hash) moved: a change to the design
+                // alone moves the ratsnest, findings and a pour's fill
+                // with the revision the same. `updated` keeps every
+                // owner's fans whose hash it held, and shares a layer none
+                // of whose owners changed, so the GPU keeps its buffer.
+                b.cut = Some(match (b.cut.as_ref(), b.scene.as_ref()) {
+                    (Some(cut), Some(held)) => cut.updated(held, &scene),
+                    _ => Cut::of(&scene),
+                });
+                b.scene = Some(scene);
+                b.error = None;
+            }
+            Err(e) => {
+                if let Some(s) = b.scene.as_mut() {
+                    s.token = None;
+                }
+                b.error = Some(e);
+                // Asked whole; a whole answer that failed isn't asked again
+                // until something changes.
+                b.due |= b.partial;
+            }
+        }
+        // Notes after this answer are a later write's.
+        b.noted = None;
+        b.partial = false;
+        if b.due {
+            self.ask_board();
+        }
+    }
+
+    /// A board finding's Show: the Board tile frames its place (or its
+    /// references' owners) and its references are selected.
+    pub fn show_board_finding(&mut self, f: &crate::core::board::Finding) {
+        let Some(b) = self.board.as_mut() else {
+            return;
+        };
+        if let Some(scene) = b.scene.as_ref() {
+            b.frame = scene.finding_box(f);
+        }
+        self.open_board = true;
+        self.described = None;
+        self.selection = f.refs.clone();
+        self.select.due();
+        self.ask_props();
+    }
+
+    /// The shown board, when `reference` names one of its owners
+    /// (`<board>:…`).
+    fn board_of(&self, reference: &str) -> Option<&BoardShown> {
+        self.board.as_ref().filter(|b| {
+            reference
+                .strip_prefix(b.id.as_str())
+                .is_some_and(|r| r.starts_with(':'))
+        })
+    }
+
+    /// Properties of a board owner: its kind from the scene, the rest
+    /// from `board.show`; with another board owner selected before it,
+    /// measured from that one.
+    fn ask_board_props(&mut self, r: &str) {
+        let Some(b) = self.board_of(r) else { return };
+        let id = b.id.clone();
+        let kind = b
+            .scene
+            .as_ref()
+            .and_then(|s| s.owners.get(r))
+            .map_or_else(|| lists::board_kind(r).to_owned(), |o| o.kind.clone());
+        let mut props = Properties::new(r);
+        props.rows.push(("Kind".into(), kind));
+        self.props = Some(props);
+        self.send(
+            req(
+                "board.show",
+                json!({"board": id, "pads": true, "pours": true, "tracks": true, "vias": true}),
+            ),
+            Why::BoardShow(r.to_owned()),
+        );
+        let n = self.selection.len();
+        if n >= 2 {
+            let from = self.selection[n - 2].clone();
+            if from != r && self.board_of(&from).is_some() {
+                self.send(
+                    req("board.measure", json!({"board": id, "a": from, "b": r})),
+                    Why::BoardMeasure {
+                        of: r.to_owned(),
+                        from,
+                    },
+                );
+            }
+        }
+    }
+
     pub fn ask_scene(&mut self) {
         let p = self.scene_params(self.shown.sheet.clone().as_deref());
         self.send(req("scene", p), Why::Scene);
@@ -759,6 +1092,16 @@ impl Window {
         }
     }
 
+    /// The Board tile moved its camera.
+    pub fn board_moved(&mut self, cam: Camera) {
+        if let Some(b) = self.board.as_mut()
+            && b.camera != Some(cam)
+        {
+            b.camera = Some(cam);
+            self.view.due();
+        }
+    }
+
     /// What kind of owner a reference is on the shown sheet, or by its
     /// shape.
     pub fn kind_of(&self, reference: &str) -> String {
@@ -790,6 +1133,10 @@ impl Window {
             self.props = None;
             return;
         };
+        if self.board_of(&r).is_some() {
+            self.ask_board_props(&r);
+            return;
+        }
         let kind = self.kind_of(&r);
         let mut props = Properties::new(&r);
         props.rows.push(("Kind".into(), kind.clone()));
@@ -953,8 +1300,11 @@ impl Window {
     fn handle(&mut self, e: Event) {
         match e {
             Event::Answer { ticket, answer } => {
-                if let Some(why) = self.pending.remove(&ticket) {
-                    self.answered(why, result(answer));
+                match self.pending.remove(&ticket) {
+                    // Its planes come as bytes.
+                    Some(Why::Board(id)) => self.board_answered(&id, answer),
+                    Some(why) => self.answered(why, result(answer)),
+                    None => {}
                 }
             }
             Event::Note { method, params } => self.noted(&method, &params),
@@ -976,6 +1326,10 @@ impl Window {
     }
 
     fn answered(&mut self, why: Why, a: Result<Value>) {
+        if let Why::Board(id) = &why {
+            self.board_answered(id, a.map(Answer::json));
+            return;
+        }
         let now = Instant::now();
         let v = match a {
             Ok(v) => v,
@@ -1005,6 +1359,12 @@ impl Window {
                     }
                     Why::ProjectInfo => self.revisions_read(),
                     Why::Netlist(d) => self.nav.netlist_refused(&d, &e.message),
+                    Why::BoardMeasure { of, from } => {
+                        if let Some(p) = self.props.as_mut().filter(|p| p.reference == of) {
+                            p.rows.push(("Measured to".into(), from));
+                            p.rows.push(("Distance".into(), e.message));
+                        }
+                    }
                     _ => {}
                 }
                 return;
@@ -1105,6 +1465,9 @@ impl Window {
                 self.ask_blocks();
             }
             Why::Libcomps => self.nav.libcomps(&v),
+            Why::Boards => self.nav.boards(&v),
+            // Answered above.
+            Why::Board(_) => {}
             Why::Block => {
                 self.nav.block(&v);
                 self.ask_blocks();
@@ -1142,6 +1505,25 @@ impl Window {
             Why::PropsInstructions(r) => {
                 if let Some(p) = self.props.as_mut().filter(|p| p.reference == r) {
                     p.instructions(&v);
+                }
+            }
+            Why::BoardShow(r) => {
+                if let Some(p) = self.props.as_mut().filter(|p| p.reference == r) {
+                    let scene = self
+                        .board
+                        .as_ref()
+                        .filter(|b| v["reference"].as_str() == Some(&format!("board/{}", b.id)))
+                        .and_then(|b| b.scene.as_ref());
+                    p.board_owner(
+                        &v,
+                        scene.and_then(|s| s.owners.get(&r)),
+                        scene.map_or(&[], |s| &s.findings),
+                    );
+                }
+            }
+            Why::BoardMeasure { of, from } => {
+                if let Some(p) = self.props.as_mut().filter(|p| p.reference == of) {
+                    p.measured(&from, &v);
                 }
             }
             Why::People => self.people.reset(&v["participants"]),
@@ -1208,6 +1590,19 @@ impl Window {
         match method {
             "project.changed" => {
                 let changed = &params["changed"];
+                // The shown board's scene first: the daemon answers a
+                // window's requests in order, and the others (the ERC, the
+                // design list) cost a scale design's write 180 ms before
+                // its board was redrawn (ryueda 14.A's bar).
+                if let Some(id) = self.board.as_ref().map(|b| format!("board/{}", b.id))
+                    && changed
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|k| k.as_str() == Some(id.as_str()))
+                {
+                    self.board_moved_to(params["revisions"][&id].as_str());
+                }
                 if self.scene.as_ref().is_some_and(|s| s.moved_by(changed)) {
                     self.ask_scene();
                 }
@@ -1231,6 +1626,14 @@ impl Window {
                     .any(|k| k.as_str().is_some_and(|k| k.starts_with("lib/")))
                 {
                     self.send(req("libcomp.list", json!({})), Why::Libcomps);
+                }
+                if changed
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|k| k.as_str().is_some_and(|k| k.starts_with("board/")))
+                {
+                    self.send(req("board.list", json!({})), Why::Boards);
                 }
             }
             "participant.changed" => {
@@ -1274,6 +1677,7 @@ impl Window {
             "merge.changed" => {
                 self.merge_now(Merge::noted(self.merge.as_ref(), params));
             }
+            "board.checked" => self.board_checked(params),
             "resync" => {
                 self.send(req("participant.list", json!({})), Why::People);
                 self.ask_all();
@@ -1282,9 +1686,53 @@ impl Window {
         }
     }
 
-    /// Takes `v`'s sheet and camera; `frame` frames its camera's box as
-    /// the show framed it.
+    /// `board.checked`: for the board shown, its findings moved by the
+    /// delta (the overlays cut again) and its scene asked, which brings
+    /// their places; an error greys the tile with it. Another board's is
+    /// read when that board is opened.
+    fn board_checked(&mut self, params: &Value) {
+        let Some(b) = self.board.as_mut().filter(|b| {
+            params["board"]
+                .as_str()
+                .and_then(|k| k.strip_prefix("board/"))
+                == Some(b.id.as_str())
+        }) else {
+            return;
+        };
+        if !params["error"].is_null() {
+            b.error = Some(
+                serde_json::from_value(params["error"].clone())
+                    .unwrap_or_else(|_| Error::new(Code::Daemon, params["error"].to_string())),
+            );
+            return;
+        }
+        if let Some(scene) = b.scene.as_mut() {
+            scene.checked(&params["delta"]);
+            if let Some(cut) = b.cut.as_mut() {
+                cut.overlays = crate::core::board::overlays(scene);
+            }
+        }
+        self.board_moved_to(params["revision"].as_str());
+    }
+
+    /// Takes `v`'s sheet and camera, and its board when it shows one:
+    /// that board, side and camera, the Board tile opened.
     fn adopt(&mut self, v: &SheetView) {
+        if let Some(b) = &v.board {
+            if self.board.as_ref().is_none_or(|s| s.id != b.id) {
+                self.show_board(&b.id);
+            }
+            if let Some(s) = self.board.as_mut() {
+                s.side = b.side;
+                if let Some(c) = b.camera {
+                    s.camera = Some(from_nm(c));
+                }
+            }
+            self.open_board = true;
+            self.board_active = true;
+        } else if v.block.is_some() {
+            self.board_active = false;
+        }
         if v.block.is_none() {
             return;
         }
@@ -1343,21 +1791,30 @@ impl Window {
         if self.view.ready(now) && self.following.is_none() {
             let v = self.view_now();
             let mut p = json!({});
-            for (k, x) in [
-                ("design", &v.design),
-                ("block", &v.block),
-                ("sheet", &v.sheet),
-                ("layer", &v.layer),
-            ] {
-                if let Some(x) = x {
-                    p[k] = json!(x);
+            if let Some(b) = &v.board {
+                p["board"] = json!({"id": b.id, "side": b.side.name(), "layers": b.layers});
+                if let Some((centre, zoom)) = b.camera {
+                    p["board"]["camera"] = json!({"centre_nm": centre, "zoom_nm_per_pt": zoom});
                 }
+                self.sent.set(v);
+                self.send(req("view.set", p), Why::Quiet);
+            } else {
+                for (k, x) in [
+                    ("design", &v.design),
+                    ("block", &v.block),
+                    ("sheet", &v.sheet),
+                    ("layer", &v.layer),
+                ] {
+                    if let Some(x) = x {
+                        p[k] = json!(x);
+                    }
+                }
+                if let Some(c) = &self.camera {
+                    p["camera"] = to_nm(c);
+                }
+                self.sent.set(v);
+                self.send(req("view.set", p), Why::Quiet);
             }
-            if let Some(c) = &self.camera {
-                p["camera"] = to_nm(c);
-            }
-            self.sent.set(v);
-            self.send(req("view.set", p), Why::Quiet);
         }
         let flash = self.flash.due().then_some(Duration::from_millis(33));
         let compare = self.blink.of.as_ref().map(|_| COMPARE_EVERY);
@@ -1375,23 +1832,43 @@ impl Window {
     }
 
     fn view_now(&self) -> SheetView {
+        let nm = |c: &Camera| {
+            let v = to_nm(c);
+            (
+                [
+                    v["centre_nm"][0].as_i64().unwrap_or(0),
+                    v["centre_nm"][1].as_i64().unwrap_or(0),
+                ],
+                v["zoom_nm_per_pt"].as_i64().unwrap_or(1),
+            )
+        };
+        let board = self
+            .board
+            .as_ref()
+            .filter(|_| self.board_active)
+            .map(|b| BoardView {
+                id: b.id.clone(),
+                side: b.side,
+                layers: match &b.scene {
+                    Some(sc) if !b.layers.is_preset() => b
+                        .layers
+                        .visible(sc, b.side)
+                        .into_iter()
+                        .map(|l| l.name.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                camera: b.camera.as_ref().map(nm),
+            });
         SheetView {
             design: self.shown.design.clone(),
             block: self.shown.block.clone(),
             sheet: self.shown.sheet.clone(),
             layer: self.shown.layer.clone(),
-            camera: self.camera.as_ref().map(|c| {
-                let v = to_nm(c);
-                (
-                    [
-                        v["centre_nm"][0].as_i64().unwrap_or(0),
-                        v["centre_nm"][1].as_i64().unwrap_or(0),
-                    ],
-                    v["zoom_nm_per_pt"].as_i64().unwrap_or(1),
-                )
-            }),
+            camera: self.camera.as_ref().map(nm),
             shown_by: Some(self.me().to_owned()),
             compare: self.blink.of.clone(),
+            board,
         }
     }
 
@@ -1486,9 +1963,140 @@ pub fn scene_params(shown: &Shown, dark: bool, blink: &Blink, sheet: Option<&str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use ryu_session::job::Ask;
+    use std::sync::mpsc::Receiver;
     use std::time::Duration;
+
+    /// A request a test's window sent, as the daemon would read it.
+    #[derive(Clone, Debug)]
+    pub struct Asked {
+        pub method: String,
+        pub params: Value,
+    }
+
+    type Queue = Receiver<(u64, Request, Ask)>;
+
+    /// A detached link's two queues, and what was read from them.
+    pub struct Line {
+        queues: [Queue; 2],
+        all: Vec<(u64, Asked)>,
+        read: usize,
+    }
+
+    impl Line {
+        fn drain(&mut self) {
+            for q in &self.queues {
+                while let Ok((t, r, _)) = q.try_recv() {
+                    let sent = Asked {
+                        method: r.method(),
+                        params: r.params(),
+                    };
+                    self.all.push((t, sent));
+                }
+            }
+            self.all.sort_by_key(|(t, _)| *t);
+        }
+    }
+
+    impl Window {
+        /// A window on a detached link (no daemon), as the human `me`,
+        /// having asked everything a window asks when it opens.
+        pub fn for_test() -> Window {
+            Window::for_test_as("me")
+        }
+
+        /// [`Window::for_test`] as the participant `me`, showing others'
+        /// shows (`ui.follow_shows` on, whatever the prefs file says).
+        pub fn for_test_as(me: &str) -> Window {
+            let (link, jobs, aside) = Link::detached(me);
+            let daemon = Daemon {
+                exe: PathBuf::new(),
+                version: <ryueda::Eda as ryu_session::Serve>::version(),
+            };
+            let wake: Wake = std::sync::Arc::new(|| {});
+            let mut w = Window::with_link(Path::new("."), &daemon, me, wake, false, link);
+            w.follow_shows = true;
+            w.test = Some(Line {
+                queues: [jobs, aside],
+                all: Vec::new(),
+                read: 0,
+            });
+            w.ask_all();
+            w
+        }
+
+        /// What the window sent since the last call, oldest first.
+        pub fn sent_for_test(&mut self) -> Vec<Asked> {
+            let line = self.test.as_mut().expect("a test's window");
+            line.drain();
+            let new = line.all[line.read..]
+                .iter()
+                .map(|(_, s)| s.clone())
+                .collect();
+            line.read = line.all.len();
+            new
+        }
+
+        /// Answers the newest unanswered `method` the window sent with `v`.
+        pub fn answer_for_test(&mut self, method: &str, v: Value) {
+            let line = self.test.as_mut().expect("a test's window");
+            line.drain();
+            let ticket = line
+                .all
+                .iter()
+                .rev()
+                .find(|(t, s)| s.method == method && self.pending.contains_key(t))
+                .map(|(t, _)| *t)
+                .unwrap_or_else(|| panic!("the window has no {method} waiting"));
+            let why = self.pending.remove(&ticket).expect("pending");
+            self.answered(why, Ok(v));
+        }
+
+        /// The daemon's notification `method` with `params`.
+        pub fn note_for_test(&mut self, method: &str, params: Value) {
+            self.noted(method, &params);
+        }
+
+        /// The Board tile moved its camera to `centre` (nm) at `zoom`
+        /// nm a point.
+        pub fn board_moved_for_test(&mut self, centre: [i64; 2], zoom: i64) {
+            self.board_moved(from_nm((centre, zoom)));
+        }
+
+        /// Ticks as a frame would, well after the last, and says what
+        /// that sent.
+        pub fn tick_for_test(&mut self) -> Vec<Asked> {
+            self.sent_for_test();
+            self.view.reset();
+            self.select.reset();
+            self.tick(Instant::now());
+            self.sent_for_test()
+        }
+
+        /// Answers the newest unanswered `board.scene` with `v` and the
+        /// bytes after it, as the link hands a bytes answer over.
+        pub fn answer_bytes_for_test(&mut self, v: Value, bytes: Vec<u8>) {
+            let line = self.test.as_mut().expect("a test's window");
+            line.drain();
+            let ticket = line
+                .all
+                .iter()
+                .rev()
+                .find(|(t, s)| s.method == "board.scene" && self.pending.contains_key(t))
+                .map(|(t, _)| *t)
+                .expect("the window has no board.scene waiting");
+            self.handle(Event::Answer {
+                ticket,
+                answer: Ok(Answer {
+                    result: v,
+                    binary: Some(bytes),
+                    raw: None,
+                }),
+            });
+        }
+    }
 
     #[test]
     fn every_request_the_window_sends_parses() {
@@ -1539,9 +2147,32 @@ mod tests {
             ("diff", json!({"from": "HEAD", "layout": true})),
             ("diff", json!({"from": "HEAD", "netlist": true})),
             ("history.log", json!({"limit": 50})),
+            ("board.list", json!({})),
+            ("board.scene", json!({"board": "b"})),
+            (
+                "board.scene",
+                json!({"board": "b", "planes": "binary", "since": "t"}),
+            ),
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn b_flips_the_board_unless_a_compared_sheet_has_it() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let side = |w: &Window| w.board.as_ref().unwrap().side;
+        w.flip_key();
+        assert_eq!(side(&w), BoardSide::Bottom, "nothing compared");
+        w.blink.of = Some("HEAD".into());
+        w.flip_key();
+        assert_eq!(side(&w), BoardSide::Bottom, "a compared sheet takes B");
+        w.board.as_mut().unwrap().hovered = true;
+        w.flip_key();
+        assert_eq!(side(&w), BoardSide::Top, "over the board, B is the board's");
+        w.flip_board();
+        assert_eq!(side(&w), BoardSide::Bottom);
     }
 
     #[test]
@@ -1726,5 +2357,507 @@ mod tests {
         }
         // The same agent show twice, nothing between: nothing moves.
         assert!(!sent.adopts(Some(&r1), &r1, "me", true));
+    }
+
+    #[test]
+    fn opening_a_board_asks_its_scene_and_opens_the_tile() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b", "name": "buck", "design": "d"}]}),
+        );
+        assert_eq!(w.nav.boards, vec![("b".into(), "buck".into(), "d".into())]);
+        w.show_board("b");
+        assert!(
+            w.sent_for_test()
+                .iter()
+                .any(|r| r.method == "board.scene" && r.params["board"] == "b")
+        );
+        assert!(w.take_open_board());
+    }
+
+    #[test]
+    fn a_board_is_asked_in_bytes_then_since_its_token() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let asked: Vec<Asked> = w
+            .sent_for_test()
+            .into_iter()
+            .filter(|r| r.method == "board.scene")
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].params, json!({"board": "b", "planes": "binary"}));
+        let answer = |owners: Value, extra: Value, polys: &[Vec<Vec<[i64; 2]>>]| {
+            let mut bytes = Vec::new();
+            for p in polys {
+                ryueda::board::scene::encode_polygons(&mut bytes, std::slice::from_ref(p));
+            }
+            let mut v = json!({
+                "id": "b", "name": "buck", "revision": "r1", "bbox": [0, 0, 10, 10],
+                "layers": [{"name": "copper.top", "side": "top", "colour": [1, 2, 3], "alpha": 200}],
+                "owners": owners, "ratsnest": [], "findings": [], "unplaced": [],
+                "binary": {"encoding": crate::core::board::PLANES, "length": bytes.len()},
+            });
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            (v, bytes)
+        };
+        let tri = |d: i64| vec![vec![[0, 0], [d, 0], [d, d]]];
+        let owner = |r: &str, h: &str| json!({"ref": r, "kind": "track", "net": null, "bbox": [0, 0, 1, 1], "hash": h, "layers": ["copper.top"]});
+        let (v, bytes) = answer(
+            json!([owner("b:track/a", "ha"), owner("b:track/b", "hb")]),
+            json!({"token": "t1"}),
+            &[tri(1), tri(2)],
+        );
+        w.answer_bytes_for_test(v, bytes);
+        let b = w.board.as_ref().unwrap();
+        assert!(b.error.is_none(), "{:?}", b.error);
+        let held = b.scene.as_ref().unwrap();
+        assert_eq!(held.token.as_deref(), Some("t1"));
+        assert_eq!(held.owners["b:track/b"].layers["copper.top"], vec![tri(2)]);
+        // Asked again: since the token, and only b's change and a's going
+        // arrive.
+        w.ask_board();
+        let again = w.sent_for_test();
+        assert_eq!(
+            again.last().unwrap().params,
+            json!({"board": "b", "planes": "binary", "since": "t1"})
+        );
+        let (v, bytes) = answer(
+            json!([owner("b:track/b", "hb2"), owner("b:track/c", "hc")]),
+            json!({"token": "t2", "since": "t1", "removed": ["b:track/a"]}),
+            &[tri(5), tri(6)],
+        );
+        w.answer_bytes_for_test(v, bytes);
+        let held = w.board.as_ref().unwrap().scene.as_ref().unwrap();
+        assert_eq!(held.token.as_deref(), Some("t2"));
+        assert_eq!(
+            held.owners.keys().collect::<Vec<_>>(),
+            ["b:track/b", "b:track/c"]
+        );
+        assert_eq!(held.owners["b:track/b"].layers["copper.top"], vec![tri(5)]);
+        // A delta since a token the window doesn't hold keeps the scene,
+        // with why, and the next ask is whole.
+        w.ask_board();
+        w.sent_for_test();
+        let (v, bytes) = answer(
+            json!([]),
+            json!({"token": "t9", "since": "t8", "removed": []}),
+            &[],
+        );
+        w.answer_bytes_for_test(v, bytes);
+        let b = w.board.as_ref().unwrap();
+        assert!(b.error.is_some());
+        assert_eq!(b.scene.as_ref().unwrap().owners.len(), 2);
+        w.ask_board();
+        assert_eq!(
+            w.sent_for_test().last().unwrap().params,
+            json!({"board": "b", "planes": "binary"})
+        );
+    }
+
+    /// A `participant.changed` for the human `id`, whose view is `view`.
+    fn participant(id: &str, view: Value) -> Value {
+        let mut p =
+            json!({"id": id, "kind": "human", "name": id, "selection": [], "highlights": []});
+        for (k, v) in view.as_object().into_iter().flatten() {
+            p[k] = v.clone();
+        }
+        json!({"participant": p})
+    }
+
+    #[test]
+    fn a_shown_board_is_adopted_and_an_echo_of_its_own_isnt() {
+        let mut w = Window::for_test_as("me");
+        w.note_for_test(
+            "participant.changed",
+            participant(
+                "me",
+                json!({"board": {"id": "b", "side": "top",
+                "camera": {"centre_nm": [1, 2], "zoom_nm_per_pt": 50_000}}, "shown_by": "agent"}),
+            ),
+        );
+        assert_eq!(w.board.as_ref().unwrap().id, "b");
+        assert!(w.take_open_board());
+        // The window pans, sends its view, and hears it back: not adopted again.
+        w.board_moved_for_test([5, 5], 60_000);
+        let sent = w.tick_for_test();
+        assert!(
+            sent.iter()
+                .any(|r| r.method == "view.set" && r.params["board"]["id"] == "b")
+        );
+        w.note_for_test(
+            "participant.changed",
+            participant(
+                "me",
+                json!({"board": {"id": "b", "side": "top",
+                "camera": {"centre_nm": [5, 5], "zoom_nm_per_pt": 60_000}}, "shown_by": "me"}),
+            ),
+        );
+        assert!(!w.take_open_board(), "its own echo");
+    }
+
+    #[test]
+    fn following_adopts_the_board_and_the_sheet_sends_clear_it() {
+        let mut w = Window::for_test_as("me");
+        w.follow_shows = false;
+        let agent = json!({"block": "top", "sheet": "s1", "board": {"id": "b", "side": "bottom",
+            "camera": {"centre_nm": [7, 8], "zoom_nm_per_pt": 40_000}}, "shown_by": "agent"});
+        let mut a = participant("agent", agent);
+        a["participant"]["kind"] = json!("agent");
+        w.note_for_test("participant.changed", a);
+        assert!(w.board.is_none(), "not followed, not shown to me");
+        w.follow(Some("agent".into()));
+        let b = w.board.as_ref().unwrap();
+        assert_eq!((b.id.as_str(), b.side), ("b", BoardSide::Bottom));
+        assert_eq!(b.camera, Some(from_nm(([7, 8], 40_000))));
+        assert!(w.take_open_board());
+        assert_eq!(w.shown.sheet.as_deref(), Some("s1"));
+        // Unfollowed, the person picks the Sheet tab: the sheet goes,
+        // which clears the session's board.
+        w.follow(None);
+        w.board_active(false);
+        let sent = w.tick_for_test();
+        let set = sent.iter().find(|r| r.method == "view.set").unwrap();
+        assert!(set.params.get("board").is_none() && set.params["sheet"] == "s1");
+        // And the Board tab again: the board goes.
+        w.board_active(true);
+        let sent = w.tick_for_test();
+        let set = sent.iter().find(|r| r.method == "view.set").unwrap();
+        assert_eq!(set.params["board"]["side"], "bottom");
+        assert_eq!(
+            set.params["board"]["camera"],
+            json!({"centre_nm": [7, 8], "zoom_nm_per_pt": 40_000})
+        );
+        assert!(
+            Request::from_rpc("view.set", Some(set.params.clone())).is_ok(),
+            "{}",
+            set.params
+        );
+    }
+
+    #[test]
+    fn a_board_place_s_echo_is_never_adopted_but_another_side_is() {
+        let board = |side, by: &str| SheetView {
+            board: Some(crate::core::people::BoardView {
+                id: "b".into(),
+                side,
+                camera: Some(([0, 0], 100)),
+                ..Default::default()
+            }),
+            shown_by: Some(by.into()),
+            ..Default::default()
+        };
+        let mut sent = Sent::default();
+        sent.set(board(BoardSide::Top, "me"));
+        assert!(!sent.adopts(None, &board(BoardSide::Top, "me"), "me", true));
+        assert!(sent.adopts(None, &board(BoardSide::Bottom, "me"), "me", false));
+        assert!(sent.adopts(None, &board(BoardSide::Top, "agent"), "me", true));
+    }
+
+    /// A board scene (JSON planes, no token) of two pads, with findings
+    /// `ids` on them.
+    fn scene_with_findings(ids: &[&str]) -> Value {
+        let owner = |r: &str, x: i64| {
+            json!({"ref": r, "kind": "pad", "net": "n1", "bbox": [x, 0, x + 1_000_000, 1_000_000],
+                "hash": format!("h{x}"),
+                "layers": {"copper.top": [[[[x, 0], [x + 1_000_000, 0], [x + 1_000_000, 1_000_000]]]]}})
+        };
+        let findings: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"id": id, "code": "drc_clearance", "severity": "error",
+                "message": "m", "refs": ["b:R1/1", "b:R2/1"], "at": [500_000, 500_000], "waived": false}))
+            .collect();
+        json!({"id": "b", "name": "buck", "revision": "r1", "bbox": [0, 0, 6_000_000, 1_000_000],
+            "layers": [{"name": "copper.top", "side": "top", "colour": [1, 2, 3], "alpha": 200}],
+            "owners": [owner("b:R1/1", 0), owner("b:R2/1", 5_000_000)],
+            "ratsnest": [], "findings": findings, "unplaced": []})
+    }
+
+    #[test]
+    fn board_checked_updates_the_boards_findings_and_asks_the_scene() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&["f1", "f2"]));
+        w.note_for_test("board.checked", json!({"board": "board/b", "revision": "r2",
+            "delta": {"added": [{"id": "f3", "code": "drc_clearance", "severity": "error", "refs": ["b:R1/1"], "message": "m"}],
+                      "removed": ["f1"]}, "errors": 2, "warnings": 0, "waived": 0}));
+        let ids: Vec<_> = w
+            .board
+            .as_ref()
+            .unwrap()
+            .scene
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        assert_eq!(ids, ["f2", "f3"]);
+        assert!(
+            w.sent_for_test()
+                .iter()
+                .any(|r| r.method == "board.scene" && r.params["have"].is_array())
+        );
+    }
+
+    #[test]
+    fn a_scene_of_the_same_revision_with_a_new_finding_and_link_is_cut_again() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&[]));
+        let drawn = |w: &Window, group: &str| {
+            let cut = w.board.as_ref().unwrap().cut.as_ref().unwrap();
+            cut.overlays
+                .owners
+                .get(group)
+                .is_some_and(|r| !r.is_empty())
+        };
+        assert!(!drawn(&w, "error") && !drawn(&w, "ratsnest"));
+        let top = |w: &Window| {
+            let cut = w.board.as_ref().unwrap().cut.as_ref().unwrap();
+            std::sync::Arc::clone(&cut.layers["copper.top"])
+        };
+        let before = top(&w);
+        // A change to the design alone: the board folder's revision is
+        // the same, but a finding and a ratsnest link are new.
+        let mut v = scene_with_findings(&["f1"]);
+        v["ratsnest"] = json!([{"net": "n1", "a": "b:R1/1", "a_at": [500_000, 500_000],
+            "b": "b:R2/1", "b_at": [5_500_000, 500_000]}]);
+        w.show_board("b");
+        w.answer_for_test("board.scene", v);
+        assert!(drawn(&w, "error"), "the new finding is drawn");
+        assert!(drawn(&w, "ratsnest"), "the new link is drawn");
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &top(&w)),
+            "the owners didn't change, so their fans are kept"
+        );
+    }
+
+    #[test]
+    fn another_boards_check_does_nothing_and_an_error_greys_the_tile() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&["f1"]));
+        w.sent_for_test();
+        w.note_for_test(
+            "board.checked",
+            json!({"board": "board/other", "revision": "r2",
+                "delta": {"added": [], "removed": ["f1"]}, "errors": 0, "warnings": 0, "waived": 0}),
+        );
+        assert!(w.sent_for_test().is_empty());
+        let b = w.board.as_ref().unwrap();
+        assert_eq!(b.scene.as_ref().unwrap().findings.len(), 1);
+        assert!(b.error.is_none());
+        w.note_for_test(
+            "board.checked",
+            json!({"board": "board/b", "revision": "r3",
+                "error": {"code": "board_not_found", "message": "gone"}}),
+        );
+        let b = w.board.as_ref().unwrap();
+        assert_eq!(b.error.as_ref().unwrap().message, "gone");
+        assert_eq!(b.scene.as_ref().unwrap().findings.len(), 1, "kept, greyed");
+    }
+
+    #[test]
+    fn a_board_finding_s_show_frames_it_and_selects_its_refs() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&["f1"]));
+        let f = w.board.as_ref().unwrap().scene.as_ref().unwrap().findings[0].clone();
+        w.show_board_finding(&f);
+        assert_eq!(w.selection, ["b:R1/1", "b:R2/1"]);
+        let frame = w.board.as_ref().unwrap().frame.unwrap();
+        assert!(frame[0] < 500_000 && frame[2] > 500_000, "{frame:?}");
+        // Without a point, its refs' boxes.
+        let mut g = f.clone();
+        g.at = None;
+        w.show_board_finding(&g);
+        let frame = w.board.as_ref().unwrap().frame.unwrap();
+        assert!(frame[0] <= 0 && frame[2] >= 6_000_000, "{frame:?}");
+    }
+
+    #[test]
+    fn a_board_owner_s_properties_come_from_board_show_and_two_are_measured() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&[]));
+        w.sent_for_test();
+        w.pick(Some("b:R1/1".into()), false);
+        let sent = w.sent_for_test();
+        let show = sent.iter().find(|r| r.method == "board.show").unwrap();
+        assert_eq!(show.params["board"], "b");
+        assert_eq!(show.params["pads"], true);
+        assert_eq!(
+            (
+                &show.params["pours"],
+                &show.params["tracks"],
+                &show.params["vias"]
+            ),
+            (&json!(true), &json!(true), &json!(true))
+        );
+        assert!(Request::from_rpc("board.show", Some(show.params.clone())).is_ok());
+        assert!(!sent.iter().any(|r| r.method == "component.show"));
+        w.answer_for_test(
+            "board.show",
+            json!({"reference": "board/b", "pads": [
+                {"reference": "b:R1/1", "occurrence": "r1", "number": "1", "net": "n1"}]}),
+        );
+        let rows = &w.props.as_ref().unwrap().rows;
+        assert!(rows.contains(&("Net".into(), "n1".into())), "{rows:?}");
+        assert!(rows.contains(&("Part".into(), "b:R1".into())), "{rows:?}");
+        w.pick(Some("b:R2/1".into()), true);
+        let sent = w.sent_for_test();
+        let m = sent.iter().find(|r| r.method == "board.measure").unwrap();
+        assert_eq!(
+            (m.params["a"].as_str(), m.params["b"].as_str()),
+            (Some("b:R1/1"), Some("b:R2/1"))
+        );
+        w.answer_for_test("board.show", json!({"reference": "board/b", "pads": []}));
+        w.answer_for_test(
+            "board.measure",
+            json!({"closest": {"distance_nm": 4_000_000, "layer": "copper.top",
+                "clearance": {"value": 200_000, "source": "preset"}, "under": false}}),
+        );
+        let rows = &w.props.as_ref().unwrap().rows;
+        assert!(
+            rows.contains(&("Distance".into(), "4 mm".into())),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("Clearance".into(), "0.2 mm".into())),
+            "{rows:?}"
+        );
+        assert!(rows.contains(&("Rule".into(), "preset".into())), "{rows:?}");
+    }
+
+    /// `project.changed` naming board `b` at `revision`.
+    fn board_changed(revision: &str) -> Value {
+        json!({"changed": ["board/b"], "revisions": {"board/b": revision}})
+    }
+
+    /// The board scenes the window sent since the last look.
+    fn scenes_sent(w: &mut Window) -> Vec<Asked> {
+        w.sent_for_test()
+            .into_iter()
+            .filter(|r| r.method == "board.scene")
+            .collect()
+    }
+
+    #[test]
+    fn a_change_to_the_shown_board_asks_since_its_token_and_a_lost_one_asks_whole() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let mut v = scene_with_findings(&[]);
+        v["token"] = json!("t1");
+        w.answer_for_test("board.scene", v);
+        w.sent_for_test();
+        w.note_for_test("project.changed", board_changed("r2"));
+        let r = scenes_sent(&mut w).pop().expect("a board.scene");
+        assert_eq!(
+            r.params,
+            json!({"board": "b", "planes": "binary", "since": "t1"})
+        );
+        // A delta since a token the window doesn't hold: asked whole.
+        w.answer_for_test(
+            "board.scene",
+            json!({"id": "b", "revision": "r2", "token": "t3", "since": "t9", "removed": [], "owners": []}),
+        );
+        let again = scenes_sent(&mut w).pop().expect("asked again");
+        assert_eq!(again.params, json!({"board": "b", "planes": "binary"}));
+        // That whole ask failing too isn't asked again.
+        w.answer_for_test("board.scene", json!({"owners": "not a list"}));
+        assert!(scenes_sent(&mut w).is_empty());
+        w.note_for_test(
+            "project.changed",
+            json!({"changed": ["board/other"], "revisions": {"board/other": "x"}}),
+        );
+        assert!(
+            scenes_sent(&mut w).is_empty(),
+            "another board's change asks no board.scene"
+        );
+    }
+
+    #[test]
+    fn a_change_to_a_scene_without_a_token_asks_with_have_and_a_lost_hash_asks_whole() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.answer_for_test("board.scene", scene_with_findings(&[]));
+        w.sent_for_test();
+        w.note_for_test("project.changed", board_changed("r2"));
+        let r = scenes_sent(&mut w).pop().expect("a board.scene");
+        assert!(r.params.get("since").is_none());
+        assert_eq!(r.params["have"].as_array().unwrap().len(), 2);
+        w.answer_for_test(
+            "board.scene",
+            json!({"id": "b", "revision": "r2", "owners": [{"ref": "b:R1/1", "hash": "unknown"}]}),
+        );
+        let again = scenes_sent(&mut w).pop().expect("asked again");
+        assert!(again.params.get("have").is_none(), "{:?}", again.params);
+        assert!(again.params.get("since").is_none(), "{:?}", again.params);
+    }
+
+    #[test]
+    fn one_board_scene_is_in_flight_and_a_change_meanwhile_asks_after_it() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let mut v = scene_with_findings(&[]);
+        v["token"] = json!("t1");
+        w.answer_for_test("board.scene", v);
+        w.sent_for_test();
+        w.note_for_test("project.changed", board_changed("r2"));
+        assert_eq!(scenes_sent(&mut w).len(), 1);
+        w.note_for_test("project.changed", board_changed("r3"));
+        assert!(scenes_sent(&mut w).is_empty(), "one in flight");
+        let mut v = scene_with_findings(&[]);
+        v["revision"] = json!("r2");
+        v["token"] = json!("t2");
+        w.answer_for_test("board.scene", v);
+        let r = scenes_sent(&mut w);
+        assert_eq!(r.len(), 1, "the change meanwhile asked after the answer");
+        assert_eq!(r[0].params["since"], "t2");
+        let mut v = scene_with_findings(&[]);
+        v["revision"] = json!("r3");
+        v["token"] = json!("t3");
+        w.answer_for_test("board.scene", v);
+        assert!(scenes_sent(&mut w).is_empty(), "nothing more was due");
+    }
+
+    #[test]
+    fn one_write_s_check_and_change_ask_one_board_scene() {
+        let checked = json!({"board": "board/b", "revision": "r2",
+            "delta": {"added": [], "removed": []}, "errors": 0, "warnings": 0, "waived": 0});
+        for checked_first in [true, false] {
+            let mut w = Window::for_test();
+            w.show_board("b");
+            let mut v = scene_with_findings(&[]);
+            v["token"] = json!("t1");
+            w.answer_for_test("board.scene", v);
+            w.sent_for_test();
+            if checked_first {
+                w.note_for_test("board.checked", checked.clone());
+                w.note_for_test("project.changed", board_changed("r2"));
+            } else {
+                w.note_for_test("project.changed", board_changed("r2"));
+                w.note_for_test("board.checked", checked.clone());
+            }
+            assert_eq!(
+                scenes_sent(&mut w).len(),
+                1,
+                "checked first: {checked_first}"
+            );
+            let mut v = scene_with_findings(&[]);
+            v["revision"] = json!("r2");
+            v["token"] = json!("t2");
+            w.answer_for_test("board.scene", v);
+            assert!(
+                scenes_sent(&mut w).is_empty(),
+                "nothing due after it, checked first: {checked_first}"
+            );
+            // A later check of the same revision (a waiver moved) asks.
+            w.note_for_test("board.checked", checked.clone());
+            assert_eq!(scenes_sent(&mut w).len(), 1);
+        }
     }
 }
