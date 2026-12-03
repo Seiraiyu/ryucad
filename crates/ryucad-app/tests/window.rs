@@ -9223,3 +9223,44 @@ fn a_marks_marker_is_drawn_and_chooses_it() {
     assert!(h.query_by_label("?").is_none());
     p.ok(&["config", "set", "display.assumptions", "true"]);
 }
+
+/// 35.F: the Assumptions tile lists open marks by default, newest first,
+/// each with what would confirm it and its trail; rejected ones under
+/// their filter.
+#[test]
+fn the_assumptions_tile_lists_open_marks() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    let gone = p.ok(&[
+        "assume",
+        "feature:p/boss",
+        "--comment",
+        "an 8 mm boss",
+        "--confirm",
+        "the lid",
+    ]);
+    let gone = gone["annotation"]["id"].as_str().unwrap().to_owned();
+    p.ok(&["annotations", "reject", &gone, "--reason", "it is 10 mm"]);
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.len() == 2
+    });
+    show_tab(&mut h, "assumptions");
+    shown(&mut h, "a 20 mm base");
+    shown(&mut h, "Would confirm it: the drawing");
+    assert!(h.query_by_label("an 8 mm boss").is_none());
+    h.state_mut().opened_mut().ws.annotations.assumption_show =
+        ryucad_app::core::annotations::MarkShow::Rejected;
+    shown(&mut h, "an 8 mm boss");
+}

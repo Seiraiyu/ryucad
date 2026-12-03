@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod annotations;
+pub mod assumptions;
 pub mod branches;
 pub mod changes;
 pub mod conflicts;
@@ -159,6 +160,9 @@ pub fn show(
             annotations::annotations(ui, &mut o.ws, &mut o.view)
         }),
         "measures" => scroll(ui, &mut |ui| measures::measures(ui, &mut o.ws)),
+        "assumptions" => scroll(ui, &mut |ui| {
+            assumptions::assumptions(ui, &mut o.ws, &mut o.view)
+        }),
         _ => {}
     }
 }
