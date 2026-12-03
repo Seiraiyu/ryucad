@@ -14,19 +14,16 @@ use ryukei_testkit::rekeyed::{Verdict, independent, keys, sweep};
 
 const KEYS: usize = 8;
 
+/// One case of a family: an operation under a key.
+type Case = Box<dyn Fn(OpKey) -> Result<(Body, Journal), Error> + Sync>;
+
 /// The families whose results follow their key today (census XIV, plan
 /// 25.A). A family here must still have a case that differs; a family
 /// not here must have none. Plan 25.C removes heals, deletes and tweaks.
 const KEYED: &[&str] = &["heal"];
 
 /// Sweeps `cases` of `family` and holds it to `KEYED`.
-fn family(
-    name: &str,
-    cases: Vec<(
-        String,
-        Box<dyn Fn(OpKey) -> Result<(Body, Journal), Error> + Sync>,
-    )>,
-) {
+fn family(name: &str, cases: Vec<(String, Case)>) {
     let ks = keys(KEYS);
     let mut keyed = Vec::new();
     for (label, case) in &cases {
@@ -103,7 +100,7 @@ fn heals_of_seamed_primitives_are_key_independent_or_listed() {
         .into_iter()
         .map(|(label, b)| {
             let s = seamed(&b, 1e-7).unwrap();
-            let case: Box<dyn Fn(OpKey) -> Result<(Body, Journal), Error> + Sync> =
+            let case: Case =
                 Box::new(move |k| heal(k, &s, &HealOptions::default()).map(|x| (x.0, x.1)));
             (label.to_string(), case)
         })
