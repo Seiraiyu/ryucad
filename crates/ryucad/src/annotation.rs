@@ -817,6 +817,47 @@ pub fn create_with(
     written(session, &a)
 }
 
+/// Makes an uncertainty mark by `by` pinned to `pins`, written through
+/// the session: what a write's `assume` makes beside it. Answers its ID.
+pub fn mark(
+    session: &mut Session,
+    by: By,
+    pins: Vec<Pin>,
+    comment: String,
+    confirm: String,
+) -> Result<Id> {
+    let taken = taken(session);
+    let at = now();
+    let a = Annotation {
+        id: new_id(|s| taken.contains(s))?,
+        by: by.clone(),
+        at: at.clone(),
+        status: Status::Open,
+        claimed_by: None,
+        pins,
+        comment,
+        view: None,
+        marks: None,
+        change: None,
+        replies: Default::default(),
+        resolution: None,
+        assumption: Some(Assumption {
+            confirm,
+            trail: vec![Step {
+                status: Status::Open,
+                by,
+                at,
+                note: None,
+                verdict: None,
+                evidence: None,
+            }],
+        }),
+    };
+    Annotation::from_json(&a.to_json())?;
+    save(session, &a)?;
+    Ok(a.id)
+}
+
 /// `annotation.list`.
 pub fn list(
     session: &mut Session,

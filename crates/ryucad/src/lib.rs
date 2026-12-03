@@ -63,6 +63,7 @@ pub mod along;
 pub mod annotation;
 pub mod appearance;
 pub mod assembly;
+pub mod assume;
 pub mod batch;
 #[cfg(feature = "bench")]
 pub mod bench;

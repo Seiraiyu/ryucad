@@ -5455,3 +5455,125 @@ fn a_saved_measurement_that_starts_failing_is_announced() {
         .expect("told");
     assert_eq!(n["params"]["measures"][0]["status"], "fail", "{n}");
 }
+
+/// 35.F: a write's `assume` makes its marks in the same logged change, so
+/// one undo takes both; each write pins what it touched; what pins
+/// nothing refuses it before anything is written; a failing write makes
+/// no mark.
+#[test]
+fn a_writes_assumptions_are_marks_in_the_same_change() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let file = s.root().join("parts/p/features/b.json");
+    let before = fs::read(&file).unwrap();
+    let mut live = Live::new();
+    let me = call_live(
+        &mut s,
+        &mut live,
+        None,
+        "session.hello",
+        json!({"kind": "agent"}),
+    )
+    .unwrap()["participant"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "feature.edit",
+        json!({"part": "p", "id": "b", "params": {"x": 2},
+               "assume": [{"comment": "2 mm is a guess", "confirm": "the supplier's drawing",
+                           "field": "/params/x"}]}),
+    )
+    .unwrap();
+    let id = r["assumed"][0].as_str().unwrap().to_owned();
+    let marks = call(&mut s, "annotation.list", json!({"type": "assumption"})).unwrap();
+    let m = &marks["annotations"][0];
+    assert_eq!(m["id"], id.as_str());
+    assert_eq!(m["pins"], json!([{"feature": "p/b", "field": "/params/x"}]));
+    assert_eq!(
+        (m["outdated"].clone(), m["confirm"].clone()),
+        (json!(false), json!("the supplier's drawing"))
+    );
+    // One undo takes the edit and its mark.
+    call_live(&mut s, &mut live, Some(&me), "undo", json!({})).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), before);
+    let all = call(&mut s, "annotation.list", json!({})).unwrap();
+    assert!(all["annotations"].as_array().unwrap().is_empty(), "{all}");
+    // A feature added without an ID, and parameters: each pins its own.
+    let r = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "cylinder", "params": {"radius": 1, "height": 2},
+               "assume": [{"comment": "a 1 mm pin", "confirm": "the fixture's drawing",
+                           "field": "/params/radius"}]}),
+    )
+    .unwrap();
+    let fid = r["feature"]["id"].as_str().unwrap().to_owned();
+    call(
+        &mut s,
+        "param.set",
+        json!({"part": "p", "parameters": {"gap": "1 mm", "lip": "2 mm"},
+               "assume": [{"comment": "both guessed", "confirm": "ask the molder"}]}),
+    )
+    .unwrap();
+    let list = call(&mut s, "annotation.list", json!({"type": "assumption"})).unwrap();
+    let pins: Vec<Value> = list["annotations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["pins"].clone())
+        .collect();
+    assert!(
+        pins.contains(&json!([{"feature": format!("p/{fid}"), "field": "/params/radius"}])),
+        "{pins:?}"
+    );
+    assert!(
+        pins.contains(&json!([{"param": "gap", "part": "p"}, {"param": "lip", "part": "p"}])),
+        "{pins:?}"
+    );
+    // Refused before anything is written.
+    for (m, p) in [
+        (
+            "part.create",
+            json!({"part": "q", "assume": [{"comment": "a", "confirm": "b"}]}),
+        ),
+        (
+            "feature.edit",
+            json!({"part": "p", "id": "b", "dry_run": true, "params": {"x": 3},
+                   "assume": [{"comment": "a", "confirm": "b"}]}),
+        ),
+        (
+            "param.set",
+            json!({"part": "p", "parameters": {"w": "2 mm"},
+                   "assume": [{"comment": "a", "confirm": "b", "field": "/x"}]}),
+        ),
+        (
+            "feature.edit",
+            json!({"part": "p", "id": "b", "params": {"x": 3},
+                   "assume": [{"comment": "a", "confirm": " "}]}),
+        ),
+    ] {
+        let e = call(&mut s, m, p.clone()).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{m} {p}");
+    }
+    assert!(!s.root().join("parts/q").exists());
+    // A write that fails makes no mark.
+    let n = list["annotations"].as_array().unwrap().len();
+    call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "nothing", "params": {"x": 2},
+               "assume": [{"comment": "a", "confirm": "b"}]}),
+    )
+    .unwrap_err();
+    let after = call(&mut s, "annotation.list", json!({})).unwrap();
+    assert_eq!(after["annotations"].as_array().unwrap().len(), n);
+}

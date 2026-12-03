@@ -571,7 +571,10 @@ pub(crate) fn dispatch(
                 prune,
             },
         ),
-        Request::Assuming { .. } => Err(Error::new(Code::Internal, "assume: not yet")),
+        // A write and the uncertainty marks it makes (design 1087).
+        Request::Assuming { request, assume } => {
+            crate::assume::run(session, live, me, *request, assume)
+        }
         Request::DaemonStatus { .. } | Request::DaemonShutdown {} => Err(Error::new(
             Code::Usage,
             "only a running daemon answers daemon requests",
