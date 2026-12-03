@@ -3646,6 +3646,19 @@ mod tests {
                 matches!(m, "measure.save" | "measure.edit" | "measure.delete"),
                 "{m}"
             );
+            // Annotation-like writes (#1312's review): View refuses them,
+            // Annotate allows them.
+            assert_eq!(
+                r.annotates(),
+                matches!(m, "measure.save" | "measure.edit" | "measure.delete"),
+                "{m}"
+            );
+            if r.annotates() {
+                assert_eq!(
+                    r.needs(),
+                    Some(&[crate::live::Mode::Annotate, crate::live::Mode::Edit][..])
+                );
+            }
         }
         let r = Request::from_rpc(
             "measure.edit",

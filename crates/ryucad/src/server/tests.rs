@@ -5337,7 +5337,7 @@ fn a_measurement_is_shown_hidden_and_previewed() {
 }
 
 /// 35.E: a measurement shown is saved by name; saved ones are listed and
-/// deleted; a viewer can't save.
+/// deleted (a viewer can't save: `a_viewer_cant_save_a_measurement`).
 #[test]
 fn a_shown_measurement_is_saved_listed_and_deleted() {
     let (_dir, mut s) = with_part();
@@ -5409,6 +5409,38 @@ fn a_shown_measurement_is_saved_listed_and_deleted() {
     // Nothing shown, no spec: refused.
     let e = call(&mut s, "measure.save", json!({})).unwrap_err();
     assert_eq!(e.code, Code::InvalidParam);
+}
+
+/// #1312's review: a person in View can't save a measurement; in
+/// Annotate they can, as they annotate.
+#[test]
+fn a_viewer_cant_save_a_measurement() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    let mut live = Live::new();
+    let h = live.hello(live::Kind::Human, Some("Dana"), None).unwrap();
+    let save = json!({"spec": {"picks": [top, {"point": [0, 0, 0]}]}, "name": "Top"});
+    let e = call_live(&mut s, &mut live, Some(&h), "measure.save", save.clone()).unwrap_err();
+    assert_eq!(
+        (e.code, e.details["needs"].clone()),
+        (Code::ParticipantMode, json!(["annotate", "edit"]))
+    );
+    assert!(!s.root().join("measures").exists());
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&h),
+        "participant.mode",
+        json!({"mode": "annotate"}),
+    )
+    .unwrap();
+    call_live(&mut s, &mut live, Some(&h), "measure.save", save).unwrap();
 }
 
 /// 35.E: a saved measurement whose result changes after a write reaches
