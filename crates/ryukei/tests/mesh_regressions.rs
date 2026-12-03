@@ -217,3 +217,60 @@ fn a_reference_bend_whose_edge_lies_a_rounding_inside_its_boundary_meshes() {
         check_mesh(&body, &m).unwrap();
     }
 }
+
+/// Issue #1253: an M2 screw read as a reference has a cylinder face with
+/// no pcurves. Its box came from the axial range of its pcurves alone, so
+/// with none it was the surface's box, the whole ±500 m size box; ryucad
+/// sized the screw's display mesh by its faces' boxes, at a chord of
+/// 0.22 m, and two of its planar faces were `BadDomain` there. Without
+/// pcurves the axial range now comes from the edges' boxes.
+#[test]
+fn a_reference_cylinder_without_pcurves_has_a_box_its_own_size() {
+    use ryukei::geom::{Rigid, Surface};
+    use ryukei::heal::{ReferenceOptions, reference, seamed};
+    use ryukei::name::OpKey;
+    let (cyl, _) = ryukei::primitive::cylinder(OpKey(1), 1e-3, 3.5e-3, &Rigid::IDENTITY).unwrap();
+    let mut shape = seamed(&cyl, 1e-7).unwrap();
+    // As a file writes them: every edge a B-spline, so no pcurve is exact.
+    for k in 0..shape.edges.len() {
+        let e = shape.edges[k];
+        let (n, rp) = shape.curves[e.curve].to_nurbs(e.interval).unwrap();
+        shape
+            .curves
+            .push(ryukei::geom::Curve::Nurbs(std::sync::Arc::new(n)));
+        shape.edges[k].curve = shape.curves.len() - 1;
+        shape.edges[k].interval = e.interval.map(|t| rp.to_nurbs(t));
+    }
+    for f in &mut shape.faces {
+        for l in &mut f.loops {
+            if let ryukei::heal::Loop::Edges(us) = l {
+                for u in us {
+                    u.pcurve = None;
+                }
+            }
+        }
+    }
+    let (body, _) = reference(
+        OpKey(2),
+        &shape,
+        &ReferenceOptions {
+            tolerance_cap: 1e-4,
+        },
+    )
+    .unwrap();
+    let mut seen = 0;
+    for f in body.faces() {
+        let s = body.surface(body.face(f).unwrap().surface).unwrap();
+        if !matches!(s, Surface::Cylinder(_)) {
+            continue;
+        }
+        seen += 1;
+        let b = ryukei::intersect::face_box(&body, f);
+        let d = (b.max() - b.min()).length();
+        // The cylinder's own diagonal is about 4.6 mm.
+        assert!(d < 5e-3, "face {f:?}: box diagonal {d}");
+    }
+    assert!(seen > 0);
+    let m = tessellate(&body, &MeshParams::new(5e-4 * 4.6e-3, 15f64.to_radians())).unwrap();
+    assert_eq!(m.faults, []);
+}

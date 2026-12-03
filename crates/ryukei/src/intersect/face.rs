@@ -1107,6 +1107,28 @@ pub(crate) fn coarse_box(body: &Body, face: FaceId) -> Box3 {
                 let b = body.curves2[pc.curve].bounds([s0.min(s1), s0.max(s1)]);
                 v_range = [v_range[0].min(b.min().y), v_range[1].max(b.max().y)];
                 u_range = [u_range[0].min(b.min().x), u_range[1].max(b.max().x)];
+            } else if let (Surface::Cylinder(_) | Surface::Cone(_), Some(f)) =
+                (surface, surface.frame())
+            {
+                // A fin with no pcurve (a file's reference, #1253): the
+                // axial extent of its edge's box, which holds the edge
+                // within its tolerance. Without it the face's box was the
+                // surface's, the whole size box, and a body's extent with
+                // it.
+                let b = body.curves[e.curve]
+                    .bounds(e.interval)
+                    .grow(e.tolerance.get());
+                let z = f.z().get();
+                for i in 0..8 {
+                    let pick = |k: usize, lo: f64, hi: f64| if i >> k & 1 == 0 { lo } else { hi };
+                    let c = Point3::new(
+                        pick(0, b.min().x, b.max().x),
+                        pick(1, b.min().y, b.max().y),
+                        pick(2, b.min().z, b.max().z),
+                    );
+                    let v = (c - f.origin()).dot(z);
+                    v_range = [v_range[0].min(v), v_range[1].max(v)];
+                }
             }
         }
     }
