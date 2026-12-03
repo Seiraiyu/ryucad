@@ -136,11 +136,15 @@ pub struct Component {
     pub rotation_mdeg: i64,
     pub bottom: bool,
     pub through: bool,
+    /// Fitted: false for a part marked do-not-populate (`RefDes@populate`).
+    pub populate: bool,
     /// Each pin's net, by pin number.
     pub nets: Vec<(String, String)>,
 }
 
-/// A BOM line: its key, designators, value and MPN.
+/// A BOM line: its key, designators, value and MPN. The schema keys
+/// every component to a designator in the BOM, so the writer adds a line
+/// for each component no line names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BomLine {
     pub key: String,

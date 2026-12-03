@@ -21,7 +21,8 @@ pub fn write(b: &Board, sw: &Software) -> Result<String, Error> {
         "IPC-2581",
         &[("revision", "C"), ("xmlns", "http://webstds.ipc.org/2581")],
     );
-    content(&mut x, b);
+    let lines = bom_lines(b);
+    content(&mut x, b, &lines);
     x.open("LogisticHeader", &[]);
     x.empty("Role", &[("id", "Owner"), ("roleFunction", "SENDER")]);
     x.empty(
@@ -64,21 +65,60 @@ pub fn write(b: &Board, sw: &Software) -> Result<String, Error> {
     x.close("SoftwarePackage");
     x.close("FileRevision");
     x.close("HistoryRecord");
-    bom(&mut x, b);
+    bom(&mut x, b, &lines);
     ecad(&mut x, b)?;
-    avl(&mut x, b);
+    avl(&mut x, b, &lines);
     x.close("IPC-2581");
     Ok(x.finish())
 }
 
-/// The BOM's lines that have designators (the schema wants one item at
-/// least, so no `Bom` when there are none).
-fn bom_lines(b: &Board) -> impl Iterator<Item = &crate::BomLine> {
-    b.bom.iter().filter(|l| !l.refdes.is_empty())
+/// The BOM as written: each line with the designators of components the
+/// board has (each designator once, in its first line), then a line per
+/// component no line names, keyed by its package and part. The schema
+/// keys every `Component@refDes` and `PinRef@componentRef` to a `RefDes`
+/// of the BOM, so every component is in it.
+fn bom_lines(b: &Board) -> Vec<crate::BomLine> {
+    let mut left: BTreeMap<&str, &Component> = b
+        .components
+        .iter()
+        .map(|c| (c.refdes.as_str(), c))
+        .collect();
+    let mut out = Vec::new();
+    for l in &b.bom {
+        let refdes: Vec<String> = l
+            .refdes
+            .iter()
+            .filter(|r| left.remove(r.as_str()).is_some())
+            .cloned()
+            .collect();
+        if !refdes.is_empty() {
+            out.push(crate::BomLine {
+                refdes,
+                ..l.clone()
+            });
+        }
+    }
+    let mut rest: BTreeMap<String, crate::BomLine> = BTreeMap::new();
+    for c in left.into_values() {
+        let key = format!("{}:{}", c.package, c.part);
+        let line = rest.entry(key.clone()).or_insert_with(|| crate::BomLine {
+            key,
+            value: c.part.clone(),
+            ..crate::BomLine::default()
+        });
+        line.refdes.push(c.refdes.clone());
+    }
+    out.extend(rest.into_values());
+    out
 }
 
-fn has_avl(b: &Board) -> bool {
-    bom_lines(b).any(|l| !l.mpn.is_empty())
+fn has_avl(lines: &[crate::BomLine]) -> bool {
+    lines.iter().any(|l| !l.mpn.is_empty())
+}
+
+/// The designators the BOM names: what a `PinRef` may name.
+fn designators(b: &Board) -> std::collections::BTreeSet<&str> {
+    b.components.iter().map(|c| c.refdes.as_str()).collect()
 }
 
 /// Each dielectric's layer name, top to bottom.
@@ -88,7 +128,7 @@ fn dielectrics(b: &Board) -> impl Iterator<Item = &StackLayer> {
         .filter(|l| matches!(l, StackLayer::Dielectric { .. }))
 }
 
-fn content(x: &mut Xml, b: &Board) {
+fn content(x: &mut Xml, b: &Board, lines: &[crate::BomLine]) {
     x.open("Content", &[("roleRef", "Owner")]);
     x.empty("FunctionMode", &[("mode", "ASSEMBLY")]);
     x.empty("StepRef", &[("name", &b.name)]);
@@ -103,24 +143,30 @@ fn content(x: &mut Xml, b: &Board) {
     for d in &b.drills {
         x.empty("LayerRef", &[("name", &d.name)]);
     }
-    if bom_lines(b).next().is_some() {
+    if !lines.is_empty() {
         x.empty("BomRef", &[("name", &b.name)]);
     }
-    if has_avl(b) {
+    if has_avl(lines) {
         x.empty("AvlRef", &[("name", &b.name)]);
     }
     x.close("Content");
 }
 
-fn bom(x: &mut Xml, b: &Board) {
-    if bom_lines(b).next().is_none() {
+fn bom(x: &mut Xml, b: &Board, lines: &[crate::BomLine]) {
+    if lines.is_empty() {
         return;
     }
+    let unfitted: std::collections::BTreeSet<&str> = b
+        .components
+        .iter()
+        .filter(|c| !c.populate)
+        .map(|c| c.refdes.as_str())
+        .collect();
     x.open("Bom", &[("name", &b.name)]);
     x.open("BomHeader", &[("assembly", &b.name), ("revision", "1")]);
     x.empty("StepRef", &[("name", &b.name)]);
     x.close("BomHeader");
-    for l in bom_lines(b) {
+    for l in lines {
         x.open(
             "BomItem",
             &[
@@ -130,7 +176,12 @@ fn bom(x: &mut Xml, b: &Board) {
             ],
         );
         for r in &l.refdes {
-            x.empty("RefDes", &[("name", r), ("populate", "true")]);
+            let fitted = if unfitted.contains(r.as_str()) {
+                "false"
+            } else {
+                "true"
+            };
+            x.empty("RefDes", &[("name", r), ("populate", fitted)]);
         }
         x.open("Characteristics", &[("category", "ELECTRICAL")]);
         x.empty(
@@ -146,8 +197,8 @@ fn bom(x: &mut Xml, b: &Board) {
     x.close("Bom");
 }
 
-fn avl(x: &mut Xml, b: &Board) {
-    if !has_avl(b) {
+fn avl(x: &mut Xml, b: &Board, lines: &[crate::BomLine]) {
+    if !has_avl(lines) {
         return;
     }
     x.open("Avl", &[("name", &b.name)]);
@@ -161,7 +212,7 @@ fn avl(x: &mut Xml, b: &Board) {
             ("version", "1"),
         ],
     );
-    for l in bom_lines(b).filter(|l| !l.mpn.is_empty()) {
+    for l in lines.iter().filter(|l| !l.mpn.is_empty()) {
         x.open("AvlItem", &[("OEMDesignNumber", &l.key)]);
         x.open("AvlVmpn", &[("qualified", "true"), ("chosen", "true")]);
         x.empty("AvlMpn", &[("name", &l.mpn)]);
@@ -266,8 +317,9 @@ fn ecad(x: &mut Xml, b: &Board) -> Result<(), Error> {
         component(x, c, layer_of(c.bottom));
     }
     nets(x, b);
+    let known = designators(b);
     for l in &b.layers {
-        layer_feature(x, l)?;
+        layer_feature(x, l, &known)?;
     }
     for d in &b.drills {
         drill_feature(x, d)?;
@@ -471,7 +523,11 @@ fn usage(u: crate::Usage) -> Option<&'static str> {
 
 /// A layer's items, each run of an item's parts of one polarity a `Set`:
 /// pads as `Pad`s with their pin, everything else as `Features`.
-fn layer_feature(x: &mut Xml, l: &Layer) -> Result<(), Error> {
+fn layer_feature(
+    x: &mut Xml,
+    l: &Layer,
+    known: &std::collections::BTreeSet<&str>,
+) -> Result<(), Error> {
     if l.items.iter().all(|i| i.shape.parts.is_empty()) {
         return Ok(());
     }
@@ -496,15 +552,21 @@ fn layer_feature(x: &mut Xml, l: &Layer) -> Result<(), Error> {
             }
             x.open("Set", &attrs);
             for part in &it.shape.parts[i..j] {
-                features(&part.piece, &mut |f| match &it.pin {
-                    Some((refdes, pin)) => {
+                // A pin of a component the board doesn't place is written
+                // as a pad without it: the schema keys every PinRef to a
+                // designator of the BOM.
+                let pad = it.pin.is_some();
+                let pin = it.pin.as_ref().filter(|(r, _)| known.contains(r.as_str()));
+                features(&part.piece, &mut |f| {
+                    if pad {
                         x.open("Pad", &[]);
                         x.empty("Location", &[("x", "0"), ("y", "0")]);
                         f(x);
-                        x.empty("PinRef", &[("componentRef", refdes), ("pin", pin)]);
+                        if let Some((refdes, pin)) = pin {
+                            x.empty("PinRef", &[("componentRef", refdes), ("pin", pin)]);
+                        }
                         x.close("Pad");
-                    }
-                    None => {
+                    } else {
                         x.open("Features", &[]);
                         f(x);
                         x.close("Features");
@@ -667,6 +729,7 @@ pub mod testing {
                 rotation_mdeg: 90_000,
                 bottom: false,
                 through: false,
+                populate: true,
                 nets: vec![("1".into(), "gnd".into())],
             }],
             bom: vec![BomLine {
@@ -749,6 +812,32 @@ mod tests {
         }
         // The empty bottom layer has no LayerFeature (a Set is required).
         assert!(!t.contains("<LayerFeature layerRef=\"bottom\">"));
+    }
+
+    #[test]
+    fn every_component_is_in_the_bom_and_pins_name_only_components() {
+        let mut b = two_layer();
+        // R2 is in no BOM line, and unfitted; a pad names U9, which isn't
+        // placed.
+        let mut r2 = b.components[0].clone();
+        r2.refdes = "R2".into();
+        r2.populate = false;
+        b.components.push(r2);
+        let mut pad = b.layers[0].items[0].clone();
+        pad.pin = Some(("U9".into(), "1".into()));
+        b.layers[0].items.push(pad);
+        let t = write(&b, &sw()).unwrap();
+        assert!(t.contains(
+            "<BomItem OEMDesignNumberRef=\"r0402:10k\" quantity=\"1\" category=\"ELECTRICAL\">"
+        ));
+        assert!(t.contains("<RefDes name=\"R2\" populate=\"false\"/>"));
+        assert!(t.contains("<RefDes name=\"R1\" populate=\"true\"/>"));
+        assert!(!t.contains("componentRef=\"U9\""));
+        assert_eq!(
+            t.matches("<Pad>").count(),
+            2,
+            "U9's pad is kept, without its pin"
+        );
     }
 
     #[test]

@@ -5,6 +5,9 @@
 
 use std::collections::BTreeMap;
 
+/// A `Set`'s net and its polygons', cutouts' and polylines' points.
+pub type Set = (Option<String>, Vec<Vec<[i64; 2]>>);
+
 /// What a file says, in nanometres and millidegrees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
@@ -16,7 +19,7 @@ pub struct Read {
     pub nets: BTreeMap<String, Vec<(String, String)>>,
     /// Each layer's `Set`s: the net, and each polygon, cutout and
     /// polyline in it as its points.
-    pub features: BTreeMap<String, Vec<(Option<String>, Vec<Vec<[i64; 2]>>)>>,
+    pub features: BTreeMap<String, Vec<Set>>,
     /// Each drill layer's holes: centre, diameter, plating.
     pub holes: BTreeMap<String, Vec<([i64; 2], i64, String)>>,
 }
