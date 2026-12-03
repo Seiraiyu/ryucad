@@ -552,7 +552,10 @@ pub(crate) fn dispatch(
         Request::MergeResolve {
             resolutions,
             expected_revisions,
-        } => crate::validate::resolve(session, &resolutions, &expected_revisions),
+        } => {
+            let by = crate::annotation::author(live.as_deref(), me, None);
+            crate::validate::resolve(session, &resolutions, &expected_revisions, &by)
+        }
         Request::Batch {
             ops,
             expect,
