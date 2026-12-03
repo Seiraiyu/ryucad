@@ -280,6 +280,8 @@ pub struct Approval {
     pub rules: Vec<String>,
     /// `alice via @acme/quality`, `bob (self)`.
     pub approvers: Vec<String>,
+    /// The rules let the ECO's author approve it (`approvals.self`, #1323).
+    pub self_allowed: bool,
 }
 
 impl Approval {
@@ -314,6 +316,7 @@ impl Approval {
                     }
                 })
                 .collect(),
+            self_allowed: v["self"] == true,
         })
     }
 }
@@ -698,6 +701,13 @@ mod tests {
         assert_eq!(a.status, "approved");
         assert_eq!(a.rules, ["1 of alice for high ECOs of *"]);
         assert_eq!(a.approvers, ["alice via @acme/quality", "bob (self)"]);
+        assert!(!a.self_allowed, "the rules don't say self");
+        // #1323: rules that let the author approve their own ECO say so.
+        let open = json!({"required": true, "self": true, "record": "r",
+            "rules": [{"parts": ["*"], "count": 1, "from": ["dana"], "priority": ["critical"]}]});
+        let o = Approval::read(&open).unwrap();
+        assert!(o.self_allowed);
+        assert_eq!(o.rules, ["1 of dana for critical ECOs of *"]);
         assert_eq!(c.faults[0].code, "eco_row_unknown");
         assert_eq!(c.reference(), "eco/e000000000001");
     }

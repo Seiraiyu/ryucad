@@ -1617,6 +1617,9 @@ fn eco(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             for r in &a.rules {
                 ui.weak(r);
             }
+            if a.self_allowed {
+                ui.weak("The author may approve it (self-approval allowed)");
+            }
             for p in &a.approvers {
                 ui.label(p);
             }
