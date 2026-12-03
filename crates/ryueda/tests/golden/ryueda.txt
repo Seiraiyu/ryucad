@@ -21,6 +21,10 @@ board.breakout.layout b753237f8cb1d9b51844a8e9f0001dc1
 board.breakout.show 3924d3783a9887679db19a8eff823431
 board.breakout.top.png 9db9c594fd2abb914cb15631dc938b6b
 board.buck.bottom.svg 80bc0e5ece82364508775621c0149ce4
+board.buck.compare.scene 7b56170da007dedec84ee35c6d78b756
+board.buck.compare.scene.copper 5fa399444d6dc9d903fba2f0ae16fca1
+board.buck.compare.top.png 3424afa6576c7b2ac620f0b099c5f643
+board.buck.compare.top.svg 81b21c07d0abc8d19a367069b22010f6
 board.buck.drc 1de2a16050d3e3e8ff07ad09e528242c
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
 board.buck.export.buck-bom.csv 4351c6699391bb0733e4e9a43c921eb5

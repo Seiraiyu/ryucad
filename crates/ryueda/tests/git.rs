@@ -1918,13 +1918,29 @@ fn a_board_compare_scene_marks_both_ways() {
         assert!(svg.contains("data-layer=\"leader\""), "a leader");
         fails(
             &[
-                "board", "render", "main", "--compare", "HEAD", "--rev", "HEAD", "--out", "x.svg",
+                "board",
+                "render",
+                "main",
+                "--compare",
+                "HEAD",
+                "--rev",
+                "HEAD",
+                "--out",
+                "x.svg",
             ],
             "invalid_param",
         );
         let n = fails(
             &[
-                "board", "render", "main", "--compare", "HEAD", "--net", "sda", "--out", "x.svg",
+                "board",
+                "render",
+                "main",
+                "--compare",
+                "HEAD",
+                "--net",
+                "sda",
+                "--out",
+                "x.svg",
             ],
             "invalid_param",
         );
