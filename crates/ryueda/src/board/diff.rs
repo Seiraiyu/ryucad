@@ -415,6 +415,53 @@ pub fn board_files(
     (one(BOARD_FILE, false), one(RULES_FILE, true))
 }
 
+/// What a board stands on, on one side: its unplaced occurrences, its
+/// orphaned placements (by occurrence), and every occurrence's label.
+pub type Standing = (BTreeSet<String>, BTreeSet<String>, BTreeMap<String, String>);
+
+/// Board `b`'s [`Standing`] in `p`, as `board show` judges it; `None`
+/// when its file doesn't read or its design doesn't flatten.
+pub fn standing(p: &crate::project::Project, b: &super::load::BoardFiles) -> Option<Standing> {
+    let file = b.board.item.as_ref().ok()?;
+    let (_, occs) = super::occ::occurrences(p, &file.design).ok()?;
+    let unplaced = occs
+        .iter()
+        .filter(|o| o.footprint_ref.is_some())
+        .filter(|o| {
+            b.placements
+                .get(&o.reference)
+                .and_then(|l| l.item.as_ref().ok())
+                .is_none()
+        })
+        .map(|o| o.reference.clone())
+        .collect();
+    let orphans = b
+        .placements
+        .keys()
+        .filter(|k| !occs.iter().any(|o| &o.reference == *k))
+        .cloned()
+        .collect();
+    let labels = occs
+        .iter()
+        .map(|o| (o.reference.clone(), o.label().to_owned()))
+        .collect();
+    Some((unplaced, orphans, labels))
+}
+
+/// What a change brought: `unplaced` (`[{occurrence, label}]`) and
+/// `orphaned` (occurrences), each new on `now`.
+pub fn stood(then: &Standing, now: &Standing) -> Value {
+    let unplaced: Vec<Value> = now
+        .0
+        .difference(&then.0)
+        .map(|o| json!({"occurrence": o, "label": now.2.get(o).cloned().unwrap_or_else(|| o.clone())}))
+        .collect();
+    json!({
+        "unplaced": unplaced,
+        "orphaned": now.1.difference(&then.1).collect::<Vec<_>>(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,5 +628,28 @@ mod tests {
         let c = board_changes(Some(&none), Some(&a));
         let at: Vec<&str> = c.iter().map(|x| x["at"].as_str().unwrap()).collect();
         assert_eq!(at, ["/outline", "/stackup/layers/0", "/stackup/layers/1"]);
+    }
+
+    #[test]
+    fn an_occurrence_added_is_unplaced_and_one_removed_orphans_its_placement() {
+        // Every occurrence placed on a 5 mm grid (board/shapes.rs's fixture).
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let (unplaced, orphans, labels) =
+            standing(&p, &p.boards[&id]).expect("the design flattens");
+        assert!(unplaced.is_empty() && orphans.is_empty());
+        assert!(!labels.is_empty());
+        let then: Standing = (BTreeSet::new(), BTreeSet::new(), labels.clone());
+        let now: Standing = (
+            BTreeSet::from(["s1/r9".to_string()]),
+            BTreeSet::from(["s1/c3".to_string()]),
+            BTreeMap::from([("s1/r9".to_string(), "R9".to_string())]),
+        );
+        let s = stood(&then, &now);
+        assert_eq!(
+            s["unplaced"],
+            json!([{"occurrence": "s1/r9", "label": "R9"}])
+        );
+        assert_eq!(s["orphaned"], json!(["s1/c3"]));
+        assert_eq!(stood(&now, &now), json!({"unplaced": [], "orphaned": []}));
     }
 }
