@@ -107,6 +107,7 @@ pub enum Action {
         text: String,
         pr: Option<u64>,
         commit: Option<String>,
+        project: Option<String>,
     },
     Reply {
         thread: String,
@@ -166,11 +167,13 @@ pub fn run(here: &std::path::Path, action: Action) -> Result<Value> {
             text,
             pr,
             commit,
+            project,
         } => Shared::Comment {
             reference,
             text,
             pr,
             commit,
+            project,
         },
         Action::Reply { thread, text } => Shared::Reply { thread, text },
         Action::Resolve { thread } => Shared::Resolve { thread },
