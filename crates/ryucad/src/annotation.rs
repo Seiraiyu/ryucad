@@ -253,6 +253,7 @@ pub fn derive(
                 .and_then(|r| r.resolve(session).map(drop))
                 .err(),
             Pin::Point { part, .. } => session.project().part(part).err(),
+            Pin::Feature { .. } | Pin::Param { .. } => pin_now(session, pin).err(),
         };
         if let Some(e) = fault {
             let mut v = json!({"pin": i, "ref": pin_text(pin), "code": e.code});
@@ -309,6 +310,77 @@ pub fn pin_text(pin: &Pin) -> String {
         Pin::Point { part, point_m } => {
             format!("{part}@{},{},{}", point_m[0], point_m[1], point_m[2])
         }
+        Pin::Feature {
+            feature,
+            field: None,
+        } => format!("feature:{feature}"),
+        Pin::Feature {
+            feature,
+            field: Some(f),
+        } => format!("feature:{feature}#{f}"),
+        Pin::Param { param, part: None } => format!("param:{param}"),
+        Pin::Param {
+            param,
+            part: Some(p),
+        } => format!("param:{p}/{param}"),
+    }
+}
+
+/// What a feature or parameter pin names now, read from the files: the
+/// feature's type (and its field's value), the parameter's expression;
+/// `not_found` naming what is gone. Entity and point pins resolve as
+/// `derive` resolves them.
+pub fn pin_now(session: &Session, pin: &Pin) -> Result<Value> {
+    let files = session.snapshot();
+    let read = |rel: &str| -> Option<Value> {
+        let bytes = files.get(rel)?;
+        crate::doc::canonical::parse(std::str::from_utf8(bytes).ok()?).ok()
+    };
+    match pin {
+        Pin::Feature { feature, field } => {
+            let (part, id) = feature.split_once('/').unwrap_or((feature.as_str(), ""));
+            let file = read(&format!("parts/{part}/features/{id}.json")).ok_or_else(|| {
+                Error::new(Code::NotFound, format!("no feature {feature}"))
+                    .with("part", part)
+                    .with("feature", id)
+            })?;
+            match field {
+                None => Ok(json!({"type": file["type"]})),
+                Some(f) => file
+                    .pointer(f)
+                    .map(|v| json!({"type": file["type"], "value": v}))
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::NotFound,
+                            format!("feature {feature} has no field {f}"),
+                        )
+                        .with("part", part)
+                        .with("feature", id)
+                        .with("pointer", f.as_str())
+                    }),
+            }
+        }
+        Pin::Param { param, part } => {
+            let rel = match part {
+                Some(p) => format!("parts/{p}/{}", crate::doc::project::PARAMETERS),
+                None => crate::doc::project::PARAMETERS.to_owned(),
+            };
+            match read(&rel).and_then(|f| f["parameters"].get(param.as_str()).cloned()) {
+                Some(e) => Ok(json!({"expression": e})),
+                None => {
+                    let mut e = Error::new(Code::NotFound, format!("no parameter {param}"))
+                        .with("param", param.as_str());
+                    if let Some(p) = part {
+                        e = e.with("part", p);
+                    }
+                    Err(e)
+                }
+            }
+        }
+        Pin::Entity { .. } | Pin::Point { .. } => Err(Error::new(
+            Code::Internal,
+            "pin_now reads feature and parameter pins",
+        )),
     }
 }
 
@@ -1722,6 +1794,50 @@ pub(crate) mod tests {
             resolution: None,
             assumption: None,
         }
+    }
+
+    #[test]
+    fn feature_and_parameter_pins_resolve_or_are_outdated() {
+        let (_dir, mut s) = crate::testing::with_sketch();
+        let p = || Id::parse("p", "part").unwrap();
+        let mut a = comment(
+            "aaaaaaaaaa",
+            vec![
+                Pin::Feature {
+                    feature: "p/s".into(),
+                    field: None,
+                },
+                Pin::Feature {
+                    feature: "p/s".into(),
+                    field: Some("/nothing".into()),
+                },
+                Pin::Param {
+                    param: "width".into(),
+                    part: Some(p()),
+                },
+                Pin::Param {
+                    param: "depth".into(),
+                    part: None,
+                },
+            ],
+        );
+        a.assumption = Some(Assumption {
+            confirm: "measure it".into(),
+            trail: vec![],
+        });
+        put(&mut s, &a);
+        let all = read_all(&s.snapshot());
+        let d = derive(&mut s, &all, &a);
+        let gone: Vec<(u64, &str)> = d
+            .outdated
+            .iter()
+            .map(|o| (o["pin"].as_u64().unwrap(), o["code"].as_str().unwrap()))
+            .collect();
+        assert_eq!(gone, [(1, "not_found"), (3, "not_found")]);
+        assert_eq!(d.outdated[0]["ref"], "feature:p/s#/nothing");
+        assert_eq!(d.outdated[1]["ref"], "param:depth");
+        assert!(pin_now(&s, &a.pins[0]).unwrap()["type"].is_string());
+        assert!(pin_now(&s, &a.pins[2]).unwrap()["expression"].is_string());
     }
 
     #[test]

@@ -141,7 +141,8 @@ impl Status {
 
 /// Where an annotation points: an entity reference as requests write it,
 /// with the clicked point in that part's frame if any, or a bare point in
-/// a part's or assembly's frame.
+/// a part's or assembly's frame; or, for uncertainty marks only, a
+/// feature or a parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pin {
     Entity {
@@ -151,6 +152,17 @@ pub enum Pin {
     Point {
         part: Id,
         point_m: [f64; 3],
+    },
+    /// A feature (`<part>/<feature>`), and a field of its file (a JSON
+    /// pointer) when given: uncertainty marks only.
+    Feature {
+        feature: String,
+        field: Option<String>,
+    },
+    /// A parameter: the project's, or `part`'s. Uncertainty marks only.
+    Param {
+        param: String,
+        part: Option<Id>,
     },
 }
 
@@ -166,6 +178,20 @@ impl Pin {
                 v
             }
             Pin::Point { part, point_m } => json!({"part": part, "point_m": three(point_m)}),
+            Pin::Feature { feature, field } => {
+                let mut v = json!({"feature": feature});
+                if let Some(f) = field {
+                    v["field"] = json!(f);
+                }
+                v
+            }
+            Pin::Param { param, part } => {
+                let mut v = json!({"param": param});
+                if let Some(p) = part {
+                    v["part"] = json!(p);
+                }
+                v
+            }
         }
     }
 
@@ -174,6 +200,8 @@ impl Pin {
         match self {
             Pin::Entity { reference, .. } => reference.split('/').next().unwrap_or_default(),
             Pin::Point { part, .. } => part.as_str(),
+            Pin::Feature { feature, .. } => feature.split('/').next().unwrap_or_default(),
+            Pin::Param { part, .. } => part.as_ref().map_or("", Id::as_str),
         }
     }
 
@@ -192,28 +220,61 @@ impl Pin {
             };
             three(&p, &format!("{at}/point_m")).map(Some)
         };
-        let pin = match o.take_opt("ref") {
-            Some(r) => {
-                let reference = r
-                    .as_str()
-                    .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
-                    .ok_or_else(|| invalid(&format!("{at}/ref"), "an entity reference"))?
-                    .to_owned();
-                Pin::Entity {
-                    reference,
-                    point_m: point(&mut o, false)?,
-                }
+        let pin = if let Some(r) = o.take_opt("ref") {
+            let reference = r
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+                .ok_or_else(|| invalid(&format!("{at}/ref"), "an entity reference"))?
+                .to_owned();
+            Pin::Entity {
+                reference,
+                point_m: point(&mut o, false)?,
             }
-            None => {
-                let part = o
-                    .take("part")?
-                    .as_str()
-                    .and_then(|s| Id::parse(s, "part").ok())
-                    .ok_or_else(|| invalid(&format!("{at}/part"), "a part's ID"))?;
-                Pin::Point {
-                    part,
-                    point_m: point(&mut o, true)?.expect("required"),
+        } else if let Some(f) = o.take_opt("feature") {
+            let feature = f
+                .as_str()
+                .filter(|s| {
+                    s.split_once('/').is_some_and(|(p, x)| {
+                        Id::parse(p, "part").is_ok() && Id::parse(x, "feature").is_ok()
+                    })
+                })
+                .ok_or_else(|| invalid(&format!("{at}/feature"), "a feature: <part>/<feature>"))?
+                .to_owned();
+            let field = match o.take_opt("field") {
+                None => None,
+                Some(Value::String(s)) if s.is_empty() || s.starts_with('/') => Some(s),
+                Some(_) => {
+                    return Err(invalid(
+                        &format!("{at}/field"),
+                        "a JSON pointer into the feature's file: /params/x",
+                    ));
                 }
+            };
+            Pin::Feature { feature, field }
+        } else if let Some(n) = o.take_opt("param") {
+            let param = n
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace) && !s.contains('/'))
+                .ok_or_else(|| invalid(&format!("{at}/param"), "a parameter's name"))?
+                .to_owned();
+            let part = match o.take_opt("part") {
+                None => None,
+                Some(p) => Some(
+                    p.as_str()
+                        .and_then(|s| Id::parse(s, "part").ok())
+                        .ok_or_else(|| invalid(&format!("{at}/part"), "a part's ID"))?,
+                ),
+            };
+            Pin::Param { param, part }
+        } else {
+            let part = o
+                .take("part")?
+                .as_str()
+                .and_then(|s| Id::parse(s, "part").ok())
+                .ok_or_else(|| invalid(&format!("{at}/part"), "a part's ID"))?;
+            Pin::Point {
+                part,
+                point_m: point(&mut o, true)?.expect("required"),
             }
         };
         o.finish()?;
@@ -831,6 +892,16 @@ impl Annotation {
             }
             Some(_) => return Err(invalid("/type", "expected \"assumption\"")),
         };
+        if assumption.is_none()
+            && let Some(i) = pins
+                .iter()
+                .position(|p| matches!(p, Pin::Feature { .. } | Pin::Param { .. }))
+        {
+            return Err(invalid(
+                &format!("/pins/{i}"),
+                "only an uncertainty mark pins features and parameters",
+            ));
+        }
         if marks.is_some() && view.is_none() {
             return Err(invalid("/view", "marks need the view they were drawn in"));
         }
@@ -1273,6 +1344,53 @@ mod tests {
             Some(Verdict::Corrected)
         );
         assert_eq!(a.to_json()["trail"], v["trail"]);
+    }
+
+    #[test]
+    fn a_mark_pins_features_and_parameters_and_a_note_doesnt() {
+        let mut v = mark();
+        v["pins"] = json!([{"feature": "bracket/fillet1", "field": "/params/radius"},
+                           {"feature": "bracket/base"}, {"param": "wall"},
+                           {"param": "bore", "part": "bracket"}]);
+        let a = Annotation::from_json(&v).unwrap();
+        assert_eq!(
+            a.pins[0],
+            Pin::Feature {
+                feature: "bracket/fillet1".into(),
+                field: Some("/params/radius".into())
+            }
+        );
+        assert_eq!(
+            a.pins[2],
+            Pin::Param {
+                param: "wall".into(),
+                part: None
+            }
+        );
+        assert_eq!(
+            (a.pins[0].part(), a.pins[2].part(), a.pins[3].part()),
+            ("bracket", "", "bracket")
+        );
+        assert_eq!(a.to_json()["pins"], v["pins"]);
+        let bad = |pins: Value, at: &str, note: bool| {
+            let mut v = if note { sample() } else { mark() };
+            v["pins"] = pins;
+            let e = Annotation::from_json(&v).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::InvalidDocument, Some(at)),
+                "{e:?}"
+            );
+        };
+        bad(json!([{"feature": "bracket/fillet1"}]), "/pins/0", true);
+        bad(json!([{"param": "wall"}]), "/pins/0", true);
+        bad(json!([{"feature": "bracket"}]), "/pins/0/feature", false);
+        bad(
+            json!([{"feature": "bracket/f", "field": "params"}]),
+            "/pins/0/field",
+            false,
+        );
+        bad(json!([{"param": ""}]), "/pins/0/param", false);
     }
 
     #[test]
