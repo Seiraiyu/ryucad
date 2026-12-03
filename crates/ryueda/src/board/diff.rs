@@ -5,8 +5,10 @@
 //! written ([`crate::diff::file`]), so a member this module doesn't name
 //! still shows, by JSON pointer.
 
-use super::file::{BOARDS, DRAWINGS, HOLES, KEEPOUTS, PLACEMENTS, POURS, TRACKS, VIAS};
-use crate::diff::{changes, file, ids_in, json_at};
+use super::file::{
+    BOARD_FILE, BOARDS, DRAWINGS, HOLES, KEEPOUTS, PLACEMENTS, POURS, RULES_FILE, TRACKS, VIAS,
+};
+use crate::diff::{changes, file, ids_in, json_at, status};
 use ryu_session::fresh::Files;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -283,6 +285,136 @@ pub fn entry(board: &str, o: &Object, labels: &Labels) -> Value {
     e
 }
 
+/// `{at, from, to}` for one value that differs, each side when present.
+fn one_change(at: String, x: Option<&Value>, y: Option<&Value>) -> Value {
+    let mut c = json!({ "at": at });
+    if let Some(x) = x {
+        c["from"] = x.clone();
+    }
+    if let Some(y) = y {
+        c["to"] = y.clone();
+    }
+    c
+}
+
+/// `board.json`'s changes: `outline` and `cutouts` whole, `stackup` by
+/// layer (`/stackup/layers/<i>`, each whole), the rest by pointer.
+pub fn board_changes(a: Option<&Value>, b: Option<&Value>) -> Vec<Value> {
+    let take = |v: Option<&Value>, k: &str| v.and_then(|v| v.get(k)).cloned();
+    let less = |v: Option<&Value>| -> Option<Value> {
+        let mut o = v?.as_object()?.clone();
+        for k in ["outline", "cutouts", "stackup"] {
+            o.remove(k);
+        }
+        Some(Value::Object(o))
+    };
+    let mut out = Vec::new();
+    changes("", less(a).as_ref(), less(b).as_ref(), &mut out);
+    for k in ["outline", "cutouts"] {
+        let (x, y) = (take(a, k), take(b, k));
+        if x != y {
+            out.push(one_change(format!("/{k}"), x.as_ref(), y.as_ref()));
+        }
+    }
+    let layers = |v: Option<&Value>| -> Vec<Value> {
+        take(v, "stackup")
+            .and_then(|s| s.get("layers").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+    };
+    let (la, lb) = (layers(a), layers(b));
+    for i in 0..la.len().max(lb.len()) {
+        if la.get(i) != lb.get(i) {
+            out.push(one_change(
+                format!("/stackup/layers/{i}"),
+                la.get(i),
+                lb.get(i),
+            ));
+        }
+    }
+    // The stackup's members besides its layers, by pointer.
+    let rest = |v: Option<&Value>| -> Option<Value> {
+        let mut s = take(v, "stackup")?;
+        let o = s.as_object_mut()?;
+        o.remove("layers");
+        (!o.is_empty()).then_some(s)
+    };
+    changes("/stackup", rest(a).as_ref(), rest(b).as_ref(), &mut out);
+    out.sort_by(|x, y| x["at"].as_str().cmp(&y["at"].as_str()));
+    out
+}
+
+/// `rules.json`'s changes by pointer, less its waivers, and its waivers
+/// by ID: `{id, status, code}` (the code from the side it is on).
+pub fn rules_changes(a: Option<&Value>, b: Option<&Value>) -> (Vec<Value>, Vec<Value>) {
+    let waivers = |v: Option<&Value>| {
+        v.and_then(|v| v.get("waivers"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let less = |v: Option<&Value>| {
+        v.map(|v| {
+            let mut v = v.clone();
+            if let Some(o) = v.as_object_mut() {
+                o.remove("waivers");
+            }
+            v
+        })
+    };
+    let mut rest = Vec::new();
+    changes("", less(a).as_ref(), less(b).as_ref(), &mut rest);
+    let (wa, wb) = (waivers(a), waivers(b));
+    let ids: BTreeSet<&String> = wa.keys().chain(wb.keys()).collect();
+    let w = ids
+        .into_iter()
+        .filter_map(|id| {
+            let (x, y) = (wa.get(id), wb.get(id));
+            let st = status(x.is_some(), y.is_some(), x != y);
+            let code = y
+                .or(x)
+                .and_then(|w| w.get("code"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            (st != "same").then(|| json!({"id": id, "status": st, "code": code}))
+        })
+        .collect();
+    (rest, w)
+}
+
+/// `board.json` and `rules.json` as `diff` lists them: `diff::file`'s
+/// entry with these changes (`rules.json`'s waivers apart); `None` when
+/// the same, unless `all`.
+pub fn board_files(
+    from: &Files,
+    to: &Files,
+    board: &str,
+    all: bool,
+) -> (Option<Value>, Option<Value>) {
+    let dir = format!("{BOARDS}/{board}");
+    let one = |name: &str, rules: bool| -> Option<Value> {
+        let path = format!("{dir}/{name}");
+        let mut e = file(from, to, &path);
+        if e["status"] == "same" && !all {
+            return None;
+        }
+        if !from.contains_key(&path) && !to.contains_key(&path) {
+            return None;
+        }
+        if e["status"] == "changed" {
+            let (a, b) = (json_at(from, &path), json_at(to, &path));
+            if rules {
+                let (rest, w) = rules_changes(a.as_ref(), b.as_ref());
+                e["changes"] = json!(rest);
+                e["waivers"] = json!(w);
+            } else {
+                e["changes"] = json!(board_changes(a.as_ref(), b.as_ref()));
+            }
+        }
+        Some(e)
+    };
+    (one(BOARD_FILE, false), one(RULES_FILE, true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,15 +435,33 @@ mod tests {
     #[test]
     fn objects_are_files_counted_by_kind() {
         let a = files(&[
-            ("boards/b/board.json", json!({"kind": "ryueda.board", "name": "B"})),
-            ("boards/b/tracks/t1.json", json!({"net": "a", "width_nm": 1})),
-            ("boards/b/tracks/t2.json", json!({"net": "a", "width_nm": 1})),
+            (
+                "boards/b/board.json",
+                json!({"kind": "ryueda.board", "name": "B"}),
+            ),
+            (
+                "boards/b/tracks/t1.json",
+                json!({"net": "a", "width_nm": 1}),
+            ),
+            (
+                "boards/b/tracks/t2.json",
+                json!({"net": "a", "width_nm": 1}),
+            ),
             ("boards/b/vias/v1.json", json!({"net": "a"})),
         ]);
         let b = files(&[
-            ("boards/b/board.json", json!({"kind": "ryueda.board", "name": "B"})),
-            ("boards/b/tracks/t1.json", json!({"net": "a", "width_nm": 2})),
-            ("boards/b/tracks/t3.json", json!({"net": "a", "width_nm": 1})),
+            (
+                "boards/b/board.json",
+                json!({"kind": "ryueda.board", "name": "B"}),
+            ),
+            (
+                "boards/b/tracks/t1.json",
+                json!({"net": "a", "width_nm": 2}),
+            ),
+            (
+                "boards/b/tracks/t3.json",
+                json!({"net": "a", "width_nm": 1}),
+            ),
             ("boards/b/vias/v1.json", json!({"net": "a"})),
         ]);
         let objs = objects(&a, &b, "b", false);
@@ -357,7 +507,11 @@ mod tests {
         // Only the place: a move alone.
         let c = json!({"kind": "ryueda.placement", "format": 1, "at": [1000, 5000]});
         assert!(only_placed(Some(&a), Some(&c)));
-        assert!(Value::Object(placement(Some(&a), Some(&c))).get("rotated").is_none());
+        assert!(
+            Value::Object(placement(Some(&a), Some(&c)))
+                .get("rotated")
+                .is_none()
+        );
     }
 
     #[test]
@@ -399,5 +553,33 @@ mod tests {
         assert_eq!(e["ref"], "b:U1");
         assert_eq!(e["occurrence"], "s1/u1");
         assert_eq!(entry("b", &p, &Labels::default())["ref"], "b:s1/u1");
+    }
+
+    #[test]
+    fn the_board_file_reads_outlines_whole_and_stackups_by_layer() {
+        let a = json!({"name": "B", "outline": {"start": [0, 0], "edges": [{"type": "line", "to": [1, 0]}]},
+                       "stackup": {"layers": [{"copper": "top"}, {"core": 1}]}});
+        let b = json!({"name": "C", "outline": {"start": [0, 0], "edges": [{"type": "line", "to": [2, 0]}]},
+                       "stackup": {"layers": [{"copper": "top"}, {"core": 2}]}});
+        let c = board_changes(Some(&a), Some(&b));
+        let at: Vec<&str> = c.iter().map(|x| x["at"].as_str().unwrap()).collect();
+        assert_eq!(at, ["/name", "/outline", "/stackup/layers/1"]);
+        let r1 =
+            json!({"defaults": {"clearance_nm": 1}, "waivers": {"w1": {"code": "drc_clearance"}}});
+        let r2 = json!({"defaults": {"clearance_nm": 2}, "waivers": {"w2": {"code": "drc_drill"}}});
+        let (rest, w) = rules_changes(Some(&r1), Some(&r2));
+        assert_eq!(rest[0]["at"], "/defaults/clearance_nm");
+        assert_eq!(
+            w,
+            vec![
+                json!({"id": "w1", "status": "removed", "code": "drc_clearance"}),
+                json!({"id": "w2", "status": "added", "code": "drc_drill"}),
+            ]
+        );
+        // A stackup added whole reads by layer too.
+        let none = json!({"name": "B"});
+        let c = board_changes(Some(&none), Some(&a));
+        let at: Vec<&str> = c.iter().map(|x| x["at"].as_str().unwrap()).collect();
+        assert_eq!(at, ["/outline", "/stackup/layers/0", "/stackup/layers/1"]);
     }
 }
