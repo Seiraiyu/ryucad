@@ -1524,7 +1524,8 @@ enum ComplianceCmd {
         /// One or more items, then the regulation: `declare A-1 A-2 rohs`.
         #[arg(required = true, num_args = 1..)]
         items: Vec<String>,
-        /// The regulation's key, as ryuplm.json declares it (rohs).
+        /// The regulation's key, as ryuplm.json declares it (rohs). None is
+        /// built in: settings edit --regulation KEY --title T declares one.
         regulation: String,
         /// compliant, exempt, contains, not_compliant or not_applicable.
         #[arg(long)]
@@ -1559,6 +1560,10 @@ enum ComplianceCmd {
     Show {
         /// The item: its ID or number.
         item: String,
+        /// Only this regulation (or --regulation): `show A-1 rohs`, as
+        /// declare takes it (#1327).
+        #[arg(value_name = "REGULATION", conflicts_with = "regulation")]
+        reg: Option<String>,
         /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
@@ -1574,6 +1579,10 @@ enum ComplianceCmd {
     },
     /// Items by their effective status under each regulation (or one).
     List {
+        /// Only this regulation (or --regulation): `list rohs`, as
+        /// declare takes it (#1327).
+        #[arg(value_name = "REGULATION", conflicts_with = "regulation")]
+        reg: Option<String>,
         /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
@@ -1608,6 +1617,10 @@ enum ComplianceCmd {
         /// A Git revision, or label:<item>/<L>: the working files by default.
         #[arg(long, value_name = "REV")]
         to: Option<String>,
+        /// Only this regulation (or --regulation): `diff rohs`, as
+        /// declare takes it (#1327).
+        #[arg(value_name = "REGULATION", conflicts_with = "regulation")]
+        reg: Option<String>,
         /// Only this regulation.
         #[arg(long)]
         regulation: Option<String>,
@@ -2722,6 +2735,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         ),
         Command::Compliance(ComplianceCmd::Show {
             item,
+            reg,
             regulation,
             rev,
             as_of,
@@ -2730,13 +2744,14 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             root()?,
             Request::ComplianceShow {
                 item: item.clone(),
-                regulation: regulation.clone(),
+                regulation: regulation.clone().or_else(|| reg.clone()),
                 rev: rev.clone(),
                 as_of: Some(today_or(as_of)),
                 within: absolute(here, within),
             },
         ),
         Command::Compliance(ComplianceCmd::List {
+            reg,
             regulation,
             status,
             declared,
@@ -2748,7 +2763,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         }) => (
             root()?,
             Request::ComplianceList {
-                regulation: regulation.clone(),
+                regulation: regulation.clone().or_else(|| reg.clone()),
                 status: status.clone(),
                 declared: declared.clone(),
                 expiring: *expiring,
@@ -2761,6 +2776,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
         Command::Compliance(ComplianceCmd::Diff {
             from,
             to,
+            reg,
             regulation,
             within,
         }) => (
@@ -2768,7 +2784,7 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             Request::ComplianceDiff {
                 from: from.clone(),
                 to: to.clone(),
-                regulation: regulation.clone(),
+                regulation: regulation.clone().or_else(|| reg.clone()),
                 within: absolute(here, within),
             },
         ),

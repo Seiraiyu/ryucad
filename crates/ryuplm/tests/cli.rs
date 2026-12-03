@@ -1770,6 +1770,50 @@ fn the_eco_help_says_what_needs_one_and_when_it_is_implemented() {
     assert!(help(&["settings", "edit"]).contains("needs an ECO"));
 }
 
+/// #1327: compliance show, list and diff take the regulation positionally
+/// too, as declare and clear do (or as --regulation, not both); declare's
+/// help says a regulation is declared before it is used.
+#[test]
+fn compliance_takes_the_regulation_positionally_everywhere() {
+    let p = Pair::project();
+    p.ok(&[
+        "settings",
+        "edit",
+        "--regulation",
+        "rohs",
+        "--title",
+        "EU RoHS",
+    ]);
+    p.ok(&["item", "create", "A-1"]);
+    p.ok(&[
+        "compliance",
+        "declare",
+        "A-1",
+        "rohs",
+        "--status",
+        "compliant",
+    ]);
+    let at = ["--as-of", "2026-12-01"];
+    let a = p.ok(&[&["compliance", "show", "A-1", "rohs"][..], &at].concat());
+    let b = p.ok(&[
+        &["compliance", "show", "A-1", "--regulation", "rohs"][..],
+        &at,
+    ]
+    .concat());
+    assert_eq!(a, b);
+    assert_eq!(a["regulations"].as_array().unwrap().len(), 1, "{a}");
+    let l = p.ok(&[&["compliance", "list", "rohs"][..], &at].concat());
+    assert_eq!(l["counts"]["rohs"]["compliant"], 1, "{l}");
+    p.fails(
+        &["compliance", "show", "A-1", "rohs", "--regulation", "rohs"],
+        "usage",
+        2,
+    );
+    assert!(help(&["compliance", "diff"]).contains("[REGULATION]"));
+    let h = help(&["compliance", "declare"]);
+    assert!(h.contains("settings edit --regulation"), "{h}");
+}
+
 /// #1165: undo never takes back an official release record (committed on
 /// the release branch, tagged by sync); one deleted by hand fails
 /// `release check` and `check`.
