@@ -125,7 +125,6 @@ pub(crate) fn past_cap_seams(
 /// face to input face), for one of `pairs` (working-body faces, least
 /// first): the seams an ambiguous walk met past the cap (#1176, plan
 /// 25.B).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn seams_of_pairs(
     origin: &BTreeMap<FaceId, FaceId>,
     held: &[Held],

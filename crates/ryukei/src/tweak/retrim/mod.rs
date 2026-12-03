@@ -53,7 +53,6 @@ pub(crate) enum Rung {
 pub(crate) enum Narrow {
     /// Never: each rung is built once (the tests' re-trim without
     /// narrowing).
-    #[cfg_attr(not(test), allow(dead_code))]
     Never,
     /// Once its first build refuses `Uncertain` at a pair of its table.
     AfterUncertain,
@@ -687,6 +686,10 @@ fn attempt_capped(
     // The pins the failing piece lies at (design 919, plan 23.A): a
     // release asks for them where room asks nothing.
     let failed_at: Mutex<std::collections::BTreeSet<FaceId>> = Mutex::new(Default::default());
+    // The pairs of working-body faces whose seams the table met past the
+    // tolerance cap at an ambiguous walk's piece (#1176, plan 25.B).
+    let ambiguous_past: Mutex<std::collections::BTreeSet<(FaceId, FaceId)>> =
+        Mutex::new(Default::default());
     let select = |_: &[Body], table: &Table, pieces: &[Piece], _: &[usize], m: &Meter| {
         let arr = seeds::arrangement(&w, table, pieces);
         let outside = seeds::outside_seeds(&w, pieces);
@@ -820,6 +823,10 @@ fn attempt_capped(
                         })
                         .collect();
                 }
+                if let WalkError::Ambiguous { piece } = e {
+                    *ambiguous_past.lock().expect("unpoisoned") =
+                        seams_past_cap_at(table, pieces[piece].face.face, &arr.pieces[piece].1);
+                }
                 let f = pieces[piece].face;
                 *walked.lock().expect("unpoisoned") = Some((e, f.face));
                 // A marker: the walk's own error is read from `walked`.
@@ -845,6 +852,22 @@ fn attempt_capped(
             return done(Err(walk_error(&w, e, f)));
         }
         (_, Some((e, f))) => {
+            // A walk ambiguous where held seams were met past the cap is
+            // built once more with them certified to it, before anything
+            // is asked (#1176, plan 25.B). Only a retry that builds
+            // answers; otherwise this failure, and its asks, stand.
+            let past = ambiguous_past.lock().expect("unpoisoned").clone();
+            if let Some(retry) =
+                ambiguous_retry(e, capped, held::seams_of_pairs(&w.origin, &held, &past))
+            {
+                let mut again = None;
+                if let Some(r) = built(attempt_capped(
+                    key, body, changes, region, bx, rung, which, forced, adjusts, &mut again, m,
+                    &retry,
+                )) {
+                    return r;
+                }
+            }
             // A narrowed clip at a working face asks room for it and its
             // working neighbours (design 724, plan 22.A); where room asks
             // nothing, a failure at a pin asks it released (design 919,
@@ -1148,7 +1171,6 @@ fn capped_retry(
 /// cap at the failing piece, where the walk failed `Ambiguous`, the build
 /// capped none and `past` isn't empty; `None` otherwise. One retry, never
 /// a second, by this trigger or 24.D's.
-#[cfg_attr(not(test), allow(dead_code))]
 fn ambiguous_retry(
     e: WalkError,
     capped: &std::collections::BTreeSet<EdgeId>,
@@ -1162,7 +1184,6 @@ fn ambiguous_retry(
 
 /// A retried build's answer where it built (plan 25.B); `None` leaves
 /// the first build's failure, and its asks, standing.
-#[cfg_attr(not(test), allow(dead_code))]
 fn built(r: Rung) -> Option<Rung> {
     matches!(&r, Rung::Done(d) if d.is_ok()).then_some(r)
 }
@@ -1173,7 +1194,6 @@ fn built(r: Rung) -> Option<Rung> {
 /// seams certified only within `SEAM_SLACK` edge tolerances, at an
 /// ambiguous walk's piece. A stretch's tolerance is what its seam's
 /// pcurves were certified within, where more than the edge's.
-#[cfg_attr(not(test), allow(dead_code))]
 fn seams_past_cap_at(
     table: &Table,
     own: FaceId,
