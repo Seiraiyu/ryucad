@@ -61,6 +61,8 @@ pub(super) enum Then {
     LoadHistory,
     LoadReleases,
     LoadSettings,
+    /// The saved measurements read again after a write (35.E).
+    ListMeasures,
     /// The waiting hover preview, once the one in flight answered (35.D).
     MeasurePreview(Vec<Value>),
     /// This window's motion shown: likewise, the motion's slider.
@@ -181,6 +183,7 @@ impl Workspace {
             Then::LoadHistory => self.load_history(),
             Then::LoadReleases => self.load_releases(),
             Then::LoadSettings => self.load_settings(),
+            Then::ListMeasures => self.list_measures(),
             Then::MeasurePreview(picks) => self.measure_preview(picks),
             Then::MotionShown => {
                 self.assembly.motions.sliding = None;

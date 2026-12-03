@@ -33,6 +33,8 @@ pub struct View {
     pub sections: crate::core::section::Sections,
     /// Tools > Measure: on or off, its picks and what they measured.
     pub measure: Tool,
+    /// Saved measurements (35.E): the Measures tile's rows.
+    pub measures: crate::core::measures::Measures,
     /// Other participants' shown measurements (35.D): by participant, the
     /// spec they show and, once measured here, its reading.
     pub shown: std::collections::BTreeMap<
@@ -375,6 +377,88 @@ impl Workspace {
         }
     }
 
+    /// Reads the saved measurements (the tile opening, the window
+    /// opening on a project).
+    pub fn list_measures(&mut self) {
+        self.send(
+            Request::MeasureList { rev: None },
+            Route::View(view::Asked::MeasuresListed),
+        );
+    }
+
+    /// Saves the Measure tool's current result as `name`.
+    pub fn save_measure(&mut self, name: String) {
+        let Some(spec) = self.view.measure.answer.as_ref().map(|a| a["spec"].clone()) else {
+            return;
+        };
+        let req = Request::MeasureSave {
+            spec: Some(spec),
+            name: Some(name),
+            range: None,
+            quantity: None,
+            author: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
+    /// A saved measurement's name or range changed in the tile.
+    pub fn edit_measure(
+        &mut self,
+        id: String,
+        name: Option<String>,
+        range: Option<Option<serde_json::Value>>,
+    ) {
+        let req = Request::MeasureEdit {
+            id,
+            name,
+            range,
+            quantity: None,
+            expect: None,
+            author: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
+    pub fn delete_measure(&mut self, id: String) {
+        let req = Request::MeasureDelete {
+            id,
+            expect: None,
+            author: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
+    /// Show: the spec opened in the Measure tool (its lines drawn) and its
+    /// picks' references selected.
+    pub fn show_measure(&mut self, spec: &serde_json::Value) {
+        self.view.measure.set(true);
+        self.view.measure.open_spec(spec);
+        self.measure_now();
+        let refs: Vec<String> = spec["picks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().or_else(|| p["ref"].as_str()).map(str::to_owned))
+            .collect();
+        if !refs.is_empty() {
+            self.select(refs, ryucad::live::SelectMode::Replace);
+        }
+    }
+
+    /// Adds saved measurement `id` to view `view` of `drawing` as a
+    /// dimension (`drawing.edit`, expanded by the daemon).
+    pub fn measure_to_drawing(&mut self, part: String, drawing: String, view: String, id: String) {
+        let ops = serde_json::json!([{"op": "add", "kind": "annotation",
+                                      "value": {"measure": id, "view": view}}]);
+        let req = Request::DrawingEdit {
+            part,
+            drawing,
+            ops,
+            expected_revision: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
     /// Takes down what this window shows (`measure.hide`).
     pub fn measure_hide(&mut self) {
         self.send(Request::MeasureHide {}, Route::Quiet);
@@ -422,6 +506,10 @@ pub(crate) enum Asked {
     Shown(String, serde_json::Value),
     /// An entity's shape, for its snap points (35.D).
     Snaps(String),
+    /// The saved measurements' list (35.E).
+    MeasuresListed,
+    /// A saved measurement written: the list is read again.
+    MeasureWrite,
     /// A hover preview of these picks (35.D).
     Preview(Vec<serde_json::Value>),
     /// What the Mass properties panel weighs (`mass`).
@@ -517,6 +605,19 @@ impl View {
                 }
                 fx.redraw();
             }
+            (Asked::MeasuresListed, a) => {
+                match a {
+                    Ok(a) => {
+                        self.measures.reset(&a.result);
+                    }
+                    Err(e) => self.measures.error = Some(e),
+                }
+                fx.redraw();
+            }
+            (Asked::MeasureWrite, a) => match a {
+                Ok(_) => fx.then(Then::ListMeasures),
+                Err(e) => fx.fail(e),
+            },
             (Asked::Preview(picks), a) => {
                 let answer = a.map(|a| a.result).map_err(|e| e.message);
                 if let Some(next) = self.measure.preview.answered(&picks, answer) {
