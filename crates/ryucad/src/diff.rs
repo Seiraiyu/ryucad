@@ -752,6 +752,11 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                     b["kind"].as_str().unwrap_or_default()
                 )
             };
+            let evidence = |e: &Value| {
+                crate::doc::annotation::Evidence::from_json(e, "")
+                    .map(|x| x.text())
+                    .unwrap_or_else(|_| e.to_string())
+            };
             for key in ["by", "claimed_by"] {
                 match rest.remove(key) {
                     Some(b @ Value::Object(_)) => lines.push(format!("{key} = {}", who(&b))),
@@ -761,6 +766,20 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
             }
             if let Some(Value::Array(pins)) = rest.remove("pins") {
                 for (i, p) in pins.iter().enumerate() {
+                    if let Some(f) = p["feature"].as_str() {
+                        lines.push(match p["field"].as_str() {
+                            Some(x) => format!("pin {} = feature {f} {x}", i + 1),
+                            None => format!("pin {} = feature {f}", i + 1),
+                        });
+                        continue;
+                    }
+                    if let Some(n) = p["param"].as_str() {
+                        lines.push(match p["part"].as_str() {
+                            Some(part) => format!("pin {} = parameter {n} of {part}", i + 1),
+                            None => format!("pin {} = parameter {n} of the project", i + 1),
+                        });
+                        continue;
+                    }
                     let at = p["point_m"]
                         .as_array()
                         .map(|a| a.iter().map(scalar).collect::<Vec<_>>().join(", "));
@@ -895,11 +914,32 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                     ));
                 }
             }
+            if let Some(Value::Array(trail)) = rest.remove("trail") {
+                for (i, s) in trail.iter().enumerate() {
+                    let mut line = format!(
+                        "trail {} = {} {} {}",
+                        i + 1,
+                        s["status"].as_str().unwrap_or_default(),
+                        who(&s["by"]),
+                        s["at"].as_str().unwrap_or_default()
+                    );
+                    if let Some(v) = s["verdict"].as_str() {
+                        line.push_str(&format!(", {v}"));
+                    }
+                    if let Some(n) = s["note"].as_str() {
+                        line.push_str(&format!(": {n}"));
+                    }
+                    if s["evidence"].is_object() {
+                        line.push_str(&format!("; evidence {}", evidence(&s["evidence"])));
+                    }
+                    lines.push(line);
+                }
+            }
             if let Some(r) = rest.remove("resolution") {
                 lines.push(match r {
                     Value::Null => "resolution = none".to_owned(),
                     r => format!(
-                        "resolution = {} {}{}{}",
+                        "resolution = {} {}{}{}{}{}",
                         who(&r["by"]),
                         r["at"].as_str().unwrap_or_default(),
                         if r["applied"] == true {
@@ -907,10 +947,19 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                         } else {
                             ""
                         },
+                        r["verdict"]
+                            .as_str()
+                            .map(|v| format!(", {v}"))
+                            .unwrap_or_default(),
                         r["note"]
                             .as_str()
                             .map(|n| format!(": {n}"))
-                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                        if r["evidence"].is_object() {
+                            format!("; evidence {}", evidence(&r["evidence"]))
+                        } else {
+                            String::new()
+                        }
                     ),
                 });
             }
@@ -3122,6 +3171,41 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_marks_pins_trail_and_verdict_read_a_line_each() {
+        let agent = json!({"participant": "agent", "kind": "agent"});
+        let checker = json!({"participant": "checker", "kind": "agent"});
+        let v = json!({"kind": "ryucad.annotation", "format": 3, "id": "aaaaaaaaaa",
+            "type": "assumption", "by": agent, "at": "2026-11-05T14:02:11Z",
+            "status": "done", "claimed_by": null,
+            "pins": [{"feature": "plate/slab", "field": "/params/z"}, {"param": "wall"},
+                     {"param": "bore", "part": "plate"}],
+            "comment": "5 mm plate", "confirm": "the drawing", "view": null, "change": null,
+            "replies": {},
+            "trail": [{"status": "open", "by": agent, "at": "2026-11-05T14:02:11Z"},
+                      {"status": "done", "by": checker, "at": "2026-11-05T15:00:00Z",
+                       "verdict": "confirmed", "evidence": {"measure": "abcdefgh23"}}],
+            "resolution": {"by": checker, "at": "2026-11-05T15:00:00Z", "note": null,
+                           "applied": false, "verdict": "confirmed",
+                           "evidence": {"measure": "abcdefgh23"}}});
+        let text =
+            String::from_utf8(textconv(crate::doc::canonical::to_string(&v).as_bytes())).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        // The type is in the title, as a feature's is.
+        assert_eq!(lines[0], "ryucad.annotation assumption (format 3)");
+        for want in [
+            "confirm = the drawing",
+            "pin 1 = feature plate/slab /params/z",
+            "pin 2 = parameter wall of the project",
+            "pin 3 = parameter bore of plate",
+            "trail 1 = open agent (agent) 2026-11-05T14:02:11Z",
+            "trail 2 = done checker (agent) 2026-11-05T15:00:00Z, confirmed; evidence measure:abcdefgh23",
+            "resolution = checker (agent) 2026-11-05T15:00:00Z, confirmed; evidence measure:abcdefgh23",
+        ] {
+            assert!(lines.contains(&want), "{want:?} in\n{text}");
+        }
+    }
 
     #[test]
     fn an_annotation_reads_a_line_per_field_pin_and_reply() {
