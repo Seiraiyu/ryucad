@@ -7,7 +7,7 @@ use ryucad::doc::project::{find_project, find_root, plain};
 use ryucad::error::{Code, Error, Result};
 use ryucad::live::{SelectMode, Style};
 use ryucad::proto::{
-    Answer, FeatureFields, PlacementArg, Position, Request, Transfer, VersionInfo,
+    Answer, AssumeArg, FeatureFields, PlacementArg, Position, Request, Transfer, VersionInfo,
 };
 use ryucad::units::Unit;
 use ryucad::view::{CameraArg, ProjectionArg};
@@ -44,6 +44,20 @@ struct Cli {
     /// document.
     #[arg(long, global = true)]
     progress: bool,
+    /// Mark what this write assumed, a value you took from no source or
+    /// measurement (an uncertainty mark, design 1087). Repeatable, each
+    /// with its --confirm.
+    #[arg(long, global = true, value_name = "TEXT")]
+    assume: Vec<String>,
+    /// What would confirm the --assume in the same place; for `ryucad
+    /// assume`, what would confirm its mark.
+    #[arg(long, global = true, value_name = "TEXT")]
+    confirm: Vec<String>,
+    /// The field of the feature written that each --assume is about, a
+    /// JSON pointer into its file (/params/x): once per --assume, or not
+    /// at all.
+    #[arg(long = "assume-field", global = true, value_name = "POINTER")]
+    assume_field: Vec<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -6739,6 +6753,60 @@ fn participant(cli: &Cli) -> Option<String> {
         .or_else(|| std::env::var("RYUCAD_PARTICIPANT").ok())
 }
 
+/// The write `req` with the marks `--assume`, `--confirm` and
+/// `--assume-field` ask for (design 1087): each `--assume` with the
+/// `--confirm` in its place, and its `--assume-field` when every one has
+/// one.
+fn assuming(cli: &Cli, req: Request) -> Result<Request> {
+    if cli.assume.is_empty() && cli.confirm.is_empty() && cli.assume_field.is_empty() {
+        return Ok(req);
+    }
+    if cli.assume.len() != cli.confirm.len() {
+        return Err(Error::new(
+            Code::Usage,
+            "give each --assume its --confirm: what would confirm it",
+        ));
+    }
+    if !cli.assume_field.is_empty() && cli.assume_field.len() != cli.assume.len() {
+        return Err(Error::new(
+            Code::Usage,
+            "give --assume-field once for every --assume, or not at all",
+        ));
+    }
+    let assume = cli
+        .assume
+        .iter()
+        .zip(&cli.confirm)
+        .enumerate()
+        .map(|(i, (comment, confirm))| AssumeArg {
+            comment: comment.clone(),
+            confirm: confirm.clone(),
+            field: cli.assume_field.get(i).cloned(),
+        })
+        .collect();
+    Ok(Request::assuming(req, assume))
+}
+
+/// The commands that send no request, which `--assume` can't mark.
+fn sends_none(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Init { .. }
+            | Command::Version
+            | Command::Errors { .. }
+            | Command::Daemon(_)
+            | Command::Session { .. }
+            | Command::Git(_)
+            | Command::Review(_)
+            | Command::Cache(CacheCmd::Push { .. })
+            | Command::Worktree(_)
+            | Command::Watch { .. }
+            | Command::Cancel { .. }
+            | Command::Open { .. }
+            | Command::WhereUsed { org: true, .. }
+    )
+}
+
 /// The folder the command runs as: `-C`'s, else the current one.
 fn here(cli: &Cli) -> Result<PathBuf> {
     match &cli.dir {
@@ -6750,6 +6818,13 @@ fn here(cli: &Cli) -> Result<PathBuf> {
 /// Runs the command, collecting warnings for the output.
 fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
     let here = here(cli)?;
+    let marked = !(cli.assume.is_empty() && cli.confirm.is_empty() && cli.assume_field.is_empty());
+    if marked && sends_none(&cli.command) {
+        return Err(Error::new(
+            Code::Usage,
+            "--assume marks a write, and this command sends none",
+        ));
+    }
     match &cli.command {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryucad::error::details::listing(code.as_deref()),
@@ -6977,6 +7052,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let root = find_root(&here)?;
             let me = participant(cli);
             let req = client::with_author(req, me.as_deref());
+            let req = assuming(cli, req)?;
             let method = req.method();
             // A long request has a token, which Ctrl+C cancels, and its
             // progress on stderr with --progress.
@@ -7910,6 +7986,67 @@ mod tests {
             .expect("a thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    #[test]
+    fn assume_flags_ride_on_the_write() {
+        on_cli_stack(|| {
+            let cli = Cli::try_parse_from([
+                "ryucad",
+                "feature",
+                "edit",
+                "p",
+                "b",
+                "--param",
+                "x=2",
+                "--assume",
+                "2 mm is a guess",
+                "--confirm",
+                "the drawing",
+                "--assume-field",
+                "/params/x",
+            ])
+            .unwrap();
+            let r = assuming(&cli, request(&cli.command).unwrap()).unwrap();
+            assert_eq!(r.method(), "feature.edit");
+            assert_eq!(
+                r.params()["assume"],
+                json!([{"comment": "2 mm is a guess", "confirm": "the drawing", "field": "/params/x"}])
+            );
+            // Each --assume needs its --confirm; --assume-field once each or not at all.
+            for args in [
+                &["ryucad", "feature", "edit", "p", "b", "--assume", "a"][..],
+                &[
+                    "ryucad",
+                    "feature",
+                    "edit",
+                    "p",
+                    "b",
+                    "--assume",
+                    "a",
+                    "--confirm",
+                    "b",
+                    "--assume",
+                    "c",
+                    "--confirm",
+                    "d",
+                    "--assume-field",
+                    "/x",
+                ][..],
+            ] {
+                let cli = Cli::try_parse_from(args).unwrap();
+                let e = assuming(&cli, request(&cli.command).unwrap()).unwrap_err();
+                assert_eq!(e.code, Code::Usage, "{args:?}");
+            }
+            // None given: the request as it was.
+            let cli = Cli::try_parse_from(["ryucad", "part", "list"]).unwrap();
+            let r = assuming(&cli, request(&cli.command).unwrap()).unwrap();
+            assert!(matches!(r, Request::PartList {}));
+            // A command that sends no request refuses them.
+            let cli = Cli::try_parse_from(["ryucad", "version", "--assume", "a", "--confirm", "b"])
+                .unwrap();
+            assert!(sends_none(&cli.command));
+        });
     }
 
     #[test]
