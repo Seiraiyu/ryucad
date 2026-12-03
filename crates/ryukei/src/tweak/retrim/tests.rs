@@ -2750,3 +2750,40 @@ fn the_pairs_met_past_the_cap_at_a_piece_are_named() {
     }
     assert!(seams_past_cap_at(&within, own, &arcs).is_empty());
 }
+
+/// Plan 25.B: the held seams whose two faces stand, in the working body,
+/// for a named pair; a held seam on another pair, or a face with no
+/// working face, is not named.
+#[test]
+fn the_held_seams_of_named_pairs_are_named() {
+    use super::held::{Held, seams_of_pairs};
+    use crate::intersect::SeamKind;
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = block();
+    let edges: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let held_of = |e: crate::topo::EdgeId| {
+        let fs: Vec<FaceId> = b
+            .edge_fins(e)
+            .map(|fin| b.loops[b.fins[fin].loop_].face)
+            .collect();
+        Held {
+            edge: e,
+            faces: [fs[0], fs[1]],
+            kind: SeamKind::Fixed,
+        }
+    };
+    let held = vec![held_of(edges[0]), held_of(edges[1])];
+    // The working body as the input, face for face.
+    let origin: BTreeMap<FaceId, FaceId> = b.faces().map(|f| (f, f)).collect();
+    let [a, c] = held[0].faces;
+    let pairs = BTreeSet::from([(a.min(c), a.max(c))]);
+    assert_eq!(
+        seams_of_pairs(&origin, &held, &pairs),
+        BTreeSet::from([edges[0]])
+    );
+    assert!(seams_of_pairs(&origin, &held, &BTreeSet::new()).is_empty());
+    // A face with no working face: not named.
+    let mut partial = origin.clone();
+    partial.remove(&a);
+    assert!(!seams_of_pairs(&partial, &held, &pairs).contains(&edges[0]));
+}
