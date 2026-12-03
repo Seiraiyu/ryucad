@@ -712,6 +712,38 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
         ) => {
             ryupdm::git::textconv(k, &mut rest, &mut lines, &mut last, &flatten);
         }
+        Some(crate::doc::measure::KIND) => {
+            let text = |v: Option<Value>| match v {
+                Some(Value::String(s)) => s,
+                Some(Value::Null) | None => String::new(),
+                Some(x) => x.to_string(),
+            };
+            lines.push(format!("name = {}", text(rest.remove("name"))));
+            if let Some(b) = rest.remove("by") {
+                lines.push(format!(
+                    "by = {} ({})",
+                    b["participant"].as_str().unwrap_or_default(),
+                    b["kind"].as_str().unwrap_or_default()
+                ));
+            }
+            lines.push(format!("at = {}", text(rest.remove("at"))));
+            lines.push(format!("part = {}", text(rest.remove("part"))));
+            if let Some(spec) = rest.remove("spec") {
+                lines.push(format!("spec = {}", crate::measure::command(&spec)));
+            }
+            if let Some(r) = rest.remove("range") {
+                lines.push(format!(
+                    "range = {} .. {}",
+                    text(r.get("min").cloned()),
+                    text(r.get("max").cloned())
+                ));
+            }
+            let q = text(rest.remove("quantity"));
+            lines.push(format!(
+                "quantity = {}",
+                if q.is_empty() { "distance" } else { &q }
+            ));
+        }
         Some(crate::doc::annotation::KIND) => {
             let who = |b: &Value| {
                 format!(
@@ -5719,6 +5751,26 @@ mod tests {
         assert!(t.contains("\nthread = M10x1.5-6g, full\n"), "{t}");
         assert!(t.contains("\ndepth = 12 mm\n"), "{t}");
         assert!(!t.contains("thread.size"), "{t}");
+    }
+
+    #[test]
+    fn a_saved_measurement_reads_as_its_cli_line() {
+        let v = json!({"kind": "ryucad.measure", "format": 1, "id": "abcdefgh23", "name": "Wall",
+                       "by": {"participant": "agent", "kind": "agent"}, "at": "2026-12-02T10:00:00Z",
+                       "part": "p", "spec": {"picks": ["p/b/1", "p/b/2"], "mode": "max"},
+                       "range": {"min": "2 mm", "max": "3 mm"}, "quantity": "distance"});
+        let text =
+            String::from_utf8(textconv(crate::doc::canonical::to_string(&v).as_bytes())).unwrap();
+        for line in [
+            "name = Wall",
+            "by = agent (agent)",
+            "spec = ryucad measure p/b/1 p/b/2 --mode max",
+            "range = 2 mm .. 3 mm",
+            "quantity = distance",
+            "part = p",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
     }
 }
 
