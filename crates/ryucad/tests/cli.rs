@@ -10969,6 +10969,11 @@ fn saved_measurements_from_the_cli() {
     assert_eq!(l["measures"][0]["name"], "Gap");
     let r = p.ok(&["measures", "edit", &id, "--max", "8"]);
     assert_eq!(r["measure"]["status"], "fail");
+    // A limit given alone keeps the other: still at least 5.
+    let r = p.ok(&["measures", "edit", &id, "--no-max"]);
+    assert_eq!(r["measure"]["range"], json!({"min": "5"}));
+    let r = p.ok(&["measures", "edit", &id, "--max", "15"]);
+    assert_eq!(r["measure"]["range"], json!({"min": "5", "max": "15"}));
     let r = p.ok(&["measures", "edit", &id, "--no-range"]);
     assert_eq!(r["measure"]["status"], "measured");
     p.ok(&["measures", "get", &id]);

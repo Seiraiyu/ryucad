@@ -95,17 +95,11 @@ pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace) {
     for d in todo {
         match d {
             Do::Show(spec) => ws.show_measure(&spec),
-            Do::Range(id, lo, hi) => {
-                let mut r = serde_json::Map::new();
-                if !lo.trim().is_empty() {
-                    r.insert("min".into(), serde_json::json!(lo.trim()));
-                }
-                if !hi.trim().is_empty() {
-                    r.insert("max".into(), serde_json::json!(hi.trim()));
-                }
-                let range = (!r.is_empty()).then_some(serde_json::Value::Object(r));
-                ws.edit_measure(id, None, Some(range));
-            }
+            Do::Range(id, lo, hi) => ws.edit_measure(
+                id,
+                None,
+                Some(Some(crate::core::measures::range_patch(&lo, &hi))),
+            ),
             Do::ToDrawing(part, drawing, view, id) => {
                 ws.measure_to_drawing(part, drawing, view, id)
             }

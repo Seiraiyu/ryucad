@@ -1493,8 +1493,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
-    /// A saved measurement's name, range (`null` clears it) or quantity,
-    /// guarded by `expect` (its file's BLAKE3).
+    /// A saved measurement's name, range or quantity, guarded by `expect`
+    /// (its file's BLAKE3). The range merges into the file's: a limit
+    /// given replaces that limit, one given `null` removes it, `range:
+    /// null` removes the range, and a range left with no limit is gone.
     #[serde(rename = "measure.edit")]
     MeasureEdit {
         id: String,

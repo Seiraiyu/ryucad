@@ -305,8 +305,9 @@ pub fn list(s: &mut Session, rev: Option<&str>) -> Result<Value> {
     Ok(json!({"measures": out}))
 }
 
-/// `measure.edit`: its name, its range (`Some(None)` clears it) and its
-/// quantity, guarded by `expect`.
+/// `measure.edit`: its name, its range merged in (a limit given replaces
+/// that limit, one given `null` removes it, `Some(None)` removes the
+/// range) and its quantity, guarded by `expect`.
 pub fn edit(
     s: &mut Session,
     id: &str,
@@ -320,7 +321,34 @@ pub fn edit(
         m.name = n;
     }
     if let Some(r) = range {
-        m.range = r.map(|r| range_of(&r)).transpose()?;
+        m.range = match r {
+            None => None,
+            // Merged into the range as it is (#1312's review): a limit
+            // given replaces that limit, `null` removes it.
+            Some(Value::Object(patch)) => {
+                let mut now = m.range.clone().unwrap_or(Range {
+                    min: None,
+                    max: None,
+                });
+                for (k, v) in &patch {
+                    let slot = match k.as_str() {
+                        "min" => &mut now.min,
+                        "max" => &mut now.max,
+                        _ => {
+                            return Err(Error::new(
+                                Code::InvalidParam,
+                                format!("a range has a min and a max, not {k}"),
+                            )
+                            .with("param", "range")
+                            .with("pointer", format!("/range/{k}")));
+                        }
+                    };
+                    *slot = (!v.is_null()).then(|| v.clone());
+                }
+                (now.min.is_some() || now.max.is_some()).then_some(now)
+            }
+            Some(other) => Some(range_of(&other)?),
+        };
     }
     if let Some(q) = quantity {
         m.quantity = q;
@@ -446,6 +474,69 @@ mod tests {
             })
             .collect();
         (dir, s, big[0].clone(), big[1].clone())
+    }
+
+    /// #1312's review: a limit given alone keeps the other; `null`
+    /// removes one; a range left with none is gone.
+    #[test]
+    fn a_limit_given_alone_keeps_the_other() {
+        let (_dir, mut s, a, b) = boxed();
+        let r = save(
+            &mut s,
+            None,
+            Some(json!({"picks": [a, b]})),
+            None,
+            Some(json!({"min": "0.5 mm", "max": "1.5 mm"})),
+            None,
+            crate::doc::annotation::By::agent("agent"),
+        )
+        .unwrap();
+        let id = r["measure"]["id"].as_str().unwrap().to_owned();
+        let r = edit(
+            &mut s,
+            &id,
+            None,
+            Some(Some(json!({"max": "0.8 mm"}))),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            r["measure"]["range"],
+            json!({"min": "0.5 mm", "max": "0.8 mm"})
+        );
+        assert_eq!(r["measure"]["status"], "fail");
+        let r = edit(
+            &mut s,
+            &id,
+            None,
+            Some(Some(json!({"max": null}))),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r["measure"]["range"], json!({"min": "0.5 mm"}));
+        let r = edit(
+            &mut s,
+            &id,
+            None,
+            Some(Some(json!({"min": null}))),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(r["measure"]["range"].is_null(), "{r}");
+        assert_eq!(r["measure"]["status"], "measured");
+        let e = edit(
+            &mut s,
+            &id,
+            None,
+            Some(Some(json!({"middle": "1 mm"}))),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
     }
 
     #[test]

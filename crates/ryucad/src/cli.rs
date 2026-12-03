@@ -4710,6 +4710,12 @@ enum MeasuresCmd {
         max: Option<String>,
         #[arg(long)]
         no_range: bool,
+        /// Drop the lower limit, keeping the upper.
+        #[arg(long, conflicts_with_all = ["min", "no_range"])]
+        no_min: bool,
+        /// Drop the upper limit, keeping the lower.
+        #[arg(long, conflicts_with_all = ["max", "no_range"])]
+        no_max: bool,
         #[arg(long)]
         quantity: Option<String>,
         #[arg(long, value_name = "BLAKE3")]
@@ -6197,18 +6203,24 @@ fn request(cmd: &Command) -> Option<Request> {
                 min,
                 max,
                 no_range,
+                no_min,
+                no_max,
                 quantity,
                 expect,
             } => {
                 let range = if *no_range {
                     Some(None)
-                } else if min.is_some() || max.is_some() {
+                } else if min.is_some() || max.is_some() || *no_min || *no_max {
                     let mut r = serde_json::Map::new();
                     if let Some(x) = min {
                         r.insert("min".into(), json!(x));
+                    } else if *no_min {
+                        r.insert("min".into(), Value::Null);
                     }
                     if let Some(x) = max {
                         r.insert("max".into(), json!(x));
+                    } else if *no_max {
+                        r.insert("max".into(), Value::Null);
                     }
                     Some(Some(Value::Object(r)))
                 } else {
