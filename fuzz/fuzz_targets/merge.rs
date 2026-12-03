@@ -1424,6 +1424,10 @@ fn edit_blends(v: &mut Value, op: u8, arg: u8) {
             }
         }
     }
+    // Written as ryucad writes it: a partial delete_blend is format 27
+    // (#1121; ryukei 23.D), and the merge driver stamps what the content
+    // needs, as every other editor here does.
+    v["format"] = json!(ryucad::doc::files::feature_format(v));
 }
 
 /// Edits a following instance pattern: its places' instance or feature,
