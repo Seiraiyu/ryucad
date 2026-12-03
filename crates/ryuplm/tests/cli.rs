@@ -1708,6 +1708,49 @@ fn json_flags_take_a_file_or_stdin() {
     }
 }
 
+/// #1311: --approvals reads @FILE and stdin too, as #1193's flags do, so
+/// rules holding a space reach ryuplm from Windows PowerShell 5.1.
+#[test]
+fn approvals_take_a_file_or_stdin() {
+    let p = Pair::project();
+    let rules = r#"{"rules": [{"count": 1, "from": ["dana"], "parts": ["*"], "priority": ["critical"]}], "self": true}"#;
+    for top in [&p.direct, &p.daemon] {
+        let mut b = vec![0xFF, 0xFE];
+        for u in rules.encode_utf16() {
+            b.extend(u.to_le_bytes());
+        }
+        fs::write(top.join("rules.json"), b).unwrap();
+    }
+    let v = p.ok(&["settings", "edit", "--approvals", "@../rules.json"]);
+    assert_eq!(v["ryupdm"]["approvals"]["self"], true, "{v}");
+    p.ok(&["settings", "edit", "--no-approvals"]);
+    let piped = |top: &Path| {
+        let mut cmd = ryuplm(&p.run);
+        cmd.current_dir(top.join("p"))
+            .args(["settings", "edit", "--approvals", "-"])
+            .write_stdin(rules.to_owned());
+        if top == p.direct {
+            cmd.env("RYUPLM_NO_DAEMON", "1");
+        }
+        parse(cmd.output().unwrap(), top)
+    };
+    let a = piped(&p.direct);
+    assert_eq!(a, piped(&p.daemon));
+    assert_eq!(
+        (
+            a.0,
+            &a.1["result"]["ryupdm"]["approvals"]["rules"][0]["from"]
+        ),
+        (0, &json!(["dana"])),
+        "{}",
+        a.1
+    );
+    let h = help(&["settings", "edit"]);
+    let at = h.find("--approvals <JSON>").unwrap();
+    let said = &h[at..at + h[at..].find("--no-approvals").unwrap()];
+    assert!(said.contains("@FILE") && said.contains("stdin"), "{said}");
+}
+
 /// #1165: undo never takes back an official release record (committed on
 /// the release branch, tagged by sync); one deleted by hand fails
 /// `release check` and `check`.

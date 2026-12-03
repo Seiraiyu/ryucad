@@ -1460,7 +1460,7 @@ enum SettingsCmd {
         /// Who must approve releases and ECOs, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice"],"parts":["*"],"priority":["*"]}],"self":true}'.
         /// A rule with "priority" judges ECOs of those priorities, one without
-        /// judges releases.
+        /// judges releases. @FILE reads it from FILE and - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "no_approvals")]
         approvals: Option<String>,
         /// Remove the approval rules.
@@ -2631,9 +2631,12 @@ fn request(cmd: &Command, here: &Path) -> Result<Option<(PathBuf, Request)>> {
             let approvals = if *no_approvals {
                 Some(Value::Bool(false))
             } else {
+                // #1311: @FILE and - as #1193's flags take them.
                 approvals
                     .as_deref()
-                    .map(ryuplm::canonical::parse)
+                    .map(|a| -> Result<Value> {
+                        ryuplm::canonical::parse(&json_text("--approvals", a, here, &mut stdin)?)
+                    })
                     .transpose()?
             };
             (
