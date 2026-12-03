@@ -110,14 +110,145 @@ pub fn fabrication(board: &str, stem: &str, s: &BoardShapes, version: &str) -> R
     Ok(out)
 }
 
+/// What `board.export` is asked for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ask<'a> {
+    pub allow_errors: bool,
+    /// `gerber`, `ipc2581`; `gerber` alone when empty (ryueda 9.A).
+    pub formats: &'a [String],
+    /// The IPC-2581 file's time.
+    pub time_stamp: Option<&'a str>,
+}
+
+/// The formats an export can write.
+pub const FORMATS: [&str; 2] = ["gerber", "ipc2581"];
+
+/// The IPC-2581 file's sender.
+pub fn ipc_software(version: &str) -> ryu_ipc2581::Software {
+    ryu_ipc2581::Software {
+        vendor: VENDOR.into(),
+        name: "ryueda".into(),
+        version: version.into(),
+    }
+}
+
+/// Seconds since 1970 in UTC as `xsd:dateTime`, `1970-01-01T00:00:00Z`
+/// (civil from days, all integers).
+pub fn utc(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
+
+/// A time stamp as given, if it is exactly `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn given(t: &str) -> Result<String> {
+    let b = t.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r.clone()].iter().all(u8::is_ascii_digit);
+    let num = |r: std::ops::Range<usize>| t[r].parse::<u32>().unwrap_or(99);
+    let ok = b.len() == 20
+        && digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b'T'
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && b[16] == b':'
+        && digits(17..19)
+        && b[19] == b'Z'
+        && (1..=12).contains(&num(5..7))
+        && (1..=31).contains(&num(8..10))
+        && num(11..13) < 24
+        && num(14..16) < 60
+        && num(17..19) < 60;
+    if !ok {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("{t:?} isn't a time stamp: give YYYY-MM-DDTHH:MM:SSZ, in UTC"),
+        )
+        .with("param", "time_stamp"));
+    }
+    Ok(t.to_owned())
+}
+
+/// The IPC-2581 file's time: the one asked for; else, when the board
+/// and the project are as HEAD has them, HEAD's commit time; else now
+/// (design 1037, ryucad's rule for STEP).
+pub fn file_time(session: &mut Session, id: &crate::id::Id, asked: Option<&str>) -> Result<String> {
+    if let Some(t) = asked {
+        return given(t);
+    }
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    };
+    let p = session.project();
+    let mine = (
+        p.revision.clone(),
+        p.boards.get(id).map(|b| b.revision.clone()),
+    );
+    let Ok(repo) = ryu_git::repo::repo::<crate::Eda>(session.root()) else {
+        return Ok(utc(now()));
+    };
+    let Some(head) = repo.head_commit() else {
+        return Ok(utc(now()));
+    };
+    let committed = session
+        .at(&head)
+        .map(|(_, then)| {
+            (
+                then.revision.clone(),
+                then.boards.get(id).map(|b| b.revision.clone()),
+            ) == mine
+        })
+        .unwrap_or(false);
+    if committed {
+        return Ok(utc(repo.commit_time(&head)?));
+    }
+    Ok(utc(now()))
+}
+
 /// `board.export`: the package, every file's text in the answer.
-pub fn package(
-    session: &mut Session,
-    board: &str,
-    allow_errors: bool,
-    version: &str,
-) -> Result<Value> {
+pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> Result<Value> {
+    let allow_errors = ask.allow_errors;
+    let formats: Vec<&str> = if ask.formats.is_empty() {
+        vec!["gerber"]
+    } else {
+        let mut f: Vec<&str> = ask.formats.iter().map(String::as_str).collect();
+        f.dedup();
+        f
+    };
+    if let Some(bad) = formats.iter().find(|f| !FORMATS.contains(f)) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("{bad:?} isn't a format: gerber or ipc2581"),
+        )
+        .with("param", "formats"));
+    }
     let id = cmd::find(session.project(), board)?.id.clone();
+    let time = if formats.contains(&"ipc2581") {
+        Some(file_time(session, &id, ask.time_stamp)?)
+    } else {
+        None
+    };
     let check = session.board_check(&id)?;
     let errors = check.errors();
     let drc = json!({
@@ -155,21 +286,25 @@ pub fn package(
     })?;
     let (n, occs) = occ::occurrences(p, &file.design)?;
     let stem = super::file_stem(&file.name, &id, &super::other_stems(p, &id));
-    let mut files = fabrication(id.as_str(), &stem, &check.shapes, version)?;
-    let config = ryupdm::config::Config::read_in(&*session.files(), crate::pdm::NAME)?;
     let lines = assembly::bom_lines(session, p, &n);
     let (rows, left_out) = assembly::rows(&occs, b);
-    files.push(File {
-        name: format!("{stem}-bom.csv"),
-        function: "bom".into(),
-        text: ryupdm::lines::csv(&lines, &config, &COLUMNS),
-    });
-    files.push(File {
-        name: format!("{stem}-pos.csv"),
-        function: "pick-and-place".into(),
-        text: assembly::pos_csv(&rows),
-    });
-    if let Some(form) = &preset.assembly {
+    let mut files = Vec::new();
+    let gerber = formats.contains(&"gerber");
+    if gerber {
+        files = fabrication(id.as_str(), &stem, &check.shapes, version)?;
+        let config = ryupdm::config::Config::read_in(&*session.files(), crate::pdm::NAME)?;
+        files.push(File {
+            name: format!("{stem}-bom.csv"),
+            function: "bom".into(),
+            text: ryupdm::lines::csv(&lines, &config, &COLUMNS),
+        });
+        files.push(File {
+            name: format!("{stem}-pos.csv"),
+            function: "pick-and-place".into(),
+            text: assembly::pos_csv(&rows),
+        });
+    }
+    if let Some(form) = preset.assembly.as_ref().filter(|_| gerber) {
         files.push(File {
             name: format!("{stem}-bom-{}.csv", form.name),
             function: format!("bom-{}", form.name),
@@ -179,6 +314,27 @@ pub fn package(
             name: format!("{stem}-pos-{}.csv", form.name),
             function: format!("pick-and-place-{}", form.name),
             text: assembly::pos_form(&rows, form),
+        });
+    }
+    if let Some(time) = &time {
+        let board = super::ipc::board(
+            id.as_str(),
+            &file.name,
+            file,
+            b,
+            &check.shapes,
+            &occs,
+            &lines,
+            time,
+        )?;
+        let name = format!("{stem}.ipc2581.xml");
+        let text = ryu_ipc2581::write(&board, &ipc_software(version)).map_err(|e| {
+            Error::new(Code::Internal, format!("{name} can't be written: {e}")).with("file", &name)
+        })?;
+        files.push(File {
+            name,
+            function: "ipc2581".into(),
+            text,
         });
     }
     // ryueda 8.A: a copper file of an empty layer says so, only then.
@@ -209,6 +365,9 @@ pub fn package(
         "files": files.iter().map(listed).collect::<Vec<_>>(),
         "ryueda": version,
     });
+    if formats != ["gerber"] {
+        manifest["formats"] = json!(formats);
+    }
     if let Some(st) = &file.stackup {
         manifest["copper_layers"] = json!(st.copper());
         manifest["stackup"] = json!(st);

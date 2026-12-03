@@ -1523,6 +1523,13 @@ pub enum Request {
         board: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_errors: bool,
+        /// `gerber`, `ipc2581`, or both; `gerber` alone when empty
+        /// (ryueda 9.A).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        formats: Vec<String>,
+        /// The IPC-2581 file's time, `YYYY-MM-DDTHH:MM:SSZ`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_stamp: Option<String>,
     },
     /// A functional block, its ID random unless given.
     #[serde(rename = "block.create")]

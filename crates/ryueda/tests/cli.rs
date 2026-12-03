@@ -6598,6 +6598,97 @@ fn the_notch_board_cuts_its_outline() {
     }
 }
 
+/// `board export --format` (ryueda 9.A): IPC-2581 alone, beside the
+/// Gerber package, or refused as an unknown format; the default still
+/// writes the Gerber package alone, its manifest saying no `formats`.
+/// Both ways, with a fixed time stamp.
+#[test]
+fn a_board_exports_as_ipc2581_alone_or_beside_gerber() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let t = "2026-11-30T00:00:00Z";
+    let a = p.ok(&[
+        "board",
+        "export",
+        id,
+        "--out",
+        "x",
+        "--format",
+        "ipc2581",
+        "--time-stamp",
+        t,
+    ]);
+    let names: Vec<&str> = a["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["breakout.ipc2581.xml", "manifest.json"], "{a}");
+    let g = p.ok(&["board", "export", id, "--out", "g"]);
+    let gerbers = g["files"].as_array().unwrap().len();
+    let both = p.ok(&[
+        "board",
+        "export",
+        id,
+        "--out",
+        "y",
+        "--format",
+        "gerber",
+        "--format",
+        "ipc2581",
+        "--time-stamp",
+        t,
+    ]);
+    assert_eq!(
+        both["files"].as_array().unwrap().len(),
+        gerbers + 1,
+        "{both}"
+    );
+    p.fails(
+        &["board", "export", id, "--out", "z", "--format", "odb"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board",
+            "export",
+            id,
+            "--out",
+            "z",
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-11-30",
+        ],
+        "invalid_param",
+        1,
+    );
+    for top in [&p.direct, &p.daemon] {
+        let read = |d: &str| -> Value {
+            serde_json::from_str(
+                &fs::read_to_string(top.join("board").join(d).join("manifest.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(read("x")["formats"], json!(["ipc2581"]));
+        assert!(read("g").get("formats").is_none());
+        let xml = fs::read_to_string(top.join("board/x/breakout.ipc2581.xml")).unwrap();
+        assert!(xml.contains(&format!("origination=\"{t}\"")));
+        let back = ryu_ipc2581::read::read(&xml).unwrap();
+        assert!(
+            back.components.iter().any(|c| c.0 == "U1"),
+            "{:?}",
+            back.components
+        );
+    }
+}
+
 /// The buck made ready for its board (ryueda 7.G): every part has a
 /// footprint whose pads all have a pin, every pad has a net, the lint
 /// finds no unmapped pad, and +5V, +3V3, GND and PH are in `power`.
