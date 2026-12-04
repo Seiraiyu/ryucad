@@ -179,11 +179,16 @@ pub fn document(
 /// `root` itself. Judged lexically (`..` taken off a name), so a link
 /// isn't followed.
 pub fn outside(root: &std::path::Path, project: &str) -> bool {
-    use std::path::Component;
     let top = root
         .ancestors()
         .find(|a| a.join(".git").exists())
         .unwrap_or(root);
+    leaves(top, root, project)
+}
+
+/// Whether `project`, relative to `root`, leaves `top`, lexically.
+fn leaves(top: &std::path::Path, root: &std::path::Path, project: &str) -> bool {
+    use std::path::Component;
     let mut at: Vec<Component> = root.components().collect();
     for c in std::path::Path::new(project).components() {
         match c {
@@ -419,7 +424,13 @@ mod tests {
         let repo = dir.path().join("repo");
         let eda = repo.join("boards/eda");
         std::fs::create_dir_all(&eda).unwrap();
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        // Its own repository, nearer than any above the temporary folder.
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(init.success());
         // Beside it, in the same repository: fine.
         assert!(!super::outside(&eda, "../mech"));
         assert!(!super::outside(&eda, "../../mech"));
@@ -427,11 +438,12 @@ mod tests {
         // Past the repository's top.
         assert!(super::outside(&eda, "../../../elsewhere"));
         assert!(super::outside(&eda, "../../../../../../../../.."));
-        // No repository: the project's own root is the bound.
+        // With no repository the project's own root is the bound; whatever
+        // holds the temporary folder may be a repository, so it's judged
+        // against the root directly.
         let alone = dir.path().join("alone");
-        std::fs::create_dir_all(&alone).unwrap();
-        assert!(super::outside(&alone, "../x"));
-        assert!(!super::outside(&alone, "x/y"));
+        assert!(super::leaves(&alone, &alone, "../x"));
+        assert!(!super::leaves(&alone, &alone, "x/y"));
     }
 
     use super::*;
