@@ -159,16 +159,34 @@ pub struct ProductRef {
     pub ordinal: u32,
 }
 
-/// Whether `path` is where an imported file may live: `imports/<id>.step`.
+/// What an imported file is: a STEP file, or a PCBA document (ryueda
+/// 9.B, design 1037) whose models are STEP files beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportKind {
+    Step,
+    Pcba,
+}
+
+/// The kind of import `path` names: `imports/<id>.step` or
+/// `imports/<id>.pcba.json`; `None` for anything else.
+pub fn import_kind(path: &str) -> Option<ImportKind> {
+    let name = path.strip_prefix(IMPORTS)?.strip_prefix('/')?;
+    let (stem, kind) = if let Some(s) = name.strip_suffix(".pcba.json") {
+        (s, ImportKind::Pcba)
+    } else {
+        (name.strip_suffix(".step")?, ImportKind::Step)
+    };
+    Id::parse(stem, "file").is_ok().then_some(kind)
+}
+
+/// Whether `path` is where an imported file may live: `imports/<id>.step`
+/// or `imports/<id>.pcba.json`.
 pub fn is_import_path(path: &str) -> bool {
-    path.strip_prefix(IMPORTS)
-        .and_then(|p| p.strip_prefix('/'))
-        .and_then(|p| p.strip_suffix(".step"))
-        .is_some_and(|stem| Id::parse(stem, "file").is_ok())
+    import_kind(path).is_some()
 }
 
 /// Whether `s` is a BLAKE3 as files write it.
-fn is_blake3(s: &str) -> bool {
+pub(crate) fn is_blake3(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -210,7 +228,7 @@ impl ProductRef {
 /// JSON pointer.
 pub fn import_path(v: &Value, at: &str) -> Result<String> {
     v.as_str()
-        .filter(|p| is_import_path(p))
+        .filter(|p| import_kind(p) == Some(ImportKind::Step))
         .map(str::to_owned)
         .ok_or_else(|| {
             invalid(
@@ -448,6 +466,12 @@ mod tests {
     #[test]
     fn import_paths() {
         assert!(is_import_path("imports/bracket.step"));
+        assert_eq!(import_kind("imports/b.pcba.json"), Some(ImportKind::Pcba));
+        assert_eq!(import_kind("imports/b.step"), Some(ImportKind::Step));
+        assert_eq!(import_kind("imports/B.pcba.json"), None);
+        assert_eq!(import_kind("imports/b.json"), None);
+        // A STEP import feature never names a PCBA document.
+        assert!(import_path(&serde_json::json!("imports/b.pcba.json"), "/file/path").is_err());
         assert!(is_import_path("imports/a-2.step"));
         for p in [
             "imports/.step",

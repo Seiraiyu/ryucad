@@ -214,6 +214,7 @@ pub fn instance(part: &Id, pose: Pose, usage: ImportUsage) -> Feature {
         pose,
         fixed: true,
         import: Some(usage),
+        pcba: None,
     })
 }
 

@@ -4,6 +4,7 @@
 pub mod annotation;
 pub mod appearance;
 pub mod assembly;
+pub mod blank;
 pub mod blend;
 pub mod body;
 pub mod datum;

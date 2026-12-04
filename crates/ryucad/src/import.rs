@@ -1356,6 +1356,10 @@ pub fn import(session: &mut crate::session::Session, ask: Ask) -> Result<Value> 
         }
     };
     let bytes = stage("read", || std::fs::read(&source)).map_err(|e| Error::io(&source, &e))?;
+    // A PCBA document (ryueda 9.B) is planned by its own module.
+    if crate::pcba::plan::is_pcba(&bytes) {
+        return crate::pcba::plan::import(session, &ask, &source, bytes);
+    }
     let file = ImportFile::new(bytes);
     let opened = stage("opened", || opened(&file)).map_err(|e| unreadable(&ask.path, &e))?;
     // Every file the parts are in, found before anything is written.
@@ -2281,6 +2285,16 @@ fn parts_report(
     opened: &Opened,
     plan: &[Planned],
 ) -> Result<Vec<Value>> {
+    report_parts(s, Some(opened), plan)
+}
+
+/// [`parts_report`], with no file's products to name when `opened` is
+/// `None` (a PCBA's plan reads many files, ryueda 9.B).
+pub(crate) fn report_parts(
+    s: &mut crate::session::Session,
+    opened: Option<&Opened>,
+    plan: &[Planned],
+) -> Result<Vec<Value>> {
     use crate::doc::files::{Feature, PartKind};
     let plain: Vec<Id> = plan
         .iter()
@@ -2302,6 +2316,9 @@ fn parts_report(
                         v["of"] = json!(i.part);
                         if let Some(u) = i.import.as_ref().and_then(|u| u.usage.as_ref()) {
                             v["usage"] = json!(u);
+                        }
+                        if let Some(u) = &i.pcba {
+                            v["occurrence"] = json!(u.occurrence);
                         }
                         v["pose"] = i.pose.to_json();
                     }
@@ -2337,7 +2354,7 @@ fn parts_report(
             .collect();
         let mut v = json!({"part": pl.part, "kind": pl.kind.as_str(), "created": pl.new,
                            "features": features});
-        if let Some(k) = pl.definition {
+        if let (Some(k), Some(opened)) = (pl.definition, opened) {
             v["product"] = product_json(&plan::product_of(opened, k));
         }
         if !pl.removed.is_empty() {

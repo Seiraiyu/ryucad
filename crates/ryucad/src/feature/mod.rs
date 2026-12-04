@@ -7,6 +7,7 @@ pub(crate) mod boolean;
 pub(crate) mod delete_body;
 pub(crate) mod extrude;
 pub(crate) mod hole;
+pub(crate) mod blank;
 pub(crate) mod import;
 pub(crate) mod insert;
 pub(crate) mod instance;
@@ -435,6 +436,7 @@ pub(crate) static KINDS: &[&dyn FeatureKind] = &[
     &crate::sheet_metal::SheetMetal,
     &crate::tweak::Tweaks,
     &import::Imports,
+    &blank::Blanks,
 ];
 
 /// The kind that owns feature type `ty`, if any does.
@@ -897,6 +899,7 @@ mod tests {
             ("delete_blend", None, Never),
             ("resize_blend", None, Never),
             ("import", None, Always),
+            ("board_blank", None, Always),
         ];
         assert_eq!(rows.len(), doc_types().len(), "a row for every type");
         for (ty, needs, founds) in rows {

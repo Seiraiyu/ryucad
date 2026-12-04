@@ -38,6 +38,8 @@ ryukei = { path = "../ryukei" }
 ryumate = { path = "../ryumate" }
 ryupdm = { path = "../ryupdm" }
 ryustep = { path = "../ryustep" }
+# The PCBA document ryueda writes (ryueda 9.B).
+ryu-mcad = { path = "../ryu-mcad" }
 ryusketch = { path = "../ryusketch" }
 serde = { version = "1", features = ["derive"] }
 # Correctly rounded float parsing: without it, a number read back can be
@@ -61,6 +63,8 @@ bench = ["dep:ryukei-testkit"]
 
 [dev-dependencies]
 ryu-review = { path = "../ryu-review", features = ["testing"] }
+# Documents for the PCBA tests (ryueda 9.B).
+ryu-mcad = { path = "../ryu-mcad", features = ["testing"] }
 assert_cmd = "2"
 divan = "0.1"
 num-bigint = "0.4"
