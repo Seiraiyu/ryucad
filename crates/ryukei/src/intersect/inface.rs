@@ -66,13 +66,19 @@ pub(crate) fn point_in_face_near(
 }
 
 /// Where a tolerant loop turns at a tolerant vertex: the end of one
-/// pcurve and the start of the next (whole periods aside), and how far
-/// the vertex's tolerance reaches in the parameter plane there.
+/// pcurve and the start of the next (whole periods aside), and the
+/// surface's first fundamental form there, which measures the vertex's
+/// tolerance in the parameter plane.
 #[derive(Clone, Copy, Debug)]
 struct Corner {
     end: Point2,
     start: Point2,
-    reach: f64,
+    /// The first fundamental form at `end`: `e`, `f`, `g` of
+    /// `e du² + 2f du dv + g dv²`, the squared length in model space of
+    /// a step `(du, dv)`.
+    form: [f64; 3],
+    /// The vertex's tolerance, squared.
+    tol2: f64,
 }
 
 impl Corner {
@@ -82,27 +88,38 @@ impl Corner {
     /// parameters collapse there (a pole), whose rows the rays read as
     /// they always did.
     fn new(surface: &crate::geom::Surface, a: Point2, b: Point2, tol: f64) -> Option<Self> {
-        // The parameter plane's least stretch at `a`: the first
-        // fundamental form's least eigenvalue.
         let (_, du, dv) = surface.eval_first(a.x, a.y);
         let (e, f, g) = (du.dot(du), du.dot(dv), dv.dot(dv));
+        // The form's least eigenvalue, the parameter plane's least
+        // stretch: where it collapses there is no corner (NaN too: a
+        // broken stretch gives none).
         let least = 0.5 * ((e + g) - ((e - g) * (e - g) + 4.0 * f * f).sqrt());
-        // NaN too: a collapsed or broken stretch gives no corner.
         if least.is_nan() || least <= crate::tol::LINEAR_RESOLUTION * crate::tol::LINEAR_RESOLUTION
         {
             return None;
         }
-        let reach = tol / least.sqrt();
-        reach.is_finite().then_some(Self {
+        let tol2 = tol * tol;
+        (e.is_finite() && f.is_finite() && g.is_finite() && tol2.is_finite()).then_some(Self {
             end: a,
             start: b,
-            reach,
+            form: [e, f, g],
+            tol2,
         })
     }
 
-    /// True when `q` lies in the corner's tube: within its reach of the
-    /// segment between its two ends, the corner moved by whole periods
-    /// next to `q`.
+    /// The product of steps `p` and `q` under the corner's form.
+    fn dot(&self, p: Vector2, q: Vector2) -> f64 {
+        let [e, f, g] = self.form;
+        e * p.x * q.x + f * (p.x * q.y + p.y * q.x) + g * p.y * q.y
+    }
+
+    /// True when `q` lies in the corner's tube: within the vertex's
+    /// tolerance in model space, by the form, of the segment between its
+    /// two ends, the corner moved by whole periods next to `q`. The form
+    /// measures each direction as the surface stretches it (#1345: the
+    /// least stretch in every direction gave a 0.5 mm cylinder's 4.5 µm
+    /// corner a reach of 8.7 mm along its axis, across the whole face,
+    /// and no ray settled).
     fn holds(&self, q: Point2, periods: [Option<f64>; 2]) -> bool {
         let shift = |x: f64, near: f64, per: Option<f64>| match per {
             Some(t) => x + ((near - x) / t).round() * t,
@@ -112,15 +129,16 @@ impl Corner {
             shift(self.end.x, q.x, periods[0]),
             shift(self.end.y, q.y, periods[1]),
         );
-        let b = a + (self.start - self.end);
-        let ab = b - a;
-        let len2 = ab.dot(ab);
+        let ab = self.start - self.end;
+        let aq = q - a;
+        let len2 = self.dot(ab, ab);
         let t = if len2 > 0.0 {
-            ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
+            (self.dot(aq, ab) / len2).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        (a + ab * t).distance(q) <= self.reach
+        let d = aq - ab * t;
+        self.dot(d, d) <= self.tol2
     }
 }
 
@@ -1003,7 +1021,8 @@ mod tests {
         let corner = Corner {
             end: Point2::new(2.0 + 1e-6, 0.0),
             start: Point2::new(2.0, -5e-7),
-            reach: 2e-6,
+            form: [1.0, 0.0, 1.0],
+            tol2: 2e-6 * 2e-6,
         };
         assert!(corner.holds(Point2::new(2.0 + 8e-7, -1e-7), [None, None]));
         assert!(!corner.holds(from, [None, None]));
@@ -1020,6 +1039,66 @@ mod tests {
             rays.first_crossing(from, Point2::new(2.0, 0.5)),
             Some(false)
         );
+    }
+
+    /// #1345: a tolerant corner's tube is the vertex's tolerance as the
+    /// surface stretches each direction. On a cylinder of radius 0.05
+    /// (angle and length), a corner of tolerance 0.005 reaches 0.1
+    /// radians round but only 0.005 along the axis. The least stretch
+    /// taken in every direction made it 0.1 along the axis too, across
+    /// the whole of a face 0.04 high, and no ray from outside it settled.
+    #[test]
+    fn a_tolerant_corner_reaches_as_the_surface_stretches() {
+        use crate::geom::{Cylinder, Frame, Surface};
+        let cyl = Surface::Cylinder(Cylinder::new(Frame::WORLD, 0.05).unwrap());
+        let periods = [Some(2.0 * PI), None];
+        let at = |u: f64, v: f64| Corner::new(&cyl, Point2::new(u, v), Point2::new(u, v), 0.005);
+        let c = at(0.0, 0.0).unwrap();
+        // Round: 0.005 / 0.05 radians, whole turns aside.
+        assert!(c.holds(Point2::new(0.09, 0.0), periods));
+        assert!(!c.holds(Point2::new(0.11, 0.0), periods));
+        assert!(c.holds(Point2::new(2.0 * PI - 0.09, 0.0), periods));
+        // Along the axis: 0.005.
+        assert!(c.holds(Point2::new(0.0, 0.0049), periods));
+        assert!(!c.holds(Point2::new(0.0, 0.0051), periods));
+        // Both ways at once: (0.07 · 0.05)² + 0.004² is 0.0053², out.
+        assert!(!c.holds(Point2::new(0.07, 0.004), periods));
+
+        // A face 0.4 radians wide and 0.04 high, counterclockwise, with a
+        // corner at each vertex.
+        let line = |a: Point2, b: Point2| {
+            let l = Line2::through(a, b).unwrap();
+            Chain2::new(&Curve2::Line2(l), 0.0, a.distance(b))
+        };
+        let p = [
+            Point2::new(1.0, 0.0),
+            Point2::new(1.4, 0.0),
+            Point2::new(1.4, 0.04),
+            Point2::new(1.0, 0.04),
+        ];
+        let chains: Vec<Chain2> = (0..4).map(|k| line(p[k], p[(k + 1) % 4])).collect();
+        let corners: Vec<Corner> = p.iter().map(|q| at(q.x, q.y).unwrap()).collect();
+        let rays = Rays {
+            chains: &chains,
+            joints: &[],
+            corners: &corners,
+            periods,
+            tree: None,
+        };
+        // From outside on the bottom's line, aimed at the middle: it
+        // crosses the right side from outside 0.017 up, clear of both
+        // corners there, as it would with no corners.
+        let from = Point2::new(2.5, 0.0);
+        let middle = Point2::new(1.2, 0.02);
+        assert_eq!(rays.first_crossing(from, middle), Some(false));
+        let bare = Rays {
+            chains: &chains,
+            joints: &[],
+            corners: &[],
+            periods,
+            tree: None,
+        };
+        assert_eq!(bare.first_crossing(from, middle), Some(false));
     }
 
     /// `FaceIndex` against `point_in_face_near` (plan 17.C): every face
