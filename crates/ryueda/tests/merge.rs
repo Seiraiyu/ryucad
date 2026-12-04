@@ -1019,3 +1019,84 @@ fn what_the_merge_broke_blocks_the_commit_until_fixed() {
     let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
     assert!(committed, "{said}");
 }
+
+/// The breakout with board `main` (30 x 20 mm), every part placed and
+/// `base` run, all committed, then branch `theirs` and `main` (ours)
+/// each running their commands, and `git merge --no-commit theirs` begun
+/// (plan 14.C).
+fn board_branches(
+    top: &Path,
+    run: &Path,
+    base: &[Vec<&str>],
+    ours: &[Vec<&str>],
+    theirs: &[Vec<&str>],
+) -> std::path::PathBuf {
+    let board = breakout_in_git(top, run);
+    script(
+        &board,
+        run,
+        &[
+            vec![
+                "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+            ],
+            vec![
+                "board",
+                "place",
+                "main",
+                "--ops",
+                r#"[{"ref":"R1","at":["5mm","5mm"]},{"ref":"R2","at":["10mm","5mm"]},{"ref":"C2","at":["15mm","5mm"]},{"ref":"C3","at":["20mm","5mm"]},{"ref":"J1","at":["25mm","10mm"]},{"ref":"U2","at":["10mm","12mm"]},{"ref":"C1","at":["5mm","15mm"]},{"ref":"U1","at":["20mm","15mm"]}]"#,
+            ],
+        ],
+    );
+    script(&board, run, base);
+    commit_all(top, "board");
+    git(top, &["checkout", "-q", "-b", "theirs"]);
+    script(&board, run, theirs);
+    commit_all(top, "theirs");
+    git(top, &["checkout", "-q", "main"]);
+    script(&board, run, ours);
+    commit_all(top, "ours");
+    let _ = git_try(top, &[], &["merge", "--no-commit", "-q", "theirs"]);
+    board
+}
+
+/// A track's `--ops` across the board at height `y` mm, 0.2 mm wide:
+/// theirs' `tscl` at 2 mm and ours' `tsda` at 2.25 mm are 0.05 mm apart.
+fn track(net: &str, id: &str, y: &str) -> String {
+    format!(
+        r#"[{{"net":"{net}","layer":"top","width":"0.2mm","path":[["2mm","{y}mm"],["28mm","{y}mm"]],"id":"{id}"}}]"#
+    )
+}
+
+#[test]
+fn two_branches_tracks_too_close_are_a_board_clash() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let (o, t) = (track("sda", "tsda", "2.25"), track("scl", "tscl", "2"));
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "track", "add", "main", "--ops", &o]],
+        &[vec!["board", "track", "add", "main", "--ops", &t]],
+    );
+    let v = ok(&board, &run, false, &["merge", "status"]);
+    assert_eq!(v["clean"], false, "{v}");
+    let list = v["conflicts"].as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|c| c["id"] == "faults:board:main/71fe55cf69247988"),
+        "{v}"
+    );
+    // The breakout's open nets are on both sides: listed, not blocking.
+    assert!(
+        v["already_failing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "net_open"),
+        "{v}"
+    );
+}

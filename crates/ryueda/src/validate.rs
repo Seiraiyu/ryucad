@@ -697,6 +697,15 @@ pub fn status(session: &mut Session) -> Result<Value> {
     }
     let root = session.root().to_path_buf();
     let (repo, state) = merging(&root)?;
+    // Each merged board's check, as the session keeps it (plan 14.C).
+    let ids: Vec<Id> = session.project().boards.keys().cloned().collect();
+    let boards: crate::board::clash::Checks = ids
+        .into_iter()
+        .map(|id| {
+            let c = session.board_check(&id);
+            (id, c)
+        })
+        .collect();
     let full = session.snapshot();
     let working = own(&full);
     let v = findings(
@@ -706,6 +715,7 @@ pub fn status(session: &mut Session) -> Result<Value> {
         &working,
         &full,
         Some(session.project()),
+        &boards,
     )?;
     if let Some(k) = key {
         session.merge_status = Some((k, v.clone()));
@@ -724,6 +734,7 @@ fn findings(
     working: &Files,
     full: &Files,
     project: Option<&Project>,
+    boards: &crate::board::clash::Checks,
 ) -> Result<Value> {
     let paths = repo.unmerged()?;
     let mut unstaged = repo.unstaged(working)?;
@@ -739,7 +750,7 @@ fn findings(
     // once every file merged and the project loads.
     let mut found = crate::clash::Found::default();
     if let (false, Some(p)) = (blocked, project) {
-        found = crate::clash::find(root, state, p, full)?;
+        found = crate::clash::find(root, state, p, full, boards)?;
     }
     let held = blocked || !found.clashes.is_empty();
     conflicts.extend(std::mem::take(&mut found.clashes));
@@ -1172,7 +1183,15 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
     }
     let (repo, state) = merging(root)?;
     let working = own(&crate::session::current(root)?);
-    let now = findings(root, &repo, &state, &working, &working, None)?;
+    let now = findings(
+        root,
+        &repo,
+        &state,
+        &working,
+        &working,
+        None,
+        &Default::default(),
+    )?;
     let crate::proto::Request::MergeResolve { resolutions, .. } = req else {
         return Ok(now);
     };
@@ -1185,7 +1204,15 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
     let resolved = settle(&repo, &now, &mut files, &resolutions, &at)?;
     let changes = write(root, &working, &files)?;
     let after_files = own(&crate::session::current(root)?);
-    let after = findings(root, &repo, &state, &after_files, &after_files, None)?;
+    let after = findings(
+        root,
+        &repo,
+        &state,
+        &after_files,
+        &after_files,
+        None,
+        &Default::default(),
+    )?;
     Ok(json!({"resolved": resolved, "changes": changes, "status": after, "unloaded": true}))
 }
 

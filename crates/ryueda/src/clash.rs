@@ -1038,9 +1038,15 @@ fn broke(
 
 /// The semantic items of the merge `state` for the merged project `p`
 /// over the session's files `full`.
-pub(crate) fn find(root: &Path, state: &MergeState, p: &Project, full: &Files) -> Result<Found> {
+pub(crate) fn find(
+    root: &Path,
+    state: &MergeState,
+    p: &Project,
+    full: &Files,
+    boards: &crate::board::clash::Checks,
+) -> Result<Found> {
     let merged = judge(p);
-    if merged.faults.is_empty() && merged.erc.is_empty() {
+    if merged.faults.is_empty() && merged.erc.is_empty() && !crate::board::clash::anything(boards) {
         return Ok(Found::default());
     }
     let (ours, theirs) = rayon::join(|| side(root, &state.ours), || side(root, &state.theirs));
@@ -1090,6 +1096,12 @@ pub(crate) fn find(root: &Path, state: &MergeState, p: &Project, full: &Files) -
         .filter(|f| f.severity == Severity::Warning)
         .map(|f| json!(f))
         .collect();
+    // Each merged board against its sides (plan 14.C).
+    let b = crate::board::clash::judge(boards, &three);
+    found.clashes.extend(b.clashes);
+    found.faults.extend(b.faults);
+    found.already.extend(b.already);
+    found.warnings.extend(b.warnings);
     Ok(found)
 }
 

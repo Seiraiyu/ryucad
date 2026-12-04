@@ -216,6 +216,80 @@ pub fn blame(objects: &BTreeSet<String>, code: Code, sides: &Sides) -> Blamed {
     }
 }
 
+/// Each merged board's check, as the session keeps it.
+pub type Checks = BTreeMap<Id, crate::error::Result<std::sync::Arc<super::drc::BoardCheck>>>;
+
+/// Whether a merged board has anything to judge: a finding not waived,
+/// or a check that failed.
+pub fn anything(checks: &Checks) -> bool {
+    checks.values().any(|c| match c {
+        Ok(c) => c.findings.iter().any(|f| f.waived.is_none()),
+        Err(_) => true,
+    })
+}
+
+/// A side's findings for board `id`: none when the side has no such
+/// board, `None` when its check fails there.
+pub fn side_findings(p: &Project, id: &Id) -> Option<Vec<Finding>> {
+    match p.boards.get(id) {
+        None => Some(Vec::new()),
+        Some(b) => super::drc::check(p, b).ok().map(|c| c.findings),
+    }
+}
+
+/// What the merged boards add to `merge status`.
+#[derive(Default)]
+pub struct Judged {
+    /// `board_clash` and `board_unchecked`: they block the commit and
+    /// hold the layout merge back.
+    pub clashes: Vec<Value>,
+    /// One side's board faults (`merge_faults`): they block the commit.
+    pub faults: Vec<Value>,
+    /// Board errors a side shares: listed, not blocking.
+    pub already: Vec<Value>,
+    /// Board warnings new in the merge: listed, not blocking.
+    pub warnings: Vec<Value>,
+}
+
+/// Each merged board judged against its sides: errors neither side has
+/// as items, errors a side has as `already`, new warnings as `warnings`.
+/// The sides' boards are checked only when the merged board has a
+/// finding.
+pub(crate) fn judge(checks: &Checks, three: &crate::clash::Three) -> Judged {
+    let mut out = Judged::default();
+    for (id, check) in checks {
+        let Ok(check) = check else { continue };
+        if !check.findings.iter().any(|f| f.waived.is_none()) {
+            continue;
+        }
+        let (o, t) = rayon::join(
+            || side_findings(three.ours, id),
+            || side_findings(three.theirs, id),
+        );
+        let on = |side: &Option<Vec<Finding>>, f: &Finding| {
+            side.as_ref()
+                .is_some_and(|s| s.iter().any(|g| g.id == f.id))
+        };
+        for f in check.findings.iter().filter(|f| f.waived.is_none()) {
+            let shared = on(&o, f) || on(&t, f);
+            match (f.is_error(), shared) {
+                (true, true) => out.already.push(serde_json::json!(f)),
+                (true, false) => out.faults.push(crate::validate::item(
+                    format!("faults:board:{id}/{}", f.id),
+                    "merge_faults",
+                    Vec::new(),
+                    serde_json::json!({"board": id, "refs": f.refs}),
+                    "both",
+                    f.message.clone(),
+                )),
+                (false, false) => out.warnings.push(serde_json::json!(f)),
+                (false, true) => {}
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
