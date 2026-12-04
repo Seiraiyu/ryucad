@@ -530,7 +530,7 @@ enum Command {
     /// Fab presets: the built-in ones and the project's own (presets/<id>.json).
     #[command(subcommand)]
     Preset(PresetCmd),
-    /// Import libraries from other tools: KiCad's for now.
+    /// Import from other tools: KiCad libraries, and design imports' records.
     #[command(subcommand)]
     Import(ImportCmd),
     /// The daemon's activity log: every change it made or saw, newest
@@ -729,6 +729,23 @@ enum ImportCmd {
         /// change.
         #[arg(long)]
         dry_run: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The project's design imports, each with whether its source has
+    /// moved since it was imported.
+    List,
+    /// One design import's record: its source files then and now. With
+    /// --check, fail when the source has moved.
+    Show {
+        name: String,
+        #[arg(long)]
+        check: bool,
+    },
+    /// Delete a design import's record; the files it wrote stay, as the
+    /// project's own.
+    Forget {
+        name: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3566,6 +3583,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             models: all(models),
             into: into.clone(),
             dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::List) => Request::ImportList {},
+        Command::Import(ImportCmd::Show { name, check }) => Request::ImportShow {
+            name: name.clone(),
+            check: *check,
+        },
+        Command::Import(ImportCmd::Forget { name, expect }) => Request::ImportForget {
+            name: name.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Info => Request::ProjectInfo {},

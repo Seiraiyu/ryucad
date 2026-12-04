@@ -880,6 +880,9 @@ fn every_protocol_method_has_a_command() {
         ("parts.show", &["parts", "show"]),
         ("parts.configure", &["parts", "configure"]),
         ("import.kicad", &["import", "kicad"]),
+        ("import.list", &["import", "list"]),
+        ("import.show", &["import", "show"]),
+        ("import.forget", &["import", "forget"]),
         ("rail.add", &["rail", "add"]),
         ("rail.edit", &["rail", "edit"]),
         ("tag", &["tag"]),
@@ -9857,4 +9860,39 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
         r#"[{"op": "set", "pad": "p1", "rotation": 0}, {"op": "set", "pad": "p2", "rotation": 0}]"#,
     ]);
     assert_eq!(fixed["faults"], json!([]), "{fixed}");
+}
+
+/// Design imports' records (design 1145): listed, shown, checked against
+/// their sources and forgotten, both ways.
+#[test]
+fn imports_are_listed_shown_and_forgotten() {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    p.write("src/demo.kicad_pro", "{}");
+    let hash = blake3::hash(b"{}").to_hex().to_string();
+    p.write(
+        "board/imports/demo.json",
+        &format!(
+            "{{\"files\": {{\"../src/demo.kicad_pro\": \"{hash}\"}}, \"format\": 1, \
+             \"kind\": \"ryueda.import\", \"options\": {{\"layout\": \"keep\"}}, \
+             \"ryueda\": \"0.0.0\", \"source\": \"kicad\", \"written\": {{}}}}\n"
+        ),
+    );
+    let l = p.ok(&["import", "list"]);
+    assert_eq!(
+        l["imports"],
+        json!([{"name": "demo", "source": "kicad", "files": 1, "written": 0, "moved": false}])
+    );
+    assert_eq!(p.ok(&["import", "show", "demo", "--check"])["moved"], false);
+    p.write("src/demo.kicad_pro", "{\"moved\": true}");
+    let e = p.fails(&["import", "show", "demo", "--check"], "check_failed", 1);
+    assert_eq!(e["details"]["report"]["moved"], true);
+    p.fails(&["import", "show", "nope"], "import_not_found", 1);
+    p.ok(&["import", "forget", "demo"]);
+    assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
+    assert!(!p.direct.join("board/imports/demo.json").exists());
 }

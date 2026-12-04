@@ -545,6 +545,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// The project's design imports (design 1145), each with whether its
+    /// source has moved since.
+    #[serde(rename = "import.list")]
+    ImportList {},
+    /// One design import's record; with `check`, `check_failed` when its
+    /// source has moved.
+    #[serde(rename = "import.show")]
+    ImportShow {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
+    },
+    /// A design import's record deleted; the files it wrote stay, as the
+    /// project's own.
+    #[serde(rename = "import.forget")]
+    ImportForget {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// A project-wide net, its ID random unless given.
     #[serde(rename = "rail.add")]
     RailAdd {
@@ -2462,6 +2482,7 @@ impl Request {
                 | Request::LibcompEdit { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
+                | Request::ImportForget { .. }
                 | Request::RailAdd { .. }
                 | Request::RailEdit { .. }
                 | Request::Tag { .. }

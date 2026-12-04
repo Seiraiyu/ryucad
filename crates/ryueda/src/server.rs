@@ -1068,6 +1068,12 @@ fn dispatch(
         Request::SymbolList { library } => {
             libcmd::symbol_list(session.project(), library.as_deref())
         }
+        Request::ImportList {} => Ok(crate::import::request::list(session)),
+        Request::ImportShow { name, check } => crate::import::request::show(session, &name, check),
+        Request::ImportForget {
+            name,
+            expected_revision,
+        } => crate::import::request::forget(session, &name, expected_revision.as_deref()),
         Request::ImportKicad {
             paths,
             footprints,
