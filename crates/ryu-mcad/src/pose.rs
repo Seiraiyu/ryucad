@@ -1,14 +1,14 @@
 //! A footprint's model where the board puts it, in metres: the one
 //! meaning both products give KiCad's model transform (design 1037).
 //! A model point is turned about x, then y, then z by the footprint's
-//! `rotation_mdeg`, moved by its `offset_nm` (KiCad's model frame is y
-//! up and z out of the board, so the numbers are used as written), then
-//! placed as the part is: turned over about the board's y axis when on
-//! the bottom (its z from the board's bottom face), turned by the
-//! part's rotation, and moved to the part's place. Deterministic
-//! (`ryu-math`'s `sin_cos`); a quarter turn is exact. Task 6 of plan
-//! 1183 settles the rotations' order and signs against KiCad's own
-//! export.
+//! `rotation_mdeg` negated (KiCad's angles turn clockwise looking down
+//! each axis), moved by its `offset_nm` (KiCad's model frame is y up and
+//! z out of the board, so the numbers are used as written), then placed
+//! as the part is: turned over about the board's x axis when on the
+//! bottom (y and z reversed, its z from the board's bottom face), turned
+//! by the part's rotation, and moved to the part's place. Deterministic
+//! (`ryu-math`'s `sin_cos`); a quarter turn is exact. `tests/kicad.rs`
+//! holds it to KiCad 9.0.8's own export (plan 1183 Task 6).
 
 use crate::{Frame, Model, Part, Side};
 
@@ -87,16 +87,16 @@ pub fn model_pose(part: &Part, m: &Model, thickness_nm: i64) -> Option<Pose> {
     if m.scale_ppm != [1_000_000; 3] {
         return None;
     }
-    let rot = Pose::turn(2, m.rotation_mdeg[2])
-        .after(&Pose::turn(1, m.rotation_mdeg[1]))
-        .after(&Pose::turn(0, m.rotation_mdeg[0]));
+    let rot = Pose::turn(2, -m.rotation_mdeg[2])
+        .after(&Pose::turn(1, -m.rotation_mdeg[1]))
+        .after(&Pose::turn(0, -m.rotation_mdeg[0]));
     let o = m.offset_nm;
     let local =
         Pose::translation([o[0] as f64 * NM, o[1] as f64 * NM, o[2] as f64 * NM]).after(&rot);
     let side = match part.side {
         Side::Top => Pose::IDENTITY,
         Side::Bottom => Pose::translation([0.0, 0.0, -(thickness_nm as f64) * NM])
-            .after(&Pose::turn(1, 180_000)),
+            .after(&Pose::turn(0, 180_000)),
     };
     let place = Pose::translation([part.at[0] as f64 * NM, part.at[1] as f64 * NM, 0.0])
         .after(&Pose::turn(2, part.rotation_mdeg));
@@ -206,18 +206,18 @@ mod tests {
     }
 
     #[test]
-    fn a_bottom_part_hangs_below_the_board_mirrored_in_x() {
+    fn a_bottom_part_hangs_below_the_board_turned_over_about_x() {
         let p = model_pose(
             &part([0, 0], 0, Side::Bottom),
             &model([0; 3], [0; 3]),
             1_600_000,
         )
         .unwrap();
-        // Turned over about the board's y axis: x and z reversed, from
+        // Turned over about the board's x axis: y and z reversed, from
         // the board's bottom face.
         assert!(close(
-            p.apply([0.001, 0.0, 0.001]),
-            [-0.001, 0.0, -0.0016 - 0.001]
+            p.apply([0.001, 0.002, 0.001]),
+            [0.001, -0.002, -0.0016 - 0.001]
         ));
     }
 
@@ -229,8 +229,9 @@ mod tests {
             1_600_000,
         )
         .unwrap();
-        // (1, 0, 0) mm turned to (0, 1, 0), then moved 1 mm in x.
-        assert!(close(p.apply([0.001, 0.0, 0.0]), [0.001, 0.001, 0.0]));
+        // KiCad's 90 about z is clockwise: (1, 0, 0) mm turned to
+        // (0, -1, 0), then moved 1 mm in x.
+        assert!(close(p.apply([0.001, 0.0, 0.0]), [0.001, -0.001, 0.0]));
     }
 
     #[test]
