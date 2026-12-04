@@ -1357,3 +1357,49 @@ fn a_board_clash_settles_by_either_repair_and_says_what_it_did_to_drc() {
         }
     }
 }
+
+/// The hook refuses the merge commit while a board clash is listed, and
+/// lets it through once settled; the same with the sides swapped (plan
+/// 14.C).
+#[test]
+fn the_hook_holds_a_board_clash_back_until_settled() {
+    for swap in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let (o, t) = (track("sda", "tsda", "2.25"), track("scl", "tscl", "2"));
+        let (ours, theirs) = if swap { (&t, &o) } else { (&o, &t) };
+        let board = board_branches(
+            &top,
+            &run,
+            &[],
+            &[vec!["board", "track", "add", "main", "--ops", ours]],
+            &[vec!["board", "track", "add", "main", "--ops", theirs]],
+        );
+        git(&top, &["add", "-A"]);
+        let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
+        assert!(!committed, "the hook holds it back");
+        assert!(said.contains("board_clash"), "{said}");
+        let c = items(&board, &run, false)
+            .into_iter()
+            .find(|c| c["kind"] == "board_clash")
+            .unwrap();
+        let first = c["repairs"][0]["id"].as_str().unwrap().to_owned();
+        ok(
+            &board,
+            &run,
+            false,
+            &[
+                "merge",
+                "resolve",
+                c["id"].as_str().unwrap(),
+                "--repair",
+                &first,
+            ],
+        );
+        git(&top, &["add", "-A"]);
+        let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
+        assert!(committed, "{said}");
+    }
+}
