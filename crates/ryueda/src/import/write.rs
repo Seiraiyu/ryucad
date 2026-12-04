@@ -6,7 +6,8 @@
 //! ([`crate::write::commit_with`]), its STEP models as blobs.
 
 use super::ident::derived;
-use super::model::{Import, Key, Note};
+use super::model::{self, Import, Key, Note, To};
+use crate::conn::{self, Node};
 use super::record::Options;
 use crate::doc;
 use crate::error::{Code, Error, Result};
@@ -53,7 +54,251 @@ pub fn plan(p: &Project, name: &Id, m: &Import, opts: &Options) -> Result<Planne
     let lib = p.library(SELF)?;
     let mut out = Planned::default();
     plan_library(lib, m, &mut out)?;
+    if let Some(d) = &m.design {
+        plan_design(p, name, d, &mut out)?;
+    }
     Ok(out)
+}
+
+/// `import_id_taken`: a derived ID an object not of this import holds.
+fn taken(id: &Id, key: &Key, path: &str) -> Error {
+    Error::new(
+        Code::ImportIdTaken,
+        format!(
+            "{path} exists: the {} {} would be written there; is another import or object using its ID?",
+            key.kind, key.key
+        ),
+    )
+    .with("id", id.as_str())
+    .with("kind", key.kind)
+    .with("key", &key.key)
+    .with("path", path)
+}
+
+fn plan_design(p: &Project, name: &Id, d: &model::Design, out: &mut Planned) -> Result<()> {
+    use crate::design::{Part, block_path, part_path, top_path};
+    let objects = &mut out.objects;
+    let mut id_for = |k: &Key| -> Id {
+        let id = id_of(name, k);
+        objects.insert(k.clone(), id.clone());
+        id
+    };
+    // Rails and classes: joined by name where the project has them.
+    let mut rails: BTreeMap<String, Id> = BTreeMap::new();
+    for r in &d.rails {
+        let held = p.conn.rails.iter().find(|(_, l)| {
+            l.item.as_ref().is_ok_and(|x| x.name == *r)
+        });
+        let id = match held {
+            Some((id, _)) => id.clone(),
+            None => {
+                let key = Key::new("rail", r.clone());
+                let id = id_for(&key);
+                let path = top_path(conn::RAILS, &id);
+                if p.conn.rails.contains_key(&id) {
+                    return Err(taken(&id, &key, &path));
+                }
+                out.writes.put(
+                    path,
+                    &conn::Rail {
+                        name: r.clone(),
+                        class: None,
+                        voltage: None,
+                        current: None,
+                        impedance: None,
+                        tags: BTreeSet::new(),
+                    },
+                    conn::RAIL_KIND,
+                );
+                id
+            }
+        };
+        rails.insert(r.clone(), id);
+    }
+    let mut classes: BTreeMap<String, Id> = BTreeMap::new();
+    for (c, description) in &d.classes {
+        let held = p.conn.classes.iter().find(|(_, l)| {
+            l.item.as_ref().is_ok_and(|x| x.name == *c)
+        });
+        let id = match held {
+            Some((id, _)) => id.clone(),
+            None => {
+                let key = Key::new("class", c.clone());
+                let id = id_for(&key);
+                let path = top_path(conn::CLASSES, &id);
+                if p.conn.classes.contains_key(&id) {
+                    return Err(taken(&id, &key, &path));
+                }
+                out.writes.put(
+                    path,
+                    &conn::Class {
+                        name: c.clone(),
+                        description: description.clone(),
+                    },
+                    conn::CLASS_KIND,
+                );
+                id
+            }
+        };
+        classes.insert(c.clone(), id);
+    }
+    // Every block's objects' IDs first: instances name other blocks.
+    for (bk, b) in &d.blocks {
+        id_for(bk);
+        for k in b
+            .ports
+            .keys()
+            .chain(b.nets.keys())
+            .chain(b.buses.keys())
+            .chain(b.components.keys())
+            .chain(b.instances.keys())
+        {
+            id_for(k);
+        }
+    }
+    let ids = out.objects.clone();
+    let of = |k: &Key| ids[k].clone();
+    let node = |t: &To| -> Result<Node> {
+        Ok(match t {
+            To::Net(k) => Node::Net(of(k)),
+            To::Port(k) => Node::Port(of(k)),
+            To::Rail(r) => Node::Rail(rails.get(r).cloned().ok_or_else(|| {
+                Error::new(Code::Internal, format!("rail {r} isn't in the design's rails"))
+            })?),
+            To::Nc => Node::Nc,
+        })
+    };
+    let design_key = Key::new("design", d.name.clone());
+    let design_id = id_of(name, &design_key);
+    out.objects.insert(design_key.clone(), design_id.clone());
+    let path = top_path(conn::DESIGNS, &design_id);
+    if p.conn.designs.contains_key(&design_id) {
+        return Err(taken(&design_id, &design_key, &path));
+    }
+    out.writes.put(
+        path,
+        &conn::Design {
+            name: d.name.clone(),
+            root: of(&d.root),
+        },
+        conn::DESIGN_KIND,
+    );
+    for (bk, b) in &d.blocks {
+        let bid = of(bk);
+        if p.conn.blocks.contains_key(&bid) {
+            return Err(taken(&bid, bk, &block_path(&bid)));
+        }
+        out.writes.put(
+            block_path(&bid),
+            &conn::Block {
+                name: b.name.clone(),
+                description: String::new(),
+                ports: b
+                    .ports
+                    .iter()
+                    .map(|(k, x)| {
+                        (
+                            of(k),
+                            conn::Port {
+                                name: x.name.clone(),
+                                direction: x.direction,
+                                voltage: None,
+                            },
+                        )
+                    })
+                    .collect(),
+                buses: b
+                    .buses
+                    .iter()
+                    .map(|(k, x)| {
+                        (
+                            of(k),
+                            conn::Bus {
+                                name: x.name.clone(),
+                                nets: x.nets.iter().map(of).collect(),
+                            },
+                        )
+                    })
+                    .collect(),
+                properties: Default::default(),
+            },
+            conn::BLOCK_KIND,
+        );
+        for (k, n) in &b.nets {
+            out.writes.put(
+                part_path(&bid, Part::Net, &of(k)),
+                &conn::Net {
+                    name: n.name.clone(),
+                    class: n.class.as_ref().and_then(|c| classes.get(c).cloned()),
+                    voltage: None,
+                    current: None,
+                    impedance: None,
+                    pair: n.pair.as_ref().map(|(with, polarity)| conn::Pair {
+                        with: of(with),
+                        polarity: *polarity,
+                    }),
+                    tags: BTreeSet::new(),
+                },
+                conn::NET_KIND,
+            );
+        }
+        for (k, c) in &b.components {
+            let libcomp = out.components.get(&c.of).cloned().ok_or_else(|| {
+                Error::new(Code::Internal, format!("component {} names no library component {}", c.refdes, c.of))
+            })?;
+            let footprint = match &c.footprint {
+                Some(f) => Some(LibRef::local(out.footprints.get(f).cloned().ok_or_else(|| {
+                    Error::new(Code::Internal, format!("component {} names no footprint {f}", c.refdes))
+                })?)),
+                None => None,
+            };
+            let pins = c
+                .pins
+                .iter()
+                .map(|(n, t)| Ok((n.clone(), node(t)?)))
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            out.writes.put(
+                part_path(&bid, Part::Component, &of(k)),
+                &conn::Component {
+                    of: LibRef::local(libcomp),
+                    refdes: (!c.refdes.is_empty()).then(|| c.refdes.clone()),
+                    footprint,
+                    value: c.value.clone(),
+                    parameters: c.parameters.clone(),
+                    pins,
+                    tags: c.tags.clone(),
+                    refdes_locked: false,
+                },
+                conn::COMPONENT_KIND,
+            );
+        }
+        for (k, i) in &b.instances {
+            let ports = i
+                .ports
+                .iter()
+                .map(|(pk, t)| Ok((of(pk), node(t)?)))
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            out.writes.put(
+                part_path(&bid, Part::Instance, &of(k)),
+                &conn::Instance {
+                    of: of(&i.of),
+                    ports,
+                    refdes: None,
+                    properties: Default::default(),
+                    overrides: i
+                        .overrides
+                        .iter()
+                        .map(|(path, r)| {
+                            let p: Vec<String> = path.iter().map(|k| of(k).to_string()).collect();
+                            (p.join("/"), r.clone())
+                        })
+                        .collect(),
+                },
+                conn::INSTANCE_KIND,
+            );
+        }
+    }
+    Ok(())
 }
 
 /// One kind of library item: each by the stage 0 ID of its key, reused
@@ -275,6 +520,197 @@ mod tests {
             .find(|n| n.0.error.code == Code::ImportSymbolDiffers)
             .unwrap();
         assert_eq!(n.0.error.details["id"], "device_r-2");
+    }
+
+    fn k(kind: &'static str, key: &str) -> Key {
+        Key::new(kind, key)
+    }
+
+    fn comp(refdes: &str, pins: &[(&str, To)]) -> model::Component {
+        model::Component {
+            of: "Device R".into(),
+            refdes: refdes.into(),
+            footprint: None,
+            value: None,
+            parameters: BTreeMap::new(),
+            tags: BTreeSet::new(),
+            pins: pins.iter().map(|(n, t)| (n.to_string(), t.clone())).collect(),
+        }
+    }
+
+    /// A root block with R1 (pin 1 on rail VCC, pin 2 on MID) and R2
+    /// (pin 1 on MID, pin 2 on port OUT), and a child block placed twice
+    /// (A and B), its R10 between its port IN and rail GND, called R11
+    /// under B.
+    pub(crate) fn two_level_model() -> Import {
+        let mut m = with_resistor();
+        m.library.components.insert(
+            "Device R".into(),
+            model::LibCompSpec {
+                symbol: "Device R".into(),
+                footprints: Vec::new(),
+                fields: crate::libcomp::tests::r_100k(),
+            },
+        );
+        let root = k("block", "/");
+        let chan = k("block", "chan.kicad_sch");
+        let mid = k("net", "/:mid");
+        let out_port = k("port", "/:OUT");
+        let sig_a = k("net", "/:sig_a");
+        let sig_b = k("net", "/:sig_b");
+        let mut rootb = model::Block {
+            name: "demo".into(),
+            ..Default::default()
+        };
+        rootb.ports.insert(
+            out_port.clone(),
+            model::Port {
+                name: "OUT".into(),
+                direction: conn::Direction::Out,
+            },
+        );
+        for (key, n) in [(&mid, "MID"), (&sig_a, "SIG_A"), (&sig_b, "SIG_B")] {
+            rootb.nets.insert(
+                key.clone(),
+                model::Net {
+                    name: n.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        rootb.components.insert(
+            k("component", "/:r1"),
+            comp("R1", &[("1", To::Rail("VCC".into())), ("2", To::Net(mid.clone()))]),
+        );
+        rootb.components.insert(
+            k("component", "/:r2"),
+            comp("R2", &[("1", To::Net(mid.clone())), ("2", To::Port(out_port.clone()))]),
+        );
+        let in_port = k("port", "chan.kicad_sch:IN");
+        let r10 = k("component", "chan.kicad_sch:r10");
+        for (name, net) in [("A", &sig_a), ("B", &sig_b)] {
+            let mut overrides = BTreeMap::new();
+            if name == "B" {
+                overrides.insert(vec![r10.clone()], "R11".to_owned());
+            }
+            rootb.instances.insert(
+                k("instance", &format!("/{name}")),
+                model::Instance {
+                    of: chan.clone(),
+                    name: name.into(),
+                    ports: [(in_port.clone(), To::Net(net.clone()))].into(),
+                    overrides,
+                },
+            );
+        }
+        let mut chanb = model::Block {
+            name: "chan".into(),
+            ..Default::default()
+        };
+        chanb.ports.insert(
+            in_port.clone(),
+            model::Port {
+                name: "IN".into(),
+                direction: conn::Direction::In,
+            },
+        );
+        chanb.components.insert(
+            r10,
+            comp("R10", &[("1", To::Port(in_port)), ("2", To::Rail("GND".into()))]),
+        );
+        m.design = Some(model::Design {
+            name: "demo".into(),
+            root: root.clone(),
+            blocks: [(root, rootb), (chan, chanb)].into(),
+            rails: ["GND".to_owned(), "VCC".to_owned()].into(),
+            classes: BTreeMap::new(),
+        });
+        m
+    }
+
+    /// A netlist as sets of `(designator, pin)` per net: what every
+    /// import test compares, so naming never decides one.
+    pub(crate) fn pin_sets(nl: &crate::netlist::Netlist) -> BTreeSet<BTreeSet<(String, String)>> {
+        let mut by: BTreeMap<usize, BTreeSet<(String, String)>> = BTreeMap::new();
+        for o in &nl.occurrences {
+            for pin in &o.pins {
+                if let Some(n) = pin.net {
+                    by.entry(n)
+                        .or_default()
+                        .insert((o.refdes.clone().unwrap_or_default(), pin.number.clone()));
+                }
+            }
+        }
+        by.into_values().collect()
+    }
+
+    fn set(items: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+        items.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn a_design_is_written_with_derived_ids_and_judged() {
+        let (_dir, mut s) = project();
+        let m = two_level_model();
+        let p = plan(s.project(), &id("demo"), &m, &Options::default()).unwrap();
+        let root = derived("demo", "block", "/");
+        let block = format!("blocks/{root}/block.json");
+        assert!(p.writes.paths().contains(&block.as_str()));
+        assert_eq!(p.writes.paths().iter().filter(|x| x.starts_with("rails/")).count(), 2);
+        crate::write::commit(&mut s, "import demo", p.writes).unwrap();
+        let design = derived("demo", "design", "demo");
+        let nl = crate::netlist::flatten(s.project(), &design).unwrap();
+        let want: BTreeSet<_> = [
+            set(&[("R1", "1")]),
+            set(&[("R1", "2"), ("R2", "1")]),
+            set(&[("R2", "2")]),
+            set(&[("R10", "1")]),
+            set(&[("R11", "1")]),
+            set(&[("R10", "2"), ("R11", "2")]),
+        ]
+        .into();
+        assert_eq!(pin_sets(&nl), want);
+    }
+
+    #[test]
+    fn a_rail_or_class_already_held_is_joined_by_name() {
+        let (_dir, mut s) = project();
+        let mut w = crate::write::Writes::default();
+        w.put(
+            "rails/held_gnd.json".into(),
+            &conn::Rail {
+                name: "GND".into(),
+                class: None,
+                voltage: None,
+                current: None,
+                impedance: None,
+                tags: BTreeSet::new(),
+            },
+            conn::RAIL_KIND,
+        );
+        crate::write::commit(&mut s, "t", w).unwrap();
+        let p = plan(s.project(), &id("demo"), &two_level_model(), &Options::default()).unwrap();
+        let rails: Vec<&str> = p.writes.paths().into_iter().filter(|x| x.starts_with("rails/")).collect();
+        assert_eq!(rails.len(), 1, "{rails:?}");
+        let chan = derived("demo", "block", "chan.kicad_sch");
+        let r10 = derived("demo", "component", "chan.kicad_sch:r10");
+        let text = &p
+            .writes
+            .0
+            .iter()
+            .find(|(x, _)| *x == format!("blocks/{chan}/components/{r10}.json"))
+            .unwrap()
+            .1;
+        assert!(text.as_deref().unwrap().contains("held_gnd"), "{text:?}");
+    }
+
+    #[test]
+    fn an_id_held_by_another_object_is_refused() {
+        let (_dir, mut s) = project();
+        let p = plan(s.project(), &id("demo"), &two_level_model(), &Options::default()).unwrap();
+        crate::write::commit(&mut s, "t", p.writes).unwrap();
+        let e = plan(s.project(), &id("demo"), &two_level_model(), &Options::default()).unwrap_err();
+        assert_eq!(e.code, Code::ImportIdTaken);
     }
 
     #[test]
