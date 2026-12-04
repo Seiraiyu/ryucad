@@ -444,13 +444,13 @@ pub const DEFAULT: &Preset = &JLC_2L;
 /// Every preset this ryueda knows.
 pub const ALL: [&Preset; 2] = [&JLC_2L, &JLC_4L];
 
-/// The preset a board names; stage 5 knows one.
 /// The built-in preset a board of `copper` layers starts from (an
 /// imported board's own preset is a copy of it, design 1145).
 pub fn base_for(copper: usize) -> Preset {
     if copper > 2 { JLC_4L } else { JLC_2L }
 }
 
+/// The preset a board names; stage 5 knows one.
 pub fn by_name(name: &str) -> Option<&'static Preset> {
     ALL.into_iter().find(|p| p.name == name)
 }

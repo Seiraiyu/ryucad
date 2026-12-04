@@ -80,8 +80,9 @@ fn kicad_reads_the_fixture_as_ryueda_does() {
 }
 
 /// Each pad's (designator, number) and place in a KiCad IPC-D-356
-/// netlist: its `317`/`327` records, X and Y in micrometres (y up, as
-/// IPC-D-356 has it).
+/// netlist: its `317`/`327` records, X and Y in nanometres (y up, as
+/// IPC-D-356 has it). KiCad writes `UNITS CUST 0`: tenths of a mil,
+/// 2,540 nm each.
 fn d356_pads(text: &str) -> std::collections::BTreeMap<String, (i64, i64)> {
     let mut out = std::collections::BTreeMap::new();
     for l in text.lines() {
@@ -99,7 +100,7 @@ fn d356_pads(text: &str) -> std::collections::BTreeMap<String, (i64, i64)> {
             digits.parse().ok()
         };
         if let (Some(x), Some(y)) = (coord('X'), coord('Y')) {
-            out.insert(format!("{reference}.{pin}"), (x, y));
+            out.insert(format!("{reference}.{pin}"), (x * 2_540, y * 2_540));
         }
     }
     out
@@ -155,11 +156,12 @@ fn kicad_puts_the_fixtures_pads_where_ryueda_does() {
             continue;
         };
         let (ox, oy) = (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap());
+        // Within the file's resolution: a tenth of a mil.
         assert!(
-            (ox - x * 1000).abs() <= 1000 && (oy - y * 1000).abs() <= 1000,
-            "{r}: ryueda ({ox}, {oy}) nm, KiCad ({x}, {y}) µm"
+            (ox - x).abs() <= 2_540 && (oy - y).abs() <= 2_540,
+            "{r}: ryueda ({ox}, {oy}) nm, KiCad ({x}, {y}) nm"
         );
         checked += 1;
     }
-    assert!(checked >= 20, "{checked} pads compared");
+    assert_eq!(checked, 30, "pads compared");
 }
