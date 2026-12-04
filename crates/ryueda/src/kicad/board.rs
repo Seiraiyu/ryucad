@@ -177,7 +177,7 @@ pub fn map(
         outline,
         cutouts,
         stackup: stackup.clone(),
-        preset: crate::board::preset::JLC_2L,
+        preset: crate::board::preset::base_for(2),
         rules: Default::default(),
         class_rules: BTreeMap::new(),
         placements: BTreeMap::new(),

@@ -9,7 +9,7 @@
 
 use super::pcb::{Pcb, StackItem};
 use super::project::{ProjectFile, mm_value};
-use crate::board::preset::{JLC_2L, JLC_4L, Preset};
+use crate::board::preset::{Preset, base_for};
 use crate::board::rules::{PairRule, RuleSet, ViaRule};
 use crate::board::stackup::{StackLayer, Stackup};
 use crate::error::Code;
@@ -194,7 +194,7 @@ impl Written {
 /// of JLC's, KiCad's stated minimum and what the import writes.
 pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &Written) -> Preset {
     let copper = stackup.map_or(b.copper.len().max(2), Stackup::copper);
-    let mut p = if copper > 2 { JLC_4L } else { JLC_2L };
+    let mut p = base_for(copper);
     let least = |base: i64, keys: &[&str], more: &mut dyn Iterator<Item = i64>| -> i64 {
         let mut v = base;
         for k in keys {
