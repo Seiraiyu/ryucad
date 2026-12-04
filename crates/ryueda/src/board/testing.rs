@@ -53,7 +53,7 @@ pub fn cut_board(w: i64, h: i64, cuts: &[(i64, i64, i64, i64)]) -> BoardShapes {
     let file = super::file::Board {
         name: "B".into(),
         design: id("d", "design"),
-        preset: "jlc-2l".into(),
+        preset: super::preset::DEFAULT.name.to_string(),
         outline: super::file::Contour::rect(w, h),
         cutouts: vec![],
         stackup: None,
