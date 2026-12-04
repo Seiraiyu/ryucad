@@ -256,6 +256,7 @@ pub struct Judged {
 /// The sides' boards are checked only when the merged board has a
 /// finding.
 pub(crate) fn judge(
+    root: &std::path::Path,
     p: &Project,
     checks: &Checks,
     three: &crate::clash::Three,
@@ -287,7 +288,14 @@ pub(crate) fn judge(
                 (true, false) => {
                     let blamed = blame(&objects(id, f, &names, &nets), f.code, sides);
                     match item(id, f, &blamed, sides) {
-                        (true, x) => out.clashes.push(x),
+                        (true, mut x) => {
+                            let side = |g: &Finding| on(&o, g) || on(&t, g);
+                            for r in x["repairs"].as_array_mut().into_iter().flatten() {
+                                r["leaves"] =
+                                    serde_json::json!(leaves(root, full, id, r, sides, &side));
+                            }
+                            out.clashes.push(x)
+                        }
                         (false, x) => out.faults.push(x),
                     }
                 }
@@ -416,6 +424,45 @@ fn repairs(board: &Id, f: &Finding, b: &Blamed, sides: &Sides) -> Vec<Value> {
         [theirs, ours]
     };
     pair.into_iter().flatten().collect()
+}
+
+/// What board `board` would still find after `repair` (its `writes`
+/// applied to the merge's files `full`) that neither side has: the
+/// errors as `{id, code, message}`. An error loading or checking the
+/// result is one entry naming it.
+pub fn leaves(
+    root: &std::path::Path,
+    full: &Files,
+    board: &Id,
+    repair: &Value,
+    sides: &Sides,
+    on_a_side: &dyn Fn(&Finding) -> bool,
+) -> Vec<Value> {
+    let mut files = full.clone();
+    for w in repair["writes"].as_array().into_iter().flatten() {
+        let path = w["path"].as_str().unwrap_or_default();
+        match (w["change"].as_str(), sides.base.get(path)) {
+            (Some("restored"), Some(b)) => {
+                files.insert(path.to_owned(), b.clone());
+            }
+            _ => {
+                files.remove(path);
+            }
+        }
+    }
+    let checked =
+        crate::validate::project_over(root, &files).and_then(|p| match p.boards.get(board) {
+            Some(b) => super::drc::check(&p, b).map(|c| c.findings),
+            None => Ok(Vec::new()),
+        });
+    match checked {
+        Ok(found) => found
+            .iter()
+            .filter(|f| f.is_error() && !on_a_side(f))
+            .map(|f| serde_json::json!({"id": f.id, "code": f.code, "message": f.message}))
+            .collect(),
+        Err(e) => vec![serde_json::json!({"code": e.code, "message": e.message})],
+    }
 }
 
 #[cfg(test)]

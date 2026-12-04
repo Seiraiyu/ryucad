@@ -1122,6 +1122,9 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
         ["keep_ours", "keep_theirs"],
         "one file each: ours' kept first"
     );
+    for r in c["repairs"].as_array().unwrap() {
+        assert_eq!(r["leaves"], json!([]), "each repair settles it: {r}");
+    }
     // The breakout's open nets are on both sides: listed, not blocking.
     assert!(
         v["already_failing"]
@@ -1131,4 +1134,49 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
             .any(|f| f["code"] == "net_open"),
         "{v}"
     );
+}
+
+/// Theirs adds two SCL tracks either side of ours' SDA track: two clashes,
+/// and keeping ours in one leaves the other (plan 14.C).
+#[test]
+fn a_repair_says_what_it_would_leave() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let o = track("sda", "tsda", "2.25");
+    let (t, t2) = (track("scl", "tscl", "2"), track("scl", "tscl2", "2.5"));
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "track", "add", "main", "--ops", &o]],
+        &[
+            vec!["board", "track", "add", "main", "--ops", &t],
+            vec!["board", "track", "add", "main", "--ops", &t2],
+        ],
+    );
+    let list = items(&board, &run, false);
+    let clashes: Vec<&Value> = list.iter().filter(|c| c["kind"] == "board_clash").collect();
+    assert_eq!(clashes.len(), 2, "tsda against each scl track: {list:?}");
+    for c in &clashes {
+        let repair = |id: &str| {
+            c["repairs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        // One scl track taken back leaves the other's clash.
+        let keep_ours = repair("keep_ours");
+        assert_eq!(
+            keep_ours["leaves"].as_array().unwrap().len(),
+            1,
+            "{keep_ours}"
+        );
+        assert_eq!(keep_ours["leaves"][0]["code"], "drc_clearance");
+        assert_eq!(repair("keep_theirs")["leaves"], json!([]));
+    }
 }

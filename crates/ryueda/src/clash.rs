@@ -1097,7 +1097,7 @@ pub(crate) fn find(
         .map(|f| json!(f))
         .collect();
     // Each merged board against its sides (plan 14.C).
-    let b = crate::board::clash::judge(p, boards, &three, &files, full);
+    let b = crate::board::clash::judge(root, p, boards, &three, &files, full);
     found.clashes.extend(b.clashes);
     found.faults.extend(b.faults);
     found.already.extend(b.already);
