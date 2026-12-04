@@ -172,15 +172,19 @@ fn unit_style(node: &Sexpr, top: &str, name: &str) -> Result<(u32, u32)> {
             format!("sub-symbol {name:?} isn't {top}_<unit>_<style>"),
         )
     };
+    // A schematic's embedded `Lib:Name` names its sub-symbols by the
+    // name alone (`Name_1_1`).
+    let bare = top.split_once(':').map_or(top, |(_, n)| n);
     let rest = name
         .strip_prefix(top)
         .and_then(|r| r.strip_prefix('_'))
+        .or_else(|| name.strip_prefix(bare).and_then(|r| r.strip_prefix('_')))
         .ok_or_else(bad)?;
     let (u, s) = rest.split_once('_').ok_or_else(bad)?;
     Ok((u.parse().map_err(|_| bad())?, s.parse().map_err(|_| bad())?))
 }
 
-fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
+pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
     let name = node.arg(0, "the symbol's name")?;
     let mut it = Item {
         extends: None,
@@ -238,6 +242,29 @@ fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
         graphics,
     });
     Ok(it)
+}
+
+/// A schematic's `lib_symbols`: each embedded symbol by its library and
+/// name (`Device:R` is `("Device", "R")`; a name with no library is
+/// `("", name)`), read as a library file's are, its drawing named by the
+/// name alone.
+pub(crate) fn embedded(node: &Sexpr, notes: &mut Notes) -> Vec<((String, String), Result<Item>)> {
+    node.children("symbol")
+        .map(|s| {
+            let full = s.arg(0, "the symbol's name").unwrap_or("").to_owned();
+            let (lib, name) = match full.split_once(':') {
+                Some((l, n)) => (l.to_owned(), n.to_owned()),
+                None => (String::new(), full.clone()),
+            };
+            let it = item(s, notes).map(|mut it| {
+                if let Some(sym) = &mut it.symbol {
+                    sym.name = name.clone();
+                }
+                it
+            });
+            ((lib, name), it)
+        })
+        .collect()
 }
 
 /// One item of a sub-symbol: a pin or a graphic, into `unit`.
@@ -472,6 +499,39 @@ pub(crate) mod tests {
             .1
             .as_ref()
             .unwrap()
+    }
+
+    #[test]
+    fn embedded_symbols_are_keyed_by_library_and_name() {
+        let node = sexpr::parse(
+            r##"(lib_symbols
+              (symbol "Device:R" (property "Reference" "R") (property "Value" "R")
+                (symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54)))
+                (symbol "R_1_1"
+                  (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                  (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+              (symbol "power:GND" (power) (property "Reference" "#PWR") (property "Value" "GND")
+                (symbol "GND_1_1"
+                  (pin power_in line (at 0 0 270) (length 0) hide (name "GND") (number "1"))))
+              (symbol "Local" (property "Reference" "U")
+                (symbol "Local_1_1" (pin input line (at 0 0 0) (length 2.54) (name "A") (number "1")))))"##,
+        )
+        .unwrap();
+        let mut notes = Notes::default();
+        let items = embedded(&node, &mut notes);
+        let keys: Vec<(String, String)> = items.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(
+            keys,
+            [
+                ("Device".into(), "R".into()),
+                ("power".into(), "GND".into()),
+                (String::new(), "Local".into())
+            ]
+        );
+        let r = items[0].1.as_ref().unwrap();
+        let sym = r.symbol.as_ref().unwrap();
+        assert_eq!((sym.name.as_str(), sym.pins.len()), ("R", 2));
+        assert!(items[1].1.as_ref().unwrap().power);
     }
 
     #[test]
