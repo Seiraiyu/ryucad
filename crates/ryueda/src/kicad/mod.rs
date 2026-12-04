@@ -6,6 +6,7 @@
 
 pub mod footprint;
 pub mod import;
+pub mod sch;
 pub mod sexpr;
 pub mod symbol;
 
