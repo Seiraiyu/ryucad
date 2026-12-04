@@ -370,6 +370,13 @@ fn draw(
                 unit,
             }
         }
+        Some("text")
+            if notes.stacked.is_some() && g.arg(0, "the text").unwrap_or("").trim().is_empty() =>
+        {
+            // A project's text of no characters draws nothing.
+            notes.ignore("symbol.text (empty)");
+            return Ok(());
+        }
         Some("text") => {
             let at = g
                 .child("at")
@@ -758,5 +765,21 @@ pub(crate) mod tests {
         let got = embedded(&node, &mut lib);
         let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
         assert!(sym.check().iter().any(|f| f.is_error()));
+    }
+
+    #[test]
+    fn a_projects_empty_symbol_text_is_left_out() {
+        let text = r##"(lib_symbols (symbol "M:T" (property "Reference" "U") (property "Value" "T")
+            (symbol "T_1_1" (text "" (at 0 0 0) (effects (font (size 1.27 1.27))))
+              (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1")))))"##;
+        let node = sexpr::parse(text).unwrap();
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert!(sym.graphics.is_empty());
+        assert!(project.ignored.contains("symbol.text (empty)"));
     }
 }

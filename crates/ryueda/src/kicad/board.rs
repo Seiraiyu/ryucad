@@ -296,6 +296,15 @@ pub fn map(
                 .with("reason", "empty_text"),
             );
         }
+        for pad in f.pads.values_mut() {
+            if let crate::footprint::PadShape::Custom { primitives, .. } = &mut pad.shape {
+                for pr in primitives {
+                    if let Shape::Polygon { points, .. } = pr {
+                        *points = tidy(points);
+                    }
+                }
+            }
+        }
         if let Some(gone) = in_outline.get(&ob.uuid) {
             f.graphics.retain(|id, _| !gone.contains(id));
             notes.push(
@@ -673,6 +682,21 @@ pub fn map(
             continue;
         }
         let head = g.head().unwrap_or("");
+        let empty = head == "gr_text" && g.arg(0, "the text").unwrap_or("").trim().is_empty();
+        if empty {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    g.child("uuid")
+                        .and_then(|u| u.arg(0, "").ok())
+                        .unwrap_or("gr_text"),
+                    "a text of no characters",
+                )
+                .with("reason", "empty_text"),
+            );
+            continue;
+        }
         let drawn = if head == "gr_text" {
             field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
                 layer: fl.layer,
@@ -777,6 +801,42 @@ pub fn map(
     board.class_rules = classes;
     notes.extend(kn.faults(src).into_iter().map(Note));
     Ok(board)
+}
+
+/// A custom pad's primitive polygon as KiCad writes them, tidied: a last
+/// point repeating the first, points repeated in a row, and points where
+/// the outline turns straight back on its own line (a spike of no area)
+/// are left out. KiCad draws them the same; ryueda's pads judge such
+/// touching edges a crossing (osm-l-bmc-som's QFN pads).
+pub(crate) fn tidy(points: &[Point]) -> Vec<Point> {
+    let mut p: Vec<Point> = points.to_vec();
+    loop {
+        let n = p.len();
+        if n < 3 {
+            return p;
+        }
+        // A point equal to the next (cyclically).
+        if let Some(i) = (0..n).find(|&i| p[i] == p[(i + 1) % n]) {
+            p.remove(i);
+            continue;
+        }
+        // A point between two neighbours on its line, the outline turning
+        // back there (not running on through it).
+        let spike = (0..n).find(|&i| {
+            let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            let cross = i128::from(b[0] - a[0]) * i128::from(c[1] - a[1])
+                - i128::from(b[1] - a[1]) * i128::from(c[0] - a[0]);
+            let dot = i128::from(b[0] - a[0]) * i128::from(c[0] - b[0])
+                + i128::from(b[1] - a[1]) * i128::from(c[1] - b[1]);
+            cross == 0 && dot < 0
+        });
+        match spike {
+            Some(i) => {
+                p.remove(i);
+            }
+            None => return p,
+        }
+    }
 }
 
 /// A rule set's track width as KiCad's DRC judges it (question 1661):
@@ -1500,5 +1560,35 @@ mod tests {
             ]],
             "U1 lives on A, its home"
         );
+    }
+
+    #[test]
+    fn a_pads_polygon_is_tidied_of_kicads_repeats_and_spikes() {
+        // p12: closed by repeating its first point.
+        let p = tidy(&[[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]]);
+        assert_eq!(p, [[0, 0], [10, 0], [10, 5], [0, 5]]);
+        assert!(crate::footprint::simple(&p));
+        // p5: and running back over its first edge before closing.
+        let p = tidy(&[
+            [432_210, 0],
+            [-436_000, 0],
+            [-436_000, 270_000],
+            [540_000, 108_000],
+            [432_000, 0],
+            [432_210, 0],
+        ]);
+        assert!(crate::footprint::simple(&p), "{p:?}");
+        assert_eq!(p.len(), 4, "{p:?}");
+        // A point on a straight run stays (the outline runs on through it).
+        let p = tidy(&[[0, 0], [5, 0], [10, 0], [10, 5], [0, 5]]);
+        assert_eq!(p.len(), 5);
+    }
+
+    #[test]
+    fn a_boards_empty_text_is_left_out_and_said() {
+        let items = r#"(gr_text "" (at 5 5 0) (layer "F.SilkS") (uuid "e0") (effects (font (size 1 1) (thickness 0.15))))"#;
+        let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
+        assert!(b.drawings.is_empty());
+        assert_eq!(reasons(&notes, "e0"), ["empty_text"]);
     }
 }
