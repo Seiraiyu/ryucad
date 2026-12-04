@@ -130,7 +130,6 @@ impl Body {
 
     /// [`Body::derive_name`] where `parents[sorted]` was sorted by value
     /// ([`Name::derive_sorted`], plan 25.C).
-    #[allow(dead_code)] // used from Task 3 (plan 25.C)
     pub(crate) fn derive_name_sorted(
         &mut self,
         kind: &str,
