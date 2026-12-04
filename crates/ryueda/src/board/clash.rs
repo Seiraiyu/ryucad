@@ -5,9 +5,11 @@
 //! side's objects back to the base.
 
 use super::drc::Finding;
+use crate::error::Code;
 use crate::id::Id;
 use crate::project::Project;
 use crate::source::join;
+use crate::validate::Sides;
 use ryu_session::fresh::Files;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -142,10 +144,81 @@ pub fn objects(
     out
 }
 
+/// Codes whose findings read the design's netlist: a side that changed
+/// the design reaches them as well as one that changed the board.
+pub const NETLIST_CODES: &[Code] = &[
+    Code::NetOpen,
+    Code::NetShort,
+    Code::NetClaimMismatch,
+    Code::BoardUnplaced,
+    Code::BoardPlacementOrphan,
+];
+
+/// The folders a design is read from.
+const DESIGN: &[&str] = &["blocks/", "designs/", "rails/", "classes/"];
+
+/// What each side changed of a finding's objects since the base, and
+/// whether each changed the design (only for [`NETLIST_CODES`]).
+#[derive(Debug, Default, PartialEq)]
+pub struct Blamed {
+    pub ours: Vec<String>,
+    pub theirs: Vec<String>,
+    pub design: (bool, bool),
+}
+
+impl Blamed {
+    fn reach(&self) -> (bool, bool) {
+        (
+            !self.ours.is_empty() || self.design.0,
+            !self.theirs.is_empty() || self.design.1,
+        )
+    }
+
+    /// Both sides reach it, and one of them through the board's files.
+    pub fn clash(&self) -> bool {
+        let (o, t) = self.reach();
+        o && t && (!self.ours.is_empty() || !self.theirs.is_empty())
+    }
+
+    /// `ours`, `theirs`, or `both` (both, or neither).
+    pub fn cause(&self) -> &'static str {
+        let (o, t) = self.reach();
+        crate::clash::cause(o, t)
+    }
+}
+
+/// Which of `objects` each side changed since the base (added, removed
+/// or changed), and for a netlist code whether it changed the design.
+pub fn blame(objects: &BTreeSet<String>, code: Code, sides: &Sides) -> Blamed {
+    let changed = |side: &Files, p: &String| side.get(p) != sides.base.get(p);
+    let design = |side: &Files| {
+        side.keys()
+            .chain(sides.base.keys())
+            .filter(|p| DESIGN.iter().any(|d| p.starts_with(d)))
+            .any(|p| changed(side, p))
+    };
+    let netlist = NETLIST_CODES.contains(&code);
+    Blamed {
+        ours: objects
+            .iter()
+            .filter(|p| changed(&sides.ours, p))
+            .cloned()
+            .collect(),
+        theirs: objects
+            .iter()
+            .filter(|p| changed(&sides.theirs, p))
+            .cloned()
+            .collect(),
+        design: (
+            netlist && design(&sides.ours),
+            netlist && design(&sides.theirs),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Code;
     use serde_json::json;
 
     fn id(s: &str) -> Id {
@@ -235,5 +308,47 @@ mod tests {
             BTreeSet::from(["boards/main/tracks/t9.json".to_owned()]),
         )]);
         assert!(objects(&b, &open, &names, &nets).contains("boards/main/tracks/t9.json"));
+    }
+
+    fn files(list: &[(&str, &str)]) -> Files {
+        list.iter()
+            .map(|(p, b)| (p.to_string(), b.as_bytes().to_vec().into()))
+            .collect()
+    }
+
+    #[test]
+    fn blame_takes_each_sides_changed_objects_and_the_design_for_netlist_codes() {
+        let base = files(&[
+            ("boards/main/tracks/a.json", "1"),
+            ("blocks/b/nets/n.json", "1"),
+        ]);
+        let ours = files(&[
+            ("boards/main/tracks/a.json", "2"),
+            ("blocks/b/nets/n.json", "1"),
+        ]);
+        let theirs = files(&[
+            ("boards/main/tracks/a.json", "1"),
+            ("boards/main/tracks/b.json", "1"),
+            ("blocks/b/nets/n.json", "2"),
+        ]);
+        let sides = crate::validate::Sides { base, ours, theirs };
+        let objs: BTreeSet<String> = ["boards/main/tracks/a.json", "boards/main/tracks/b.json"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let b = blame(&objs, Code::DrcClearance, &sides);
+        assert_eq!(b.ours, vec!["boards/main/tracks/a.json"]);
+        assert_eq!(b.theirs, vec!["boards/main/tracks/b.json"]);
+        assert!(b.clash());
+        assert_eq!(b.cause(), "both");
+        // Theirs only changed the design: a clearance isn't theirs.
+        let only_a: BTreeSet<String> = ["boards/main/tracks/a.json".to_owned()].into();
+        let b = blame(&only_a, Code::DrcClearance, &sides);
+        assert!(!b.clash());
+        assert_eq!(b.cause(), "ours");
+        // An open reads the netlist: theirs' design change reaches it.
+        let b = blame(&only_a, Code::NetOpen, &sides);
+        assert!(b.clash(), "{b:?}");
+        assert!(b.theirs.is_empty() && b.design.1);
     }
 }

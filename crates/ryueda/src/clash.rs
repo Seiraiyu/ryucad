@@ -152,7 +152,7 @@ fn brought(three: &Three, p: &Project, b: &Id, c: &Id) -> Vec<&'static str> {
 }
 
 /// Which side caused an item, from whether each brought part of it.
-fn cause(ours: bool, theirs: bool) -> &'static str {
+pub(crate) fn cause(ours: bool, theirs: bool) -> &'static str {
     match (ours, theirs) {
         (true, false) => "ours",
         (false, true) => "theirs",
