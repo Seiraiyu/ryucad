@@ -9,11 +9,10 @@ fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
 
-/// A path below the item, as a person reads it: where it ends, and how
-/// many items down. Only items count as levels: an AML entry or a
+/// A path below the item, as a person reads it: where it ends, by number
+/// where `numbers` (the answer's `numbers`, #1322) names it, and how many
+/// items down. Only items count as levels: an AML entry or a
 /// representation at the end is its item's, not a level of its own.
-/// Where a path ends and how deep, its last step by number where
-/// `numbers` (the answer's `numbers`, #1322) names it.
 fn path(v: &Value, numbers: &Value) -> String {
     let p: Vec<&str> = v
         .as_array()

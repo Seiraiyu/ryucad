@@ -88,7 +88,6 @@ fn string_text(n: roxmltree::Node) -> String {
         .collect()
 }
 
-/// The 0-based column of a reference like `AB12`.
 /// A number cell's `<v>` as the shortest decimal that is the same double,
 /// with no exponent (#1318). Excel writes 17 significant digits, so a typed
 /// 1.1 is stored as 1.1000000000000001 and 0.0021 as 2.0999999999999999E-3;
@@ -104,6 +103,7 @@ fn number_text(v: &str) -> String {
     }
 }
 
+/// The 0-based column of a reference like `AB12`.
 fn column_of(r: &str) -> Option<usize> {
     let letters: String = r.chars().take_while(char::is_ascii_alphabetic).collect();
     if letters.is_empty() || letters.len() > 3 {
