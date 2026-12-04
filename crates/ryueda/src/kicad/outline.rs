@@ -14,22 +14,42 @@ use crate::error::{Code, Error, Result};
 /// tolerance rule of the outline's chaining.
 pub const JOIN_NM: i64 = 1_000;
 
-/// One edge: a line, or an arc through `mid`.
+/// One edge: a line, or an arc through `mid`; `from` names a
+/// footprint's piece by its [`Extra::owner`] (None: the board's own).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Piece {
-    a: Point,
-    b: Point,
-    mid: Option<Point>,
+pub struct Piece {
+    pub a: Point,
+    pub b: Point,
+    pub mid: Option<Point>,
+    from: Option<usize>,
 }
 
 impl Piece {
+    pub fn new(a: Point, b: Point, mid: Option<Point>) -> Piece {
+        Piece {
+            a,
+            b,
+            mid,
+            from: None,
+        }
+    }
+
     fn reversed(self) -> Piece {
         Piece {
             a: self.b,
             b: self.a,
             mid: self.mid,
+            from: self.from,
         }
     }
+}
+
+/// A footprint's edge piece placed on the board: `owner` is the caller's
+/// index for it (its footprint and graphic).
+#[derive(Clone, Copy, Debug)]
+pub struct Extra {
+    pub owner: usize,
+    pub piece: Piece,
 }
 
 fn near(p: Point, q: Point) -> bool {
@@ -65,6 +85,20 @@ fn mm2(n: &Sexpr, name: &str, notes: &mut Notes) -> Result<Point> {
 
 /// The outline and cutouts `Edge.Cuts` draws.
 pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
+    outline_with(b, &[], notes).map(|(o, c, _)| (o, c))
+}
+
+/// [`outline`] with footprints' placed edge pieces `extra` (KiCad chains a
+/// footprint's `Edge.Cuts` lines and arcs with the board's): a chain starts
+/// only from the board's own pieces and takes the board's before a
+/// footprint's at a joint. Also which of `extra` the outline and cutouts
+/// took (their owners, sorted); the rest are the footprints' own (ryueda
+/// 9.A's edge cuts, judged there).
+pub fn outline_with(
+    b: &Pcb,
+    extra: &[Extra],
+    notes: &mut Notes,
+) -> Result<(Contour, Vec<Contour>, Vec<usize>)> {
     let mut open: Vec<Piece> = Vec::new();
     let mut loops: Vec<Vec<Piece>> = Vec::new();
     for (layer, g) in &b.graphics {
@@ -72,26 +106,22 @@ pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
             continue;
         }
         match g.head().unwrap_or("") {
-            "gr_line" => open.push(Piece {
-                a: mm2(g, "start", notes)?,
-                b: mm2(g, "end", notes)?,
-                mid: None,
-            }),
-            "gr_arc" => open.push(Piece {
-                a: mm2(g, "start", notes)?,
-                b: mm2(g, "end", notes)?,
-                mid: Some(mm2(g, "mid", notes)?),
-            }),
+            "gr_line" => open.push(Piece::new(
+                mm2(g, "start", notes)?,
+                mm2(g, "end", notes)?,
+                None,
+            )),
+            "gr_arc" => open.push(Piece::new(
+                mm2(g, "start", notes)?,
+                mm2(g, "end", notes)?,
+                Some(mm2(g, "mid", notes)?),
+            )),
             "gr_rect" => {
                 let (s, e) = (mm2(g, "start", notes)?, mm2(g, "end", notes)?);
                 let c = [s, [e[0], s[1]], e, [s[0], e[1]]];
                 loops.push(
                     (0..4)
-                        .map(|i| Piece {
-                            a: c[i],
-                            b: c[(i + 1) % 4],
-                            mid: None,
-                        })
+                        .map(|i| Piece::new(c[i], c[(i + 1) % 4], None))
                         .collect(),
                 );
             }
@@ -101,18 +131,7 @@ pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
                 let q = [c[0] - v[0], c[1] - v[1]];
                 let m1 = [c[0] - v[1], c[1] + v[0]];
                 let m2 = [c[0] + v[1], c[1] - v[0]];
-                loops.push(vec![
-                    Piece {
-                        a: p,
-                        b: q,
-                        mid: Some(m1),
-                    },
-                    Piece {
-                        a: q,
-                        b: p,
-                        mid: Some(m2),
-                    },
-                ]);
+                loops.push(vec![Piece::new(p, q, Some(m1)), Piece::new(q, p, Some(m2))]);
             }
             "gr_poly" => {
                 let mut pts: Vec<(Point, Option<Point>)> = Vec::new();
@@ -140,11 +159,7 @@ pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
                 let n = pts.len();
                 loops.push(
                     (0..n)
-                        .map(|i| Piece {
-                            a: pts[i].0,
-                            b: pts[(i + 1) % n].0,
-                            mid: pts[(i + 1) % n].1,
-                        })
+                        .map(|i| Piece::new(pts[i].0, pts[(i + 1) % n].0, pts[(i + 1) % n].1))
                         .filter(|p| p.a != p.b)
                         .collect(),
                 );
@@ -156,11 +171,17 @@ pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
             }
         }
     }
-    // Chain the open pieces, from the least start, in a fixed order.
-    open.sort_by_key(|p| (p.a, p.b));
+    // Chain the open pieces, from the least start, in a fixed order: the
+    // board's own first, so a chain starts from one and takes one before
+    // a footprint's at a joint.
+    open.extend(extra.iter().map(|e| Piece {
+        from: Some(e.owner),
+        ..e.piece
+    }));
+    open.sort_by_key(|p| (p.from.is_some(), p.a, p.b));
     let mut used = vec![false; open.len()];
     for i in 0..open.len() {
-        if used[i] {
+        if used[i] || open[i].from.is_some() {
             continue;
         }
         used[i] = true;
@@ -247,7 +268,10 @@ pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
     {
         return Err(f.error);
     }
-    Ok((outline, cutouts))
+    let mut taken: Vec<usize> = loops.iter().flatten().filter_map(|p| p.from).collect();
+    taken.sort_unstable();
+    taken.dedup();
+    Ok((outline, cutouts, taken))
 }
 
 #[cfg(test)]
@@ -361,5 +385,43 @@ mod tests {
                 .code,
             Code::BoardOutlineInvalid
         );
+    }
+
+    #[test]
+    fn a_footprints_edge_closes_a_gap_in_the_boards_outline() {
+        // A 10 x 10 mm board whose left side has a 2 mm gap at y 4..6,
+        // closed by a footprint's line (KiCad's edge-launch connectors).
+        let items = r#"(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+          (gr_line (start 0 0) (end 10 0) (layer "Edge.Cuts"))
+          (gr_line (start 10 0) (end 10 10) (layer "Edge.Cuts"))
+          (gr_line (start 10 10) (end 0 10) (layer "Edge.Cuts"))
+          (gr_line (start 0 10) (end 0 6) (layer "Edge.Cuts"))
+          (gr_line (start 0 4) (end 0 0) (layer "Edge.Cuts"))"#;
+        let b = board(items);
+        assert_eq!(
+            outline(&b, &mut Notes::default()).unwrap_err().code,
+            Code::BoardOutlineInvalid
+        );
+        let line = |a: Point, b: Point| Piece::new(a, b, None);
+        let extra = [
+            // Another footprint's own closed loop, far inside: not the
+            // outline's, left to the footprint.
+            Extra {
+                owner: 7,
+                piece: line([5_000_000, -5_000_000], [6_000_000, -5_000_000]),
+            },
+            Extra {
+                owner: 8,
+                piece: line([6_000_000, -5_000_000], [5_000_000, -5_000_000]),
+            },
+            Extra {
+                owner: 3,
+                piece: line([0, -6_000_000], [0, -4_000_000]),
+            },
+        ];
+        let (o, cuts, used) = outline_with(&b, &extra, &mut Notes::default()).unwrap();
+        assert_eq!(o.edges.len(), 6);
+        assert!(cuts.is_empty());
+        assert_eq!(used, [3]);
     }
 }

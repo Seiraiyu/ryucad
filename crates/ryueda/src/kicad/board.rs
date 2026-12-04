@@ -162,7 +162,52 @@ pub fn map(
         b.copper.len().max(2),
         crate::board::stackup::Stackup::copper,
     );
-    let (outline, cutouts) = super::outline::outline(b, &mut kn)?;
+    // Footprints' edge lines and arcs, placed: KiCad chains them with the
+    // board's own, and those the outline takes leave the footprint.
+    let mut edge_owners: Vec<(String, crate::id::Id)> = Vec::new();
+    let mut extras: Vec<super::outline::Extra> = Vec::new();
+    for node in &b.footprints {
+        let r = kfp::read_node(node, &mut Notes::default(), true)?;
+        let (f, ob, rotation) = library_form(&r);
+        let place = ryu_board::geom::Place {
+            at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
+            rot: ryu_board::geom::Mdeg::new(rotation),
+            mirror: ob.bottom,
+            scale: None,
+        };
+        let pt = |p: Point| {
+            let q = place.point(ryu_board::geom::Point::new(p[0], p[1]));
+            [q.x, q.y]
+        };
+        for (gid, g) in &f.graphics {
+            if g.layer != "edge" {
+                continue;
+            }
+            let piece = match &g.shape {
+                Shape::Line { start, end, .. } => {
+                    super::outline::Piece::new(pt(*start), pt(*end), None)
+                }
+                Shape::Arc {
+                    start, mid, end, ..
+                } => super::outline::Piece::new(pt(*start), pt(*end), Some(pt(*mid))),
+                _ => continue,
+            };
+            extras.push(super::outline::Extra {
+                owner: edge_owners.len(),
+                piece,
+            });
+            edge_owners.push((ob.uuid.clone(), gid.clone()));
+        }
+    }
+    let (outline, cutouts, taken) = super::outline::outline_with(b, &extras, &mut kn)?;
+    let mut in_outline: BTreeMap<String, BTreeSet<crate::id::Id>> = BTreeMap::new();
+    for k in taken {
+        let (uuid, gid) = &edge_owners[k];
+        in_outline
+            .entry(uuid.clone())
+            .or_default()
+            .insert(gid.clone());
+    }
     // Symbols by their file and UUID.
     let mut by_symbol: BTreeMap<(String, String), Key> = BTreeMap::new();
     for (file, list) in &ctx.built.placed {
@@ -196,6 +241,18 @@ pub fn map(
     for node in &b.footprints {
         let r = kfp::read_node(node, &mut kn, true)?;
         let (mut f, ob, rotation) = library_form(&r);
+        if let Some(gone) = in_outline.get(&ob.uuid) {
+            f.graphics.retain(|id, _| !gone.contains(id));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.uuid,
+                    "its edge cuts are part of the board's outline",
+                )
+                .with("reason", "edge_in_outline"),
+            );
+        }
         let attrs = &ob.attributes;
         if attrs.iter().any(|a| a == "board_only") {
             // Mounting holes and logos: holes for their unnumbered
@@ -953,12 +1010,21 @@ mod tests {
 
     /// `items` on a two-layer 40 × 20 mm board over `f`'s design.
     fn map_items(f: &crate::kicad::hier::Files, items: &str) -> Result<Mapped> {
+        map_edged(
+            f,
+            r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#,
+            items,
+        )
+    }
+
+    /// `items` on a two-layer board whose `Edge.Cuts` are `edges`.
+    fn map_edged(f: &crate::kicad::hier::Files, edges: &str, items: &str) -> Result<Mapped> {
         let built = crate::kicad::hier::build(f).unwrap();
         let text = format!(
             r#"(kicad_pcb (version 20241229)
               (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.SilkS" user))
               (net 0 "") (net 1 "A") (net 2 "B")
-              (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+              {edges}
               {items})"#
         );
         let (pcb, _) = pcb::read(&text)?;
@@ -1132,5 +1198,27 @@ mod tests {
         let via = r#"(via blind (at 5 5) (size 0.6) (drill 0.3) (layers "In1.Cu" "B.Cu") (net 1) (uuid "v"))"#;
         let e = map_items(&one_sheet(), &format!("{r1}{via}")).unwrap_err();
         assert_eq!(e.code, Code::KicadUnreadable, "{e:?}");
+    }
+
+    #[test]
+    fn a_footprints_edge_cut_closing_the_outline_leaves_the_footprint() {
+        // The board's left side has a gap at y 9..11 (KiCad's y down); R1,
+        // at (10, 10), draws the line at local x -10 that closes it, as an
+        // edge-launch connector does.
+        let edges = r#"(gr_line (start 0 0) (end 40 0) (layer "Edge.Cuts"))
+          (gr_line (start 40 0) (end 40 20) (layer "Edge.Cuts"))
+          (gr_line (start 40 20) (end 0 20) (layer "Edge.Cuts"))
+          (gr_line (start 0 20) (end 0 11) (layer "Edge.Cuts"))
+          (gr_line (start 0 9) (end 0 0) (layer "Edge.Cuts"))"#;
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5).replace(
+            "(attr smd )",
+            r#"(attr smd ) (fp_line (start -10 -1) (end -10 1) (stroke (width 0.05) (type solid)) (layer "Edge.Cuts") (uuid "e1"))"#,
+        );
+        assert!(r1.contains("Edge.Cuts"), "{r1}");
+        let (b, _, library, notes) = map_edged(&one_sheet(), edges, &r1).unwrap();
+        assert_eq!(b.outline.edges.len(), 6, "{:?}", b.outline);
+        let fp = &library.footprints["Lib R"].footprint;
+        assert!(fp.graphics.values().all(|g| g.layer != "edge"), "{fp:?}");
+        assert_eq!(reasons(&notes, "R1"), ["edge_in_outline"], "{notes:?}");
     }
 }
