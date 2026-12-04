@@ -194,6 +194,7 @@ class Code(str, Enum):
     IMPORT_IMPLICIT_POWER = "import_implicit_power"
     IMPORT_RENAMED = "import_renamed"
     IMPORT_STACKUP_GUESSED = "import_stackup_guessed"
+    IMPORT_NETLIST_DIFFERS = "import_netlist_differs"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -704,6 +705,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_IMPLICIT_POWER: 1,
     Code.IMPORT_RENAMED: 1,
     Code.IMPORT_STACKUP_GUESSED: 1,
+    Code.IMPORT_NETLIST_DIFFERS: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,

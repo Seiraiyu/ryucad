@@ -1094,6 +1094,11 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("copper", Num, "Its copper layers."),
     ],
+    ImportNetlistDiffers => [
+        key("pins", Arr, "The pins (`<designator>.<pin>`) on another net than the source's."),
+        key("source", Arr, "The source's net they were on: its pins."),
+        key("now", Arr, "The project's net the first of them is on now: its pins; null when it is on none."),
+    ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),
