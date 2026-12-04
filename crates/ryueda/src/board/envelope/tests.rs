@@ -286,3 +286,21 @@ fn a_board_made_from_an_envelope_is_one_change() {
         true
     );
 }
+
+#[test]
+fn the_pcba_carries_the_frame_the_envelope_gave() {
+    let (dir, mut s) = board();
+    let pcba = |s: &mut Session| {
+        let v = super::super::mcad::run(s, "b", false, None, "0.0.0").unwrap();
+        ryu_mcad::read(v["document"].as_str().unwrap().as_bytes()).unwrap()
+    };
+    assert_eq!(pcba(&mut s).frame, None, "no envelope, no frame");
+    let mut d = plate();
+    d.frame = ryu_mcad::Frame {
+        origin_nm: [1_000_000_000, 0, 0],
+        rotation_q30: [759_250_125, 0, 0, 759_250_125],
+    };
+    let path = file(&dir, "plate.envelope.json", &d);
+    apply(&mut s, "b", &path, false, None).unwrap();
+    assert_eq!(pcba(&mut s).frame, Some(d.frame));
+}
