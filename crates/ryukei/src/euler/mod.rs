@@ -125,7 +125,35 @@ impl Body {
         role: Role,
         parents: &[Name],
     ) -> Name {
-        let name = Name::derive(key, role, parents);
+        self.derive_name_in(kind, key, role, parents, None)
+    }
+
+    /// [`Body::derive_name`] where `parents[sorted]` was sorted by value
+    /// ([`Name::derive_sorted`], plan 25.C).
+    #[allow(dead_code)] // used from Task 3 (plan 25.C)
+    pub(crate) fn derive_name_sorted(
+        &mut self,
+        kind: &str,
+        key: OpKey,
+        role: Role,
+        parents: &[Name],
+        sorted: std::ops::Range<usize>,
+    ) -> Name {
+        self.derive_name_in(kind, key, role, parents, Some(sorted))
+    }
+
+    fn derive_name_in(
+        &mut self,
+        kind: &str,
+        key: OpKey,
+        role: Role,
+        parents: &[Name],
+        sorted: Option<std::ops::Range<usize>>,
+    ) -> Name {
+        let name = match sorted {
+            Some(r) => Name::derive_sorted(key, role, parents, r),
+            None => Name::derive(key, role, parents),
+        };
         if let Some(recipes) = &mut self.recipes {
             let parts: Vec<String> = parents
                 .iter()

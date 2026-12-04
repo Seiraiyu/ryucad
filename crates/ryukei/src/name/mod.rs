@@ -474,6 +474,28 @@ impl Name {
     /// role code (2 bytes), the parent count (4 bytes, little-endian) and
     /// each parent (16 bytes, little-endian).
     pub fn derive(key: OpKey, role: Role, parents: &[Name]) -> Self {
+        Self::derived(key, role, parents, None)
+    }
+
+    /// [`Name::derive`], where the caller sorted `parents[sorted]` by
+    /// value (plan 25.C): the same name, and a recording notes the stretch
+    /// so a name derived again under another key sorts it again there.
+    pub(crate) fn derive_sorted(
+        key: OpKey,
+        role: Role,
+        parents: &[Name],
+        sorted: std::ops::Range<usize>,
+    ) -> Self {
+        debug_assert!(parents[sorted.clone()].windows(2).all(|w| w[0] <= w[1]));
+        Self::derived(key, role, parents, Some(sorted))
+    }
+
+    fn derived(
+        key: OpKey,
+        role: Role,
+        parents: &[Name],
+        sorted: Option<std::ops::Range<usize>>,
+    ) -> Self {
         let mut bytes = Vec::with_capacity(26 + 16 * parents.len());
         bytes.extend_from_slice(b"RKN1");
         bytes.extend_from_slice(&key.0.to_le_bytes());
@@ -483,7 +505,7 @@ impl Name {
             bytes.extend_from_slice(&p.0.to_le_bytes());
         }
         let name = Self(siphash128(&NAME_KEY, &bytes));
-        record::name(name, key, role, parents);
+        record::name(name, key, role, parents, sorted);
         name
     }
 
