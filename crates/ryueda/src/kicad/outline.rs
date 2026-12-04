@@ -229,7 +229,25 @@ pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
         }
         cutouts.push(contour(l));
     }
-    Ok((contour(&loops[outer]), cutouts))
+    let outline = contour(&loops[outer]);
+    // The box only chose the outline: whether each cutout lies inside it
+    // and apart from the others, and whether every loop is simple, is
+    // the board's own judge's, exactly.
+    let judged = crate::board::file::Board {
+        name: String::new(),
+        design: crate::id::Id::parse("judged", "design").expect("an ID"),
+        preset: String::new(),
+        outline: outline.clone(),
+        cutouts: cutouts.clone(),
+        stackup: None,
+    };
+    if let Some(f) = crate::board::outline::judge(&judged)
+        .into_iter()
+        .find(crate::fault::Fault::is_error)
+    {
+        return Err(f.error);
+    }
+    Ok((outline, cutouts))
 }
 
 #[cfg(test)]
@@ -296,6 +314,23 @@ mod tests {
         assert!(outline(&board(&close), &mut Notes::default()).is_ok());
         let gap = close.replace("30.0005", "30.002");
         let e = outline(&board(&gap), &mut Notes::default()).unwrap_err();
+        assert_eq!(e.code, Code::BoardOutlineInvalid);
+    }
+
+    #[test]
+    fn a_cutout_crossing_the_outline_is_refused_exactly() {
+        // Its box lies inside the outline's, but the triangle's corner
+        // pokes out of the notched outline: the box test alone passes it.
+        let items = [
+            line((0.0, 0.0), (30.0, 0.0)),
+            line((30.0, 0.0), (30.0, 20.0)),
+            line((30.0, 20.0), (15.0, 10.0)),
+            line((15.0, 10.0), (0.0, 20.0)),
+            line((0.0, 20.0), (0.0, 0.0)),
+            "(gr_poly (pts (xy 13 12) (xy 17 12) (xy 15 16)) (layer \"Edge.Cuts\"))".into(),
+        ]
+        .join(" ");
+        let e = outline(&board(&items), &mut Notes::default()).unwrap_err();
         assert_eq!(e.code, Code::BoardOutlineInvalid);
     }
 
