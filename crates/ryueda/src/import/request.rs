@@ -78,6 +78,12 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
     } else {
         ask.path.clone()
     };
+    if !path.is_file() {
+        return Err(
+            Error::new(Code::NotFound, format!("{} isn't there", path.display()))
+                .with("path", path.to_string_lossy()),
+        );
+    }
     let ext = path
         .extension()
         .and_then(|x| x.to_str())
@@ -926,6 +932,18 @@ mod tests {
         let e = design_with(&mut s, &ask, None, &Job::cancelled_at(1), reader_at).unwrap_err();
         assert_eq!(e.code, Code::Cancelled);
         assert!(!s.root().join("imports").exists());
+    }
+
+    #[test]
+    fn a_source_that_isnt_there_is_refused_and_nothing_recorded() {
+        let (_dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src.with_file_name("gone.kicad_pro"),
+            ..Ask::default()
+        };
+        let e = design_with(&mut s, &ask, None, &Job::default(), reader_at).unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+        assert!(s.project().imports.is_empty());
     }
 
     #[test]
