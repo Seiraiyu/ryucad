@@ -16,6 +16,7 @@ use crate::doc::project::{ImportFile, PDM_CONFIG, Project};
 use crate::error::{Code, Error, Result};
 use crate::import::Ask;
 use crate::import::plan::{self, Planned};
+use ryu_mcad as mcad;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -114,28 +115,42 @@ fn existing_models(project: &Project, asm: &Id, target: &str) -> BTreeMap<String
     out
 }
 
-/// `import --update <target>` from a PCBA document at `source`.
-pub fn update(
-    session: &mut crate::session::Session,
-    ask: &Ask,
-    source: &Path,
-    target: String,
+/// An update planned: what it writes and answers.
+pub(crate) struct Updated {
+    doc: mcad::Pcba,
+    models: BTreeMap<String, ModelPart>,
+    planned: Vec<Planned>,
+    pub(crate) writes: plan::Writes,
+    head: Value,
+    warnings: Vec<Value>,
+    vanished: Vec<String>,
+    kept: Vec<Value>,
+}
+
+/// The update of the project's PCBA document `target` to `bytes`, whose
+/// models are beside it in `dir` or already among the project's imports.
+pub(crate) fn plan_update(
+    project: &Project,
+    path: &str,
+    dir: &Path,
+    target: &str,
     bytes: Vec<u8>,
-) -> Result<Value> {
-    let root = session.root().to_path_buf();
-    let doc = super::blank::read(&bytes, &ask.path)?;
+) -> Result<Updated> {
+    let root = project.root.clone();
+    let doc = super::blank::read(&bytes, path)?;
     let file = ImportFile::new(bytes);
-    let project = session.project();
-    let old = project
-        .imports
-        .get(&target)
-        .cloned()
-        .expect("an import the project holds");
+    let target = target.to_owned();
+    let old = project.imports.get(&target).cloned().ok_or_else(|| {
+        Error::new(
+            Code::NotFound,
+            format!("{target} isn't a file the project has imported"),
+        )
+        .with("path", &target)
+    })?;
     let h = held(project, &target)?;
-    let dir = source.parent().unwrap_or(Path::new("."));
     let existing = existing_models(project, &h.asm, &target);
     let models: BTreeMap<String, ModelPart> =
-        pplan::models_of(project, &root, &doc, dir, &ask.path, &existing)?;
+        pplan::models_of(project, &root, &doc, dir, path, &existing)?;
     let pdm = root.join(PDM_CONFIG).is_file();
     let mut planned = pplan::plan_models(&models, pdm)?;
     // The board reads the new bytes.
@@ -251,6 +266,38 @@ pub fn update(
         "models": models.values().map(|m| json!({"part": m.part, "file": m.stored, "created": m.made})).collect::<Vec<_>>(),
         "dnp": dnp,
     });
+    Ok(Updated {
+        doc,
+        models,
+        planned,
+        writes,
+        head,
+        warnings,
+        vanished,
+        kept,
+    })
+}
+
+/// `import --update <target>` from a PCBA document at `source`.
+pub fn update(
+    session: &mut crate::session::Session,
+    ask: &Ask,
+    source: &Path,
+    target: String,
+    bytes: Vec<u8>,
+) -> Result<Value> {
+    let root = session.root().to_path_buf();
+    let dir = source.parent().unwrap_or(Path::new("."));
+    let Updated {
+        doc,
+        models,
+        planned,
+        writes,
+        head,
+        warnings,
+        vanished,
+        kept,
+    } = plan_update(session.project(), &ask.path, dir, &target, bytes)?;
     let extra = |mut v: Value| {
         v["update"] = json!(true);
         if !vanished.is_empty() {
@@ -284,4 +331,19 @@ fn keep_flags(asm: &crate::doc::project::Part, fid: &Id, mut new: Instance) -> F
         new.fixed = old.fixed;
     }
     Feature::Instance(new)
+}
+
+/// Doctor's repair of a PCBA document replaced by hand: the update to
+/// the bytes now in place, its models found among the project's
+/// imports; `None` when those bytes can't be planned.
+pub fn update_in_place(root: &Path, path: &str) -> Result<Option<plan::Writes>> {
+    let project = Project::load(root)?;
+    let Some(file) = project.imports.get(path) else {
+        return Ok(None);
+    };
+    let bytes = file.bytes.to_vec();
+    match plan_update(&project, path, root, path, bytes) {
+        Ok(u) => Ok(Some(u.writes)),
+        Err(_) => Ok(None),
+    }
 }

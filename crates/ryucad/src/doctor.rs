@@ -2473,14 +2473,14 @@ fn plan(
         }
         "import_file_changed" => {
             let path = i.files.last().expect("the imported file");
-            // A PCBA document is taken again by `import --update` alone.
-            let step =
-                crate::doc::import::import_kind(path) == Some(crate::doc::import::ImportKind::Step);
-            if let Some(writes) = step
-                .then(|| crate::import::update_in_place(root, path))
-                .transpose()?
-                .flatten()
-            {
+            // A PCBA document follows its own by occurrence (ryueda 9.B).
+            let writes = match crate::doc::import::import_kind(path) {
+                Some(crate::doc::import::ImportKind::Pcba) => {
+                    crate::pcba::update::update_in_place(root, path)?
+                }
+                _ => crate::import::update_in_place(root, path)?,
+            };
+            if let Some(writes) = writes {
                 let changes = writes
                     .into_iter()
                     .map(|(path, content)| Change { path, content })

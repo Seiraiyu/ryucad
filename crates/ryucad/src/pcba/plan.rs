@@ -70,7 +70,15 @@ pub(crate) fn models_of(
                     if models.contains_key(blake3) {
                         continue;
                     }
-                    let Ok(b) = std::fs::read(dir.join(f)) else {
+                    // Beside the document, or a file the project holds.
+                    let held = || {
+                        project
+                            .imports
+                            .values()
+                            .find(|x| &x.blake3 == blake3)
+                            .map(|x| x.bytes.to_vec())
+                    };
+                    let Some(b) = std::fs::read(dir.join(f)).ok().or_else(held) else {
                         return Err(Error::new(
                             Code::PcbaModelMissing,
                             format!("{occ}'s model {f} isn't beside {path}"),

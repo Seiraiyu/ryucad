@@ -484,3 +484,51 @@ mod update {
         assert!(placed(&mut s).contains_key("s1-u1"));
     }
 }
+
+#[test]
+fn doctors_repair_of_a_replaced_pcba_document_updates_by_occurrence() {
+    let (d, model) = two_parts();
+    let (_out, path) = laid_out(&d, &model);
+    let (dir, mut s) = fresh();
+    import(&mut s, &path, json!({})).unwrap();
+    drop(s);
+    let mut moved = d.clone();
+    moved.parts.get_mut("s1/u1").unwrap().at[0] += 1_000_000;
+    std::fs::write(
+        dir.path().join("imports/two.pcba.json"),
+        mcad::to_text(&moved),
+    )
+    .unwrap();
+    let v = crate::doctor::report(dir.path()).unwrap();
+    let ids: Vec<String> = v["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|i| i["repairs"].as_array().unwrap().iter())
+        .filter_map(|r| {
+            r["id"]
+                .as_str()
+                .filter(|id| id.contains("import_update"))
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(ids.len(), 1, "{v}");
+    crate::doctor::repair(dir.path(), &ids, &Default::default()).unwrap();
+    let p = crate::doc::project::Project::load(dir.path()).unwrap();
+    let asm = p
+        .part(&crate::doc::id::Id::parse("two", "part").unwrap())
+        .unwrap();
+    let u1 = asm
+        .features
+        .values()
+        .flatten()
+        .filter_map(|f| f.instance())
+        .find(|i| i.pcba.is_some())
+        .unwrap();
+    assert_eq!(u1.pose.origin_m, [0.006, 0.005, 0.0001]);
+    assert!(
+        crate::doctor::diagnose(dir.path())
+            .iter()
+            .all(|i| i.code != "import_file_changed")
+    );
+}
