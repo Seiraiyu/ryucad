@@ -1123,9 +1123,12 @@ pub enum Code {
     /// A board reference (`<board>:U1/1`) that names nothing the board
     /// draws.
     BoardReferenceNotFound,
-    /// A placed footprint the board can't build yet (an `edge` graphic, a
-    /// pad on `copper.inner`).
+    /// A placed footprint the board can't build yet: an `edge` graphic
+    /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
+    /// A footprint's closed `edge` graphic lies wholly outside the board's
+    /// outline, so it cuts nothing (a warning; ryueda 9.A).
+    BoardEdgeCutOutside,
     /// A character the board's stroke font doesn't draw, left as a gap.
     BoardTextMissingGlyph,
     /// A board's track or via names a net its design doesn't have.
@@ -1852,6 +1855,7 @@ impl Code {
         Code::BoardRefAmbiguous,
         Code::BoardReferenceNotFound,
         Code::BoardFootprintUnsupported,
+        Code::BoardEdgeCutOutside,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
         Code::BoardUnplaced,
@@ -2068,6 +2072,7 @@ mod tests {
                 "board_footprint_unsupported",
             ),
             (Code::BoardTextMissingGlyph, "board_text_missing_glyph"),
+            (Code::BoardEdgeCutOutside, "board_edge_cut_outside"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

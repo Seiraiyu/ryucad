@@ -687,6 +687,10 @@ fn attempt_capped(
     // The pins the failing piece lies at (design 919, plan 23.A): a
     // release asks for them where room asks nothing.
     let failed_at: Mutex<std::collections::BTreeSet<FaceId>> = Mutex::new(Default::default());
+    // The pairs of working-body faces whose seams the table met past the
+    // tolerance cap at an ambiguous walk's piece (#1176, plan 25.B).
+    let ambiguous_past: Mutex<std::collections::BTreeSet<(FaceId, FaceId)>> =
+        Mutex::new(Default::default());
     let select = |_: &[Body], table: &Table, pieces: &[Piece], _: &[usize], m: &Meter| {
         let arr = seeds::arrangement(&w, table, pieces);
         let outside = seeds::outside_seeds(&w, pieces);
@@ -820,6 +824,10 @@ fn attempt_capped(
                         })
                         .collect();
                 }
+                if let WalkError::Ambiguous { piece } = e {
+                    *ambiguous_past.lock().expect("unpoisoned") =
+                        seams_past_cap_at(table, pieces[piece].face.face, &arr.pieces[piece].1);
+                }
                 let f = pieces[piece].face;
                 *walked.lock().expect("unpoisoned") = Some((e, f.face));
                 // A marker: the walk's own error is read from `walked`.
@@ -845,6 +853,22 @@ fn attempt_capped(
             return done(Err(walk_error(&w, e, f)));
         }
         (_, Some((e, f))) => {
+            // A walk ambiguous where held seams were met past the cap is
+            // built once more with them certified to it, before anything
+            // is asked (#1176, plan 25.B). Only a retry that builds
+            // answers; otherwise this failure, and its asks, stand.
+            let past = ambiguous_past.lock().expect("unpoisoned").clone();
+            if let Some(retry) =
+                ambiguous_retry(e, capped, held::seams_of_pairs(&w.origin, &held, &past))
+            {
+                let mut again = None;
+                if let Some(r) = built(attempt_capped(
+                    key, body, changes, region, bx, rung, which, forced, adjusts, &mut again, m,
+                    &retry,
+                )) {
+                    return r;
+                }
+            }
             // A narrowed clip at a working face asks room for it and its
             // working neighbours (design 724, plan 22.A); where room asks
             // nothing, a failure at a pin asks it released (design 919,
@@ -1141,6 +1165,62 @@ fn capped_retry(
     past: std::collections::BTreeSet<EdgeId>,
 ) -> Option<std::collections::BTreeSet<EdgeId>> {
     (capped.is_empty() && !past.is_empty()).then_some(past)
+}
+
+/// The held seams an ambiguous walk's build retries with, certified to
+/// the cap (#1176, plan 25.B): `past`, the seams the table met past the
+/// cap at the failing piece, where the walk failed `Ambiguous`, the build
+/// capped none and `past` isn't empty; `None` otherwise. One retry, never
+/// a second, by this trigger or 24.D's.
+fn ambiguous_retry(
+    e: WalkError,
+    capped: &std::collections::BTreeSet<EdgeId>,
+    past: std::collections::BTreeSet<EdgeId>,
+) -> Option<std::collections::BTreeSet<EdgeId>> {
+    if !matches!(e, WalkError::Ambiguous { .. }) {
+        return None;
+    }
+    capped_retry(capped, past)
+}
+
+/// A retried build's answer where it built (plan 25.B); `None` leaves
+/// the first build's failure, and its asks, standing.
+fn built(r: Rung) -> Option<Rung> {
+    matches!(&r, Rung::Done(d) if d.is_ok()).then_some(r)
+}
+
+/// The pairs of working-body faces, least first, whose stretches `table`
+/// met past [`crate::tol::TOLERANCE_CAP`] where one face is `own` or a
+/// face the piece's arcs `arcs` bound or lie in (#1176, plan 25.B): held
+/// seams certified only within `SEAM_SLACK` edge tolerances, at an
+/// ambiguous walk's piece. A stretch's tolerance is what its seam's
+/// pcurves were certified within, where more than the edge's.
+fn seams_past_cap_at(
+    table: &Table,
+    own: FaceId,
+    arcs: &[(usize, crate::topo::Sense)],
+) -> std::collections::BTreeSet<(FaceId, FaceId)> {
+    let at: std::collections::BTreeSet<FaceId> = std::iter::once(own)
+        .chain(
+            arcs.iter()
+                .flat_map(|&(g, _)| table.edges[g].pcurves.keys().map(|r| r.face)),
+        )
+        .collect();
+    let mut out = std::collections::BTreeSet::new();
+    for ge in &table.edges {
+        if ge.tolerance <= crate::tol::TOLERANCE_CAP {
+            continue;
+        }
+        for m in &ge.members {
+            if let Member::Stretch { pair, .. } = *m {
+                let (a, b) = table.pairs[pair];
+                if at.contains(&a.face) || at.contains(&b.face) {
+                    out.insert((a.face.min(b.face), a.face.max(b.face)));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The pins a walk's failure lies at (design 919, plan 23.A), as

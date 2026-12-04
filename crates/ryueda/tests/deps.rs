@@ -24,7 +24,7 @@ fn names(toml: &str, section: &str) -> Vec<String> {
 fn boards_build_on_ryu_board_and_ryu_copper_and_never_on_a_kernel_or_product() {
     let toml = include_str!("../Cargo.toml");
     let deps = names(toml, "[dependencies]");
-    for want in ["ryu-board", "ryu-copper", "ryu-gerber"] {
+    for want in ["ryu-board", "ryu-copper", "ryu-gerber", "ryu-ipc2581"] {
         assert!(
             deps.iter().any(|d| d == want),
             "ryueda needs {want}: {deps:?}"

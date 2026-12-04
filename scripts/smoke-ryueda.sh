@@ -146,6 +146,11 @@ n=$(find fab -type f | wc -l | tr -d ' ')
 # Nine Gerber layers, two BOMs, two pick and place files, the manifest;
 # no drill file, since nothing is drilled.
 [ "$n" = 14 ] || { echo "FAIL the package has $n files, not 14: $(find fab -type f)" && exit 1; }
+# IPC-2581 (ryueda 9.A): the board as one file beside its manifest.
+run board export main --out ipc --format ipc2581 --time-stamp 2026-01-01T00:00:00Z
+has '"ipc2581"' "the board exports as IPC-2581"
+n=$(find ipc -name '*.ipc2581.xml' | wc -l | tr -d ' ')
+[ "$n" = 1 ] || { echo "FAIL no IPC-2581 file: $(find ipc -type f)" && exit 1; }
 # Four copper layers (ryueda 7.A): OUT down two vias to in1 and back,
 # exported again with two more copper files and the vias' drill file.
 run board edit main --layers 4

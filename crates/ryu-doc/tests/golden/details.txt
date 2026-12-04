@@ -327,6 +327,9 @@ board_reference_not_found exit 1 "Board reference not found"
   board str The board's ID.
   reference str The reference, which nothing on the board answers to.
 
+board_edge_cut_outside exit 1 "Board edge cut outside"
+  occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.

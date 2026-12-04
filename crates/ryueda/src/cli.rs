@@ -2270,6 +2270,16 @@ enum BoardCmd {
         out: PathBuf,
         #[arg(long)]
         allow_errors: bool,
+        /// What to write: `gerber` (the fabrication package: Gerbers,
+        /// drills, BOM and pick and place; the default) or `ipc2581`
+        /// (`<board>.ipc2581.xml`, IPC-2581 revision C); give it twice
+        /// for both.
+        #[arg(long = "format")]
+        formats: Vec<String>,
+        /// The IPC-2581 file's time (`2026-11-30T12:00:00Z`); else the
+        /// last commit's when the board is as committed, else now.
+        #[arg(long)]
+        time_stamp: Option<String>,
     },
 }
 
@@ -5496,10 +5506,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Export {
             board,
             allow_errors,
+            formats,
+            time_stamp,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
             allow_errors: *allow_errors,
+            formats: formats.clone(),
+            time_stamp: time_stamp.clone(),
         },
         Command::Doctor { repairs } if repairs.is_empty() => Request::Doctor {},
         Command::Merge(MergeCmd::Status { .. }) => Request::MergeStatus {},

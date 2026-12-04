@@ -2778,6 +2778,29 @@ mod tests {
     }
 
     #[test]
+    fn copper_beside_a_parts_notch_is_too_close_to_the_edge() {
+        // A notch 2 mm wide down to y = 9 mm from the top edge (ryueda 9.A).
+        let at = |y| {
+            let mut s = crate::board::testing::cut_board(
+                20 * MM,
+                10 * MM,
+                &[(9 * MM, 9 * MM, 11 * MM, 11 * MM)],
+            );
+            s.smd("r1", "1", (10 * MM, y), (600 * UM, 600 * UM), None);
+            edges(
+                &connect::connect("b", &s),
+                &s,
+                &Rules::plain(P),
+                super::Scope::All,
+            )
+        };
+        assert!(at(9 * MM - 300 * UM - P.edge_clearance_nm).is_empty());
+        let f = at(9 * MM - 300 * UM - P.edge_clearance_nm + 1);
+        assert_eq!(codes(&f), [Code::DrcEdgeClearance]);
+        assert_eq!(f[0].details["distance_nm"], json!(P.edge_clearance_nm - 1));
+    }
+
+    #[test]
     fn courtyards_touching_overlap_and_open_ones_warn() {
         let two = |gap| {
             let mut s = board(20 * MM, 10 * MM);

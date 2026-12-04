@@ -2344,3 +2344,55 @@ fn the_router_alone_is_within_its_bar() {
     println!("the shove alone on Spec::bar()'s board, {pushed} moved: worst {worst:?}");
     assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
 }
+
+/// IPC-2581 of the scale board (ryueda 9.A, design 1037): its 5,000
+/// parts, four layers, planes and pours written as one file through a
+/// warm daemon, worst of five within 2 s with `RYUEDA_BARS=1` (the median
+/// recorded, loose). Its time is the writer's and the XML's size: the
+/// check is warm.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_ipc2581_through_a_warm_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let t = Instant::now();
+        let a = ryueda(&[
+            "board",
+            "export",
+            "main",
+            "--out",
+            &format!("ipc{i}"),
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-01-01T00:00:00Z",
+            "--allow-errors",
+        ]);
+        each.push(t.elapsed());
+        if i == 0 {
+            let bytes: u64 = a["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["bytes"].as_u64().unwrap_or(0))
+                .sum();
+            println!("scale board: IPC-2581 of {bytes} bytes");
+        }
+    }
+    println!(
+        "scale board: IPC-2581 through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_secs(2), "ryueda 9.A");
+}

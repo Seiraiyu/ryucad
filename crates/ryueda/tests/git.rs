@@ -1680,3 +1680,93 @@ fn a_boards_drc_render_and_scene_read_at_a_revision() {
         }
     }
 }
+
+/// The one IPC-2581 file an export wrote into `dir`.
+fn xml_in(dir: &Path) -> String {
+    let f = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(".ipc2581.xml"))
+        .unwrap_or_else(|| panic!("no IPC-2581 file in {}", dir.display()));
+    std::fs::read_to_string(f.path()).unwrap()
+}
+
+/// IPC-2581's time (ryueda 9.A): a board as HEAD has it exports with
+/// HEAD's commit time; once the board is edited and not committed, with
+/// the time now. In process and through the daemon.
+#[test]
+fn ipc2581_takes_the_commits_time_only_while_the_board_is_committed() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &[
+                "board", "create", "B", "--design", "board", "--rect", "20,15", "--id", "gitbrd01",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        git(&top, &["add", "."]);
+        let out = git_command(&top)
+            .env("GIT_COMMITTER_DATE", "2020-01-02T03:04:05Z")
+            .args(["commit", "-q", "-m", "board"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let time = |out: &str| {
+            let (code, v) = ryueda(
+                &board,
+                &run,
+                daemon,
+                &[
+                    "board",
+                    "export",
+                    "gitbrd01",
+                    "--out",
+                    out,
+                    "--format",
+                    "ipc2581",
+                    "--allow-errors",
+                ],
+            );
+            assert_eq!(code, 0, "{v}");
+            let xml = xml_in(&board.join(out));
+            let at = xml.find("origination=\"").unwrap() + 13;
+            xml[at..at + 20].to_owned()
+        };
+        assert_eq!(time("a"), "2020-01-02T03:04:05Z");
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["board", "edit", "gitbrd01", "--name", "C"],
+        );
+        assert_eq!(code, 0, "{v}");
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &[
+                "board",
+                "export",
+                "gitbrd01",
+                "--out",
+                "b",
+                "--format",
+                "ipc2581",
+                "--allow-errors",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let xml = xml_in(&board.join("b"));
+        assert!(
+            !xml.contains("2020-01-02T03:04:05Z"),
+            "an edited board isn't HEAD's"
+        );
+    }
+}
