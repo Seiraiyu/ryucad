@@ -122,6 +122,7 @@ pub mod param;
 pub mod part;
 pub mod path;
 pub mod pattern;
+pub mod pcba;
 pub mod pdm;
 pub mod places;
 pub mod playback;
