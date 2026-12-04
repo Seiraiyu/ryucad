@@ -246,7 +246,33 @@ pub(crate) fn retrim_with(
     narrow: Narrow,
     m: &Meter,
 ) -> Result<(Body, Journal), Error> {
-    retrim_within(key, body, changes, narrow, None, m)
+    neutrally(key, body, |nk, nb, _| {
+        retrim_within(nk, nb, changes, narrow, None, m)
+    })
+}
+
+/// `f`, a re-trim of `body` under `key`, run on `body` in neutral names
+/// under the neutral key, its result named as `key` names it (plan 25.C).
+/// `f` is given the key, the renamed body and the map to neutral names.
+fn neutrally(
+    key: OpKey,
+    body: &Body,
+    f: impl FnOnce(OpKey, &Body, &BTreeMap<Name, Name>) -> Result<(Body, Journal), Error>,
+) -> Result<(Body, Journal), Error> {
+    use crate::name::neutral;
+    let to = neutral::index_names(body);
+    let nb = body
+        .renamed(|n| to.get(&n).copied().unwrap_or(n))
+        .ok_or(Error::Topology(TopologyError::Inconsistent))?;
+    let nk = neutral::retrim_key();
+    neutral::wrapped(
+        key,
+        nk,
+        &to,
+        || f(nk, &nb, &to).map(|(b, j)| (b, j, ())),
+        |(), _| (),
+    )
+    .map(|(b, j, ())| (b, j))
 }
 
 /// A deleted set's re-trim within its gap of `units` (design 919, plan
@@ -261,8 +287,11 @@ pub(crate) fn retrim_gap(
     units: u64,
     m: &Meter,
 ) -> Result<(Body, Journal), Error> {
-    m.capped_with(crate::work::Scope::Gap, units, || {
-        retrim_within(key, body, changes, Narrow::AfterUncertain, Some(least), m)
+    neutrally(key, body, |nk, nb, to| {
+        let least = to.get(&least).copied().unwrap_or(least);
+        m.capped_with(crate::work::Scope::Gap, units, || {
+            retrim_within(nk, nb, changes, Narrow::AfterUncertain, Some(least), m)
+        })
     })
 }
 

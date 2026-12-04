@@ -205,9 +205,17 @@ impl<'a> Renaming<'a> {
             return *m;
         }
         let out = match self.d.names.get(&n) {
-            Some(Derived { key, role, parents }) => {
+            Some(Derived {
+                key,
+                role,
+                parents,
+                sorted,
+            }) => {
                 let key = self.key(*key);
-                let mapped: Vec<Name> = parents.iter().map(|p| self.name(*p)).collect();
+                let mut mapped: Vec<Name> = parents.iter().map(|p| self.name(*p)).collect();
+                if let Some(r) = sorted {
+                    mapped[r.clone()].sort();
+                }
                 let plain = Name::derive(key, *role, &mapped);
                 if self.made.has(plain) {
                     plain

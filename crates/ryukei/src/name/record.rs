@@ -20,6 +20,11 @@ pub struct Derived {
     pub key: OpKey,
     pub role: Role,
     pub parents: Vec<Name>,
+    /// The stretch of `parents` the deriving site sorted by value (an
+    /// edge's faces as a set, a piece's cutters): derived again under
+    /// another key, it is sorted again there, as that key's run would
+    /// sort it ([`super::Name::derive_sorted`], plan 25.C).
+    pub sorted: Option<std::ops::Range<usize>>,
 }
 
 /// What a recording saw: each name derived and how, and each key made
@@ -36,7 +41,13 @@ thread_local! {
     static RECORDING: RefCell<Vec<Derivations>> = const { RefCell::new(Vec::new()) };
 }
 
-pub(super) fn name(name: Name, key: OpKey, role: Role, parents: &[Name]) {
+pub(super) fn name(
+    name: Name,
+    key: OpKey,
+    role: Role,
+    parents: &[Name],
+    sorted: Option<std::ops::Range<usize>>,
+) {
     RECORDING.with(|r| {
         if let Ok(mut r) = r.try_borrow_mut()
             && let Some(t) = r.last_mut()
@@ -45,6 +56,7 @@ pub(super) fn name(name: Name, key: OpKey, role: Role, parents: &[Name]) {
                 key,
                 role,
                 parents: parents.to_vec(),
+                sorted: sorted.clone(),
             });
         }
     });
@@ -56,6 +68,30 @@ pub(super) fn key(key: OpKey, bytes: &[u8]) {
             && let Some(t) = r.last_mut()
         {
             t.keys.entry(key).or_insert_with(|| bytes.to_vec());
+        }
+    });
+}
+
+/// Whether a recording runs on this thread (plan 25.C): a parallel map
+/// then records each task and merges what it saw here, in task order.
+pub(crate) fn active() -> bool {
+    RECORDING.with(|r| r.try_borrow().is_ok_and(|r| !r.is_empty()))
+}
+
+/// Adds `seen`, recorded on another thread for this one's innermost
+/// recording, to it (plan 25.C). A name already recorded keeps its first
+/// derivation: every derivation of one name is the same.
+pub(crate) fn merge(seen: Derivations) {
+    RECORDING.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut()
+            && let Some(t) = r.last_mut()
+        {
+            for (n, d) in seen.names {
+                t.names.entry(n).or_insert(d);
+            }
+            for (k, b) in seen.keys {
+                t.keys.entry(k).or_insert(b);
+            }
         }
     });
 }
@@ -105,12 +141,16 @@ impl Derivations {
         let out = match self.names.get(&n) {
             Some(d) => {
                 let key = self.rekey_key(from, to, d.key, memo);
-                let parents: Vec<Name> = d
+                let mut parents: Vec<Name> = d
                     .parents
                     .iter()
                     .map(|p| self.rekey(from, to, *p, memo))
                     .collect();
-                Name::derive(key, d.role, &parents)
+                if let Some(r) = &d.sorted {
+                    parents[r.clone()].sort();
+                }
+                // Noted again, so a name derived again can be again.
+                Name::derived(key, d.role, &parents, d.sorted.clone())
             }
             None => n,
         };
@@ -194,5 +234,39 @@ mod tests {
         });
         assert_eq!(inner.names.len(), 1);
         assert_eq!(outer.names.len(), 1);
+    }
+
+    /// Plan 25.C: a name derived from parents its site sorted by value,
+    /// derived again under another key, is that key's: the stretch is
+    /// sorted again there. Without the note it isn't, where the two keys
+    /// sort the parents otherwise.
+    #[test]
+    fn a_sorted_stretch_is_sorted_again_under_the_other_key() {
+        let made = |k: OpKey| {
+            let a = Name::derive(k, Role::NewFace, &[Name::from_u128(1)]);
+            let b = Name::derive(k, Role::NewFace, &[Name::from_u128(2)]);
+            let mut ps = [a, b];
+            ps.sort();
+            Name::derive_sorted(k, Role::Merged, &ps, 0..2)
+        };
+        let first_is_a = |k: OpKey| {
+            Name::derive(k, Role::NewFace, &[Name::from_u128(1)])
+                < Name::derive(k, Role::NewFace, &[Name::from_u128(2)])
+        };
+        // Two keys that sort the parents otherwise.
+        let from = OpKey(21);
+        let to = (22..200)
+            .map(OpKey)
+            .find(|&k| first_is_a(k) != first_is_a(from))
+            .expect("a key sorting the other way");
+        let (got, d) = recording(|| made(from));
+        let mut memo = BTreeMap::new();
+        assert_eq!(d.rekey(from, to, got, &mut memo), made(to));
+        // The note is what does it.
+        let mut bare = d.clone();
+        for x in bare.names.values_mut() {
+            x.sorted = None;
+        }
+        assert_ne!(bare.rekey(from, to, got, &mut BTreeMap::new()), made(to));
     }
 }

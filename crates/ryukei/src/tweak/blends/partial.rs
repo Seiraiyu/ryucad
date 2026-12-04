@@ -187,15 +187,16 @@ pub(crate) fn partial_with(
     }
     let all_units = units(&rec, &picked);
     let (_, faces) = super::remake::close(&rec, picked);
-    // The sets, as `delete_faces_in` grows them: in order of least name.
+    // The sets, as `delete_faces_in` grows them.
     let ids: BTreeSet<FaceId> = body
         .faces()
         .filter(|&f| faces.contains(&body.faces[f].name))
         .collect();
     let all = sets::sets(body, &ids);
-    let mut order: Vec<(BTreeSet<Name>, Option<Error>)> = all
+    let mut order: Vec<(usize, BTreeSet<Name>, Option<Error>)> = all
         .iter()
         .map(|s| {
+            let slot = s.faces.iter().map(|f| f.index()).min().unwrap_or(0);
             let names: BTreeSet<Name> = s.faces.iter().map(|&f| body.faces[f].name).collect();
             // What `delete_faces_in` refuses before building, set by set.
             let least = *names.iter().next().expect("a set holds a face");
@@ -206,10 +207,13 @@ pub(crate) fn partial_with(
             } else {
                 None
             };
-            (names, refused)
+            (slot, names, refused)
         })
         .collect();
-    order.sort_by_key(|(n, _)| n.iter().next().copied());
+    // In order of least face slot, as `delete_faces_in` (plan 25.C).
+    order.sort_by_key(|x| x.0);
+    let order: Vec<(BTreeSet<Name>, Option<Error>)> =
+        order.into_iter().map(|(_, n, r)| (n, r)).collect();
     let _ = m.charge(order.len() as u64);
     let mut stop = stopped(m)?;
     let (mut out, mut journal) = (body.clone(), Journal::new());
@@ -786,7 +790,20 @@ mod tests {
         let w = Work::unlimited();
         let rec =
             crate::tweak::recognise_blends_with(&b, &RecogniseOptions::default(), &w).unwrap();
-        let first = units(&rec, &(0..2).collect())[0].clone();
+        // The set grown first: the one with the least face slot (plan 25.C).
+        let slot = |u: &BlendUnit| {
+            u.faces
+                .iter()
+                .filter_map(|n| match b.by_name(*n) {
+                    Some(crate::topo::EntityId::Face(f)) => Some(f.index()),
+                    _ => None,
+                })
+                .min()
+        };
+        let first = units(&rec, &(0..2).collect())
+            .into_iter()
+            .min_by_key(|u| slot(u))
+            .unwrap();
         let one = crate::tweak::delete_faces_with(
             OpKey(0x23c2),
             &b,
