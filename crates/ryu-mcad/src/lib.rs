@@ -8,3 +8,4 @@ pub mod pcba;
 pub mod pose;
 
 pub use pcba::*;
+pub use pose::{Pose, frame_pose, model_pose};
