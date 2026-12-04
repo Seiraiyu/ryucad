@@ -265,7 +265,30 @@ pub(crate) fn judge(
 ) -> Judged {
     let mut out = Judged::default();
     for (id, check) in checks {
-        let Ok(check) = check else { continue };
+        let check = match check {
+            Ok(c) => c,
+            Err(e) => {
+                // Listed only when each side's own board checked.
+                let side_ok = |q: &Project| side_findings(q, id).is_some();
+                if side_ok(three.ours) && side_ok(three.theirs) {
+                    let mut x = crate::validate::item(
+                        format!("board:{id}#unchecked"),
+                        "board_unchecked",
+                        vec![super::file::board_path(id)],
+                        serde_json::json!({"board": id, "refs": []}),
+                        "both",
+                        format!("board {id} can't be checked in the merge: {}", e.message),
+                    );
+                    x["error"] = serde_json::json!(e);
+                    out.clashes.push(x);
+                } else {
+                    out.already.push(
+                        serde_json::json!({"code": "board_unchecked", "board": id, "error": e}),
+                    );
+                }
+                continue;
+            }
+        };
         if !check.findings.iter().any(|f| f.waived.is_none()) {
             continue;
         }

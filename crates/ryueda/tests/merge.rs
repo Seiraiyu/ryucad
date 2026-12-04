@@ -1180,3 +1180,34 @@ fn a_repair_says_what_it_would_leave() {
         assert_eq!(repair("keep_theirs")["leaves"], json!([]));
     }
 }
+
+/// A merged board that doesn't check, though each side's did, is listed
+/// and blocks (plan 14.C): here its design named as one the project
+/// hasn't got, by hand, after a clean merge.
+#[test]
+fn a_merged_board_that_doesnt_check_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "place", "main", "C1", "--at", "5,16"]],
+        &[vec!["board", "place", "main", "R1", "--at", "5,6"]],
+    );
+    let path = board.join("boards/main/board.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["design"] = json!("nope");
+    std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+    let list = items(&board, &run, false);
+    let c = list
+        .iter()
+        .find(|c| c["kind"] == "board_unchecked")
+        .unwrap_or_else(|| panic!("{list:?}"));
+    assert_eq!(c["id"], "board:main#unchecked");
+    assert_eq!(c["concerns"]["board"], "main");
+    assert_eq!(c["files"], json!(["boards/main/board.json"]));
+    assert_eq!(c["repairs"], json!([]));
+}
