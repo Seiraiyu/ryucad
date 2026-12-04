@@ -405,6 +405,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         | crate::board::file::DRAWING_KIND
         | crate::board::file::POUR_KIND => crate::board::FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
+        crate::import::record::KIND => crate::import::record::FORMAT,
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
         _ => return None,
     })
