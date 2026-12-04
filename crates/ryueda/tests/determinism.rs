@@ -2413,6 +2413,24 @@ fn kicad_project(threads: usize) -> Value {
     let board = answer["boards"][0].as_str().unwrap().to_owned();
     // The fixture routes one net: its DRC is its open nets.
     let drc = ryueda_out(&root, threads, &["board", "drc", &board], &[]);
+    // The root block's sheet as the formatter drew it over KiCad's
+    // places, and the board's top side.
+    let rb = ryueda::import::ident::derived("ryu_demo", "block", "/").to_string();
+    ryueda(
+        &root,
+        threads,
+        &["render", "--block", &rb, "--out", "../root.png"],
+    );
+    ryueda(
+        &root,
+        threads,
+        &["board", "render", &board, "--out", "../top.png"],
+    );
+    let png = |name: &str| {
+        blake3::hash(&std::fs::read(dir.path().join(name)).unwrap())
+            .to_hex()
+            .to_string()
+    };
     let mut files = BTreeMap::new();
     let mut stack = vec![root.clone()];
     while let Some(d) = stack.pop() {
@@ -2433,7 +2451,14 @@ fn kicad_project(threads: usize) -> Value {
             }
         }
     }
-    serde_json::json!({"answer": answer, "files": files, "netlist": netlist, "board.drc": drc})
+    serde_json::json!({
+        "answer": answer,
+        "files": files,
+        "netlist": netlist,
+        "board.drc": drc,
+        "root.png": png("root.png"),
+        "board.top.png": png("top.png"),
+    })
 }
 
 /// The KiCad test library imported, then judged by `lib check` on

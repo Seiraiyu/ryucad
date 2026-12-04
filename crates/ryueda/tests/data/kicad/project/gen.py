@@ -341,18 +341,18 @@ def footprint(lib, ref, value, at, angle, bottom, path, pads, size=(0.54, 0.64),
 fps = []
 # Root parts: by their symbol's UUID (`/<uuid>`), chan's by its sheet's.
 place = {
-    "R1": ((110, 110), 0, False), "R2": ((115, 110), 90, False), "R3": ((120, 110), 0, False),
-    "R4": ((110, 125), 0, True), "R5": ((115, 125), 180, True), "R6": ((120, 125), 90, True),
-    "R7": ((125, 110), 0, False), "R12": ((150, 110), 0, False),
+    "R1": ((126, 118), 180, False), "R2": ((133, 118), 180, False), "R3": ((133, 110), 0, False),
+    "R4": ((137, 129.27), 0, True), "R5": ((137, 133), 0, True), "R6": ((123, 126.73), 180, True),
+    "R7": ((123, 129.27), 180, False), "R12": ((137.5, 114), 0, False),
 }
 values = {"R1": "10k", "R2": "1k", "R3": "0", "R4": "22", "R5": "22", "R6": "22", "R7": "22", "R12": "100k"}
 for ref, (at, angle, bottom) in place.items():
     fps.append(footprint("Ryu_Test:R_0402", ref, values[ref], at, angle, bottom, f"/{uid('root:' + ref + ':1')}", R0402))
-fps.append(footprint("Ryu_Test:R_0402", "R8", "10k", (130, 110), 0, False, f"/{SHEET_P}/{uid('power:R8:1')}", R0402))
-fps.append(footprint("Ryu_Test:R_0402", "R9", "10k", (135, 110), 0, False, f"/{SHEET_P}/{uid('power:R9:1')}", R0402))
-fps.append(footprint("Ryu_Test:R_0402", "R10", "47k", (140, 110), 0, False, f"/{SHEET_A}/{uid('chan:R10:1')}", R0402))
-fps.append(footprint("Ryu_Test:R_0402", "R11", "47k", (145, 110), 0, False, f"/{SHEET_B}/{uid('chan:R10:1')}", R0402))
-fps.append(footprint("Ryu_Test:SOIC-5", "U1", "QUAD", (132, 127), 0, False, f"/{uid('root:U1:1')}", SOIC5, (1.5, 0.6), "rect"))
+fps.append(footprint("Ryu_Test:R_0402", "R8", "10k", (136, 110), 0, False, f"/{SHEET_P}/{uid('power:R8:1')}", R0402))
+fps.append(footprint("Ryu_Test:R_0402", "R9", "10k", (139, 110), 0, False, f"/{SHEET_P}/{uid('power:R9:1')}", R0402))
+fps.append(footprint("Ryu_Test:R_0402", "R10", "47k", (130, 118), 0, False, f"/{SHEET_A}/{uid('chan:R10:1')}", R0402))
+fps.append(footprint("Ryu_Test:R_0402", "R11", "47k", (130, 110), 0, False, f"/{SHEET_B}/{uid('chan:R10:1')}", R0402))
+fps.append(footprint("Ryu_Test:SOIC-5", "U1", "QUAD", (130, 128), 0, False, f"/{uid('root:U1:1')}", SOIC5, (1.5, 0.6), "rect"))
 # A test point with no symbol.
 fps.append(footprint("Ryu_Test:TP", "TP1", "TP", (150, 133), 0, False, None, [("1", (0, 0))], (1.0, 1.0), "circle"))
 # A mounting hole: the board's, no part.
@@ -363,15 +363,59 @@ fps.append(f'\t(footprint "Ryu_Test:MountingHole" (layer "F.Cu") (uuid "{uid("fp
            f'\t\t(pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers "*.Cu" "*.Mask") (uuid "{uid("pad:H1")}"))\n\t)\n')
 
 def seg(a, b, layer, net, n):
-    return (f'\t(segment (start {fmt(a[0])} {fmt(a[1])}) (end {fmt(b[0])} {fmt(b[1])}) (width 0.25) '
+    w = "0.3" if net.startswith("USB") else "0.25"
+    return (f'\t(segment (start {fmt(a[0])} {fmt(a[1])}) (end {fmt(b[0])} {fmt(b[1])}) (width {w}) '
             f'(layer "{layer}") (net {NETS.index(net)}) (uuid "{uid("seg:" + str(n))}"))\n')
 
 items = []
-items.append(seg((109.49, 110), (109.49, 112), "F.Cu", "SDA", 1))
-items.append(f'\t(arc (start 109.49 112) (mid 112.245 113.2) (end 115 112) (width 0.25) (layer "F.Cu") (net {NETS.index("SDA")}) (uuid "{uid("arc:1")}"))\n')
-items.append(seg((115, 112), (115, 110.51), "F.Cu", "SDA", 2))
-items.append(f'\t(via (at 112 120) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {NETS.index("GND")}) (uuid "{uid("via:1")}"))\n')
-items.append(f'\t(via blind (at 132 116) (size 0.6) (drill 0.3) (layers "F.Cu" "In2.Cu") (net {NETS.index("VOUT")}) (uuid "{uid("via:2")}"))\n')
+n = [0]
+
+
+def track(net, *pts, layer="F.Cu"):
+    for a, b in zip(pts, pts[1:]):
+        n[0] += 1
+        items.append(seg(a, b, layer, net, n[0]))
+
+
+def via(net, at, layers=("F.Cu", "B.Cu"), kind=""):
+    n[0] += 1
+    k = f" {kind}" if kind else ""
+    items.append(f'\t(via{k} (at {fmt(at[0])} {fmt(at[1])}) (size 0.6) (drill 0.3) (layers "{layers[0]}" "{layers[1]}") (net {NETS.index(net)}) (uuid "{uid("via:" + str(n[0]))}"))\n')
+
+
+# Row 1: R11 | R3 | R8 | R9 in series (N3, +3V3, VOUT), R12 below on
+# VOUT through a blind via's corner.
+track("N3", (130.51, 110), (132.49, 110))
+track("+3V3", (133.51, 110), (135.49, 110))
+track("VOUT", (136.51, 110), (138.49, 110))
+track("VOUT", (137.5, 110), (137.5, 112.5), (136.99, 112.5), (136.99, 114))
+via("VOUT", (137.5, 112.5), ("F.Cu", "In2.Cu"), "blind")
+# Row 2: R1 | R10 | R2 (N2 between R10 and R2).
+track("N2", (130.51, 118), (132.49, 118))
+# SDA: R11.1, R10.1, R1.1 and, round below with an arc, R2.1.
+track("SDA", (129.49, 110), (129.49, 118))
+track("SDA", (126.51, 118), (129.49, 118))
+track("SDA", (133.51, 118), (133.51, 119.5))
+items.append(f'\t(arc (start 133.51 119.5) (mid 133.217107 120.207107) (end 132.51 120.5) (width 0.25) (layer "F.Cu") (net {NETS.index("SDA")}) (uuid "{uid("arc:1")}"))\n')
+track("SDA", (132.51, 120.5), (129.49, 120.5), (129.49, 118))
+# The USB pair: DN on top to R7, DP down a via to R6 on the bottom.
+track("USB_DN", (123.51, 129.27), (127.3, 129.27))
+track("USB_DP", (127.3, 126.73), (125, 126.73))
+via("USB_DP", (125, 126.73))
+track("USB_DP", (125, 126.73), (123.51, 126.73), layer="B.Cu")
+# D0: U1.3 down a via to R4 on the bottom.
+track("D0", (132.7, 129.27), (135, 129.27))
+via("D0", (135, 129.27))
+track("D0", (135, 129.27), (136.49, 129.27), layer="B.Cu")
+# GND: each pad a via to the In1 plane.
+for pad, v, layer in [
+    ((139.51, 110), (141, 110), "F.Cu"), ((138.01, 114), (139.5, 114), "F.Cu"),
+    ((125.49, 118), (124, 118), "F.Cu"), ((122.49, 129.27), (121, 129.27), "F.Cu"),
+    ((122.49, 126.73), (121, 126.73), "B.Cu"), ((137.51, 129.27), (139, 129.27), "B.Cu"),
+    ((137.51, 133), (139, 133), "B.Cu"), ((150, 133), (150, 131), "F.Cu"),
+]:
+    track("GND", pad, v, layer=layer)
+    via("GND", v)
 items.append(f'\t(zone (net {NETS.index("GND")}) (net_name "GND") (layer "In1.Cu") (uuid "{uid("zone:gnd")}") (hatch edge 0.5) (priority 1)\n'
              f'\t\t(connect_pads (clearance 0.3)) (min_thickness 0.25) (filled_areas_thickness no)\n'
              f'\t\t(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (island_removal_mode 1))\n'
@@ -380,7 +424,7 @@ items.append(f'\t(zone (net 0) (net_name "") (layer "B.Cu") (uuid "{uid("zone:ke
              f'\t\t(connect_pads (clearance 0)) (min_thickness 0.25)\n'
              f'\t\t(keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))\n'
              f'\t\t(fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
-             f'\t\t(polygon (pts (xy 140 128) (xy 146 128) (xy 146 134) (xy 140 134))))\n')
+             f'\t\t(polygon (pts (xy 142 128) (xy 148 128) (xy 148 134) (xy 142 134))))\n')
 # The outline: a 60 × 40 mm board with one rounded corner, a round
 # cutout.
 edge = [((100, 100), (160, 100)), ((160, 100), (160, 135)), ((155, 140), (100, 140)), ((100, 140), (100, 100))]

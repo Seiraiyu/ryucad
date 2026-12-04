@@ -9973,10 +9973,10 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
         ]
     );
     let board = a["boards"][0].as_str().unwrap().to_owned();
-    // What the board holds: SDA's two segments and arc, a through and a
-    // blind via, the GND plane, the rule area, the mounting hole, the
-    // silk text, every footprint but the mounting hole placed, and a
-    // preset of the project's own.
+    // What the board holds: every net routed (25 segments and an arc),
+    // eleven vias (one blind), the GND plane, the rule area, the
+    // mounting hole, the silk text, every footprint but the mounting
+    // hole placed, and a preset of the project's own.
     let written: Vec<&str> = a["written"]
         .as_array()
         .unwrap()
@@ -9999,7 +9999,7 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
             count("drawings"),
             count("placements")
         ],
-        [3, 2, 1, 1, 1, 1, 14],
+        [26, 11, 1, 1, 1, 1, 14],
         "{written:?}"
     );
     assert!(written.contains(&"presets/ryu_demo.json"));
@@ -10062,18 +10062,9 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
         }
     }
     assert_eq!(checked, 30);
-    // The board routes SDA alone: its other nets are open, and nothing
-    // else is wrong.
-    let drc = p.run_in(&p.direct, "board", &["board", "drc", &board]).1;
-    for f in drc["error"]["details"]["report"]["findings"]
-        .as_array()
-        .or(drc["result"]["findings"].as_array())
-        .unwrap()
-    {
-        if f["severity"] == "error" {
-            assert_eq!(f["code"], "net_open", "{f}");
-        }
-    }
+    // The board is routed, every net: DRC finds no error.
+    let (code, drc) = p.run_in(&p.direct, "board", &["board", "drc", &board]);
+    assert_eq!(code, 0, "{drc}");
     let design = a["design"].as_str().unwrap().to_owned();
     let nl = p.ok(&["netlist", &design]);
     // The schematic's nets, and the board's test point (no symbol) on GND.
@@ -10104,28 +10095,8 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
     let counts = &a["notes"]["counts"];
     assert_eq!(counts["import_sim_model_dropped"], 1, "{a}");
     assert_eq!(counts["import_implicit_power"], 2, "{a}");
-    // The board's open nets are the project's only errors.
-    let e = p.fails(&["check"], "check_failed", 1);
-    fn errors(v: &Value, out: &mut Vec<String>) {
-        match v {
-            Value::Object(m) => {
-                if m.get("severity") == Some(&json!("error"))
-                    && let Some(c) = m.get("code").and_then(Value::as_str)
-                {
-                    out.push(c.to_owned());
-                }
-                m.values().for_each(|x| errors(x, out));
-            }
-            Value::Array(a) => a.iter().for_each(|x| errors(x, out)),
-            _ => {}
-        }
-    }
-    let mut codes = Vec::new();
-    errors(&e["details"]["report"], &mut codes);
-    assert!(
-        !codes.is_empty() && codes.iter().all(|c| c == "net_open"),
-        "{codes:?}"
-    );
+    // Routed and drawn, the project checks clean.
+    p.ok(&["check"]);
 }
 
 /// Design import from the CLI (design 1145): a dry run writes nothing;
