@@ -239,7 +239,12 @@ impl PcbaUsage {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| invalid("/pcba/occurrence", "pcba.occurrence is the board's occurrence"))?;
+            .ok_or_else(|| {
+                invalid(
+                    "/pcba/occurrence",
+                    "pcba.occurrence is the board's occurrence",
+                )
+            })?;
         o.finish()?;
         Ok(PcbaUsage { file, occurrence })
     }
@@ -406,10 +411,15 @@ mod tests {
         assert_eq!(f.format(), 28);
         assert_eq!(feature_format(&v), 28);
         assert_eq!(f.to_json(), v);
-        assert_eq!(f.instance().unwrap().pcba.as_ref().unwrap().occurrence, "s1/u1");
+        assert_eq!(
+            f.instance().unwrap().pcba.as_ref().unwrap().occurrence,
+            "s1/u1"
+        );
         let mut both = v.clone();
         both["import"] = json!({"file": "imports/a.step", "product": {"id": "p", "name": "p"}});
-        assert!(Feature::from_json(&both, crate::units::Unit::Mm, &crate::expr::Env::empty()).is_err());
+        assert!(
+            Feature::from_json(&both, crate::units::Unit::Mm, &crate::expr::Env::empty()).is_err()
+        );
     }
     use crate::expr::Env;
     use crate::units::Unit;

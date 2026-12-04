@@ -24,6 +24,10 @@ const FOOTPRINTS: [(&str, f64, f64); 8] = [
     ("C8", 80.0, 20.0),
 ];
 
+fn sq(v: f64) -> f64 {
+    v * v
+}
+
 #[test]
 fn kicad_poses_are_recorded() {
     let Ok(step) = std::env::var("RYU_KICAD_POSES_STEP") else {
@@ -83,7 +87,7 @@ fn kicad_poses_are_recorded() {
         .iter()
         .min_by(|a, b| {
             let d = |(l, h): &&([f64; 3], [f64; 3])| {
-                ((l[0] + h[0]) / 2.0 - 10.5).powi(2) + ((l[1] + h[1]).abs() / 2.0 - 19.0).powi(2)
+                sq((l[0] + h[0]) / 2.0 - 10.5) + sq((l[1] + h[1]).abs() / 2.0 - 19.0)
             };
             d(a).total_cmp(&d(b))
         })
@@ -110,7 +114,7 @@ fn kicad_poses_are_recorded() {
             .iter()
             .min_by(|a, b| {
                 let d = |(l, h): &&([f64; 3], [f64; 3])| {
-                    ((l[0] + h[0]) / 2.0 - fx).powi(2) + ((l[1] + h[1]) / 2.0 - fy).powi(2)
+                    sq((l[0] + h[0]) / 2.0 - fx) + sq((l[1] + h[1]) / 2.0 - fy)
                 };
                 d(a).total_cmp(&d(b))
             })
@@ -132,5 +136,6 @@ fn kicad_poses_are_recorded() {
     }
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../ryu-mcad/tests/data/kicad/poses.txt");
+    // no session: a test writing its reference file, not a project's.
     std::fs::write(out, lines.join("\n") + "\n").unwrap();
 }

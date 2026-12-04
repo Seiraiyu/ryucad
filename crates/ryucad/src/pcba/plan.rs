@@ -392,10 +392,10 @@ pub(crate) fn instances(
             ));
         }
     }
-    if let Some(f) = &frame {
-        if let Feature::Instance(i) = &mut features[0].1 {
-            i.pose = pose(f);
-        }
+    if let Some(f) = &frame
+        && let Feature::Instance(i) = &mut features[0].1
+    {
+        i.pose = pose(f);
     }
     (features, dnp, warnings)
 }

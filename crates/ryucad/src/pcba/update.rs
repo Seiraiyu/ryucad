@@ -36,10 +36,10 @@ fn held(project: &Project, target: &str) -> Result<Held> {
     let mut board = None;
     for (pid, p) in &project.parts {
         for fid in p.order() {
-            if let Some(Ok(Feature::BoardBlank(b))) = p.features.get(fid) {
-                if b.file.path == target {
-                    board = Some((pid.clone(), fid.clone()));
-                }
+            if let Some(Ok(Feature::BoardBlank(b))) = p.features.get(fid)
+                && b.file.path == target
+            {
+                board = Some((pid.clone(), fid.clone()));
             }
         }
     }
@@ -104,11 +104,11 @@ fn existing_models(project: &Project, asm: &Id, target: &str) -> BTreeMap<String
             continue;
         };
         for f in part.features.values().flatten() {
-            if let Feature::Import(im) = f {
-                if let Some(file) = project.imports.get(&im.file.path) {
-                    out.entry(file.blake3.clone())
-                        .or_insert_with(|| i.part.clone());
-                }
+            if let Feature::Import(im) = f
+                && let Some(file) = project.imports.get(&im.file.path)
+            {
+                out.entry(file.blake3.clone())
+                    .or_insert_with(|| i.part.clone());
             }
         }
     }

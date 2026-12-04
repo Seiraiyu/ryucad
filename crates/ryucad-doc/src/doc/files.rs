@@ -1512,9 +1512,7 @@ impl Feature {
             | Feature::BoardBlank(_)
             | Feature::Planar(_)
             | Feature::Fill(_)
-            | Feature::Extract(_) => {
-                Some(&NEW)
-            }
+            | Feature::Extract(_) => Some(&NEW),
             // A sew founds the body it sews.
             Feature::Sew(_) => Some(&NEW),
             Feature::Thicken(t) => Some(&t.combine),
