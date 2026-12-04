@@ -229,5 +229,5 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - a cold import, 30 s;
   - one part moved, through the warm session, 2 s;
   - a 2,000-hole blank alone, 5 s.
-  Loose on cox-worker-4 (load 7 to 10, 8 cores) they took 24.81 s, 1.29 s and 0.36 s.
+  Recorded with `RYUCAD_BARS=1` on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, load 1.5 falling): 0.59 s, 0.24 s and 0.05 s. Loose on cox-worker-4 (load 7 to 10, 8 cores) they took 24.81 s, 1.29 s and 0.36 s. That cold time is after heights measure each turn once; before that they measured every placement, and it took 40.9 s.
 - **Fuzzing.** The `pcba` target (`cd fuzz && cargo +nightly fuzz run pcba`, in the nightly's list; ASan builds go through `fuzz.yml`) imports, as a dry run, `two_parts()` mutated by its bytes: coordinates far, zero and negative, open contours, missing and scaled models, thousands of holes. Never `internal`, never a panic. `tests/pcba_props.rs` runs the same check on seeded bytes.
