@@ -564,8 +564,9 @@ fn four_layers(golden: &mut Golden, at: &Path) {
 
 /// The buck on four layers (ryueda 7.G), as agent round 7.G laid it out
 /// (`support/buck_board.rs`): its pads, pours as filled, rules as
-/// resolved, renders (top, bottom, the `in1` plane), DRC (clean), copper
-/// and every exported file, alike on one thread and eight.
+/// resolved, renders (top, bottom, the `in1` plane), its scene (whole and
+/// two copper layers) and the scene's token, DRC (clean), copper and every exported file, alike
+/// on one thread and eight.
 fn buck_board(golden: &mut Golden, at: &Path) {
     type Got = (
         Value,
@@ -576,6 +577,9 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         Value,
         Value,
         BTreeMap<String, String>,
+        Value,
+        Value,
+        Value,
     );
     let id = buck_board::BOARD;
     let mut first: Option<Got> = None;
@@ -625,6 +629,24 @@ fn buck_board(golden: &mut Golden, at: &Path) {
                 blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned(),
             );
         }
+        let mut scene = strip(ryueda(&board, threads, &["board", "scene", id]));
+        // The token is its own key (the owner's choice (a)), so the
+        // scene's hash didn't move with it.
+        let token = scene.as_object_mut().unwrap().remove("token").unwrap();
+        let mut scene_copper = strip(ryueda(
+            &board,
+            threads,
+            &[
+                "board",
+                "scene",
+                id,
+                "--layer",
+                "copper.top",
+                "--layer",
+                "copper.in1",
+            ],
+        ));
+        scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
         ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
@@ -663,13 +685,17 @@ fn buck_board(golden: &mut Golden, at: &Path) {
             layout,
             serde_json::json!(islands),
             exported,
+            scene,
+            scene_copper,
+            token,
         );
         match &first {
             None => first = Some(got),
             Some(one) => assert_eq!(&got, one, "one thread and eight"),
         }
     }
-    let (show, pours, rules, renders, drc, layout, islands, exported) = first.unwrap();
+    let (show, pours, rules, renders, drc, layout, islands, exported, scene, scene_copper, token) =
+        first.unwrap();
     golden.json("board.buck.show", &show);
     golden.json("board.buck.pours", &pours);
     golden.json("board.buck.rules", &rules);
@@ -682,6 +708,9 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     for (name, hash) in exported {
         golden.got.insert(format!("board.buck.export.{name}"), hash);
     }
+    golden.json("board.buck.scene", &scene);
+    golden.json("board.buck.scene.copper", &scene_copper);
+    golden.json("board.buck.scene.token", &token);
 }
 
 /// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it

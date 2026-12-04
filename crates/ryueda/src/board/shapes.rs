@@ -188,6 +188,9 @@ pub struct BoardShapes {
     /// The board's name, for messages (#1169); empty in shapes made by
     /// hand.
     pub name: String,
+    /// The board's id, as references start (`<id>:outline`); empty in
+    /// shapes made by hand.
+    pub id: String,
 }
 
 impl BoardShapes {
@@ -984,9 +987,9 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     Ok(out)
 }
 
-/// The board's shapes from its pieces, in their order, then its pours
-/// filled over them (`prev_pours`, the last fills, for Task 17's reuse)
-/// and its outline.
+/// The board's shapes from its pieces, in their order, its pours filled
+/// around them (`prev_pours`, the last fills, for Task 17's reuse) and put
+/// first on their layers, and its outline.
 pub fn assemble(
     p: &Project,
     b: &BoardFiles,
@@ -998,6 +1001,7 @@ pub fn assemble(
     let mut out = BoardShapes {
         copper_layers: n,
         name: file.name.clone(),
+        id: board.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();
@@ -1034,14 +1038,24 @@ pub fn assemble(
         let stage = crate::profile::stage("assemble.pours");
         out.pours = super::pour::fill_all(&pours, &out, &rules, &preset, prev_pours);
         drop(stage);
+        // Each copper layer's pours go under what is on it, so the pads
+        // and vias they connect show over them (#1174). Gerbers merge by
+        // polarity, so the order changes no file's coverage.
+        let names = super::stackup::names(n);
+        let mut under: BTreeMap<&str, Vec<(String, Shape)>> = BTreeMap::new();
         for f in &out.pours {
-            let name = &super::stackup::names(n)[f.layer];
+            let name = names[f.layer].as_str();
             for r in &f.regions {
-                out.layers
-                    .entry(name.clone())
+                under
+                    .entry(name)
                     .or_default()
                     .push((format!("{board}:pour/{}", f.id), r.clone()));
             }
+        }
+        for (name, mut pours) in under {
+            let rest = out.layers.entry(name.to_owned()).or_default();
+            pours.append(rest);
+            *rest = pours;
         }
     }
     let (region, edges) = outline(file);
@@ -1145,6 +1159,108 @@ pub(crate) mod tests {
         let mut p = p;
         p.boards = boards;
         (dir, p, crate::id::Id::parse("b", "board").unwrap())
+    }
+
+    /// A 10 by 10 mm two-layer board of the netlist fixture's design with
+    /// nothing placed: one via at its centre on the design's first net, and a
+    /// whole pour of that net on top (#1174). The directory holds the project.
+    pub(crate) fn via_in_pour() -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
+        via_in_pour_at(5_000_000)
+    }
+
+    /// [`via_in_pour`] with its via a millimetre right of the centre.
+    pub(crate) fn via_in_pour_moved() -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
+        via_in_pour_at(6_000_000)
+    }
+
+    /// [`via_in_pour`] with its via at `x`, `y` the board's centre.
+    fn via_in_pour_at(
+        x: i64,
+    ) -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
+        let (dir, mut p) = crate::netlist::tests::project(&[]);
+        let files = via_in_pour_files(&p, x);
+        let (boards, _) = super::super::load::load(&files).unwrap();
+        p.boards = boards;
+        let b = p.boards[&crate::id::Id::parse(BOARD, "board").unwrap()].clone();
+        (dir, p, b)
+    }
+
+    /// The board [`via_in_pour`]'s files hold.
+    pub(crate) const BOARD: &str = "b";
+
+    /// [`via_in_pour`]'s board files, relative to the project, its via at
+    /// `x`.
+    fn via_in_pour_files(p: &Project, x: i64) -> BTreeMap<String, Vec<u8>> {
+        let design = crate::netlist::one_design(p, None).unwrap();
+        let net = a_net(p);
+        let board = super::super::file::Board {
+            name: "B".into(),
+            design,
+            preset: "jlc-2l".into(),
+            outline: super::super::file::Contour::rect(10_000_000, 10_000_000),
+            cutouts: vec![],
+            stackup: None,
+        };
+        let via = super::super::file::Via {
+            net: net.clone(),
+            at: [x, 5_000_000],
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            from: None,
+            to: None,
+            locked: false,
+        };
+        let pour = super::super::pour::Pour::whole(&net, super::super::file::CopperLayer::Top);
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        files.insert(
+            "boards/b/board.json".into(),
+            crate::doc::to_string(&board, super::super::BOARD_KIND, 1).into_bytes(),
+        );
+        files.insert(
+            "boards/b/vias/v1.json".into(),
+            crate::doc::to_string(&via, super::super::file::VIA_KIND, 1).into_bytes(),
+        );
+        files.insert(
+            "boards/b/pours/p1.json".into(),
+            crate::doc::to_string(&pour, super::super::file::POUR_KIND, 1).into_bytes(),
+        );
+        files
+    }
+
+    /// [`via_in_pour`]'s board written into its project, and a session
+    /// open on it; the project is the temporary directory's `board`.
+    pub(crate) fn session_with_via_in_pour() -> (tempfile::TempDir, crate::session::Session) {
+        let (dir, p) = crate::netlist::tests::project(&[]);
+        let root = dir.path().join("board");
+        for (rel, bytes) in via_in_pour_files(&p, 5_000_000) {
+            let path = root.join(&rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let s = crate::session::Session::open(&root).unwrap();
+        (dir, s)
+    }
+
+    /// [`session_with_via_in_pour`]'s via moved `dx` right on disk.
+    pub(crate) fn move_via(dir: &std::path::Path, dx: i64) {
+        let path = dir.join("board/boards/b/vias/v1.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let x = v["at"][0].as_i64().unwrap();
+        v["at"][0] = serde_json::json!(x + dx);
+        std::fs::write(&path, crate::canonical::to_string(&v)).unwrap();
     }
 
     /// The first net any pad of the fixture's occurrences carries.

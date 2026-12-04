@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{agent, breakout, breakout_in_git, daemon, gpu, one_at_a_time};
+use common::{agent, breakout, breakout_in_git, buck_board, daemon, gpu, one_at_a_time};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -118,6 +118,103 @@ fn the_canvas_looks_as_it_did_in_both_themes() {
         let img = h.render().unwrap();
         looks_as_it_did(&img, name);
     }
+}
+
+/// The buck's board in the Board tile: seen from the top, every layer,
+/// flashes off, fitted.
+fn board_loaded(root: &Path, dark: bool) -> Harness<'static, App> {
+    let root = root.to_owned();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(W, H))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()));
+    h.ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+    let end = Instant::now() + Duration::from_secs(60);
+    while !h
+        .state()
+        .opened()
+        .is_some_and(|w| w.idle() && w.nav.boards_of("supply").next().is_some())
+    {
+        assert!(Instant::now() < end, "the navigator never listed the board");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.step();
+    h.get_by_label("Board: buck").click();
+    while !h.state().opened().is_some_and(|w| {
+        w.idle()
+            && w.board
+                .as_ref()
+                .is_some_and(|b| b.scene.is_some() && b.camera.is_some())
+    }) {
+        assert!(Instant::now() < end, "the board never drew");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let w = h.state_mut().opened_mut().unwrap();
+    w.flash_on = false;
+    w.flash.clear();
+    let b = w.board.as_mut().unwrap();
+    b.side = ryueda_app::core::board::Side::Top;
+    b.layers.choose(ryueda_app::core::board::Preset::All);
+    // Fitted afresh at the next frame.
+    b.camera = None;
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+#[test]
+fn board_looks_as_it_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-board-light");
+    let mut h = board_loaded(&root, false);
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "board-light");
+}
+
+#[test]
+fn board_looks_as_it_did_dark() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-board-dark");
+    let mut h = board_loaded(&root, true);
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "board-dark");
+}
+
+/// The Board tile's controls are named too (plan 14.A).
+#[test]
+fn every_board_control_is_named() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("names-board");
+    let h = board_loaded(&root, false);
+    for label in ["Board", "Top", "Bottom", "All", "Copper", "Side", "Layers"] {
+        assert!(
+            h.query_all_by_label(label).next().is_some(),
+            "nothing named {label}"
+        );
+    }
+    let unnamed = h
+        .query_all_by(|n| {
+            n.role() == egui::accesskit::Role::Button
+                && n.label().is_none_or(|l| l.trim().is_empty())
+        })
+        .count();
+    assert_eq!(unnamed, 0, "unnamed buttons");
 }
 
 #[test]

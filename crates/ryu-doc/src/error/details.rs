@@ -640,6 +640,10 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
     ],
     BoardContourInvalid => [],
+    BoardReferenceNotFound => [
+        key("board", Str, "The board's ID."),
+        key("reference", Str, "The reference, which nothing on the board answers to."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
@@ -1469,6 +1473,7 @@ mod tests {
             Code::BomCycle,
             Code::BoardStackupInvalid,
             Code::BoardLayerNotFound,
+            Code::BoardReferenceNotFound,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,

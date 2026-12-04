@@ -5,6 +5,8 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/breakout_board.rs"]
+mod breakout_board;
 #[path = "support/draw.rs"]
 mod draw;
 
@@ -18,6 +20,11 @@ use std::path::{Path, PathBuf};
 
 /// The breakout entered by its script and laid out, in `dir`.
 fn breakout(dir: &Path) -> PathBuf {
+    breakout_then(dir, Vec::new())
+}
+
+/// [`breakout`], then `more`'s commands.
+fn breakout_then(dir: &Path, more: Vec<Vec<String>>) -> PathBuf {
     let board = dir.join("board");
     std::fs::create_dir_all(&board).unwrap();
     let run = |args: &[&str]| {
@@ -46,6 +53,9 @@ fn breakout(dir: &Path) -> PathBuf {
         run(&args.iter().map(String::as_str).collect::<Vec<_>>());
     }
     run(&["layout"]);
+    for args in more {
+        run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
     board
 }
 
@@ -280,6 +290,79 @@ fn a_window_says_where_it_looks() {
             .code,
         Code::NotFound
     );
+}
+
+/// A window showing a board (design 1035): `view.set` with `board` keeps
+/// the sheet, names the board by ID, and sheet params leave the board.
+#[test]
+fn a_window_says_which_board_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Here::open(&breakout_then(dir.path(), breakout_board::script()));
+    let dana = h.human("Dana");
+    let v = h
+        .ask(Some(&dana), "view.set", json!({"block": "breakout"}))
+        .unwrap();
+    let sheet = v["view"]["sheet"].clone();
+    let cam = json!({"centre_nm": [10_000_000, 7_000_000], "zoom_nm_per_pt": 20_000});
+    // By name: the view names it by ID.
+    let v = h
+        .ask(
+            Some(&dana),
+            "view.set",
+            json!({"board": {"id": "breakout", "side": "bottom", "camera": cam}}),
+        )
+        .unwrap();
+    assert_eq!(
+        v["view"]["board"],
+        json!({"id": breakout_board::BOARD, "side": "bottom", "camera": cam})
+    );
+    assert_eq!(
+        (&v["view"]["block"], &v["view"]["sheet"]),
+        (&json!("breakout"), &sheet)
+    );
+    let got = h.ask(None, "view.get", json!({})).unwrap();
+    assert_eq!(got["view"]["board"]["id"], breakout_board::BOARD);
+    for (params, code) in [
+        (json!({"board": {"id": "nope"}}), Code::BoardNotFound),
+        (
+            json!({"board": {"id": "breakout", "side": "left"}}),
+            Code::InvalidParam,
+        ),
+        (
+            json!({"board": {"id": "breakout", "camera": {"centre_nm": [0, 0], "zoom_nm_per_pt": 0}}}),
+            Code::InvalidParam,
+        ),
+        (
+            json!({"board": {"id": "breakout"}, "block": "breakout"}),
+            Code::InvalidParam,
+        ),
+    ] {
+        let e = h.ask(Some(&dana), "view.set", params.clone()).unwrap_err();
+        assert_eq!(e.code, code, "{params}");
+    }
+    // A refusal leaves the board as it was.
+    let got = h.ask(None, "view.get", json!({})).unwrap();
+    assert_eq!(got["view"]["board"]["side"], "bottom");
+    // Sheet params: the board is left.
+    let v = h
+        .ask(Some(&dana), "view.set", json!({"block": "breakout"}))
+        .unwrap();
+    assert!(v["view"]["board"].is_null(), "{v}");
+    // Shown a pad on the board, by ID: the side it is on, framed.
+    let pad = format!("{}:R1/1", breakout_board::BOARD);
+    let v = h.ask(None, "view.show", json!({"ref": pad})).unwrap();
+    assert_eq!(v["shown"], json!([dana]));
+    let got = h.ask(None, "view.get", json!({})).unwrap();
+    assert_eq!(got["view"]["board"]["side"], "top", "{got}");
+    assert_eq!(got["view"]["board"]["camera"], v["camera"]);
+    let e = h
+        .ask(
+            None,
+            "view.show",
+            json!({"ref": format!("{}:R99", breakout_board::BOARD)}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, Code::BoardReferenceNotFound);
 }
 
 #[test]

@@ -1,12 +1,16 @@
 //! Design 519's window bars, release only (ignored otherwise; strict with
 //! RYUEDA_BARS=1, ten times looser without): a 500-part sheet at 60
 //! frames a second on a hardware adapter, a pick seen by another window
-//! and the agent within 200 ms, and the app's size and start.
+//! and the agent within 200 ms, and the app's size and start. Design
+//! 1035's board bars: the scale board panned at 60 frames a second, and an
+//! agent's track drawn within 300 ms of its write.
 
 mod common;
 
-#[path = "../../ryueda/tests/support/generated.rs"]
-mod generated;
+#[path = "../../ryueda/tests/support/board_gen.rs"]
+mod board_gen;
+
+use board_gen::generated;
 
 use common::{agent, daemon, gpu};
 use eframe::egui;
@@ -37,12 +41,61 @@ fn five_hundred(name: &str) -> PathBuf {
     root
 }
 
-fn window(root: &Path, size: egui::Vec2) -> Harness<'static, App> {
+/// egui_kittest's own setup (`.wgpu()`) prefers a CPU adapter: on a
+/// machine with both, the window drew on lavapipe while the bars named
+/// the hardware adapter `ui::smoke::headless` found. This one prefers
+/// hardware (discrete first), as the app does.
+fn hardware_first() -> eframe::egui_wgpu::WgpuSetup {
+    use eframe::wgpu::DeviceType;
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup
+        .instance_descriptor
+        .backends
+        .remove(eframe::wgpu::Backends::BROWSER_WEBGPU);
+    setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _| {
+        adapters
+            .iter()
+            .min_by_key(|a| match a.get_info().device_type {
+                DeviceType::DiscreteGpu => 0,
+                DeviceType::IntegratedGpu | DeviceType::Other | DeviceType::VirtualGpu => 1,
+                DeviceType::Cpu => 2,
+            })
+            .cloned()
+            .ok_or_else(|| "no adapter".to_owned())
+    }));
+    eframe::egui_wgpu::WgpuSetup::CreateNew(setup)
+}
+
+/// A window on `root`, drawn on the adapter [`hardware_first`] picks, and
+/// that adapter.
+fn window_on(root: &Path, size: egui::Vec2) -> (Harness<'static, App>, eframe::wgpu::AdapterInfo) {
     let root = root.to_owned();
-    Harness::builder()
+    let rs = egui_kittest::wgpu::create_render_state(
+        hardware_first(),
+        eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let info = rs.adapter.get_info();
+    let h = Harness::builder()
         .with_size(size)
-        .wgpu()
-        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()))
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()));
+    (h, info)
+}
+
+fn window(root: &Path, size: egui::Vec2) -> Harness<'static, App> {
+    window_on(root, size).0
+}
+
+/// Refuses, when the bar is strict, a window drawn on a software adapter.
+fn on_hardware(info: &eframe::wgpu::AdapterInfo) {
+    if strict() {
+        assert_ne!(
+            info.device_type,
+            eframe::wgpu::DeviceType::Cpu,
+            "the bar is for hardware: {} is software",
+            info.name
+        );
+    }
 }
 
 fn loaded(h: &mut Harness<'static, App>, block: &str, within: Duration) -> Duration {
@@ -63,21 +116,13 @@ fn loaded(h: &mut Harness<'static, App>, block: &str, within: Duration) -> Durat
 #[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
 fn a_five_hundred_part_sheet_pans_at_60_frames_a_second() {
     let _one = common::one_at_a_time();
-    let Some((adapter, _, _)) = ryueda_app::ui::smoke::headless() else {
+    if !gpu() {
         assert!(!strict(), "no adapter");
         return;
-    };
-    let info = adapter.get_info();
-    if strict() {
-        assert_ne!(
-            info.device_type,
-            eframe::wgpu::DeviceType::Cpu,
-            "the bar is for hardware: {} is software",
-            info.name
-        );
     }
     let root = five_hundred("five-hundred-plain");
-    let mut h = window(&root, egui::vec2(1280.0, 800.0));
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
     h.state_mut()
         .opened_mut()
         .unwrap()
@@ -200,21 +245,13 @@ fn the_app_is_no_larger_than_ryucad_s_and_draws_within_two_seconds() {
 fn a_marked_five_hundred_part_sheet_pans_at_60_frames_a_second() {
     use ryueda_app::core::scene::{Diff, DiffColours, Ghost, Item};
     let _one = common::one_at_a_time();
-    let Some((adapter, _, _)) = ryueda_app::ui::smoke::headless() else {
+    if !gpu() {
         assert!(!strict(), "no adapter");
         return;
-    };
-    let info = adapter.get_info();
-    if strict() {
-        assert_ne!(
-            info.device_type,
-            eframe::wgpu::DeviceType::Cpu,
-            "the bar is for hardware: {} is software",
-            info.name
-        );
     }
     let root = five_hundred("five-hundred-marked");
-    let mut h = window(&root, egui::vec2(1280.0, 800.0));
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
     h.state_mut()
         .opened_mut()
         .unwrap()
@@ -348,4 +385,193 @@ fn the_conflict_panel_draws_within_2_s_and_a_resolve_within_1_s() {
     );
     assert!(drawn <= bar(Duration::from_secs(2)), "{drawn:?}");
     assert!(resolved <= bar(Duration::from_secs(1)), "{resolved:?}");
+}
+
+/// `board_gen`'s `Spec::scale()` board (5,000 parts, 4 layers, planes),
+/// in a folder of the caller's own: the design `d` and its board `main`.
+fn scale_board(name: &str) -> PathBuf {
+    let root = common::shared().join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    board_gen::write(&root, &board_gen::Spec::scale());
+    board_gen::age(&root);
+    std::fs::canonicalize(root).unwrap()
+}
+
+/// The board the window holds, when it holds one.
+fn board_of<'a>(h: &'a Harness<'static, App>) -> Option<&'a ryueda_app::core::board::Board> {
+    h.state().opened()?.board.as_ref()?.scene.as_ref()
+}
+
+/// The scale board opened in the Board tile (side top, preset All) and
+/// drawn: the tile's rect.
+fn scale_opened(h: &mut Harness<'static, App>) -> egui::Rect {
+    let start = Instant::now();
+    while !h.state().opened().is_some_and(|w| w.idle()) {
+        assert!(start.elapsed() < Duration::from_secs(300), "never idle");
+        h.step();
+    }
+    h.state_mut().opened_mut().unwrap().show_board("main");
+    while !h
+        .state()
+        .opened()
+        .and_then(|w| w.board.as_ref())
+        .is_some_and(|b| b.scene.is_some() && b.cut.is_some() && b.camera.is_some())
+    {
+        assert!(start.elapsed() < Duration::from_secs(300), "no board");
+        h.step();
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    {
+        let b = h.state().opened().unwrap().board.as_ref().unwrap();
+        assert_eq!(b.side, ryueda_app::core::board::Side::Top);
+        assert_eq!(b.layers.preset, ryueda_app::core::board::Preset::All);
+    }
+    h.query_all_by(|n| {
+        n.role() == egui::accesskit::Role::Image && n.label().as_deref() == Some("Board")
+    })
+    .next()
+    .expect("the Board tile")
+    .rect()
+}
+
+/// Design 1035's bar: the scale board (5,000 parts, 20,000 track
+/// segments, 4 layers and their planes) in the Board tile, side top,
+/// preset All, panned and zoomed at 60 frames a second on a hardware
+/// adapter.
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn the_scale_board_pans_at_sixty_frames() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let root = scale_board("scale-board-pan");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    let rect = scale_opened(&mut h);
+    let (owners, vertices) = {
+        let b = h.state().opened().unwrap().board.as_ref().unwrap();
+        let cut = b.cut.as_ref().unwrap();
+        (
+            b.scene.as_ref().unwrap().owners.len(),
+            cut.layers.values().map(|f| f.len()).sum::<usize>(),
+        )
+    };
+    let mut times = Vec::new();
+    for f in 0..240 {
+        let t = f as f32 / 240.0;
+        let at = rect.center() + egui::vec2((t * 6.0).sin() * 200.0, (t * 4.0).cos() * 120.0);
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, if f % 60 < 30 { 20.0 } else { -20.0 }),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        let begin = Instant::now();
+        h.step();
+        let _ = h.render();
+        times.push(begin.elapsed().as_secs_f64() * 1e3);
+    }
+    let mut steady = times[10..].to_vec();
+    steady.sort_by(f64::total_cmp);
+    let median = steady[steady.len() / 2];
+    let worst = steady[steady.len() - 1];
+    println!(
+        "{} ({:?}): the scale board, {owners} owners, {vertices} fan vertices, median {median:.1} ms ({:.0} fps), worst {worst:.1} ms (load {})",
+        info.name,
+        info.backend,
+        1000.0 / median,
+        load().trim()
+    );
+    if strict() {
+        assert!(
+            1000.0 / median >= 60.0,
+            "{:.0} frames a second",
+            1000.0 / median
+        );
+    }
+}
+
+/// Design 1035's bar: on the scale board in the Board tile, an agent's
+/// top track drawn within 300 ms of its write's answer: the frame whose
+/// board revision is the write's.
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn an_agents_board_track_write_is_drawn_within_300ms() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let spec = board_gen::Spec::scale();
+    let root = scale_board("scale-board-write");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    scale_opened(&mut h);
+    let start = Instant::now();
+    while !(h.state().opened().is_some_and(|w| w.idle())
+        && board_of(&h).is_some_and(|b| b.token.is_some()))
+    {
+        assert!(start.elapsed() < Duration::from_secs(60), "no token");
+        h.step();
+    }
+    let before = board_of(&h).unwrap().revision.clone();
+    let pads = agent(&root, "board.show", json!({"board": "main", "pads": true}))["pads"].clone();
+    let p1 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1).as_str() && x["number"] == "2")
+        .cloned()
+        .unwrap();
+    let net = p1["net"].as_str().unwrap().to_owned();
+    let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}mm", v as f64 / 1e6);
+    agent(
+        &root,
+        "board.track.add",
+        json!({
+            "board": "main",
+            "net": net,
+            "layer": "top",
+            "width": "0.25mm",
+            "path": [[mm(x), mm(y + 100_000)], [mm(x + 300_000), mm(y + 100_000)]],
+        }),
+    );
+    let t = Instant::now();
+    let mut frames = 0;
+    while board_of(&h).is_none_or(|b| b.revision == before) {
+        assert!(
+            t.elapsed() < bar(Duration::from_millis(300)) * 10,
+            "never redrawn"
+        );
+        h.step();
+        let _ = h.render();
+        frames += 1;
+    }
+    let drawn = t.elapsed();
+    let asked = h
+        .state()
+        .opened()
+        .unwrap()
+        .board
+        .as_ref()
+        .unwrap()
+        .asked
+        .clone()
+        .unwrap();
+    println!(
+        "{} ({:?}): the scale board, an agent's track drawn {drawn:?} after its write's answer, {frames} frames, asked since: {} (load {})",
+        info.name,
+        info.backend,
+        asked["since"].is_string(),
+        load().trim()
+    );
+    assert!(drawn <= bar(Duration::from_millis(300)), "{drawn:?}");
 }

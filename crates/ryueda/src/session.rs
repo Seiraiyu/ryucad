@@ -81,6 +81,14 @@ pub struct Session {
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
+    /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
+    /// 14.A): those its last scene drew, most recently used first.
+    flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
+    /// Each of the last [`BOARDS`] boards' scene tokens (ryueda 14.A, the
+    /// owner's choice (a)): the owners' hashes of the last few scenes
+    /// answered, so a window's `since` gets only what moved. At any
+    /// revision: a token names its content, not where it came from.
+    scene_tokens: Vec<(crate::id::Id, crate::board::scene::Tokens)>,
 }
 
 /// Whether the manifest names a library read from a folder, which the
@@ -288,6 +296,8 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            flattened: Vec::new(),
+            scene_tokens: Vec::new(),
             befores: Vec::new(),
             dry: None,
             brief: false,
@@ -385,6 +395,48 @@ impl Session {
                 Ok(std::sync::Arc::new(crate::board::shapes::build(p, b)?))
             }
         }
+    }
+
+    /// The board's scene owners from the working files, flattening only
+    /// shapes the last scene of this board didn't draw; what is kept
+    /// after is only what this scene drew.
+    pub fn board_scene_owners(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> Result<Vec<crate::board::scene::Owner>> {
+        let shapes = self.board_shapes(board)?;
+        let mut from = match self.flattened.iter().position(|(b, _)| b == board) {
+            Some(i) => self.flattened.remove(i).1,
+            None => Default::default(),
+        };
+        let mut used = crate::board::scene::Flattened::default();
+        let owners = crate::board::scene::owners_with(&shapes, &mut from, &mut used);
+        self.flattened.insert(0, (board.clone(), used));
+        self.flattened.truncate(BOARDS);
+        Ok(owners)
+    }
+
+    /// `board`'s scene tokens, made the most recently used.
+    pub fn board_scene_tokens(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> &mut crate::board::scene::Tokens {
+        let t = match self.scene_tokens.iter().position(|(b, _)| b == board) {
+            Some(i) => self.scene_tokens.remove(i).1,
+            None => Default::default(),
+        };
+        self.scene_tokens.insert(0, (board.clone(), t));
+        self.scene_tokens.truncate(BOARDS);
+        &mut self.scene_tokens[0].1
+    }
+
+    /// How many shapes the session keeps flattened for `board`.
+    #[cfg(test)]
+    pub(crate) fn flattened_len(&self, board: &crate::id::Id) -> usize {
+        self.flattened
+            .iter()
+            .find(|(b, _)| b == board)
+            .map_or(0, |(_, f)| f.shapes())
     }
 
     /// [`Session::at`], with the key it is kept by.
@@ -829,6 +881,28 @@ mod tests {
             "flattened again once the project is read again"
         );
         assert_eq!(a.occurrences.len(), c.occurrences.len());
+    }
+
+    #[test]
+    fn a_boards_flattened_shapes_are_kept_and_pruned() {
+        use crate::board::shapes::tests as fx;
+        let (dir, mut s) = fx::session_with_via_in_pour();
+        let b = crate::id::Id::parse(fx::BOARD, "board").unwrap();
+        let a = s.board_scene_owners(&b).unwrap();
+        let kept = s.flattened_len(&b);
+        assert!(kept > 0);
+        let again = s.board_scene_owners(&b).unwrap();
+        assert_eq!(a, again);
+        assert_eq!(s.flattened_len(&b), kept, "nothing new flattened");
+        fx::move_via(dir.path(), 1_000_000);
+        // As the daemon does before every request.
+        s.refresh_changes().unwrap();
+        let moved = s.board_scene_owners(&b).unwrap();
+        assert_ne!(a, moved);
+        assert!(
+            s.flattened_len(&b) <= kept + 2,
+            "the old via's shape was pruned"
+        );
     }
 
     #[test]

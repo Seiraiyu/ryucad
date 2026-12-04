@@ -931,6 +931,7 @@ fn every_protocol_method_has_a_command() {
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
+        ("board.scene", &["board", "scene"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
         ("board.text.add", &["board", "text", "add"]),
@@ -6771,6 +6772,213 @@ fn the_buck_is_ready_for_its_board() {
     p.ok(&["board", "delete", "b"]);
 }
 
+/// `view.show` of a board reference moves a person's window to the board
+/// (design 1035): the side the pad is on, a camera framing it, the pad
+/// selected. A sheet shown afterwards stops showing the board.
+#[test]
+fn an_agent_shows_a_person_a_pad_on_the_board() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    // A second participant, looking at a sheet.
+    let (code, v) = run(&["--as", "person", "view", "set", "--design", "supply"]);
+    assert_eq!(code, 0, "{v}");
+    let person = v["result"]["participant"].as_str().unwrap().to_owned();
+    let view = || run(&["view", "--of", &person]).1["result"]["view"].clone();
+    assert!(view()["board"].is_null());
+    // By the board's name; the view and selection name it by ID.
+    let (code, shown) = run(&["view", "show", "buck:U1/1", "--for", &person]);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown["result"]["shown"], json!([person]));
+    let v = view();
+    assert_eq!(v["board"]["id"], buck_board::BOARD, "{v}");
+    assert_eq!(v["board"]["side"], "top");
+    assert!(v["board"]["camera"]["zoom_nm_per_pt"].as_i64().unwrap() > 0);
+    // The sheet stays, for when the board is left.
+    assert_eq!(v["design"], "supply", "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(
+        sel["result"]["selection"],
+        json!([format!("{}:U1/1", buck_board::BOARD)])
+    );
+    // A part: its own box, or its pads'.
+    let (code, part) = run(&[
+        "view",
+        "show",
+        &format!("{}:U1", buck_board::BOARD),
+        "--for",
+        &person,
+    ]);
+    assert_eq!(code, 0, "{part}");
+    let pad = &shown["result"]["box"];
+    let whole = &part["result"]["box"];
+    assert!(whole[0][0].as_i64() <= pad[0][0].as_i64(), "{whole} {pad}");
+    assert!(whole[1][0].as_i64() >= pad[1][0].as_i64(), "{whole} {pad}");
+    let (code, gone) = run(&[
+        "view",
+        "show",
+        &format!("{}:Q99", buck_board::BOARD),
+        "--for",
+        &person,
+    ]);
+    assert_eq!(code, 1, "{gone}");
+    assert_eq!(gone["error"]["code"], "board_reference_not_found");
+    assert_eq!(gone["error"]["details"]["board"], buck_board::BOARD);
+    // A prefix that is no board is a sheet reference.
+    assert_eq!(
+        run(&["view", "show", "nope:U1"]).1["error"]["code"],
+        "ref_unresolved"
+    );
+    // A person's pick on the board: selected by the board's ID, kept
+    // over a write that leaves it drawn; a reference the board doesn't
+    // draw is refused.
+    let (code, v) = run(&["--as", "person", "select", "buck:U1/1"]);
+    assert_eq!(code, 0, "{v}");
+    let pad = format!("{}:U1/1", buck_board::BOARD);
+    assert_eq!(v["result"]["selection"], json!([pad]), "{v}");
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.7"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(sel["result"]["selection"], json!([pad]), "{sel}");
+    let (code, v) = run(&[
+        "--as",
+        "person",
+        "select",
+        &format!("{}:Q99", buck_board::BOARD),
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
+    // A net picked on the board (Alt): `<board>:net:<name>`, selectable
+    // while something on the board claims the net, kept over a write,
+    // and shown by every owner on it.
+    let (code, v) = run(&["--as", "person", "select", "buck:net:rail:gnd"]);
+    assert_eq!(code, 0, "{v}");
+    let gnd = format!("{}:net:rail:gnd", buck_board::BOARD);
+    assert_eq!(v["result"]["selection"], json!([gnd]), "{v}");
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.8"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(sel["result"]["selection"], json!([gnd]), "{sel}");
+    let (code, net) = run(&["view", "show", &gnd, "--for", &person]);
+    assert_eq!(code, 0, "{net}");
+    let (b, u1) = (&net["result"]["box"], &shown["result"]["box"]);
+    assert!(
+        b[0][0].as_i64() <= u1[0][0].as_i64() && b[1][0].as_i64() >= u1[1][0].as_i64(),
+        "gnd's pours cover U1/1: {b} {u1}"
+    );
+    let (code, v) = run(&["--as", "person", "select", "buck:net:nope"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
+    // A sheet shown afterwards clears the board.
+    let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
+    assert_eq!(code, 0, "{v}");
+    assert!(view()["board"].is_null());
+}
+
+/// The buck's board as ryueda-app draws it, alike in process and through
+/// the daemon: its four copper layers, and owners sent without polygons
+/// once their hashes are held.
+#[test]
+fn the_buck_boards_scene_both_ways() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let sc = p.ok(&["board", "scene", "buck"]);
+    assert_eq!(sc["name"], "buck", "{sc}");
+    assert_eq!(sc["copper"].as_array().unwrap().len(), 4, "{sc}");
+    let owners = sc["owners"].as_array().unwrap();
+    assert!(!owners.is_empty());
+    assert!(owners.iter().all(|o| o.get("layers").is_some()));
+    let mut args = vec!["board".to_string(), "scene".into(), "buck".into()];
+    for o in owners {
+        args.push("--have".into());
+        args.push(o["hash"].as_str().unwrap().to_owned());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let lean = p.ok(&args);
+    let lean_owners = lean["owners"].as_array().unwrap();
+    assert_eq!(lean_owners.len(), owners.len());
+    assert!(
+        lean_owners.iter().all(|o| o.get("layers").is_none()),
+        "{lean}"
+    );
+    let top = p.ok(&["board", "scene", "buck", "--layer", "copper.top"]);
+    assert!(
+        top["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["name"] == "copper.top"),
+        "{top}"
+    );
+    // Binary planes, both ways: the same bytes, read back to the JSON
+    // answer's polygons.
+    let bin = p.ok(&[
+        "board",
+        "scene",
+        "buck",
+        "--planes",
+        "binary",
+        "--out",
+        "planes.bin",
+    ]);
+    assert_eq!(
+        bin["binary"]["encoding"],
+        ryueda::board::scene::PLANES,
+        "{bin}"
+    );
+    assert_eq!(bin["token"], sc["token"]);
+    let bytes = fs::read(p.daemon.join("board/planes.bin")).unwrap();
+    assert_eq!(bytes, fs::read(p.direct.join("board/planes.bin")).unwrap());
+    let names: Vec<Vec<String>> = bin["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| serde_json::from_value(o["layers"].clone()).unwrap())
+        .collect();
+    let got = ryueda::board::scene::decode_planes(&bytes, &names).expect("every byte read");
+    let want: Vec<ryueda::board::scene::OwnerPlanes> = owners
+        .iter()
+        .map(|o| {
+            o["layers"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(l, ps)| (l.clone(), serde_json::from_value(ps.clone()).unwrap()))
+                .collect()
+        })
+        .collect();
+    assert_eq!(got, want);
+    p.fails(
+        &["board", "scene", "buck", "--planes", "binary"],
+        "usage",
+        2,
+    );
+    // Since the first answer's token, through the warm daemon: nothing
+    // moved, nothing sent; with --have too, refused.
+    let token = sc["token"].as_str().unwrap();
+    let (code, delta) = p.run_in(
+        &p.daemon,
+        "board",
+        &["board", "scene", "buck", "--since", token],
+    );
+    assert_eq!(code, 0, "{delta}");
+    let delta = &delta["result"];
+    assert_eq!(delta["since"], token, "{delta}");
+    assert_eq!(delta["owners"], json!([]), "{delta}");
+    assert_eq!(delta["removed"], json!([]), "{delta}");
+    let have = owners[0]["hash"].as_str().unwrap();
+    p.fails(
+        &["board", "scene", "buck", "--since", token, "--have", have],
+        "invalid_param",
+        1,
+    );
+}
 /// The buck's board as agent round 7.G laid it out
 /// (`support/buck_board.rs`), replayed both ways: four layers on
 /// `jlc-4l`, a GND plane on `in1`, pours of +5V, PH and +3V3 on an outer
@@ -8823,6 +9031,47 @@ fn pours_from_the_cli() {
     );
     assert!(!gnd["regions"].as_array().unwrap().is_empty());
     assert_eq!(gnd["rules"]["clearance_nm"]["source"], "preset:jlc-2l");
+    assert_eq!(gnd["priority"], 0, "{gnd}");
+    assert!(
+        s.get("tracks").is_none() && s.get("vias").is_none(),
+        "asked only"
+    );
+    // Tracks and vias, asked (the Properties of ryueda-app's board owners).
+    let s = p.ok(&["board", "show", id, "--tracks", "--vias"]);
+    let track = s["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "gnd_bus")
+        .unwrap();
+    assert_eq!(track["reference"], format!("{id}:track/gnd_bus"), "{track}");
+    assert_eq!(
+        (&track["net"], &track["layer"]),
+        (&json!("rail:gnd"), &json!("copper.bottom")),
+        "{track}"
+    );
+    assert!(track["width_nm"].as_i64().unwrap() > 0, "{track}");
+    let via = s["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "g_u2")
+        .unwrap();
+    assert_eq!(via["reference"], format!("{id}:via/g_u2"), "{via}");
+    assert_eq!(
+        (&via["net"], &via["from"], &via["to"]),
+        (
+            &json!("rail:gnd"),
+            &json!("copper.top"),
+            &json!("copper.bottom")
+        ),
+        "{via}"
+    );
+    assert!(
+        via["drill_nm"].as_i64().unwrap() > 0
+            && via["diameter_nm"].as_i64().unwrap() > via["drill_nm"].as_i64().unwrap(),
+        "{via}"
+    );
     let e = p.ok(&[
         "board",
         "pour",

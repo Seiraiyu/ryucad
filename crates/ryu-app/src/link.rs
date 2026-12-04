@@ -167,6 +167,34 @@ where
         })
     }
 
+    /// A link to no daemon, as `participant`, for a window's headless
+    /// tests: what it sends lands in the two receivers (the request
+    /// connection's, then the aside one's), tickets and all. No event
+    /// arrives (`try_event` is `None`; a wait hears `Lost`): answers are
+    /// the test's to hand the window.
+    #[allow(clippy::type_complexity)]
+    pub fn detached(
+        participant: &str,
+    ) -> (
+        Self,
+        Receiver<(u64, Req<A>, Ask)>,
+        Receiver<(u64, Req<A>, Ask)>,
+    ) {
+        let (jobs, todo) = mpsc::channel();
+        let (aside, aside_todo) = mpsc::channel();
+        let (_, events) = mpsc::channel();
+        let link = Link {
+            participant: participant.to_owned(),
+            session: json!({"participants": []}),
+            jobs,
+            aside,
+            events,
+            next: 1,
+            sub: Subscription::detached(),
+        };
+        (link, todo, aside_todo)
+    }
+
     /// Queues a request; its answer arrives as [`Event::Answer`] with the
     /// returned ticket.
     pub fn send(&mut self, req: Req<A>) -> u64 {
