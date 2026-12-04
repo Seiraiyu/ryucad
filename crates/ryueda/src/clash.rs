@@ -621,6 +621,7 @@ fn deleted(
         let x = match f.error.code {
             Code::NetNotFound => net_gone(p, three, full, &path, &pointer),
             Code::NotFound => library_gone(full, sides, &path, &pointer),
+            Code::BoardNetNotFound => board_net_gone(three, full, &path),
             _ => None,
         };
         if let Some(mut x) = x {
@@ -694,6 +695,72 @@ fn net_gone(p: &Project, three: &Three, full: &Files, path: &str, pointer: &str)
         ),
     );
     x["net"] = json!(format!("{b}/{n}"));
+    x["removed_by"] = json!(removed_by);
+    x["edited_by"] = json!(edited_by);
+    x["repairs"] = json!(repairs);
+    Some(x)
+}
+
+/// A board object naming a net the base's design had and one side's
+/// design lost (`board_net_not_found` new in the merge, plan 14.C):
+/// `delete_edit` with `restore` (the base's net or rail file) and
+/// `remove` (the object's file).
+fn board_net_gone(three: &Three, full: &Files, path: &str) -> Option<Value> {
+    let mut seg = path.strip_prefix("boards/")?.split('/');
+    let (b, folder, file) = (seg.next()?, seg.next()?, seg.next()?);
+    let board = Id::parse(b, "board").ok()?;
+    let obj = file.strip_suffix(".json")?;
+    let word = crate::board::diff::KINDS
+        .iter()
+        .find(|(_, f, _)| *f == folder)
+        .map(|(_, _, w)| *w)?;
+    let net = json_of(full.get(path)?)?["net"].as_str()?.to_owned();
+    let base = three.base?;
+    let design = base
+        .boards
+        .get(&board)?
+        .board
+        .item
+        .as_ref()
+        .ok()?
+        .design
+        .clone();
+    let flat = |q: &Project| {
+        crate::netlist::flatten(q, &design).ok().and_then(|n| {
+            n.nets
+                .into_iter()
+                .find(|x| crate::board::occ::local(&design, &x.id) == net)
+        })
+    };
+    let was = flat(base)?;
+    let (removed_by, edited_by) = if flat(three.ours).is_none() {
+        ("ours", "theirs")
+    } else if flat(three.theirs).is_none() {
+        ("theirs", "ours")
+    } else {
+        return None;
+    };
+    let source = match (&was.net, &was.rail) {
+        (Some((blk, n)), _) => Some(part_path(blk, Part::Net, n)),
+        (_, Some(r)) => Some(crate::topcmd::rail_path(r)),
+        _ => None,
+    };
+    let mut repairs = Vec::new();
+    if let Some(s) = source {
+        repairs.push(json!({"id": "restore", "files": [s],
+            "summary": format!("bring net {net} back from the base")}));
+    }
+    repairs.push(json!({"id": "remove", "files": [path],
+        "summary": format!("remove {word} {obj}, which names it")}));
+    let mut x = item(
+        format!("{path}#/net"),
+        "delete_edit",
+        vec![path.to_owned()],
+        json!({"board": b, "refs": [format!("{b}:{word}/{obj}")]}),
+        "both",
+        format!("{edited_by} put {word} {obj} on net {net}, which {removed_by} removed"),
+    );
+    x["net"] = json!(net);
     x["removed_by"] = json!(removed_by);
     x["edited_by"] = json!(edited_by);
     x["repairs"] = json!(repairs);
@@ -1167,6 +1234,11 @@ pub(crate) fn repair(
         }
         ("delete_edit", "follow") => place(files, x, Some(planned["node"].clone()))?,
         ("delete_edit", "disconnect") => place(files, x, None)?,
+        ("delete_edit", "remove") => {
+            for f in planned["files"].as_array().into_iter().flatten() {
+                files.remove(f.as_str().unwrap_or_default());
+            }
+        }
         ("delete_edit", "restore") => {
             for f in planned["files"].as_array().into_iter().flatten() {
                 let f = f.as_str().unwrap_or_default();

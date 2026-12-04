@@ -1211,3 +1211,69 @@ fn a_merged_board_that_doesnt_check_is_listed() {
     assert_eq!(c["files"], json!(["boards/main/board.json"]));
     assert_eq!(c["repairs"], json!([]));
 }
+
+/// Theirs deletes net SPARE; ours runs a track on it: a `delete_edit`
+/// with `restore` and `remove` (plan 14.C), not a fault blamed on ours.
+#[test]
+fn a_track_on_a_net_the_other_side_removed_restores_or_goes() {
+    for (daemon, repair) in [(false, "restore"), (true, "remove")] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let o = track("spare", "tspare", "18");
+        let board = board_branches(
+            &top,
+            &run,
+            &[vec!["net", "add", "breakout", "SPARE", "--id", "spare"]],
+            &[vec!["board", "track", "add", "main", "--ops", &o]],
+            &[vec!["net", "delete", "breakout/spare"]],
+        );
+        let list = items(&board, &run, daemon);
+        let c = list
+            .iter()
+            .find(|c| c["kind"] == "delete_edit")
+            .unwrap_or_else(|| panic!("{list:?}"));
+        assert_eq!(c["id"], "boards/main/tracks/tspare.json#/net");
+        assert_eq!(
+            (c["removed_by"].clone(), c["edited_by"].clone()),
+            (json!("theirs"), json!("ours"))
+        );
+        assert_eq!(c["concerns"]["board"], "main");
+        let ids: Vec<&str> = c["repairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["restore", "remove"]);
+        assert!(
+            !list.iter().any(|c| c["kind"] == "merge_faults"),
+            "covered: {list:?}"
+        );
+        ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "merge",
+                "resolve",
+                c["id"].as_str().unwrap(),
+                "--repair",
+                repair,
+            ],
+        );
+        match repair {
+            "restore" => assert!(board.join("blocks/breakout/nets/spare.json").exists()),
+            _ => assert!(!board.join("boards/main/tracks/tspare.json").exists()),
+        }
+        let after = items(&board, &run, daemon);
+        assert!(
+            after.iter().all(|c| c["kind"] != "delete_edit"),
+            "{after:?}"
+        );
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
