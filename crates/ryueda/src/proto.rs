@@ -1518,6 +1518,18 @@ pub enum Request {
     /// preset's assembly form) and `manifest.json`, each file's `text` in
     /// the answer. `drc_failed` while the board has a DRC error, unless
     /// `allow_errors`.
+    /// A board's mechanical description, its PCBA document (ryueda 9.B):
+    /// the document's text and the model files it names, or with `check`
+    /// (a document's absolute path) whether that file is what would be
+    /// written now.
+    #[serde(rename = "board.mcad")]
+    BoardMcad {
+        board: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vias: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+    },
     #[serde(rename = "board.export")]
     BoardExport {
         board: String,

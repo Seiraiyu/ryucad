@@ -172,6 +172,123 @@ pub fn document(
     Ok((doc, files.into_values().collect()))
 }
 
+/// `board.mcad`: the board's PCBA document and its model files, or with
+/// `check` (a document's path) whether it is what would be written now.
+pub fn run(
+    session: &mut crate::session::Session,
+    board: &str,
+    vias: bool,
+    check: Option<&str>,
+    version: &str,
+) -> Result<serde_json::Value> {
+    use crate::error::{Code, Error};
+    use serde_json::json;
+    let id = super::cmd::find(session.project(), board)?.id.clone();
+    let checked = session.board_check(&id)?;
+    let p = session.project();
+    let b = &p.boards[&id];
+    let file = super::cmd::board_of(b)?;
+    let (_, occs) = super::occ::occurrences(p, &file.design)?;
+    let (doc, files) = document(p, b, &checked.shapes, &occs, vias, version)?;
+    // A ryucad model's project folder, judged where the disk is.
+    for (occ, part) in &doc.parts {
+        for m in &part.models {
+            if let mcad::ModelRef::Ryucad { project, .. } = &m.model
+                && !p.root.join(project).is_dir()
+            {
+                return Err(Error::new(
+                    Code::ModelProjectMissing,
+                    format!(
+                        "{}'s model names {project}, which isn't a folder beside this project",
+                        part.designator
+                    ),
+                )
+                .with("occurrence", occ)
+                .with("project", project)
+                .with("reason", "missing"));
+            }
+        }
+    }
+    let text = mcad::to_text(&doc);
+    if let Some(path) = check {
+        let old = std::fs::read(path).map_err(|e| Error::io(std::path::Path::new(path), &e))?;
+        let mut was: serde_json::Value = serde_json::from_slice(&old).map_err(|e| {
+            Error::new(Code::InvalidParam, format!("{path} isn't JSON: {e}")).with("param", "check")
+        })?;
+        let mut now: serde_json::Value = serde_json::from_str(&text).expect("canonical JSON");
+        for v in [&mut was, &mut now] {
+            if let Some(src) = v.get_mut("source").and_then(|s| s.as_object_mut()) {
+                src.remove("ryueda");
+            }
+        }
+        let mut differs = Vec::new();
+        diff("", &was, &now, &mut differs);
+        if !differs.is_empty() {
+            return Err(Error::new(
+                Code::McadStale,
+                format!(
+                    "{path} isn't what board mcad writes now: {}",
+                    differs.join(", ")
+                ),
+            )
+            .with("differs", &differs));
+        }
+        return Ok(json!({"board": format!("board/{id}"), "current": true}));
+    }
+    let stem = super::file_stem(&file.name, &id, &super::other_stems(p, &id));
+    let models: Vec<serde_json::Value> = files
+        .iter()
+        .map(|m| {
+            json!({"path": m.path, "blake3": m.blake3,
+                   "source": p.root.join(&m.path).to_string_lossy()})
+        })
+        .collect();
+    Ok(json!({
+        "board": format!("board/{id}"),
+        "file_name": format!("{stem}.pcba.json"),
+        "document": text,
+        "models": models,
+        "counts": {
+            "parts": doc.parts.len(),
+            "models": files.len(),
+            "holes": doc.board.holes.len(),
+            "left_out": doc.left_out.len(),
+        },
+    }))
+}
+
+/// The JSON pointers where `a` and `b` differ, at most 16.
+fn diff(at: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut Vec<String>) {
+    use serde_json::Value;
+    if out.len() >= 16 || a == b {
+        return;
+    }
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            for k in keys {
+                let tok = k.replace('~', "~0").replace('/', "~1");
+                diff(
+                    &format!("{at}/{tok}"),
+                    x.get(k).unwrap_or(&Value::Null),
+                    y.get(k).unwrap_or(&Value::Null),
+                    out,
+                );
+            }
+        }
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            for (i, (u, v)) in x.iter().zip(y).enumerate() {
+                diff(&format!("{at}/{i}"), u, v, out);
+            }
+        }
+        _ => out.push(if at.is_empty() {
+            "/".into()
+        } else {
+            at.to_owned()
+        }),
+    }
+}
+
 /// The effective outline (`s.outline`, edge cuts included) as the
 /// document's contours: its outer contour, then its holes.
 fn outline(s: &BoardShapes) -> (mcad::Contour, Vec<mcad::Contour>) {

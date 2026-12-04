@@ -2253,6 +2253,24 @@ enum BoardCmd {
     },
     /// Parts placed, nets routed and open, findings by code.
     Status { board: String },
+    /// The board's mechanical description into --out (ryueda 9.B): its
+    /// PCBA document `<board>.pcba.json`, for `ryucad import`, and the
+    /// STEP models it names as `models/<blake3>.step`. The outline is the
+    /// effective one (parts' edge cuts included); vias' holes only with
+    /// --vias. With --check FILE nothing is written: it answers whether
+    /// FILE is what would be written now (mcad_stale names what differs).
+    Mcad {
+        board: String,
+        /// The folder to write into; required unless --check.
+        #[arg(long, required_unless_present = "check")]
+        out: Option<PathBuf>,
+        /// Vias' holes in the bare board too.
+        #[arg(long)]
+        vias: bool,
+        /// A PCBA document to compare with what would be written now.
+        #[arg(long, conflicts_with = "out")]
+        check: Option<PathBuf>,
+    },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
     /// drills, the BOM and pick and place, and manifest.json. Refused
     /// (drc_failed) while the board has a DRC error, unless
@@ -5499,6 +5517,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs: refs.clone(),
             }
         }
+        Command::Board(BoardCmd::Mcad {
+            board, vias, check, ..
+        }) => Request::BoardMcad {
+            board: board.clone(),
+            vias: *vias,
+            check: check.as_ref().map(|c| absolute(here, c)),
+        },
         Command::Board(BoardCmd::Export {
             board,
             allow_errors,
@@ -5820,6 +5845,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
     let a = a.into_json()?;
+    if let Command::Board(BoardCmd::Mcad { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        write_mcad(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
     if let Command::Board(BoardCmd::Export { out, .. }) = cmd {
         let mut result = a.result;
         write_package(&here.join(out), &mut result)?;
@@ -5881,6 +5912,48 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
 /// that fails partway leaves the earlier manifest, and the folder is
 /// taken again (5.C's review: it was refused as `invalid_param` until
 /// someone cleared it by hand).
+/// `board mcad`'s answer into `dir` (ryueda 9.B): the document as its
+/// `file_name`, each model copied from its `source` to
+/// `models/<blake3>.step`, model files an earlier run left that aren't
+/// named removed. The document's text leaves the printed answer.
+fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+    let name = result["file_name"]
+        .as_str()
+        .unwrap_or("board.pcba.json")
+        .to_owned();
+    let text = result
+        .as_object_mut()
+        .and_then(|o| o.remove("document"))
+        .and_then(|t| t.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).map_err(|e| Error::io(&models, &e))?;
+    let mut named = std::collections::BTreeSet::new();
+    for m in result["models"].as_array().into_iter().flatten() {
+        let (Some(src), Some(b3)) = (m["source"].as_str(), m["blake3"].as_str()) else {
+            continue;
+        };
+        let to = format!("{b3}.step");
+        let bytes = std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?;
+        ryueda::source::write_atomic(&models.join(&to), &bytes)?;
+        named.insert(to);
+    }
+    if let Ok(entries) = std::fs::read_dir(&models) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let stale = n.len() == 64 + 5
+                && n.ends_with(".step")
+                && n[..64].bytes().all(|b| b.is_ascii_hexdigit())
+                && !named.contains(&n);
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    ryueda::source::write_atomic(&dir.join(&name), text.as_bytes())?;
+    Ok(())
+}
+
 fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     use ryueda::board::export::MANIFEST;
     let mut earlier: Vec<String> = Vec::new();

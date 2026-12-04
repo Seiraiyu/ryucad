@@ -1998,6 +1998,13 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
+            session,
+            &board,
+            vias,
+            check.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        ),
         Request::BoardExport {
             board,
             allow_errors,
