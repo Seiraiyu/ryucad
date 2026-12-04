@@ -15,6 +15,7 @@ pub mod outline;
 pub mod pcb;
 pub mod place;
 pub mod project;
+pub mod rules;
 pub mod sch;
 pub mod sexpr;
 pub mod symbol;
