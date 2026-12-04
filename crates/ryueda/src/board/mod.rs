@@ -24,6 +24,7 @@ pub mod length;
 pub mod lengthcmd;
 pub mod live;
 pub mod load;
+pub mod mcad;
 pub mod measure;
 pub mod occ;
 pub mod opening;

@@ -5146,6 +5146,7 @@ dependencies = [
  "ryu-git",
  "ryu-ipc2581",
  "ryu-math",
+ "ryu-mcad",
  "ryu-part21",
  "ryu-review",
  "ryu-route",
