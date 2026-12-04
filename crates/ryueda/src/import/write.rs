@@ -252,6 +252,7 @@ fn plan_boards(
         out.writes.put(
             bf::board_path(&bid),
             &Board {
+                mcad: None,
                 name: b.name.clone(),
                 design: design.clone(),
                 preset: preset_name.clone(),
