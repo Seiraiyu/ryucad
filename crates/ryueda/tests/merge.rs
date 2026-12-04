@@ -1304,3 +1304,56 @@ fn a_track_on_a_net_the_other_side_removed_restores_or_goes() {
         }
     }
 }
+
+/// A board clash settled by either repair, in process and through the
+/// daemon; the answer says what it did to the board's DRC, and undo
+/// brings the clash back (plan 14.C).
+#[test]
+fn a_board_clash_settles_by_either_repair_and_says_what_it_did_to_drc() {
+    for (daemon, repair, gone) in [(false, "keep_ours", "tscl"), (true, "keep_theirs", "tsda")] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let (o, t) = (track("sda", "tsda", "2.25"), track("scl", "tscl", "2"));
+        let board = board_branches(
+            &top,
+            &run,
+            &[],
+            &[vec!["board", "track", "add", "main", "--ops", &o]],
+            &[vec!["board", "track", "add", "main", "--ops", &t]],
+        );
+        let list = items(&board, &run, daemon);
+        let c = list.iter().find(|c| c["kind"] == "board_clash").unwrap();
+        let fid = c["finding"]["id"].as_str().unwrap().to_owned();
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "merge",
+                "resolve",
+                c["id"].as_str().unwrap(),
+                "--repair",
+                repair,
+            ],
+        );
+        assert!(
+            !board
+                .join(format!("boards/main/tracks/{gone}.json"))
+                .exists()
+        );
+        assert_eq!(v["boards"]["main"]["removed"], json!([fid]), "{v}");
+        assert!(items(&board, &run, daemon).is_empty());
+        if daemon {
+            // Undone through the daemon: the clash is back.
+            ok(&board, &run, true, &["undo"]);
+            assert!(
+                items(&board, &run, true)
+                    .iter()
+                    .any(|c| c["kind"] == "board_clash")
+            );
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}

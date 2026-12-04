@@ -500,6 +500,34 @@ pub fn leaves(
     }
 }
 
+/// `drc_failed` when `found` holds an unwaived error not in `before`
+/// (the merged board's errors): a repair may not add one.
+pub fn refuse_added(
+    board: &str,
+    found: &[Finding],
+    before: &BTreeSet<String>,
+) -> crate::error::Result<()> {
+    let added: Vec<&Finding> = found
+        .iter()
+        .filter(|f| f.is_error() && !before.contains(&f.id))
+        .collect();
+    match added.first() {
+        None => Ok(()),
+        Some(first) => Err(crate::error::Error::new(
+            Code::DrcFailed,
+            format!(
+                "the repairs would leave board {board} {} error(s) the merge didn't have: {}",
+                added.len(),
+                first.message
+            ),
+        )
+        .with(
+            "report",
+            serde_json::json!({"board": board, "findings": added, "drc": {"errors": added.len()}}),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -712,5 +740,17 @@ mod tests {
             r[0]["writes"],
             json!([{"path": "boards/main/placements/r2.json", "change": "removed"}])
         );
+    }
+
+    #[test]
+    fn a_repair_adding_a_board_error_is_refused() {
+        let f = finding(Code::DrcClearance, &["main:track/a"], json!(null));
+        let before: BTreeSet<String> = BTreeSet::new();
+        let e = refuse_added("main", std::slice::from_ref(&f), &before).unwrap_err();
+        assert_eq!(e.code, Code::DrcFailed);
+        assert_eq!(e.details["report"]["board"], "main");
+        assert_eq!(e.details["report"]["findings"][0]["id"], f.id.as_str());
+        let had: BTreeSet<String> = [f.id.clone()].into();
+        assert!(refuse_added("main", &[f], &had).is_ok(), "the merge had it");
     }
 }

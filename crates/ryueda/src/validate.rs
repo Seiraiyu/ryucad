@@ -480,6 +480,9 @@ pub(crate) struct Merging<'a> {
     pub root: &'a Path,
     pub state: &'a MergeState,
     pub project: Option<&'a Project>,
+    /// Each board's unwaived error IDs before the batch: a board repair
+    /// may not add one (plan 14.C).
+    pub board_errors: BTreeMap<Id, BTreeSet<String>>,
 }
 
 /// The blocks whose layout file holds a pending entry (the driver's).
@@ -877,6 +880,8 @@ fn settle(
     let mut stale: Vec<(String, String)> = Vec::new();
     // Semantic items' repairs, applied in order once every one is found.
     let mut semantic: Vec<(Value, String)> = Vec::new();
+    // Board repairs (plan 14.C), applied after the semantic ones.
+    let mut boards: Vec<(Value, String)> = Vec::new();
     for r in resolutions {
         let found = find(now, &r.conflict)?;
         let kind = found["kind"].as_str().unwrap_or_default();
@@ -959,6 +964,9 @@ fn settle(
             ("refdes_clash" | "name_clash" | "delete_edit" | "id_collision", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
+            ("board_clash", "repair") => {
+                boards.push((found.clone(), r.repair.clone().unwrap_or_default()));
+            }
             ("pdm_broke", "repair") if r.repair.as_deref() == Some("withdraw") => {
                 let Some(withdrawn) = found["repairs"][0]["files"][0].as_str() else {
                     return Err(Error::new(
@@ -1028,6 +1036,26 @@ fn settle(
             let added = crate::write::added_errors(&p.faults(), &after.faults());
             if !added.is_empty() {
                 return Err(crate::write::refused("the repairs", &added));
+            }
+        }
+    }
+    if !boards.is_empty() {
+        let sides = sides(at.root, at.state)?;
+        for (x, id) in &boards {
+            crate::clash::repair(at.root, files, x, id, &sides)?;
+        }
+        // A batch may not add a board error the merge didn't have.
+        let p = project_over(at.root, files)?;
+        let touched: BTreeSet<&str> = boards
+            .iter()
+            .filter_map(|(x, _)| x["concerns"]["board"].as_str())
+            .collect();
+        for b in touched {
+            let id = Id::parse(b, "board")?;
+            if let Some(bf) = p.boards.get(&id) {
+                let found = crate::board::drc::check(&p, bf)?.findings;
+                let before = at.board_errors.get(&id).cloned().unwrap_or_default();
+                crate::board::clash::refuse_added(b, &found, &before)?;
             }
         }
     }
@@ -1174,17 +1202,52 @@ pub fn resolve(
     let root = session.root().to_path_buf();
     let now = status(session)?;
     let (repo, state) = merging(&root)?;
+    // The boards the batch's items concern, and each board's findings
+    // before it (plan 14.C).
+    let mut befores: BTreeMap<Id, Option<Vec<crate::board::drc::Finding>>> = BTreeMap::new();
+    let mut board_errors = BTreeMap::new();
+    for r in resolutions {
+        let Some(b) = find(&now, &r.conflict)
+            .ok()
+            .and_then(|x| x["concerns"]["board"].as_str())
+        else {
+            continue;
+        };
+        let id = Id::parse(b, "board")?;
+        if befores.contains_key(&id) {
+            continue;
+        }
+        let found = crate::board::drc::now(session, &id);
+        let errors: BTreeSet<String> = found
+            .iter()
+            .flatten()
+            .filter(|f| f.is_error())
+            .map(|f| f.id.clone())
+            .collect();
+        board_errors.insert(id.clone(), errors);
+        befores.insert(id, found);
+    }
     let before = session.snapshot();
     let mut files = before.clone();
     let at = Merging {
         root: &root,
         state: &state,
         project: Some(session.project()),
+        board_errors,
     };
     let resolved = settle(&repo, &now, &mut files, resolutions, &at)?;
     let changes = write(&root, &before, &files)?;
     session.reload()?;
-    Ok(json!({"resolved": resolved, "changes": changes, "status": status(session)?}))
+    let mut deltas = serde_json::Map::new();
+    for (id, found) in befores {
+        deltas.insert(
+            id.to_string(),
+            crate::board::drc::delta(session, &id, found),
+        );
+    }
+    Ok(json!({
+        "resolved": resolved, "changes": changes, "boards": deltas, "status": status(session)?,
+    }))
 }
 
 /// `merge.status` or `merge.resolve` for a project that doesn't open (its
@@ -1227,6 +1290,7 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         root,
         state: &state,
         project: None,
+        board_errors: BTreeMap::new(),
     };
     let resolved = settle(&repo, &now, &mut files, &resolutions, &at)?;
     let changes = write(root, &working, &files)?;
