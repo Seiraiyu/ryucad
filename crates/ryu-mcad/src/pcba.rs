@@ -231,6 +231,7 @@ pub fn read(bytes: &[u8]) -> Result<Pcba, Fault> {
 /// What serde can't say: positive sizes, closed contours, model files
 /// beside the document, a unit quaternion.
 pub fn judge(d: &Pcba) -> Result<(), Fault> {
+    bounded(d)?;
     if let Some(f) = &d.frame {
         let n: i128 = f
             .rotation_q30
@@ -268,6 +269,76 @@ pub fn judge(d: &Pcba) -> Result<(), Fault> {
                         "not models/<file>.step",
                     ));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every coordinate within ryukei's size box (±500 m) and every angle
+/// within a turn either way, so no pose or blank arithmetic overflows.
+const BOX_NM: i64 = 500_000_000_000;
+const TURN_MDEG: i64 = 360_000;
+
+fn within(v: i64, limit: i64, pointer: &str) -> Result<(), Fault> {
+    if v.checked_abs().is_none_or(|a| a > limit) {
+        return Err(invalid(
+            pointer,
+            if limit == TURN_MDEG {
+                "an angle past a whole turn"
+            } else {
+                "outside ±500 m"
+            },
+        ));
+    }
+    Ok(())
+}
+
+fn point(p: &[i64], pointer: &str) -> Result<(), Fault> {
+    for (i, v) in p.iter().enumerate() {
+        within(*v, BOX_NM, &format!("{pointer}/{i}"))?;
+    }
+    Ok(())
+}
+
+fn contour(c: &Contour, pointer: &str) -> Result<(), Fault> {
+    point(&c.start, &format!("{pointer}/start"))?;
+    for (i, e) in c.edges.iter().enumerate() {
+        match e {
+            Edge::Line { to } => point(to, &format!("{pointer}/edges/{i}/to"))?,
+            Edge::Arc { mid, to } => {
+                point(mid, &format!("{pointer}/edges/{i}/mid"))?;
+                point(to, &format!("{pointer}/edges/{i}/to"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bounded(d: &Pcba) -> Result<(), Fault> {
+    if let Some(f) = &d.frame {
+        point(&f.origin_nm, "/frame/origin_nm")?;
+    }
+    within(d.board.thickness_nm, BOX_NM, "/board/thickness_nm")?;
+    contour(&d.board.outline, "/board/outline")?;
+    for (i, c) in d.board.cutouts.iter().enumerate() {
+        contour(c, &format!("/board/cutouts/{i}"))?;
+    }
+    for (i, h) in d.board.holes.iter().enumerate() {
+        point(&h.at, &format!("/board/holes/{i}/at"))?;
+        if let Some(to) = &h.to {
+            point(to, &format!("/board/holes/{i}/to"))?;
+        }
+        within(h.drill_nm, BOX_NM, &format!("/board/holes/{i}/drill_nm"))?;
+    }
+    for (occ, p) in &d.parts {
+        let at = format!("/parts/{}", token(occ));
+        point(&p.at, &format!("{at}/at"))?;
+        within(p.rotation_mdeg, TURN_MDEG, &format!("{at}/rotation_mdeg"))?;
+        for (i, m) in p.models.iter().enumerate() {
+            point(&m.offset_nm, &format!("{at}/models/{i}/offset_nm"))?;
+            for (k, r) in m.rotation_mdeg.iter().enumerate() {
+                within(*r, TURN_MDEG, &format!("{at}/models/{i}/rotation_mdeg/{k}"))?;
             }
         }
     }
@@ -419,6 +490,30 @@ mod tests {
             Fault::Invalid { pointer, .. } => pointer,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn coordinates_and_angles_past_their_bounds_are_refused_where_they_are() {
+        let mut d = testing::two_parts();
+        d.parts.get_mut("s1/u1").unwrap().models[0].rotation_mdeg[0] = i64::MIN;
+        match read(to_text(&d).as_bytes()) {
+            Err(Fault::Invalid { pointer, .. }) => {
+                assert_eq!(pointer, "/parts/s1~1u1/models/0/rotation_mdeg/0")
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut d = testing::two_parts();
+        d.board.holes[0].at[1] = 500_000_000_001;
+        match read(to_text(&d).as_bytes()) {
+            Err(Fault::Invalid { pointer, .. }) => assert_eq!(pointer, "/board/holes/0/at/1"),
+            other => panic!("{other:?}"),
+        }
+        let mut d = testing::two_parts();
+        d.parts.get_mut("r1").unwrap().rotation_mdeg = -360_000;
+        assert!(
+            read(to_text(&d).as_bytes()).is_ok(),
+            "a whole turn either way is fine"
+        );
     }
 
     #[test]

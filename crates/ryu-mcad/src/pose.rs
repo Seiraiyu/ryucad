@@ -87,9 +87,11 @@ pub fn model_pose(part: &Part, m: &Model, thickness_nm: i64) -> Option<Pose> {
     if m.scale_ppm != [1_000_000; 3] {
         return None;
     }
-    let rot = Pose::turn(2, -m.rotation_mdeg[2])
-        .after(&Pose::turn(1, -m.rotation_mdeg[1]))
-        .after(&Pose::turn(0, -m.rotation_mdeg[0]));
+    // Negated after reducing to a turn, so no angle overflows.
+    let neg = |a: i64| -a.rem_euclid(360_000);
+    let rot = Pose::turn(2, neg(m.rotation_mdeg[2]))
+        .after(&Pose::turn(1, neg(m.rotation_mdeg[1])))
+        .after(&Pose::turn(0, neg(m.rotation_mdeg[0])));
     let o = m.offset_nm;
     let local =
         Pose::translation([o[0] as f64 * NM, o[1] as f64 * NM, o[2] as f64 * NM]).after(&rot);
@@ -232,6 +234,21 @@ mod tests {
         // KiCad's 90 about z is clockwise: (1, 0, 0) mm turned to
         // (0, -1, 0), then moved 1 mm in x.
         assert!(close(p.apply([0.001, 0.0, 0.0]), [0.001, -0.001, 0.0]));
+    }
+
+    #[test]
+    fn an_extreme_angle_turns_and_never_overflows() {
+        for a in [i64::MIN, i64::MAX, -1, 359_999] {
+            let p = model_pose(
+                &part([0, 0], i64::MIN, Side::Top),
+                &model([0; 3], [a, a, a]),
+                1_600_000,
+            );
+            assert!(
+                p.is_some_and(|p| p.r.iter().flatten().all(|v| v.is_finite())),
+                "{a}"
+            );
+        }
     }
 
     #[test]
