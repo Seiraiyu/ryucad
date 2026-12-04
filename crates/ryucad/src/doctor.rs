@@ -550,7 +550,8 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
 }
 
 /// The files under `imports/` and the import features that read them: a
-/// name that isn't `<id>.step` is unknown; a listed import whose file is
+/// name that isn't `<id>.step` or `<id>.pcba.json` is unknown (a PCBA
+/// document is read by its board blank and used by its instances); a listed import whose file is
 /// missing, or isn't the bytes it was written against, is an error; a
 /// file no listed import reads is unused; one past [`LARGE_IMPORT`] is
 /// large.
@@ -567,6 +568,7 @@ fn diagnose_imports(root: &Path, parts: &[&str], unit: Unit, issues: &mut Vec<Is
     );
     // Each file's readers: the feature files, with the hash they name.
     let mut readers: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut placed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for part in parts {
         let Some(list) = listed(root, part) else {
             continue;
@@ -576,14 +578,30 @@ fn diagnose_imports(root: &Path, parts: &[&str], unit: Unit, issues: &mut Vec<Is
             let Read::Json(v, _) = read(root, &rel) else {
                 continue;
             };
-            if v.get("type").and_then(Value::as_str) != Some("import") {
+            // An import reads its file, a board blank its PCBA document;
+            // an instance placing a PCBA's occurrence uses the document
+            // without naming its bytes (ryueda 9.B).
+            if !matches!(
+                v.get("type").and_then(Value::as_str),
+                Some("import" | "board_blank" | "instance")
+            ) {
                 continue;
             }
-            if let Ok(Feature::Import(i)) = Feature::from_json(&v, unit, &Env::empty()) {
-                readers
+            match Feature::from_json(&v, unit, &Env::empty()) {
+                Ok(Feature::Import(i)) => readers
                     .entry(i.file.path)
                     .or_default()
-                    .push((rel, i.file.blake3));
+                    .push((rel, i.file.blake3)),
+                Ok(Feature::BoardBlank(b)) => readers
+                    .entry(b.file.path)
+                    .or_default()
+                    .push((rel, b.file.blake3)),
+                Ok(Feature::Instance(i)) => {
+                    if let Some(u) = i.pcba {
+                        placed.insert(u.file);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -623,7 +641,7 @@ fn diagnose_imports(root: &Path, parts: &[&str], unit: Unit, issues: &mut Vec<Is
         if *is_dir || !is_import_path(&path) {
             continue;
         }
-        if !readers.contains_key(&path) {
+        if !readers.contains_key(&path) && !placed.contains(&path) {
             issues.push(issue(
                 "import_unused",
                 vec![path.clone()],
@@ -2455,7 +2473,14 @@ fn plan(
         }
         "import_file_changed" => {
             let path = i.files.last().expect("the imported file");
-            if let Some(writes) = crate::import::update_in_place(root, path)? {
+            // A PCBA document is taken again by `import --update` alone.
+            let step =
+                crate::doc::import::import_kind(path) == Some(crate::doc::import::ImportKind::Step);
+            if let Some(writes) = step
+                .then(|| crate::import::update_in_place(root, path))
+                .transpose()?
+                .flatten()
+            {
                 let changes = writes
                     .into_iter()
                     .map(|(path, content)| Change { path, content })
