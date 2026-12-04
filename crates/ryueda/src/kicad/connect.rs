@@ -147,16 +147,40 @@ pub fn connect(s: &Sheet, pins: &[PinEnd]) -> Connect {
             c.union(w[0], w[1]);
         }
     }
-    // Points on wires, and wires' ends on wires.
+    // Points on wires, and wires' ends on wires: each wire tests only what
+    // lies within its span in x, found in lists sorted by x, so a sheet of
+    // thousands of wires isn't quadratic.
+    let mut by_x: Vec<(i64, usize)> = points
+        .iter()
+        .enumerate()
+        .map(|(i, (_, p))| (p[0], wires + i))
+        .collect();
+    by_x.sort_unstable();
+    let mut ends_by_x: Vec<(i64, usize, Point)> = s
+        .wires
+        .iter()
+        .enumerate()
+        .flat_map(|(vi, v)| v.pts.iter().map(move |e| (e[0], vi, *e)))
+        .collect();
+    ends_by_x.sort_unstable();
     for (wi, w) in s.wires.iter().enumerate() {
         let [a, b] = w.pts;
-        for (i, (_, p)) in points.iter().enumerate() {
-            if on_segment(*p, a, b) {
-                c.union(wi, wires + i);
+        let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+        let from = by_x.partition_point(|&(x, _)| x < lo);
+        for &(x, node) in &by_x[from..] {
+            if x > hi {
+                break;
+            }
+            if on_segment(points[node - wires].1, a, b) {
+                c.union(wi, node);
             }
         }
-        for (vi, v) in s.wires.iter().enumerate() {
-            if vi != wi && v.pts.iter().any(|e| on_segment(*e, a, b)) {
+        let from = ends_by_x.partition_point(|&(x, _, _)| x < lo);
+        for &(x, vi, e) in &ends_by_x[from..] {
+            if x > hi {
+                break;
+            }
+            if vi != wi && on_segment(e, a, b) {
                 c.union(wi, vi);
             }
         }
@@ -283,6 +307,35 @@ mod tests {
         assert!(c.nc(0) && !c.nc(1));
         let g = c.pin_groups();
         assert_ne!(g[0], g[1]);
+    }
+
+    #[test]
+    fn a_ladder_of_thousands_of_wires_joins_by_its_rungs() {
+        // 2,000 vertical wires, each with a rung's end on its middle from
+        // the one before: every pin joins, and quickly.
+        let mut s = Sheet::default();
+        let n = 2000;
+        for i in 0..n {
+            s.wires.push(wire([i * 10, 0], [i * 10, 100]));
+            if i > 0 {
+                s.wires.push(wire([(i - 1) * 10, 50], [i * 10, 50]));
+            }
+        }
+        let pins: Vec<PinEnd> = (0..n)
+            .map(|i| pin(usize::try_from(i).unwrap(), "1", [i * 10, 100]))
+            .collect();
+        let mut c = connect(&s, &pins);
+        let g = c.pin_groups();
+        assert!(g.iter().all(|x| *x == g[0]));
+        s.wires
+            .retain(|w| !(w.pts[0][1] == 50 && w.pts[0][0] == (n - 2) * 10));
+        let mut c = connect(&s, &pins);
+        let g = c.pin_groups();
+        assert_ne!(
+            g[0], g[1999],
+            "the last rung gone, the last wire stands apart"
+        );
+        assert_eq!(g[0], g[1998]);
     }
 
     #[test]
