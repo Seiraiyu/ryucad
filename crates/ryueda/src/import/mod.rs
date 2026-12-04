@@ -7,4 +7,5 @@ pub mod ident;
 pub mod model;
 pub mod record;
 pub mod request;
+pub mod seed;
 pub mod write;

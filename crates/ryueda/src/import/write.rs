@@ -51,18 +51,113 @@ pub fn id_of(name: &Id, key: &Key) -> Id {
 /// The plan of `m` imported as `name` into project `p`'s own library and
 /// designs. Nothing is judged here: the caller commits the plan.
 pub fn plan(session: &Session, name: &Id, m: &Import, opts: &Options) -> Result<Planned> {
-    let _ = opts;
     let p = session.project();
     let lib = p.library(SELF)?;
     let mut out = Planned::default();
     plan_library(lib, m, &mut out)?;
     if let Some(d) = &m.design {
         plan_design(p, name, d, &mut out)?;
+        plan_layouts(session, name, d, opts, &mut out)?;
         if !m.boards.is_empty() {
             plan_boards(session, name, d, m, &mut out)?;
         }
     }
     Ok(out)
+}
+
+/// Each drawn block laid out: over a seed of the source's places
+/// (`Layout::Keep`), else from nothing; parts the seed can't keep noted.
+fn plan_layouts(
+    session: &Session,
+    name: &Id,
+    d: &model::Design,
+    opts: &Options,
+    out: &mut Planned,
+) -> Result<()> {
+    use super::record::Layout;
+    use crate::schem::{layout_path, layout_text};
+    let drawn: Vec<(&Key, &model::Block)> = d
+        .blocks
+        .iter()
+        .filter(|(_, b)| b.drawing.is_some())
+        .collect();
+    if drawn.is_empty() {
+        return Ok(());
+    }
+    let after = crate::write::proposed_with(session, &out.writes, &out.blobs)?;
+    if opts.layout == Layout::Keep {
+        for (bk, b) in &drawn {
+            let bid = id_of(name, bk);
+            let Some(bf) = after.conn.blocks.get(&bid) else {
+                continue;
+            };
+            let built = crate::schem::build(&after, bf)?;
+            let units: BTreeMap<String, u32> = built
+                .input
+                .parts
+                .iter()
+                .filter_map(|p| {
+                    let (c, u) = p.key.split_once(':')?;
+                    Some((c.to_owned(), u.parse().ok()?))
+                })
+                .collect();
+            let keys: BTreeMap<(Key, Option<u32>), String> = b
+                .drawing
+                .as_ref()
+                .map(|dr| {
+                    dr.parts
+                        .keys()
+                        .map(|(k, u)| {
+                            let id = id_of(name, k).to_string();
+                            let multi = units.contains_key(&id);
+                            let key = match u {
+                                Some(u) if multi => format!("{id}:{u}"),
+                                _ => id,
+                            };
+                            ((k.clone(), *u), key)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let drawing = b.drawing.as_ref().expect("drawn");
+            let (seed, left, _snapped) = super::seed::layout(&built.input, drawing, &keys);
+            for key in left {
+                let refdes = built
+                    .input
+                    .parts
+                    .iter()
+                    .find(|p| p.key == key)
+                    .map_or(key.clone(), |p| p.refdes.clone());
+                out.notes.push(
+                    Note::warning(
+                        Code::ImportPartMoved,
+                        &b.name,
+                        &refdes,
+                        "where the source drew it breaks a hard rule here: placed by the formatter",
+                    )
+                    .with("block", bid.as_str()),
+                );
+            }
+            out.writes
+                .0
+                .push((layout_path(&bid), Some(layout_text(&seed))));
+        }
+    }
+    let after = crate::write::proposed_with(session, &out.writes, &out.blobs)?;
+    for (bk, _) in drawn {
+        let bid = id_of(name, bk);
+        let Some(bf) = after.conn.blocks.get(&bid) else {
+            continue;
+        };
+        let laid = crate::schem::lay(&after, bf, None, &[], ryusch::input::Relayout::None)?;
+        let text = layout_text(&laid.outcome.layout);
+        let path = layout_path(&bid);
+        match out.writes.0.iter_mut().find(|(p, _)| *p == path) {
+            Some(w) => w.1 = Some(text),
+            None => out.writes.0.push((path, Some(text))),
+        }
+    }
+    Ok(())
 }
 
 /// The boards: each its preset, board file, rules, placements and

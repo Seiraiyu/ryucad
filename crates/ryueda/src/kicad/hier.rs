@@ -1026,12 +1026,91 @@ pub fn build(f: &Files) -> Result<Built> {
             i.overrides.insert(path, r);
         }
     }
+    // Each block's drawing: its file's sheet, each part where the file
+    // draws it (a part's unit on another sheet is the engine's to place).
+    for file in &files {
+        let bk = block_key(file);
+        let s = &f.sheets[file];
+        let Some(block) = design.blocks.get_mut(&bk) else {
+            continue;
+        };
+        let (size, (_, h)) = paper_of(s.paper.as_ref());
+        // From KiCad's paper (y down from its top) to the drawing area (y
+        // up from its lower left), by whole grid steps, so a part on
+        // KiCad's 50 mil grid stays on ryueda's.
+        let grid = ryusch::geom::GRID;
+        let border = crate::schem::BORDER;
+        let off = [
+            border.div_euclid(grid) * grid + if border % grid == 0 { 0 } else { grid },
+            (h - border - crate::schem::TITLE_BAND).div_euclid(grid) * grid,
+        ];
+        let mut d = model::Drawing {
+            sheets: vec![(block.name.clone(), size.to_owned())],
+            parts: BTreeMap::new(),
+        };
+        for (ck, unit, i) in placed.get(file).into_iter().flatten() {
+            if !block.components.contains_key(ck) {
+                continue;
+            }
+            let si = &s.symbols[*i];
+            d.parts.insert(
+                (ck.clone(), *unit),
+                model::Drawn {
+                    sheet: 0,
+                    at: [si.at[0] - off[0], si.at[1] + off[1]],
+                    matrix: matrix(si.angle, si.mirror),
+                },
+            );
+        }
+        block.drawing = Some(d);
+    }
     Ok(Built {
         design,
         comps,
         notes,
         placed,
     })
+}
+
+/// ryueda's paper for a KiCad sheet's (`A4` unless it says), and its
+/// width and height landscape: a size KiCad names by its ryueda name, a
+/// user size the smallest that holds it.
+pub fn paper_of(p: Option<&sch::Paper>) -> (&'static str, (i64, i64)) {
+    use crate::project::{PaperSize, Sheet as Paper};
+    let dims = |size: PaperSize| {
+        Paper {
+            size,
+            ..Paper::default()
+        }
+        .size_nm()
+    };
+    let size = match p {
+        None => PaperSize::A4,
+        Some(sch::Paper::Named(n)) => match n.as_str() {
+            "A3" => PaperSize::A3,
+            "A2" => PaperSize::A2,
+            "A1" => PaperSize::A1,
+            "A0" => PaperSize::A0,
+            "A" | "USLetter" | "USLegal" => PaperSize::AnsiA,
+            "B" | "USLedger" => PaperSize::AnsiB,
+            "C" => PaperSize::AnsiC,
+            "D" => PaperSize::AnsiD,
+            "E" => PaperSize::AnsiE,
+            _ => PaperSize::A4,
+        },
+        Some(sch::Paper::User(w, h)) => {
+            let (long, short) = ((*w).max(*h), (*w).min(*h));
+            let mut all = PaperSize::ALL.to_vec();
+            all.sort_by_key(|s| dims(*s).0);
+            all.into_iter()
+                .find(|s| {
+                    let (a, b) = dims(*s);
+                    a >= long && b >= short
+                })
+                .unwrap_or(PaperSize::A0)
+        }
+    };
+    (size.as_str(), dims(size))
 }
 
 #[cfg(test)]
@@ -1341,6 +1420,52 @@ pub(crate) mod tests {
             "{:?}",
             child.ports
         );
+    }
+
+    #[test]
+    fn the_demo_is_laid_out_where_kicad_drew_it() {
+        let b = build(&demo()).unwrap();
+        let m = as_import(&b);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        crate::project::tests::manifest(&root, crate::project::ProjectKind::Design, &[]);
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let name = crate::id::Id::parse("demo", "import").unwrap();
+        let p = crate::import::write::plan(&s, &name, &m, &Default::default()).unwrap();
+        assert!(
+            p.notes
+                .iter()
+                .all(|n| n.0.error.code != Code::ImportPartMoved),
+            "{:?}",
+            p.notes
+        );
+        crate::write::commit(&mut s, "t", p.writes).unwrap();
+        let rb = crate::import::ident::derived("demo", "block", "/");
+        let text = std::fs::read(root.join(crate::schem::layout_path(&rb))).unwrap();
+        let l = crate::schem::read_layout(&text, "layout.json").unwrap();
+        let r1 = crate::import::ident::derived("demo", "component", "demo.kicad_sch:u1");
+        let r2 = crate::import::ident::derived("demo", "component", "demo.kicad_sch:u2");
+        let (a, c) = (&l.placed[r1.as_str()], &l.placed[r2.as_str()]);
+        // KiCad draws R2 20 mm right of R1, level with it (the demo's
+        // places are off the 50 mil grid: each snaps to it).
+        let snap = crate::import::seed::snap;
+        assert_eq!(c.at[1], a.at[1]);
+        // R1 at (50, 50) mm on A4: x less 10.16 mm, y up from the area's
+        // lower left, on whole grid steps.
+        assert_eq!(a.at[0], snap(50_000_000 - 10_160_000));
+        assert_eq!(c.at[0], snap(70_000_000 - 10_160_000));
+        // Fresh: laid out from nothing, the same nets.
+        let dir2 = tempfile::tempdir().unwrap();
+        let root2 = dir2.path().join("p");
+        crate::project::tests::manifest(&root2, crate::project::ProjectKind::Design, &[]);
+        let s2 = crate::session::Session::open(&root2).unwrap();
+        let opts = crate::import::record::Options {
+            layout: crate::import::record::Layout::Fresh,
+            ..Default::default()
+        };
+        let p2 = crate::import::write::plan(&s2, &name, &m, &opts).unwrap();
+        let path = crate::schem::layout_path(&rb);
+        assert!(p2.writes.0.iter().any(|(x, _)| *x == path));
     }
 
     #[test]
