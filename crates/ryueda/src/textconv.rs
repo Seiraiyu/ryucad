@@ -79,13 +79,23 @@ fn others(kind: &str, key: Option<String>, body: Map<String, Value>, lines: &mut
     }
 }
 
-/// The object a board file's name says: its stem, less Git's temporary
-/// `XXXXXX_` prefix (a placement's is its file name, `s1.u1`).
+/// The object a board file's name says: its stem (a placement's is its
+/// file name, `s1.u1`). A file under a board's object folder is the
+/// working file itself, read whole: an ID may hold `_`. Anywhere else
+/// it is Git's temporary copy, less its `XXXXXX_` prefix.
 fn key_of(name: Option<&str>) -> Option<String> {
-    let base = std::path::Path::new(name?).file_name()?.to_str()?;
+    let path = std::path::Path::new(name?);
+    let base = path.file_name()?.to_str()?;
     let stem = base.strip_suffix(".json")?;
+    let in_folder = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|f| f.to_str())
+        .is_some_and(|f| crate::board::diff::KINDS.iter().any(|(_, d, _)| *d == f));
     let stem = match stem.split_once('_') {
-        Some((pre, rest)) if pre.len() == 6 && pre.chars().all(|c| c.is_ascii_alphanumeric()) => {
+        Some((pre, rest))
+            if !in_folder && pre.len() == 6 && pre.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
             rest
         }
         _ => stem,
@@ -588,6 +598,41 @@ mod tests {
             ["results.erc = e1", "results.netlist = n1"],
             "{text}"
         );
+    }
+
+    /// An ID with a six-character prefix and `_` is read whole when the
+    /// file is a board's own (review of #1356); Git's temporary copy
+    /// elsewhere still loses its `XXXXXX_`.
+    #[test]
+    fn an_id_like_gits_prefix_is_kept_in_a_board_folder() {
+        assert_eq!(
+            key_of(Some("boards/main/tracks/abcdef_x.json")).as_deref(),
+            Some("abcdef_x")
+        );
+        assert_eq!(
+            key_of(Some("/w/boards/main/placements/abcdef_x.u1.json")).as_deref(),
+            Some("abcdef_x.u1")
+        );
+        assert_eq!(
+            key_of(Some("/tmp/Ab12Cd_abcdef_x.json")).as_deref(),
+            Some("abcdef_x")
+        );
+        assert_eq!(key_of(Some("/tmp/Ab12Cd_t3.json")).as_deref(), Some("t3"));
+        let track = serde_json::json!({"kind": "ryueda.track", "format": 1, "net": "gnd",
+            "layer": "top", "width_nm": 250_000, "points": [[0, 0], [1, 0]]});
+        let bytes = crate::canonical::to_string(&track);
+        let working = String::from_utf8(textconv_named(
+            bytes.as_bytes(),
+            Some("boards/main/tracks/abcdef_x.json"),
+        ))
+        .unwrap();
+        let old = String::from_utf8(textconv_named(
+            bytes.as_bytes(),
+            Some("/tmp/Zz99Yy_abcdef_x.json"),
+        ))
+        .unwrap();
+        assert!(working.contains("track abcdef_x = "), "{working}");
+        assert_eq!(working, old);
     }
 
     fn conv(json: &str) -> String {
