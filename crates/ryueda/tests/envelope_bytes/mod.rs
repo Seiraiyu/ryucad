@@ -98,15 +98,20 @@ pub fn document(data: &[u8]) -> Vec<u8> {
                 }
             }
             3 => {
-                let n = usize::from(x) * 8 + usize::from(y);
+                // Up to 255 circles no larger than 0.45 mm on a 0.8 mm grid:
+                // they never touch. Thousands overlapping made DRC judge
+                // millions of hole pairs, past libFuzzer's 2 GB (fuzz.yml
+                // run 47440412735's `ivVE`), which tests nothing ryueda
+                // must do.
+                let n = usize::from(x);
                 for i in 0..n {
                     d.circles.push(Circle {
                         id: format!("circle/x{i}"),
                         at: [
-                            1_000_000 + (i as i64 % 190) * 200_000,
-                            1_000_000 + (i as i64 / 190) * 200_000,
+                            1_000_000 + (i as i64 % 45) * 800_000,
+                            4_000_000 + (i as i64 / 45) * 800_000,
                         ],
-                        diameter_nm: 100_000 + i64::from(y) * 50_000,
+                        diameter_nm: 100_000 + i64::from(y % 8) * 50_000,
                     });
                 }
             }

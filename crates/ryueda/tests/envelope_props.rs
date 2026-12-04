@@ -14,6 +14,13 @@ fn the_unmutated_plate_applies() {
     );
 }
 
+/// fuzz.yml run 47440412735's `ivVE`: once thousands of overlapping
+/// holes, past libFuzzer's 2 GB; now a bounded set.
+#[test]
+fn the_out_of_memory_input_stays_bounded() {
+    envelope_bytes::check(&[0x8a, 0xf5, 0x44]);
+}
+
 #[test]
 fn seeded_envelopes_apply_or_refuse() {
     let mut x: u64 = 0x9c;
