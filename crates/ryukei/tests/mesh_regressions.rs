@@ -135,3 +135,230 @@ fn race_body_482s_ruled_face_meshes_at_a_millimetre() {
     assert!(n < 100_000, "{n} triangles");
     assert!(work.spent() < 1 << 18, "{} units", work.spent());
 }
+
+/// Issue #1253: a connector contact's face, read as a reference (no
+/// pcurves, so the mesher puts each edge sample on a face by projection),
+/// on a rational bicubic bend: a semicircle each way, both its `v`
+/// boundaries semicircles in the plane x = -3 mm, 3 mm apart. Its `v = 1`
+/// edge lay a few tenths of a nanometre off the surface, a rounding inside
+/// that plane, and projecting its middle sample kept only the far side's
+/// foot, 3 mm away: the face was `EdgeOffSurface` and the neighbour across
+/// the edge, its refinement wrong-footed, `RefinementStalled`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+fn a_reference_bend_whose_edge_lies_a_rounding_inside_its_boundary_meshes() {
+    use ryukei::geom::{KnotVector, NurbsSurface, Point3, Rigid, Surface, Vector3};
+    use ryukei::heal::{ReferenceOptions, reference, seamed};
+    use ryukei::name::OpKey;
+    let third = 1.0 / 3.0;
+    let w4 = [1.0, third, third, 1.0];
+    let rows: [(f64, f64, f64, f64); 4] = [
+        (0.0, -1.0, 2.0, 1.8),
+        (0.0, -1.0, 2.0, 2.1),
+        (0.3, -1.3, 2.3, 2.1),
+        (0.3, -1.3, 2.3, 1.8),
+    ];
+    let mut pts = Vec::new();
+    let mut w = Vec::new();
+    for (i, &(x1, y0, y1, z)) in rows.iter().enumerate() {
+        for (j, (x, y)) in [(-3.0, y0), (x1, y0), (x1, y1), (-3.0, y1)]
+            .into_iter()
+            .enumerate()
+        {
+            pts.push(Point3::new(x * 1e-3, y * 1e-3, z * 1e-3));
+            w.push(w4[i] * w4[j]);
+        }
+    }
+    let k = || KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+    let surface = Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new([k(), k()], pts, Some(w)).unwrap(),
+    ));
+    let (sheet, _) =
+        ryukei::sheet::from_surface(OpKey(1), &surface, [[0.0, 1.0], [0.0, 1.0]]).unwrap();
+    let mut shape = seamed(&sheet, 1e-7).unwrap();
+    // As a file's reference leaves it: no pcurves.
+    for f in &mut shape.faces {
+        for l in &mut f.loops {
+            if let ryukei::heal::Loop::Edges(us) = l {
+                for u in us {
+                    u.pcurve = None;
+                }
+            }
+        }
+    }
+    // The `v = 1` edge: both its ends at y >= 2 mm in the plane x = -3 mm,
+    // moved a rounding inside the plane and 0.5 nm across the surface.
+    let e = (0..shape.edges.len())
+        .find(|&e| {
+            let c = &shape.curves[shape.edges[e].curve];
+            let [t0, t1] = shape.edges[e].interval;
+            [t0, 0.5 * (t0 + t1), t1].iter().all(|&t| {
+                let p = c.point(t);
+                (p.x + 3e-3).abs() < 1e-12 && p.y > 1.9e-3
+            })
+        })
+        .expect("the v = 1 edge");
+    let moved = shape.curves[shape.edges[e].curve]
+        .transformed(&Rigid::translation(Vector3::new(5e-15, 4e-10, -3e-10)));
+    shape.curves.push(moved);
+    shape.edges[e].curve = shape.curves.len() - 1;
+    let (body, _) = reference(
+        OpKey(2),
+        &shape,
+        &ReferenceOptions {
+            tolerance_cap: 1e-4,
+        },
+    )
+    .unwrap();
+    // ryucad's normal and fine qualities for a body of this size.
+    for (chord, angle) in [(2.5e-6, 15f64), (6e-7, 8f64)] {
+        let m = tessellate(&body, &MeshParams::new(chord, angle.to_radians())).unwrap();
+        assert_eq!(m.faults, [], "chord {chord}");
+        check_mesh(&body, &m).unwrap();
+    }
+}
+
+/// Issue #1253: an M2 screw read as a reference has a cylinder face with
+/// no pcurves. Its box came from the axial range of its pcurves alone, so
+/// with none it was the surface's box, the whole ±500 m size box; ryucad
+/// sized the screw's display mesh by its faces' boxes, at a chord of
+/// 0.22 m, and two of its planar faces were `BadDomain` there. Without
+/// pcurves the axial range now comes from the edges' boxes.
+#[test]
+fn a_reference_cylinder_without_pcurves_has_a_box_its_own_size() {
+    use ryukei::geom::{Rigid, Surface};
+    use ryukei::heal::{ReferenceOptions, reference, seamed};
+    use ryukei::name::OpKey;
+    let (cyl, _) = ryukei::primitive::cylinder(OpKey(1), 1e-3, 3.5e-3, &Rigid::IDENTITY).unwrap();
+    let mut shape = seamed(&cyl, 1e-7).unwrap();
+    // As a file writes them: every edge a B-spline, so no pcurve is exact.
+    for k in 0..shape.edges.len() {
+        let e = shape.edges[k];
+        let (n, rp) = shape.curves[e.curve].to_nurbs(e.interval).unwrap();
+        shape
+            .curves
+            .push(ryukei::geom::Curve::Nurbs(std::sync::Arc::new(n)));
+        shape.edges[k].curve = shape.curves.len() - 1;
+        shape.edges[k].interval = e.interval.map(|t| rp.to_nurbs(t));
+    }
+    for f in &mut shape.faces {
+        for l in &mut f.loops {
+            if let ryukei::heal::Loop::Edges(us) = l {
+                for u in us {
+                    u.pcurve = None;
+                }
+            }
+        }
+    }
+    let (body, _) = reference(
+        OpKey(2),
+        &shape,
+        &ReferenceOptions {
+            tolerance_cap: 1e-4,
+        },
+    )
+    .unwrap();
+    let mut seen = 0;
+    for f in body.faces() {
+        let s = body.surface(body.face(f).unwrap().surface).unwrap();
+        if !matches!(s, Surface::Cylinder(_)) {
+            continue;
+        }
+        seen += 1;
+        let b = ryukei::intersect::face_box(&body, f);
+        let d = (b.max() - b.min()).length();
+        // The cylinder's own diagonal is about 4.6 mm.
+        assert!(d < 5e-3, "face {f:?}: box diagonal {d}");
+    }
+    assert!(seen > 0);
+    let m = tessellate(&body, &MeshParams::new(5e-4 * 4.6e-3, 15f64.to_radians())).unwrap();
+    assert_eq!(m.faults, []);
+}
+
+/// Issue #1253: a connector contact's flat face (a reference) between two
+/// internally tangent circles, r 0.15 and 0.125 mm, its outer and inner
+/// loops touching at a point that each reaches through a vertex of its
+/// own, the two vertices coincident. The loops' tangent arcs leave the
+/// point a rounding apart in the parameter plane, so their first segments
+/// crossed, too short to part: `BadDomain` at ryucad's fine quality.
+#[test]
+fn a_flat_face_between_tangent_circles_through_two_coincident_vertices_meshes() {
+    use ryukei::geom::{Circle, Curve, Frame, Plane, Point3, Surface, Vector3};
+    use ryukei::heal::{Edge, Face, Loop, ReferenceOptions, Shape, Shell, Use, Vertex, reference};
+    use ryukei::name::OpKey;
+    use ryukei::topo::Sense;
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let circle = |cx: f64, r: f64| {
+        Curve::Circle(Circle::new(Frame::new(Point3::new(cx, 0.0, 0.0), z, x).unwrap(), r).unwrap())
+    };
+    let tangent = Point3::new(0.15e-3, 0.0, 0.0);
+    let vertex = |point| Vertex {
+        point,
+        tolerance: 0.0,
+        seam: false,
+    };
+    let full = [0.0, 2.0 * core::f64::consts::PI];
+    let shape = Shape {
+        surfaces: vec![Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, z, x).unwrap(),
+        ))],
+        curves: vec![circle(0.0, 0.15e-3), circle(0.025e-3, 0.125e-3)],
+        vertices: vec![vertex(tangent), vertex(tangent)],
+        edges: vec![
+            Edge {
+                curve: 0,
+                interval: full,
+                start: 0,
+                end: 0,
+                tolerance: 0.0,
+            },
+            Edge {
+                curve: 1,
+                interval: full,
+                start: 1,
+                end: 1,
+                tolerance: 0.0,
+            },
+        ],
+        faces: vec![Face {
+            surface: 0,
+            sense: Sense::Forward,
+            loops: vec![
+                Loop::Edges(vec![Use {
+                    edge: 0,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                }]),
+                Loop::Edges(vec![Use {
+                    edge: 1,
+                    sense: Sense::Reversed,
+                    pcurve: None,
+                }]),
+            ],
+            tolerance: 0.0,
+        }],
+        shells: vec![Shell {
+            faces: vec![0],
+            closed: false,
+        }],
+        sheets: vec![0],
+        ..Shape::default()
+    };
+    let (body, _) = reference(
+        OpKey(3),
+        &shape,
+        &ReferenceOptions {
+            tolerance_cap: 1e-4,
+        },
+    )
+    .unwrap();
+    eprintln!("counts {:?}", body.counts());
+    // ryucad's normal and fine qualities for a body 0.3 mm across (fine
+    // at the chord's floor), and the chords between.
+    for (chord, angle) in [(1.5e-7f64, 15f64), (1e-7, 8.0), (5e-7, 8.0), (2e-6, 8.0)] {
+        let m = tessellate(&body, &MeshParams::new(chord, angle.to_radians())).unwrap();
+        assert_eq!(m.faults, [], "chord {chord} angle {angle}");
+        check_mesh(&body, &m).unwrap();
+    }
+}
