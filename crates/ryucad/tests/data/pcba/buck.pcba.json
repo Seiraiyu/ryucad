@@ -562,13 +562,13 @@
   },
   "source": {
     "board": "mi637mewmf",
-    "board_revision": "542fd480959e5c7c25ba258ad1d489b7",
+    "board_revision": "fixture",
     "libraries": {
       "self": "e67a22cb48e35f4e7db26584ea0c0bb7"
     },
     "name": "buck",
-    "project": "237a11190651a888e178c5584c18fe37",
-    "project_revision": "2e80e7d4997f608e541b08fd9c001172",
+    "project": "00000000000000000000000000000000",
+    "project_revision": "fixture",
     "ryueda": "0.0.0"
   }
 }

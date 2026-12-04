@@ -726,12 +726,17 @@ fn buck_board(golden: &mut Golden, at: &Path) {
 
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
 /// the buck's document as `board mcad` writes it, its version written as
-/// 0.0.0. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
+/// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
 /// ryucad's tests read what ryueda writes now (ryucad can't run ryueda's
 /// CLI in its own tests).
 fn fixture(text: &[u8]) {
     let mut d = ryu_mcad::read(text).unwrap();
+    // What differs between projects made alike: the version, the random
+    // project ID and the revisions its files hash to.
     d.source.ryueda = "0.0.0".into();
+    d.source.project = "0".repeat(32);
+    d.source.board_revision = "fixture".into();
+    d.source.project_revision = "fixture".into();
     let want = ryu_mcad::to_text(&d);
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryucad/tests/data/pcba/buck.pcba.json");
@@ -740,9 +745,15 @@ fn fixture(text: &[u8]) {
         std::fs::write(&path, &want).unwrap();
     } else {
         let have = std::fs::read_to_string(&path).unwrap_or_default();
+        let first = have
+            .lines()
+            .zip(want.lines())
+            .find(|(a, b)| a != b)
+            .map(|(a, b)| format!("committed {a:?}, written {b:?}"))
+            .unwrap_or_else(|| "a line added or removed".to_owned());
         assert!(
             have == want,
-            "{} is stale: regenerate with UPDATE_GOLDEN=1",
+            "{} is stale ({first}): regenerate with UPDATE_GOLDEN=1",
             path.display()
         );
     }
