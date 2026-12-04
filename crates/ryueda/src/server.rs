@@ -1113,6 +1113,7 @@ fn dispatch(
             name,
             id,
             mount,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_create(
@@ -1120,6 +1121,7 @@ fn dispatch(
             &name,
             id.as_deref(),
             mount.as_deref(),
+            height.as_deref(),
             &ops,
             expected_revision.as_deref(),
         ),
@@ -1130,6 +1132,7 @@ fn dispatch(
             tags,
             mount,
             flags,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_edit(
@@ -1141,6 +1144,7 @@ fn dispatch(
                 tags,
                 mount,
                 flags,
+                height,
             },
             &ops,
             expected_revision.as_deref(),

@@ -291,6 +291,7 @@ pub fn read(text: &str, notes: &mut Notes) -> Result<Read> {
     }
     super::version(&top, super::FOOTPRINT_VERSION, notes)?;
     let mut f = Footprint {
+        height_nm: None,
         name: top.arg(0, "the footprint's name")?.to_owned(),
         description: String::new(),
         tags: Vec::new(),

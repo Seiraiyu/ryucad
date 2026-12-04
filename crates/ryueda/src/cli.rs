@@ -922,6 +922,10 @@ enum FootprintCmd {
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
+        /// Its tallest point above the board, placed on top (a length): what
+        /// height keepouts judge.
+        #[arg(long)]
+        height: Option<String>,
         /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
@@ -951,6 +955,10 @@ enum FootprintCmd {
         /// for more (the whole list).
         #[arg(long = "flag")]
         flags: Vec<String>,
+        /// Its tallest point above the board, placed on top (a length), or
+        /// none: what height keepouts judge.
+        #[arg(long)]
+        height: Option<String>,
         /// No flags.
         #[arg(long)]
         no_flags: bool,
@@ -3887,17 +3895,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
             footprint: footprint.clone(),
         },
-        Command::Footprint(FootprintCmd::Create { name, id, mount, ops, expect }) => {
+        Command::Footprint(FootprintCmd::Create { name, id, mount, height, ops, expect }) => {
             Request::FootprintCreate {
                 name: name.clone(),
                 id: id.clone(),
                 mount: mount.clone(),
+                height: height.clone(),
                 ops: ops.0.clone(),
                 expected_revision: expect.expect.clone(),
             }
         }
         Command::Footprint(FootprintCmd::Edit {
-            footprint, name, description, tags, no_tags, mount, flags, no_flags, ops, expect,
+            footprint, name, description, tags, no_tags, mount, flags, no_flags, height, ops, expect,
         }) => {
             let list = |none: bool, v: &Vec<String>| match (none, v.is_empty()) {
                 (true, _) => Some(Vec::new()),
@@ -3911,6 +3920,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 tags: list(*no_tags, tags),
                 mount: mount.clone(),
                 flags: list(*no_flags, flags),
+                height: height.clone(),
                 ops: ops.0.clone(),
                 expected_revision: expect.expect.clone(),
             }

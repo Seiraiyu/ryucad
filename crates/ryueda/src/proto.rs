@@ -300,6 +300,9 @@ pub enum Request {
         /// `smd`, `through` or `unspecified` (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mount: Option<String>,
+        /// Its height above the board, a length (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ops: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +325,9 @@ pub enum Request {
         /// The whole list (`board_only`, `exclude_from_pos`, …).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flags: Option<Vec<String>>,
+        /// Its height above the board, a length, or `none` (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ops: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
