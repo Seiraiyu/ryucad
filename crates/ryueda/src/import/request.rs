@@ -174,14 +174,20 @@ pub fn design_with(
         .with("path", &rec_path));
     }
     job.check()?;
-    let (model, read_files) = read(&path, job)?;
+    let (model, read_files) = {
+        let _s = crate::profile::stage("import.read");
+        read(&path, job)?
+    };
     let _ = kind;
     let opts = Options {
         layout: ask.layout,
         design: ask.design.clone(),
         board: ask.board.clone(),
     };
-    let mut planned = super::write::plan(session, &name, &model, &opts)?;
+    let mut planned = {
+        let _s = crate::profile::stage("import.plan");
+        super::write::plan(session, &name, &model, &opts)?
+    };
     let root = session.root().to_path_buf();
     if let Some(text) = super::write::models_line(
         session

@@ -361,6 +361,7 @@ pub fn read_project(
             }
             level = next;
         }
+        let _s = crate::profile::stage("import.read.hier");
         let mut built = hier::build(&files)?;
         let mut notes = std::mem::take(&mut built.notes);
         m.library = super::libgroup::group(&mut built, &files.symbols, &mut notes);

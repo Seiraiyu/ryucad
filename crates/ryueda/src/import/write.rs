@@ -108,11 +108,21 @@ pub fn plan_over(
         writes: base.clone(),
         ..Planned::default()
     };
-    plan_library(lib, m, &mut out)?;
+    {
+        let _s = crate::profile::stage("import.plan.library");
+        plan_library(lib, m, &mut out)?;
+    }
     if let Some(d) = &m.design {
-        plan_design(p, name, d, opts, &mut out)?;
-        plan_layouts(session, name, d, opts, &mut out)?;
+        {
+            let _s = crate::profile::stage("import.plan.design");
+            plan_design(p, name, d, opts, &mut out)?;
+        }
+        {
+            let _s = crate::profile::stage("import.plan.layouts");
+            plan_layouts(session, name, d, opts, &mut out)?;
+        }
         if !m.boards.is_empty() {
+            let _s = crate::profile::stage("import.plan.boards");
             plan_boards(session, name, d, m, opts, &mut out)?;
         }
     }
@@ -150,6 +160,7 @@ fn plan_layouts(
             let Some(bf) = after.conn.blocks.get(&bid) else {
                 continue;
             };
+            let _s = crate::profile::stage("import.layouts.seed");
             let built = crate::schem::build(&after, bf)?;
             let units: BTreeMap<String, u32> = built
                 .input
@@ -203,13 +214,27 @@ fn plan_layouts(
         }
     }
     let after = crate::write::proposed_with(session, &out.writes, &out.blobs)?;
-    for (bk, _) in drawn {
-        let bid = id_of(name, bk);
-        let Some(bf) = after.conn.blocks.get(&bid) else {
+    // Each sheet laid out apart, in parallel (lpddr4-test-board's nine took
+    // 183 s one after another); taken in the blocks' order.
+    let laid: Vec<Result<Option<(Id, String)>>> = {
+        use rayon::prelude::*;
+        drawn
+            .par_iter()
+            .map(|(bk, _)| {
+                let bid = id_of(name, bk);
+                let Some(bf) = after.conn.blocks.get(&bid) else {
+                    return Ok(None);
+                };
+                let _s = crate::profile::stage("import.layouts.lay");
+                let laid = crate::schem::lay(&after, bf, None, &[], ryusch::input::Relayout::None)?;
+                Ok(Some((bid, layout_text(&laid.outcome.layout))))
+            })
+            .collect()
+    };
+    for l in laid {
+        let Some((bid, text)) = l? else {
             continue;
         };
-        let laid = crate::schem::lay(&after, bf, None, &[], ryusch::input::Relayout::None)?;
-        let text = layout_text(&laid.outcome.layout);
         let path = layout_path(&bid);
         // The last write of the path (an update's baseline deletes it
         // first): the seed becomes the laid out sheet.
