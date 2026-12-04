@@ -4,6 +4,7 @@
 //! floating point); what ryueda has no place for is reported once per
 //! file, never guessed at.
 
+pub mod connect;
 pub mod footprint;
 pub mod import;
 pub mod place;
