@@ -241,6 +241,26 @@ pub fn map(
     for node in &b.footprints {
         let r = kfp::read_node(node, &mut kn, true)?;
         let (mut f, ob, rotation) = library_form(&r);
+        // Texts of no characters (KiCad keeps `fp_text user ""`): nothing
+        // drawn, and no text ryueda holds.
+        let empty: Vec<crate::id::Id> = f
+            .graphics
+            .iter()
+            .filter(|(_, g)| matches!(&g.shape, Shape::Text { text, .. } if text.trim().is_empty()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !empty.is_empty() {
+            f.graphics.retain(|id, _| !empty.contains(id));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.uuid,
+                    &format!("{} text(s) of no characters", empty.len()),
+                )
+                .with("reason", "empty_text"),
+            );
+        }
         if let Some(gone) = in_outline.get(&ob.uuid) {
             f.graphics.retain(|id, _| !gone.contains(id));
             notes.push(
@@ -802,6 +822,18 @@ fn zone(
     written: &mut rules::Written,
     notes: &mut Vec<Note>,
 ) {
+    if z.teardrop {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                "a teardrop: ryueda's boards don't hold them",
+            )
+            .with("reason", "teardrop"),
+        );
+        return;
+    }
     let Some(contour) = pts_contour(&z.polygon) else {
         notes.push(
             Note::warning(
@@ -1364,5 +1396,35 @@ mod tests {
         // A track under KiCad's own minimum doesn't take the rule below it.
         let (b, _, _, _) = map_with(&one_sheet(), edges, &track("0.15"), Some(&pf)).unwrap();
         assert_eq!(b.rules.track_width_nm, Some(200_000));
+    }
+
+    #[test]
+    fn teardrops_and_empty_texts_are_left_out_and_said() {
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5).replace(
+            "(attr smd )",
+            r#"(attr smd ) (fp_text user "" (at 0 2 0) (layer "F.Fab") (uuid "x1") (effects (font (size 1 1) (thickness 0.15))))"#,
+        );
+        let items = format!(
+            r#"{r1}
+            (zone (net 2) (net_name "B") (layer "F.Cu") (uuid "td") (attr (teardrop (type padvia)))
+              (connect_pads yes (clearance 0)) (min_thickness 0.0254)
+              (polygon (pts (xy 9 9) (xy 11 9) (xy 11 11))))
+            (zone (net 2) (net_name "B") (layer "F.Cu") (uuid "z0")
+              (connect_pads yes (clearance 0)) (min_thickness 0.2)
+              (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))"#
+        );
+        let (b, _, library, notes) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(reasons(&notes, "td"), ["teardrop"]);
+        assert_eq!(b.pours.len(), 1, "the teardrop isn't a pour");
+        let (_, p) = b.pours.values().next().unwrap();
+        assert_eq!(p.clearance_nm, None, "a clearance of 0 is the net's");
+        let fp = &library.footprints["Lib R"].footprint;
+        assert!(
+            fp.graphics
+                .values()
+                .all(|g| !matches!(&g.shape, Shape::Text { text, .. } if text.is_empty())),
+            "{fp:?}"
+        );
+        assert_eq!(reasons(&notes, "R1"), ["empty_text"]);
     }
 }
