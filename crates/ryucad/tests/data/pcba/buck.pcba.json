@@ -1,0 +1,574 @@
+{
+  "board": {
+    "holes": [
+      {
+        "at": [
+          30400000,
+          5000000
+        ],
+        "drill_nm": 1000000,
+        "key": "pad/j4/1",
+        "kind": "pad",
+        "plated": true
+      },
+      {
+        "at": [
+          30400000,
+          2460000
+        ],
+        "drill_nm": 1000000,
+        "key": "pad/j4/2",
+        "kind": "pad",
+        "plated": true
+      },
+      {
+        "at": [
+          2000000,
+          9000000
+        ],
+        "drill_nm": 1000000,
+        "key": "pad/j5/1",
+        "kind": "pad",
+        "plated": true
+      },
+      {
+        "at": [
+          2000000,
+          6460000
+        ],
+        "drill_nm": 1000000,
+        "key": "pad/j5/2",
+        "kind": "pad",
+        "plated": true
+      }
+    ],
+    "outline": {
+      "edges": [
+        {
+          "to": [
+            32000000,
+            0
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            32000000,
+            16000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            0,
+            16000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            0,
+            0
+          ],
+          "type": "line"
+        }
+      ],
+      "start": [
+        0,
+        0
+      ]
+    },
+    "thickness_nm": 1586200,
+    "vias": false
+  },
+  "format": 1,
+  "kind": "ryu.pcba",
+  "parts": {
+    "c1": {
+      "at": [
+        5300000,
+        11600000
+      ],
+      "designator": "C1",
+      "footprint": "lib/self/footprint/c_0805",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 90000,
+      "value": "4.7uF"
+    },
+    "c2": {
+      "at": [
+        7400000,
+        11600000
+      ],
+      "designator": "C2",
+      "footprint": "lib/self/footprint/c_0805",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 90000,
+      "value": "4.7uF"
+    },
+    "c3": {
+      "at": [
+        9400000,
+        11600000
+      ],
+      "designator": "C3",
+      "footprint": "lib/self/footprint/c_0603",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 270000,
+      "value": "0.1uF"
+    },
+    "c4": {
+      "at": [
+        8300000,
+        6500000
+      ],
+      "designator": "C4",
+      "footprint": "lib/self/footprint/c_0603",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "value": "0.1uF"
+    },
+    "c5": {
+      "at": [
+        22400000,
+        7300000
+      ],
+      "designator": "C5",
+      "footprint": "lib/self/footprint/c_0603",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "value": "1.5nF"
+    },
+    "c6": {
+      "at": [
+        19400000,
+        7300000
+      ],
+      "designator": "C6",
+      "footprint": "lib/self/footprint/c_0603",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "value": "27pF"
+    },
+    "c7": {
+      "at": [
+        14000000,
+        12300000
+      ],
+      "designator": "C7",
+      "footprint": "lib/self/footprint/c_0603",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "value": "0.1uF"
+    },
+    "c8": {
+      "at": [
+        27600000,
+        11000000
+      ],
+      "designator": "C8",
+      "footprint": "lib/self/footprint/c_1206",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 270000,
+      "value": "47uF"
+    },
+    "c9": {
+      "at": [
+        30000000,
+        11000000
+      ],
+      "designator": "C9",
+      "footprint": "lib/self/footprint/c_1206",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df",
+              "file": "models/17787fce30c05c4c25f62f755461ac201f971e8c31fc74a1a1e09bfbf82856df.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 270000,
+      "value": "47uF"
+    },
+    "d1": {
+      "at": [
+        15500000,
+        14400000
+      ],
+      "designator": "D1",
+      "footprint": "lib/self/footprint/d_sma",
+      "rotation_mdeg": 180000,
+      "value": "SS34"
+    },
+    "j4": {
+      "at": [
+        30400000,
+        5000000
+      ],
+      "designator": "J4",
+      "footprint": "lib/self/footprint/pinheader_1x02",
+      "rotation_mdeg": 0,
+      "value": "3.3V conn."
+    },
+    "j5": {
+      "at": [
+        2000000,
+        9000000
+      ],
+      "designator": "J5",
+      "footprint": "lib/self/footprint/pinheader_1x02",
+      "rotation_mdeg": 0,
+      "value": "5V conn."
+    },
+    "l1": {
+      "at": [
+        22600000,
+        11300000
+      ],
+      "designator": "L1",
+      "footprint": "lib/self/footprint/l_srn6045",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "df23bdf372f023f23c2f768f0c26658e4ffc7cd438baa2c310a44915e166c6c6",
+              "file": "models/df23bdf372f023f23c2f768f0c26658e4ffc7cd438baa2c310a44915e166c6c6.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "value": "3.3uH"
+    },
+    "r1": {
+      "at": [
+        25000000,
+        7000000
+      ],
+      "designator": "R1",
+      "footprint": "lib/self/footprint/r_0603",
+      "rotation_mdeg": 90000,
+      "value": "47k"
+    },
+    "r22": {
+      "at": [
+        8300000,
+        8000000
+      ],
+      "designator": "R22",
+      "footprint": "lib/self/footprint/r_0603",
+      "rotation_mdeg": 0,
+      "value": "10k"
+    },
+    "r7": {
+      "at": [
+        22400000,
+        4800000
+      ],
+      "designator": "R7",
+      "footprint": "lib/self/footprint/r_0603",
+      "rotation_mdeg": 0,
+      "value": "330"
+    },
+    "r8": {
+      "at": [
+        19400000,
+        4800000
+      ],
+      "designator": "R8",
+      "footprint": "lib/self/footprint/r_0603",
+      "rotation_mdeg": 0,
+      "value": "10k"
+    },
+    "r9": {
+      "at": [
+        16600000,
+        4800000
+      ],
+      "designator": "R9",
+      "footprint": "lib/self/footprint/r_0603",
+      "rotation_mdeg": 90000,
+      "value": "3.3K"
+    },
+    "tp3": {
+      "at": [
+        2500000,
+        2500000
+      ],
+      "designator": "TP3",
+      "footprint": "lib/self/footprint/tp_d1_5",
+      "rotation_mdeg": 0,
+      "value": "GND"
+    },
+    "u1": {
+      "at": [
+        14000000,
+        9000000
+      ],
+      "designator": "U1",
+      "footprint": "lib/self/footprint/hsop8_ep",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "39ad7c40b51f1189440fac7efb5305859ed5d45382b9f3f9cfcd229e2afc4a8b",
+              "file": "models/39ad7c40b51f1189440fac7efb5305859ed5d45382b9f3f9cfcd229e2afc4a8b.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "value": "TPS54331"
+    }
+  },
+  "source": {
+    "board": "mi637mewmf",
+    "board_revision": "542fd480959e5c7c25ba258ad1d489b7",
+    "libraries": {
+      "self": "e67a22cb48e35f4e7db26584ea0c0bb7"
+    },
+    "name": "buck",
+    "project": "237a11190651a888e178c5584c18fe37",
+    "project_revision": "2e80e7d4997f608e541b08fd9c001172",
+    "ryueda": "0.0.0"
+  }
+}
