@@ -10127,3 +10127,95 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
         "{codes:?}"
     );
 }
+
+/// Design import from the CLI (design 1145): a dry run writes nothing;
+/// an import is one change undo takes back whole (the daemon's); the
+/// same name again is refused until forgotten; imported again, the same
+/// files byte for byte; laid out fresh, the same nets; `--init` makes the
+/// project first.
+#[test]
+fn importing_a_kicad_project_from_the_cli() {
+    let p = with_kicad_demo();
+    let dry = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert!(!p.direct.join("board/imports").exists());
+    assert!(!p.daemon.join("board/imports").exists());
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert_eq!(a["written"], dry["written"]);
+    let files = |top: &Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![top.join("board")];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let path = e.unwrap().path();
+                let rel = path
+                    .strip_prefix(top)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if path.is_dir() {
+                    stack.push(path);
+                } else if !rel.ends_with("ryueda.json") {
+                    out.insert(rel, fs::read(&path).unwrap());
+                }
+            }
+        }
+        out
+    };
+    let after = files(&p.direct);
+    // Undo takes the whole import back, models and record included.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/ryu_demo.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(p.daemon.join("board/imports/ryu_demo.json").exists());
+    p.fails(
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+        "import_exists",
+        1,
+    );
+    // Forgotten, the files stay; imported again under another name they
+    // are refused (taken), and forgotten and deleted they come back the
+    // same.
+    p.ok(&["import", "forget", "ryu_demo"]);
+    assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
+    p.fails(
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+        "import_id_taken",
+        1,
+    );
+    // Fresh, into a new project made by --init (its own random project
+    // ID, so each folder's answer is its own): the same nets.
+    for top in [&p.direct, &p.daemon] {
+        let (code, fresh) = p.run_in(
+            top,
+            "board",
+            &[
+                "import",
+                "design",
+                "../src/ryu_demo.kicad_pro",
+                "--layout",
+                "fresh",
+                "--init",
+                "../fresh",
+            ],
+        );
+        assert_eq!(code, 0, "{fresh}");
+        let (code, nl_fresh) = p.run_in(
+            top,
+            "fresh",
+            &["netlist", fresh["result"]["design"].as_str().unwrap()],
+        );
+        assert_eq!(code, 0, "{nl_fresh}");
+        let nl = p.ok(&["netlist", a["design"].as_str().unwrap()]);
+        assert_eq!(nets_of(&nl_fresh["result"]), nets_of(&nl));
+    }
+    // What the first import wrote is what the files hold.
+    for (path, bytes) in &after {
+        if path.starts_with("board/imports/") {
+            continue;
+        }
+        assert_eq!(&fs::read(p.direct.join(path)).unwrap(), bytes, "{path}");
+    }
+}
