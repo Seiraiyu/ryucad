@@ -4,8 +4,21 @@
 //! floating point); what ryueda has no place for is reported once per
 //! file, never guessed at.
 
+pub mod board;
+pub mod connect;
+pub mod dru;
+pub mod embedded;
 pub mod footprint;
+pub mod hier;
 pub mod import;
+pub mod libgroup;
+pub mod names;
+pub mod outline;
+pub mod pcb;
+pub mod place;
+pub mod project;
+pub mod rules;
+pub mod sch;
 pub mod sexpr;
 pub mod symbol;
 

@@ -499,6 +499,19 @@ jobs:
             gerbv --version
             RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test gerbv -- --ignored --nocapture
           push: never
+      - name: ryueda's design import read by KiCad
+        uses: devcontainers/ci@v0.3
+        with:
+          # kicad-cli (the devcontainer's pinned KiCad) exports the import
+          # fixture's nets: they are the fixture's, as ryueda reads them
+          # (design 1145).
+          runCmd: |
+            set -e
+            export CARGO_BUILD_JOBS=2
+            export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+            kicad-cli version
+            RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture
+          push: never
       - name: ryueda's IPC-2581 against the schema
         uses: devcontainers/ci@v0.3
         with:

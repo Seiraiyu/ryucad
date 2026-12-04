@@ -884,6 +884,10 @@ fn every_protocol_method_has_a_command() {
         ("parts.show", &["parts", "show"]),
         ("parts.configure", &["parts", "configure"]),
         ("import.kicad", &["import", "kicad"]),
+        ("import.design", &["import", "design"]),
+        ("import.list", &["import", "list"]),
+        ("import.show", &["import", "show"]),
+        ("import.forget", &["import", "forget"]),
         ("rail.add", &["rail", "add"]),
         ("rail.edit", &["rail", "edit"]),
         ("tag", &["tag"]),
@@ -9951,4 +9955,376 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
         r#"[{"op": "set", "pad": "p1", "rotation": 0}, {"op": "set", "pad": "p2", "rotation": 0}]"#,
     ]);
     assert_eq!(fixed["faults"], json!([]), "{fixed}");
+}
+
+/// Design imports' records (design 1145): listed, shown, checked against
+/// their sources and forgotten, both ways.
+#[test]
+fn imports_are_listed_shown_and_forgotten() {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    p.write("src/demo.kicad_pro", "{}");
+    let hash = blake3::hash(b"{}").to_hex().to_string();
+    p.write(
+        "board/imports/demo.json",
+        &format!(
+            "{{\"files\": {{\"../src/demo.kicad_pro\": \"{hash}\"}}, \"format\": 1, \
+             \"kind\": \"ryueda.import\", \"options\": {{\"layout\": \"keep\"}}, \
+             \"ryueda\": \"0.0.0\", \"source\": \"kicad\", \"written\": {{}}}}\n"
+        ),
+    );
+    let l = p.ok(&["import", "list"]);
+    assert_eq!(
+        l["imports"],
+        json!([{"name": "demo", "source": "kicad", "files": 1, "written": 0, "moved": false}])
+    );
+    assert_eq!(p.ok(&["import", "show", "demo", "--check"])["moved"], false);
+    p.write("src/demo.kicad_pro", "{\"moved\": true}");
+    let e = p.fails(&["import", "show", "demo", "--check"], "check_failed", 1);
+    assert_eq!(e["details"]["report"]["moved"], true);
+    p.fails(&["import", "show", "nope"], "import_not_found", 1);
+    p.ok(&["import", "forget", "demo"]);
+    assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
+    assert!(!p.direct.join("board/imports/demo.json").exists());
+}
+
+/// A board project `board` in both folders, and the KiCad demo project
+/// (`tests/data/kicad/project`, ours) beside it in `src/`.
+fn with_kicad_demo() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
+    for e in fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("ryu_demo") || name.ends_with(".kicad_sch") {
+            p.write(
+                &format!("src/{name}"),
+                &fs::read_to_string(e.path()).unwrap(),
+            );
+        }
+    }
+    p
+}
+
+/// A netlist's nets of two pins or more, each `REF.PIN …` sorted.
+fn nets_of(netlist: &Value) -> Vec<String> {
+    let mut out: Vec<String> = netlist["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| {
+            let mut pins: Vec<String> = n["members"]
+                .as_array()?
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap_or("?"),
+                        m["number"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            pins.sort();
+            (pins.len() >= 2).then(|| pins.join(" "))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Design import (design 1145): the demo KiCad project imported both
+/// ways, its nets KiCad's as drawn, the project checking clean.
+#[test]
+fn the_kicad_demo_project_imports_with_its_nets_kept() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert_eq!(a["name"], "ryu_demo");
+    assert_eq!(a["record"], "imports/ryu_demo.json");
+    let files: Vec<&str> = a["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "../src/chan.kicad_sch",
+            "../src/power.kicad_sch",
+            "../src/ryu_demo.kicad_dru",
+            "../src/ryu_demo.kicad_pcb",
+            "../src/ryu_demo.kicad_pro",
+            "../src/ryu_demo.kicad_sch"
+        ]
+    );
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    // What the board holds: every net routed (25 segments and an arc),
+    // eleven vias (one blind), the GND plane, the rule area, the
+    // mounting hole, the silk text, every footprint but the mounting
+    // hole placed, and a preset of the project's own.
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    let count = |folder: &str| {
+        written
+            .iter()
+            .filter(|x| x.starts_with(&format!("boards/{board}/{folder}/")))
+            .count()
+    };
+    assert_eq!(
+        [
+            count("tracks"),
+            count("vias"),
+            count("pours"),
+            count("keepouts"),
+            count("holes"),
+            count("drawings"),
+            count("placements")
+        ],
+        [26, 11, 1, 1, 1, 1, 14],
+        "{written:?}"
+    );
+    assert!(written.contains(&"presets/ryu_demo.json"));
+    // Every pad where KiCad's own numbers put it: the footprint's place
+    // plus its pad turned by its angle (counterclockwise on KiCad's y-down
+    // page), y up; bottom parts' pads already flipped in the file.
+    let show = p.ok(&["board", "show", &board, "--pads"]);
+    let ours: std::collections::BTreeMap<String, (i64, i64)> = show["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pd| {
+            let r = pd["reference"].as_str().unwrap();
+            let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
+            (
+                r,
+                (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap()),
+            )
+        })
+        .collect();
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project/ryu_demo.kicad_pcb"),
+    )
+    .unwrap();
+    let (pcb, _) = ryueda::kicad::pcb::read(&text).unwrap();
+    let num = |n: &ryueda::kicad::sexpr::Sexpr, i: usize| -> f64 {
+        n.items()
+            .get(i)
+            .and_then(|x| x.text())
+            .map_or(0.0, |t| t.parse().unwrap())
+    };
+    let mut checked = 0;
+    for f in &pcb.footprints {
+        let at = f.child("at").unwrap();
+        let (fx, fy, th) = (num(at, 0), num(at, 1), num(at, 2).to_radians());
+        let reference = f
+            .children("property")
+            .find(|x| x.arg(0, "").ok() == Some("Reference"))
+            .unwrap()
+            .arg(1, "")
+            .unwrap()
+            .to_owned();
+        for pad in f.children("pad") {
+            let number = pad.arg(0, "").unwrap();
+            if number.is_empty() {
+                continue;
+            }
+            let pa = pad.child("at").unwrap();
+            let (x, y) = (num(pa, 0), num(pa, 1));
+            let (sin, cos) = ryu_math::sin_cos(th);
+            let sx = fx + x * cos + y * sin;
+            let sy = fy - x * sin + y * cos;
+            let want = ((sx * 1e6).round() as i64, (-sy * 1e6).round() as i64);
+            assert_eq!(
+                ours.get(&format!("{reference}.{number}")),
+                Some(&want),
+                "{reference}.{number}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 30);
+    // The board is routed, every net: DRC finds no error.
+    let (code, drc) = p.run_in(&p.direct, "board", &["board", "drc", &board]);
+    assert_eq!(code, 0, "{drc}");
+    // The USB pair imports at its class's width, and its class's pair
+    // rules are the .kicad_pro's (track 0.3 mm, pair 0.2 mm at a 0.15 mm
+    // gap, 0.2 mm clearance): not floors lowered to fit what was drawn.
+    // USB_DP and USB_DN: U1's pins 1 and 2.
+    let usb_nets: Vec<&str> = show["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|pd| {
+            let r = pd["reference"].as_str().unwrap();
+            let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
+            r == "U1.1" || r == "U1.2"
+        })
+        .map(|pd| pd["net"].as_str().unwrap())
+        .collect();
+    assert_eq!(usb_nets.len(), 2, "{show}");
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let usb: Vec<&serde_json::Value> = tracks["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["net"].as_str().is_some_and(|n| usb_nets.contains(&n)))
+        .collect();
+    assert!(usb.len() >= 2, "{tracks}");
+    for t in &usb {
+        assert_eq!(t["width_nm"], 300_000, "{t}");
+    }
+    let rules = p.ok(&["board", "rules", "show", &board]);
+    let class = rules["rules"]["classes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|c| c["pair"]["gap_nm"].is_i64())
+        .unwrap_or_else(|| panic!("no class with a pair rule: {rules}"));
+    assert_eq!(class["track_width_nm"]["value"], 300_000, "{rules}");
+    assert_eq!(class["clearance_nm"]["value"], 200_000, "{rules}");
+    assert_eq!(class["pair"]["gap_nm"], 150_000, "{rules}");
+    assert_eq!(class["pair"]["width_nm"], 200_000, "{rules}");
+    let design = a["design"].as_str().unwrap().to_owned();
+    let nl = p.ok(&["netlist", &design]);
+    // The schematic's nets, and the board's test point (no symbol) on GND.
+    let want: Vec<String> = include_str!("data/kicad/project/ryu_demo.nets")
+        .lines()
+        .map(|l| {
+            if l.starts_with("R1.2 ") {
+                "R1.2 R12.2 R4.2 R5.2 R6.2 R7.2 R9.2 TP1.1".to_owned()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(nets_of(&nl), want);
+    // The pair and its class, from the project file.
+    let usb: Vec<&Value> = nl["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["name"].as_str().is_some_and(|x| x.starts_with("USB_D")))
+        .collect();
+    assert_eq!(usb.len(), 2, "{nl}");
+    assert!(
+        usb.iter()
+            .all(|n| n["class"].is_string() && n["pair"].is_object()),
+        "{usb:?}"
+    );
+    let counts = &a["notes"]["counts"];
+    assert_eq!(counts["import_sim_model_dropped"], 1, "{a}");
+    assert_eq!(counts["import_implicit_power"], 2, "{a}");
+    // Routed and drawn, the project checks clean.
+    p.ok(&["check"]);
+}
+
+/// Design import from the CLI (design 1145): a dry run writes nothing;
+/// an import is one change undo takes back whole (the daemon's); the
+/// same name again is refused until forgotten; imported again, the same
+/// files byte for byte; laid out fresh, the same nets; `--init` makes the
+/// project first.
+#[test]
+fn importing_a_kicad_project_from_the_cli() {
+    let p = with_kicad_demo();
+    let dry = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert!(!p.direct.join("board/imports").exists());
+    assert!(!p.daemon.join("board/imports").exists());
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert_eq!(a["written"], dry["written"]);
+    let files = |top: &Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![top.join("board")];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let path = e.unwrap().path();
+                let rel = path
+                    .strip_prefix(top)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if path.is_dir() {
+                    stack.push(path);
+                } else if !rel.ends_with("ryueda.json") {
+                    out.insert(rel, fs::read(&path).unwrap());
+                }
+            }
+        }
+        out
+    };
+    let after = files(&p.direct);
+    // Undo takes the whole import back, models and record included.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/ryu_demo.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(p.daemon.join("board/imports/ryu_demo.json").exists());
+    p.fails(
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+        "import_exists",
+        1,
+    );
+    // Forgotten, the files stay; imported again under another name they
+    // are refused (taken), and forgotten and deleted they come back the
+    // same.
+    p.ok(&["import", "forget", "ryu_demo"]);
+    assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
+    p.fails(
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+        "import_id_taken",
+        1,
+    );
+    // Fresh, into a new project made by --init (its own random project
+    // ID, so each folder's answer is its own): the same nets.
+    for top in [&p.direct, &p.daemon] {
+        let (code, fresh) = p.run_in(
+            top,
+            "board",
+            &[
+                "import",
+                "design",
+                "../src/ryu_demo.kicad_pro",
+                "--layout",
+                "fresh",
+                "--init",
+                "../fresh",
+                "--design",
+                "main",
+                "--board",
+                "pcb",
+            ],
+        );
+        assert_eq!(code, 0, "{fresh}");
+        assert_eq!(fresh["result"]["design"], "main");
+        assert_eq!(fresh["result"]["boards"], json!(["pcb"]));
+        let (code, nl_fresh) = p.run_in(
+            top,
+            "fresh",
+            &["netlist", fresh["result"]["design"].as_str().unwrap()],
+        );
+        assert_eq!(code, 0, "{nl_fresh}");
+        let nl = p.ok(&["netlist", a["design"].as_str().unwrap()]);
+        assert_eq!(nets_of(&nl_fresh["result"]), nets_of(&nl));
+    }
+    // What the first import wrote is what the files hold.
+    for (path, bytes) in &after {
+        if path.starts_with("board/imports/") {
+            continue;
+        }
+        assert_eq!(&fs::read(p.direct.join(path)).unwrap(), bytes, "{path}");
+    }
 }

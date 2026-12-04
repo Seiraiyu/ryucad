@@ -38,6 +38,9 @@ pub enum Phase {
     /// Building a release package's files (ryucad's `release.package`),
     /// a format a step.
     Package,
+    /// Reading another tool's files (ryueda's design import), a file a
+    /// step.
+    Import,
 }
 
 /// What a request asked of its job: `progress` and `token`, taken out of

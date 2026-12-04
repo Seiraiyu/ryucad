@@ -42,6 +42,7 @@ pub mod footprint;
 pub mod fpedit;
 pub mod fplint;
 pub mod git;
+pub mod import;
 pub mod kicad;
 pub mod libcmd;
 pub mod libcomp;

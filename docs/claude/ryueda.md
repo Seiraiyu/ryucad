@@ -30,6 +30,8 @@ The design is document 157 in the Coxswain planning project `ryucad-ryukei`; thi
 
 ## KiCad import (decided in ryueda phase 0)
 
+KiCad projects (schematics and boards) are `import design`'s: `docs/claude/ryueda-import.md`.
+
 The design is document 157 in the Coxswain planning project `ryucad-ryukei`; this is its plan 0.D.
 
 - **The command.** `import.kicad` (`ryueda import kicad <path>… [--footprints DIR]… [--models DIR]… [--into ALIAS] [--dry-run] [--expect REV]`) reads `.kicad_sym` files, `.pretty` folders (or `.kicad_mod` files in one) and `.3dshapes` folders, by absolute path (the CLI makes them so, relative to where it runs as if started). A footprint a symbol names (`Lib:Name`) is read from a positional `.pretty` folder, else `<dir>/Lib.pretty/` (or `dir` itself when it is `Lib.pretty`) of each `--footprints`, else the library's footprint of that ID. A model path's `${VAR}` or `$(VAR)` (`KICAD6_3DMODEL_DIR` to `KICAD9_3DMODEL_DIR`, `KISYS3DMOD`, `KIPRJMOD`, any name) stands for each `--models` folder in turn, and `<Lib>.3dshapes/<file>` is also found in a `.3dshapes` folder given; a `.wrl` (or anything not STEP) takes the `.step`/`.stp` beside it. A legacy file (`.lib`, `.dcm`, `.mod`, a KiCad 5 `(module …)`) is `kicad_legacy_unsupported`, anything else that isn't one `invalid_param`, a missing path `not_found`, a file whose s-expression doesn't read `kicad_unreadable` with its line and column: each refuses the whole import before anything is written.
