@@ -423,6 +423,7 @@ pub(crate) fn heights(
             .filter_map(|x| x.state.map(|(_, b)| std::sync::Arc::clone(b)))
             .collect();
         let (mut above, mut below, mut uncertain, mut placed) = (0i64, 0i64, false, false);
+        let mut turns: BTreeMap<Vec<u64>, Option<(f64, f64)>> = BTreeMap::new();
         for part in doc.parts.values().filter(|p| !p.dnp) {
             for m in &part.models {
                 if !matches!(&m.model, mcad::ModelRef::Step { blake3, .. } if *blake3 == mp.file.blake3)
@@ -432,22 +433,40 @@ pub(crate) fn heights(
                 let Some(at) = mcad::model_pose(part, m, doc.board.thickness_nm) else {
                     continue;
                 };
-                let rigid = crate::assembly::pose_rigid(&pose(&at))?;
                 placed = true;
-                for b in &bodies {
-                    match extent(
-                        (&b.body, Entity::Body, &rigid),
-                        UnitVector3::Z,
-                        &ExtentOptions::default(),
-                    ) {
-                        Ok(e) => {
-                            let hi = (e.max.value() + e.max.bound()) * 1e9;
-                            let lo = (e.min.value() - e.min.bound()) * 1e9;
-                            above = above.max(up(hi));
-                            below = below.max(up(-lo - doc.board.thickness_nm as f64));
+                // A placement's extent along z is its turn's, moved by its
+                // z: each turn is measured once (a board turns its parts a
+                // few ways).
+                let key: Vec<u64> = at.r.iter().flatten().map(|v| v.to_bits()).collect();
+                if !turns.contains_key(&key) {
+                    let rigid = crate::assembly::pose_rigid(&pose(&mcad::Pose {
+                        r: at.r,
+                        t: [0.0; 3],
+                    }))?;
+                    let mut span: Option<(f64, f64)> = None;
+                    for b in &bodies {
+                        match extent(
+                            (&b.body, Entity::Body, &rigid),
+                            UnitVector3::Z,
+                            &ExtentOptions::default(),
+                        ) {
+                            Ok(e) => {
+                                let lo = e.min.value() - e.min.bound();
+                                let hi = e.max.value() + e.max.bound();
+                                span = Some(match span {
+                                    Some((a, b)) => (a.min(lo), b.max(hi)),
+                                    None => (lo, hi),
+                                });
+                            }
+                            Err(_) => uncertain = true,
                         }
-                        Err(_) => uncertain = true,
                     }
+                    turns.insert(key.clone(), span);
+                }
+                if let Some((lo, hi)) = turns[&key] {
+                    let z = at.t[2];
+                    above = above.max(up((hi + z) * 1e9));
+                    below = below.max(up(-(lo + z) * 1e9 - doc.board.thickness_nm as f64));
                 }
             }
         }
