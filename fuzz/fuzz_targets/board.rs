@@ -378,6 +378,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(mut live) = ryueda::board::live::Live::build(&p, f) else {
         return;
     };
+    // The board before each edit, for its diff and compare (ryueda 14.B).
+    let mut before = files.clone();
+    let mut then_owners = ryueda::board::scene::owners(&live.check().shapes, &mut Default::default());
     for step in 0..b.next() % 5 {
         edit(&mut files, &mut b, nets);
         let p = load(&files);
@@ -385,6 +388,12 @@ fuzz_target!(|data: &[u8]| {
             return;
         };
         let fresh = ryueda::board::drc::check(&p, f);
+        if let Ok(c) = &fresh {
+            let now_owners = ryueda::board::scene::owners(&c.shapes, &mut Default::default());
+            diffed(&before, &files, &then_owners, &now_owners, step);
+            then_owners = now_owners;
+            before = files.clone();
+        }
         match (live.update(&p, f), fresh) {
             (Ok(_), Ok(c)) => assert_eq!(
                 ryueda::board::live::said(live.check()),
@@ -399,6 +408,60 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+/// The board's diff and compare between two edits' files (ryueda 14.B):
+/// `objects` names exactly the object files whose JSON differs, every
+/// entry, `board_files` and the counts build, every mark is a working
+/// owner and every ghost one the board had, and textconv reads every
+/// board file; nothing panics.
+fn diffed(
+    before: &BTreeMap<String, Vec<u8>>,
+    after: &BTreeMap<String, Vec<u8>>,
+    then: &[ryueda::board::scene::Owner],
+    now: &[ryueda::board::scene::Owner],
+    step: usize,
+) {
+    use std::collections::BTreeSet;
+    let shared = |m: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, std::sync::Arc<[u8]>> {
+        m.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect()
+    };
+    let (fa, fb) = (shared(before), shared(after));
+    let objs = ryueda::board::diff::objects(&fa, &fb, "f", false);
+    let changed: BTreeSet<&String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| k.starts_with("boards/f/"))
+        .filter(|k| !k.ends_with("/board.json") && !k.ends_with("/rules.json"))
+        .filter(|k| {
+            let (x, y) = (before.get(*k), after.get(*k));
+            let (jx, jy) = (read(before, k), read(after, k));
+            x.is_some() != y.is_some() || (x != y && (jx != jy || jx.is_none() || jy.is_none()))
+        })
+        .collect();
+    let named: BTreeSet<&String> = objs.iter().map(|o| &o.path).collect();
+    assert_eq!(named, changed, "step {step}");
+    let labels = ryueda::board::diff::Labels::default();
+    for o in &objs {
+        let _ = ryueda::board::diff::entry("f", o, &labels);
+    }
+    let _ = ryueda::board::diff::counts(&objs);
+    let (board, _) = ryueda::board::diff::board_files(&fa, &fb, "f", true);
+    for old_fills in [false, true] {
+        let c = ryueda::board::diff::compare("f", &objs, &labels, now, then, board.as_ref(), old_fills);
+        let refs = |x: &[ryueda::board::scene::Owner]| -> BTreeSet<String> {
+            x.iter().map(|o| o.reference.clone()).collect()
+        };
+        let (now_refs, then_refs) = (refs(now), refs(then));
+        assert!(c.marks.keys().all(|r| now_refs.contains(r)), "step {step}: {:?}", c.marks);
+        assert!(c.ghosts.iter().all(|r| then_refs.contains(r)), "step {step}: {:?}", c.ghosts);
+        for o in then.iter().filter(|o| c.ghosts.contains(&o.reference)) {
+            let _ = ryueda::board::diff::ghost_dashes(o);
+        }
+    }
+    for (k, v) in after.iter().filter(|(k, _)| k.starts_with("boards/")) {
+        let _ = ryueda::textconv::textconv_named(v, Some(k));
+    }
+}
 
 /// A file's JSON, if it is there and reads.
 fn read(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Option<Value> {

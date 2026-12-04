@@ -189,6 +189,15 @@ fn result(a: Result<Answer>) -> Result<Value> {
     a.and_then(Answer::into_json).map(|a| a.result)
 }
 
+/// Which `diff` a Changes read is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangesPart {
+    Layout,
+    Netlist,
+    /// Each board's objects (plan 14.B).
+    Boards,
+}
+
 /// Why a request was sent: what to do with its answer.
 #[derive(Clone, Debug)]
 enum Why {
@@ -217,10 +226,11 @@ enum Why {
     CompareGet,
     /// `history.log`, for the History tab.
     History,
-    /// `diff --layout` (or `--netlist`) from the compared revision.
+    /// `diff --layout`, `--netlist` or `--boards` from the compared
+    /// revision.
     Changes {
         rev: String,
-        netlist: bool,
+        part: ChangesPart,
     },
     /// `merge.status`, aside.
     MergeStatus,
@@ -379,6 +389,15 @@ pub struct BoardShown {
     /// The params of the last `board.scene` sent (the window tests read
     /// whether a redraw asked `since`).
     pub asked: Option<Value>,
+    /// The compare and revision (`compare`, `rev`) the held scene was
+    /// asked with (plan 14.B): an ask in another mode is whole, since a
+    /// revision's owners aren't the working ones.
+    held_mode: Option<Value>,
+    /// The mode of the scene in flight.
+    asking_mode: Option<Value>,
+    /// A reference to frame when the next scene draws it, as an owner or
+    /// a compare's ghost: a removed object's Show (plan 14.B).
+    pub frame_ref: Option<String>,
 }
 
 impl Window {
@@ -610,6 +629,7 @@ impl Window {
             self.shown.sheet = None;
         }
         self.ask_scene();
+        self.ask_board();
     }
 
     /// Shows a sheet only the compared revision has, as it drew it.
@@ -633,6 +653,22 @@ impl Window {
         self.ask_scene();
         self.ask_other_sheets();
         self.ask_changes();
+        self.ask_board();
+    }
+
+    /// What the board is asked as, beside its board and planes (plan
+    /// 14.B): as the blink says, the working board marked against the
+    /// revision (`compare`), the revision's (`rev`) or plain; a merge's
+    /// side while peeking.
+    fn board_mode(&self) -> Value {
+        use crate::core::compare::Ask;
+        let mut p = json!({});
+        match self.blink.ask() {
+            Ask::Plain => {}
+            Ask::Compare(r) => p["compare"] = json!(r),
+            Ask::Rev(r) => p["rev"] = json!(r),
+        }
+        crate::core::merge::peeked(p, self.peek.as_ref())
     }
 
     /// Reads the compare's changes again: `diff --layout` and `diff
@@ -650,17 +686,27 @@ impl Window {
         if self.changes.as_ref().is_none_or(|c| c.rev != rev) {
             self.changes = Some(Changes::new(&rev));
         }
-        for netlist in [false, true] {
-            let p = if netlist {
-                json!({"from": rev, "netlist": true})
-            } else {
-                json!({"from": rev, "layout": true})
+        // The boards' objects only when the project has a board (plan
+        // 14.B).
+        let boards = !self.nav.boards.is_empty();
+        if let Some(c) = self.changes.as_mut() {
+            c.wants_boards = boards;
+        }
+        let mut parts = vec![ChangesPart::Layout, ChangesPart::Netlist];
+        if boards {
+            parts.push(ChangesPart::Boards);
+        }
+        for part in parts {
+            let p = match part {
+                ChangesPart::Layout => json!({"from": rev, "layout": true}),
+                ChangesPart::Netlist => json!({"from": rev, "netlist": true}),
+                ChangesPart::Boards => json!({"from": rev, "boards": true}),
             };
             self.send_aside(
                 req("diff", p),
                 Why::Changes {
                     rev: rev.clone(),
-                    netlist,
+                    part,
                 },
             );
         }
@@ -700,6 +746,18 @@ impl Window {
                 }
                 let layer = self.shown.layer.clone();
                 self.show(Some(block.clone()), Some(sheet.clone()), layer);
+            }
+            Show::BoardGhost { board, reference } => {
+                // The board compared, its ghost framed when the compare
+                // scene arrives (plan 14.B).
+                self.blink.set(Side::Both);
+                self.show_board(board);
+                self.open_board = true;
+                self.board_active = true;
+                if let Some(b) = self.board.as_mut() {
+                    b.frame_ref = Some(reference.clone());
+                }
+                self.ask_board();
             }
             Show::Nowhere => {}
         }
@@ -810,6 +868,7 @@ impl Window {
     /// One is in flight at a time: asked meanwhile, it is asked again
     /// when that one's answer arrives.
     fn ask_board(&mut self) {
+        let mode = self.board_mode();
         let Some(b) = self.board.as_mut() else {
             return;
         };
@@ -824,7 +883,12 @@ impl Window {
         }
         b.due = false;
         let mut p = json!({"board": id, "planes": "binary"});
-        if let Some(s) = b.scene.as_ref() {
+        for (k, v) in mode.as_object().into_iter().flatten() {
+            p[k] = v.clone();
+        }
+        let same_mode = b.held_mode.as_ref() == Some(&mode);
+        b.asking_mode = Some(mode);
+        if let Some(s) = b.scene.as_ref().filter(|_| same_mode) {
             match &s.token {
                 Some(t) => p["since"] = json!(t),
                 None if b.error.is_none() => p["have"] = json!(s.have()),
@@ -882,8 +946,23 @@ impl Window {
                     (Some(cut), Some(held)) => cut.updated(held, &scene),
                     _ => Cut::of(&scene),
                 });
+                // A removed object's Show: its ghost (or owner) framed.
+                if let Some(r) = b.frame_ref.clone() {
+                    let ghost = scene
+                        .compare
+                        .as_ref()
+                        .and_then(|c| c.ghosts.iter().find(|g| g.reference == r))
+                        .map(|g| g.bbox);
+                    let owner = scene.owners.get(&r).map(|o| o.bbox);
+                    if let Some(x) = ghost.or(owner).filter(|x| x[0] <= x[2] && x[1] <= x[3]) {
+                        let m = crate::core::board::FRAME_MARGIN;
+                        b.frame = Some([x[0] - m, x[1] - m, x[2] + m, x[3] + m]);
+                        b.frame_ref = None;
+                    }
+                }
                 b.scene = Some(scene);
                 b.error = None;
+                b.held_mode = b.asking_mode.clone();
             }
             Err(e) => {
                 if let Some(s) = b.scene.as_mut() {
@@ -1052,6 +1131,28 @@ impl Window {
         }
         self.select.due();
         self.ask_props();
+    }
+
+    /// Whether the board held is a revision's (the compare bar on its
+    /// revision, or a merge's side peeked): read only, as the sheet is.
+    pub fn board_read_only(&self) -> bool {
+        self.blink.read_only()
+            || self.peek.is_some()
+            || self
+                .board
+                .as_ref()
+                .and_then(|b| b.scene.as_ref())
+                .is_some_and(|s| s.commit.is_some())
+    }
+
+    /// A click on the Board tile: picked on the working board, only
+    /// described on a revision's (plan 14.B), never sent as a selection.
+    pub fn board_click(&mut self, reference: Option<String>, add: bool) {
+        if self.board_read_only() {
+            self.describe(reference, false);
+        } else {
+            self.pick(reference, add);
+        }
     }
 
     /// The person picked a ghost, or something on the revision's sheet:
@@ -1536,12 +1637,12 @@ impl Window {
                 }
             }
             Why::History => self.history = Some(History::read(&v)),
-            Why::Changes { rev, netlist } => {
+            Why::Changes { rev, part } => {
                 if let Some(c) = self.changes.as_mut().filter(|c| c.rev == rev) {
-                    if netlist {
-                        c.netlist(&v);
-                    } else {
-                        c.layout(&v);
+                    match part {
+                        ChangesPart::Layout => c.layout(&v),
+                        ChangesPart::Netlist => c.netlist(&v),
+                        ChangesPart::Boards => c.boards(&v),
                     }
                 }
                 self.changes_read();
@@ -2153,6 +2254,15 @@ pub(crate) mod tests {
                 "board.scene",
                 json!({"board": "b", "planes": "binary", "since": "t"}),
             ),
+            (
+                "board.scene",
+                json!({"board": "b", "planes": "binary", "compare": "HEAD", "since": "t"}),
+            ),
+            (
+                "board.scene",
+                json!({"board": "b", "planes": "binary", "rev": "HEAD"}),
+            ),
+            ("diff", json!({"from": "HEAD", "boards": true})),
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
@@ -2374,6 +2484,103 @@ pub(crate) mod tests {
                 .any(|r| r.method == "board.scene" && r.params["board"] == "b")
         );
         assert!(w.take_open_board());
+    }
+
+    #[test]
+    fn changes_ask_boards_only_when_the_project_has_one() {
+        let diffs = |w: &mut Window| -> Vec<Value> {
+            w.sent_for_test()
+                .into_iter()
+                .filter(|r| r.method == "diff")
+                .map(|r| r.params)
+                .collect()
+        };
+        let mut w = Window::for_test();
+        w.sent_for_test();
+        w.blink.follow(Some("HEAD"));
+        w.ask_changes();
+        let asked = diffs(&mut w);
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(!w.changes.as_ref().unwrap().wants_boards);
+        let mut w = Window::for_test();
+        w.nav.boards = vec![("b".into(), "buck".into(), "supply".into())];
+        w.sent_for_test();
+        w.blink.follow(Some("HEAD"));
+        w.ask_changes();
+        let asked = diffs(&mut w);
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert_eq!(asked[2], json!({"from": "HEAD", "boards": true}));
+        assert!(w.changes.as_ref().unwrap().wants_boards);
+    }
+
+    #[test]
+    fn the_board_is_asked_as_the_blink_says_and_whole_when_the_mode_changes() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        let last = |w: &mut Window| {
+            w.sent_for_test()
+                .into_iter()
+                .rfind(|r| r.method == "board.scene")
+                .map(|r| r.params)
+        };
+        assert_eq!(
+            last(&mut w).unwrap(),
+            json!({"board": "b", "planes": "binary"})
+        );
+        let whole = json!({
+            "id": "b", "name": "buck", "revision": "r1", "bbox": [0, 0, 10, 10], "token": "t1",
+            "layers": [], "owners": [], "ratsnest": [], "findings": [], "unplaced": [],
+        });
+        w.answer_bytes_for_test(whole.clone(), Vec::new());
+        assert!(w.board.as_ref().unwrap().error.is_none());
+        // Plain again: since its token.
+        w.ask_board();
+        assert_eq!(last(&mut w).unwrap()["since"], "t1");
+        w.answer_bytes_for_test(
+            json!({"id": "b", "name": "buck", "revision": "r1", "bbox": [0, 0, 10, 10],
+            "token": "t1", "since": "t1", "removed": [], "layers": [], "owners": [], "ratsnest": [],
+            "findings": [], "unplaced": []}),
+            Vec::new(),
+        );
+        // A compare starts: asked whole, with the compare.
+        w.blink.follow(Some("HEAD"));
+        w.compare_moved();
+        let a = last(&mut w).unwrap();
+        assert_eq!(a["compare"], "HEAD");
+        assert!(a.get("since").is_none() && a.get("have").is_none(), "{a}");
+        let mut compared = whole.clone();
+        compared["against"] = json!({"rev": "HEAD", "commit": "abc"});
+        compared["marks"] = json!({});
+        compared["token"] = json!("t2");
+        w.answer_bytes_for_test(compared, Vec::new());
+        assert!(
+            w.board
+                .as_ref()
+                .unwrap()
+                .scene
+                .as_ref()
+                .unwrap()
+                .compare
+                .is_some()
+        );
+        // The same mode again: since its token.
+        w.ask_board();
+        let a = last(&mut w).unwrap();
+        assert_eq!(
+            (a["compare"].clone(), a["since"].clone()),
+            (json!("HEAD"), json!("t2"))
+        );
+        w.answer_bytes_for_test(json!({"id": "b", "name": "buck", "revision": "r1", "bbox": [0, 0, 10, 10],
+            "token": "t2", "since": "t2", "removed": [], "layers": [], "owners": [], "ratsnest": [],
+            "findings": [], "unplaced": [], "against": {"rev": "HEAD", "commit": "abc"}, "marks": {}}), Vec::new());
+        // The revision's side: `rev`, whole.
+        w.side(crate::core::compare::Side::Rev);
+        let a = last(&mut w).unwrap();
+        assert_eq!(a["rev"], "HEAD");
+        assert!(
+            a.get("compare").is_none() && a.get("since").is_none(),
+            "{a}"
+        );
     }
 
     #[test]

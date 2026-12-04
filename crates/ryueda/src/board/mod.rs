@@ -8,6 +8,7 @@ pub mod connect;
 pub mod controlled;
 pub mod courtyard;
 pub mod cut;
+pub mod diff;
 pub mod drawcmd;
 pub mod drawing;
 pub mod drc;

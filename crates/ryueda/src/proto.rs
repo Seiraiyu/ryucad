@@ -910,6 +910,11 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        /// The working board marked against this Git revision (plan
+        /// 14.B): what changed in the diff colours, gone and old places
+        /// dashed, each owner's group keyed by `data-ref` (SVG).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -933,6 +938,11 @@ pub enum Request {
         /// `ryueda.board-planes.1` bytes after the answer.
         #[serde(default, skip_serializing_if = "crate::board::scene::Planes::is_json")]
         planes: crate::board::scene::Planes,
+        /// The working board marked against this Git revision (plan
+        /// 14.B): `marks`, the revision's `ghosts`, moved parts' `leaders`,
+        /// `counts`, `against` and the `diff` colours.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -2108,8 +2118,10 @@ pub enum Request {
     /// What changed between two revisions (`HEAD` and the working files
     /// by default), as values: the root files, each block by object and
     /// reference path, its layout's counts (by key with `layout`), the
-    /// library's counts (by member with `library`), and with `netlist`
-    /// each design flattened and compared.
+    /// library's counts (by member with `library`), with `netlist`
+    /// each design flattened and compared, each board's objects counted
+    /// (by key with `boards`), and with `drc` its findings and open nets
+    /// compared.
     #[serde(rename = "diff")]
     Diff {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2128,6 +2140,16 @@ pub enum Request {
         library: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
+        /// Each board's objects by key, not only their counts (plan 14.B).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        boards: bool,
+        /// Only this board (by ID or name), its objects listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        /// Each board's DRC on both sides: findings appeared and gone, nets
+        /// opened and closed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        drc: bool,
     },
     /// The project loaded from nothing: every file's faults and every
     /// design's ERC; `check_failed` on any error.
@@ -2138,8 +2160,9 @@ pub enum Request {
         /// yet.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         offline: bool,
-        /// Add `diff --netlist` from this revision to the working files
-        /// (`against` in the report).
+        /// Add `diff --netlist` from this revision to the working files,
+        /// and each board's DRC diff when the project has boards (`against`
+        /// in the report).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         against: Option<String>,
         /// The revision to read (`working`, the files on disk, by
@@ -2674,6 +2697,19 @@ mod tests {
     fn requests_round_trip_through_rpc() {
         let reqs = [
             Request::ProjectInfo {},
+            Request::Diff {
+                from: Some("HEAD~1".into()),
+                to: None,
+                design: None,
+                block: None,
+                netlist: false,
+                layout: false,
+                library: false,
+                all: false,
+                boards: true,
+                board: Some("buck".into()),
+                drc: true,
+            },
             Request::BoardCreate {
                 name: "Main".into(),
                 design: "board".into(),

@@ -805,6 +805,172 @@ pub(crate) fn assemble(
     }
 }
 
+/// What a compare scene is drawn against (plan 14.B): the revision as
+/// asked and its commit, its board's owners, the compare decided by
+/// [`crate::board::diff::compare`], why the revision's board doesn't
+/// check if it doesn't, and the diff colours (added, changed, removed).
+pub struct Against {
+    pub rev: String,
+    pub commit: String,
+    pub then: Arc<Vec<Owner>>,
+    pub compare: crate::board::diff::Compare,
+    pub invalid: Option<crate::error::Error>,
+    pub diff: [[u8; 3]; 3],
+}
+
+/// [`assemble`], and with `against` the compare's members (plan 14.B):
+/// `against`, `marks` (every marked owner, whole on every answer, so a
+/// `since` answer keeps them), the revision's `ghosts` (always JSON, on
+/// the layers asked), `leaders`, `counts` and the `diff` colours.
+pub(crate) fn assemble_compared(
+    board: &crate::id::Id,
+    c: &super::drc::BoardCheck,
+    owners: &Arc<Vec<Owner>>,
+    ask: &Ask,
+    revision: String,
+    tokens: &mut Tokens,
+    against: Option<&Against>,
+) -> ryu_session::rpc::Answer {
+    let mut a = assemble(board, c, owners, ask, revision, tokens);
+    let Some(x) = against else {
+        return a;
+    };
+    let keep = |l: &str| ask.layers.is_empty() || ask.layers.iter().any(|k| k == l);
+    let v = &mut a.result;
+    let mut head = json!({"rev": x.rev, "commit": x.commit});
+    if let Some(e) = &x.invalid {
+        head["invalid"] = json!(e);
+    }
+    v["against"] = head;
+    v["marks"] = Value::Object(
+        x.compare
+            .marks
+            .iter()
+            .map(|(r, m)| (r.clone(), json!(m.name())))
+            .collect(),
+    );
+    v["ghosts"] = Value::Array(
+        x.then
+            .iter()
+            .filter(|o| x.compare.ghosts.contains(&o.reference))
+            .filter_map(|o| {
+                let layers: serde_json::Map<String, Value> = o
+                    .layers
+                    .iter()
+                    .filter(|(l, _)| keep(l))
+                    .map(|(l, ps)| (l.clone(), Value::Array(ps.iter().map(poly_json).collect())))
+                    .collect();
+                (!layers.is_empty())
+                    .then(|| json!({"ref": o.reference, "kind": o.kind, "layers": layers}))
+            })
+            .collect(),
+    );
+    v["leaders"] = Value::Array(
+        x.compare
+            .leaders
+            .iter()
+            .map(|(r, f, t)| json!({"ref": r, "from": f, "to": t}))
+            .collect(),
+    );
+    v["counts"] = json!(x.compare.counts);
+    v["diff"] = json!({"added": x.diff[0], "changed": x.diff[1], "removed": x.diff[2]});
+    a
+}
+
+/// The working board `board` (its owners `now`) compared against `rev`
+/// (plan 14.B): the revision's board from the session's kept ones, the
+/// objects that changed between the revision's files and the working
+/// ones, the compare, and the style's dark-theme diff colours. A
+/// compare against `working` is refused.
+pub fn compared(
+    session: &mut crate::session::Session,
+    board: &crate::id::Id,
+    rev: &str,
+    now: &[Owner],
+    old_fills: bool,
+) -> crate::error::Result<Against> {
+    use crate::error::{Code, Error};
+    if rev == "working" {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a compare is against a Git revision: the working files are what it compares",
+        )
+        .with("param", "compare"));
+    }
+    let (commit, key, then, then_files) = session.at_files(rev)?;
+    let at = session.board_at(&key, &then, board);
+    let now_files = session.files();
+    let id = board.to_string();
+    let objs = crate::board::diff::objects(&then_files, &now_files, &id, false);
+    let (board_file, _) = crate::board::diff::board_files(&then_files, &now_files, &id, false);
+    // Labels name placements' parts: flattened only when one changed.
+    let stand = |p: &crate::project::Project| {
+        p.boards
+            .get(board)
+            .and_then(|b| crate::board::diff::standing(p, b))
+    };
+    let labels = if objs.iter().any(|o| o.kind == "placements") {
+        crate::board::diff::Labels {
+            from: stand(&then).map(|s| s.2).unwrap_or_default(),
+            to: stand(session.project()).map(|s| s.2).unwrap_or_default(),
+        }
+    } else {
+        Default::default()
+    };
+    let (then_owners, invalid) = match at {
+        Ok(Some(a)) => (a.owners.clone(), None),
+        Ok(None) => (Arc::new(Vec::new()), None),
+        Err(e) => (Arc::new(Vec::new()), Some(e)),
+    };
+    let compare = crate::board::diff::compare(
+        &id,
+        &objs,
+        &labels,
+        now,
+        &then_owners,
+        board_file.as_ref(),
+        old_fills,
+    );
+    let roles = crate::cascade::Layers::of(session.project()).roles(ryusch::style::Theme::Dark);
+    let rgb = |r: ryusch::style::Role| roles.get(&r).map_or([0, 0, 0], |c| [c.0, c.1, c.2]);
+    Ok(Against {
+        rev: rev.to_owned(),
+        commit,
+        then: then_owners,
+        compare,
+        invalid,
+        diff: [
+            rgb(ryusch::style::Role::DiffAdded),
+            rgb(ryusch::style::Role::DiffChanged),
+            rgb(ryusch::style::Role::DiffRemoved),
+        ],
+    })
+}
+
+/// `board.scene --compare REV` from the working files (plan 14.B).
+pub fn reply_compare(
+    session: &mut crate::session::Session,
+    board: &crate::id::Id,
+    ask: &Ask,
+    rev: &str,
+) -> crate::error::Result<ryu_session::rpc::Answer> {
+    check(ask)?;
+    let c = session.board_check(board)?;
+    let owners = Arc::new(session.board_scene_owners(board)?);
+    let against = compared(session, board, rev, &owners, !ask.layers.is_empty())?;
+    let revision = session.project().boards[board].revision.clone();
+    let tokens = session.board_scene_tokens(board);
+    Ok(assemble_compared(
+        board,
+        &c,
+        &owners,
+        ask,
+        revision,
+        tokens,
+        Some(&against),
+    ))
+}
+
 /// The owners of `now` (sorted by reference) whose hash isn't `was`'s,
 /// and the references of `was` (sorted) that `now` lacks.
 fn delta<'a, 'b>(now: &[&'a Owner], was: &[&'b Owner]) -> (Vec<&'a Owner>, Vec<&'b str>) {
@@ -1449,5 +1615,85 @@ mod tests {
                 a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128
             })
             .sum()
+    }
+
+    #[test]
+    fn a_compare_answer_carries_marks_ghosts_leaders_and_counts() {
+        let (_d, p, b) = crate::board::shapes::tests::via_in_pour();
+        let c = crate::board::drc::check(&p, &b).unwrap();
+        let owners = Arc::new(owners(&c.shapes, &mut Flattened::default()));
+        let via = owners
+            .iter()
+            .find(|o| o.kind == "via")
+            .unwrap()
+            .reference
+            .clone();
+        let mut cmp = crate::board::diff::Compare::default();
+        cmp.marks
+            .insert(via.clone(), crate::board::diff::Mark::Changed);
+        cmp.ghosts.insert(via.clone());
+        cmp.leaders.push((via.clone(), [0, 0], [1, 1]));
+        cmp.counts.changed = 1;
+        let against = Against {
+            rev: "HEAD".into(),
+            commit: "c0ffee".into(),
+            then: owners.clone(),
+            compare: cmp,
+            invalid: None,
+            diff: [[1, 2, 3], [4, 5, 6], [7, 8, 9]],
+        };
+        let v = assemble_compared(
+            &b.id,
+            &c,
+            &owners,
+            &Ask::default(),
+            b.revision.clone(),
+            &mut Tokens::default(),
+            Some(&against),
+        )
+        .result;
+        assert_eq!(v["against"], json!({"rev": "HEAD", "commit": "c0ffee"}));
+        assert_eq!(v["marks"][&via], "changed");
+        assert_eq!(v["ghosts"][0]["ref"], json!(via));
+        assert!(
+            v["ghosts"][0]["layers"]
+                .as_object()
+                .is_some_and(|l| !l.is_empty())
+        );
+        assert_eq!(v["leaders"][0]["to"], json!([1, 1]));
+        assert_eq!(v["counts"]["changed"], 1);
+        assert_eq!(v["diff"]["removed"], json!([7, 8, 9]));
+        // Ghosts keep to the layers asked.
+        let drill = assemble_compared(
+            &b.id,
+            &c,
+            &owners,
+            &Ask {
+                layers: vec!["outline".into()],
+                ..Ask::default()
+            },
+            b.revision.clone(),
+            &mut Tokens::default(),
+            Some(&against),
+        )
+        .result;
+        assert_eq!(
+            drill["ghosts"],
+            json!([]),
+            "the via draws nothing on outline"
+        );
+        // Without a compare: none of these.
+        let plain = assemble(
+            &b.id,
+            &c,
+            &owners,
+            &Ask::default(),
+            b.revision.clone(),
+            &mut Tokens::default(),
+        )
+        .result;
+        for k in ["against", "marks", "ghosts", "leaders", "counts", "diff"] {
+            assert!(plain.get(k).is_none(), "{k}");
+        }
     }
 }

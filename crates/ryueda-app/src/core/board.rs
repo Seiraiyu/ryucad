@@ -239,6 +239,36 @@ pub struct Board {
     pub ratsnest: Vec<Link>,
     pub findings: Vec<Finding>,
     pub unplaced: Vec<String>,
+    /// What the board is compared against, when the answer is a compare
+    /// (plan 14.B).
+    pub compare: Option<BoardCompare>,
+}
+
+/// A ghost: the revision's owner, drawn dashed (plan 14.B).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardGhost {
+    pub reference: String,
+    pub kind: String,
+    pub layers: BTreeMap<String, Vec<Vec<Ring>>>,
+    /// Over every point; `[MAX, MAX, MIN, MIN]` when it has none.
+    pub bbox: [i64; 4],
+}
+
+/// A board's compare (plan 14.B): against what, each working owner's
+/// mark, the revision's ghosts, moved parts' leaders, the counts and the
+/// diff colours.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BoardCompare {
+    pub rev: String,
+    pub commit: String,
+    pub invalid: Option<Value>,
+    pub marks: BTreeMap<String, crate::core::scene::Diff>,
+    pub ghosts: Vec<BoardGhost>,
+    pub leaders: Vec<(String, [i64; 2], [i64; 2])>,
+    pub counts: crate::core::scene::Counts,
+    pub added: [u8; 3],
+    pub changed: [u8; 3],
+    pub removed: [u8; 3],
 }
 
 impl Board {
@@ -320,6 +350,11 @@ impl Board {
             ratsnest: each(&v["ratsnest"], parse_link),
             findings: each(&v["findings"], parse_finding),
             unplaced: strings(&v["unplaced"]),
+            compare: v
+                .get("against")
+                .filter(|a| a.is_object())
+                .map(|a| parse_compare(a, v))
+                .transpose()?,
         })
     }
 
@@ -477,7 +512,21 @@ fn parse_owner(
             layers: Arc::new(layers),
         });
     }
-    for (name, polys) in o["layers"]
+    layers = json_layers(reference, &o["layers"])?;
+    Ok(Owner {
+        reference: reference.to_string(),
+        kind: str_of(o, "kind"),
+        net: o["net"].as_str().map(str::to_string),
+        bbox: quad(&o["bbox"]),
+        hash: hash.to_string(),
+        layers: Arc::new(layers),
+    })
+}
+
+/// An owner's or ghost's `layers` as JSON: layer to polygons.
+fn json_layers(reference: &str, v: &Value) -> Result<BTreeMap<String, Vec<Vec<Ring>>>, String> {
+    let mut layers = BTreeMap::new();
+    for (name, polys) in v
         .as_object()
         .ok_or_else(|| format!("{reference}: layers isn't an object"))?
     {
@@ -489,13 +538,68 @@ fn parse_owner(
             .collect::<Result<Vec<_>, _>>()?;
         layers.insert(name.clone(), polys);
     }
-    Ok(Owner {
-        reference: reference.to_string(),
-        kind: str_of(o, "kind"),
-        net: o["net"].as_str().map(str::to_string),
-        bbox: quad(&o["bbox"]),
-        hash: hash.to_string(),
-        layers: Arc::new(layers),
+    Ok(layers)
+}
+
+/// A compare answer's members (plan 14.B): `against` and the answer's
+/// `marks`, `ghosts`, `leaders`, `counts` and `diff`.
+fn parse_compare(a: &Value, v: &Value) -> Result<BoardCompare, String> {
+    use crate::core::scene::Diff;
+    let marks = v["marks"]
+        .as_object()
+        .ok_or("a compare without marks")?
+        .iter()
+        .map(|(r, m)| {
+            let d = match m.as_str() {
+                Some("added") => Diff::Added,
+                Some("changed") => Diff::Changed,
+                Some("moved") => Diff::Moved,
+                _ => return Err(format!("{r}: a mark {m}")),
+            };
+            Ok((r.clone(), d))
+        })
+        .collect::<Result<_, String>>()?;
+    let ghosts = v["ghosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|g| {
+            let r = g["ref"].as_str().ok_or("a ghost without ref")?.to_owned();
+            let layers = json_layers(&r, &g["layers"])?;
+            let mut bbox = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+            for p in layers.values().flatten().flatten().flatten() {
+                bbox = [
+                    bbox[0].min(p[0]),
+                    bbox[1].min(p[1]),
+                    bbox[2].max(p[0]),
+                    bbox[3].max(p[1]),
+                ];
+            }
+            Ok(BoardGhost {
+                reference: r,
+                kind: str_of(g, "kind"),
+                layers,
+                bbox,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let xy = |p: &Value| [p[0].as_i64().unwrap_or(0), p[1].as_i64().unwrap_or(0)];
+    Ok(BoardCompare {
+        rev: str_of(a, "rev"),
+        commit: str_of(a, "commit"),
+        invalid: a.get("invalid").cloned(),
+        marks,
+        ghosts,
+        leaders: v["leaders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| (str_of(l, "ref"), xy(&l["from"]), xy(&l["to"])))
+            .collect(),
+        counts: crate::core::scene::Counts::read(&v["counts"]).unwrap_or_default(),
+        added: rgb(&v["diff"]["added"]),
+        changed: rgb(&v["diff"]["changed"]),
+        removed: rgb(&v["diff"]["removed"]),
     })
 }
 
@@ -610,6 +714,9 @@ pub struct Cut {
     pub layers: BTreeMap<String, Arc<Fans>>,
     /// The ratsnest and findings ([`overlays`]), drawn over everything.
     pub overlays: Fans,
+    /// A compare's ghosts and leaders, dashed ([`compare_fans`]): empty
+    /// without one (plan 14.B).
+    pub compare: Fans,
 }
 
 /// One layer's fan triangles, three vertices each, and each owner's range
@@ -798,6 +905,7 @@ impl Cut {
             centre,
             layers: done.into_iter().map(|(l, f)| (l.to_owned(), f)).collect(),
             overlays: overlays(b),
+            compare: compare_fans(b),
         }
     }
 
@@ -847,6 +955,94 @@ pub const OVERLAYS: [(&str, [u8; 3]); 3] = [
     ("warning", WARNING),
     ("error", ERROR),
 ];
+
+/// A dash's length, the gap after it and its width, in mm: ghosts and
+/// leaders, as the daemon's renders draw them (plan 14.B).
+const DASH_MM: f64 = 0.4;
+const GAP_MM: f64 = 0.25;
+const PEN_MM: f64 = 0.1;
+
+/// The compare's groups, drawn after the marks and before the overlays:
+/// the keys of [`compare_fans`]' owners.
+pub const COMPARE: [&str; 2] = ["ghost", "leader"];
+
+/// A compare's ghosts' rings (`"ghost"`) and moved parts' leaders
+/// (`"leader"`) as dashed quads in mm from the board's centre; empty
+/// without a compare.
+pub fn compare_fans(b: &Board) -> Fans {
+    let mut f = Fans::default();
+    let Some(c) = &b.compare else {
+        return f;
+    };
+    let centre = b.centre();
+    let at = |p: [i64; 2]| -> [f64; 2] {
+        let q = mm_from(centre, p);
+        [f64::from(q[0]), f64::from(q[1])]
+    };
+    let start = f.vertices.len();
+    for g in &c.ghosts {
+        for polys in g.layers.values() {
+            for poly in polys {
+                for ring in poly {
+                    let pts: Vec<[f64; 2]> = ring.iter().map(|p| at(*p)).collect();
+                    dashed(&mut f.vertices, &pts, true);
+                }
+            }
+        }
+    }
+    f.owners.insert("ghost".into(), start..f.vertices.len());
+    let start = f.vertices.len();
+    for (_, a, z) in &c.leaders {
+        dashed(&mut f.vertices, &[at(*a), at(*z)], false);
+    }
+    f.owners.insert("leader".into(), start..f.vertices.len());
+    f
+}
+
+/// Quads [`PEN_MM`] wide along `pts`' dashes ([`DASH_MM`] on, [`GAP_MM`]
+/// off), back to the first point when `closed`; a dash that turns a
+/// corner is cut there and goes on.
+fn dashed(v: &mut Vec<[f32; 2]>, pts: &[[f64; 2]], closed: bool) {
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    let edges = if closed { n } else { n - 1 };
+    let period = DASH_MM + GAP_MM;
+    let mut walked = 0.0;
+    for i in 0..edges {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let len = ryu_math::sqrt(d[0] * d[0] + d[1] * d[1]);
+        if len == 0.0 {
+            continue;
+        }
+        let u = [d[0] / len, d[1] / len];
+        let h = [-u[1] * PEN_MM / 2.0, u[0] * PEN_MM / 2.0];
+        let mut k = (walked / period).floor();
+        loop {
+            let on = k * period - walked;
+            if on >= len - 1e-9 {
+                break;
+            }
+            let (s, e) = (on.max(0.0), (on + DASH_MM).min(len));
+            if e > s + 1e-9 {
+                let p = |t: f64| [a[0] + u[0] * t, a[1] + u[1] * t];
+                let (p0, p1) = (p(s), p(e));
+                let q = [
+                    [p0[0] + h[0], p0[1] + h[1]],
+                    [p1[0] + h[0], p1[1] + h[1]],
+                    [p1[0] - h[0], p1[1] - h[1]],
+                    [p0[0] - h[0], p0[1] - h[1]],
+                ]
+                .map(|p| [p[0] as f32, p[1] as f32]);
+                v.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+            }
+            k += 1.0;
+        }
+        walked += len;
+    }
+}
 
 /// A ratsnest line's width, and a finding ring's radius and width, in mm.
 const LINE_MM: f64 = 0.1;
@@ -1791,5 +1987,52 @@ pub(crate) mod tests {
             assert!(r == 0.0 || (0.25 - 1e-5..=0.35 + 1e-5).contains(&r), "{r}");
         }
         assert_eq!(Cut::of(&b).overlays.len(), f.len());
+    }
+
+    #[test]
+    fn a_compare_board_reads_marks_ghosts_leaders_and_counts_and_cuts_dashes() {
+        let mut v = fixture("full");
+        v["against"] = json!({"rev": "HEAD", "commit": "abc"});
+        v["marks"] = json!({"b:R1": "moved", "b:via/v1": "added"});
+        v["ghosts"] = json!([{"ref": "b:R1", "kind": "part",
+            "layers": {"silk.top": [[[[0, 0], [2_000_000, 0], [2_000_000, 2_000_000], [0, 2_000_000]]]]}}]);
+        v["leaders"] = json!([{"ref": "b:R1", "from": [0, 0], "to": [2_000_000, 0]}]);
+        v["counts"] = json!({"added": 1, "changed": 0, "moved": 1, "removed": 0});
+        v["diff"] =
+            json!({"added": [0, 200, 0], "changed": [200, 150, 0], "removed": [220, 40, 40]});
+        let b = Board::from_json(&v).unwrap();
+        let c = b.compare.as_ref().expect("a compare");
+        assert_eq!(c.rev, "HEAD");
+        assert_eq!(c.commit, "abc");
+        assert_eq!(c.marks["b:R1"], crate::core::scene::Diff::Moved);
+        assert_eq!(c.marks["b:via/v1"], crate::core::scene::Diff::Added);
+        assert_eq!(c.ghosts[0].reference, "b:R1");
+        assert_eq!(c.ghosts[0].bbox, [0, 0, 2_000_000, 2_000_000]);
+        assert_eq!(c.leaders, [("b:R1".to_string(), [0, 0], [2_000_000, 0])]);
+        assert_eq!(c.counts.moved, 1);
+        assert_eq!(c.removed, [220, 40, 40]);
+        let cut = Cut::of(&b);
+        // An 8 mm ring at 0.65 mm a period: a dozen dashes, two triangles each.
+        assert!(
+            cut.compare.owners["ghost"].len() >= 12 * 6,
+            "{:?}",
+            cut.compare.owners
+        );
+        // A 2 mm leader: three dashes and a piece.
+        assert_eq!(cut.compare.owners["leader"].len(), 4 * 6);
+        // A later answer since its token keeps the compare it carries.
+        let mut next = json!({"id": "b", "name": "b", "revision": "r2", "token": "t2",
+            "since": "t1", "removed": [], "owners": []});
+        next["against"] = v["against"].clone();
+        next["marks"] = json!({});
+        let held = Board {
+            token: Some("t1".into()),
+            ..b.clone()
+        };
+        let later = held.merged(&next).unwrap();
+        assert!(later.compare.as_ref().unwrap().marks.is_empty());
+        // Without a compare: none.
+        let plain = Board::from_json(&fixture("full")).unwrap();
+        assert!(plain.compare.is_none() && Cut::of(&plain).compare.is_empty());
     }
 }

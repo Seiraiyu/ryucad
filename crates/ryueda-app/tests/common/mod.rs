@@ -294,6 +294,21 @@ pub fn breakout_in_git(name: &str) -> PathBuf {
     board
 }
 
+/// The buck's board committed, then edited as `ryueda`'s compare goldens
+/// edit it (plan 14.B): TP3 moved 2 mm right, the boot track widened, a
+/// ground via added, the enable via removed, `v3v3_top`'s net changed.
+pub fn buck_board_in_git(name: &str) -> PathBuf {
+    let board = buck_board(name);
+    git(&board, &["init", "-q"]);
+    git(&board, &["add", "."]);
+    git(&board, &["commit", "-q", "-m", "buck"]);
+    for args in buck_board::edits() {
+        cli(&board, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    buck_board::pour_net_edit(&board);
+    board
+}
+
 /// The agent's request through the project's daemon.
 ///
 /// Through the tests' [`daemon`] (the real `ryueda`), never

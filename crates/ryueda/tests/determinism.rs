@@ -572,6 +572,126 @@ fn four_layers(golden: &mut Golden, at: &Path) {
     }
 }
 
+/// The buck laid out in `board` (a new folder): `init`, its footprints,
+/// and the supply's, parts' and board's scripts replayed on `threads`.
+fn make_buck(board: &Path, threads: usize) {
+    std::fs::create_dir_all(board).unwrap();
+    ryueda(board, 1, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(board, threads, &args);
+    }
+}
+
+/// The buck's board committed, edited (`buck_board::edits` and the pour
+/// whose net changed), diffed (counts, by object, and with DRC) and
+/// compared (its scene, whole and on copper.top, and its renders), as
+/// plan 14.B makes them; one thread and eight alike.
+fn buck_diffed(golden: &mut Golden, at: &Path) {
+    let strip = |mut v: Value| {
+        v["from"]["commit"] = Value::Null;
+        v
+    };
+    let mut first: Option<Vec<(String, String)>> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("d{threads}")).join("board");
+        make_buck(&board, threads);
+        git(&board, &["init", "-q"]);
+        git(&board, &["add", "-A"]);
+        git(&board, &["commit", "-q", "-m", "buck"]);
+        for args in buck_board::edits() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        buck_board::pour_net_edit(&board);
+        let mut got = Vec::new();
+        for (name, args) in [
+            ("diff.buck.boards", vec!["diff"]),
+            ("diff.buck.boards.list", vec!["diff", "--boards"]),
+            ("diff.buck.boards.drc", vec!["diff", "--boards", "--drc"]),
+        ] {
+            let v = strip(ryueda(&board, threads, &args));
+            if std::env::var_os("SHOW_14B").is_some() {
+                println!(
+                    "{name}: {}",
+                    serde_json::to_string_pretty(&v["boards"]).unwrap()
+                );
+            }
+            got.push((name.to_owned(), ryueda::canonical::to_string(&v)));
+        }
+        // The compare (plan 14.B): the scene, whole and on copper.top (where
+        // the changed pour's old fill is a ghost), and the renders.
+        let scene_strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                for k in ["revision", "schema", "commit", "token"] {
+                    o.remove(k);
+                }
+            }
+            v["against"]["commit"] = Value::Null;
+            v
+        };
+        let id = buck_board::BOARD;
+        for (name, extra) in [
+            ("board.buck.compare.scene", &[][..]),
+            (
+                "board.buck.compare.scene.copper",
+                &["--layer", "copper.top"][..],
+            ),
+        ] {
+            let mut args = vec!["board", "scene", id, "--compare", "HEAD"];
+            args.extend_from_slice(extra);
+            let v = scene_strip(ryueda(&board, threads, &args));
+            if std::env::var_os("SHOW_14B").is_some() {
+                let ghosts: Vec<&Value> = v["ghosts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| &g["ref"])
+                    .collect();
+                println!(
+                    "{name}: marks {} ghosts {ghosts:?} leaders {} counts {}",
+                    v["marks"], v["leaders"], v["counts"]
+                );
+            }
+            got.push((name.to_owned(), ryueda::canonical::to_string(&v)));
+        }
+        for (name, out) in [
+            ("board.buck.compare.top.svg", "compare.svg"),
+            ("board.buck.compare.top.png", "compare.png"),
+        ] {
+            ryueda(
+                &board,
+                threads,
+                &["board", "render", id, "--compare", "HEAD", "--out", out],
+            );
+            let hash =
+                blake3::hash(&std::fs::read(board.join(out)).unwrap()).to_hex()[..32].to_owned();
+            got.push((name.to_owned(), format!("bytes:{hash}")));
+        }
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    for (name, text) in first.unwrap() {
+        match text.strip_prefix("bytes:") {
+            Some(hash) => {
+                golden.got.insert(name, hash.to_owned());
+            }
+            None => golden.json(&name, &serde_json::from_str(&text).unwrap()),
+        }
+    }
+}
+
 /// The buck on four layers (ryueda 7.G), as agent round 7.G laid it out
 /// (`support/buck_board.rs`): its pads, pours as filled, rules as
 /// resolved, renders (top, bottom, the `in1` plane), its scene (whole and
@@ -595,21 +715,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     let mut first: Option<Got> = None;
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
-        std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
-        for (path, text) in buck_parts::footprints() {
-            let at = board.join(path);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, text).unwrap();
-        }
-        for args in buck::script()
-            .into_iter()
-            .chain(buck_parts::script())
-            .chain(buck_board::script())
-        {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            ryueda(&board, threads, &args);
-        }
+        make_buck(&board, threads);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
                 o.remove("revision");
@@ -2200,6 +2306,7 @@ fn netlists_and_erc_are_bit_exact() {
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
+    buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
     buck_mcad(&mut golden, &dir.path().join("buck"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));

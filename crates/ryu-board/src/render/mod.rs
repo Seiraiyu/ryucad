@@ -16,7 +16,7 @@ mod raster;
 mod svg;
 
 pub use raster::{Image, raster};
-pub use svg::svg;
+pub use svg::{svg, svg_with};
 
 use crate::geom::{Nm, Point, Rect};
 use crate::shape::Shape;

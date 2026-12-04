@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::{agent, breakout, breakout_in_git, buck_board, daemon, gpu, one_at_a_time};
+use common::{
+    agent, breakout, breakout_in_git, buck_board, buck_board_in_git, daemon, gpu, one_at_a_time,
+};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -191,6 +193,40 @@ fn board_looks_as_it_did_dark() {
     let mut h = board_loaded(&root, true);
     let img = h.render().unwrap();
     looks_as_it_did(&img, "board-dark");
+}
+
+/// The buck's board compared with HEAD (plan 14.B): marks in the diff
+/// colours, ghosts and the leader dashed, the compare bar over the tile
+/// with its controls named.
+#[test]
+fn board_compare_looks_as_it_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board_in_git("snapshot-board-compare");
+    let mut h = board_loaded(&root, false);
+    agent(&root, "compare.set", json!({"rev": "HEAD"}));
+    let end = Instant::now() + Duration::from_secs(60);
+    while !h.state().opened().is_some_and(|w| {
+        w.idle()
+            && w.board
+                .as_ref()
+                .and_then(|b| b.scene.as_ref())
+                .is_some_and(|s| s.compare.is_some())
+    }) {
+        assert!(Instant::now() < end, "the board's compare never drew");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    for label in ["Both", "Working", "HEAD", "Stop"] {
+        assert!(h.query_by_label(label).is_some(), "nothing named {label}");
+    }
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "board-compare-light");
 }
 
 /// The Board tile's controls are named too (plan 14.A).

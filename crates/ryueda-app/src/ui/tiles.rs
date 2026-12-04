@@ -469,7 +469,13 @@ fn changes(ui: &mut egui::Ui, w: &mut Window) {
     egui::ScrollArea::vertical()
         .id_salt("changes")
         .show(ui, |ui| {
-            for (block, rows) in &c.blocks {
+            // The blocks', then each board's (plan 14.B).
+            let boards = c
+                .boards
+                .iter()
+                .map(|(b, rows)| (format!("Board {b}"), rows));
+            for (block, rows) in c.blocks.iter().map(|(b, r)| (b.clone(), r)).chain(boards) {
+                let block = &block;
                 ui.strong(block);
                 for (i, r) in rows.iter().enumerate() {
                     ui.push_id((block, i), |ui| {

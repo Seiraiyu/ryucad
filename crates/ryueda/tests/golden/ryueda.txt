@@ -21,6 +21,10 @@ board.breakout.layout b753237f8cb1d9b51844a8e9f0001dc1
 board.breakout.show 3924d3783a9887679db19a8eff823431
 board.breakout.top.png 9db9c594fd2abb914cb15631dc938b6b
 board.buck.bottom.svg 80bc0e5ece82364508775621c0149ce4
+board.buck.compare.scene 7b56170da007dedec84ee35c6d78b756
+board.buck.compare.scene.copper 5fa399444d6dc9d903fba2f0ae16fca1
+board.buck.compare.top.png 3424afa6576c7b2ac620f0b099c5f643
+board.buck.compare.top.svg 81b21c07d0abc8d19a367069b22010f6
 board.buck.drc 1de2a16050d3e3e8ff07ad09e528242c
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
 board.buck.export.buck-bom.csv 4351c6699391bb0733e4e9a43c921eb5
@@ -154,6 +158,9 @@ breakout.netlist 16daf5eca5b841dca1e0b3b6ee23a6b0
 diff.breakout 30033c5a49db0662530e52bd059a4aa8
 diff.breakout.layout f0e5ff9b95e64ff77cc10d8cdd4b133a
 diff.breakout.netlist d3417f340a6c613970f6810cff47c5b9
+diff.buck.boards 3d49d15161d0a414f97d6230c52a9b70
+diff.buck.boards.drc e83b5e755aac8b52ecf14b5a3efe3795
+diff.buck.boards.list 074aca453088a3d3f40d990dcb68fdcf
 footprint.authored f1edc0506a949fd7364c6b62e676d970
 footprint.authored.lint 446e3b6f00ce554fa35726df0575181f
 footprint.authored.svg 101593487d818f930b3d15dff1ac6d57

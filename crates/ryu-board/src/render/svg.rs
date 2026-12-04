@@ -14,6 +14,14 @@ use crate::shape::{Piece, Shape};
 
 /// Writes `scene` as SVG.
 pub fn svg(scene: &Scene) -> String {
+    svg_with(scene, &[])
+}
+
+/// [`svg`], each layer whose `refs` entry (by the layer's index) names a
+/// reference carrying it as `data-ref` on its group: what a board's
+/// compare keys each owner's drawing by (ryueda 14.B). Without refs the
+/// bytes are [`svg`]'s.
+pub fn svg_with(scene: &Scene, refs: &[Option<&str>]) -> String {
     let v = scene.view;
     let mirror = v.mirror;
     let shown = v.visible();
@@ -38,7 +46,7 @@ pub fn svg(scene: &Scene) -> String {
     // rasterizer's do (but at least a nanometre).
     let tol = (0.25 / v.map(1.0).scale()).max(1.0);
     let map = Map::svg(mirror);
-    for layer in &scene.layers {
+    for (i, layer) in scene.layers.iter().enumerate() {
         let (colour, opacity) = match layer.ink {
             Ink::Paint { colour, alpha } => (hex(colour), alpha),
             Ink::Cut => (hex(scene.background), 255),
@@ -80,9 +88,13 @@ pub fn svg(scene: &Scene) -> String {
         } else {
             format!(" opacity=\"{}\"", alpha(opacity))
         };
+        let reference = match refs.get(i).copied().flatten() {
+            Some(r) => format!(" data-ref=\"{}\"", escape(r)),
+            None => String::new(),
+        };
         writeln!(
             out,
-            "<g data-layer=\"{}\"{opacity}>\n{content}</g>",
+            "<g data-layer=\"{}\"{reference}{opacity}>\n{content}</g>",
             escape(&layer.name)
         )
         .unwrap();
@@ -358,5 +370,42 @@ mod tests {
             s.contains("<path d=\"M-10 -10 L90 -110 L110 -110 L110 -90 L10 10 L-10 10Z\" fill=\"#ffffff\"/>"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn a_layer_can_carry_a_reference() {
+        let sq = Shape::regions(
+            Polarity::Positive,
+            [Region::solid(
+                rect(0, 0, 500, 500, &Corners::SHARP).unwrap(),
+            )],
+        );
+        let ink = |colour| Ink::Paint { colour, alpha: 255 };
+        let layers = || {
+            vec![
+                Layer {
+                    name: "a".into(),
+                    ink: ink([255, 0, 0]),
+                    shapes: vec![&sq],
+                },
+                Layer {
+                    name: "b".into(),
+                    ink: ink([0, 255, 0]),
+                    shapes: vec![&sq],
+                },
+            ]
+        };
+        let plain = svg(&scene(layers(), false));
+        assert_eq!(
+            svg_with(&scene(layers(), false), &[]),
+            plain,
+            "no refs: the same bytes"
+        );
+        let tagged = svg_with(&scene(layers(), false), &[None, Some("b:R1 & co")]);
+        assert!(
+            tagged.contains("<g data-layer=\"b\" data-ref=\"b:R1 &amp; co\">"),
+            "{tagged}"
+        );
+        assert!(tagged.contains("<g data-layer=\"a\">"), "{tagged}");
     }
 }

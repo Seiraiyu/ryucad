@@ -405,6 +405,30 @@ fn working(
             have,
             since,
             planes,
+            compare: Some(rev),
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::reply_compare(
+                session,
+                &id,
+                &crate::board::scene::Ask {
+                    layers,
+                    have,
+                    since,
+                    planes,
+                },
+                &rev,
+            )
+        }
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
             ..
         } => {
             let id = crate::board::cmd::find(session.project(), &board)?
@@ -431,6 +455,7 @@ fn working(
             format,
             ratsnest,
             findings,
+            compare,
             ..
         } => crate::board::cmd::render(
             session,
@@ -443,6 +468,7 @@ fn working(
                 size,
                 format: &format,
                 marks: crate::board::cmd::Marks { ratsnest, findings },
+                compare: compare.as_deref(),
             },
         ),
         Request::Render {
@@ -656,6 +682,12 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         | Request::Scene {
             compare: Some(_), ..
+        }
+        | Request::BoardScene {
+            compare: Some(_), ..
+        }
+        | Request::BoardRender {
+            compare: Some(_), ..
         } => Err(Error::new(
             Code::InvalidParam,
             "--compare draws the working files against a revision; leave out --rev",
@@ -776,7 +808,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                     size,
                     format: &format,
                     marks: crate::board::cmd::Marks { ratsnest, findings },
+                    compare: None,
                 },
+                None,
             )
         }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
@@ -2264,6 +2298,9 @@ fn dispatch(
             layout,
             library,
             all,
+            boards,
+            board,
+            drc,
         } => crate::diff::between(
             session,
             from.as_deref().unwrap_or("HEAD"),
@@ -2276,6 +2313,9 @@ fn dispatch(
                 library,
                 all,
                 sheets: netlist,
+                boards,
+                board,
+                drc,
             },
         ),
         Request::Check { against, .. } => {
@@ -2286,11 +2326,20 @@ fn dispatch(
                     "working",
                     &crate::diff::Options {
                         netlist: true,
+                        drc: true,
                         ..crate::diff::Options::default()
                     },
                 )?),
                 None => None,
             };
+            // Each board's DRC change alone (plan 14.B): a project without
+            // boards has no `boards` and answers as before.
+            let diff = diff.map(|mut d| {
+                if let Some(b) = d.get("boards").cloned() {
+                    d["boards"] = crate::board::diff::brief_section(&b);
+                }
+                d
+            });
             let cats = session.catalogues()?;
             // A revision's release findings need its history: `release
             // check` is the command for them; the working files' are here.
