@@ -79,16 +79,19 @@ fn kicad_reads_the_fixture_as_ryueda_does() {
     assert_eq!(kicad, want, "KiCad's nets against the fixture's");
 }
 
-/// Each pad's (designator, number) and place in a KiCad IPC-D-356
+/// Each pad's (designator, number), place and net in a KiCad IPC-D-356
 /// netlist: its `317`/`327` records, X and Y in nanometres (y up, as
-/// IPC-D-356 has it). KiCad writes `UNITS CUST 0`: tenths of a mil,
-/// 2,540 nm each.
-fn d356_pads(text: &str) -> std::collections::BTreeMap<String, (i64, i64)> {
+/// IPC-D-356 has it), the net as columns 4 to 17 give it (`N/C` for
+/// none; KiCad shortens long names to aliases, so only the grouping is
+/// comparable). KiCad writes `UNITS CUST 0`: tenths of a mil, 2,540 nm
+/// each.
+fn d356_pads(text: &str) -> std::collections::BTreeMap<String, ((i64, i64), String)> {
     let mut out = std::collections::BTreeMap::new();
     for l in text.lines() {
         if !(l.starts_with("317") || l.starts_with("327")) || l.len() < 60 {
             continue;
         }
+        let net = l.get(3..17).unwrap_or("").trim().to_owned();
         let reference = l.get(20..26).unwrap_or("").trim().to_owned();
         let pin = l.get(27..31).unwrap_or("").trim().to_owned();
         let coord = |axis: char| -> Option<i64> {
@@ -100,7 +103,7 @@ fn d356_pads(text: &str) -> std::collections::BTreeMap<String, (i64, i64)> {
             digits.parse().ok()
         };
         if let (Some(x), Some(y)) = (coord('X'), coord('Y')) {
-            out.insert(format!("{reference}.{pin}"), (x * 2_540, y * 2_540));
+            out.insert(format!("{reference}.{pin}"), ((x * 2_540, y * 2_540), net));
         }
     }
     out
@@ -149,10 +152,14 @@ fn kicad_puts_the_fixtures_pads_where_ryueda_does() {
     let board = a["result"]["boards"][0].as_str().unwrap().to_owned();
     let show = run(&["board", "show", &board, "--pads"]);
     let mut checked = 0;
+    // Each KiCad net's pads, and the ryueda net each lands on.
+    let mut groups: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        Default::default();
+    let mut nets: Vec<(String, String, Option<String>)> = Vec::new();
     for pd in show["result"]["pads"].as_array().unwrap() {
         let r = pd["reference"].as_str().unwrap();
         let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
-        let Some(&(x, y)) = kicad.get(&r) else {
+        let Some(((x, y), knet)) = kicad.get(&r).cloned() else {
             continue;
         };
         let (ox, oy) = (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap());
@@ -162,6 +169,35 @@ fn kicad_puts_the_fixtures_pads_where_ryueda_does() {
             "{r}: ryueda ({ox}, {oy}) nm, KiCad ({x}, {y}) nm"
         );
         checked += 1;
+        let ours = pd["net"].as_str().map(str::to_owned);
+        groups.entry(knet.clone()).or_default().insert(r.clone());
+        nets.push((r, knet, ours));
     }
     assert_eq!(checked, 30, "pads compared");
+    // The pads group into nets as KiCad groups them: every pad of a KiCad
+    // net on one ryueda net, a different one for each KiCad net, and a
+    // pad KiCad calls N/C on none.
+    let mut ours_of: std::collections::BTreeMap<&str, Option<&str>> = Default::default();
+    let mut kicad_of: std::collections::BTreeMap<&str, &str> = Default::default();
+    for (r, knet, ours) in &nets {
+        if knet == "N/C" {
+            assert_eq!(ours.as_deref(), None, "{r}: KiCad's N/C on a ryueda net");
+            continue;
+        }
+        let ours = ours.as_deref();
+        assert!(
+            ours.is_some(),
+            "{r}: on KiCad's net {knet} but on no ryueda net"
+        );
+        if let Some(prev) = ours_of.insert(knet, ours) {
+            assert_eq!(prev, ours, "{r}: KiCad's net {knet} splits in ryueda");
+        }
+        if let Some(prev) = kicad_of.insert(ours.unwrap(), knet) {
+            assert_eq!(
+                prev, knet,
+                "{r}: ryueda's net {ours:?} joins KiCad's {prev} and {knet}"
+            );
+        }
+    }
+    assert!(groups.len() > 5, "KiCad's nets read: {groups:?}");
 }

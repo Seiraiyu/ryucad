@@ -10065,6 +10065,44 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
     // The board is routed, every net: DRC finds no error.
     let (code, drc) = p.run_in(&p.direct, "board", &["board", "drc", &board]);
     assert_eq!(code, 0, "{drc}");
+    // The USB pair imports at its class's width, and its class's pair
+    // rules are the .kicad_pro's (track 0.3 mm, pair 0.2 mm at a 0.15 mm
+    // gap, 0.2 mm clearance): not floors lowered to fit what was drawn.
+    // USB_DP and USB_DN: U1's pins 1 and 2.
+    let usb_nets: Vec<&str> = show["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|pd| {
+            let r = pd["reference"].as_str().unwrap();
+            let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
+            r == "U1.1" || r == "U1.2"
+        })
+        .map(|pd| pd["net"].as_str().unwrap())
+        .collect();
+    assert_eq!(usb_nets.len(), 2, "{show}");
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let usb: Vec<&serde_json::Value> = tracks["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["net"].as_str().is_some_and(|n| usb_nets.contains(&n)))
+        .collect();
+    assert!(usb.len() >= 2, "{tracks}");
+    for t in &usb {
+        assert_eq!(t["width_nm"], 300_000, "{t}");
+    }
+    let rules = p.ok(&["board", "rules", "show", &board]);
+    let class = rules["rules"]["classes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|c| c["pair"]["gap_nm"].is_i64())
+        .unwrap_or_else(|| panic!("no class with a pair rule: {rules}"));
+    assert_eq!(class["track_width_nm"]["value"], 300_000, "{rules}");
+    assert_eq!(class["clearance_nm"]["value"], 200_000, "{rules}");
+    assert_eq!(class["pair"]["gap_nm"], 150_000, "{rules}");
+    assert_eq!(class["pair"]["width_nm"], 200_000, "{rules}");
     let design = a["design"].as_str().unwrap().to_owned();
     let nl = p.ok(&["netlist", &design]);
     // The schematic's nets, and the board's test point (no symbol) on GND.
