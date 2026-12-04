@@ -85,7 +85,11 @@ const KEYS: [&str; 7] = [
 
 /// A height keepout's height and side from an ask (ryueda 9.C): each
 /// `None` when the ask doesn't say; `none`/`both` say "take it off".
-fn height_of(a: &Value, unit: Unit) -> Result<(Option<Option<i64>>, Option<Option<Side>>)> {
+/// A field an ask may set (`Some(Some(v))`), clear (`Some(None)`) or
+/// leave (`None`).
+type Change<T> = Option<Option<T>>;
+
+fn height_of(a: &Value, unit: Unit) -> Result<(Change<i64>, Change<Side>)> {
     let h = match field(a, "max_height").and_then(Value::as_str) {
         None => None,
         Some("none") => Some(None),

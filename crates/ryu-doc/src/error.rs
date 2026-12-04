@@ -2139,7 +2139,10 @@ mod tests {
             (Code::PcbaModelScaled, "pcba_model_scaled"),
             (Code::PcbaPartNotFound, "pcba_part_not_found"),
             (Code::EnvelopeFaceNotPlanar, "envelope_face_not_planar"),
-            (Code::EnvelopeSketchNotParallel, "envelope_sketch_not_parallel"),
+            (
+                Code::EnvelopeSketchNotParallel,
+                "envelope_sketch_not_parallel",
+            ),
             (Code::EnvelopeLoopOpen, "envelope_loop_open"),
             (Code::EnvelopeKeepoutOpen, "envelope_keepout_open"),
             (Code::EnvelopeStale, "envelope_stale"),

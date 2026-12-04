@@ -3,7 +3,8 @@
 use super::*;
 use ryu_mcad::envelope::testing::plate;
 
-/// A project with board `b` (40 × 30 mm, jlc-2l) and a session on it.
+/// A project with board `b` (40 × 30 mm, the default preset) and a
+/// session on it.
 fn board() -> (tempfile::TempDir, Session) {
     let (dir, p) = crate::netlist::tests::project(&[]);
     let design = crate::netlist::one_design(&p, None).unwrap();
@@ -11,7 +12,7 @@ fn board() -> (tempfile::TempDir, Session) {
         mcad: None,
         name: "B".into(),
         design,
-        preset: "jlc-2l".into(),
+        preset: crate::board::preset::DEFAULT.name.to_string(),
         outline: Contour::rect(40_000_000, 30_000_000),
         cutouts: vec![],
         stackup: None,
@@ -225,10 +226,10 @@ fn what_an_envelope_wrote_is_mcads_until_detached() {
     let e = cmd::edit(&mut s, "b", None, None, Some(&json!([])), None, None, None).unwrap_err();
     assert_eq!(e.details["item"], "cutouts");
     let (h, k) = marked(&s);
-    let e = route::hole_delete(&mut s, "b", &[h.clone()], None).unwrap_err();
+    let e = route::hole_delete(&mut s, "b", std::slice::from_ref(&h), None).unwrap_err();
     assert_eq!(e.code, Code::McadOwned);
     assert!(e.details["item"].as_str().unwrap().starts_with("circle/"));
-    let e = keepcmd::delete(&mut s, "b", &[k.clone()], None).unwrap_err();
+    let e = keepcmd::delete(&mut s, "b", std::slice::from_ref(&k), None).unwrap_err();
     assert_eq!(e.code, Code::McadOwned);
     let e = keepcmd::edit(&mut s, "b", &k, &json!({"layer": ["bottom"]}), None).unwrap_err();
     assert_eq!(e.code, Code::McadOwned);
