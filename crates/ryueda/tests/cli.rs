@@ -889,6 +889,7 @@ fn every_protocol_method_has_a_command() {
         ("import.show", &["import", "show"]),
         ("import.forget", &["import", "forget"]),
         ("import.update", &["import", "update"]),
+        ("import.check", &["import", "check"]),
         ("rail.add", &["rail", "add"]),
         ("rail.edit", &["rail", "edit"]),
         ("tag", &["tag"]),
@@ -10155,6 +10156,59 @@ fn a_kicad_import_updates_keeping_our_edits() {
         .unwrap()["width_nm"]
         .clone();
     assert_eq!(w, 300_000, "{t}");
+}
+
+/// `import check` (ryueda 11.B), both ways: clean straight after the
+/// import; a pin moved off its net is `import_netlist_differs`; a track
+/// deleted opens its net, named under `copper.opens`.
+#[test]
+fn import_check_compares_the_project_with_its_source() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let c = p.ok(&["import", "check", "ryu_demo"]);
+    assert_eq!(c["ok"], true, "{c}");
+    // A track deleted: its net opens.
+    let t =
+        ryueda::import::ident::derived("ryu_demo", "track", "f4c33d43-780f-54ca-acd4-449148c06426");
+    p.ok(&["board", "track", "delete", &board, t.as_str()]);
+    let e = p.fails(&["import", "check", "ryu_demo"], "check_failed", 1);
+    let opens = e["details"]["report"]["copper"]["opens"]
+        .as_array()
+        .unwrap();
+    assert_eq!(opens.len(), 1, "{e}");
+    assert_eq!(opens[0]["code"], "net_open");
+    assert_eq!(e["details"]["report"]["netlist"]["differs"], json!([]));
+    // R3's pin 2 (in the root block) off its net.
+    let design = a["design"].as_str().unwrap().to_owned();
+    let d = p.ok(&["design", "list"]);
+    let root = d["designs"][0]["root"].as_str().unwrap().to_owned();
+    let nl = p.ok(&["netlist", &design]);
+    let pin = nl["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|n| n["members"].as_array().unwrap().iter())
+        .find(|m| m["refdes"] == "R3" && m["number"] == "2")
+        .unwrap()["pin"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let comp_pin = pin.split_once(':').unwrap().1.to_owned();
+    p.ok(&["disconnect", &format!("{root}/{comp_pin}")]);
+    let e = p.fails(&["import", "check", "ryu_demo"], "check_failed", 1);
+    let differs = e["details"]["report"]["netlist"]["differs"]
+        .as_array()
+        .unwrap();
+    assert!(!differs.is_empty(), "{e}");
+    assert_eq!(differs[0]["code"], "import_netlist_differs");
+    assert!(
+        differs.iter().any(|f| f["details"]["pins"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("R3.2"))),
+        "{e}"
+    );
 }
 
 /// A netlist's nets of two pins or more, each `REF.PIN …` sorted.

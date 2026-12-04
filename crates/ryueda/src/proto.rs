@@ -602,6 +602,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A design import's project against its source as ryueda reads it
+    /// (design 1145, ryueda 11.B): the same pins on the same nets, and no
+    /// copper open or joined that the source has whole; `check_failed`
+    /// with the report when they differ.
+    #[serde(rename = "import.check")]
+    ImportCheck { name: String },
     /// A design import's record deleted; the files it wrote stay, as the
     /// project's own.
     #[serde(rename = "import.forget")]
@@ -2661,7 +2667,8 @@ mod tests {
                 "lib.fetch",
                 "lib.update",
                 "import.design",
-                "import.update"
+                "import.update",
+                "import.check"
             ]
         );
         let r = Request::from_rpc(

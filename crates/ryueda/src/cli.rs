@@ -790,6 +790,14 @@ enum ImportCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Compare the project with its source as ryueda reads it: the same
+    /// pins on the same nets, and no copper open or joined that the source
+    /// has whole. Fails when they differ.
+    Check {
+        name: String,
+        #[command(flatten)]
+        long: LongArgs,
+    },
     /// The project's design imports, each with whether its source has
     /// moved since it was imported.
     List,
@@ -3702,6 +3710,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             dry_run: *dry_run,
             expected_revision: expect.expect.clone(),
         },
+        Command::Import(ImportCmd::Check { name, .. }) => Request::ImportCheck { name: name.clone() },
         Command::Import(ImportCmd::List) => Request::ImportList {},
         Command::Import(ImportCmd::Show { name, check }) => Request::ImportShow {
             name: name.clone(),
@@ -5940,7 +5949,11 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             | PartsCmd::Search { long, .. }
             | PartsCmd::Show { long, .. },
         ) => long,
-        Command::Import(ImportCmd::Design { long, .. } | ImportCmd::Update { long, .. }) => long,
+        Command::Import(
+            ImportCmd::Design { long, .. }
+            | ImportCmd::Update { long, .. }
+            | ImportCmd::Check { long, .. },
+        ) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {

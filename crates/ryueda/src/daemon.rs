@@ -39,6 +39,7 @@ impl ryu_session::Serve for Eda {
         "lib.update",
         "import.design",
         "import.update",
+        "import.check",
     ];
 
     fn version() -> VersionInfo {

@@ -509,6 +509,68 @@ pub fn update(
     update_with(session, ask, expected, job, read_any)
 }
 
+/// `import.check` with the reader given: the project against its source
+/// as the reader sees it, built in memory over the import's baseline. The
+/// same pins on the same nets, and no copper open or joined that the
+/// source has whole; `check_failed` with the answer as `report` when they
+/// differ.
+pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Result<Value> {
+    use super::check::{copper_differs, netlist_differs, pins_of};
+    let (id, r) = {
+        let (id, r) = find(session.project(), name)?;
+        (id, r.clone())
+    };
+    let Again { model, planned, .. } = again(session, &id, &r, job, read)?;
+    let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
+    let now = session.project();
+    let mut differs = Vec::new();
+    if let Some(d) = &model.design {
+        let design = super::write::design_id(&id, &d.name, &r.options)?;
+        let src = pins_of(&crate::netlist::flatten(&view, &design)?);
+        let here = match now.conn.designs.get(&design) {
+            Some(_) => pins_of(&crate::netlist::flatten(now, &design)?),
+            None => Default::default(),
+        };
+        differs = netlist_differs(&src, &here);
+    }
+    let (mut opens, mut shorts) = (Vec::new(), Vec::new());
+    for (n, k) in model.boards.keys().enumerate() {
+        let bid = super::write::board_id(&id, k, n, &r.options)?;
+        let Some(sb) = view.boards.get(&bid) else {
+            continue;
+        };
+        let Some(nb) = now.boards.get(&bid) else {
+            opens.push(json!({"board": bid, "missing": true}));
+            continue;
+        };
+        let src = crate::board::drc::check(&view, sb)?.findings;
+        let here = crate::board::drc::check(now, nb)?.findings;
+        let (o, s) = copper_differs(&src, &here);
+        opens.extend(o);
+        shorts.extend(s);
+    }
+    let ok = differs.is_empty() && opens.is_empty() && shorts.is_empty();
+    let answer = json!({
+        "name": id,
+        "ok": ok,
+        "netlist": {"differs": crate::fault::list(&differs)},
+        "copper": {"opens": opens, "shorts": shorts},
+    });
+    if !ok {
+        return Err(Error::new(
+            Code::CheckFailed,
+            format!("import {id}: the project differs from its source"),
+        )
+        .with("report", answer));
+    }
+    Ok(answer)
+}
+
+/// `import.check`: the reader its format's.
+pub fn check(session: &Session, name: &str, job: &Job) -> Result<Value> {
+    check_with(session, name, job, read_any)
+}
+
 /// The reader for a path's format.
 fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     job.phase(Phase::Import);
