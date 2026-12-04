@@ -776,3 +776,154 @@ fn zone(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kicad::hier::tests::{LIB, files, res};
+    use crate::kicad::pcb;
+
+    #[test]
+    fn copper_layers_by_kicads_names() {
+        assert_eq!(copper("F.Cu", 4), Some(CopperLayer::Top));
+        assert_eq!(copper("B.Cu", 4), Some(CopperLayer::Bottom));
+        assert_eq!(copper("In2.Cu", 4), Some(CopperLayer::Inner(2)));
+        assert_eq!(
+            copper("In3.Cu", 4),
+            None,
+            "a four-layer board has two inner layers"
+        );
+        assert_eq!(copper("F.SilkS", 4), None);
+    }
+
+    #[test]
+    fn zone_points_close_into_a_contour_arcs_kept() {
+        let c = pts_contour(&[
+            ([0, 0], None),
+            ([10, 0], None),
+            ([10, 10], Some([12, 5])),
+            ([0, 10], None),
+            ([0, 0], None),
+        ])
+        .unwrap();
+        assert_eq!(c.start, [0, 0]);
+        assert_eq!(c.edges.len(), 4, "the repeated first point dropped");
+        assert_eq!(
+            c.edges[1],
+            Op::Arc {
+                mid: [12, 5],
+                to: [10, 10]
+            }
+        );
+        assert_eq!(c.edges[3], Op::Line { to: [0, 0] });
+        assert!(pts_contour(&[([0, 0], None), ([1, 0], None)]).is_none());
+    }
+
+    #[test]
+    fn a_generated_symbol_has_a_pin_per_number_and_checks_clean() {
+        let s = generated_symbol("X", &["1".into(), "2".into(), "10".into()]);
+        assert_eq!(s.pins.len(), 3);
+        let errors: Vec<_> = s.check().into_iter().filter(|f| f.is_error()).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// A one-sheet demo and a board placing R1 by its path, a footprint
+    /// with no symbol, a track on R1's net, one on a net nothing is on,
+    /// a pour and a rule area on every copper layer.
+    fn mapped() -> (model::Board, model::Design, Library, Vec<Note>) {
+        let sch = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {r1})"#,
+            r1 = res("R1", "u1", 50.0, 50.0, &[("/r", "R1")])
+        );
+        let f = files(&[("demo.kicad_sch", sch)]);
+        let built = crate::kicad::hier::build(&f).unwrap();
+        let fp = |r: &str, path: &str, x: f64| {
+            format!(
+                r#"(footprint "Lib:R" (layer "F.Cu") (uuid "{r}") (at {x} 10 0)
+                  (property "Reference" "{r}" (at 0 -1 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+                  (property "Value" "v" (at 0 1 0) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.15))))
+                  {path} (attr smd)
+                  (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "A"))
+                  (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "B")))"#
+            )
+        };
+        let text = format!(
+            r#"(kicad_pcb (version 20241229)
+              (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+              (net 0 "") (net 1 "A") (net 2 "B") (net 3 "LOST")
+              {r1} {tp}
+              (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+              (segment (start 1 1) (end 2 1) (width 0.25) (layer "F.Cu") (net 1) (uuid "t1"))
+              (segment (start 1 2) (end 2 2) (width 0.25) (layer "F.Cu") (net 3) (uuid "t2"))
+              (zone (net 2) (net_name "B") (layers "*.Cu") (uuid "z1") (priority 1)
+                (connect_pads yes (clearance 0.3)) (min_thickness 0.2)
+                (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.4) (island_removal_mode 1))
+                (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))
+              (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "k1")
+                (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+                (polygon (pts (xy 20 2) (xy 25 2) (xy 25 6)))))"#,
+            r1 = fp("R1", "(path \"/u1\")", 10.0),
+            tp = fp("TP1", "", 30.0),
+        );
+        let (pcb, _) = pcb::read(&text).unwrap();
+        let mut library = Library::default();
+        let mut design = built.design.clone();
+        let mut notes = Vec::new();
+        let ctx = Ctx {
+            source: "demo.kicad_pcb",
+            files: &f,
+            built: &built,
+            pf: None,
+            dru: None,
+        };
+        let b = map(&pcb, &ctx, &mut library, &mut design, &mut notes).unwrap();
+        (b, design, library, notes)
+    }
+
+    #[test]
+    fn footprints_join_their_symbols_or_become_parts_of_their_own() {
+        let (b, design, library, notes) = mapped();
+        assert_eq!(b.placements.len(), 2);
+        let r1 = vec![Key::new("component", "demo.kicad_sch:u1")];
+        assert!(b.placements.contains_key(&r1), "R1 joined by its path");
+        let root = &design.blocks[&design.root];
+        let tp = root
+            .components
+            .values()
+            .find(|c| c.refdes == "TP1")
+            .unwrap();
+        assert_eq!(tp.pins.len(), 2);
+        assert!(library.symbols.contains_key("Lib R generated"));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "generated_symbol")
+        );
+        assert!(library.footprints.contains_key("Lib R"));
+    }
+
+    #[test]
+    fn copper_names_its_net_by_a_pad_or_is_left_out() {
+        let (b, _, _, notes) = mapped();
+        let t = &b.tracks[&Key::new("track", "t1")];
+        assert!(matches!(&t.0, NetRef::Pad(_, n) if n == "1"));
+        assert!(!b.tracks.contains_key(&Key::new("track", "t2")));
+        assert!(notes.iter().any(|n| n.0.error.details["item"] == "t2"));
+    }
+
+    #[test]
+    fn zones_are_pours_per_layer_and_rule_areas_keepouts() {
+        let (b, _, _, _) = mapped();
+        assert_eq!(b.pours.len(), 2, "*.Cu on two layers");
+        let (_, p) = b.pours.values().next().unwrap();
+        assert_eq!(p.connect, Connect::Solid);
+        assert_eq!(p.islands, Islands::Keep);
+        assert_eq!(
+            (p.clearance_nm, p.min_width_nm, p.priority),
+            (Some(300_000), Some(200_000), 1)
+        );
+        let k = &b.keepouts[&Key::new("keepout", "k1")];
+        assert_eq!(k.layers, ["all"]);
+        assert_eq!(k.keeps, [Keep::Tracks, Keep::Pours]);
+    }
+}
