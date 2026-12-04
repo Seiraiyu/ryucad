@@ -221,7 +221,7 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
                 units = units.max(unit);
                 let unit = (unit > 0).then_some(unit);
                 for g in child.items().iter().skip(1) {
-                    draw(g, unit, &mut pins, &mut graphics, notes)?;
+                    draw(name, g, unit, &mut pins, &mut graphics, notes)?;
                     if g.head() == Some("pin")
                         && hidden(g)
                         && let Some(n) = g.child("number").and_then(|n| n.arg(0, "").ok())
@@ -280,6 +280,7 @@ pub(crate) fn embedded(node: &Sexpr, notes: &mut Notes) -> Vec<((String, String)
 
 /// One item of a sub-symbol: a pin or a graphic, into `unit`.
 fn draw(
+    symbol: &str,
     g: &Sexpr,
     unit: Option<u32>,
     pins: &mut BTreeMap<String, Pin>,
@@ -289,6 +290,14 @@ fn draw(
     let graphic = match g.head() {
         Some("pin") => {
             let (number, p) = pin(g, unit, notes)?;
+            if let (Some(held), Some(stacked)) = (pins.get(&number), notes.stacked.as_mut())
+                && held.unit == p.unit
+                && held.at == p.at
+            {
+                // KiCad's stacked pins: one pin drawn more than once.
+                stacked.insert(format!("{symbol} {number}"));
+                return Ok(());
+            }
             if pins.insert(number.clone(), p).is_some() {
                 return Err(Error::new(
                     Code::LibraryPinInvalid,
@@ -659,5 +668,50 @@ pub(crate) mod tests {
         );
         let newer = read("(kicad_symbol_lib (version 20260101))").unwrap();
         assert_eq!(newer.notes.newer, Some(20260101));
+    }
+
+    const STACKED: &str = r##"(lib_symbols (symbol "J:RJ" (property "Reference" "J") (property "Value" "RJ")
+        (symbol "RJ_1_1"
+          (pin passive line (at 0 -30.48 0) (length 2.54) (name "SH") (number "SH"))
+          (pin passive line (at 0 -30.48 0) (length 2.54) (name "SH") (number "SH"))
+          (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1")))))"##;
+
+    #[test]
+    fn a_projects_stacked_pins_are_one_and_a_librarys_are_refused() {
+        let node = sexpr::parse(STACKED).unwrap();
+        let mut lib = Notes::default();
+        let got = embedded(&node, &mut lib);
+        assert_eq!(got[0].1.as_ref().unwrap_err().code, Code::LibraryPinInvalid);
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        let it = got[0].1.as_ref().unwrap();
+        assert_eq!(it.symbol.as_ref().unwrap().pins.len(), 2);
+        assert_eq!(
+            project.stacked.as_ref().unwrap().iter().collect::<Vec<_>>(),
+            ["J:RJ SH"]
+        );
+        let f = project.faults("a.kicad_sch");
+        let f: Vec<_> = f
+            .iter()
+            .filter(|f| f.error.details["reason"] == "stacked_pin")
+            .collect();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].error.code, Code::ImportDropped);
+        assert!(!f[0].is_error());
+    }
+
+    #[test]
+    fn a_repeated_number_elsewhere_is_still_refused() {
+        let node =
+            sexpr::parse(&STACKED.replacen("(at 0 -30.48 0)", "(at 0 -33.02 0)", 1)).unwrap();
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        assert_eq!(got[0].1.as_ref().unwrap_err().code, Code::LibraryPinInvalid);
     }
 }

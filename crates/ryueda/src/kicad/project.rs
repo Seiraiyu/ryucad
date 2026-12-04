@@ -308,7 +308,11 @@ pub fn read_project(
             let (s, notes) = sch::read(&text).map_err(|e| e.with("path", rel))?;
             let mut out: Vec<model::Note> =
                 notes.faults(rel).into_iter().map(model::Note).collect();
-            let mut sym_notes = super::Notes::default();
+            // A project's embedded symbols merge KiCad's stacked pins.
+            let mut sym_notes = super::Notes {
+                stacked: Some(Default::default()),
+                ..Default::default()
+            };
             let mut items = std::collections::BTreeMap::new();
             if let Some(node) = &s.lib_symbols {
                 for ((lib, name), it) in symbol::embedded(node, &mut sym_notes) {
