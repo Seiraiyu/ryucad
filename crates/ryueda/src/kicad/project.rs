@@ -1,0 +1,277 @@
+//! `.kicad_pro`, the project file (JSON): its net classes and how nets
+//! are assigned to them, and its board's design rules (read by the board
+//! mapping). Millimetres are JSON numbers here: each is read through its
+//! shortest round-trip text, so `0.2` is exactly 200,000 nm.
+
+use crate::conn::Polarity;
+use crate::coord;
+use crate::error::{Code, Error, Result};
+use crate::import::model::{self, Note};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// A length in millimetres as KiCad's JSON writes it, in nanometres.
+pub fn mm_value(v: &Value) -> Option<i64> {
+    let f = v.as_f64()?;
+    coord::exact(&format!("{f}"), 1_000_000).map(|(n, _)| n)
+}
+
+/// One net class as the project file gives it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetClass {
+    pub name: String,
+    /// Each length key the class sets (`clearance`, `track_width`,
+    /// `via_diameter`, `via_drill`, `diff_pair_width`, `diff_pair_gap`),
+    /// in nanometres.
+    pub values: BTreeMap<String, i64>,
+}
+
+/// What the project file says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectFile {
+    pub classes: Vec<NetClass>,
+    /// `(pattern, class)`, in the file's order.
+    pub patterns: Vec<(String, String)>,
+    /// Net name to class, explicit (KiCad 7's `netclass_assignments`,
+    /// KiCad 6's classes' `nets`).
+    pub assignments: BTreeMap<String, String>,
+    /// `board.design_settings`, as written.
+    pub design_settings: Value,
+}
+
+/// Reads a `.kicad_pro`.
+pub fn read(text: &str) -> Result<ProjectFile> {
+    let v: Value = serde_json::from_str(text).map_err(|e| {
+        Error::new(
+            Code::KicadUnreadable,
+            format!("the project file isn't JSON: {e}"),
+        )
+    })?;
+    let ns = &v["net_settings"];
+    let mut out = ProjectFile {
+        design_settings: v["board"]["design_settings"].clone(),
+        ..ProjectFile::default()
+    };
+    for c in ns["classes"].as_array().into_iter().flatten() {
+        let name = c["name"].as_str().unwrap_or_default().to_owned();
+        let mut values = BTreeMap::new();
+        for k in [
+            "clearance",
+            "track_width",
+            "via_diameter",
+            "via_drill",
+            "diff_pair_width",
+            "diff_pair_gap",
+        ] {
+            if let Some(n) = c.get(k).and_then(mm_value) {
+                values.insert(k.to_owned(), n);
+            }
+        }
+        for n in c["nets"].as_array().into_iter().flatten() {
+            if let Some(n) = n.as_str() {
+                out.assignments.insert(n.to_owned(), name.clone());
+            }
+        }
+        out.classes.push(NetClass { name, values });
+    }
+    for p in ns["netclass_patterns"].as_array().into_iter().flatten() {
+        if let (Some(pat), Some(class)) = (p["pattern"].as_str(), p["netclass"].as_str()) {
+            out.patterns.push((pat.to_owned(), class.to_owned()));
+        }
+    }
+    if let Some(m) = ns["netclass_assignments"].as_object() {
+        for (net, class) in m {
+            // KiCad 8 writes a list of classes per net; the first counts.
+            let c = match class {
+                Value::String(s) => Some(s.clone()),
+                Value::Array(a) => a.first().and_then(Value::as_str).map(str::to_owned),
+                _ => None,
+            };
+            if let Some(c) = c {
+                out.assignments.insert(net.clone(), c);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// KiCad's wildcard match: `*` any run, `?` one character.
+pub fn wildcard(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut i, mut j) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while j < t.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(s) = star {
+            i = s + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
+}
+
+/// The class a net of `name` is in: its explicit assignment, else the
+/// first pattern it matches (a pattern written `/…` matched against
+/// `/name` too); `Default` is no class.
+fn class_of(pf: &ProjectFile, name: &str) -> Option<String> {
+    let c = pf
+        .assignments
+        .get(name)
+        .or_else(|| pf.assignments.get(&format!("/{name}")))
+        .cloned()
+        .or_else(|| {
+            pf.patterns.iter().find_map(|(pat, class)| {
+                if is_regex(pat) {
+                    return None;
+                }
+                (wildcard(pat, name) || wildcard(pat, &format!("/{name}"))).then(|| class.clone())
+            })
+        })?;
+    (c != "Default").then_some(c)
+}
+
+/// KiCad 8's regular expression patterns: `/…/`.
+fn is_regex(pat: &str) -> bool {
+    pat.len() > 1 && pat.starts_with('/') && pat.ends_with('/')
+}
+
+/// The pair partners KiCad recognises: `X_P`/`X_N`, `X+`/`X-`, `XP`/`XN`.
+fn partner(name: &str) -> Option<(String, Polarity)> {
+    for (p, n) in [("_P", "_N"), ("+", "-"), ("P", "N")] {
+        if let Some(base) = name.strip_suffix(p) {
+            return Some((format!("{base}{n}"), Polarity::P));
+        }
+        if let Some(base) = name.strip_suffix(n) {
+            return Some((format!("{base}{p}"), Polarity::N));
+        }
+    }
+    None
+}
+
+/// Net classes and pairs on `design`'s nets: the classes the project
+/// defines (but `Default`), each net's class, and each net whose partner
+/// by KiCad's suffixes is in its block, paired.
+pub fn apply(pf: &ProjectFile, design: &mut model::Design, notes: &mut Vec<Note>, source: &str) {
+    for (pat, _) in &pf.patterns {
+        if is_regex(pat) {
+            notes.push(
+                Note::warning(
+                    Code::ImportRuleDropped,
+                    source,
+                    pat,
+                    "a regular expression pattern: ryueda matches wildcards only",
+                )
+                .with("condition", pat),
+            );
+        }
+    }
+    for c in &pf.classes {
+        if c.name != "Default" {
+            design.classes.insert(c.name.clone(), String::new());
+        }
+    }
+    // Patterns can name nets of every class the file holds; one the file
+    // names but doesn't define is defined bare.
+    for c in pf
+        .assignments
+        .values()
+        .chain(pf.patterns.iter().map(|(_, c)| c))
+    {
+        if c != "Default" {
+            design.classes.entry(c.clone()).or_default();
+        }
+    }
+    for block in design.blocks.values_mut() {
+        let by_name: BTreeMap<String, model::Key> = block
+            .nets
+            .iter()
+            .map(|(k, n)| (n.name.clone(), k.clone()))
+            .collect();
+        for net in block.nets.values_mut() {
+            net.class = class_of(pf, &net.name);
+            net.pair = partner(&net.name)
+                .and_then(|(other, pol)| by_name.get(&other).map(|k| (k.clone(), pol)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::model::{Block, Design, Key, Net};
+
+    const PRO: &str = r#"{
+      "board": {"design_settings": {"rules": {"min_clearance": 0.15}}},
+      "net_settings": {
+        "classes": [
+          {"name": "Default", "clearance": 0.2, "track_width": 0.25, "via_diameter": 0.6, "via_drill": 0.3},
+          {"name": "USB", "clearance": 0.2, "track_width": 0.3, "diff_pair_width": 0.2, "diff_pair_gap": 0.15}
+        ],
+        "netclass_patterns": [{"netclass": "USB", "pattern": "USB_D*"}, {"netclass": "X", "pattern": "/^A.*$/"}],
+        "netclass_assignments": {"GND": "Power"}
+      }
+    }"#;
+
+    #[test]
+    fn classes_patterns_and_assignments_read_exactly() {
+        let pf = read(PRO).unwrap();
+        assert_eq!(pf.classes[1].values["diff_pair_gap"], 150_000);
+        assert_eq!(pf.classes[0].values["track_width"], 250_000);
+        assert_eq!(pf.assignments["GND"], "Power");
+        assert_eq!(pf.design_settings["rules"]["min_clearance"], 0.15);
+        assert!(wildcard("USB_D*", "USB_DP"));
+        assert!(wildcard("U?B", "USB"));
+        assert!(!wildcard("USB_D*", "XUSB_DP"));
+    }
+
+    #[test]
+    fn nets_take_their_classes_and_pairs() {
+        let pf = read(PRO).unwrap();
+        let mut b = Block::default();
+        for (k, n) in [("a", "USB_DP"), ("b", "USB_DN"), ("c", "GND"), ("d", "SDA")] {
+            b.nets.insert(
+                Key::new("net", k),
+                Net {
+                    name: n.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut d = Design {
+            name: "d".into(),
+            root: Key::new("block", "/"),
+            blocks: [(Key::new("block", "/"), b)].into(),
+            rails: Default::default(),
+            classes: Default::default(),
+        };
+        let mut notes = Vec::new();
+        apply(&pf, &mut d, &mut notes, "demo.kicad_pro");
+        let b = &d.blocks[&Key::new("block", "/")];
+        let n = |k: &str| &b.nets[&Key::new("net", k)];
+        assert_eq!(n("a").class.as_deref(), Some("USB"));
+        assert_eq!(n("a").pair, Some((Key::new("net", "b"), Polarity::P)));
+        assert_eq!(n("b").pair, Some((Key::new("net", "a"), Polarity::N)));
+        assert_eq!(n("c").class.as_deref(), Some("Power"));
+        assert_eq!(n("d").class, None);
+        assert!(d.classes.contains_key("USB") && d.classes.contains_key("Power"));
+        assert!(!d.classes.contains_key("Default"));
+        assert!(
+            notes
+                .iter()
+                .any(|x| x.0.error.code == Code::ImportRuleDropped)
+        );
+    }
+}

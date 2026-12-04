@@ -26,6 +26,10 @@ pub struct Item {
     pub symbol: Option<Symbol>,
     /// Every property, as written, in the file's order.
     pub properties: Vec<(String, String)>,
+    /// The numbers of its hidden pins: a hidden power input joins the
+    /// net its name gives, as KiCad joins it (a schematic's import reads
+    /// this; libraries don't).
+    pub hidden: std::collections::BTreeSet<String>,
 }
 
 /// A library file, read: each symbol by name (or why it can't be read),
@@ -192,6 +196,7 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
         demorgan: false,
         symbol: None,
         properties: Vec::new(),
+        hidden: Default::default(),
     };
     let mut pins: BTreeMap<String, Pin> = BTreeMap::new();
     let mut graphics: BTreeMap<Id, Graphic> = BTreeMap::new();
@@ -217,6 +222,12 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
                 let unit = (unit > 0).then_some(unit);
                 for g in child.items().iter().skip(1) {
                     draw(g, unit, &mut pins, &mut graphics, notes)?;
+                    if g.head() == Some("pin")
+                        && hidden(g)
+                        && let Some(n) = g.child("number").and_then(|n| n.arg(0, "").ok())
+                    {
+                        it.hidden.insert(n.to_owned());
+                    }
                 }
             }
             // Look, and KiCad's bookkeeping: the style's, not data.

@@ -6,8 +6,11 @@
 
 pub mod connect;
 pub mod footprint;
+pub mod hier;
 pub mod import;
+pub mod names;
 pub mod place;
+pub mod project;
 pub mod sch;
 pub mod sexpr;
 pub mod symbol;
