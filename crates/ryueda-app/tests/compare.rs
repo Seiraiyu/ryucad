@@ -360,6 +360,89 @@ fn the_board_follows_the_bars_sides() {
     );
 }
 
+/// The Board tile, once drawn.
+fn board_tile(h: &Harness<'static, App>) -> egui::Rect {
+    h.query_all_by(|n| {
+        n.role() == egui::accesskit::Role::Image && n.label().as_deref() == Some("Board")
+    })
+    .next()
+    .expect("the Board tile")
+    .rect()
+}
+
+/// The screen point of a board owner's box's middle in the Board tile.
+fn on_board(h: &Harness<'static, App>, reference: &str) -> egui::Pos2 {
+    let rect = board_tile(h);
+    let b = h.state().opened().unwrap().board.as_ref().unwrap();
+    let o = &b.scene.as_ref().unwrap().owners[reference];
+    let cam = b.camera.unwrap();
+    let px = [f64::from(rect.width()), f64::from(rect.height())];
+    let mm = |nm: i64| nm as f64 / 1e6;
+    let q = cam.to_screen(
+        [
+            mm(o.bbox[0] + o.bbox[2]) / 2.0,
+            mm(o.bbox[1] + o.bbox[3]) / 2.0,
+        ],
+        px,
+    );
+    rect.left_top() + egui::vec2(q[0] as f32, q[1] as f32)
+}
+
+/// While comparing, B over the board still flips the board's side; on
+/// the bar's revision side the board is read only: a click describes
+/// what it hits and selects nothing (plan 14.B, Task 21).
+#[test]
+fn b_flips_the_board_to_the_revision_and_back() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board_in_git("cmp-board-b");
+    let mut h = board_opened(&root);
+    agent(&root, "compare.set", json!({"rev": "HEAD"}));
+    frames(&mut h, board_compared);
+    h.step();
+    let board_side = |a: &App| a.opened().unwrap().board.as_ref().unwrap().side;
+    let top = board_side(h.state());
+    h.event(egui::Event::PointerMoved(board_tile(&h).center()));
+    h.step();
+    h.key_press(egui::Key::B);
+    h.step();
+    assert_ne!(board_side(h.state()), top, "B over the board flips it");
+    assert_eq!(h.state().opened().unwrap().blink.side, Side::Both);
+    h.key_press(egui::Key::B);
+    h.step();
+    assert_eq!(board_side(h.state()), top, "and back");
+    // The revision's side: a click on the via only the revision has.
+    h.get_by_label("HEAD").click();
+    frames(&mut h, |a| {
+        board_scene(a).is_some_and(|s| s.compare.is_none() && s.commit.is_some())
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    let via = "mi637mewmf:via/i3qp7lu3n5";
+    let at = on_board(&h, via);
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    let w = h.state().opened().unwrap();
+    assert!(w.board_read_only());
+    assert!(w.selection.is_empty(), "{:?}", w.selection);
+    assert_eq!(w.described.as_deref(), Some(via));
+    let got = agent(&root, "selection.get", json!({}));
+    assert_eq!(got["selection"], json!([]), "{got}");
+}
+
 /// A board's removed via in the Changes tab: its Show opens the board
 /// compared and frames the via's ghost (plan 14.B).
 #[test]

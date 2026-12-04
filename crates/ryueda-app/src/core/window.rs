@@ -1133,6 +1133,28 @@ impl Window {
         self.ask_props();
     }
 
+    /// Whether the board held is a revision's (the compare bar on its
+    /// revision, or a merge's side peeked): read only, as the sheet is.
+    pub fn board_read_only(&self) -> bool {
+        self.blink.read_only()
+            || self.peek.is_some()
+            || self
+                .board
+                .as_ref()
+                .and_then(|b| b.scene.as_ref())
+                .is_some_and(|s| s.commit.is_some())
+    }
+
+    /// A click on the Board tile: picked on the working board, only
+    /// described on a revision's (plan 14.B), never sent as a selection.
+    pub fn board_click(&mut self, reference: Option<String>, add: bool) {
+        if self.board_read_only() {
+            self.describe(reference, false);
+        } else {
+            self.pick(reference, add);
+        }
+    }
+
     /// The person picked a ghost, or something on the revision's sheet:
     /// described in Properties, never sent as a selection.
     pub fn describe(&mut self, reference: Option<String>, ghost: bool) {

@@ -260,7 +260,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         }
     }
     if let Some((reference, add)) = clicked {
-        w.pick(reference, add);
+        w.board_click(reference, add);
     }
     if view(w) != before {
         w.board_view_changed();
