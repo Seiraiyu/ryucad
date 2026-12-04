@@ -294,3 +294,137 @@ PRO = """{
 }
 """ % (ROOT, SHEET_A, SHEET_B, SHEET_P)
 open("ryu_demo.kicad_pro", "w").write(PRO)
+
+# The board: four copper layers, the parts placed (three on the bottom,
+# some turned), SDA routed with an arc, vias through and blind, a GND
+# plane on In1, a rule area, a mounting hole, a test point with no
+# symbol, a rounded outline with a round cutout.
+R0402 = [("1", (-0.51, 0)), ("2", (0.51, 0))]
+SOIC5 = [("1", (-2.7, -1.27)), ("2", (-2.7, 1.27)), ("3", (2.7, 1.27)), ("4", (2.7, -1.27)), ("5", (0, -2.54))]
+NETS = ["", "GND", "SDA", "N2", "N3", "+3V3", "USB_DP", "USB_DN", "D0", "D1", "VOUT", "VCC"]
+PAD_NET = {
+    ("R1", "1"): "SDA", ("R1", "2"): "GND", ("R2", "1"): "SDA", ("R2", "2"): "N2",
+    ("R3", "1"): "N3", ("R3", "2"): "+3V3", ("R4", "1"): "D0", ("R4", "2"): "GND",
+    ("R5", "1"): "D1", ("R5", "2"): "GND", ("R6", "1"): "USB_DP", ("R6", "2"): "GND",
+    ("R7", "1"): "USB_DN", ("R7", "2"): "GND", ("R8", "1"): "+3V3", ("R8", "2"): "VOUT",
+    ("R9", "1"): "VOUT", ("R9", "2"): "GND", ("R10", "1"): "SDA", ("R10", "2"): "N2",
+    ("R11", "1"): "SDA", ("R11", "2"): "N3", ("R12", "1"): "VOUT", ("R12", "2"): "GND",
+    ("U1", "1"): "USB_DP", ("U1", "2"): "USB_DN", ("U1", "3"): "D0", ("U1", "5"): "VCC",
+    ("TP1", "1"): "GND",
+}
+
+
+def net_of(ref, pin):
+    n = PAD_NET.get((ref, pin), "")
+    return f'(net {NETS.index(n)} "{n}")'
+
+
+def footprint(lib, ref, value, at, angle, bottom, path, pads, size=(0.54, 0.64), shape="roundrect"):
+    s = "B" if bottom else "F"
+    sy = -1 if bottom else 1
+    path_s = f'\t\t(path "{path}")\n' if path else ""
+    out = (f'\t(footprint "{lib}" (layer "{s}.Cu") (uuid "{uid("fp:" + ref)}") (at {fmt(at[0])} {fmt(at[1])} {angle})\n'
+           f'\t\t(property "Reference" "{ref}" (at 0 {fmt(-1.17 * sy)} {angle}) (layer "{s}.SilkS") (uuid "{uid("fpr:" + ref)}") (effects (font (size 1 1) (thickness 0.15)){" (justify mirror)" if bottom else ""}))\n'
+           f'\t\t(property "Value" "{value}" (at 0 {fmt(1.17 * sy)} {angle}) (layer "{s}.Fab") (uuid "{uid("fpv:" + ref)}") (effects (font (size 1 1) (thickness 0.15)){" (justify mirror)" if bottom else ""}))\n'
+           f'{path_s}\t\t(attr smd)\n'
+           f'\t\t(fp_line (start -0.15 {fmt(-0.38 * sy)}) (end 0.15 {fmt(-0.38 * sy)}) (stroke (width 0.12) (type solid)) (layer "{s}.SilkS") (uuid "{uid("fpl:" + ref)}"))\n'
+           f'\t\t(fp_rect (start -0.93 {fmt(-0.47 * sy)}) (end 0.93 {fmt(0.47 * sy)}) (stroke (width 0.05) (type solid)) (fill no) (layer "{s}.CrtYd") (uuid "{uid("fpc:" + ref)}"))\n')
+    if lib.endswith("SOIC-5"):
+        out = out.replace("(start -0.93", "(start -3.8").replace("(end 0.93", "(end 3.8").replace(f"{fmt(-0.47 * sy)}) (end", f"{fmt(-3.5 * sy)}) (end").replace(f"{fmt(0.47 * sy)}) (stroke (width 0.05)", f"{fmt(2.2 * sy)}) (stroke (width 0.05)")
+    for num, (x, y) in pads:
+        extra = " (roundrect_rratio 0.25)" if shape == "roundrect" else ""
+        out += (f'\t\t(pad "{num}" smd {shape} (at {fmt(x)} {fmt(y * sy)} {angle}) (size {fmt(size[0])} {fmt(size[1])}) '
+                f'(layers "{s}.Cu" "{s}.Mask" "{s}.Paste"){extra} {net_of(ref, num)} (uuid "{uid("pad:" + ref + num)}"))\n')
+    return out + "\t)\n"
+
+
+fps = []
+# Root parts: by their symbol's UUID (`/<uuid>`), chan's by its sheet's.
+place = {
+    "R1": ((110, 110), 0, False), "R2": ((115, 110), 90, False), "R3": ((120, 110), 0, False),
+    "R4": ((110, 125), 0, True), "R5": ((115, 125), 180, True), "R6": ((120, 125), 90, True),
+    "R7": ((125, 110), 0, False), "R12": ((150, 110), 0, False),
+}
+values = {"R1": "10k", "R2": "1k", "R3": "0", "R4": "22", "R5": "22", "R6": "22", "R7": "22", "R12": "100k"}
+for ref, (at, angle, bottom) in place.items():
+    fps.append(footprint("Ryu_Test:R_0402", ref, values[ref], at, angle, bottom, f"/{uid('root:' + ref + ':1')}", R0402))
+fps.append(footprint("Ryu_Test:R_0402", "R8", "10k", (130, 110), 0, False, f"/{SHEET_P}/{uid('power:R8:1')}", R0402))
+fps.append(footprint("Ryu_Test:R_0402", "R9", "10k", (135, 110), 0, False, f"/{SHEET_P}/{uid('power:R9:1')}", R0402))
+fps.append(footprint("Ryu_Test:R_0402", "R10", "47k", (140, 110), 0, False, f"/{SHEET_A}/{uid('chan:R10:1')}", R0402))
+fps.append(footprint("Ryu_Test:R_0402", "R11", "47k", (145, 110), 0, False, f"/{SHEET_B}/{uid('chan:R10:1')}", R0402))
+fps.append(footprint("Ryu_Test:SOIC-5", "U1", "QUAD", (132, 127), 0, False, f"/{uid('root:U1:1')}", SOIC5, (1.5, 0.6), "rect"))
+# A test point with no symbol.
+fps.append(footprint("Ryu_Test:TP", "TP1", "TP", (150, 133), 0, False, None, [("1", (0, 0))], (1.0, 1.0), "circle"))
+# A mounting hole: the board's, no part.
+fps.append(f'\t(footprint "Ryu_Test:MountingHole" (layer "F.Cu") (uuid "{uid("fp:H1")}") (at 104 136)\n'
+           f'\t\t(property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (uuid "{uid("fpr:H1")}") (effects (font (size 1 1) (thickness 0.15))))\n'
+           f'\t\t(property "Value" "M3" (at 0 3 0) (layer "F.Fab") (uuid "{uid("fpv:H1")}") (effects (font (size 1 1) (thickness 0.15))))\n'
+           f'\t\t(attr exclude_from_pos_files exclude_from_bom board_only)\n'
+           f'\t\t(pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers "*.Cu" "*.Mask") (uuid "{uid("pad:H1")}"))\n\t)\n')
+
+def seg(a, b, layer, net, n):
+    return (f'\t(segment (start {fmt(a[0])} {fmt(a[1])}) (end {fmt(b[0])} {fmt(b[1])}) (width 0.25) '
+            f'(layer "{layer}") (net {NETS.index(net)}) (uuid "{uid("seg:" + str(n))}"))\n')
+
+items = []
+items.append(seg((109.49, 110), (109.49, 112), "F.Cu", "SDA", 1))
+items.append(f'\t(arc (start 109.49 112) (mid 112.245 113.2) (end 115 112) (width 0.25) (layer "F.Cu") (net {NETS.index("SDA")}) (uuid "{uid("arc:1")}"))\n')
+items.append(seg((115, 112), (115, 110.51), "F.Cu", "SDA", 2))
+items.append(f'\t(via (at 112 120) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {NETS.index("GND")}) (uuid "{uid("via:1")}"))\n')
+items.append(f'\t(via blind (at 132 116) (size 0.6) (drill 0.3) (layers "F.Cu" "In2.Cu") (net {NETS.index("VOUT")}) (uuid "{uid("via:2")}"))\n')
+items.append(f'\t(zone (net {NETS.index("GND")}) (net_name "GND") (layer "In1.Cu") (uuid "{uid("zone:gnd")}") (hatch edge 0.5) (priority 1)\n'
+             f'\t\t(connect_pads (clearance 0.3)) (min_thickness 0.25) (filled_areas_thickness no)\n'
+             f'\t\t(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (island_removal_mode 1))\n'
+             f'\t\t(polygon (pts (xy 102 102) (xy 158 102) (xy 158 138) (xy 102 138))))\n')
+items.append(f'\t(zone (net 0) (net_name "") (layer "B.Cu") (uuid "{uid("zone:keep")}") (name "nothing here") (hatch edge 0.5)\n'
+             f'\t\t(connect_pads (clearance 0)) (min_thickness 0.25)\n'
+             f'\t\t(keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))\n'
+             f'\t\t(fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
+             f'\t\t(polygon (pts (xy 140 128) (xy 146 128) (xy 146 134) (xy 140 134))))\n')
+# The outline: a 60 × 40 mm board with one rounded corner, a round
+# cutout.
+edge = [((100, 100), (160, 100)), ((160, 100), (160, 135)), ((155, 140), (100, 140)), ((100, 140), (100, 100))]
+for i, (a, b) in enumerate(edge):
+    items.append(f'\t(gr_line (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{uid("edge:" + str(i))}"))\n')
+items.append(f'\t(gr_arc (start 160 135) (mid 158.535534 138.535534) (end 155 140) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{uid("edge:arc")}"))\n')
+items.append(f'\t(gr_circle (center 155 105) (end 157 105) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "{uid("edge:hole")}"))\n')
+items.append(f'\t(gr_text "RYU DEMO" (at 130 137 0) (layer "F.SilkS") (uuid "{uid("text:1")}") (effects (font (size 1 1) (thickness 0.15))))\n')
+
+STACK = """	(setup
+		(stackup
+			(layer "F.SilkS" (type "Top Silk Screen"))
+			(layer "F.Paste" (type "Top Solder Paste"))
+			(layer "F.Mask" (type "Top Solder Mask") (thickness 0.01))
+			(layer "F.Cu" (type "copper") (thickness 0.035))
+			(layer "dielectric 1" (type "prepreg") (thickness 0.2104) (material "FR4") (epsilon_r 4.4) (loss_tangent 0.02))
+			(layer "In1.Cu" (type "copper") (thickness 0.0152))
+			(layer "dielectric 2" (type "core") (thickness 1.065) (material "FR4") (epsilon_r 4.6) (loss_tangent 0.02))
+			(layer "In2.Cu" (type "copper") (thickness 0.0152))
+			(layer "dielectric 3" (type "prepreg") (thickness 0.2104) (material "FR4") (epsilon_r 4.4) (loss_tangent 0.02))
+			(layer "B.Cu" (type "copper") (thickness 0.035))
+			(layer "B.Mask" (type "Bottom Solder Mask") (thickness 0.01))
+			(layer "B.Paste" (type "Bottom Solder Paste"))
+			(layer "B.SilkS" (type "Bottom Silk Screen"))
+			(copper_finish "None")
+			(dielectric_constraints no))
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no))
+"""
+LAYERS = """	(layers
+		(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)
+		(9 "F.Adhes" user "F.Adhesive") (11 "B.Adhes" user "B.Adhesive")
+		(13 "F.Paste" user) (15 "B.Paste" user) (5 "F.SilkS" user "F.Silkscreen") (7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user) (3 "B.Mask" user) (17 "Dwgs.User" user "User.Drawings") (19 "Cmts.User" user "User.Comments")
+		(25 "Edge.Cuts" user) (27 "Margin" user) (31 "F.CrtYd" user "F.Courtyard") (29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user) (33 "B.Fab" user))
+"""
+nets_s = "".join(f'\t(net {i} "{n}")\n' for i, n in enumerate(NETS))
+open("ryu_demo.kicad_pcb", "w").write(
+    "(kicad_pcb\n\t(version 20241229)\n\t(generator \"ryueda_tests\")\n\t(generator_version \"9.0\")\n"
+    "\t(general (thickness 1.6) (legacy_teardrops no))\n\t(paper \"A4\")\n" + LAYERS + STACK + nets_s
+    + "".join(fps) + "".join(items) + "\t(embedded_fonts no)\n)\n")
+open("ryu_demo.kicad_dru", "w").write(
+    "(version 1)\n"
+    "(rule \"tracks\" (constraint track_width (min 0.15mm)))\n"
+    "(rule \"usb\" (condition \"A.NetClass == 'USB'\") (constraint clearance (min 0.2mm)))\n"
+    "(rule \"inner\" (layer inner) (constraint clearance (min 0.3mm)))\n")

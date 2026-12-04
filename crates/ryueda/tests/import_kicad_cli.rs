@@ -78,3 +78,88 @@ fn kicad_reads_the_fixture_as_ryueda_does() {
         .collect();
     assert_eq!(kicad, want, "KiCad's nets against the fixture's");
 }
+
+/// Each pad's (designator, number) and place in a KiCad IPC-D-356
+/// netlist: its `317`/`327` records, X and Y in micrometres (y up, as
+/// IPC-D-356 has it).
+fn d356_pads(text: &str) -> std::collections::BTreeMap<String, (i64, i64)> {
+    let mut out = std::collections::BTreeMap::new();
+    for l in text.lines() {
+        if !(l.starts_with("317") || l.starts_with("327")) || l.len() < 60 {
+            continue;
+        }
+        let reference = l.get(20..26).unwrap_or("").trim().to_owned();
+        let pin = l.get(27..31).unwrap_or("").trim().to_owned();
+        let coord = |axis: char| -> Option<i64> {
+            let i = l[40..].find(axis)? + 41;
+            let digits: String = l[i..]
+                .chars()
+                .take_while(|c| *c == '+' || *c == '-' || c.is_ascii_digit())
+                .collect();
+            digits.parse().ok()
+        };
+        if let (Some(x), Some(y)) = (coord('X'), coord('Y')) {
+            out.insert(format!("{reference}.{pin}"), (x, y));
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore = "needs kicad-cli: the devcontainer's"]
+fn kicad_puts_the_fixtures_pads_where_ryueda_does() {
+    let Some(mut cli) = kicad_cli() else {
+        eprintln!("kicad-cli isn't installed: skipped");
+        return;
+    };
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for e in std::fs::read_dir(&data).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), src.join(e.file_name())).unwrap();
+    }
+    let out = dir.path().join("b.d356");
+    let status = cli
+        .env("HOME", dir.path())
+        .args(["pcb", "export", "ipcd356", "-o"])
+        .arg(&out)
+        .arg(src.join("ryu_demo.kicad_pcb"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let kicad = d356_pads(&std::fs::read_to_string(&out).unwrap());
+    // The project imported, through the CLI.
+    let root = dir.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |args: &[&str]| -> serde_json::Value {
+        let o = assert_cmd::Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .env("RYUEDA_NO_DAEMON", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    run(&["init"]);
+    let a = run(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["result"]["boards"][0].as_str().unwrap().to_owned();
+    let show = run(&["board", "show", &board, "--pads"]);
+    let mut checked = 0;
+    for pd in show["result"]["pads"].as_array().unwrap() {
+        let r = pd["reference"].as_str().unwrap();
+        let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
+        let Some(&(x, y)) = kicad.get(&r) else {
+            continue;
+        };
+        let (ox, oy) = (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap());
+        assert!(
+            (ox - x * 1000).abs() <= 1000 && (oy - y * 1000).abs() <= 1000,
+            "{r}: ryueda ({ox}, {oy}) nm, KiCad ({x}, {y}) µm"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 20, "{checked} pads compared");
+}

@@ -102,7 +102,7 @@ fn filled(node: &Sexpr) -> bool {
 
 /// A drawn shape, `fp_…` on a layer or `gr_…` in a custom pad: `None`
 /// for something that isn't one.
-fn shape(node: &Sexpr, kind: &str, notes: &mut Notes) -> Result<Option<Shape>> {
+pub(crate) fn shape(node: &Sexpr, kind: &str, notes: &mut Notes) -> Result<Option<Shape>> {
     Ok(Some(match kind {
         "line" => Shape::Line {
             start: point_of(node, "start", notes)?,
@@ -173,7 +173,7 @@ fn distance(a: Point, b: Point, notes: &mut Notes) -> i64 {
 
 /// The text of a footprint `(fp_text …)` or `(property …)` as a field:
 /// `None` when its layer has no equivalent.
-fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
+pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
     let at = node
         .child("at")
         .ok_or_else(|| unreadable(node.pos(), "(at …) is missing"))?;
@@ -210,7 +210,7 @@ fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
 
 /// The one layer `(layer "L")` names: `None` (noted) when it has no
 /// ryueda equivalent.
-fn one_layer(node: &Sexpr, notes: &mut Notes) -> Result<Option<&'static str>> {
+pub(crate) fn one_layer(node: &Sexpr, notes: &mut Notes) -> Result<Option<&'static str>> {
     let l = node
         .child("layer")
         .ok_or_else(|| unreadable(node.pos(), "(layer …) is missing"))?
@@ -503,7 +503,7 @@ fn attributes(f: &mut Footprint, node: &Sexpr, notes: &mut Notes) {
 }
 
 /// A user text `(fp_text user …)`: `None` off any equivalent layer.
-fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphic>> {
+pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphic>> {
     let Some(fl) = field(node, notes)? else {
         return Ok(None);
     };

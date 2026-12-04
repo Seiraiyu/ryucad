@@ -2410,6 +2410,9 @@ fn kicad_project(threads: usize) -> Value {
     answer.as_object_mut().unwrap().remove("revision");
     let design = answer["design"].as_str().unwrap().to_owned();
     let netlist = ryueda(&root, threads, &["netlist", &design]);
+    let board = answer["boards"][0].as_str().unwrap().to_owned();
+    // The fixture routes one net: its DRC is its open nets.
+    let drc = ryueda_out(&root, threads, &["board", "drc", &board], &[]);
     let mut files = BTreeMap::new();
     let mut stack = vec![root.clone()];
     while let Some(d) = stack.pop() {
@@ -2430,7 +2433,7 @@ fn kicad_project(threads: usize) -> Value {
             }
         }
     }
-    serde_json::json!({"answer": answer, "files": files, "netlist": netlist})
+    serde_json::json!({"answer": answer, "files": files, "netlist": netlist, "board.drc": drc})
 }
 
 /// The KiCad test library imported, then judged by `lib check` on

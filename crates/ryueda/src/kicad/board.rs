@@ -1,0 +1,778 @@
+//! A KiCad board in the import model. Each footprint joins the component
+//! of the symbol its path names and is placed where KiCad placed it; its
+//! body, in library form, joins the library (one per distinct body, its
+//! designator's and value's places apart, kept on the placement). A
+//! footprint with no symbol is a part of the root block, a box symbol
+//! generated for it (`board_only` ones are drawings and holes). Tracks,
+//! arcs, vias and pours name their nets by a pad the net reaches, or a
+//! rail; rule areas are keepouts; graphics on drawing layers are
+//! drawings. Fills are never taken: ryueda fills.
+
+use super::embedded::library_form;
+use super::footprint::{self as kfp, field, one_layer, shape};
+use super::hier::{Built, Files};
+use super::libgroup::item_key;
+use super::pcb::{Pcb, Point, Zone};
+use super::project::ProjectFile;
+use super::{Notes, dru, names, rules};
+use crate::board::file::{
+    Contour, CopperLayer, FieldPlace, Hole, Op, PartFields, Placement, PlacementSide, Track, Via,
+};
+use crate::board::keepout::Keepout;
+use crate::board::pour::{Connect, Islands, Pour, ThermalRule};
+use crate::conn::{refdes_ok, refdes_placeholder};
+use crate::error::{Code, Error, Result};
+use crate::footprint::{Footprint, Keep, PadKind, Shape};
+use crate::import::model::{self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To};
+use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the mapping reads besides the board.
+pub struct Ctx<'a> {
+    pub source: &'a str,
+    pub files: &'a Files,
+    pub built: &'a Built,
+    pub pf: Option<&'a ProjectFile>,
+    pub dru: Option<&'a dru::Dru>,
+}
+
+/// A copper layer by KiCad's name.
+pub fn copper(name: &str, n: usize) -> Option<CopperLayer> {
+    match name {
+        "F.Cu" => Some(CopperLayer::Top),
+        "B.Cu" => Some(CopperLayer::Bottom),
+        _ => {
+            let k: u8 = name.strip_prefix("In")?.strip_suffix(".Cu")?.parse().ok()?;
+            (usize::from(k) + 1 < n).then_some(CopperLayer::Inner(k))
+        }
+    }
+}
+
+fn pts_contour(points: &[(Point, Option<Point>)]) -> Option<Contour> {
+    let mut pts: Vec<(Point, Option<Point>)> = points.to_vec();
+    if pts.len() < 3 {
+        return None;
+    }
+    if pts.last().map(|x| x.0) == Some(pts[0].0) && pts.last().is_some_and(|x| x.1.is_none()) {
+        pts.pop();
+    }
+    let start = pts[0].0;
+    let n = pts.len();
+    let edges = (1..=n)
+        .map(|i| {
+            let (to, mid) = (pts[i % n].0, if i < n { pts[i].1 } else { None });
+            match mid {
+                Some(mid) => Op::Arc { mid, to },
+                None => Op::Line { to },
+            }
+        })
+        .collect();
+    Some(Contour { start, edges })
+}
+
+/// A box symbol with a pin per pad number, on its left a grid step apart.
+fn generated_symbol(name: &str, numbers: &[String]) -> Symbol {
+    let step = 2_540_000;
+    let h = step * (numbers.len() as i64 + 1);
+    let pins = numbers
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            (
+                n.clone(),
+                Pin {
+                    name: n.clone(),
+                    ty: PinType::Passive,
+                    unit: None,
+                    at: [-2 * step, h / 2 - step * (i as i64 + 1)],
+                    side: Side::Left,
+                    length_nm: step,
+                    shape: PinShape::default(),
+                    alternates: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    Symbol {
+        name: name.to_owned(),
+        units: 1,
+        class: None,
+        pins,
+        graphics: [(
+            crate::id::Id::parse("g1", "graphic").expect("an ID"),
+            SymGraphic::Rect {
+                start: [-step, h / 2],
+                end: [step, -h / 2],
+                fill: Fill::Body,
+                unit: None,
+            },
+        )]
+        .into(),
+    }
+}
+
+/// The occurrence a footprint's path names: its instances' keys from the
+/// root, then its component's; `None` when it names no symbol.
+fn occurrence(
+    path: &str,
+    ctx: &Ctx,
+    by_symbol: &BTreeMap<(String, String), Key>,
+) -> Option<Vec<Key>> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let (last, sheets) = segs.split_last()?;
+    let mut file = ctx.files.root.clone();
+    let mut out = Vec::new();
+    for seg in sheets {
+        let sh = ctx
+            .files
+            .sheets
+            .get(&file)?
+            .sheets
+            .iter()
+            .find(|s| s.uuid == *seg)?;
+        out.push(Key::new("instance", format!("{file}:{seg}")));
+        file = sh.file.clone();
+    }
+    out.push(by_symbol.get(&(file, (*last).to_owned()))?.clone());
+    Some(out)
+}
+
+fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
+    f.as_ref().map(|f| FieldPlace {
+        at: Some(f.at),
+        rotation_mdeg: Some(f.rotation_mdeg),
+        hidden: Some(f.hidden),
+        size_nm: Some(f.size_nm),
+    })
+}
+
+/// The board, mapped; the library and the design gain its footprints and
+/// its parts with no symbol.
+pub fn map(
+    b: &Pcb,
+    ctx: &Ctx,
+    library: &mut Library,
+    design: &mut model::Design,
+    notes: &mut Vec<Note>,
+) -> Result<model::Board> {
+    let src = ctx.source;
+    let mut kn = Notes::default();
+    let stackup = rules::stackup(b, notes, src);
+    let n = stackup.as_ref().map_or(
+        b.copper.len().max(2),
+        crate::board::stackup::Stackup::copper,
+    );
+    let (outline, cutouts) = super::outline::outline(b, &mut kn)?;
+    // Symbols by their file and UUID.
+    let mut by_symbol: BTreeMap<(String, String), Key> = BTreeMap::new();
+    for (file, list) in &ctx.built.placed {
+        for (ck, _, i) in list {
+            let s = &ctx.files.sheets[file].symbols[*i];
+            by_symbol.insert((file.clone(), s.uuid.clone()), ck.clone());
+        }
+    }
+    let rail_names: BTreeSet<String> = design.rails.clone();
+    let mut board = model::Board {
+        name: src.trim_end_matches(".kicad_pcb").to_owned(),
+        outline,
+        cutouts,
+        stackup: stackup.clone(),
+        preset: crate::board::preset::JLC_2L,
+        rules: Default::default(),
+        class_rules: BTreeMap::new(),
+        placements: BTreeMap::new(),
+        tracks: BTreeMap::new(),
+        vias: BTreeMap::new(),
+        holes: BTreeMap::new(),
+        pours: BTreeMap::new(),
+        keepouts: BTreeMap::new(),
+        drawings: BTreeMap::new(),
+    };
+    // Footprints: bodies by key, distinct ones apart.
+    let mut bodies: BTreeMap<String, Vec<Footprint>> = BTreeMap::new();
+    let mut net_pads: BTreeMap<String, BTreeSet<(Vec<Key>, String)>> = BTreeMap::new();
+    let mut chosen: BTreeMap<Key, String> = BTreeMap::new();
+    let mut generated: Vec<(String, Vec<Key>, kfp::OnBoard, Footprint)> = Vec::new();
+    for node in &b.footprints {
+        let r = kfp::read_node(node, &mut kn, true)?;
+        let (mut f, ob, rotation) = library_form(&r);
+        let fp_name = node.arg(0, "the footprint's name").unwrap_or("").to_owned();
+        let base = item_key(&fp_name);
+        let fields = std::mem::take(&mut f.fields);
+        let list = bodies.entry(base.clone()).or_default();
+        let idx = match list.iter().position(|x| {
+            let mut y = x.clone();
+            y.fields = Default::default();
+            y == f
+        }) {
+            Some(i) => i,
+            None => {
+                let mut g = f.clone();
+                g.fields = fields.clone();
+                list.push(g);
+                list.len() - 1
+            }
+        };
+        let key = if idx == 0 {
+            base.clone()
+        } else {
+            format!("{base} {}", idx + 1)
+        };
+        let held = &list[idx].fields;
+        let mut pf = PartFields::default();
+        if held.reference != fields.reference {
+            pf.reference = field_place(&fields.reference);
+        }
+        if held.value != fields.value {
+            pf.value = field_place(&fields.value);
+        }
+        let attrs = &ob.attributes;
+        if attrs.iter().any(|a| a == "board_only") {
+            // Mounting holes and logos: holes for their unnumbered
+            // unplated pads, nothing else.
+            let place = ryu_board::geom::Place {
+                at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
+                rot: ryu_board::geom::Mdeg::new(rotation),
+                mirror: ob.bottom,
+                scale: None,
+            };
+            for (id, p) in &f.pads {
+                if p.kind == PadKind::Npth
+                    && let Some(crate::footprint::Drill::Round { diameter_nm, .. }) = &p.drill
+                {
+                    let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
+                    board.holes.insert(
+                        Key::new("hole", format!("{}:{id}", ob.uuid)),
+                        Hole {
+                            at: [at.x, at.y],
+                            drill_nm: *diameter_nm,
+                        },
+                    );
+                }
+            }
+            continue;
+        }
+        let occ = ob
+            .path
+            .as_deref()
+            .and_then(|p| occurrence(p, ctx, &by_symbol));
+        let occ = match occ {
+            Some(o) => o,
+            None => {
+                generated.push((key.clone(), Vec::new(), ob.clone(), f.clone()));
+                let ck = Key::new("component", format!("board:{}", ob.uuid));
+                vec![ck]
+            }
+        };
+        for (id, net) in &ob.pad_nets {
+            if let (Some(name), Some(num)) = (
+                b.net_name(net),
+                f.pads
+                    .get(&crate::id::Id::parse(id, "pad").expect("pad IDs"))
+                    .and_then(|p| p.number.clone()),
+            ) {
+                net_pads.entry(name).or_default().insert((occ.clone(), num));
+            }
+        }
+        let ck = occ.last().expect("a component").clone();
+        match chosen.get(&ck) {
+            Some(k) if *k != key => notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.reference,
+                    &format!("placed twice with different footprints ({k}, {key}): the first is its library component's"),
+                )
+                .with("reason", "footprint_per_occurrence"),
+            ),
+            _ => {
+                chosen.insert(ck, key.clone());
+            }
+        }
+        board.placements.insert(
+            occ,
+            Placement {
+                at: ob.at,
+                rotation_mdeg: rotation,
+                side: if ob.bottom {
+                    PlacementSide::Bottom
+                } else {
+                    PlacementSide::Top
+                },
+                fields: pf,
+                ..Placement::default()
+            },
+        );
+    }
+    for (base, list) in &bodies {
+        for (i, f) in list.iter().enumerate() {
+            let key = if i == 0 {
+                base.clone()
+            } else {
+                format!("{base} {}", i + 1)
+            };
+            if i > 0 {
+                notes.push(
+                    Note::warning(
+                        Code::ImportSymbolDiffers,
+                        src,
+                        base,
+                        "placed with different bodies: each is a footprint of its own",
+                    )
+                    .with("id", &key),
+                );
+            }
+            library.footprints.insert(
+                key,
+                LibFootprint {
+                    footprint: f.clone(),
+                    models: Vec::new(),
+                },
+            );
+        }
+    }
+    // Each placed component's library component lists its footprint.
+    for block in design.blocks.values_mut() {
+        for (ck, c) in block.components.iter_mut() {
+            let Some(fk) = chosen.get(ck) else { continue };
+            if let Some(spec) = library.components.get_mut(&c.of) {
+                spec.footprints
+                    .retain(|f| library.footprints.contains_key(f));
+                if !spec.footprints.contains(fk) {
+                    spec.footprints.push(fk.clone());
+                }
+                if spec.footprints.first() != Some(fk) {
+                    c.footprint = Some(fk.clone());
+                }
+            }
+        }
+    }
+    // Parts with no symbol: a generated symbol and component each, in the
+    // root block, their pins on the board's nets.
+    let root = design.root.clone();
+    for (fk, _, ob, f) in &generated {
+        let mut numbers: Vec<String> = f.pads.values().filter_map(|p| p.number.clone()).collect();
+        numbers.sort_by(|a, b| {
+            names::by_designator(&(String::new(), a.clone()), &(String::new(), b.clone()))
+        });
+        numbers.dedup();
+        let sk = format!("{fk} generated");
+        library
+            .symbols
+            .entry(sk.clone())
+            .or_insert_with(|| generated_symbol(&sk, &numbers));
+        let mut fields = super::import::component(
+            &[
+                ("Reference".into(), ob.reference.clone()),
+                ("Value".into(), ob.value.clone()),
+            ],
+            crate::libcomp::LibRef::local(crate::id::Id::parse("x", "x").expect("an ID")),
+            Vec::new(),
+        );
+        fields
+            .parameters
+            .insert("generated".into(), "kicad-board".into());
+        library.components.entry(sk.clone()).or_insert(LibCompSpec {
+            symbol: sk.clone(),
+            footprints: vec![fk.clone()],
+            fields,
+        });
+        let block = design.blocks.get_mut(&root).expect("the root");
+        let mut pins = BTreeMap::new();
+        for (id, net) in &ob.pad_nets {
+            let Some(name) = b.net_name(net) else {
+                continue;
+            };
+            let Some(num) = f
+                .pads
+                .get(&crate::id::Id::parse(id, "pad").expect("pad IDs"))
+                .and_then(|p| p.number.clone())
+            else {
+                continue;
+            };
+            let to = if rail_names.contains(&name) {
+                To::Rail(name)
+            } else if let Some((k, _)) = block.nets.iter().find(|(_, n)| n.name == name) {
+                To::Net(k.clone())
+            } else {
+                let k = Key::new("net", format!("/:board:{name}"));
+                block.nets.entry(k.clone()).or_insert(model::Net {
+                    name: names::sanitize(&name),
+                    ..Default::default()
+                });
+                To::Net(k)
+            };
+            pins.insert(num, to);
+        }
+        let refdes = if refdes_ok(&ob.reference) || refdes_placeholder(&ob.reference) {
+            ob.reference.clone()
+        } else {
+            "U?".into()
+        };
+        block.components.insert(
+            Key::new("component", format!("board:{}", ob.uuid)),
+            model::Component {
+                of: sk.clone(),
+                refdes,
+                footprint: None,
+                value: None,
+                parameters: BTreeMap::new(),
+                tags: BTreeSet::new(),
+                pins,
+            },
+        );
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &ob.reference,
+                "a footprint with no symbol: a part of the root block with a generated symbol",
+            )
+            .with("reason", "generated_symbol"),
+        );
+    }
+    let mut names_in = Vec::new();
+    if let Some(block) = design.blocks.get_mut(&root) {
+        names::unique(src, block, &mut names_in);
+    }
+    notes.extend(names_in);
+    // Nets by a pad they reach, or a rail.
+    let net_ref = |name: &str| -> Option<NetRef> {
+        if let Some((occ, pad)) = net_pads.get(name).and_then(|s| s.iter().next()) {
+            return Some(NetRef::Pad(occ.clone(), pad.clone()));
+        }
+        rail_names
+            .contains(name)
+            .then(|| NetRef::Rail(name.to_owned()))
+    };
+    for s in &b.segments {
+        let Some(layer) = copper(&s.layer, n) else {
+            return Err(Error::new(
+                Code::KicadUnreadable,
+                format!(
+                    "{src}: a track on {}, which the board's stackup lacks",
+                    s.layer
+                ),
+            ));
+        };
+        let Some(name) = b.net_name(&s.net) else {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &s.uuid,
+                    "copper of no net: a track names one",
+                )
+                .with("reason", "no_net"),
+            );
+            continue;
+        };
+        let Some(r) = net_ref(&name) else {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &s.uuid,
+                    &format!("a track on {name}, which no pad or rail is on"),
+                )
+                .with("reason", "no_net"),
+            );
+            continue;
+        };
+        let t = match s.mid {
+            Some(mid) => Track {
+                net: String::new(),
+                layer,
+                width_nm: s.width,
+                points: Vec::new(),
+                path: Some(Contour {
+                    start: s.start,
+                    edges: vec![Op::Arc { mid, to: s.end }],
+                }),
+                locked: false,
+            },
+            None => Track::straight(String::new(), layer, s.width, vec![s.start, s.end]),
+        };
+        board
+            .tracks
+            .insert(Key::new("track", s.uuid.clone()), (r, t));
+    }
+    for v in &b.vias {
+        let Some(r) = b.net_name(&v.net).and_then(|nm| net_ref(&nm)) else {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &v.uuid,
+                    "a via on no net a pad or rail is on",
+                )
+                .with("reason", "no_net"),
+            );
+            continue;
+        };
+        let from = copper(&v.layers.0, n).filter(|l| *l != CopperLayer::Top);
+        let to = copper(&v.layers.1, n).filter(|l| *l != CopperLayer::Bottom);
+        if from.is_none() && v.layers.0 != "F.Cu" || to.is_none() && v.layers.1 != "B.Cu" {
+            return Err(Error::new(
+                Code::KicadUnreadable,
+                format!(
+                    "{src}: a via spanning {}-{}, which the board's stackup lacks",
+                    v.layers.0, v.layers.1
+                ),
+            ));
+        }
+        board.vias.insert(
+            Key::new("via", v.uuid.clone()),
+            (
+                r,
+                Via {
+                    net: String::new(),
+                    at: v.at,
+                    drill_nm: v.drill,
+                    diameter_nm: v.size,
+                    from,
+                    to,
+                    locked: false,
+                },
+            ),
+        );
+    }
+    let mut written = rules::Written::default();
+    for z in &b.zones {
+        zone(z, n, src, &net_ref, b, &mut board, &mut written, notes);
+    }
+    // Drawings: graphics on drawing layers.
+    for (layer, g) in &b.graphics {
+        if layer == "Edge.Cuts" || layer.ends_with(".Cu") {
+            if layer.ends_with(".Cu") {
+                notes.push(
+                    Note::warning(
+                        Code::ImportDropped,
+                        src,
+                        g.head().unwrap_or(""),
+                        "copper drawn as a graphic carries no net in ryueda",
+                    )
+                    .with("reason", "copper_graphic"),
+                );
+            }
+            continue;
+        }
+        let head = g.head().unwrap_or("");
+        let drawn = if head == "gr_text" {
+            field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
+                layer: fl.layer,
+                shape: Shape::Text {
+                    text: g.arg(0, "the text").unwrap_or("").to_owned(),
+                    at: fl.at,
+                    rotation_mdeg: fl.rotation_mdeg,
+                    size_nm: fl.size_nm,
+                    thickness_nm: fl.thickness_nm,
+                    hidden: fl.hidden,
+                },
+            })
+        } else {
+            match (shape(g, &head[3..], &mut kn)?, one_layer(g, &mut kn)?) {
+                (Some(s), Some(l)) => Some(crate::footprint::Graphic {
+                    layer: l.to_owned(),
+                    shape: s,
+                }),
+                _ => None,
+            }
+        };
+        match drawn {
+            Some(d) if crate::board::drawing::layer_ok(&d.layer) => {
+                let k = Key::new(
+                    "drawing",
+                    format!(
+                        "{}:{}",
+                        head,
+                        g.child("uuid")
+                            .and_then(|u| u.arg(0, "").ok())
+                            .unwrap_or("")
+                    ),
+                );
+                let k = if board.drawings.contains_key(&k) {
+                    Key::new("drawing", format!("{}:{}", k.key, board.drawings.len()))
+                } else {
+                    k
+                };
+                board.drawings.insert(k, d);
+            }
+            _ => {}
+        }
+    }
+    for (what, count) in &b.dropped {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                what,
+                &format!("{count} left out: ryueda's boards don't hold them"),
+            )
+            .with("reason", "not_held"),
+        );
+    }
+    // Rules and the preset.
+    let (mut defaults, mut classes) = rules::rules(ctx.pf);
+    if let Some(d) = ctx.dru {
+        defaults = dru::over(&defaults, &d.defaults);
+        for (c, r) in &d.classes {
+            let merged = dru::over(classes.get(c).unwrap_or(&Default::default()), r);
+            classes.insert(c.clone(), merged);
+            design.classes.entry(c.clone()).or_default();
+        }
+    }
+    written.of_rules(&defaults);
+    for r in classes.values() {
+        written.of_rules(r);
+    }
+    let mut preset = rules::preset(b, ctx.pf, stackup.as_ref(), &written);
+    if let Some(h) = ctx.dru.and_then(|d| d.hole_min) {
+        preset.drill_min_nm = preset.drill_min_nm.min(h);
+    }
+    board.preset = preset;
+    board.rules = defaults;
+    board.class_rules = classes;
+    notes.extend(kn.faults(src).into_iter().map(Note));
+    Ok(board)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn zone(
+    z: &Zone,
+    n: usize,
+    src: &str,
+    net_ref: &dyn Fn(&str) -> Option<NetRef>,
+    b: &Pcb,
+    board: &mut model::Board,
+    written: &mut rules::Written,
+    notes: &mut Vec<Note>,
+) {
+    let Some(contour) = pts_contour(&z.polygon) else {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                "a zone of fewer than three points",
+            )
+            .with("reason", "degenerate"),
+        );
+        return;
+    };
+    let mut layers: Vec<CopperLayer> = Vec::new();
+    for l in &z.layers {
+        match l.as_str() {
+            "*.Cu" => layers.extend((0..n).map(|i| CopperLayer::at(i, n))),
+            "F&B.Cu" => layers.extend([CopperLayer::Top, CopperLayer::Bottom]),
+            _ => layers.extend(copper(l, n)),
+        }
+    }
+    layers.sort();
+    layers.dedup();
+    if let Some(keeps) = &z.keepout {
+        let all = layers.len() == n;
+        let keeps: Vec<Keep> = keeps
+            .iter()
+            .filter_map(|k| match k.as_str() {
+                "tracks" => Some(Keep::Tracks),
+                "vias" => Some(Keep::Vias),
+                "pads" => Some(Keep::Pads),
+                "copperpour" => Some(Keep::Pours),
+                "footprints" => Some(Keep::Placements),
+                _ => None,
+            })
+            .collect();
+        if keeps.is_empty() || layers.is_empty() {
+            return;
+        }
+        board.keepouts.insert(
+            Key::new("keepout", z.uuid.clone()),
+            Keepout {
+                contour,
+                layers: if all {
+                    vec!["all".into()]
+                } else {
+                    layers.iter().map(|l| l.short()).collect()
+                },
+                keeps,
+            },
+        );
+        return;
+    }
+    let Some(name) = b.net_name(&z.net) else {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                "a zone of no net: ryueda's pours are a net's",
+            )
+            .with("reason", "no_net"),
+        );
+        return;
+    };
+    let Some(r) = net_ref(&name) else {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                &format!("a zone of {name}, which no pad or rail is on"),
+            )
+            .with("reason", "no_net"),
+        );
+        return;
+    };
+    let connect = match z.connect.as_deref() {
+        Some("yes") => Connect::Solid,
+        Some(other @ ("no" | "thru_hole_only")) => {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &z.uuid,
+                    &format!("pads connect {other}: ryueda's pour connects every pad by spokes"),
+                )
+                .with("reason", "connect_pads"),
+            );
+            Connect::Thermal
+        }
+        _ => Connect::Thermal,
+    };
+    let thermal = match (connect, z.thermal_gap, z.thermal_bridge) {
+        (Connect::Thermal, Some(gap_nm), Some(spoke_nm)) => Some(ThermalRule { gap_nm, spoke_nm }),
+        _ => None,
+    };
+    written.clearances.extend(z.clearance);
+    written.widths.extend(z.min_thickness);
+    if let Some(t) = &thermal {
+        written.clearances.push(t.gap_nm);
+        written.widths.push(t.spoke_nm);
+    }
+    for l in layers {
+        board.pours.insert(
+            Key::new("pour", format!("{}:{}", z.uuid, l.short())),
+            (
+                r.clone(),
+                Pour {
+                    net: String::new(),
+                    layer: l,
+                    contour: Some(contour.clone()),
+                    cutouts: Vec::new(),
+                    whole: false,
+                    priority: z.priority,
+                    clearance_nm: z.clearance,
+                    min_width_nm: z.min_thickness,
+                    connect,
+                    thermal,
+                    islands: if z.island_removal == Some(1) {
+                        Islands::Keep
+                    } else {
+                        Islands::Remove
+                    },
+                },
+            ),
+        );
+    }
+}

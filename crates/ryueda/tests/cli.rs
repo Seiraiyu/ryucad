@@ -9966,15 +9966,126 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
         [
             "../src/chan.kicad_sch",
             "../src/power.kicad_sch",
+            "../src/ryu_demo.kicad_dru",
+            "../src/ryu_demo.kicad_pcb",
             "../src/ryu_demo.kicad_pro",
             "../src/ryu_demo.kicad_sch"
         ]
     );
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    // What the board holds: SDA's two segments and arc, a through and a
+    // blind via, the GND plane, the rule area, the mounting hole, the
+    // silk text, every footprint but the mounting hole placed, and a
+    // preset of the project's own.
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    let count = |folder: &str| {
+        written
+            .iter()
+            .filter(|x| x.starts_with(&format!("boards/{board}/{folder}/")))
+            .count()
+    };
+    assert_eq!(
+        [
+            count("tracks"),
+            count("vias"),
+            count("pours"),
+            count("keepouts"),
+            count("holes"),
+            count("drawings"),
+            count("placements")
+        ],
+        [3, 2, 1, 1, 1, 1, 14],
+        "{written:?}"
+    );
+    assert!(written.contains(&"presets/ryu_demo.json"));
+    // Every pad where KiCad's own numbers put it: the footprint's place
+    // plus its pad turned by its angle (counterclockwise on KiCad's y-down
+    // page), y up; bottom parts' pads already flipped in the file.
+    let show = p.ok(&["board", "show", &board, "--pads"]);
+    let ours: std::collections::BTreeMap<String, (i64, i64)> = show["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pd| {
+            let r = pd["reference"].as_str().unwrap();
+            let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
+            (
+                r,
+                (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap()),
+            )
+        })
+        .collect();
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project/ryu_demo.kicad_pcb"),
+    )
+    .unwrap();
+    let (pcb, _) = ryueda::kicad::pcb::read(&text).unwrap();
+    let num = |n: &ryueda::kicad::sexpr::Sexpr, i: usize| -> f64 {
+        n.items()
+            .get(i)
+            .and_then(|x| x.text())
+            .map_or(0.0, |t| t.parse().unwrap())
+    };
+    let mut checked = 0;
+    for f in &pcb.footprints {
+        let at = f.child("at").unwrap();
+        let (fx, fy, th) = (num(at, 0), num(at, 1), num(at, 2).to_radians());
+        let reference = f
+            .children("property")
+            .find(|x| x.arg(0, "").ok() == Some("Reference"))
+            .unwrap()
+            .arg(1, "")
+            .unwrap()
+            .to_owned();
+        for pad in f.children("pad") {
+            let number = pad.arg(0, "").unwrap();
+            if number.is_empty() {
+                continue;
+            }
+            let pa = pad.child("at").unwrap();
+            let (x, y) = (num(pa, 0), num(pa, 1));
+            let (sin, cos) = ryu_math::sin_cos(th);
+            let sx = fx + x * cos + y * sin;
+            let sy = fy - x * sin + y * cos;
+            let want = ((sx * 1e6).round() as i64, (-sy * 1e6).round() as i64);
+            assert_eq!(
+                ours.get(&format!("{reference}.{number}")),
+                Some(&want),
+                "{reference}.{number}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 30);
+    // The board routes SDA alone: its other nets are open, and nothing
+    // else is wrong.
+    let drc = p.run_in(&p.direct, "board", &["board", "drc", &board]).1;
+    for f in drc["error"]["details"]["report"]["findings"]
+        .as_array()
+        .or(drc["result"]["findings"].as_array())
+        .unwrap()
+    {
+        if f["severity"] == "error" {
+            assert_eq!(f["code"], "net_open", "{f}");
+        }
+    }
     let design = a["design"].as_str().unwrap().to_owned();
     let nl = p.ok(&["netlist", &design]);
+    // The schematic's nets, and the board's test point (no symbol) on GND.
     let want: Vec<String> = include_str!("data/kicad/project/ryu_demo.nets")
         .lines()
-        .map(str::to_owned)
+        .map(|l| {
+            if l.starts_with("R1.2 ") {
+                "R1.2 R12.2 R4.2 R5.2 R6.2 R7.2 R9.2 TP1.1".to_owned()
+            } else {
+                l.to_owned()
+            }
+        })
         .collect();
     assert_eq!(nets_of(&nl), want);
     // The pair and its class, from the project file.
@@ -9993,13 +10104,26 @@ fn the_kicad_demo_project_imports_with_its_nets_kept() {
     let counts = &a["notes"]["counts"];
     assert_eq!(counts["import_sim_model_dropped"], 1, "{a}");
     assert_eq!(counts["import_implicit_power"], 2, "{a}");
-    // With no board yet, the footprints the symbols name aren't there:
-    // those are the only errors.
+    // The board's open nets are the project's only errors.
     let e = p.fails(&["check"], "check_failed", 1);
-    let erc = &e["details"]["report"]["erc"]["designs"][0]["findings"];
-    for f in erc.as_array().unwrap() {
-        if f["severity"] == "error" {
-            assert_eq!(f["code"], "footprint_missing", "{f}");
+    fn errors(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                if m.get("severity") == Some(&json!("error"))
+                    && let Some(c) = m.get("code").and_then(Value::as_str)
+                {
+                    out.push(c.to_owned());
+                }
+                m.values().for_each(|x| errors(x, out));
+            }
+            Value::Array(a) => a.iter().for_each(|x| errors(x, out)),
+            _ => {}
         }
     }
+    let mut codes = Vec::new();
+    errors(&e["details"]["report"], &mut codes);
+    assert!(
+        !codes.is_empty() && codes.iter().all(|c| c == "net_open"),
+        "{codes:?}"
+    );
 }

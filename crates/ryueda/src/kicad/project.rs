@@ -247,6 +247,7 @@ pub fn read_project(
         None
     };
     let root = format!("{stem}.kicad_sch");
+    let mut built_placed = None;
     if dir.join(&root).is_file() {
         let mut files = Files {
             name: stem.clone(),
@@ -307,6 +308,103 @@ pub fn read_project(
         }
         m.notes.extend(notes);
         m.design = Some(built.design);
+        built_placed = Some((files, built.placed, built.comps));
+    }
+    // The board, joined to the design (a board with no schematic gets a
+    // design of its own: its parts' symbols generated).
+    let pcb_path = dir.join(format!("{stem}.kicad_pcb"));
+    if pcb_path.is_file() {
+        job.check()?;
+        let source = format!("{stem}.kicad_pcb");
+        let text = read_text(&pcb_path)?;
+        let (pcb, notes) = super::pcb::read(&text).map_err(|e| e.with("path", &source))?;
+        list.push(pcb_path);
+        for f in notes.faults(&source) {
+            m.note(model::Note(f));
+        }
+        let dru_path = dir.join(format!("{stem}.kicad_dru"));
+        let mut notes = Vec::new();
+        let dru = if dru_path.is_file() {
+            list.push(dru_path.clone());
+            Some(super::dru::read(
+                &read_text(&dru_path)?,
+                &format!("{stem}.kicad_dru"),
+                &mut notes,
+            )?)
+        } else {
+            None
+        };
+        let (files, placed, comps) = built_placed.unwrap_or_else(|| {
+            (
+                super::hier::Files {
+                    name: stem.clone(),
+                    root: String::new(),
+                    sheets: Default::default(),
+                    symbols: Default::default(),
+                },
+                Default::default(),
+                Default::default(),
+            )
+        });
+        let mut design = m.design.take().unwrap_or_else(|| model::Design {
+            name: stem.clone(),
+            root: model::Key::new("block", "/"),
+            blocks: [(
+                model::Key::new("block", "/"),
+                model::Block {
+                    name: stem.clone(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            rails: Default::default(),
+            classes: Default::default(),
+        });
+        let built = super::hier::Built {
+            design: model::Design {
+                name: String::new(),
+                root: design.root.clone(),
+                blocks: Default::default(),
+                rails: Default::default(),
+                classes: Default::default(),
+            },
+            comps,
+            notes: Vec::new(),
+            placed,
+        };
+        let ctx = super::board::Ctx {
+            source: &source,
+            files: &files,
+            built: &built,
+            pf: pro.as_ref(),
+            dru: dru.as_ref(),
+        };
+        let board = super::board::map(&pcb, &ctx, &mut m.library, &mut design, &mut notes)?;
+        m.notes.extend(notes);
+        m.design = Some(design);
+        m.boards.insert(model::Key::new("board", source), board);
+    }
+    // Footprints no board or library holds.
+    let held: std::collections::BTreeSet<String> = m.library.footprints.keys().cloned().collect();
+    for (key, spec) in &mut m.library.components {
+        let missing: Vec<String> = spec
+            .footprints
+            .iter()
+            .filter(|f| !held.contains(*f))
+            .cloned()
+            .collect();
+        for f in missing {
+            m.notes.push(
+                Note::warning(
+                    Code::ImportFootprintMissing,
+                    "library",
+                    key,
+                    "its footprint isn't in the project: no board places it",
+                )
+                .with("footprint", &f),
+            );
+        }
+        spec.footprints.retain(|f| held.contains(f));
     }
     list.sort();
     list.dedup();
