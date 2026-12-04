@@ -214,14 +214,13 @@ pub fn design_with(
             })
             .collect()
     };
-    let faults;
-    if ask.dry_run {
+    let faults = if ask.dry_run {
         let after = crate::write::proposed_with(session, &planned.writes, &blobs)?;
         let added = crate::write::added_errors(&session.project().faults(), &after.faults());
         if !added.is_empty() {
             return Err(crate::write::refused(&format!("import {name}"), &added));
         }
-        faults = after_faults(&after);
+        after_faults(&after)
     } else {
         job.writing();
         crate::write::commit_with(
@@ -230,8 +229,8 @@ pub fn design_with(
             planned.writes.clone(),
             blobs,
         )?;
-        faults = after_faults(session.project());
-    }
+        after_faults(session.project())
+    };
     let design = model
         .design
         .as_ref()
