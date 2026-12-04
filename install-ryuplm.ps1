@@ -11,7 +11,8 @@
 #   RYUPLM_VERSION          version or tag to install: 0.1.0, v0.1.0 or
 #                           ryuplm-v0.1.0 (default: the newest release)
 #   RYUPLM_HOME             install root (default: ~\.ryuplm); the binary goes in bin\
-#   RYUPLM_NO_MODIFY_PATH   set to 1 to leave the user PATH alone
+#   RYUPLM_NO_MODIFY_PATH   set to 1 to leave the user PATH alone, and the
+#                           "Open in ryuplm" entries (#1326)
 #   RYUPLM_NO_APP           set to 1 to install the ryuplm command only, not
 #                           the desktop app
 #   GH_TOKEN, GITHUB_TOKEN  a token for a private repository (else `gh auth token`)
@@ -183,12 +184,18 @@ function Install-Ryuplm {
             $null = Move-Aside $app
             Copy-Item $appSrc $app
             Clear-OldCopy $app
-            foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryuplm',
-                               'HKCU:\Software\Classes\Directory\Background\shell\ryuplm')) {
-                New-Item -Path "$key\command" -Force | Out-Null
-                Set-Item -Path $key -Value 'Open in ryuplm'
-                Set-ItemProperty -Path $key -Name 'Icon' -Value "`"$app`""
-                Set-Item -Path "$key\command" -Value "`"$app`" `"%V`""
+            # #1326: Explorer has one "Open in ryuplm", the user's; an install
+            # told to leave the environment alone leaves it too.
+            if ($env:RYUPLM_NO_MODIFY_PATH -eq '1') {
+                Write-Host "ryuplm-install: RYUPLM_NO_MODIFY_PATH=1: the desktop registration is left as it was; run $app directly"
+            } else {
+                foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryuplm',
+                                   'HKCU:\Software\Classes\Directory\Background\shell\ryuplm')) {
+                    New-Item -Path "$key\command" -Force | Out-Null
+                    Set-Item -Path $key -Value 'Open in ryuplm'
+                    Set-ItemProperty -Path $key -Name 'Icon' -Value "`"$app`""
+                    Set-Item -Path "$key\command" -Value "`"$app`" `"%V`""
+                }
             }
         }
 
