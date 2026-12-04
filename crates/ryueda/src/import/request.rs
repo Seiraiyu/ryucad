@@ -259,11 +259,8 @@ pub fn design(
 
 /// The reader for a path's format.
 fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
-    let _ = (path, job, Phase::Import);
-    Err(Error::new(
-        Code::ImportUnsupported,
-        "KiCad projects are read from ryueda 11.A's Task 20",
-    ))
+    job.phase(Phase::Import);
+    crate::kicad::project::read_project(path, job)
 }
 
 /// A source file's BLAKE3 now, if it reads.

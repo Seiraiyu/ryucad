@@ -682,7 +682,7 @@ pub fn build(f: &Files) -> Result<Built> {
                             let r = refs.get(&(file.clone(), p.symbol))?;
                             refdes_ok(r).then(|| (r.clone(), p.number.clone()))
                         })
-                        .min_by(|a, b| names::by_designator(a, b));
+                        .min_by(names::by_designator);
                     let name = labels
                         .first()
                         .cloned()

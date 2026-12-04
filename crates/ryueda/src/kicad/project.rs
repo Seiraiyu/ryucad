@@ -208,6 +208,111 @@ pub fn apply(pf: &ProjectFile, design: &mut model::Design, notes: &mut Vec<Note>
     }
 }
 
+/// A KiCad project's files: `<stem>.kicad_pro` beside the path given (a
+/// `.kicad_pro`, `.kicad_sch` or `.kicad_pcb`), its root schematic and
+/// every sheet it reaches, read into the import model. Every file read is
+/// listed, for the import's record.
+pub fn read_project(
+    path: &std::path::Path,
+    job: &ryu_session::job::Job,
+) -> Result<(model::Import, Vec<std::path::PathBuf>)> {
+    use super::hier::{self, Files};
+    use super::{sch, symbol};
+    use std::path::PathBuf;
+    let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| {
+            Error::new(Code::InvalidParam, "a project file's name").with("param", "path")
+        })?
+        .to_owned();
+    let mut list = Vec::new();
+    let mut m = model::Import::new(model::SourceKind::Kicad);
+    let read_text = |p: &std::path::Path| -> Result<String> {
+        let bytes = std::fs::read(p).map_err(|e| Error::io(p, &e))?;
+        String::from_utf8(bytes).map_err(|_| {
+            Error::new(
+                Code::KicadUnreadable,
+                format!("{} isn't UTF-8", p.display()),
+            )
+            .with("path", p.to_string_lossy())
+        })
+    };
+    let pro_path = dir.join(format!("{stem}.kicad_pro"));
+    let pro = if pro_path.is_file() {
+        list.push(pro_path.clone());
+        Some(read(&read_text(&pro_path)?).map_err(|e| e.with("path", pro_path.to_string_lossy()))?)
+    } else {
+        None
+    };
+    let root = format!("{stem}.kicad_sch");
+    if dir.join(&root).is_file() {
+        let mut files = Files {
+            name: stem.clone(),
+            root: root.clone(),
+            sheets: std::collections::BTreeMap::new(),
+            symbols: std::collections::BTreeMap::new(),
+        };
+        let mut todo = vec![root.clone()];
+        while let Some(rel) = todo.pop() {
+            if files.sheets.contains_key(&rel) {
+                continue;
+            }
+            job.check()?;
+            let p = dir.join(&rel);
+            let text = read_text(&p)?;
+            let (s, notes) = sch::read(&text).map_err(|e| e.with("path", &rel))?;
+            list.push(p);
+            for f in notes.faults(&rel) {
+                m.note(model::Note(f));
+            }
+            for sh in &s.sheets {
+                todo.push(sh.file.replace('\\', "/"));
+            }
+            let mut sym_notes = super::Notes::default();
+            let mut items = std::collections::BTreeMap::new();
+            if let Some(node) = &s.lib_symbols {
+                for ((lib, name), it) in symbol::embedded(node, &mut sym_notes) {
+                    let key = if lib.is_empty() {
+                        name
+                    } else {
+                        format!("{lib}:{name}")
+                    };
+                    match it {
+                        Ok(it) => {
+                            items.insert(key, it);
+                        }
+                        Err(e) => {
+                            // Refused unless a symbol draws it.
+                            if s.symbols.iter().any(|x| x.lib_name == key) {
+                                return Err(e.with("path", &rel).with("item", &key));
+                            }
+                        }
+                    }
+                }
+            }
+            for f in sym_notes.faults(&rel) {
+                m.note(model::Note(f));
+            }
+            files.symbols.insert(rel.clone(), items);
+            files.sheets.insert(rel, s);
+        }
+        let mut built = hier::build(&files)?;
+        let mut notes = std::mem::take(&mut built.notes);
+        m.library = super::libgroup::group(&mut built, &files.symbols, &mut notes);
+        if let Some(pf) = &pro {
+            let source = format!("{stem}.kicad_pro");
+            apply(pf, &mut built.design, &mut notes, &source);
+        }
+        m.notes.extend(notes);
+        m.design = Some(built.design);
+    }
+    list.sort();
+    list.dedup();
+    Ok((m, list))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

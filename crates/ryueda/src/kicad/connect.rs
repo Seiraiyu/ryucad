@@ -186,6 +186,7 @@ pub fn connect(s: &Sheet, pins: &[PinEnd]) -> Connect {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::kicad::sch::{Label, Line};

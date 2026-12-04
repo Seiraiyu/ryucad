@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn designators_sort_by_their_numbers() {
-        let mut v = vec![
+        let mut v = [
             ("R10".to_owned(), "1".to_owned()),
             ("R2".to_owned(), "10".to_owned()),
             ("R2".to_owned(), "2".to_owned()),

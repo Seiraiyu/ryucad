@@ -9897,3 +9897,109 @@ fn imports_are_listed_shown_and_forgotten() {
     assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
     assert!(!p.direct.join("board/imports/demo.json").exists());
 }
+
+/// A board project `board` in both folders, and the KiCad demo project
+/// (`tests/data/kicad/project`, ours) beside it in `src/`.
+fn with_kicad_demo() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
+    for e in fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("ryu_demo") || name.ends_with(".kicad_sch") {
+            p.write(
+                &format!("src/{name}"),
+                &fs::read_to_string(e.path()).unwrap(),
+            );
+        }
+    }
+    p
+}
+
+/// A netlist's nets of two pins or more, each `REF.PIN …` sorted.
+fn nets_of(netlist: &Value) -> Vec<String> {
+    let mut out: Vec<String> = netlist["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| {
+            let mut pins: Vec<String> = n["members"]
+                .as_array()?
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap_or("?"),
+                        m["number"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            pins.sort();
+            (pins.len() >= 2).then(|| pins.join(" "))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Design import (design 1145): the demo KiCad project imported both
+/// ways, its nets KiCad's as drawn, the project checking clean.
+#[test]
+fn the_kicad_demo_project_imports_with_its_nets_kept() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert_eq!(a["name"], "ryu_demo");
+    assert_eq!(a["record"], "imports/ryu_demo.json");
+    let files: Vec<&str> = a["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "../src/chan.kicad_sch",
+            "../src/power.kicad_sch",
+            "../src/ryu_demo.kicad_pro",
+            "../src/ryu_demo.kicad_sch"
+        ]
+    );
+    let design = a["design"].as_str().unwrap().to_owned();
+    let nl = p.ok(&["netlist", &design]);
+    let want: Vec<String> = include_str!("data/kicad/project/ryu_demo.nets")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(nets_of(&nl), want);
+    // The pair and its class, from the project file.
+    let usb: Vec<&Value> = nl["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["name"].as_str().is_some_and(|x| x.starts_with("USB_D")))
+        .collect();
+    assert_eq!(usb.len(), 2, "{nl}");
+    assert!(
+        usb.iter()
+            .all(|n| n["class"].is_string() && n["pair"].is_object()),
+        "{usb:?}"
+    );
+    let counts = &a["notes"]["counts"];
+    assert_eq!(counts["import_sim_model_dropped"], 1, "{a}");
+    assert_eq!(counts["import_implicit_power"], 2, "{a}");
+    // With no board yet, the footprints the symbols name aren't there:
+    // those are the only errors.
+    let e = p.fails(&["check"], "check_failed", 1);
+    let erc = &e["details"]["report"]["erc"]["designs"][0]["findings"];
+    for f in erc.as_array().unwrap() {
+        if f["severity"] == "error" {
+            assert_eq!(f["code"], "footprint_missing", "{f}");
+        }
+    }
+}
