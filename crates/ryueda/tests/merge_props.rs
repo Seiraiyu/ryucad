@@ -146,3 +146,114 @@ proptest! {
         }
     }
 }
+
+/// One edit to a placement, a track or a via (plan 14.C).
+#[derive(Clone, Debug)]
+enum BoardEdit {
+    At(i8, i8),
+    Rotate(u8),
+    Flip,
+    Width(u8),
+    Net(u8),
+    Points(u8),
+}
+
+fn board_edit() -> impl Strategy<Value = BoardEdit> {
+    prop_oneof![
+        (-3i8..4, -3i8..4).prop_map(|(x, y)| BoardEdit::At(x, y)),
+        (0u8..4).prop_map(BoardEdit::Rotate),
+        Just(BoardEdit::Flip),
+        (1u8..5).prop_map(BoardEdit::Width),
+        (0u8..3).prop_map(BoardEdit::Net),
+        (0u8..3).prop_map(BoardEdit::Points),
+    ]
+}
+
+/// 0 a placement, 1 a track, 2 a via, as their writers write them.
+fn board_base(kind: u8) -> Value {
+    match kind {
+        0 => {
+            json!({"kind": "ryueda.placement", "format": 1, "at": [5000000, 5000000], "rotation_mdeg": 0})
+        }
+        1 => json!({"kind": "ryueda.track", "format": 1, "net": "sda", "layer": "top",
+                    "width_nm": 200000, "points": [[0, 0], [1000000, 0]]}),
+        _ => json!({"kind": "ryueda.via", "format": 1, "net": "sda", "at": [1000000, 1000000],
+                    "drill_nm": 300000, "diameter_nm": 600000}),
+    }
+}
+
+fn board_edited(v: &Value, edits: &[BoardEdit]) -> Value {
+    let mut v = v.clone();
+    let kind = v["kind"].as_str().unwrap().to_owned();
+    for e in edits {
+        match (kind.as_str(), e) {
+            ("ryueda.placement" | "ryueda.via", BoardEdit::At(x, y)) => {
+                v["at"] = json!([
+                    5000000 + i64::from(*x) * 100000,
+                    5000000 + i64::from(*y) * 100000
+                ])
+            }
+            ("ryueda.placement", BoardEdit::Rotate(r)) => {
+                v["rotation_mdeg"] = json!(i64::from(*r) * 90000)
+            }
+            ("ryueda.placement", BoardEdit::Flip) => {
+                if v["side"] == "bottom" {
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("side");
+                    }
+                } else {
+                    v["side"] = json!("bottom")
+                }
+            }
+            ("ryueda.track", BoardEdit::Width(w)) => v["width_nm"] = json!(i64::from(*w) * 100000),
+            ("ryueda.track" | "ryueda.via", BoardEdit::Net(n)) => {
+                v["net"] = json!(["sda", "scl", "rail:gnd"][usize::from(*n)])
+            }
+            ("ryueda.track", BoardEdit::Points(p)) => {
+                v["points"] = json!([[0, 0], [1000000, i64::from(*p) * 100000]])
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Board files keep the merge's promises (plan 14.C): one side's
+    /// change gives it, the same change on both gives it, clean either
+    /// way round, canonical, and a record never loads.
+    #[test]
+    fn board_merges_keep_their_promises(
+        kind in 0u8..3,
+        ours in proptest::collection::vec(board_edit(), 0..5),
+        theirs in proptest::collection::vec(board_edit(), 0..5),
+    ) {
+        let b = board_base(kind);
+        let (o, t) = (board_edited(&b, &ours), board_edited(&b, &theirs));
+        let m = merge(Some(&b), &b, &t);
+        prop_assert!(m.is_clean());
+        prop_assert_eq!(&m.value, &t);
+        let m = merge(Some(&b), &o, &o);
+        prop_assert!(m.is_clean());
+        prop_assert_eq!(&m.value, &o);
+        let (x, y) = (merge(Some(&b), &o, &t), merge(Some(&b), &t, &o));
+        if x.is_clean() && y.is_clean() {
+            prop_assert_eq!(&x.value, &y.value);
+        }
+        prop_assert_eq!(x.is_clean(), y.is_clean());
+        let (out, outcome) = bytes(&text(&b), &text(&o), &text(&t));
+        let parsed = ryueda::canonical::parse(std::str::from_utf8(&out).unwrap()).unwrap();
+        prop_assert_eq!(ryueda::canonical::to_string(&parsed).into_bytes(), out.clone());
+        let k = b["kind"].as_str().unwrap();
+        let read = ryueda::doc::read::<Value>(&out, "f.json", k, ryueda::board::file::NEWEST);
+        match outcome {
+            Outcome::Clean => prop_assert!(read.is_ok(), "{:?}", read),
+            Outcome::Conflicts(_) => {
+                prop_assert_eq!(read.unwrap_err().code, ryueda::error::Code::MergeConflict)
+            }
+            Outcome::Text(_) => prop_assert!(false, "every version reads"),
+        }
+    }
+}
