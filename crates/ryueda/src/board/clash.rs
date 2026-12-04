@@ -400,10 +400,22 @@ fn writes(back: &[String], sides: &Sides) -> Vec<Value> {
 }
 
 /// The repairs a clash offers: `keep_ours` (theirs' objects back to the
-/// base) and `keep_theirs`, the smaller undo first; none for a side that
-/// reached the finding only through the design.
+/// base) and `keep_theirs`, the smaller undo first, none for a side that
+/// reached the finding only through the design; for an orphaned
+/// placement, `unplace` alone.
 fn repairs(board: &Id, f: &Finding, b: &Blamed, sides: &Sides) -> Vec<Value> {
-    let _ = (board, f);
+    // A placement whose occurrence the merged design lost: unplaced, its
+    // own tracks left for DRC to report (design 1035).
+    if f.code == Code::BoardPlacementOrphan {
+        let Some(occ) = f.details["occurrence"].as_str() else {
+            return Vec::new();
+        };
+        return vec![serde_json::json!({
+            "id": "unplace",
+            "summary": format!("unplace {occ}: its placement removed, its tracks left"),
+            "writes": [{"path": super::file::placement_path(board, occ), "change": "removed"}],
+        })];
+    }
     let keep = |kept: &str, other: &str, back: &[String]| {
         (!back.is_empty()).then(|| {
             serde_json::json!({
@@ -651,5 +663,31 @@ mod tests {
         };
         let r = repairs(&id("main"), &f, &b, &sides);
         assert_eq!(r[0]["id"], "keep_theirs");
+    }
+
+    #[test]
+    fn an_orphan_offers_unplace_alone() {
+        let sides = crate::validate::Sides {
+            base: files(&[("boards/main/placements/r2.json", "1")]),
+            ours: files(&[("boards/main/placements/r2.json", "2")]),
+            theirs: files(&[]),
+        };
+        let b = Blamed {
+            ours: vec!["boards/main/placements/r2.json".into()],
+            theirs: vec!["boards/main/placements/r2.json".into()],
+            design: (false, true),
+        };
+        let f = finding(
+            Code::BoardPlacementOrphan,
+            &["main:r2"],
+            json!({"occurrence": "r2"}),
+        );
+        let r = repairs(&id("main"), &f, &b, &sides);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0]["id"], "unplace");
+        assert_eq!(
+            r[0]["writes"],
+            json!([{"path": "boards/main/placements/r2.json", "change": "removed"}])
+        );
     }
 }
