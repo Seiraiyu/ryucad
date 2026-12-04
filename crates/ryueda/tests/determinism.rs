@@ -724,6 +724,57 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.scene.token", &token);
 }
 
+/// The plate's envelope (`tests/data/envelope/plate.envelope.json`,
+/// which ryucad's `envelope` golden writes) applied to the buck (ryueda
+/// 9.C): the board as shown with its pads, and its DRC, alike on one
+/// thread and eight, as `board.buck.envelope`.
+fn buck_envelope(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/envelope/plate.envelope.json");
+    let file = file.to_string_lossy().into_owned();
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("envelope{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in buck_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, 1, &args);
+        }
+        ryueda(&board, threads, &["board", "envelope", "apply", id, &file]);
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+                o.remove("schema");
+            }
+            v
+        };
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        let drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        let drc = strip(if drc["ok"] == true {
+            drc["result"].clone()
+        } else {
+            drc["error"]["details"]["report"].clone()
+        });
+        let got = serde_json::json!({"show": show, "drc": drc});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    golden.json("board.buck.envelope", &first.unwrap());
+}
+
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
 /// the buck's document as `board mcad` writes it, its version written as
 /// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
@@ -2194,6 +2245,7 @@ fn netlists_and_erc_are_bit_exact() {
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
     buck_mcad(&mut golden, &dir.path().join("buck"));
+    buck_envelope(&mut golden, &dir.path().join("buck"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));

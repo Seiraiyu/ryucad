@@ -10017,3 +10017,59 @@ fn a_height_keepout_judges_parts_by_their_footprints_height() {
         1,
     );
 }
+
+/// The plate's envelope (ryueda 9.C, written by ryucad's golden as
+/// `tests/data/envelope/plate.envelope.json`) applied to the buck: four
+/// NPTH holes, the notch and the rounded corner in its outline, the lid's
+/// keepout, the DRC delta of what that breaks, and the PCBA's frame.
+#[test]
+fn the_plate_envelope_fits_the_buck() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/envelope/plate.envelope.json");
+    let file = file.to_string_lossy().into_owned();
+    let v = p.ok(&["board", "envelope", "apply", id, &file]);
+    let mut added: Vec<&str> = v["written"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    added.sort();
+    assert_eq!(added.len(), 5, "four circles and the lid: {v}");
+    assert!(v["drc"]["added"].is_array(), "{v}");
+    let check = p.ok(&["board", "envelope", "apply", id, &file, "--check"]);
+    assert_eq!(check["applied"], true);
+    let m = p.ok(&["board", "mcad", id, "--out", "m"]);
+    let doc = fs::read(
+        p.direct
+            .join("board/m")
+            .join(m["file_name"].as_str().unwrap_or("buck.pcba.json")),
+    )
+    .or_else(|_| {
+        let dir = p.direct.join("board/m");
+        let f = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+            .unwrap();
+        fs::read(f)
+    })
+    .unwrap();
+    let d = ryu_mcad::read(&doc).unwrap();
+    let e = ryu_mcad::envelope::read(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(d.frame, Some(e.frame));
+    assert_eq!(
+        d.board
+            .holes
+            .iter()
+            .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
+            .count(),
+        4
+    );
+}
