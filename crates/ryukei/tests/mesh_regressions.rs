@@ -274,3 +274,91 @@ fn a_reference_cylinder_without_pcurves_has_a_box_its_own_size() {
     let m = tessellate(&body, &MeshParams::new(5e-4 * 4.6e-3, 15f64.to_radians())).unwrap();
     assert_eq!(m.faults, []);
 }
+
+/// Issue #1253: a connector contact's flat face (a reference) between two
+/// internally tangent circles, r 0.15 and 0.125 mm, its outer and inner
+/// loops touching at a point that each reaches through a vertex of its
+/// own, the two vertices coincident. The loops' tangent arcs leave the
+/// point a rounding apart in the parameter plane, so their first segments
+/// crossed, too short to part: `BadDomain` at ryucad's fine quality.
+#[test]
+fn a_flat_face_between_tangent_circles_through_two_coincident_vertices_meshes() {
+    use ryukei::geom::{Circle, Curve, Frame, Plane, Point3, Surface, Vector3};
+    use ryukei::heal::{Edge, Face, Loop, ReferenceOptions, Shape, Shell, Use, Vertex, reference};
+    use ryukei::name::OpKey;
+    use ryukei::topo::Sense;
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let circle = |cx: f64, r: f64| {
+        Curve::Circle(Circle::new(Frame::new(Point3::new(cx, 0.0, 0.0), z, x).unwrap(), r).unwrap())
+    };
+    let tangent = Point3::new(0.15e-3, 0.0, 0.0);
+    let vertex = |point| Vertex {
+        point,
+        tolerance: 0.0,
+        seam: false,
+    };
+    let full = [0.0, 2.0 * core::f64::consts::PI];
+    let shape = Shape {
+        surfaces: vec![Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, z, x).unwrap(),
+        ))],
+        curves: vec![circle(0.0, 0.15e-3), circle(0.025e-3, 0.125e-3)],
+        vertices: vec![vertex(tangent), vertex(tangent)],
+        edges: vec![
+            Edge {
+                curve: 0,
+                interval: full,
+                start: 0,
+                end: 0,
+                tolerance: 0.0,
+            },
+            Edge {
+                curve: 1,
+                interval: full,
+                start: 1,
+                end: 1,
+                tolerance: 0.0,
+            },
+        ],
+        faces: vec![Face {
+            surface: 0,
+            sense: Sense::Forward,
+            loops: vec![
+                Loop::Edges(vec![Use {
+                    edge: 0,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                }]),
+                Loop::Edges(vec![Use {
+                    edge: 1,
+                    sense: Sense::Reversed,
+                    pcurve: None,
+                }]),
+            ],
+            tolerance: 0.0,
+        }],
+        shells: vec![Shell {
+            faces: vec![0],
+            closed: false,
+        }],
+        sheets: vec![0],
+        ..Shape::default()
+    };
+    let (body, _) = reference(
+        OpKey(3),
+        &shape,
+        &ReferenceOptions {
+            tolerance_cap: 1e-4,
+        },
+    )
+    .unwrap();
+    eprintln!("counts {:?}", body.counts());
+    // ryucad's normal and fine qualities for a body 0.3 mm across (fine
+    // at the chord's floor), and the chords between.
+    for (chord, angle) in [(1.5e-7f64, 15f64), (1e-7, 8.0), (5e-7, 8.0), (2e-6, 8.0)] {
+        let m = tessellate(&body, &MeshParams::new(chord, angle.to_radians())).unwrap();
+        assert_eq!(m.faults, [], "chord {chord} angle {angle}");
+        check_mesh(&body, &m).unwrap();
+    }
+}

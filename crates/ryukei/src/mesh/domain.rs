@@ -100,7 +100,7 @@ fn gather_with(
     let mut out = Loops::default();
     for l in b.face_loops(g.face) {
         if let Some(v) = b.loops[l].vertex {
-            out.lone.push((v, g.invert(b.vertices[v].point).0));
+            out.lone.push((g.canon(v), g.invert(b.vertices[v].point).0));
             continue;
         }
         let mut ring = Vec::new();
@@ -116,8 +116,8 @@ fn gather_with(
                 .unwrap_or(s.uv_on(g.face).expect("edge on face"));
             let n = s.params.len() - 1;
             let anchor = |k: usize| match k {
-                0 => Anchor::Vertex(edge.start),
-                k if k == n => Anchor::Vertex(edge.end),
+                0 => Anchor::Vertex(g.canon(edge.start)),
+                k if k == n => Anchor::Vertex(g.canon(edge.end)),
                 k => Anchor::Sample(e, k as u32),
             };
             let order: Vec<usize> = match b.fins[fin].sense {
@@ -166,7 +166,57 @@ fn gather_with(
     }
     in_order(&mut out);
     weld_pinches(b, g, &mut out);
+    weld_coincident(b, g, &mut out);
     (out, moved)
+}
+
+/// Loops that touch where they reach one point through coincident
+/// vertices ([`super::coincident`]), each now the vertex standing for
+/// them: each edge's samples put the point a rounding apart, so the
+/// segments leaving it (tangent arcs, #1253) could cross. A later visit
+/// whose point, and whose way to the first visit (the parameters'
+/// midpoint), lie within the resolution of the first visit's on the
+/// surface takes its parameters, in [`in_order`]'s order; not across a
+/// seam (the midpoint lies half a period away). Only vertices standing
+/// for others are welded, so every other face meshes as before.
+fn weld_coincident(b: &Body, g: &FaceGeom, loops: &mut Loops) {
+    let Some(weld) = &g.weld else {
+        return;
+    };
+    let standing: std::collections::BTreeSet<VertexId> = b
+        .vertices()
+        .filter(|&w| weld[w.index()] != w)
+        .map(|w| weld[w.index()])
+        .collect();
+    let mut seen: BTreeMap<VertexId, Vec<Point2>> = BTreeMap::new();
+    let reach = crate::tol::LINEAR_RESOLUTION;
+    for ring in &mut loops.rings {
+        for p in ring.iter_mut() {
+            let Anchor::Vertex(v) = p.anchor else {
+                continue;
+            };
+            if g.pole(p.uv).is_some() {
+                continue;
+            }
+            if !standing.contains(&v) {
+                continue;
+            }
+            let at = |uv: Point2| g.surface.point(uv.x, uv.y);
+            let here = at(p.uv);
+            let list = seen.entry(v).or_default();
+            let first = list.iter().copied().find(|&q| {
+                q == p.uv
+                    || at(q).distance(here) <= reach
+                        && at(Point2::new(0.5 * (q.x + p.uv.x), 0.5 * (q.y + p.uv.y)))
+                            .distance(here)
+                            <= reach
+            });
+            match first {
+                Some(q) => p.uv = q,
+                None => list.push(p.uv),
+            }
+        }
+    }
 }
 
 /// A loop through one tolerant vertex twice (a pinch) leaves it along two
@@ -207,6 +257,121 @@ fn weld_pinches(b: &Body, g: &FaceGeom, loops: &mut Loops) {
             }
         }
     }
+}
+
+/// Where two crossing loop segments lie on edges that leave one vertex
+/// standing for coincident ones ([`super::coincident`]), tangent there (a
+/// cusp between two loops, #1253): samples at matched distances from the
+/// tip, each edge's at the other's sample distances inside its segment's.
+/// Halving both segments can't part tangent arcs whose radii differ by
+/// less than half (a chord of the outer dips further than the arcs part),
+/// however short they get; two chords spanning the same distances from
+/// the tip can't cross. `None` where the edges share no such vertex, or no
+/// distance falls inside the other's segment: the midpoints, as before.
+fn cusp_requests(
+    g: &FaceGeom,
+    loops: &Loops,
+    (a, pa): ((EdgeId, f64, f64), [Point2; 2]),
+    (b, pb): ((EdgeId, f64, f64), [Point2; 2]),
+) -> Option<Vec<(EdgeId, f64)>> {
+    let weld = g.weld.as_ref()?;
+    // Each edge's ends at vertices standing for others: the vertex, the
+    // edge's parameter there and the point's parameters on the face.
+    let mut tips: Vec<(EdgeId, VertexId, f64, Point2)> = Vec::new();
+    for ring in &loops.rings {
+        let n = ring.len();
+        for (k, p) in ring.iter().enumerate() {
+            let Anchor::Vertex(v) = p.anchor else {
+                continue;
+            };
+            if weld
+                .iter()
+                .enumerate()
+                .all(|(i, &w)| w != v || i == v.index())
+            {
+                continue;
+            }
+            let prev = &ring[(k + n - 1) % n];
+            tips.push((p.seg.0, v, p.seg.1, p.uv));
+            tips.push((prev.seg.0, v, prev.seg.2, p.uv));
+        }
+    }
+    let tip = tips.iter().find_map(|&(e, v, _, uv)| {
+        (e == a.0 && tips.iter().any(|&(f, w, ..)| f == b.0 && w == v)).then_some((v, uv))
+    })?;
+    // The edge's end at the tip on the crossing's side: a closed edge
+    // through the tip has two, one each way round.
+    let at = |(e, t0, t1): (EdgeId, f64, f64)| {
+        let mid = 0.5 * (t0 + t1);
+        tips.iter()
+            .filter(|x| x.0 == e && x.1 == tip.0)
+            .map(|x| x.2)
+            .min_by(|x, y| (x - mid).abs().total_cmp(&(y - mid).abs()))
+    };
+    let (ta, tb) = (at(a)?, at(b)?);
+    let t3 = g.surface.point(tip.1.x, tip.1.y);
+    let rho = |uv: Point2| g.surface.point(uv.x, uv.y).distance(t3);
+    // A segment's parameters by distance from the tip: the end nearer the
+    // tip's parameter is the nearer.
+    let span = |(e, t0, t1): (EdgeId, f64, f64), pts: [Point2; 2], t_tip: f64| {
+        let (near, far) = if (t0 - t_tip).abs() <= (t1 - t_tip).abs() {
+            ((t0, rho(pts[0])), (t1, rho(pts[1])))
+        } else {
+            ((t1, rho(pts[1])), (t0, rho(pts[0])))
+        };
+        let (near, far) = if near.1 <= far.1 {
+            (near, far)
+        } else {
+            (far, near)
+        };
+        (e, near, far)
+    };
+    let (sa, sb) = (span(a, pa, ta), span(b, pb, tb));
+    // Every sample of either edge out to twice the crossing's reach, by
+    // distance from the tip: each edge gets a sample at each of the
+    // other's distances it doesn't already have, so the edges stay matched
+    // as later rounds halve them (halving a circle's parameter halves its
+    // distance from the tip).
+    let reach = 2.0 * sa.2.1.max(sb.2.1);
+    // Only the branch leaving the tip towards the crossing.
+    let samples = |(e, t0, t1): (EdgeId, f64, f64), t_tip: f64| {
+        let way = (0.5 * (t0 + t1) - t_tip).signum();
+        // Out to four times the crossing's parameter distance: near the
+        // tip, distance from it grows with the parameter.
+        let span = 4.0 * (t0 - t_tip).abs().max((t1 - t_tip).abs());
+        let mut v: Vec<(f64, f64)> = vec![(0.0, t_tip)];
+        for ring in &loops.rings {
+            for p in ring {
+                if p.seg.0 == e {
+                    let (t, r) = (p.seg.1, rho(p.uv));
+                    let along = (t - t_tip) * way;
+                    if r <= reach && along > 0.0 && along <= span {
+                        v.push((r, t));
+                    }
+                }
+            }
+        }
+        v.sort_by(|x, y| x.0.total_cmp(&y.0));
+        v.dedup_by(|x, y| x.0 == y.0);
+        v
+    };
+    let (xa, xb) = (samples(a, ta), samples(b, tb));
+    let mut out = Vec::new();
+    for (e, mine, theirs) in [(a.0, &xa, &xb), (b.0, &xb, &xa)] {
+        for &(q, _) in theirs.iter().skip(1) {
+            let k = mine.partition_point(|x| x.0 < q);
+            if k == 0 || k >= mine.len() {
+                continue;
+            }
+            let ((r0, t0), (r1, t1)) = (mine[k - 1], mine[k]);
+            let close = 1e-9 * (r1 - r0);
+            if q - r0 <= close || r1 - q <= close {
+                continue;
+            }
+            out.push((e, t0 + (t1 - t0) * (q - r0) / (r1 - r0)));
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// A face's rings and lone vertices in an order of their parameters
@@ -637,7 +802,7 @@ impl Domain {
     /// Builds a face's region from its loops.
     #[cfg(test)]
     pub(crate) fn new(g: &FaceGeom, loops: &Loops) -> Result<Self, BadDomain> {
-        Self::with_requests(g, loops, &|_| 0.0, &mut Vec::new())
+        Self::with_requests(g, loops, &|_| 0.0, &mut Vec::new(), &mut Vec::new())
     }
 
     /// Builds a face's region from its loops. Where two loop segments
@@ -655,6 +820,7 @@ impl Domain {
         loops: &Loops,
         parted_below: &dyn Fn(EdgeId) -> f64,
         requests: &mut Vec<(EdgeId, f64)>,
+        cusp: &mut Vec<EdgeId>,
     ) -> Result<Self, BadDomain> {
         let periodic: Vec<usize> = (0..2).filter(|&k| g.periods[k].is_some()).collect();
         // Pieces: open polylines between seam points (or whole rings),
@@ -853,8 +1019,25 @@ impl Domain {
                         if short(a, b, seg.0) && other.is_some_and(parted) {
                             return Err(BadDomain);
                         }
-                        for &(e, t0, t1) in [Some(&seg), other].into_iter().flatten() {
-                            requests.push((e, 0.5 * (t0 + t1)));
+                        let matched = other.and_then(|&o| {
+                            let pts = hit.map(|[x, y]| [d.uv[x as usize], d.uv[y as usize]])?;
+                            cusp_requests(
+                                g,
+                                loops,
+                                (seg, [d.uv[a as usize], d.uv[b as usize]]),
+                                (o, pts),
+                            )
+                        });
+                        match matched {
+                            Some(r) => {
+                                cusp.extend([seg.0, other.expect("matched").0]);
+                                requests.extend(r);
+                            }
+                            None => {
+                                for &(e, t0, t1) in [Some(&seg), other].into_iter().flatten() {
+                                    requests.push((e, 0.5 * (t0 + t1)));
+                                }
+                            }
                         }
                         return Err(BadDomain);
                     }
