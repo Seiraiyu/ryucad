@@ -11,6 +11,7 @@ pub mod hier;
 pub mod import;
 pub mod libgroup;
 pub mod names;
+pub mod outline;
 pub mod pcb;
 pub mod place;
 pub mod project;
