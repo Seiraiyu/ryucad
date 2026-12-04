@@ -134,11 +134,12 @@ pub fn commit_with(
     // Blocks laid out whose drawing this changes are laid out again, in
     // the same change, so no agent meets a stale sheet.
     let keeping = crate::profile::stage("keep_current");
+    // A block whose layout the write holds isn't laid out again (an
+    // import's every sheet: 614 s of lpddr4-test-board's 797, ryueda 11.B).
+    let written: std::collections::BTreeSet<&str> =
+        writes.0.iter().map(|(p, _)| p.as_str()).collect();
     let current: Vec<(String, Option<String>)> =
-        crate::schemcmd::keep_current(session.project(), &after)
-            .into_iter()
-            .filter(|(path, _)| !writes.0.iter().any(|(p, _)| p == path))
-            .collect();
+        crate::schemcmd::keep_current(session.project(), &after, &written);
     drop(keeping);
     if !current.is_empty() {
         writes.0.extend(current);

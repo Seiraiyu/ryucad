@@ -1190,10 +1190,19 @@ pub fn frame_layouts(
 
 /// The layout writes a connectivity write needs: every laid out block
 /// whose drawing it changes (its parts, pins, nets or paper) laid out
-/// again over its file. A file stale from outside stays as it is.
-pub fn keep_current(before: &Project, after: &Project) -> Vec<(String, Option<String>)> {
+/// again over its file, but those whose layout path is in `written` (the
+/// write lays them out itself: a design import's every sheet). A file
+/// stale from outside stays as it is.
+pub fn keep_current(
+    before: &Project,
+    after: &Project,
+    written: &std::collections::BTreeSet<&str>,
+) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     for (id, b) in &after.conn.blocks {
+        if written.contains(schem::layout_path(id).as_str()) {
+            continue;
+        }
         let Some(Ok(_)) = &b.layout else { continue };
         let Ok(now) = schem::build(after, b) else {
             continue;
