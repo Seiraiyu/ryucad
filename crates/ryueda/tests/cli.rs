@@ -888,6 +888,7 @@ fn every_protocol_method_has_a_command() {
         ("import.list", &["import", "list"]),
         ("import.show", &["import", "show"]),
         ("import.forget", &["import", "forget"]),
+        ("import.update", &["import", "update"]),
         ("rail.add", &["rail", "add"]),
         ("rail.edit", &["rail", "edit"]),
         ("tag", &["tag"]),
