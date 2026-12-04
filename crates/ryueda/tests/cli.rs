@@ -16,6 +16,8 @@ mod buck_board;
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/notch_board.rs"]
+mod notch_board;
 #[path = "support/rp2040.rs"]
 mod rp2040;
 #[path = "support/rp2040_board.rs"]
@@ -2236,6 +2238,20 @@ impl Pair {
     fn breakout() -> Pair {
         let p = Pair::projects();
         for (path, text) in breakout::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in breakout::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The breakout's project with the notch board's footprints
+    /// (`support/notch_board.rs`, ryueda 9.A).
+    fn notch() -> Pair {
+        let p = Pair::projects();
+        for (path, text) in notch_board::footprints() {
             p.write(&format!("board/{path}"), &text);
         }
         for args in breakout::script() {
@@ -6545,6 +6561,131 @@ fn the_breakout_board_is_clean_and_exports() {
         assert_eq!(m["allow_errors"], false, "{m}");
         assert_eq!(m["left_out"], json!([]), "{m}");
         assert!(m["files"].as_array().unwrap().len() >= 14, "{m}");
+    }
+}
+
+/// The notch board (ryueda 9.A): the breakout's round replayed with a pin
+/// header that notches the board, both ways. Nothing is refused, the
+/// notch is 0.45 mm clear of J1's pads so DRC finds no new error, and the
+/// profile Gerber draws the outline with its notch: 8 corners.
+#[test]
+fn the_notch_board_cuts_its_outline() {
+    let p = Pair::notch();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = notch_board::BOARD;
+    let show = p.ok(&["board", "show", id]);
+    assert!(
+        !show.to_string().contains("board_footprint_unsupported"),
+        "{show}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert!(!d.to_string().contains("drc_edge_clearance"), "{d}");
+    p.ok(&["board", "export", id, "--out", "fab"]);
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let profile = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with("-profile.gm1"))
+            .unwrap();
+        let text = fs::read_to_string(profile.path()).unwrap();
+        // A region's or stroke's every corner is one D01 draw.
+        assert_eq!(text.matches("D01*").count(), 8, "{text}");
+    }
+}
+
+/// `board export --format` (ryueda 9.A): IPC-2581 alone, beside the
+/// Gerber package, or refused as an unknown format; the default still
+/// writes the Gerber package alone, its manifest saying no `formats`.
+/// Both ways, with a fixed time stamp.
+#[test]
+fn a_board_exports_as_ipc2581_alone_or_beside_gerber() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let t = "2026-11-30T00:00:00Z";
+    let a = p.ok(&[
+        "board",
+        "export",
+        id,
+        "--out",
+        "x",
+        "--format",
+        "ipc2581",
+        "--time-stamp",
+        t,
+    ]);
+    let names: Vec<&str> = a["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["breakout.ipc2581.xml", "manifest.json"], "{a}");
+    let g = p.ok(&["board", "export", id, "--out", "g"]);
+    let gerbers = g["files"].as_array().unwrap().len();
+    let both = p.ok(&[
+        "board",
+        "export",
+        id,
+        "--out",
+        "y",
+        "--format",
+        "gerber",
+        "--format",
+        "ipc2581",
+        "--time-stamp",
+        t,
+    ]);
+    assert_eq!(
+        both["files"].as_array().unwrap().len(),
+        gerbers + 1,
+        "{both}"
+    );
+    p.fails(
+        &["board", "export", id, "--out", "z", "--format", "odb"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board",
+            "export",
+            id,
+            "--out",
+            "z",
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-11-30",
+        ],
+        "invalid_param",
+        1,
+    );
+    for top in [&p.direct, &p.daemon] {
+        let read = |d: &str| -> Value {
+            serde_json::from_str(
+                &fs::read_to_string(top.join("board").join(d).join("manifest.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(read("x")["formats"], json!(["ipc2581"]));
+        assert!(read("g").get("formats").is_none());
+        let xml = fs::read_to_string(top.join("board/x/breakout.ipc2581.xml")).unwrap();
+        assert!(xml.contains(&format!("origination=\"{t}\"")));
+        let back = ryu_ipc2581::read::read(&xml).unwrap();
+        assert!(
+            back.components.iter().any(|c| c.0 == "U1"),
+            "{:?}",
+            back.components
+        );
     }
 }
 

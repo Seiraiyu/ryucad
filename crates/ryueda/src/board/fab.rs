@@ -47,7 +47,7 @@ pub const LAYERS: [(&str, &str, &str, &str, bool); 9] = [
 
 /// A copper layer's items: each pad on it (`.P`, `.N`, `.C`), then its
 /// tracks and the vias whose span holds it (`.N`).
-fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
+pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
     let n = s.n();
     let prefix = format!("{board}:");
     let mut out = Vec::new();
@@ -106,7 +106,7 @@ fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
 }
 
 /// A layer drawn as it is, with no attributes.
-fn plain(s: &BoardShapes, name: &str) -> Vec<Item> {
+pub(crate) fn plain(s: &BoardShapes, name: &str) -> Vec<Item> {
     s.layers
         .get(name)
         .map(|v| {
@@ -337,6 +337,28 @@ pub fn drills(s: &BoardShapes) -> Vec<(String, Drills)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_profile_and_renders_draw_a_parts_notch() {
+        use crate::board::testing::{MM, cut_board};
+        let s = cut_board(20 * MM, 10 * MM, &[(9 * MM, 9 * MM, 11 * MM, 11 * MM)]);
+        let profile = layers("b", &s)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.function == "profile")
+            .unwrap();
+        let edges: usize = profile
+            .layer
+            .items
+            .iter()
+            .flat_map(|i| &i.shape.parts)
+            .map(|p| match &p.piece {
+                ryu_board::shape::Piece::Stroke(st) => st.path.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(edges, 8, "the board's rectangle with a notch in its top");
+    }
     use crate::board::shapes::{build, tests::a_net, tests::placed_with};
 
     fn routed() -> BoardShapes {

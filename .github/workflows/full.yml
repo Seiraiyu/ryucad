@@ -499,6 +499,22 @@ jobs:
             gerbv --version
             RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test gerbv -- --ignored --nocapture
           push: never
+      - name: ryueda's IPC-2581 against the schema
+        uses: devcontainers/ci@v0.3
+        with:
+          # The consortium's IPC-2581C schema, fetched pinned (never
+          # committed), and xmllint (in the devcontainer only) check every
+          # IPC-2581 file `board export --format ipc2581` writes for the
+          # breakout, the buck, the notch board and a generated board
+          # (design 1037).
+          runCmd: |
+            set -e
+            export CARGO_BUILD_JOBS=2
+            export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+            sh scripts/fetch-ipc2581.sh
+            xmllint --version
+            RYUEDA_REQUIRE_XMLLINT=1 cargo test -p ryueda --release --test ipc2581 -- --ignored --nocapture
+          push: never
       - name: ryucad's pinned assemblies
         uses: devcontainers/ci@v0.3
         with:

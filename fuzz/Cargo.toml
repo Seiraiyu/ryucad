@@ -13,6 +13,7 @@ libfuzzer-sys = "0.4"
 # ryuplm's decimals' oracle (mode 21 of plm).
 num-bigint = "0.4"
 ryu-board = { path = "../crates/ryu-board", features = ["testing"] }
+ryu-ipc2581 = { path = "../crates/ryu-ipc2581", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
 ryu-route = { path = "../crates/ryu-route" }
 ryucad = { path = "../crates/ryucad" }
@@ -378,3 +379,9 @@ path = "fuzz_targets/route.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ipc2581"
+path = "fuzz_targets/ipc2581.rs"
+test = false
+doc = false

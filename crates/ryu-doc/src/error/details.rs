@@ -640,6 +640,9 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
     ],
     BoardContourInvalid => [],
+    BoardEdgeCutOutside => [
+        key("occurrence", Str, "The part whose edge cut lies outside, as `<board>:<designator>`."),
+    ],
     BoardReferenceNotFound => [
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
@@ -1474,6 +1477,7 @@ mod tests {
             Code::BoardStackupInvalid,
             Code::BoardLayerNotFound,
             Code::BoardReferenceNotFound,
+            Code::BoardEdgeCutOutside,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,

@@ -4924,6 +4924,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-ipc2581"
+version = "0.0.0"
+dependencies = [
+ "ryu-board",
+ "ryu-ipc2581",
+]
+
+[[package]]
 name = "ryu-math"
 version = "0.0.0"
 dependencies = [
@@ -5125,6 +5133,7 @@ dependencies = [
  "ryu-draw",
  "ryu-gerber",
  "ryu-git",
+ "ryu-ipc2581",
  "ryu-math",
  "ryu-part21",
  "ryu-review",

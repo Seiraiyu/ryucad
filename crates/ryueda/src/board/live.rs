@@ -128,6 +128,13 @@ impl Live {
         let stage = crate::profile::stage("live.assemble");
         let s = Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?);
         drop(stage);
+        // A moved outline (a part's edge cut, ryueda 9.A) changes every
+        // edge finding, which are scoped: rebuild.
+        if s.outline != self.check().shapes.outline || s.edges != self.check().shapes.edges {
+            let pours = self.check().shapes.pours.clone();
+            let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
+            return Ok((Update::Rebuilt, Some(old)));
+        }
         let same = pieces.order == self.pieces.order
             && pieces
                 .by
@@ -389,6 +396,21 @@ mod tests {
         let (how, old) = live.update_keeping(&p3, &p3.boards[&id]).unwrap();
         assert_eq!(how, Update::Edited);
         assert!(old.is_none());
+    }
+
+    #[test]
+    fn an_edge_cut_that_changes_rebuilds_and_equals_a_rebuild() {
+        use crate::board::shapes::tests::with_edge;
+        let square = |h: i64| serde_json::json!({"type": "rect", "start": [-h, -h], "end": [h, h], "width_nm": 50_000});
+        let (_d, mut p, id) = placed();
+        with_edge(&mut p, square(200_000));
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let (_d2, mut p2, _) = placed();
+        with_edge(&mut p2, square(1_500_000));
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Rebuilt);
+        let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(said(live.check()), said(&fresh));
+        assert_eq!(live.check().shapes.outline, fresh.shapes.outline);
     }
 
     #[test]

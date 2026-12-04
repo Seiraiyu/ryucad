@@ -1,0 +1,19 @@
+[package]
+name = "ryu-ipc2581"
+description = "IPC-2581 revision C written from ryu-board's shapes: product-neutral (design 1037)"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+ryu-board = { path = "../ryu-board" }
+
+[features]
+# A reader of exactly what this crate writes, for its tests, ryueda's and
+# the fuzz target. Not a general reader.
+testing = []
+
+[dev-dependencies]
+ryu-ipc2581 = { path = ".", features = ["testing"] }
+ryu-board = { path = "../ryu-board", features = ["testing"] }

@@ -26,6 +26,8 @@ mod footprints;
 mod frontend;
 #[path = "support/generated.rs"]
 mod generated;
+#[path = "support/notch_board.rs"]
+mod notch_board;
 #[path = "support/parts.rs"]
 mod parts;
 #[path = "support/rp2040.rs"]
@@ -138,6 +140,12 @@ fn ryueda_out(dir: &Path, threads: usize, args: &[&str], env: &[(&str, &str)]) -
 fn export_hash(name: &str, bytes: &[u8]) -> String {
     let v = env!("CARGO_PKG_VERSION");
     let text = String::from_utf8_lossy(bytes).replace(&format!("ryueda,{v}"), "ryueda,VERSION");
+    // IPC-2581's SoftwarePackage names the version as its revision.
+    let text = if name.ends_with(".xml") {
+        text.replace(&format!("revision=\"{v}\""), "revision=\"VERSION\"")
+    } else {
+        text
+    };
     let text = if name == "manifest.json" {
         let mut m: Value = serde_json::from_str(&text).unwrap();
         for k in ["board_revision", "project_revision", "ryueda"] {
@@ -649,6 +657,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        renders.insert("ipc2581".to_owned(), ipc2581_hash(&board, threads, id));
         ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
         let mut exported = BTreeMap::new();
         for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
@@ -846,6 +855,107 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
         golden
             .got
             .insert(format!("board.rp2040.export.{name}"), hash);
+    }
+}
+
+/// The board's IPC-2581 file (ryueda 9.A) at a fixed time, hashed as an
+/// exported file is.
+fn ipc2581_hash(board: &Path, threads: usize, id: &str) -> String {
+    ryueda(
+        board,
+        threads,
+        &[
+            "board",
+            "export",
+            id,
+            "--out",
+            "ipc",
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-01-01T00:00:00Z",
+        ],
+    );
+    let f = std::fs::read_dir(board.join("ipc"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(".ipc2581.xml"))
+        .unwrap();
+    export_hash(
+        &f.file_name().to_string_lossy(),
+        &std::fs::read(f.path()).unwrap(),
+    )
+}
+
+/// The notch board (ryueda 9.A): the breakout's round with a pin header
+/// whose edge rectangle notches the board. Its pads, DRC, a render and
+/// every exported file, alike on one thread and eight.
+fn notch_board(golden: &mut Golden, at: &Path) {
+    type Got = (Value, Value, String, BTreeMap<String, String>);
+    let id = notch_board::BOARD;
+    let mut first: Option<Got> = None;
+    let mut exported_ipc: Vec<String> = Vec::new();
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in notch_board::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in breakout::script()
+            .into_iter()
+            .chain(breakout_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+                o.remove("schema");
+            }
+            v
+        };
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_eq!(drc["errors"], 0, "{drc}");
+        ryueda(
+            &board,
+            threads,
+            &["board", "render", id, "--out", "top.png"],
+        );
+        let render =
+            blake3::hash(&std::fs::read(board.join("top.png")).unwrap()).to_hex()[..32].to_owned();
+        exported_ipc.push(ipc2581_hash(&board, threads, id));
+        ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
+        let mut exported = BTreeMap::new();
+        for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            exported.insert(
+                name.clone(),
+                export_hash(&name, &std::fs::read(e.path()).unwrap()),
+            );
+        }
+        let got = (show, drc, render, exported);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (show, drc, render, exported) = first.unwrap();
+    golden.json("board.notch.show", &show);
+    golden.json("board.notch.drc", &drc);
+    golden.got.insert("board.notch.top.png".into(), render);
+    assert_eq!(exported_ipc[0], exported_ipc[1], "one thread and eight");
+    golden
+        .got
+        .insert("board.notch.ipc2581".into(), exported_ipc[0].clone());
+    for (name, hash) in exported {
+        golden
+            .got
+            .insert(format!("board.notch.export.{name}"), hash);
     }
 }
 
@@ -1988,6 +2098,7 @@ fn netlists_and_erc_are_bit_exact() {
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
+    notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));

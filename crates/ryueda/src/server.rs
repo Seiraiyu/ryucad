@@ -2001,9 +2001,18 @@ fn dispatch(
         Request::BoardExport {
             board,
             allow_errors,
-        } => {
-            crate::board::export::package(session, &board, allow_errors, env!("CARGO_PKG_VERSION"))
-        }
+            formats,
+            time_stamp,
+        } => crate::board::export::package(
+            session,
+            &board,
+            &crate::board::export::Ask {
+                allow_errors,
+                formats: &formats,
+                time_stamp: time_stamp.as_deref(),
+            },
+            env!("CARGO_PKG_VERSION"),
+        ),
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
             board,

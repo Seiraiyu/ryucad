@@ -2451,6 +2451,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-ipc2581"
+version = "0.0.0"
+dependencies = [
+ "ryu-board",
+]
+
+[[package]]
 name = "ryu-math"
 version = "0.0.0"
 dependencies = [
@@ -2647,6 +2654,7 @@ dependencies = [
  "roxmltree 0.20.0",
  "ryu-board",
  "ryu-copper",
+ "ryu-ipc2581",
  "ryu-route",
  "ryucad",
  "ryucad-doc",
