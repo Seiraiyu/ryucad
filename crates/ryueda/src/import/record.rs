@@ -159,9 +159,15 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("imports/notes.txt"), "x").unwrap();
         let p = crate::project::Project::load(&root).unwrap();
-        assert!(p.imports[&Id::parse("demo", "import").unwrap()].item.is_ok());
-        assert!(p.faults().iter().any(|f| f.error.code == Code::UnknownFile
-            && f.error.details["path"] == "imports/notes.txt"));
+        assert!(
+            p.imports[&Id::parse("demo", "import").unwrap()]
+                .item
+                .is_ok()
+        );
+        assert!(
+            p.faults().iter().any(|f| f.error.code == Code::UnknownFile
+                && f.error.details["path"] == "imports/notes.txt")
+        );
         assert!(crate::git::project_file("imports/demo.json"));
         assert!(crate::session::tracks("imports/demo.json"));
     }

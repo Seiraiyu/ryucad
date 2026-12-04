@@ -155,8 +155,8 @@ fn listed_at(root: &Path, rel: &str) -> Vec<(PathBuf, std::fs::Metadata)> {
 /// the project (`../lib/...`) are not: they are outside the watch.
 pub fn tracks(rel: &str) -> bool {
     use crate::board::{BOARDS, preset::PRESETS};
-    use crate::import::record::IMPORTS;
     use crate::conn::{BLOCKS, CLASSES, DESIGNS, RAILS};
+    use crate::import::record::IMPORTS;
     use crate::library::DIR as LIBRARY;
     use crate::pdm::{PROPERTIES, RELEASES};
     let p: Vec<&str> = rel.split('/').collect();

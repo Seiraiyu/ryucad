@@ -168,9 +168,36 @@ pub struct Drawn {
     pub matrix: [[i64; 2]; 2],
 }
 
-/// A board: Task 8 of plan 1150 fills it out.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Board {}
+/// A board of the design.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board {
+    pub name: String,
+    pub outline: crate::board::file::Contour,
+    pub cutouts: Vec<crate::board::file::Contour>,
+    pub stackup: Option<crate::board::stackup::Stackup>,
+    /// The board's own preset: the writer names it.
+    pub preset: crate::board::preset::Preset,
+    /// The board's rule defaults, and each class's by its name.
+    pub rules: crate::board::rules::RuleSet,
+    pub class_rules: BTreeMap<String, crate::board::rules::RuleSet>,
+    /// By occurrence: the model keys of its instances from the root, then
+    /// its component.
+    pub placements: BTreeMap<Vec<Key>, crate::board::file::Placement>,
+    pub tracks: BTreeMap<Key, (NetRef, crate::board::file::Track)>,
+    pub vias: BTreeMap<Key, (NetRef, crate::board::file::Via)>,
+    pub holes: BTreeMap<Key, crate::board::file::Hole>,
+    pub pours: BTreeMap<Key, (NetRef, crate::board::pour::Pour)>,
+    pub keepouts: BTreeMap<Key, crate::board::keepout::Keepout>,
+    pub drawings: BTreeMap<Key, crate::footprint::Graphic>,
+}
+
+/// The net a track, via or pour is on: a pad's (by its occurrence and
+/// number), or a rail's.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NetRef {
+    Pad(Vec<Key>, String),
+    Rail(String),
+}
 
 /// A notice about the source: a warning naming the file and the item.
 #[derive(Clone, Debug, PartialEq)]
