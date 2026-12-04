@@ -1129,6 +1129,22 @@ pub enum Code {
     /// A footprint's closed `edge` graphic lies wholly outside the board's
     /// outline, so it cuts nothing (a warning; ryueda 9.A).
     BoardEdgeCutOutside,
+    /// A PCBA document isn't what `board mcad` would write now (`--check`, ryueda 9.B): `differs` names the keys that differ.
+    McadStale,
+    /// A footprint's ryucad model names a project folder that isn't a relative path inside the repository, or isn't there (ryueda 9.B).
+    ModelProjectMissing,
+    /// A PCBA document that doesn't read: not JSON, not `ryu.pcba`, or a rule refuses it, at its `pointer` (ryueda 9.B).
+    PcbaUnreadable,
+    /// A PCBA document newer than this build reads (ryueda 9.B).
+    PcbaFormatTooNew,
+    /// A model file a PCBA document names isn't beside it (ryueda 9.B).
+    PcbaModelMissing,
+    /// A model file beside a PCBA document isn't the bytes the document names (ryueda 9.B).
+    PcbaModelChanged,
+    /// A footprint's model is scaled, and placements are rigid: its part's instance is left out (a warning; ryueda 9.B).
+    PcbaModelScaled,
+    /// A PCBA's ryucad model names a part the project or its locked dependency hasn't (ryueda 9.B).
+    PcbaPartNotFound,
     /// A character the board's stroke font doesn't draw, left as a gap.
     BoardTextMissingGlyph,
     /// A board's track or via names a net its design doesn't have.
@@ -1856,6 +1872,14 @@ impl Code {
         Code::BoardReferenceNotFound,
         Code::BoardFootprintUnsupported,
         Code::BoardEdgeCutOutside,
+        Code::McadStale,
+        Code::ModelProjectMissing,
+        Code::PcbaUnreadable,
+        Code::PcbaFormatTooNew,
+        Code::PcbaModelMissing,
+        Code::PcbaModelChanged,
+        Code::PcbaModelScaled,
+        Code::PcbaPartNotFound,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
         Code::BoardUnplaced,
@@ -2073,6 +2097,14 @@ mod tests {
             ),
             (Code::BoardTextMissingGlyph, "board_text_missing_glyph"),
             (Code::BoardEdgeCutOutside, "board_edge_cut_outside"),
+            (Code::McadStale, "mcad_stale"),
+            (Code::ModelProjectMissing, "model_project_missing"),
+            (Code::PcbaUnreadable, "pcba_unreadable"),
+            (Code::PcbaFormatTooNew, "pcba_format_too_new"),
+            (Code::PcbaModelMissing, "pcba_model_missing"),
+            (Code::PcbaModelChanged, "pcba_model_changed"),
+            (Code::PcbaModelScaled, "pcba_model_scaled"),
+            (Code::PcbaPartNotFound, "pcba_part_not_found"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

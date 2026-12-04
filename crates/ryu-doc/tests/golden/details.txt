@@ -330,6 +330,38 @@ board_reference_not_found exit 1 "Board reference not found"
 board_edge_cut_outside exit 1 "Board edge cut outside"
   occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.
 
+mcad_stale exit 1 "Mcad stale"
+  differs arr The JSON pointers that differ, at most 16.
+
+model_project_missing exit 1 "Model project missing"
+  project str The project path the model names.
+  reason str `absolute`, `outside` or `missing`.
+
+pcba_unreadable exit 1 "Pcba unreadable"
+  reason str Why.
+
+pcba_format_too_new exit 1 "Pcba format too new"
+  format num The document's format.
+
+pcba_model_missing exit 1 "Pcba model missing"
+  occurrence str The part whose model it is.
+  file str The file the document names.
+
+pcba_model_changed exit 1 "Pcba model changed"
+  occurrence str The part whose model it is.
+  file str The file the document names.
+  expected str The BLAKE3 the document names.
+  found str The file's BLAKE3.
+
+pcba_model_scaled exit 1 "Pcba model scaled"
+  occurrence str The part whose model is scaled.
+  footprint str Its footprint.
+
+pcba_part_not_found exit 1 "Pcba part not found"
+  occurrence str The part whose model it is.
+  project str The ryucad project the model names.
+  part str The part it names.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.
