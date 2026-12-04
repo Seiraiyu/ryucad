@@ -10016,6 +10016,147 @@ fn with_kicad_demo() -> Pair {
     p
 }
 
+/// Replaces `from` with `to` once in the copied source file `rel` (under
+/// `src/`), both ways; `from` must be there.
+fn edit_src(p: &Pair, rel: &str, from: &str, to: &str) {
+    for top in [&p.direct, &p.daemon] {
+        let path = top.join("src").join(rel);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{rel}: no {from:?}");
+        fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    }
+}
+
+/// A board's track's width, by the track's ID.
+fn track_width(p: &Pair, board: &str, track: &str) -> i64 {
+    let t = p.ok(&["board", "show", board, "--tracks"]);
+    t["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == track)
+        .unwrap_or_else(|| panic!("no track {track}: {t}"))["width_nm"]
+        .as_i64()
+        .unwrap()
+}
+
+/// The names in an update's list.
+fn listed(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `import update` (ryueda 11.B), in process and through the daemon: the
+/// source unchanged writes nothing; a value and a track changed in the
+/// source come in; a track we edited stays ours; both edited is a
+/// conflict, said once and kept, then taken with --take source; undo takes
+/// the update back; a dry run writes nothing.
+#[test]
+fn a_kicad_import_updates_keeping_our_edits() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(
+        u["revision"], a["revision"],
+        "nothing moved: nothing written"
+    );
+    for k in ["added", "changed", "deleted", "kept", "conflicts"] {
+        assert_eq!(u[k], json!([]), "{k}: {u}");
+    }
+    let id = |uuid: &str| ryueda::import::ident::derived("ryu_demo", "track", uuid).to_string();
+    let ours = id("31444489-cd5d-5534-bb10-d6076e8cf545");
+    let theirs = id("f4c33d43-780f-54ca-acd4-449148c06426");
+    // The source changes a value and a track's width; we edit another
+    // track first.
+    edit_src(
+        &p,
+        "ryu_demo.kicad_sch",
+        "(property \"Value\" \"1k\"",
+        "(property \"Value\" \"2k2\"",
+    );
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        "(width 0.25) (layer \"F.Cu\") (net 4) (uuid \"f4c33d43",
+        "(width 0.3) (layer \"F.Cu\") (net 4) (uuid \"f4c33d43",
+    );
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    let changed = listed(&u["changed"]);
+    assert!(
+        changed
+            .iter()
+            .any(|x| x.ends_with(&format!("/tracks/{theirs}.json"))),
+        "{u}"
+    );
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]));
+    assert_eq!(track_width(&p, &board, &theirs), 300_000);
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // Both sides edit our track: a conflict, ours kept, said once.
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        "(width 0.25) (layer \"F.Cu\") (net 10) (uuid \"31444489",
+        "(width 0.35) (layer \"F.Cu\") (net 10) (uuid \"31444489",
+    );
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["conflicts"].as_array().unwrap().len(), 1, "{u}");
+    assert_eq!(u["conflicts"][0]["code"], "import_conflict");
+    let path = u["conflicts"][0]["details"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(path.contains(&ours), "{path}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    let again = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(
+        again["conflicts"],
+        json!([]),
+        "a conflict is said once per source change"
+    );
+    // The source moves again, and we take it.
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        "(width 0.35) (layer \"F.Cu\") (net 10)",
+        "(width 0.4) (layer \"F.Cu\") (net 10)",
+    );
+    let d = p.ok(&[
+        "import",
+        "update",
+        "ryu_demo",
+        "--dry-run",
+        "--take",
+        "source",
+    ]);
+    assert_eq!(d["dry_run"], true);
+    assert_eq!(
+        track_width(&p, &board, &ours),
+        300_000,
+        "a dry run writes nothing"
+    );
+    let u = p.ok(&["import", "update", "ryu_demo", "--take", "source", &path]);
+    assert_eq!(u["conflicts"][0]["details"]["taken"], true, "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 400_000);
+    // Undo (the daemon's: it keeps the activity) takes the update back.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, t) = p.run_in(&p.daemon, "board", &["board", "show", &board, "--tracks"]);
+    let w = t["result"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == ours.as_str())
+        .unwrap()["width_nm"]
+        .clone();
+    assert_eq!(w, 300_000, "{t}");
+}
+
 /// A netlist's nets of two pins or more, each `REF.PIN …` sorted.
 fn nets_of(netlist: &Value) -> Vec<String> {
     let mut out: Vec<String> = netlist["nets"]

@@ -211,7 +211,9 @@ fn plan_layouts(
         let laid = crate::schem::lay(&after, bf, None, &[], ryusch::input::Relayout::None)?;
         let text = layout_text(&laid.outcome.layout);
         let path = layout_path(&bid);
-        match out.writes.0.iter_mut().find(|(p, _)| *p == path) {
+        // The last write of the path (an update's baseline deletes it
+        // first): the seed becomes the laid out sheet.
+        match out.writes.0.iter_mut().rev().find(|(p, _)| *p == path) {
             Some(w) => w.1 = Some(text),
             None => out.writes.0.push((path, Some(text))),
         }

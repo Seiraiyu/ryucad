@@ -2501,6 +2501,7 @@ impl Request {
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
             | Request::ImportDesign { .. }
+            | Request::ImportUpdate { .. }
             | Request::LintConfigure { .. }
             | Request::Layout { .. }
             | Request::LayoutPlace { .. }
