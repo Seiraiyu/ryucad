@@ -68,9 +68,46 @@ pub fn board_id(name: &Id, key: &Key, n: usize, opts: &Options) -> Result<Id> {
 /// The plan of `m` imported as `name` into project `p`'s own library and
 /// designs. Nothing is judged here: the caller commits the plan.
 pub fn plan(session: &Session, name: &Id, m: &Import, opts: &Options) -> Result<Planned> {
-    let p = session.project();
+    plan_over(session, name, m, opts, &Writes::default())
+}
+
+/// The deletions that make a project's baseline for an import (ryueda
+/// 11.B): every path its record says it owns, `.gitattributes` aside
+/// (planned again as the first import planned it).
+pub fn baseline(rec: &super::record::Record) -> Writes {
+    let mut w = Writes::default();
+    for p in rec.written.keys() {
+        if p != crate::project::ATTRIBUTES {
+            w.delete(p.clone());
+        }
+    }
+    w
+}
+
+/// [`plan`] over the project with `base` applied first (an update's or a
+/// check's baseline): `out.writes` starts as `base`, so every proposed
+/// project the planner judges is the baseline and what it planned, and
+/// library reuse, rails and classes joined by name and taken IDs are
+/// judged as at the first import.
+pub fn plan_over(
+    session: &Session,
+    name: &Id,
+    m: &Import,
+    opts: &Options,
+    base: &Writes,
+) -> Result<Planned> {
+    let base_project;
+    let p = if base.0.is_empty() {
+        session.project()
+    } else {
+        base_project = crate::write::proposed(session, base)?;
+        &base_project
+    };
     let lib = p.library(SELF)?;
-    let mut out = Planned::default();
+    let mut out = Planned {
+        writes: base.clone(),
+        ..Planned::default()
+    };
     plan_library(lib, m, &mut out)?;
     if let Some(d) = &m.design {
         plan_design(p, name, d, opts, &mut out)?;
@@ -80,6 +117,11 @@ pub fn plan(session: &Session, name: &Id, m: &Import, opts: &Options) -> Result<
         }
     }
     Ok(out)
+}
+
+/// A plan's writes folded to the last per path (`None` deletes).
+pub fn final_state(w: &Writes) -> BTreeMap<String, Option<String>> {
+    w.0.iter().cloned().collect()
 }
 
 /// Each drawn block laid out: over a seed of the source's places
@@ -1085,6 +1127,54 @@ pub(crate) mod tests {
         crate::write::commit(&mut s, "t", p.writes).unwrap();
         let e = plan(&s, &id("demo"), &two_level_model(), &Options::default()).unwrap_err();
         assert_eq!(e.code, Code::ImportIdTaken);
+    }
+
+    #[test]
+    fn planned_again_over_its_baseline_an_import_writes_the_same_files() {
+        let (_dir, mut s) = project();
+        let m = with_board();
+        let first = plan(&s, &id("demo"), &m, &Options::default()).unwrap();
+        crate::write::commit_with(&mut s, "t", first.writes.clone(), first.blobs.clone()).unwrap();
+        let rec = crate::import::record::Record {
+            source: crate::import::record::SourceKind::Kicad,
+            files: Default::default(),
+            options: Options::default(),
+            ryueda: "0.0.0".into(),
+            written: first
+                .writes
+                .0
+                .iter()
+                .filter_map(|(p, t)| {
+                    Some((
+                        p.clone(),
+                        blake3::hash(t.as_ref()?.as_bytes()).to_hex().to_string(),
+                    ))
+                })
+                .chain(
+                    first
+                        .blobs
+                        .iter()
+                        .map(|(p, b)| (p.clone(), blake3::hash(b).to_hex().to_string())),
+                )
+                .collect(),
+        };
+        assert_eq!(
+            plan(&s, &id("demo"), &m, &Options::default())
+                .unwrap_err()
+                .code,
+            Code::ImportIdTaken,
+            "planned plainly, its own files are taken"
+        );
+        let base = baseline(&rec);
+        let again = plan_over(&s, &id("demo"), &m, &Options::default(), &base).unwrap();
+        let puts = |w: &crate::write::Writes| -> BTreeMap<String, String> {
+            final_state(w)
+                .into_iter()
+                .filter_map(|(p, t)| Some((p, t?)))
+                .collect()
+        };
+        assert_eq!(puts(&again.writes), puts(&first.writes));
+        assert_eq!(again.blobs, first.blobs);
     }
 
     fn rect(w: i64, h: i64) -> crate::board::file::Contour {
