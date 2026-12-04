@@ -205,7 +205,9 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - its faces are named by key (`outline`, `cutout/<i>`, `hole/<key>`), so a moved hole renames only its own wall;
   - a slot is a stadium;
   - `feature add` and `edit` refuse it; only an import writes it.
-- **Instances.** An instance's `pcba: { file, occurrence }` (format 28) ties it to its occurrence. Its ID is the occurrence's (`s1/u1` → `s1-u1`), and a second model of the same part gets `-2`. These instances are fixed. An instance can't carry both `import` and `pcba`.
+- **Instances.** An instance's `pcba: { file, occurrence }` (format 28) ties it to its occurrence. Its ID is the occurrence's (`s1/u1` → `s1-u1`), and a second model of the same part gets `-2`. Every ID goes through `import::free` against `board` and the IDs already given, so occurrences that name alike (`s1/u1` and `s1-u1`, one called `board`, a second model's `u1-2` beside an occurrence `u1-2`) each keep an instance. These instances are fixed. An instance can't carry both `import` and `pcba`.
+- **A `ryucad` model.** Its `part` is looked up in the importing project; the document's `project` path isn't read (an agent imports into the ryucad project the footprint names). Its `rev` must be `working` or `label:<L>`, which instances take. Any other rev, a Git revision for one, is `pcba_unreadable` at `/parts/<occ>/models/<i>/model/ryucad/rev`, never placed as the working part.
+- **Not done here.** Instances have no `name` property holding the designator, as plan 1183's Task 16 asked: an instance file has no properties, and its occurrence already names it.
 - **Refusals and warnings.** Each refusal writes nothing:
   - `pcba_unreadable` (with `pointer`) and `pcba_format_too_new`;
   - `pcba_model_missing` (`occurrence`, `file`) and `pcba_model_changed` (`expected`, `found`);

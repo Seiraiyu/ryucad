@@ -462,7 +462,7 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - `board`: its outline and cutouts as contours of lines and three-point arcs in nanometres, its thickness, and its holes (`key`, `at`, a slot's `to`, drill, plated, kind), vias only with `--vias`;
   - `parts` by occurrence: designator, value, footprint, place, rotation, side, DNP and models;
   - `left_out`, and a declared `frame` that nothing writes yet.
-  `read` gives `Fault::TooNew` or `Fault::Invalid { pointer, why }`. `testing::two_parts()` is the shared fixture. The envelope document (`ryu.envelope`) is plan 9.C's.
+  `read` gives `Fault::TooNew` or `Fault::Invalid { pointer, why }`. Every coordinate must lie within ryukei's ±500 m box and every angle within a whole turn either way (`within`); `model_pose` also reduces an angle to a turn before negating it, so no input overflows it. `testing::two_parts()` is the shared fixture. The envelope document (`ryu.envelope`) is plan 9.C's.
 - **A model's pose, settled against KiCad.** `model_pose` is the one meaning of a footprint's model transform for both products:
   - the model is turned about x, then y, then z, by the footprint's `rotation_mdeg` **negated** (KiCad's angles turn clockwise looking down each axis);
   - it is moved by `offset_nm` as written;
@@ -476,7 +476,8 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
 - **The models.** `crates/ryueda/tests/data/models` holds `box_1x2x3`, `box_2x2x1` and `cyl_5x10`, AP214 in mm, written by ryucad (`UPDATE_MODELS=1 cargo test -p ryucad --test pcba_models`).
 - **A footprint's ryucad model.** `Model::Ryucad { project, part, rev }` names a part of a ryucad project in the same repository, with `project` relative to the root (an absolute path is `model_project_missing`, reason `absolute`). A footprint holding one is written at format 2 (`footprint::format_of`); every other footprint stays at format 1. `footprint edit`'s add-model op takes `ryucad` or `path`, never both.
 - **`board mcad <board> [--out <dir>] [--vias] [--check <file>]`** (`board.mcad`):
-  - `--out` writes `<board>.pcba.json` and every STEP model as `models/<blake3>.step`. A model project's folder that is missing is reason `missing`.
+  - `--out` writes `<board>.pcba.json` and every STEP model as `models/<blake3>.step`.
+  - A `ryucad` model's project is judged here, where the disk is, not when the footprint loads. It is `model_project_missing` with `occurrence`, reason `outside` when it leaves the repository (taken lexically from the project's root, bounded by the Git top level above it, else by the root), or reason `missing` when the folder isn't there. The footprint's own check refuses only an absolute path (reason `absolute`).
   - `--check` compares a written document with the board as it is now: `mcad_stale` lists the JSON pointers that differ.
   - Codes: `mcad_stale`, `model_project_missing`, and ryucad's `pcba_*`.
 - **Goldens.** `board.buck.mcad` hashes the buck's document with models on a copy of its footprints (`tests/support/buck_models.rs`), with its versions, revisions and project ID taken out. No `board.buck.*` line moved. The same section writes ryucad's fixture `crates/ryucad/tests/data/pcba/buck.pcba.json` under `UPDATE_GOLDEN=1` and holds it otherwise: ryucad's tests can't run ryueda's CLI, which lives in its binary.
