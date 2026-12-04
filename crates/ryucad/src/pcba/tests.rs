@@ -532,3 +532,141 @@ fn doctors_repair_of_a_replaced_pcba_document_updates_by_occurrence() {
             .all(|i| i.code != "import_file_changed")
     );
 }
+
+mod review {
+    use super::*;
+    use crate::doc::files::Feature;
+    use crate::doc::id::Id;
+
+    fn instances(s: &mut crate::session::Session) -> Vec<(String, crate::doc::assembly::Instance)> {
+        let asm = s
+            .project()
+            .part(&Id::parse("two", "part").unwrap())
+            .unwrap()
+            .clone();
+        asm.order()
+            .iter()
+            .filter_map(|fid| match asm.features.get(fid) {
+                Some(Ok(Feature::Instance(i))) => Some((fid.to_string(), i.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn occurrences_whose_ids_collide_each_keep_an_instance() {
+        let (mut d, model) = two_parts();
+        let u1 = d.parts["s1/u1"].clone();
+        // `s1-u1` names as `s1/u1` does, and `board` as the board's own.
+        d.parts.insert("s1-u1".into(), u1.clone());
+        d.parts.insert("board".into(), u1.clone());
+        let mut two = u1;
+        two.models.push(two.models[0].clone());
+        d.parts.insert("u1".into(), two.clone());
+        // `u1`'s second model is `u1-2`, as this occurrence is.
+        d.parts.insert("u1-2".into(), two);
+        let (_out, path) = laid_out(&d, &model);
+        let (_dir, mut s) = fresh();
+        import(&mut s, &path, json!({})).unwrap();
+        let got = instances(&mut s);
+        // The board, then 2 + 2 + 1 + 1 + 1 models.
+        assert_eq!(
+            got.len(),
+            8,
+            "{:?}",
+            got.iter().map(|(f, _)| f).collect::<Vec<_>>()
+        );
+        let board = got.iter().find(|(f, _)| f == "board").unwrap();
+        assert!(board.1.pcba.is_none(), "the board's own instance");
+        assert_eq!(board.1.part.as_str(), "two-board");
+        let mut occurrences: Vec<&str> = got
+            .iter()
+            .filter_map(|(_, i)| i.pcba.as_ref().map(|u| u.occurrence.as_str()))
+            .collect();
+        occurrences.sort_unstable();
+        assert_eq!(
+            occurrences,
+            ["board", "s1-u1", "s1/u1", "u1", "u1", "u1-2", "u1-2"]
+        );
+    }
+
+    #[test]
+    fn a_ryucad_model_at_a_git_revision_is_refused_where_it_is() {
+        let (mut d, model) = two_parts();
+        d.parts.get_mut("s1/u1").unwrap().models[0].model = mcad::ModelRef::Ryucad {
+            project: "../mech".into(),
+            part: "nope".into(),
+            rev: "v1".into(),
+        };
+        let (_out, path) = laid_out(&d, &model);
+        let (dir, mut s) = fresh();
+        let e = import(&mut s, &path, json!({})).unwrap_err();
+        assert_eq!(e.code, crate::error::Code::PcbaUnreadable, "{e:?}");
+        assert_eq!(
+            e.details["pointer"],
+            "/parts/s1~1u1/models/0/model/ryucad/rev"
+        );
+        assert!(!dir.path().join("imports").exists());
+    }
+
+    #[test]
+    fn an_import_of_a_pcba_is_one_change_undone_whole() {
+        use crate::live::Live;
+        use crate::testing::call_live;
+        let (d, model) = two_parts();
+        let (_out, path) = laid_out(&d, &model);
+        let (dir, mut s) = fresh();
+        let before = crate::session::files(dir.path()).unwrap();
+        let mut live = Live::new();
+        call_live(
+            &mut s,
+            &mut live,
+            None,
+            "import",
+            json!({"path": path.to_string_lossy(), "solid": true}),
+        )
+        .unwrap();
+        assert!(dir.path().join("imports/two.pcba.json").is_file());
+        call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+        let mut after = crate::session::files(dir.path()).unwrap();
+        after.retain(|p| before.contains(p));
+        assert_eq!(after, before);
+        let left: Vec<_> = crate::session::files(dir.path())
+            .unwrap()
+            .into_iter()
+            .filter(|p| !before.contains(p))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_frame_places_the_board_and_every_model_after_it() {
+        let (mut d, model) = two_parts();
+        // A quarter turn about z, and 1 m along x.
+        d.frame = Some(mcad::Frame {
+            origin_nm: [1_000_000_000, 0, 0],
+            rotation_q30: [759_250_125, 0, 0, 759_250_125],
+        });
+        let (_out, path) = laid_out(&d, &model);
+        let (_dir, mut s) = fresh();
+        import(&mut s, &path, json!({})).unwrap();
+        let got = instances(&mut s);
+        let board = &got.iter().find(|(f, _)| f == "board").unwrap().1;
+        let b = board.pose.origin_m;
+        assert!(
+            (b[0] - 1.0).abs() < 1e-12 && b[1] == 0.0 && b[2] == 0.0,
+            "{b:?}"
+        );
+        assert_eq!(board.pose.x, [0.0, 1.0, 0.0]);
+        // U1 at (5, 5) mm, raised 0.1 mm, its x turned to -y by KiCad's
+        // 90° and then to +x by the frame's quarter turn.
+        let u1 = &got.iter().find(|(f, _)| f == "s1-u1").unwrap().1;
+        let o = u1.pose.origin_m;
+        assert!(
+            (o[0] - 0.995).abs() < 1e-12 && (o[1] - 0.005).abs() < 1e-12,
+            "{o:?}"
+        );
+        assert!((o[2] - 0.0001).abs() < 1e-12, "{o:?}");
+        assert_eq!(u1.pose.x, [1.0, 0.0, 0.0]);
+    }
+}

@@ -64,7 +64,7 @@ pub(crate) fn models_of(
     let taken_part = |s: &str| Id::parse(s, "part").is_ok_and(|id| project.parts.contains_key(&id));
     let mut fresh_ids: Vec<String> = Vec::new();
     for (occ, part) in &doc.parts {
-        for m in &part.models {
+        for (i, m) in part.models.iter().enumerate() {
             match &m.model {
                 mcad::ModelRef::Step { file: f, blake3 } => {
                     if models.contains_key(blake3) {
@@ -134,8 +134,19 @@ pub(crate) fn models_of(
                 mcad::ModelRef::Ryucad {
                     part: p,
                     project: pr,
-                    ..
+                    rev,
                 } => {
+                    // An instance takes the working part or a label; a Git
+                    // revision would be placed as the working part unsaid.
+                    let label = rev.strip_prefix("label:").is_some_and(|l| !l.is_empty());
+                    if rev != "working" && !label {
+                        let token = occ.replace('~', "~0").replace('/', "~1");
+                        return Err(Error::new(
+                            Code::PcbaUnreadable,
+                            format!("{occ}'s model asks for rev {rev:?}: ryucad places `working` or `label:<L>`"),
+                        )
+                        .with("pointer", format!("/parts/{token}/models/{i}/model/ryucad/rev")));
+                    }
                     let known =
                         Id::parse(p, "part").is_ok_and(|id| project.parts.contains_key(&id));
                     if !known {
@@ -345,6 +356,10 @@ pub(crate) fn instances(
         }),
     )];
     let (mut dnp, mut warnings) = (Vec::new(), Vec::new());
+    // Every ID given so far: occurrences `s1/u1` and `s1-u1`, one named
+    // `board`, or a second model's `u1-2` beside an occurrence `u1-2`
+    // would otherwise name one file and the later overwrite the earlier.
+    let mut taken: std::collections::BTreeSet<String> = ["board".to_owned()].into();
     let frame = doc.frame.as_ref().map(mcad::frame_pose);
     for (occ, p) in &doc.parts {
         if p.dnp {
@@ -369,6 +384,7 @@ pub(crate) fn instances(
                     let Ok(id) = Id::parse(part, "part") else {
                         continue;
                     };
+                    // `models_of` refused any other rev.
                     let rev = rev
                         .strip_prefix("label:")
                         .map(|l| Rev::Label(l.to_owned()))
@@ -376,8 +392,10 @@ pub(crate) fn instances(
                     (id, rev)
                 }
             };
+            let id = free(&instance_id(occ, n), |s| taken.contains(s));
+            taken.insert(id.to_string());
             features.push((
-                instance_id(occ, n),
+                id,
                 Feature::Instance(Instance {
                     part,
                     rev,
