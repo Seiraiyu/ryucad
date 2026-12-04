@@ -83,10 +83,17 @@ pub fn judge(k: &Keepout, n: usize) -> Vec<Fault> {
             }
         }
     }
-    if k.keeps.is_empty() {
+    // A height keepout keeps out taller parts with nothing else listed.
+    if k.keeps.is_empty() && k.max_height_nm.is_none() {
         out.push(
             Fault::error(Code::InvalidDocument, "a keepout keeps something out")
                 .with("pointer", "/keeps"),
+        );
+    }
+    if k.max_height_nm.is_some_and(|h| h < 0) {
+        out.push(
+            Fault::error(Code::InvalidDocument, "a keepout's height is not below 0")
+                .with("pointer", "/max_height_nm"),
         );
     }
     if k.layers.is_empty() {

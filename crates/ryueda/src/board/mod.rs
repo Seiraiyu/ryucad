@@ -11,6 +11,7 @@ pub mod cut;
 pub mod drawcmd;
 pub mod drawing;
 pub mod drc;
+pub mod envelope;
 pub mod export;
 pub mod fab;
 pub mod file;

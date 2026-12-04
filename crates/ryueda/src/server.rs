@@ -1493,6 +1493,24 @@ fn dispatch(
             id.as_deref(),
             expected_revision.as_deref(),
         ),
+        Request::BoardEnvelopeApply {
+            board,
+            file,
+            check,
+            expected_revision,
+            ..
+        } => crate::board::envelope::apply(
+            session,
+            &board,
+            &file,
+            check,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardEnvelopeDetach {
+            board,
+            expected_revision,
+            ..
+        } => crate::board::envelope::detach(session, &board, expected_revision.as_deref()),
         Request::BoardEdit {
             dry_run: _,
             brief: _,

@@ -2165,6 +2165,11 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
+    /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
+    /// drill, keepouts, all MCAD's until detached), or `detach` it.
+    #[command(subcommand)]
+    Envelope(EnvelopeCmd),
     /// Pours: copper of one net filled over an area or the whole board,
     /// clear of other nets, with thermal spokes to its pads; refilled on
     /// every write.
@@ -2560,6 +2565,30 @@ enum DrawingCmd {
         board: String,
         #[arg(required = true)]
         drawings: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum EnvelopeCmd {
+    /// Apply an envelope: the board's outline and cutouts, its circles as
+    /// NPTH holes (larger than the preset's largest drill: routed cutouts) and
+    /// its keepouts. Applied again, it replaces what the last one wrote and
+    /// nothing else. --check answers envelope_unapplied when it isn't applied.
+    Apply {
+        board: String,
+        /// The envelope's file.
+        file: PathBuf,
+        #[arg(long)]
+        check: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Take the envelope's marks off: the shapes stay, and ryueda's commands
+    /// edit them again.
+    Detach {
+        board: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5515,6 +5544,27 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             Request::BoardRulesExplain {
                 board: board.clone(),
                 refs: refs.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Envelope(EnvelopeCmd::Apply {
+            board,
+            file,
+            check,
+            expect,
+        })) => Request::BoardEnvelopeApply {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            file: absolute(here, file),
+            check: *check,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Envelope(EnvelopeCmd::Detach { board, expect })) => {
+            Request::BoardEnvelopeDetach {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                expected_revision: expect.expect.clone(),
             }
         }
         Command::Board(BoardCmd::Mcad {

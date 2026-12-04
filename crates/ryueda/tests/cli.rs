@@ -952,6 +952,8 @@ fn every_protocol_method_has_a_command() {
         ("board.group.move", &["board", "group", "move"]),
         ("board.group.flip", &["board", "group", "flip"]),
         ("board.mcad", &["board", "mcad"]),
+        ("board.envelope.apply", &["board", "envelope", "apply"]),
+        ("board.envelope.detach", &["board", "envelope", "detach"]),
         ("board.export", &["board", "export"]),
         ("block.create", &["block", "create"]),
         ("block.edit", &["block", "edit"]),

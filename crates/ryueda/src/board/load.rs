@@ -166,7 +166,7 @@ fn load_one(
                 piece(&mut h, name.as_bytes());
                 piece(&mut h, &bytes);
                 board = Some(
-                    match doc::read::<Board>(&bytes, &path, BOARD_KIND, NEWEST) {
+                    match doc::read::<Board>(&bytes, &path, BOARD_KIND, super::file::BOARD_NEWEST) {
                         Ok(b) => Loaded {
                             faults: board_faults(&b, &path),
                             item: Ok(b),

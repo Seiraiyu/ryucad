@@ -720,6 +720,34 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Apply an envelope `ryucad envelope` wrote to a board (ryueda 9.C):
+    /// its outline, cutouts, holes and keepouts, marked as MCAD's; with
+    /// `check`, whether it already is (`envelope_unapplied`).
+    #[serde(rename = "board.envelope.apply")]
+    BoardEnvelopeApply {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        /// The envelope's file.
+        file: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Take an envelope's marks off a board, keeping its shapes (ryueda 9.C).
+    #[serde(rename = "board.envelope.detach")]
+    BoardEnvelopeDetach {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "board.edit")]
     BoardEdit {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -2348,6 +2376,8 @@ impl Request {
             | Request::BoardDrawingDelete { dry_run, brief, .. }
             | Request::BoardDrawingEdit { dry_run, brief, .. }
             | Request::BoardEdit { dry_run, brief, .. }
+            | Request::BoardEnvelopeApply { dry_run, brief, .. }
+            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
             | Request::BoardGroupFlip { dry_run, brief, .. }
             | Request::BoardGroupMove { dry_run, brief, .. }
             | Request::BoardHoleAdd { dry_run, brief, .. }
@@ -2396,6 +2426,8 @@ impl Request {
             | Request::BoardDrawingDelete { dry_run, brief, .. }
             | Request::BoardDrawingEdit { dry_run, brief, .. }
             | Request::BoardEdit { dry_run, brief, .. }
+            | Request::BoardEnvelopeApply { dry_run, brief, .. }
+            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
             | Request::BoardGroupFlip { dry_run, brief, .. }
             | Request::BoardGroupMove { dry_run, brief, .. }
             | Request::BoardHoleAdd { dry_run, brief, .. }
@@ -2511,6 +2543,8 @@ impl Request {
                 | Request::BoardPourDelete { .. }
                 | Request::BoardGroupFlip { .. }
                 | Request::BoardEdit { .. }
+                | Request::BoardEnvelopeApply { .. }
+                | Request::BoardEnvelopeDetach { .. }
                 | Request::BoardDelete { .. }
                 | Request::BoardPlace { .. }
                 | Request::BoardUnplace { .. }
