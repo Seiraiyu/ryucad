@@ -307,12 +307,30 @@ fn draw(
             }
             return Ok(());
         }
-        Some("rectangle") => Graphic::Rect {
-            start: point_of(g, "start", notes)?,
-            end: point_of(g, "end", notes)?,
-            fill: fill(g, notes),
-            unit,
-        },
+        Some("rectangle") => {
+            let (start, end) = (point_of(g, "start", notes)?, point_of(g, "end", notes)?);
+            // A project's rectangle of no width or height is the line
+            // KiCad draws (lpddr4-test-board's S27KL0641): a polyline, or
+            // nothing for a point. A library's is still refused.
+            if notes.stacked.is_some() && (start[0] == end[0] || start[1] == end[1]) {
+                notes.ignore("symbol.rectangle (flat: drawn as a line)");
+                if start == end {
+                    return Ok(());
+                }
+                Graphic::Polyline {
+                    points: vec![start, end],
+                    fill: Default::default(),
+                    unit,
+                }
+            } else {
+                Graphic::Rect {
+                    start,
+                    end,
+                    fill: fill(g, notes),
+                    unit,
+                }
+            }
+        }
         Some("polyline") => Graphic::Polyline {
             points: points(g, notes)?,
             fill: fill(g, notes),
@@ -713,5 +731,32 @@ pub(crate) mod tests {
         };
         let got = embedded(&node, &mut project);
         assert_eq!(got[0].1.as_ref().unwrap_err().code, Code::LibraryPinInvalid);
+    }
+
+    #[test]
+    fn a_projects_flat_rectangle_is_a_line_and_a_librarys_is_refused() {
+        let text = r##"(lib_symbols (symbol "M:F" (property "Reference" "U") (property "Value" "F")
+            (symbol "F_1_1" (rectangle (start -5 0) (end 5 0))
+              (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1")))))"##;
+        let node = sexpr::parse(text).unwrap();
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert!(matches!(
+            sym.graphics.values().next().unwrap(),
+            Graphic::Polyline { points, .. } if points.len() == 2
+        ));
+        assert!(
+            sym.check().iter().all(|f| !f.is_error()),
+            "{:?}",
+            sym.check()
+        );
+        let mut lib = Notes::default();
+        let got = embedded(&node, &mut lib);
+        let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert!(sym.check().iter().any(|f| f.is_error()));
     }
 }
