@@ -559,7 +559,7 @@ mod tests {
     use crate::boolean::{BooleanOp, Tool, boolean};
     use crate::geom::{Rigid, Vector3};
     use crate::name::record::recording;
-    use crate::name::{OpKey, ToolKey};
+    use crate::name::{Name, OpKey, Role, ToolKey};
     use crate::primitive;
     use std::collections::BTreeMap;
 
@@ -569,18 +569,41 @@ mod tests {
     /// sorted again there.
     #[test]
     fn a_booleans_names_derived_again_are_the_other_keys() {
-        let (plate, _) = primitive::block(OpKey(1), 1.0, 1.0, 0.2, &Rigid::IDENTITY).unwrap();
-        let (rod, _) = primitive::cylinder(OpKey(2), 0.1, 0.6, &Rigid::IDENTITY).unwrap();
+        // The inputs' names are derived under keys made from the boolean's,
+        // so they follow it too: a piece's cutters, sorted by value, sort
+        // otherwise under another key. Two crossing slots split the top
+        // and bottom faces into four pieces each, every one cut by two
+        // walls (plan 25.C's mutation 7: a rod alone splits no face).
+        let (plate0, _) = primitive::block(OpKey(1), 1.0, 1.0, 0.2, &Rigid::IDENTITY).unwrap();
+        let (rod0, _) = primitive::cylinder(OpKey(2), 0.1, 0.6, &Rigid::IDENTITY).unwrap();
+        let (along_y0, _) = primitive::block(OpKey(3), 0.1, 1.4, 0.6, &Rigid::IDENTITY).unwrap();
+        let (along_x0, _) = primitive::block(OpKey(4), 1.4, 0.1, 0.6, &Rigid::IDENTITY).unwrap();
         let cut = |k: OpKey| {
+            let under = |tag: &[u8], b: &crate::topo::Body| {
+                let key = OpKey::from_bytes(&[tag, &k.0.to_le_bytes()].concat());
+                b.renamed(|n| Name::derive(key, Role::Merged, &[n]))
+                    .expect("distinct")
+            };
+            let (plate, rod, along_y, along_x) = (
+                under(b"plate\0", &plate0),
+                under(b"rod\0", &rod0),
+                under(b"along_y\0", &along_y0),
+                under(b"along_x\0", &along_x0),
+            );
+            let tool = |n: u128, body, x, y| Tool {
+                key: ToolKey(n),
+                body,
+                place: Rigid::translation(Vector3::new(x, y, -0.2)),
+            };
             boolean(
                 k,
                 BooleanOp::Subtract,
                 &plate,
-                &[Tool {
-                    key: ToolKey(1),
-                    body: &rod,
-                    place: Rigid::translation(Vector3::new(0.5, 0.5, -0.2)),
-                }],
+                &[
+                    tool(1, &rod, 0.75, 0.3),
+                    tool(2, &along_y, 0.3, -0.2),
+                    tool(3, &along_x, -0.2, 0.6),
+                ],
             )
             .unwrap()
         };
