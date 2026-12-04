@@ -1160,7 +1160,7 @@ pub(crate) mod tests {
 
     /// `LIB` with a two-unit part: unit 1's pin 1 and unit 2's pin 2,
     /// each 3.81 mm above the symbol's origin.
-    const LIB2: &str = r##"(lib_symbols
+    pub(crate) const LIB2: &str = r##"(lib_symbols
       (symbol "Device:Q2" (property "Reference" "U") (property "Value" "Q")
         (symbol "Q2_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "A") (number "1")))
         (symbol "Q2_2_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "B") (number "2"))))
@@ -1170,7 +1170,14 @@ pub(crate) mod tests {
           (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))"##;
 
     /// A unit of `Device:Q2`, as [`res`] places a resistor.
-    fn unit(r: &str, uuid: &str, n: u32, x: f64, y: f64, paths: &[(&str, &str)]) -> String {
+    pub(crate) fn unit(
+        r: &str,
+        uuid: &str,
+        n: u32,
+        x: f64,
+        y: f64,
+        paths: &[(&str, &str)],
+    ) -> String {
         let inst: String = paths
             .iter()
             .map(|(p, d)| format!("(path \"{p}\" (reference \"{d}\") (unit {n}))"))

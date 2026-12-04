@@ -133,8 +133,43 @@ fn occurrence(
         out.push(Key::new("instance", format!("{file}:{seg}")));
         file = sh.file.clone();
     }
-    out.push(by_symbol.get(&(file, (*last).to_owned()))?.clone());
+    let ck = by_symbol.get(&(file.clone(), (*last).to_owned()))?.clone();
+    // A part whose units are on several sheets lives in its home's file
+    // (its lowest unit's); the footprint may name another unit's symbol,
+    // under another sheet. Such files are placed once (11.A refuses
+    // otherwise), so the home's one path is the occurrence.
+    let home = ck.key.rsplit_once(':').map(|(f, _)| f.to_owned())?;
+    if home != file {
+        out = path_to(ctx, &home)?;
+    }
+    out.push(ck);
     Some(out)
+}
+
+/// The instances from the root to the one placement of `target` (the
+/// first found, depth first by the sheets' order).
+fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
+    fn walk(ctx: &Ctx, file: &str, target: &str, path: &mut Vec<Key>, depth: usize) -> bool {
+        if file == target {
+            return true;
+        }
+        if depth > 64 {
+            return false;
+        }
+        let Some(s) = ctx.files.sheets.get(file) else {
+            return false;
+        };
+        for sh in &s.sheets {
+            path.push(Key::new("instance", format!("{file}:{}", sh.uuid)));
+            if walk(ctx, &sh.file, target, path, depth + 1) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    walk(ctx, &ctx.files.root, target, &mut path, 0).then_some(path)
 }
 
 fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
@@ -1426,5 +1461,44 @@ mod tests {
             "{fp:?}"
         );
         assert_eq!(reasons(&notes, "R1"), ["empty_text"]);
+    }
+
+    #[test]
+    fn a_footprint_naming_a_unit_away_from_its_parts_sheet_is_placed_at_the_part() {
+        // U1's unit 1 (its home) on sheet A, unit 2 on sheet B; KiCad's
+        // footprint path names unit 2's symbol, under B (osm-l-bmc-som's
+        // U2, lpddr4-test-board's).
+        use crate::kicad::hier::tests::{LIB2, unit};
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB2}
+              (sheet (at 100 40) (size 20 10) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "a.kicad_sch" (at 0 0 0)))
+              (sheet (at 100 60) (size 20 10) (uuid "sb")
+                (property "Sheetname" "B" (at 0 0 0)) (property "Sheetfile" "b.kicad_sch" (at 0 0 0))))"#
+        );
+        let a = format!(
+            r#"(kicad_sch (version 20250114) (uuid "a") {LIB2} {u})"#,
+            u = unit("U1", "q1", 1, 50.0, 50.0, &[("/r/sa", "U1")])
+        );
+        let b = format!(
+            r#"(kicad_sch (version 20250114) (uuid "b") {LIB2} {u})"#,
+            u = unit("U1", "q2", 2, 80.0, 50.0, &[("/r/sb", "U1")])
+        );
+        let f = files(&[
+            ("demo.kicad_sch", root),
+            ("a.kicad_sch", a),
+            ("b.kicad_sch", b),
+        ]);
+        let fp = fp_on("U1", "(path \"/sb/q2\")", 10.0, 0.0, "F.Cu", "", 0.5);
+        let (b, _, _, _) = map_items(&f, &fp).unwrap();
+        let keys: Vec<&Vec<Key>> = b.placements.keys().collect();
+        assert_eq!(
+            keys,
+            [&vec![
+                Key::new("instance", "demo.kicad_sch:sa"),
+                Key::new("component", "a.kicad_sch:q1"),
+            ]],
+            "U1 lives on A, its home"
+        );
     }
 }
