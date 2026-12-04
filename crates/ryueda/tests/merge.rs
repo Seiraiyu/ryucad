@@ -1125,6 +1125,33 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
     for r in c["repairs"].as_array().unwrap() {
         assert_eq!(r["leaves"], json!([]), "each repair settles it: {r}");
     }
+    // A stale revision is refused: the board's guards a board item.
+    let info = ok(&board, &run, false, &["info"]);
+    let rev = info["boards"]["main"]
+        .as_str()
+        .expect("the board's revision")
+        .to_owned();
+    let (code, refused) = ryueda(
+        &board,
+        &run,
+        false,
+        &[
+            "merge",
+            "resolve",
+            c["id"].as_str().unwrap(),
+            "--repair",
+            "keep_ours",
+            "--expect",
+            "0000",
+        ],
+    );
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(refused["error"]["code"], "conflict");
+    assert_eq!(
+        refused["error"]["details"]["actual"],
+        rev.as_str(),
+        "guarded by the board's revision"
+    );
     // The breakout's open nets are on both sides: listed, not blocking.
     assert!(
         v["already_failing"]

@@ -158,10 +158,24 @@ pub fn concerns(path: &str, pointer: &str) -> Value {
     v
 }
 
-/// What `--expect` guards for a conflict ID: its block (`blocks/<b>/…`,
-/// `<b>#…`, `name:<b>/…`), else the project (`refdes:…`, `name:/…`,
-/// `faults:erc:…`, and every file outside `blocks/`).
+/// What `--expect` guards for a conflict ID: its board (`board:<b>…`,
+/// `faults:board:<b>…` and files under `boards/<b>/`, as `board:<b>`;
+/// plan 14.C), its block (`blocks/<b>/…`, `<b>#…`, `name:<b>/…`), else
+/// the project (`refdes:…`, `name:/…`, `faults:erc:…`, and every other
+/// file).
 pub fn scope(conflict: &str) -> String {
+    let board_of = |rest: &str| {
+        format!(
+            "board:{}",
+            rest.split(['/', '#']).next().unwrap_or_default()
+        )
+    };
+    if let Some(rest) = conflict
+        .strip_prefix("board:")
+        .or_else(|| conflict.strip_prefix("faults:board:"))
+    {
+        return board_of(rest);
+    }
     if let Some(rest) = conflict.strip_prefix("name:") {
         let block = rest.split('/').next().unwrap_or_default();
         return if block.is_empty() {
@@ -174,6 +188,9 @@ pub fn scope(conflict: &str) -> String {
         return "project".to_owned();
     }
     let conflict = conflict.strip_prefix("faults:").unwrap_or(conflict);
+    if let Some(rest) = conflict.strip_prefix("boards/") {
+        return board_of(rest);
+    }
     let path = conflict.split('#').next().unwrap_or_default();
     match path.strip_prefix("blocks/") {
         Some(rest) => rest.split('/').next().unwrap_or_default().to_owned(),
@@ -1123,6 +1140,16 @@ fn revision_of(p: &Project, scope: &str) -> Result<String> {
     if scope == "project" {
         return Ok(p.revision.clone());
     }
+    if let Some(b) = scope.strip_prefix("board:") {
+        let id = crate::id::Id::parse(b, "board")?;
+        return p
+            .boards
+            .get(&id)
+            .map(|x| x.revision.clone())
+            .ok_or_else(|| {
+                Error::new(Code::BoardNotFound, format!("no board {b}")).with("board", b)
+            });
+    }
     let id = crate::id::Id::parse(scope, "block")?;
     p.conn
         .blocks
@@ -1249,6 +1276,16 @@ pub(crate) mod tests {
         assert_eq!(scope("faults:blocks/b/nets/n.json#/class"), "b");
         assert_eq!(scope("faults:erc:0123456789abcdef"), "project");
         assert_eq!(scope("faults:rails/gnd.json#/name"), "project");
+        // Plan 14.C: a board's items and files are its board's.
+        for (id, want) in [
+            ("board:main/71fe55cf69247988", "board:main"),
+            ("board:main#unchecked", "board:main"),
+            ("faults:board:main/71fe55cf69247988", "board:main"),
+            ("boards/main/tracks/tspare.json#/net", "board:main"),
+            ("faults:boards/main/tracks/t.json#/net", "board:main"),
+        ] {
+            assert_eq!(scope(id), want, "{id}");
+        }
         for k in [
             "refdes_clash",
             "annotate_conflict",
