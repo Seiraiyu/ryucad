@@ -7,6 +7,7 @@
 //! edit: what it keeps stays where the source drew it.
 
 use super::model::{Drawing, Key};
+use ryusch::engine::SHEET_GAP;
 use ryusch::geom::GRID;
 use ryusch::input::Block;
 use ryusch::layout::{Layout, Placed, Sheet};
@@ -32,16 +33,14 @@ pub fn layout(
     keys: &BTreeMap<(Key, Option<u32>), String>,
 ) -> (Layout, Vec<String>, usize) {
     let mut l = Layout::default();
+    // Side by side as the engine puts a block's sheets
+    // (`ryusch::engine::SHEET_GAP` between each drawing area and the next).
+    let mut x = 0;
     for (i, (name, paper)) in d.sheets.iter().enumerate() {
-        let mut s = Sheet::new(
-            name.clone(),
-            [
-                i64::try_from(i).unwrap_or(0) * (block.sheet[0] + 20 * GRID),
-                0,
-            ],
-        );
+        let mut s = Sheet::new(name.clone(), [x, 0]);
         s.size = Some(paper.clone());
         s.pinned = true;
+        x += block.area_of(&s)[0] + SHEET_GAP;
         l.sheets.insert(format!("s{}", i + 1), s);
     }
     let mut snapped = 0;
