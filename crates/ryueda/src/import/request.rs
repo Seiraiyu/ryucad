@@ -200,12 +200,28 @@ pub fn design_with(
     };
     planned.writes.put(rec_path.clone(), &rec, record::KIND);
     let blobs: Vec<(String, Arc<[u8]>)> = planned.blobs.clone();
+    // What the written files hold that the project warns of (stage 0's
+    // `written_faults`): judged on the project as it will be.
+    let after_faults = |p: &crate::project::Project| -> Vec<crate::fault::Fault> {
+        p.faults()
+            .into_iter()
+            .filter(|f| {
+                f.error
+                    .details
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|x| written.contains_key(x))
+            })
+            .collect()
+    };
+    let faults;
     if ask.dry_run {
         let after = crate::write::proposed_with(session, &planned.writes, &blobs)?;
         let added = crate::write::added_errors(&session.project().faults(), &after.faults());
         if !added.is_empty() {
             return Err(crate::write::refused(&format!("import {name}"), &added));
         }
+        faults = after_faults(&after);
     } else {
         job.writing();
         crate::write::commit_with(
@@ -214,6 +230,7 @@ pub fn design_with(
             planned.writes.clone(),
             blobs,
         )?;
+        faults = after_faults(session.project());
     }
     let design = model
         .design
@@ -249,6 +266,7 @@ pub fn design_with(
             "models": {"added": planned.models.0, "reused": planned.models.1},
         },
         "notes": notes.notes_json(),
+        "faults": crate::fault::list(&faults),
     }))
 }
 
@@ -474,6 +492,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dry["written"], real["written"]);
+    }
+
+    #[test]
+    fn progress_steps_a_file_at_a_time_and_faults_are_the_written_files() {
+        let (_dir, mut s, src) = empty();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let job = Job::new("t", "agent", "import.design", Default::default())
+            .unthrottled()
+            .with_line(Box::new(move |p: &Value| {
+                got.lock().unwrap().push(p.clone())
+            }));
+        let a = design_with(
+            &mut s,
+            &Ask {
+                path: src,
+                ..Ask::default()
+            },
+            None,
+            &job,
+            |path, job| {
+                let stage = job.begin(Phase::Import, "files", 2);
+                stage.step(|| "a".into())?;
+                stage.step(|| "b".into())?;
+                reader_at(path, job)
+            },
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter()
+                .any(|p| p["phase"] == "import" && p["item"] == "b"),
+            "{seen:?}"
+        );
+        // Every fault answered names a file the import wrote.
+        for f in a["faults"].as_array().unwrap() {
+            let path = f["details"]["path"].as_str().unwrap();
+            assert!(
+                a["written"].as_array().unwrap().iter().any(|w| w == path),
+                "{f}"
+            );
+        }
     }
 
     #[test]

@@ -208,6 +208,32 @@ pub fn apply(pf: &ProjectFile, design: &mut model::Design, notes: &mut Vec<Note>
     }
 }
 
+/// How many schematic and board files lie under `dir`, `depth` folders
+/// down at most: the import's progress total.
+fn kicad_files(dir: &std::path::Path, depth: usize) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                if depth > 0 {
+                    kicad_files(&p, depth - 1)
+                } else {
+                    0
+                }
+            } else {
+                usize::from(
+                    p.extension()
+                        .is_some_and(|x| x == "kicad_sch" || x == "kicad_pcb"),
+                )
+            }
+        })
+        .sum()
+}
+
 /// A KiCad project's files: `<stem>.kicad_pro` beside the path given (a
 /// `.kicad_pro`, `.kicad_sch` or `.kicad_pcb`), its root schematic and
 /// every sheet it reaches, read into the import model. Every file read is
@@ -246,6 +272,14 @@ pub fn read_project(
     } else {
         None
     };
+    // Progress: a step per file read, of the KiCad files under the
+    // project's folder (what the hierarchy reaches is known only as it is
+    // read).
+    let stage = job.begin(
+        ryu_session::job::Phase::Import,
+        "files",
+        kicad_files(&dir, 3),
+    );
     let root = format!("{stem}.kicad_sch");
     let mut built_placed = None;
     if dir.join(&root).is_file() {
@@ -260,7 +294,7 @@ pub fn read_project(
             if files.sheets.contains_key(&rel) {
                 continue;
             }
-            job.check()?;
+            stage.step(|| rel.clone())?;
             let p = dir.join(&rel);
             let text = read_text(&p)?;
             let (s, notes) = sch::read(&text).map_err(|e| e.with("path", &rel))?;
@@ -314,7 +348,7 @@ pub fn read_project(
     // design of its own: its parts' symbols generated).
     let pcb_path = dir.join(format!("{stem}.kicad_pcb"));
     if pcb_path.is_file() {
-        job.check()?;
+        stage.step(|| format!("{stem}.kicad_pcb"))?;
         let source = format!("{stem}.kicad_pcb");
         let text = read_text(&pcb_path)?;
         let (pcb, notes) = super::pcb::read(&text).map_err(|e| e.with("path", &source))?;
