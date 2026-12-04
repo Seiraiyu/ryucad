@@ -702,9 +702,11 @@ import_conflict exit 1 "Import conflict"
   key str The item's key in the source.
   row num The source's row.
   field str The field that changed.
-  base any The value the last import wrote.
+  base any The value the last import wrote (ryueda: the file's BLAKE3 the record held).
   catalogue any The value in the catalogue.
-  source any The value in the source.
+  source any The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file).
+  ours any ryueda: the BLAKE3 of the project's file now; null when it was deleted.
+  taken bool ryueda: whether `--take source` took the source's version.
 
 import_missing exit 1 "Import missing"
   item str The item the source no longer has, or whose line it lost.

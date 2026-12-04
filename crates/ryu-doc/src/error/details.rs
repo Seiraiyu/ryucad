@@ -536,9 +536,11 @@ details! {
         key("key", Str, "The item's key in the source."),
         key("row", Num, "The source's row."),
         key("field", Str, "The field that changed."),
-        key("base", Any, "The value the last import wrote."),
+        key("base", Any, "The value the last import wrote (ryueda: the file's BLAKE3 the record held)."),
         key("catalogue", Any, "The value in the catalogue."),
-        key("source", Any, "The value in the source."),
+        key("source", Any, "The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file)."),
+        key("ours", Any, "ryueda: the BLAKE3 of the project's file now; null when it was deleted."),
+        key("taken", Bool, "ryueda: whether `--take source` took the source's version."),
     ],
     ImportMissing => [
         key("item", Str, "The item the source no longer has, or whose line it lost."),

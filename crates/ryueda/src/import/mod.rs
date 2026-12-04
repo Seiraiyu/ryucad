@@ -8,4 +8,5 @@ pub mod model;
 pub mod record;
 pub mod request;
 pub mod seed;
+pub mod update;
 pub mod write;

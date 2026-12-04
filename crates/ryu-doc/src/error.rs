@@ -1382,7 +1382,10 @@ pub enum Code {
     /// the source and in the catalogue since the last import, to different
     /// values. `details` has `item`, `key`, `row`, `field`, `base`,
     /// `catalogue` and `source`; the field is left alone until
-    /// `--prefer source|catalogue` or an edit settles it.
+    /// `--prefer source|catalogue` or an edit settles it. ryueda's design
+    /// import update gives it for a project file changed on both sides
+    /// (`path`, `base`, `ours`, `source`, `taken`), the project's kept
+    /// unless `--take source`.
     ImportConflict,
     /// ryuplm import finding (a warning): an item or a BOM line an import
     /// made before is no longer in its source. Nothing is deleted.
