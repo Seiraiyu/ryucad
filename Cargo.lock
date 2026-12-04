@@ -4940,6 +4940,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-mcad"
+version = "0.0.0"
+dependencies = [
+ "ryu-doc",
+ "ryu-math",
+ "ryu-mcad",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ryu-part21"
 version = "0.0.0"
 dependencies = [

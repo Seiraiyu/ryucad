@@ -1,0 +1,20 @@
+[package]
+name = "ryu-mcad"
+description = "What ryueda and ryucad exchange about a board's mechanics: the PCBA document and the one meaning of a footprint's model transform (design 1037)"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+ryu-doc = { path = "../ryu-doc" }
+ryu-math = { path = "../ryu-math" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[features]
+# Documents for tests, here and in ryueda's, ryucad's and the fuzz target.
+testing = []
+
+[dev-dependencies]
+ryu-mcad = { path = ".", features = ["testing"] }
