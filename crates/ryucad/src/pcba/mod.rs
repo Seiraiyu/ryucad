@@ -3,8 +3,9 @@
 //! assembly.
 
 pub mod blank;
-pub mod plan;
 #[cfg(test)]
 mod kicad_poses;
+pub mod plan;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod update;

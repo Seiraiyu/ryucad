@@ -1573,6 +1573,10 @@ pub fn reimport(session: &mut crate::session::Session, ask: Ask) -> Result<Value
         }
     };
     let bytes = std::fs::read(&source).map_err(|e| Error::io(&source, &e))?;
+    // A PCBA document follows its own by occurrence (ryueda 9.B).
+    if crate::doc::import::import_kind(&target) == Some(crate::doc::import::ImportKind::Pcba) {
+        return crate::pcba::update::update(session, &ask, &source, target, bytes);
+    }
     let file = ImportFile::new(bytes);
     let opened = opened(&file).map_err(|e| unreadable(&ask.path, &e))?;
     let search = search_dirs(&root, &ask.search);

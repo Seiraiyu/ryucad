@@ -13,11 +13,11 @@ use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
 use crate::rebuild::{Built, Run, finish, op_key};
 use core::f64::consts::TAU;
+use ryu_mcad as mcad;
 use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Rigid, Vector2, Vector3};
 use ryukei::math;
 use ryukei::name::OpKey;
 use ryukei::sweep::{self, Loop, LoopKey, Profile, Segment, SegmentKey};
-use ryu_mcad as mcad;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -91,7 +91,10 @@ fn centre(a: mcad::Nm2, m: mcad::Nm2, b: mcad::Nm2) -> Option<(Point2, bool)> {
     let (m2, b2) = (mx * mx + my * my, bx * bx + by * by);
     let ux = (by * m2 - my * b2) as f64 / d as f64;
     let uy = (mx * b2 - bx * m2) as f64 / d as f64;
-    Some((Point2::new((ax as f64 + ux) * NM, (ay as f64 + uy) * NM), d > 0))
+    Some((
+        Point2::new((ax as f64 + ux) * NM, (ay as f64 + uy) * NM),
+        d > 0,
+    ))
 }
 
 /// A segment from `a` to `b` along a line, or an arc through `mid`.
@@ -111,7 +114,11 @@ fn segment(a: mcad::Nm2, e: &mcad::Edge, key: SegmentKey) -> std::result::Result
             let (c, ccw) = centre(a, *mid, *to).ok_or("an arc through three points in a line")?;
             // Counterclockwise from its first end to its last; a clockwise
             // arc is that walked backwards.
-            let (from, till) = if ccw { (pt(a), pt(*to)) } else { (pt(*to), pt(a)) };
+            let (from, till) = if ccw {
+                (pt(a), pt(*to))
+            } else {
+                (pt(*to), pt(a))
+            };
             let x = Vector2::new(from.x - c.x, from.y - c.y);
             let r = math::hypot(x.x, x.y);
             let frame = Frame2::new(c, x, true).map_err(|e| format!("{e:?}"))?;
@@ -185,8 +192,8 @@ fn hole_loop(h: &mcad::Hole, k: &dyn Fn(&str) -> u128) -> std::result::Result<Lo
                 })
             };
             let end = |q: Point2, from: Point2, i: usize| -> std::result::Result<Segment, String> {
-                let frame = Frame2::new(q, Vector2::new(from.x - q.x, from.y - q.y), true)
-                    .map_err(err)?;
+                let frame =
+                    Frame2::new(q, Vector2::new(from.x - q.x, from.y - q.y), true).map_err(err)?;
                 Ok(Segment {
                     key: SegmentKey(k(&format!("{name}/{i}"))),
                     curve: Curve2::Circle2(Circle2::new(frame, r).map_err(err)?),
@@ -264,11 +271,17 @@ mod tests {
     use super::*;
 
     fn ids() -> (Id, Id) {
-        (Id::parse("two-board", "part").unwrap(), Id::parse("blank", "feature").unwrap())
+        (
+            Id::parse("two-board", "part").unwrap(),
+            Id::parse("blank", "feature").unwrap(),
+        )
     }
 
     fn volume(b: &Built) -> f64 {
-        ryukei::measure::mass(&b.body, 1.0, &Default::default()).unwrap().volume.value()
+        ryukei::measure::mass(&b.body, 1.0, &Default::default())
+            .unwrap()
+            .volume
+            .value()
     }
 
     #[test]
@@ -277,7 +290,11 @@ mod tests {
         let doc = mcad::testing::two_parts();
         let b = built(&p, &f, &doc).unwrap();
         let want = 0.020 * 0.010 * 0.0016 - std::f64::consts::PI * 0.00015 * 0.00015 * 0.0016;
-        assert!((volume(&b) - want).abs() < 1e-12 * want.max(1.0), "{} against {want}", volume(&b));
+        assert!(
+            (volume(&b) - want).abs() < 1e-12 * want.max(1.0),
+            "{} against {want}",
+            volume(&b)
+        );
     }
 
     #[test]
@@ -309,7 +326,10 @@ mod tests {
         moved.board.holes[0].at = [11_000_000, 5_000_000];
         let (a, b) = (built(&p, &f, &doc).unwrap(), built(&p, &f, &moved).unwrap());
         let names = |x: &Built| -> std::collections::BTreeSet<String> {
-            x.body.faces().map(|fc| format!("{:?}", x.body.face(fc).unwrap().name)).collect()
+            x.body
+                .faces()
+                .map(|fc| format!("{:?}", x.body.face(fc).unwrap().name))
+                .collect()
         };
         assert_eq!(names(&a), names(&b));
     }
@@ -318,8 +338,12 @@ mod tests {
     fn a_crossing_outline_is_the_features_error() {
         let (p, f) = ids();
         let mut doc = mcad::testing::two_parts();
-        doc.board.outline.edges[1] = mcad::Edge::Line { to: [0, 10_000_000] };
-        doc.board.outline.edges[2] = mcad::Edge::Line { to: [20_000_000, 10_000_000] };
+        doc.board.outline.edges[1] = mcad::Edge::Line {
+            to: [0, 10_000_000],
+        };
+        doc.board.outline.edges[2] = mcad::Edge::Line {
+            to: [20_000_000, 10_000_000],
+        };
         assert_eq!(built(&p, &f, &doc).unwrap_err().code, Code::ProfileInvalid);
     }
 }

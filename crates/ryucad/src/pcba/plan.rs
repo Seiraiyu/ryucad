@@ -25,16 +25,157 @@ use std::path::Path;
 pub fn is_pcba(bytes: &[u8]) -> bool {
     serde_json::from_slice::<Value>(bytes)
         .ok()
-        .and_then(|v| v.get("kind").and_then(Value::as_str).map(|k| k == mcad::KIND))
+        .and_then(|v| {
+            v.get("kind")
+                .and_then(Value::as_str)
+                .map(|k| k == mcad::KIND)
+        })
         .unwrap_or(false)
 }
 
 /// One distinct STEP model: its bytes as stored, and the part it makes.
 pub(crate) struct ModelPart {
-    stored: String,
-    file: ImportFile,
-    part: Id,
-    reused: bool,
+    pub(crate) stored: String,
+    pub(crate) file: ImportFile,
+    pub(crate) part: Id,
+    /// Its file is already stored.
+    pub(crate) reused: bool,
+    /// Its part is new (an update reuses the part a model already has).
+    pub(crate) made: bool,
+}
+
+/// Every distinct STEP model the document names, read from beside it in
+/// `dir` and checked against its BLAKE3, with the part it makes: the
+/// part `existing` gives its BLAKE3, or a new one. A `Ryucad` model's
+/// part must be the project's.
+pub(crate) fn models_of(
+    project: &crate::doc::project::Project,
+    root: &Path,
+    doc: &mcad::Pcba,
+    dir: &Path,
+    path: &str,
+    existing: &BTreeMap<String, Id>,
+) -> Result<BTreeMap<String, ModelPart>> {
+    let mut models: BTreeMap<String, ModelPart> = BTreeMap::new();
+    let taken_import = |s: &str| {
+        project.imports.contains_key(&format!("{IMPORTS}/{s}.step"))
+            || root.join(format!("{IMPORTS}/{s}.step")).exists()
+    };
+    let taken_part = |s: &str| Id::parse(s, "part").is_ok_and(|id| project.parts.contains_key(&id));
+    let mut fresh_ids: Vec<String> = Vec::new();
+    for (occ, part) in &doc.parts {
+        for m in &part.models {
+            match &m.model {
+                mcad::ModelRef::Step { file: f, blake3 } => {
+                    if models.contains_key(blake3) {
+                        continue;
+                    }
+                    let Ok(b) = std::fs::read(dir.join(f)) else {
+                        return Err(Error::new(
+                            Code::PcbaModelMissing,
+                            format!("{occ}'s model {f} isn't beside {path}"),
+                        )
+                        .with("occurrence", occ)
+                        .with("file", f));
+                    };
+                    let mf = ImportFile::new(b);
+                    if &mf.blake3 != blake3 {
+                        return Err(Error::new(
+                            Code::PcbaModelChanged,
+                            format!("{f} isn't the model {path} names"),
+                        )
+                        .with("occurrence", occ)
+                        .with("file", f)
+                        .with("expected", blake3)
+                        .with("found", &mf.blake3));
+                    }
+                    let name = part.footprint.rsplit('/').next().unwrap_or("model");
+                    let base =
+                        id_from(name).unwrap_or_else(|| Id::parse("model", "part").expect("an ID"));
+                    let (stored, reused) =
+                        match project.imports.iter().find(|(_, x)| x.blake3 == mf.blake3) {
+                            Some((p, _)) => (p.clone(), true),
+                            None => {
+                                let id = free(&base, |s| {
+                                    taken_import(s) || fresh_ids.iter().any(|x| x == s)
+                                });
+                                fresh_ids.push(id.to_string());
+                                (format!("{IMPORTS}/{id}.step"), false)
+                            }
+                        };
+                    let (pid, made) = match existing.get(blake3) {
+                        Some(p) => (p.clone(), false),
+                        None => (
+                            free(&base, |s| {
+                                taken_part(s) || models.values().any(|m| m.part.as_str() == s)
+                            }),
+                            true,
+                        ),
+                    };
+                    models.insert(
+                        blake3.clone(),
+                        ModelPart {
+                            stored,
+                            file: mf,
+                            part: pid,
+                            reused,
+                            made,
+                        },
+                    );
+                }
+                mcad::ModelRef::Ryucad {
+                    part: p,
+                    project: pr,
+                    ..
+                } => {
+                    let known =
+                        Id::parse(p, "part").is_ok_and(|id| project.parts.contains_key(&id));
+                    if !known {
+                        return Err(Error::new(
+                            Code::PcbaPartNotFound,
+                            format!("{occ}'s model is part {p}, which this project hasn't"),
+                        )
+                        .with("occurrence", occ)
+                        .with("project", pr)
+                        .with("part", p));
+                    }
+                }
+            }
+        }
+    }
+    Ok(models)
+}
+
+/// The new model parts' plans: each file's bodies flattened, solid.
+pub(crate) fn plan_models(models: &BTreeMap<String, ModelPart>, pdm: bool) -> Result<Vec<Planned>> {
+    let mut planned = Vec::new();
+    for m in models.values().filter(|m| m.made) {
+        let opened =
+            crate::import::opened(&m.file).map_err(|e| crate::import::unreadable(&m.stored, &e))?;
+        let fref = FileRef {
+            path: m.stored.clone(),
+            blake3: m.file.blake3.clone(),
+        };
+        let stem = Path::new(&m.stored)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let none = |_: &str| false;
+        planned.push(
+            plan::Flat {
+                opened: &opened,
+                file: &fref,
+                stem: &stem,
+                part: Some(m.part.clone()),
+                taken: &none,
+                pdm,
+                mode: None,
+                cross: None,
+            }
+            .plan()?,
+        );
+    }
+    Ok(planned)
 }
 
 /// A model's rigid pose as an instance's.
@@ -71,79 +212,8 @@ pub fn import(
     crate::config::check_project_revision(&root, ask.expected.as_deref())?;
     let project = session.project();
     let dir = source.parent().unwrap_or(Path::new("."));
-    // Every model file beside the document, as it names it.
-    let mut models: BTreeMap<String, ModelPart> = BTreeMap::new();
-    let taken_import = |s: &str| {
-        project.imports.contains_key(&format!("{IMPORTS}/{s}.step"))
-            || root.join(format!("{IMPORTS}/{s}.step")).exists()
-    };
+    let models = models_of(project, &root, &doc, dir, &ask.path, &BTreeMap::new())?;
     let taken_part = |s: &str| Id::parse(s, "part").is_ok_and(|id| project.parts.contains_key(&id));
-    let mut fresh_ids: Vec<String> = Vec::new();
-    for (occ, part) in &doc.parts {
-        for m in &part.models {
-            match &m.model {
-                mcad::ModelRef::Step { file: f, blake3 } => {
-                    if models.contains_key(blake3) {
-                        continue;
-                    }
-                    let path = dir.join(f);
-                    let Ok(b) = std::fs::read(&path) else {
-                        return Err(Error::new(
-                            Code::PcbaModelMissing,
-                            format!("{occ}'s model {f} isn't beside {}", ask.path),
-                        )
-                        .with("occurrence", occ)
-                        .with("file", f));
-                    };
-                    let mf = ImportFile::new(b);
-                    if &mf.blake3 != blake3 {
-                        return Err(Error::new(
-                            Code::PcbaModelChanged,
-                            format!("{f} isn't the model {} names", ask.path),
-                        )
-                        .with("occurrence", occ)
-                        .with("file", f)
-                        .with("expected", blake3)
-                        .with("found", &mf.blake3));
-                    }
-                    let name = part.footprint.rsplit('/').next().unwrap_or("model");
-                    let base = id_from(name).unwrap_or_else(|| Id::parse("model", "part").expect("an ID"));
-                    let (stored, reused) = match project.imports.iter().find(|(_, x)| x.blake3 == mf.blake3) {
-                        Some((p, _)) => (p.clone(), true),
-                        None => {
-                            let id = free(&base, |s| taken_import(s) || fresh_ids.iter().any(|x| x == s));
-                            fresh_ids.push(id.to_string());
-                            (format!("{IMPORTS}/{id}.step"), false)
-                        }
-                    };
-                    let pid = free(&base, |s| {
-                        taken_part(s) || models.values().any(|m| m.part.as_str() == s)
-                    });
-                    models.insert(
-                        blake3.clone(),
-                        ModelPart {
-                            stored,
-                            file: mf,
-                            part: pid,
-                            reused,
-                        },
-                    );
-                }
-                mcad::ModelRef::Ryucad { part: p, project: pr, .. } => {
-                    let known = Id::parse(p, "part").is_ok_and(|id| project.parts.contains_key(&id));
-                    if !known {
-                        return Err(Error::new(
-                            Code::PcbaPartNotFound,
-                            format!("{occ}'s model is part {p}, which this project hasn't"),
-                        )
-                        .with("occurrence", occ)
-                        .with("project", pr)
-                        .with("part", p));
-                    }
-                }
-            }
-        }
-    }
     // The document's own stored name.
     let stem = source
         .file_name()
@@ -151,11 +221,17 @@ pub fn import(
         .and_then(|n| n.strip_suffix(".pcba.json"))
         .and_then(id_from)
         .unwrap_or_else(|| Id::parse("board", "file").expect("an ID"));
-    let (stored, reused) = match project.imports.iter().find(|(_, f)| f.blake3 == file.blake3) {
+    let (stored, reused) = match project
+        .imports
+        .iter()
+        .find(|(_, f)| f.blake3 == file.blake3)
+    {
         Some((p, _)) => (p.clone(), true),
         None => {
             let id = free(&stem, |s| {
-                project.imports.contains_key(&format!("{IMPORTS}/{s}.pcba.json"))
+                project
+                    .imports
+                    .contains_key(&format!("{IMPORTS}/{s}.pcba.json"))
                     || root.join(format!("{IMPORTS}/{s}.pcba.json")).exists()
             });
             (format!("{IMPORTS}/{id}.pcba.json"), false)
@@ -163,46 +239,22 @@ pub fn import(
     };
     let asm = match &ask.part {
         Some(p) => crate::part::part_id(p)?,
-        None => free(&stem, |s| taken_part(s) || models.values().any(|m| m.part.as_str() == s)),
+        None => free(&stem, |s| {
+            taken_part(s) || models.values().any(|m| m.part.as_str() == s)
+        }),
     };
     if project.parts.contains_key(&asm) {
-        return Err(Error::new(Code::DuplicateId, format!("part {asm} already exists")).with("part", &asm));
-    }
-    let board = free(&Id::parse(&format!("{asm}-board"), "part").unwrap_or(asm.clone()), |s| {
-        taken_part(s) || models.values().any(|m| m.part.as_str() == s)
-    });
-    let pdm = root.join(PDM_CONFIG).is_file();
-    // The model parts: each file's bodies flattened, solid.
-    let mut planned: Vec<Planned> = Vec::new();
-    let mut opened_all = Vec::new();
-    for m in models.values() {
-        let opened = crate::import::opened(&m.file).map_err(|e| crate::import::unreadable(&m.stored, &e))?;
-        opened_all.push(opened);
-    }
-    for (m, opened) in models.values().zip(&opened_all) {
-        let fref = FileRef {
-            path: m.stored.clone(),
-            blake3: m.file.blake3.clone(),
-        };
-        let stem = Path::new(&m.stored)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let none = |_: &str| false;
-        planned.push(
-            plan::Flat {
-                opened,
-                file: &fref,
-                stem: &stem,
-                part: Some(m.part.clone()),
-                taken: &none,
-                pdm,
-                mode: None,
-                cross: None,
-            }
-            .plan()?,
+        return Err(
+            Error::new(Code::DuplicateId, format!("part {asm} already exists")).with("part", &asm),
         );
     }
+    let board = free(
+        &Id::parse(&format!("{asm}-board"), "part").unwrap_or(asm.clone()),
+        |s| taken_part(s) || models.values().any(|m| m.part.as_str() == s),
+    );
+    let pdm = root.join(PDM_CONFIG).is_file();
+    // The model parts: each file's bodies flattened, solid.
+    let mut planned = plan_models(&models, pdm)?;
     // The board.
     let blank = Id::parse("blank", "feature").expect("an ID");
     planned.push(Planned {
@@ -252,7 +304,7 @@ pub fn import(
     if ask.dry_run {
         let mut s = session.proposed(&writes)?;
         let parts = crate::import::report_parts(&mut s, None, &planned)?;
-        let heights = heights(&mut s, &doc, &planned)?;
+        let heights = heights(&mut s, &doc, &models)?;
         return Ok(answer(head, parts, heights, warnings, true));
     }
     session.job().check()?;
@@ -261,7 +313,7 @@ pub fn import(
     crate::drivers::write_attributes(&root)?;
     session.reload()?;
     let parts = crate::import::report_parts(session, None, &planned)?;
-    let heights = heights(session, &doc, &planned)?;
+    let heights = heights(session, &doc, &models)?;
     Ok(answer(head, parts, heights, warnings, false))
 }
 
@@ -306,7 +358,9 @@ pub(crate) fn instances(
                     None => continue,
                 },
                 mcad::ModelRef::Ryucad { part, rev, .. } => {
-                    let Ok(id) = Id::parse(part, "part") else { continue };
+                    let Ok(id) = Id::parse(part, "part") else {
+                        continue;
+                    };
                     let rev = rev
                         .strip_prefix("label:")
                         .map(|l| Rev::Label(l.to_owned()))
@@ -338,17 +392,87 @@ pub(crate) fn instances(
     (features, dnp, warnings)
 }
 
-/// Each model part's height above and below the board, by its bodies'
-/// extent along the board's normal once placed (Task 18 fills it).
-fn heights(
-    _s: &mut crate::session::Session,
-    _doc: &mcad::Pcba,
-    _plan: &[Planned],
+/// Each model part's height above the board's top face and below its
+/// bottom face, nanometres rounded outwards, over every fitted placement
+/// of it: its shown bodies' extent along the board's normal, placed by
+/// `model_pose` in the board's own frame. A placement whose extent
+/// can't be bounded marks the part `uncertain`.
+pub(crate) fn heights(
+    s: &mut crate::session::Session,
+    doc: &mcad::Pcba,
+    models: &BTreeMap<String, ModelPart>,
 ) -> Result<Value> {
-    Ok(json!({}))
+    use ryukei::geom::UnitVector3;
+    use ryukei::measure::{Entity, ExtentOptions, extent};
+    let mut out = serde_json::Map::new();
+    for mp in models.values() {
+        let p = s.project().part(&mp.part)?.clone();
+        let solids = crate::solid::Solids::of(&p);
+        let built = s.rebuilt(&mp.part)?;
+        let bodies: Vec<_> = built
+            .shown(&solids)
+            .into_iter()
+            .filter_map(|x| x.state.map(|(_, b)| std::sync::Arc::clone(b)))
+            .collect();
+        let (mut above, mut below, mut uncertain, mut placed) = (0i64, 0i64, false, false);
+        for part in doc.parts.values().filter(|p| !p.dnp) {
+            for m in &part.models {
+                if !matches!(&m.model, mcad::ModelRef::Step { blake3, .. } if *blake3 == mp.file.blake3)
+                {
+                    continue;
+                }
+                let Some(at) = mcad::model_pose(part, m, doc.board.thickness_nm) else {
+                    continue;
+                };
+                let rigid = crate::assembly::pose_rigid(&pose(&at))?;
+                placed = true;
+                for b in &bodies {
+                    match extent(
+                        (&b.body, Entity::Body, &rigid),
+                        UnitVector3::Z,
+                        &ExtentOptions::default(),
+                    ) {
+                        Ok(e) => {
+                            let hi = (e.max.value() + e.max.bound()) * 1e9;
+                            let lo = (e.min.value() - e.min.bound()) * 1e9;
+                            above = above.max(up(hi));
+                            below = below.max(up(-lo - doc.board.thickness_nm as f64));
+                        }
+                        Err(_) => uncertain = true,
+                    }
+                }
+            }
+        }
+        if !placed {
+            continue;
+        }
+        let mut h = json!({"above_nm": above.max(0), "below_nm": below.max(0)});
+        if uncertain {
+            h["uncertain"] = json!(true);
+        }
+        out.insert(mp.part.to_string(), h);
+    }
+    Ok(Value::Object(out))
 }
 
-fn answer(head: Value, parts: Vec<Value>, heights: Value, warnings: Vec<Value>, dry_run: bool) -> Value {
+/// `v` nanometres rounded up, but a whole number blurred by the metres'
+/// rounding (3 mm is 3000000.0000000005 nm) is that number.
+fn up(v: f64) -> i64 {
+    let r = v.round();
+    if (v - r).abs() < 1e-3 {
+        r as i64
+    } else {
+        v.ceil() as i64
+    }
+}
+
+pub(crate) fn answer(
+    head: Value,
+    parts: Vec<Value>,
+    heights: Value,
+    warnings: Vec<Value>,
+    dry_run: bool,
+) -> Value {
     let mut v = json!({"pcba": head, "parts": parts, "heights": heights, "dry_run": dry_run});
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);

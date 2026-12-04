@@ -46,7 +46,11 @@ pub(crate) fn laid_out(d: &mcad::Pcba, model: &[u8]) -> (tempfile::TempDir, Path
     (dir, path)
 }
 
-fn import(s: &mut crate::session::Session, path: &Path, extra: Value) -> crate::error::Result<Value> {
+fn import(
+    s: &mut crate::session::Session,
+    path: &Path,
+    extra: Value,
+) -> crate::error::Result<Value> {
     let mut p = json!({"path": path.to_string_lossy(), "solid": true});
     for (k, v) in extra.as_object().unwrap() {
         p[k] = v.clone();
@@ -65,9 +69,15 @@ fn a_pcba_is_an_assembly_of_its_board_and_its_parts() {
     assert!(dir.path().join("imports/two.pcba.json").is_file());
     let models = a["pcba"]["models"].as_array().unwrap();
     assert_eq!(models.len(), 1);
-    assert!(dir.path().join(models[0]["file"].as_str().unwrap()).is_file());
+    assert!(
+        dir.path()
+            .join(models[0]["file"].as_str().unwrap())
+            .is_file()
+    );
     let p = s.project();
-    let asm = p.part(&crate::doc::id::Id::parse("two", "part").unwrap()).unwrap();
+    let asm = p
+        .part(&crate::doc::id::Id::parse("two", "part").unwrap())
+        .unwrap();
     let instances: Vec<_> = asm
         .features
         .values()
@@ -79,9 +89,10 @@ fn a_pcba_is_an_assembly_of_its_board_and_its_parts() {
     let u1 = instances.iter().find(|i| i.pcba.is_some()).unwrap();
     assert_eq!(u1.pcba.as_ref().unwrap().occurrence, "s1/u1");
     assert!(u1.fixed);
-    // At (5, 5) mm, turned a quarter, raised 0.1 mm.
+    // At (5, 5) mm, turned a quarter (KiCad's 90 about z is clockwise),
+    // raised 0.1 mm.
     assert_eq!(u1.pose.origin_m, [0.005, 0.005, 0.0001]);
-    assert_eq!(u1.pose.x, [0.0, 1.0, 0.0]);
+    assert_eq!(u1.pose.x, [0.0, -1.0, 0.0]);
     // Every feature built.
     for part in a["parts"].as_array().unwrap() {
         for f in part["features"].as_array().unwrap() {
@@ -100,7 +111,10 @@ fn a_dry_run_writes_nothing_and_answers_the_same() {
     assert!(!dir.path().join("imports").exists());
     let real = import(&mut s, &path, json!({})).unwrap();
     assert_eq!(dry["pcba"]["assembly"], real["pcba"]["assembly"]);
-    assert_eq!(dry["parts"].as_array().unwrap().len(), real["parts"].as_array().unwrap().len());
+    assert_eq!(
+        dry["parts"].as_array().unwrap().len(),
+        real["parts"].as_array().unwrap().len()
+    );
 }
 
 #[test]
@@ -111,4 +125,362 @@ fn a_dnp_part_gets_no_instance_and_is_named() {
     let (_dir, mut s) = fresh();
     let a = import(&mut s, &path, json!({})).unwrap();
     assert_eq!(a["pcba"]["dnp"], json!(["s1/u1"]));
+}
+
+mod heights {
+    use super::*;
+
+    /// The box's model part's heights when U1 sits on `side`, unturned.
+    fn of(side: mcad::Side) -> Value {
+        let (mut d, model) = two_parts();
+        let u1 = d.parts.get_mut("s1/u1").unwrap();
+        u1.side = side;
+        u1.rotation_mdeg = 0;
+        u1.models[0].offset_nm = [0; 3];
+        u1.models[0].rotation_mdeg = [0; 3];
+        let (_out, path) = laid_out(&d, &model);
+        let (_dir, mut s) = fresh();
+        let a = import(&mut s, &path, json!({})).unwrap();
+        let part = a["pcba"]["models"][0]["part"].as_str().unwrap().to_owned();
+        a["heights"][part.as_str()].clone()
+    }
+
+    #[test]
+    fn a_top_part_stands_its_height_above_the_board() {
+        assert_eq!(
+            of(mcad::Side::Top),
+            json!({"above_nm": 3_000_000, "below_nm": 0})
+        );
+    }
+
+    #[test]
+    fn a_bottom_part_hangs_its_height_below_the_board() {
+        assert_eq!(
+            of(mcad::Side::Bottom),
+            json!({"above_nm": 0, "below_nm": 3_000_000})
+        );
+    }
+}
+
+mod refusals {
+    use super::*;
+    use crate::error::Code;
+
+    /// `import` of `text` as `two.pcba.json`, laid out with the box model:
+    /// its error, after checking nothing was written.
+    fn refused(
+        d: &mcad::Pcba,
+        text: Option<String>,
+        change: impl FnOnce(&Path),
+    ) -> crate::error::Error {
+        let (_, model) = two_parts();
+        let (out, path) = laid_out(d, &model);
+        if let Some(t) = text {
+            std::fs::write(&path, t).unwrap();
+        }
+        change(out.path());
+        let (dir, mut s) = fresh();
+        let e = import(&mut s, &path, json!({})).unwrap_err();
+        assert!(!dir.path().join("imports").exists(), "{e:?}");
+        e
+    }
+
+    #[test]
+    fn a_broken_document_is_unreadable_where_it_breaks() {
+        let (d, _) = two_parts();
+        let text = r#"{"kind": "ryu.pcba", "format": 1, "board": 5}"#.to_owned();
+        let e = refused(&d, Some(text), |_| {});
+        assert_eq!(e.code, Code::PcbaUnreadable, "{e:?}");
+        assert!(e.details["pointer"].is_string(), "{e:?}");
+    }
+
+    #[test]
+    fn a_newer_format_is_refused() {
+        let (d, _) = two_parts();
+        let text = mcad::to_text(&d).replacen("\"format\": 1", "\"format\": 2", 1);
+        let e = refused(&d, Some(text), |_| {});
+        assert_eq!(e.code, Code::PcbaFormatTooNew, "{e:?}");
+    }
+
+    #[test]
+    fn a_missing_model_is_named_by_occurrence_and_file() {
+        let (d, _) = two_parts();
+        let e = refused(&d, None, |out| {
+            std::fs::remove_dir_all(out.join("models")).unwrap();
+        });
+        assert_eq!(e.code, Code::PcbaModelMissing, "{e:?}");
+        assert_eq!(e.details["occurrence"], "s1/u1");
+        assert!(e.details["file"].as_str().unwrap().starts_with("models/"));
+    }
+
+    #[test]
+    fn a_changed_model_says_what_was_expected_and_found() {
+        let (d, _) = two_parts();
+        let e = refused(&d, None, |out| {
+            for f in std::fs::read_dir(out.join("models")).unwrap() {
+                std::fs::write(f.unwrap().path(), b"other").unwrap();
+            }
+        });
+        assert_eq!(e.code, Code::PcbaModelChanged, "{e:?}");
+        assert_eq!(
+            e.details["found"],
+            blake3::hash(b"other").to_hex().to_string()
+        );
+        assert!(e.details["expected"].is_string());
+    }
+
+    #[test]
+    fn a_ryucad_model_of_an_unknown_part_is_refused() {
+        let (mut d, _) = two_parts();
+        d.parts.get_mut("s1/u1").unwrap().models[0].model = mcad::ModelRef::Ryucad {
+            project: "../mech".into(),
+            part: "nope".into(),
+            rev: "working".into(),
+        };
+        let e = refused(&d, None, |_| {});
+        assert_eq!(e.code, Code::PcbaPartNotFound, "{e:?}");
+        assert_eq!(e.details["part"], "nope");
+    }
+
+    #[test]
+    fn a_scaled_model_warns_and_is_left_out() {
+        let (mut d, model) = two_parts();
+        d.parts.get_mut("s1/u1").unwrap().models[0].scale_ppm = [2_000_000, 1_000_000, 1_000_000];
+        let (_out, path) = laid_out(&d, &model);
+        let (_dir, mut s) = fresh();
+        let a = import(&mut s, &path, json!({})).unwrap();
+        assert_eq!(
+            a["warnings"],
+            json!([{"code": "pcba_model_scaled", "occurrence": "s1/u1", "footprint": "lib/self/footprint/soic8"}])
+        );
+        let asm = s
+            .project()
+            .part(&crate::doc::id::Id::parse("two", "part").unwrap())
+            .unwrap()
+            .clone();
+        let n = asm
+            .features
+            .values()
+            .flatten()
+            .filter_map(|f| f.instance())
+            .count();
+        assert_eq!(n, 1, "the board alone");
+    }
+
+    #[test]
+    fn a_model_that_cant_be_healed_fails_its_part_alone() {
+        // OCCT's sheet offset from a spline: ryustep refuses it.
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../ryustep/tests/data/occt/offset_sheet.stp"),
+        )
+        .unwrap();
+        let b3 = blake3::hash(&bytes).to_hex().to_string();
+        let mut d = mcad::testing::two_parts();
+        d.parts.get_mut("s1/u1").unwrap().models[0].model = mcad::ModelRef::Step {
+            file: format!("models/{b3}.step"),
+            blake3: b3,
+        };
+        let (_out, path) = laid_out(&d, &bytes);
+        let (_dir, mut s) = fresh();
+        let a = import(&mut s, &path, json!({})).unwrap();
+        let model = a["pcba"]["models"][0]["part"].as_str().unwrap();
+        for part in a["parts"].as_array().unwrap() {
+            for f in part["features"].as_array().unwrap() {
+                if part["part"] == model {
+                    assert_eq!(f["error"]["code"], "import_failed", "{f}");
+                } else {
+                    assert_ne!(f["ok"], false, "{f}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn doctor_finds_a_pcba_imports_files_used() {
+    let (d, model) = two_parts();
+    let (_out, path) = laid_out(&d, &model);
+    let (dir, mut s) = fresh();
+    import(&mut s, &path, json!({})).unwrap();
+    let issues: Vec<_> = crate::doctor::diagnose(dir.path())
+        .into_iter()
+        .filter(|i| i.code.starts_with("import_") || i.code.starts_with("unknown"))
+        .collect();
+    assert!(issues.is_empty(), "{issues:?}");
+    // The document replaced by hand is its board blank's changed file.
+    std::fs::write(dir.path().join("imports/two.pcba.json"), b"{}").unwrap();
+    let codes: Vec<_> = crate::doctor::diagnose(dir.path())
+        .into_iter()
+        .map(|i| i.code)
+        .collect();
+    assert!(codes.contains(&"import_file_changed"), "{codes:?}");
+}
+
+mod update {
+    use super::*;
+    use crate::doc::files::Feature;
+    use crate::doc::id::Id;
+
+    /// `two_parts()` with R1 given U1's model too.
+    fn both_placed() -> (mcad::Pcba, Vec<u8>) {
+        let (mut d, model) = two_parts();
+        let m = d.parts["s1/u1"].models[0].clone();
+        d.parts.get_mut("r1").unwrap().models = vec![m];
+        (d, model)
+    }
+
+    /// Assembly `two`'s instances: ID, the part placed, and the pose's
+    /// origin.
+    fn placed(s: &mut crate::session::Session) -> BTreeMap<String, (String, [f64; 3])> {
+        let asm = s
+            .project()
+            .part(&Id::parse("two", "part").unwrap())
+            .unwrap()
+            .clone();
+        asm.order()
+            .iter()
+            .filter_map(|fid| match asm.features.get(fid) {
+                Some(Ok(Feature::Instance(i))) => {
+                    Some((fid.to_string(), (i.part.to_string(), i.pose.origin_m)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn update(s: &mut crate::session::Session, d: &mcad::Pcba, model: &[u8]) -> Value {
+        let (_out, path) = laid_out(d, model);
+        import(s, &path, json!({"update": "imports/two.pcba.json"})).unwrap()
+    }
+
+    use std::collections::BTreeMap;
+
+    fn mated(s: &mut crate::session::Session, instance: &str) {
+        call(
+            s,
+            "feature.edit",
+            json!({"part": "two", "id": instance, "fixed": false}),
+        )
+        .unwrap();
+        call(
+            s,
+            "feature.add",
+            json!({"part": "two", "type": "mate", "id": "m", "form": "fastened",
+                   "a": "two/board", "b": format!("two/{instance}")}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_update_follows_the_document_by_occurrence() {
+        let (d, model) = both_placed();
+        let (_out, path) = laid_out(&d, &model);
+        let (dir, mut s) = fresh();
+        import(&mut s, &path, json!({})).unwrap();
+        // The same bytes change nothing.
+        let files = crate::session::files(dir.path()).unwrap();
+        let same = update(&mut s, &d, &model);
+        assert_eq!(same["update"], true, "{same}");
+        assert_eq!(crate::session::files(dir.path()).unwrap(), files);
+        mated(&mut s, "s1-u1");
+        let before = placed(&mut s);
+        assert!(before.contains_key("r1"), "{before:?}");
+        // U1 moved 1 mm, R1 gone, C1 new, the via moved.
+        let mut d2 = d.clone();
+        d2.parts.get_mut("s1/u1").unwrap().at[0] += 1_000_000;
+        let r1 = d2.parts.remove("r1").unwrap();
+        d2.parts.insert(
+            "c1".into(),
+            mcad::Part {
+                designator: "C1".into(),
+                at: [12_000_000, 3_000_000],
+                side: mcad::Side::Top,
+                ..r1
+            },
+        );
+        d2.board.holes[0].at[0] += 1_000_000;
+        let v = update(&mut s, &d2, &model);
+        assert_eq!(v["vanished"], json!(["r1"]), "{v}");
+        assert!(v.get("kept").is_none(), "{v}");
+        let after = placed(&mut s);
+        assert!(!after.contains_key("r1"), "{after:?}");
+        assert!(after.contains_key("c1"), "{after:?}");
+        let (part, origin) = &after["s1-u1"];
+        assert_eq!(part, &before["s1-u1"].0, "the same model part");
+        // Where the document puts it now, 1 mm along.
+        assert_eq!(*origin, [0.006, 0.005, 0.0001]);
+        // The mate holds, and every feature builds.
+        for p in v["parts"].as_array().unwrap() {
+            for f in p["features"].as_array().unwrap() {
+                assert_ne!(f["ok"], false, "{f}");
+            }
+        }
+        let r = call(&mut s, "rebuild", json!({"part": "two"})).unwrap();
+        assert_eq!(r["parts"][0]["failed"], 0, "{r}");
+        // The blank reads the new bytes.
+        let board = s
+            .project()
+            .part(&Id::parse("two-board", "part").unwrap())
+            .unwrap()
+            .clone();
+        let Some(Ok(Feature::BoardBlank(b))) =
+            board.features.get(&Id::parse("blank", "feature").unwrap())
+        else {
+            panic!("no blank")
+        };
+        assert_eq!(
+            b.file.blake3,
+            blake3::hash(mcad::to_text(&d2).as_bytes())
+                .to_hex()
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn a_vanished_part_a_mate_reads_is_kept_and_warned() {
+        let (d, model) = both_placed();
+        let (_out, path) = laid_out(&d, &model);
+        let (_dir, mut s) = fresh();
+        import(&mut s, &path, json!({})).unwrap();
+        mated(&mut s, "r1");
+        let mut d2 = d.clone();
+        d2.parts.remove("r1");
+        let v = update(&mut s, &d2, &model);
+        assert_eq!(v["kept"], json!([{"part": "two", "instance": "r1"}]), "{v}");
+        assert!(
+            v["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "import_usage_missing"),
+            "{v}"
+        );
+        assert!(placed(&mut s).contains_key("r1"));
+    }
+
+    #[test]
+    fn a_part_made_dnp_goes_as_a_vanished_one_and_comes_back_with_its_id() {
+        let (d, model) = both_placed();
+        let (_out, path) = laid_out(&d, &model);
+        let (_dir, mut s) = fresh();
+        import(&mut s, &path, json!({})).unwrap();
+        let mut dnp = d.clone();
+        dnp.parts.get_mut("s1/u1").unwrap().dnp = true;
+        // No mate: deleted.
+        update(&mut s, &dnp, &model);
+        assert!(!placed(&mut s).contains_key("s1-u1"));
+        // Fitted again: back under the same ID.
+        update(&mut s, &d, &model);
+        assert!(placed(&mut s).contains_key("s1-u1"));
+        // With a mate: kept and warned.
+        mated(&mut s, "s1-u1");
+        let v = update(&mut s, &dnp, &model);
+        assert_eq!(
+            v["kept"],
+            json!([{"part": "two", "instance": "s1-u1"}]),
+            "{v}"
+        );
+        assert!(placed(&mut s).contains_key("s1-u1"));
+    }
 }
