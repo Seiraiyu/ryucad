@@ -5028,6 +5028,7 @@ dependencies = [
  "ryu-draw",
  "ryu-git",
  "ryu-math",
+ "ryu-mcad",
  "ryu-review",
  "ryu-session",
  "ryu-standards",
