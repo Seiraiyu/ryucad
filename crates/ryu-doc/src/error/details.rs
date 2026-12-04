@@ -713,6 +713,15 @@ details! {
     BoardLayerEmpty => [
         key("layer", Str, "The empty copper layer."),
     ],
+    BoardClash => [
+        key("board", Str, "The board, by ID."),
+        key("finding", Obj, "The merged board's DRC finding neither side had."),
+        key("objects", Arr, "Each object file a side changed since the base: `file` and `side`."),
+    ],
+    BoardUnchecked => [
+        key("board", Str, "The board, by ID."),
+        key("error", Obj, "Why the merged board can't be checked."),
+    ],
     PairCrossed => [
         key("nets", Arr, "The pair's two nets."),
         key("at", Arr, "Where one half can change layer to swap sides, [x, y] nm."),

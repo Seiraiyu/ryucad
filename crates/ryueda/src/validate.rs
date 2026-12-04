@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every kind `merge.status` reports. The strings are stable.
-pub const KINDS: [&str; 14] = [
+pub const KINDS: [&str; 16] = [
     "value",
     "delete_edit",
     "order",
@@ -38,6 +38,8 @@ pub const KINDS: [&str; 14] = [
     "name_clash",
     "merge_faults",
     "pdm_broke",
+    "board_clash",
+    "board_unchecked",
 ];
 
 /// What the merge broke in PDM (`ryupdm::merge::validate_for`): each
