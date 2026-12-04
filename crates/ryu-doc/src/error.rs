@@ -471,6 +471,43 @@ pub enum Code {
     /// Import: a KiCad file in a format newer than KiCad 9's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
+    /// Import: an import of that name is already recorded (`import
+    /// forget` it, or update it).
+    ImportExists,
+    /// Import: no import of that name is recorded.
+    ImportNotFound,
+    /// Import: an ID an imported object derives is held by an object not
+    /// of this import.
+    ImportIdTaken,
+    /// Import: a source the design import doesn't read (yet), named.
+    ImportUnsupported,
+    /// Import: a source object ryueda has no place for, left out (a
+    /// warning).
+    ImportDropped,
+    /// Import: a source rule whose condition or constraint ryueda's rule
+    /// set can't say, left out (a warning).
+    ImportRuleDropped,
+    /// Import: an embedded symbol or footprint that differs from the one
+    /// the library holds under its name, imported under its own ID (a
+    /// warning).
+    ImportSymbolDiffers,
+    /// Import: a simulation model or field, kept nowhere until ryueda
+    /// holds simulation data (a warning).
+    ImportSimModelDropped,
+    /// Import: a part whose source place breaks a hard rule of the
+    /// schematic, placed by the engine instead (a warning).
+    ImportPartMoved,
+    /// Import: a component whose footprint nothing imported or held has
+    /// (a warning).
+    ImportFootprintMissing,
+    /// Import: a hidden power pin joined to the rail its name gives, as
+    /// KiCad joins it (a warning).
+    ImportImplicitPower,
+    /// Import: a name changed to be one ryueda takes (a warning).
+    ImportRenamed,
+    /// Import: a board with inner layers and no stackup, given an even
+    /// one (a warning).
+    ImportStackupGuessed,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1692,6 +1729,19 @@ impl Code {
         Code::ImportModelSkipped,
         Code::ImportUnresolved,
         Code::ImportVersionNewer,
+        Code::ImportExists,
+        Code::ImportNotFound,
+        Code::ImportIdTaken,
+        Code::ImportUnsupported,
+        Code::ImportDropped,
+        Code::ImportRuleDropped,
+        Code::ImportSymbolDiffers,
+        Code::ImportSimModelDropped,
+        Code::ImportPartMoved,
+        Code::ImportFootprintMissing,
+        Code::ImportImplicitPower,
+        Code::ImportRenamed,
+        Code::ImportStackupGuessed,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -2969,6 +3019,39 @@ mod tests {
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn design_import_codes_are_known() {
+        for (c, text) in [
+            (Code::ImportExists, "import_exists"),
+            (Code::ImportNotFound, "import_not_found"),
+            (Code::ImportIdTaken, "import_id_taken"),
+            (Code::ImportUnsupported, "import_unsupported"),
+            (Code::ImportDropped, "import_dropped"),
+            (Code::ImportRuleDropped, "import_rule_dropped"),
+            (Code::ImportSymbolDiffers, "import_symbol_differs"),
+            (Code::ImportSimModelDropped, "import_sim_model_dropped"),
+            (Code::ImportPartMoved, "import_part_moved"),
+            (Code::ImportFootprintMissing, "import_footprint_missing"),
+            (Code::ImportImplicitPower, "import_implicit_power"),
+            (Code::ImportRenamed, "import_renamed"),
+            (Code::ImportStackupGuessed, "import_stackup_guessed"),
+        ] {
+            assert_eq!(serde_json::to_value(c).unwrap(), text);
+            // The agent can act on each: forget, rename, or accept.
+            assert_eq!(c.exit_code(), 1, "{text}");
+            assert!(Code::ALL.contains(&c), "{text}");
+        }
+        let keys: Vec<&str> = Code::ImportSimModelDropped
+            .keys()
+            .unwrap()
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in ["source", "item", "field", "reason"] {
+            assert!(keys.contains(&k), "{k}");
         }
     }
 

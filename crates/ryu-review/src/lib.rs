@@ -421,6 +421,9 @@ pub enum Action {
         text: String,
         pr: Option<u64>,
         commit: Option<String>,
+        /// The project's path in the repository, when two projects of the
+        /// head have the part (#1300); the service refuses without it then.
+        project: Option<String>,
     },
     Reply {
         thread: String,
@@ -543,11 +546,15 @@ impl<L: ryu_git::Layout> Session<L> {
                 text,
                 pr,
                 commit,
+                project,
             } => {
                 let n = self.pull(pr)?;
                 let mut body = json!({"ref": reference, "body": text});
                 if let Some(c) = commit {
                     body["commit"] = json!(c);
+                }
+                if let Some(p) = project {
+                    body["project"] = json!(p);
                 }
                 Ok(self.with(
                     client.post(&format!("/repos/{slug}/pulls/{n}/threads"), &body)?,

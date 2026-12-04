@@ -27,13 +27,11 @@ const KEYS: usize = 8;
 /// One case of a family: an operation under a key.
 type Case = Box<dyn Fn(OpKey) -> Result<(Body, Journal), Error> + Sync>;
 
-/// The families whose results follow their key today (census XIV, plan
-/// 25.A): heals, which break ties by name (the same names, the entities
-/// in another order or sense). Booleans, blends, deletes and tweaks give
-/// one result after renaming on their seeded cases. A family here must
-/// still have a case that differs; a family not here must have none.
-/// Plan 25.C's neutral keys remove the heals.
-const KEYED: &[&str] = &["heal", "heal-seeded"];
+/// The families whose results follow their key (census XIV, plan 25.A):
+/// none since plan 25.C, whose neutral keys took the heals out. A family
+/// here must still have a case that differs; a family not here must have
+/// none.
+const KEYED: &[&str] = &[];
 
 /// Sweeps `cases` of `family` and holds it to `KEYED`.
 fn family(name: &str, cases: Vec<(String, Case)>) {

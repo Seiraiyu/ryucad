@@ -116,38 +116,34 @@ pub(crate) fn delete_faces_in(
     if !caps.is_empty() {
         (out, journal) = cap::cap(key, body, &caps, m)?;
     }
-    // Each set grows on its own, in order of its least name, on what the
+    // Each set grows on its own, in order, on what the
     // sets before it left: separate gaps' choices would otherwise multiply
     // in one walk (NIST CTC 01's three fillets, each grown alone in
     // 0.7 s, together passed its 4,096 choices).
-    let mut order: Vec<BTreeSet<Name>> = grows
+    // In order of each set's least face slot (plan 25.C): its least name
+    // would follow the caller's key.
+    let mut by_slot: Vec<(usize, BTreeSet<Name>)> = grows
         .iter()
-        .map(|s| s.faces.iter().map(|&f| body.faces[f].name).collect())
+        .map(|s| {
+            let least = s.faces.iter().map(|f| f.index()).min().unwrap_or(0);
+            (least, s.faces.iter().map(|&f| body.faces[f].name).collect())
+        })
         .collect();
-    order.sort_by_key(|names: &BTreeSet<Name>| names.iter().next().copied());
-    for names in order {
-        let ids: BTreeSet<FaceId> = out
-            .faces()
-            .filter(|&f| names.contains(&out.faces[f].name))
-            .collect();
-        // A growth before it took this set's faces away (a small rounded
-        // corner's ball re-trimmed with its other fillet, #979): what was
-        // asked can't be done as asked, so it is refused, never re-trimmed
-        // over nothing.
-        if ids.is_empty() {
-            return Err(TweakError::GapNotHealed {
-                face: *names.iter().next().expect("a set holds a face"),
-            }
-            .into());
+    by_slot.sort_by_key(|x| x.0);
+    let order: Vec<BTreeSet<Name>> = by_slot.into_iter().map(|x| x.1).collect();
+    // A set refused after others grew is grown first, and the delete
+    // started again, once (plan 25.C): which set grows first is the
+    // body's slot order, not the work the ladder needs.
+    (out, journal) = match grow_in_order(key, &out, &journal, &order, m) {
+        Ok(x) => x,
+        Err((at, Error::InvalidTweak(_))) if at > 0 => {
+            let mut again = order.clone();
+            let first = again.remove(at);
+            again.insert(0, first);
+            grow_in_order(key, &out, &journal, &again, m).map_err(|(_, e)| e)?
         }
-        let (grown, j) = grow::grow(key, &out, &ids, m)?;
-        out = grown;
-        for e in j.events() {
-            if !journal.events().contains(e) {
-                journal.push(e.clone());
-            }
-        }
-    }
+        Err((_, e)) => return Err(e),
+    };
     // A name Modified by the cap that the growth took away is gone.
     let kept: Vec<Event> = journal
         .events()
@@ -160,4 +156,44 @@ pub(crate) fn delete_faces_in(
         j.push(e);
     }
     Ok((out, j))
+}
+
+/// Each set of `order` grown on its own, in order, on what the sets before
+/// it left, from `out` and `journal` (the caps' result): the body and
+/// journal, or the index of the set that refused and why.
+fn grow_in_order(
+    key: OpKey,
+    out: &Body,
+    journal: &Journal,
+    order: &[BTreeSet<Name>],
+    m: &Meter,
+) -> Result<(Body, Journal), (usize, Error)> {
+    let (mut out, mut journal) = (out.clone(), journal.clone());
+    for (at, names) in order.iter().enumerate() {
+        let ids: BTreeSet<FaceId> = out
+            .faces()
+            .filter(|&f| names.contains(&out.faces[f].name))
+            .collect();
+        // A growth before it took this set's faces away (a small rounded
+        // corner's ball re-trimmed with its other fillet, #979): what was
+        // asked can't be done as asked, so it is refused, never re-trimmed
+        // over nothing.
+        if ids.is_empty() {
+            return Err((
+                at,
+                TweakError::GapNotHealed {
+                    face: *names.iter().next().expect("a set holds a face"),
+                }
+                .into(),
+            ));
+        }
+        let (grown, j) = grow::grow(key, &out, &ids, m).map_err(|e| (at, e))?;
+        out = grown;
+        for e in j.events() {
+            if !journal.events().contains(e) {
+                journal.push(e.clone());
+            }
+        }
+    }
+    Ok((out, journal))
 }

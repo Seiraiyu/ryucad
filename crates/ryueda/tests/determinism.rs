@@ -2180,6 +2180,13 @@ fn netlists_and_erc_are_bit_exact() {
     let one = kicad_library(1);
     assert_eq!(kicad_library(8), one);
     golden.json("kicad.library", &one);
+    // A KiCad project imported (design 1145): the answer, every file it
+    // wrote and the design's netlist, the same on one thread and eight.
+    let one = kicad_project(1);
+    assert_eq!(kicad_project(8), one);
+    for (k, v) in one.as_object().unwrap() {
+        golden.json(&format!("import.kicad.project.{k}"), v);
+    }
     // Every template's file under the built-in standards, both shapes (plan
     // 2.D): the standards' own drawings, byte for byte.
     let mut templates = serde_json::Map::new();
@@ -2518,6 +2525,88 @@ fn kicad_library(threads: usize) -> Value {
         }
     }
     serde_json::to_value(files).unwrap()
+}
+
+/// The demo KiCad project (`tests/data/kicad/project`, ours) imported
+/// on `threads` threads: `answer` (its revision out), `files` (every
+/// project file it wrote, by path, each its BLAKE3) and `netlist`.
+fn kicad_project(threads: usize) -> Value {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for e in std::fs::read_dir(&data).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), src.join(e.file_name())).unwrap();
+    }
+    let root = dir.path().join("k");
+    std::fs::create_dir_all(&root).unwrap();
+    assert!(
+        ryu_git::git_env::isolated()
+            .args(["init", "-q"])
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    ryueda(&root, threads, &["init"]);
+    let mut answer = ryueda(
+        &root,
+        threads,
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+    );
+    answer.as_object_mut().unwrap().remove("revision");
+    let design = answer["design"].as_str().unwrap().to_owned();
+    let netlist = ryueda(&root, threads, &["netlist", &design]);
+    let board = answer["boards"][0].as_str().unwrap().to_owned();
+    // The fixture routes one net: its DRC is its open nets.
+    let drc = ryueda_out(&root, threads, &["board", "drc", &board], &[]);
+    // The root block's sheet as the formatter drew it over KiCad's
+    // places, and the board's top side.
+    let rb = ryueda::import::ident::derived("ryu_demo", "block", "/").to_string();
+    ryueda(
+        &root,
+        threads,
+        &["render", "--block", &rb, "--out", "../root.png"],
+    );
+    ryueda(
+        &root,
+        threads,
+        &["board", "render", &board, "--out", "../top.png"],
+    );
+    let png = |name: &str| {
+        blake3::hash(&std::fs::read(dir.path().join(name)).unwrap())
+            .to_hex()
+            .to_string()
+    };
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            let rel = ryueda::source::relative(&root, &path);
+            // The manifest holds the project's random ID.
+            if rel.starts_with(".git") || rel == "ryueda.json" {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let hash = blake3::hash(&std::fs::read(&path).unwrap())
+                    .to_hex()
+                    .to_string();
+                files.insert(rel, Value::from(hash));
+            }
+        }
+    }
+    serde_json::json!({
+        "answer": answer,
+        "files": files,
+        "netlist": netlist,
+        "board.drc": drc,
+        "root.png": png("root.png"),
+        "board.top.png": png("top.png"),
+    })
 }
 
 /// The KiCad test library imported, then judged by `lib check` on

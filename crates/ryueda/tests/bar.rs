@@ -978,14 +978,19 @@ fn boms_releases_and_where_used_are_within_their_bars() {
     let board = dir.path().join("board");
     generated::write(&board, 100, 100);
     at(&board, &["bom"]);
-    let mut worst = Duration::ZERO;
+    let mut rounds = Vec::new();
     for _ in 0..5 {
         let start = Instant::now();
         at(&board, &["bom"]);
-        worst = worst.max(start.elapsed());
+        rounds.push(start.elapsed());
     }
-    println!("a 10,000-occurrence BOM through a warm daemon: {worst:?} at worst of five");
-    assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    // The worst of five with RYUEDA_BARS=1; loose, the median (#1200,
+    // #1347): v0.11.0's dry run on windows-latest had one round of
+    // 817 ms where every other runner's worst was 19 to 37 ms, and the
+    // same job's `diff --layout` ran faster than on main.
+    let got = judged(&rounds, strict());
+    println!("a 10,000-occurrence BOM through a warm daemon: {got:?} judged of five, {rounds:?}");
+    assert!(got < bar(Duration::from_millis(50)), "{rounds:?}");
     // 10,000 components released at once, then listed.
     let repo = dir.path().join("repo");
     let lib = repo.join("lib");

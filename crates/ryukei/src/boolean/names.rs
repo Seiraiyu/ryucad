@@ -174,14 +174,20 @@ pub(crate) fn name(
                 }
             }
             let mut parents = vec![face_name(*f)];
+            let cut = 1..1 + cutters.len();
             parents.extend(cutters);
             let ordinal = parents_seen.entry(parents.clone()).or_insert(0);
             if *ordinal > 0 {
                 parents.push(Name::from_u128(*ordinal as u128));
             }
             *ordinal += 1;
-            piece_name[k] =
-                body.derive_name("boolean", key, Role::Boolean(BooleanRole::Piece), &parents);
+            piece_name[k] = body.derive_name_sorted(
+                "boolean",
+                key,
+                Role::Boolean(BooleanRole::Piece),
+                &parents,
+                cut,
+            );
         }
     }
     // Faces.
@@ -195,7 +201,13 @@ pub(crate) fn name(
             let mut ps: Vec<Name> = ks.iter().map(|&k| piece_name[k]).collect();
             ps.sort();
             ps.dedup();
-            let child = body.derive_name("boolean", key, Role::Boolean(BooleanRole::Merged), &ps);
+            let child = body.derive_name_sorted(
+                "boolean",
+                key,
+                Role::Boolean(BooleanRole::Merged),
+                &ps,
+                0..ps.len(),
+            );
             journal.push(Event::merged_all(ps, child));
             child
         };
@@ -306,13 +318,20 @@ pub(crate) fn name(
                         }
                     }
                     let mut parents = vec![own];
+                    let cut = 1..1 + cutters.len();
                     parents.extend(cutters);
                     let ordinal = by_cut.entry(parents.clone()).or_insert(0);
                     if *ordinal > 0 {
                         parents.push(Name::from_u128(*ordinal as u128));
                     }
                     *ordinal += 1;
-                    body.derive_name("boolean", key, Role::Boolean(BooleanRole::Cut), &parents)
+                    body.derive_name_sorted(
+                        "boolean",
+                        key,
+                        Role::Boolean(BooleanRole::Cut),
+                        &parents,
+                        cut,
+                    )
                 }
             }
             Member::Stretch { pair, .. } => {
@@ -347,7 +366,13 @@ pub(crate) fn name(
             let mut ps: Vec<Name> = gs.iter().map(|g| ge_name[g]).collect();
             ps.sort();
             ps.dedup();
-            let child = body.derive_name("boolean", key, Role::Boolean(BooleanRole::Merged), &ps);
+            let child = body.derive_name_sorted(
+                "boolean",
+                key,
+                Role::Boolean(BooleanRole::Merged),
+                &ps,
+                0..ps.len(),
+            );
             journal.push(Event::merged_all(ps, child));
             child
         };
@@ -399,16 +424,18 @@ pub(crate) fn name(
                 let mut parents: Vec<Name> = gv.faces.iter().map(|&f| face_name(f)).collect();
                 parents.sort();
                 parents.dedup();
+                let set = 0..parents.len();
                 let ordinal = by_faces.entry(parents.clone()).or_insert(0);
                 if *ordinal > 0 {
                     parents.push(Name::from_u128(*ordinal as u128));
                 }
                 *ordinal += 1;
-                let n = body.derive_name(
+                let n = body.derive_name_sorted(
                     "boolean",
                     key,
                     Role::Boolean(BooleanRole::IntersectionVertex),
                     &parents,
+                    set,
                 );
                 journal.push(Event::Created(n));
                 n
@@ -525,4 +552,88 @@ pub(crate) fn combine(sides: &[Journal], live: &BTreeSet<Name>) -> Journal {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::boolean::{BooleanOp, Tool, boolean};
+    use crate::geom::{Rigid, Vector3};
+    use crate::name::record::recording;
+    use crate::name::{Name, OpKey, Role, ToolKey};
+    use crate::primitive;
+    use std::collections::BTreeMap;
+
+    /// Plan 25.C: a boolean's names derived again under another key are
+    /// that key's, pieces with their cutters, merges and intersection
+    /// vertices included: every stretch it sorted by value is noted, and
+    /// sorted again there.
+    #[test]
+    fn a_booleans_names_derived_again_are_the_other_keys() {
+        // The inputs' names are derived under keys made from the boolean's,
+        // so they follow it too: a piece's cutters, sorted by value, sort
+        // otherwise under another key. Two crossing slots split the top
+        // and bottom faces into four pieces each, every one cut by two
+        // walls (plan 25.C's mutation 7: a rod alone splits no face).
+        let (plate0, _) = primitive::block(OpKey(1), 1.0, 1.0, 0.2, &Rigid::IDENTITY).unwrap();
+        let (rod0, _) = primitive::cylinder(OpKey(2), 0.1, 0.6, &Rigid::IDENTITY).unwrap();
+        let (along_y0, _) = primitive::block(OpKey(3), 0.1, 1.4, 0.6, &Rigid::IDENTITY).unwrap();
+        let (along_x0, _) = primitive::block(OpKey(4), 1.4, 0.1, 0.6, &Rigid::IDENTITY).unwrap();
+        let cut = |k: OpKey| {
+            let under = |tag: &[u8], b: &crate::topo::Body| {
+                let key = OpKey::from_bytes(&[tag, &k.0.to_le_bytes()].concat());
+                b.renamed(|n| Name::derive(key, Role::Merged, &[n]))
+                    .expect("distinct")
+            };
+            let (plate, rod, along_y, along_x) = (
+                under(b"plate\0", &plate0),
+                under(b"rod\0", &rod0),
+                under(b"along_y\0", &along_y0),
+                under(b"along_x\0", &along_x0),
+            );
+            let tool = |n: u128, body, x, y| Tool {
+                key: ToolKey(n),
+                body,
+                place: Rigid::translation(Vector3::new(x, y, -0.2)),
+            };
+            boolean(
+                k,
+                BooleanOp::Subtract,
+                &plate,
+                &[
+                    tool(1, &rod, 0.75, 0.3),
+                    tool(2, &along_y, 0.3, -0.2),
+                    tool(3, &along_x, -0.2, 0.6),
+                ],
+            )
+            .unwrap()
+        };
+        for to in (40..48).map(OpKey) {
+            let from = OpKey(39);
+            let ((a, ja), d) = recording(|| cut(from));
+            let (b, jb) = cut(to);
+            let memo = std::cell::RefCell::new(BTreeMap::new());
+            let f = |n| d.rekey(from, to, n, &mut memo.borrow_mut());
+            let renamed = a.renamed(f).expect("distinct");
+            assert_eq!(renamed.dump(), b.dump(), "{to:?}");
+            // Events in any order (they come in name order), a split's
+            // children as a set.
+            let events = |j: &crate::name::Journal| {
+                let mut v: Vec<String> = j
+                    .events()
+                    .iter()
+                    .map(|e| match e {
+                        crate::name::Event::Split { parent, children } => {
+                            let mut c = children.clone();
+                            c.sort();
+                            format!("split {parent:?} {c:?}")
+                        }
+                        e => format!("{e:?}"),
+                    })
+                    .collect();
+                v.sort();
+                v
+            };
+            assert_eq!(events(&ja.renamed(f)), events(&jb), "{to:?}");
+        }
+    }
 }

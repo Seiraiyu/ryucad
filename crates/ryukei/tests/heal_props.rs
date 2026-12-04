@@ -11,7 +11,7 @@ use ryukei::blend::blend;
 use ryukei::boolean::boolean;
 use ryukei::check::check;
 use ryukei::heal::{HealOptions, heal, seamed};
-use ryukei::name::OpKey;
+use ryukei::name::{Name, OpKey};
 use ryukei::topo::Body;
 use ryukei_testkit::Lcg;
 use ryukei_testkit::blend_bytes::blend_case;
@@ -91,7 +91,45 @@ fn round_trip(b: &Body, fixed: Fixed) -> Result<(), String> {
         return Ok(());
     }
     if fixed == Fixed::Bits {
-        return Err("not a fixed point".into());
+        // Under neutral keys (plan 25.C, question 1649) the second heal
+        // orders its entities by its own input's names: a fixed point is
+        // the same body in any order. The same faces, edges and vertices
+        // (surfaces and senses, curves, points, bit for bit), tolerances
+        // and names.
+        let tolerances = |b: &Body| {
+            let mut v: Vec<String> = b
+                .dump_unnamed()
+                .lines()
+                .filter(|l| l.starts_with("edge ") || l.starts_with("vertex "))
+                .flat_map(|l| {
+                    l.split(' ')
+                        .filter(|w| w.starts_with("tol="))
+                        .map(String::from)
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        if again.counts() != h.counts()
+            || geometry(&again).0 != geometry(&h).0
+            || tolerances(&again) != tolerances(&h)
+        {
+            return Err("not a fixed point".into());
+        }
+        let names = |b: &Body| -> std::collections::BTreeSet<Name> {
+            b.faces()
+                .map(|f| b.face(f).unwrap().name)
+                .chain(b.edges().map(|e| b.edge(e).unwrap().name))
+                .chain(b.vertices().map(|v| b.vertex(v).unwrap().name))
+                .collect()
+        };
+        let (first, second) = (names(&h), names(&again));
+        if first != second {
+            let gone: Vec<String> = first.difference(&second).map(|n| format!("{n}")).collect();
+            let new: Vec<String> = second.difference(&first).map(|n| format!("{n}")).collect();
+            return Err(format!("renamed {} -> {}", gone.join(","), new.join(",")));
+        }
+        return Ok(());
     }
     within_first(&h, &again)
 }
@@ -162,6 +200,20 @@ fn meshes(b: &Body) -> bool {
 /// chamfer for shell facing.
 const KNOWN: &[(&str, u64, &str)] = &[];
 
+/// Seeds whose second healing is the first's body in another order but
+/// for names, each with exactly what it renames and why (plan 25.C,
+/// question 1649, the parent's answer): boolean seed 339's second heal
+/// names two entities otherwise, their names' ordinals among equal
+/// geometry taken in the second heal's input order. The geometry,
+/// tolerances and counts are bit for bit the first's. One that comes back
+/// fails, so its line goes.
+const KNOWN_RENAMED: &[(&str, u64, &str)] = &[(
+    "boolean",
+    339,
+    "renamed 8ee5209e22c5ea6d702fd65e04f3a8a0,f6d91d230c933d49d0f0d93abd058273 \
+     -> 5677c8b08bfee428765b7373425cb406,99a3409f18fe6ebeeb127c49fc904fbb",
+)];
+
 /// Runs `make` over seeds, round trips what it gives, and fails listing
 /// the seeds that didn't come back (unless the body made doesn't mesh).
 fn corpus(name: &str, seeds: u64, make: impl Fn(&[u8]) -> Option<Body>) {
@@ -179,7 +231,16 @@ fn corpus_to(name: &str, seeds: u64, fixed: Fixed, make: impl Fn(&[u8]) -> Optio
         };
         tried += 1;
         let known = KNOWN.iter().find(|k| k.0 == name && k.1 == seed);
-        let r = round_trip(&b, fixed);
+        let mut r = round_trip(&b, fixed);
+        let renamed = KNOWN_RENAMED.iter().find(|k| k.0 == name && k.1 == seed);
+        match (renamed, &r) {
+            (Some(k), Err(why)) if why == k.2 => r = Ok(()),
+            (Some(k), Ok(())) => failed.push(format!(
+                "{name} seed {seed}: names come back now; take it off KNOWN_RENAMED ({})",
+                k.2
+            )),
+            _ => {}
+        }
         if let (Some((_, _, issue)), Ok(())) = (known, &r) {
             failed.push(format!(
                 "{name} seed {seed}: comes back now; take it off KNOWN ({issue})"

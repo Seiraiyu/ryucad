@@ -6,7 +6,8 @@
 #   RYUCAD_VERSION          tag to install (default: the latest release)
 #   RYUCAD_HOME             install root (default: ~\.ryucad); the binary goes in bin\
 #   RYUCAD_NO_MODIFY_PATH   set to 1 to leave the user PATH alone, and Git's
-#                           global config with it
+#                           global config and the "Open in ryucad" entries
+#                           with it (#1331)
 #   RYUCAD_NO_GIT_CONFIG    set to 1 to leave Git's global config alone (no
 #                           `ryucad git install --global`: try-outs, CI caches)
 #   RYUCAD_NO_APP           set to 1 to install the ryucad command only, not the
@@ -232,12 +233,18 @@ function Install-Ryucad {
             $null = Move-Aside $app
             Copy-Item $appSrc $app
             Clear-OldCopy $app
-            foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryucad',
-                               'HKCU:\Software\Classes\Directory\Background\shell\ryucad')) {
-                New-Item -Path "$key\command" -Force | Out-Null
-                Set-Item -Path $key -Value 'Open in ryucad'
-                Set-ItemProperty -Path $key -Name 'Icon' -Value "`"$app`""
-                Set-Item -Path "$key\command" -Value "`"$app`" `"%V`""
+            # #1331 (as ryuplm's #1326): Explorer has one "Open in ryucad", the
+            # user's; an install told to leave the environment alone leaves it too.
+            if ($env:RYUCAD_NO_MODIFY_PATH -eq '1') {
+                Write-Host "ryucad-install: RYUCAD_NO_MODIFY_PATH=1: the desktop registration is left as it was; run $app directly"
+            } else {
+                foreach ($key in @('HKCU:\Software\Classes\Directory\shell\ryucad',
+                                   'HKCU:\Software\Classes\Directory\Background\shell\ryucad')) {
+                    New-Item -Path "$key\command" -Force | Out-Null
+                    Set-Item -Path $key -Value 'Open in ryucad'
+                    Set-ItemProperty -Path $key -Name 'Icon' -Value "`"$app`""
+                    Set-Item -Path "$key\command" -Value "`"$app`" `"%V`""
+                }
             }
         }
 

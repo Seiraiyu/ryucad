@@ -1068,6 +1068,48 @@ fn dispatch(
         Request::SymbolList { library } => {
             libcmd::symbol_list(session.project(), library.as_deref())
         }
+        Request::ImportDesign {
+            path,
+            format,
+            name,
+            layout,
+            design,
+            board,
+            dry_run,
+            expected_revision,
+        } => {
+            let path = std::path::PathBuf::from(&path);
+            if !path.is_absolute() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{} isn't an absolute path; the daemon has no folder of yours",
+                        path.display()
+                    ),
+                )
+                .with("path", path.to_string_lossy()));
+            }
+            crate::import::request::design(
+                session,
+                &crate::import::request::Ask {
+                    path,
+                    format,
+                    name,
+                    layout,
+                    design,
+                    board,
+                    dry_run,
+                },
+                expected_revision.as_deref(),
+                job,
+            )
+        }
+        Request::ImportList {} => Ok(crate::import::request::list(session)),
+        Request::ImportShow { name, check } => crate::import::request::show(session, &name, check),
+        Request::ImportForget {
+            name,
+            expected_revision,
+        } => crate::import::request::forget(session, &name, expected_revision.as_deref()),
         Request::ImportKicad {
             paths,
             footprints,

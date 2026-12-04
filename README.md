@@ -148,7 +148,7 @@ curl -fsSL https://github.com/Seiraiyu/ryucad/releases/latest/download/install.s
 irm https://github.com/Seiraiyu/ryucad/releases/latest/download/install.ps1 | iex
 ```
 
-Set `RYUCAD_VERSION=v0.10.0` to install a particular version, `RYUCAD_HOME` to install somewhere other than `~/.ryucad`, `RYUCAD_NO_MODIFY_PATH=1` to leave your shell profile alone, and `RYUCAD_NO_APP=1` to install the command only (servers, CI). `ryucad open [folder]` opens a project in the app, or brings its window forward.
+Set `RYUCAD_VERSION=v0.10.0` to install a particular version, `RYUCAD_HOME` to install somewhere other than `~/.ryucad`, `RYUCAD_NO_MODIFY_PATH=1` to leave your shell profile, Git's global config and the desktop's registration of the app alone, and `RYUCAD_NO_APP=1` to install the command only (servers, CI). `ryucad open [folder]` opens a project in the app, or brings its window forward.
 
 ryueda installs the same way, into `~/.ryueda/bin`, with its app and Git drivers. With no version given it takes the newest ryueda release; `RYUEDA_VERSION`, `RYUEDA_HOME`, `RYUEDA_NO_MODIFY_PATH` and `RYUEDA_NO_APP` work as ryucad's do:
 

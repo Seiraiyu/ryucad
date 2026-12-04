@@ -232,7 +232,7 @@ fn self_check(b: &Body, m: &Meter) -> Result<(), Error> {
         let (x, y) = (b.faces[a].name, b.faces[c].name);
         if x <= y { [x, y] } else { [y, x] }
     };
-    match check::check_intersections_in(b, m).first() {
+    match check::first_fault_in(b, m).as_ref() {
         None => Ok(()),
         Some(check::Fault::FacesCross { a, b: c } | check::Fault::FacesOverlap { a, b: c }) => {
             Err(SweepError::SelfIntersecting {

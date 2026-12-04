@@ -421,23 +421,36 @@ impl<'a> Meter<'a> {
         let scope = self.scope.get();
         let cap = self.cap.get();
         let first_build = self.first_build.get();
-        // One task on a fresh meter given `room`: its result, count and halt.
+        // Whether the caller records names (plan 25.C): each task is then
+        // recorded where it runs, and what it saw merged here in order.
+        let recorded = crate::name::record::active();
+        // One task on a fresh meter given `room`: its result and what it
+        // recorded, its count and halt.
         let one = |t: &T, room: u64| {
             let m = Meter::with_enclosures(work, enclosures);
             m.halted.set(halted);
             m.cap.set(room);
             m.scope.set(scope);
             m.first_build.set(first_build);
-            let r = f(&m, t);
+            let r = if recorded {
+                let (r, seen) = crate::name::record::recording(|| f(&m, t));
+                (r, Some(seen))
+            } else {
+                (f(&m, t), None)
+            };
             (r, m.spent.get(), m.halted.get())
         };
-        let done: Vec<(R, u64, bool)> = if cap == u64::MAX {
-            items.par_iter().map(|t| one(t, u64::MAX)).collect()
-        } else {
-            in_order(items, cap.saturating_sub(self.spent.get()), scope, &one)
-        };
+        let done: Vec<((R, Option<crate::name::record::Derivations>), u64, bool)> =
+            if cap == u64::MAX {
+                items.par_iter().map(|t| one(t, u64::MAX)).collect()
+            } else {
+                in_order(items, cap.saturating_sub(self.spent.get()), scope, &one)
+            };
         let mut out = Vec::with_capacity(done.len());
-        for (r, s, h) in done {
+        for ((r, seen), s, h) in done {
+            if let Some(seen) = seen {
+                crate::name::record::merge(seen);
+            }
             self.spent.set(self.spent.get().saturating_add(s));
             if h {
                 self.halted.set(true);
@@ -1084,5 +1097,32 @@ mod tests {
         let m = Meter::new(&w);
         let _ = m.charge(5);
         assert!(m.halted() && !m.exhausted());
+    }
+
+    /// Plan 25.C: names derived in a parallel map's tasks are recorded for
+    /// the caller, on any number of threads, and alike on all of them; a
+    /// map outside any recording records nothing.
+    #[test]
+    fn a_parallel_maps_names_are_recorded_for_its_caller() {
+        use crate::name::record::recording;
+        use crate::name::{Name, OpKey, Role};
+        let items: Vec<u128> = (0..64).collect();
+        let derive =
+            |_: &Meter, i: &u128| Name::derive(OpKey(7), Role::NewFace, &[Name::from_u128(*i)]);
+        let mut seen = Vec::new();
+        for threads in [1, 2, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            // unmetered: a unit test
+            let (names, d) = pool.install(|| recording(|| Meter::free().par_map(&items, derive)));
+            assert!(names.iter().all(|n| d.has(*n)), "{threads} threads");
+            seen.push(d);
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]));
+        let (_, empty) = recording(|| ());
+        let _ = Meter::free().par_map(&items, derive); // unmetered: a unit test
+        assert!(empty.names.is_empty());
     }
 }

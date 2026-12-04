@@ -181,6 +181,19 @@ class Code(str, Enum):
     IMPORT_MODEL_SKIPPED = "import_model_skipped"
     IMPORT_UNRESOLVED = "import_unresolved"
     IMPORT_VERSION_NEWER = "import_version_newer"
+    IMPORT_EXISTS = "import_exists"
+    IMPORT_NOT_FOUND = "import_not_found"
+    IMPORT_ID_TAKEN = "import_id_taken"
+    IMPORT_UNSUPPORTED = "import_unsupported"
+    IMPORT_DROPPED = "import_dropped"
+    IMPORT_RULE_DROPPED = "import_rule_dropped"
+    IMPORT_SYMBOL_DIFFERS = "import_symbol_differs"
+    IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
+    IMPORT_PART_MOVED = "import_part_moved"
+    IMPORT_FOOTPRINT_MISSING = "import_footprint_missing"
+    IMPORT_IMPLICIT_POWER = "import_implicit_power"
+    IMPORT_RENAMED = "import_renamed"
+    IMPORT_STACKUP_GUESSED = "import_stackup_guessed"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -689,6 +702,19 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_MODEL_SKIPPED: 1,
     Code.IMPORT_UNRESOLVED: 1,
     Code.IMPORT_VERSION_NEWER: 1,
+    Code.IMPORT_EXISTS: 1,
+    Code.IMPORT_NOT_FOUND: 1,
+    Code.IMPORT_ID_TAKEN: 1,
+    Code.IMPORT_UNSUPPORTED: 1,
+    Code.IMPORT_DROPPED: 1,
+    Code.IMPORT_RULE_DROPPED: 1,
+    Code.IMPORT_SYMBOL_DIFFERS: 1,
+    Code.IMPORT_SIM_MODEL_DROPPED: 1,
+    Code.IMPORT_PART_MOVED: 1,
+    Code.IMPORT_FOOTPRINT_MISSING: 1,
+    Code.IMPORT_IMPLICIT_POWER: 1,
+    Code.IMPORT_RENAMED: 1,
+    Code.IMPORT_STACKUP_GUESSED: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,

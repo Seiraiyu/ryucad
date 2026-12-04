@@ -15,6 +15,7 @@ pub(super) fn assemble(
     geoms: &[Option<FaceGeom>],
     samples: &[Option<EdgeSamples>],
     work: &[Option<FaceWork>],
+    weld: Option<&[crate::topo::VertexId]>,
 ) -> (BodyMesh, Vec<f64>) {
     let mut mesh = BodyMesh {
         positions: Vec::new(),
@@ -31,6 +32,14 @@ pub(super) fn assemble(
     for v in b.vertices() {
         vertex_at[v.index()] = mesh.positions.len() as u32;
         mesh.positions.push(b.vertices[v].point);
+    }
+    // Coincident vertices take the position of the one standing for them
+    // (#1253): every face and edge reaches it at one index. Each keeps its
+    // own slot in `positions`, so a body without them is as it was.
+    if let Some(w) = weld {
+        for v in b.vertices() {
+            vertex_at[v.index()] = vertex_at[w[v.index()].index()];
+        }
     }
     let mut sample_at: Vec<Vec<u32>> = vec![Vec::new(); b.edges.slot_count()];
     for e in b.edges() {

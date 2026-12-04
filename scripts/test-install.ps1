@@ -158,6 +158,11 @@ try {
     Test-Case 'RYUCAD_NO_MODIFY_PATH leaves the user PATH alone' ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $before) $r
     # Git's global config is a user-wide file too (#1137, as ryueda's #1096).
     Test-Case 'RYUCAD_NO_MODIFY_PATH leaves Git''s global config alone' ((-not (Test-Path (Join-Path $r.Home '.gitconfig'))) -and $r.Out -match 'Git''s global config left alone') $r
+    # #1331 (as ryuplm's #1326): nor Explorer's "Open in ryucad", which would
+    # point at this home (the noapp case above removed the keys).
+    Test-Case 'RYUCAD_NO_MODIFY_PATH leaves "Open in ryucad" alone' (-not (Test-Path $menuKeys[0])) $r
+    Test-Case 'RYUCAD_NO_MODIFY_PATH says the registration was left' ($r.Out -match 'the desktop registration is left as it was') $r
+    Test-Case 'RYUCAD_NO_MODIFY_PATH still installs the app' (Test-Path (Join-Path $elsewhere 'bin\ryucad-app.exe')) $r
 
     $r = Invoke-Installer 'arm' $good @{ PROCESSOR_ARCHITECTURE = 'ARM64' }
     Test-Case 'unsupported platform fails' ((-not $r.Ok) -and $r.Out -match 'no ryucad build for Windows ARM64') $r

@@ -1954,3 +1954,65 @@ fn the_committed_corpus_defeatures_or_refuses_typed() {
     }
     println!("corpus defeature: built {built_n}, nothing below 2 mm {none}, refused {refused:?}");
 }
+
+/// #1255 (design 1170, plan 25.C): one file imported as two parts, its
+/// blends under 2 mm deleted, gives one body: the same faces, edges and
+/// vertices in the same order, bit for bit, whatever the part is called,
+/// and the same report but for the IDs. Before neutral keys the healer
+/// ordered the body by names that follow the part's ID.
+#[test]
+fn an_import_under_two_part_ids_deletes_its_blends_to_one_body() {
+    let path = format!(
+        "{}/../ryustep/tests/corpus/nist_ftc_06_asme1_rd.stp",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let run = |part: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        ryucad::server::init(dir.path(), None).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        let v = must(
+            &mut s,
+            "import",
+            json!({"path": path, "part": part, "solid": true}),
+        );
+        let solid = v["parts"][0]["features"][0]["id"]
+            .as_str()
+            .expect("the import feature")
+            .to_owned();
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": part, "type": "delete_blend", "id": "flat", "below": "2 mm"}),
+        );
+        let p = Id::parse(part, "part").unwrap();
+        let r = s.rebuilt(&p).unwrap();
+        let (_, out) = r
+            .features
+            .iter()
+            .find(|(i, _)| i.as_str() == "flat")
+            .expect("listed");
+        let Ok(ryucad::rebuild::Output::Solids(m)) = out else {
+            panic!("{part}: flat made no solids: {out:?}")
+        };
+        let body = out
+            .as_ref()
+            .unwrap()
+            .solid(&Id::parse(&solid, "feature").unwrap())
+            .expect("the solid")
+            .body
+            .clone();
+        let report = m.report.as_ref().expect("a report").as_ref().clone();
+        (body, report)
+    };
+    let (a, ra) = run("a");
+    let (b, rb) = run("b_with_another_name");
+    assert_eq!(a.counts().faces, 141);
+    assert_eq!(a.dump_unnamed(), b.dump_unnamed());
+    // The reports name faces by references holding the part's ID; their
+    // work and their lists' lengths are one.
+    assert_eq!(ra["spent"], rb["spent"]);
+    for k in ["deleted", "blends"] {
+        let len = |r: &Value| r.get(k).and_then(Value::as_array).map(Vec::len);
+        assert_eq!(len(&ra), len(&rb), "{k}");
+    }
+}

@@ -33,6 +33,8 @@ pub struct ModelRef {
 pub struct Read {
     pub footprint: Footprint,
     pub models: Vec<ModelRef>,
+    /// A board's copy's place and pads' nets.
+    pub board: Option<OnBoard>,
 }
 
 /// A generated ID: `<prefix><n>`.
@@ -100,7 +102,7 @@ fn filled(node: &Sexpr) -> bool {
 
 /// A drawn shape, `fp_…` on a layer or `gr_…` in a custom pad: `None`
 /// for something that isn't one.
-fn shape(node: &Sexpr, kind: &str, notes: &mut Notes) -> Result<Option<Shape>> {
+pub(crate) fn shape(node: &Sexpr, kind: &str, notes: &mut Notes) -> Result<Option<Shape>> {
     Ok(Some(match kind {
         "line" => Shape::Line {
             start: point_of(node, "start", notes)?,
@@ -171,7 +173,7 @@ fn distance(a: Point, b: Point, notes: &mut Notes) -> i64 {
 
 /// The text of a footprint `(fp_text …)` or `(property …)` as a field:
 /// `None` when its layer has no equivalent.
-fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
+pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
     let at = node
         .child("at")
         .ok_or_else(|| unreadable(node.pos(), "(at …) is missing"))?;
@@ -208,7 +210,7 @@ fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
 
 /// The one layer `(layer "L")` names: `None` (noted) when it has no
 /// ryueda equivalent.
-fn one_layer(node: &Sexpr, notes: &mut Notes) -> Result<Option<&'static str>> {
+pub(crate) fn one_layer(node: &Sexpr, notes: &mut Notes) -> Result<Option<&'static str>> {
     let l = node
         .child("layer")
         .ok_or_else(|| unreadable(node.pos(), "(layer …) is missing"))?
@@ -279,6 +281,33 @@ fn margin(m: &mut Margins, node: &Sexpr, notes: &mut Notes) -> Result<bool> {
 /// `kicad_legacy_unsupported`.
 pub fn read(text: &str, notes: &mut Notes) -> Result<Read> {
     let top = sexpr::parse(text)?;
+    read_node(&top, notes, false)
+}
+
+/// Where a board places an embedded footprint, and its pads' nets: what
+/// a library footprint doesn't have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OnBoard {
+    pub at: Point,
+    pub angle_mdeg: i64,
+    pub bottom: bool,
+    /// The symbol it realises: `/<sheet uuid>…/<symbol uuid>`.
+    pub path: Option<String>,
+    pub uuid: String,
+    /// Each pad's net, by pad (in `pads` order: `p1`, `p2`, …).
+    pub pad_nets: Vec<(String, super::pcb::NetId)>,
+    /// The Reference and Value properties' text.
+    pub reference: String,
+    pub value: String,
+    /// KiCad's attributes (`smd`, `board_only`, `exclude_from_bom`, `dnp`).
+    pub attributes: Vec<String>,
+}
+
+/// A footprint list, a library file's (`embedded` false) or a board's
+/// (true: its place, side, path and pads' nets read into
+/// [`Read::board`], its pads' and texts' angles still the board's).
+pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read> {
+    let mut board = OnBoard::default();
     match top.head() {
         Some("footprint") => {}
         Some("module") => {
@@ -289,7 +318,9 @@ pub fn read(text: &str, notes: &mut Notes) -> Result<Read> {
         }
         _ => return Err(unreadable(top.pos(), "not a KiCad footprint (footprint …)")),
     }
-    super::version(&top, super::FOOTPRINT_VERSION, notes)?;
+    if !embedded {
+        super::version(top, super::FOOTPRINT_VERSION, notes)?;
+    }
     let mut f = Footprint {
         height_nm: None,
         name: top.arg(0, "the footprint's name")?.to_owned(),
@@ -319,7 +350,9 @@ pub fn read(text: &str, notes: &mut Notes) -> Result<Read> {
         match head {
             "layer" => {
                 let l = node.arg(0, "the footprint's layer")?;
-                if l != "F.Cu" {
+                if embedded && l == "B.Cu" {
+                    board.bottom = true;
+                } else if l != "F.Cu" {
                     return Err(unreadable(
                         node.pos(),
                         format!("a library footprint is on F.Cu, not {l}"),
@@ -334,12 +367,39 @@ pub fn read(text: &str, notes: &mut Notes) -> Result<Read> {
                     .map(str::to_owned)
                     .collect()
             }
-            "attr" => attributes(&mut f, node, notes),
+            "attr" => {
+                if embedded {
+                    board.attributes = node
+                        .items()
+                        .iter()
+                        .filter_map(Sexpr::text)
+                        .map(str::to_owned)
+                        .collect();
+                }
+                attributes(&mut f, node, notes)
+            }
+            "at" if embedded => {
+                board.at = point(node, notes)?;
+                board.angle_mdeg = angle(node, notes)?;
+            }
+            "path" if embedded => board.path = Some(node.arg(0, "the path")?.to_owned()),
+            "uuid" | "tstamp" if embedded => {
+                board.uuid = node.arg(0, "the uuid").unwrap_or_default().to_owned()
+            }
+            "sheetname" | "sheetfile" if embedded => {}
             "property" => {
                 let (name, value) = (node.arg(0, "the name")?, node.arg(1, "the value")?);
                 match name {
-                    "Reference" => f.fields.reference = field(node, notes)?,
-                    "Value" => f.fields.value = field(node, notes)?,
+                    "Reference" => {
+                        board.reference = value.to_owned();
+                        f.fields.reference = field(node, notes)?
+                    }
+                    "Value" => {
+                        board.value = value.to_owned();
+                        f.fields.value = field(node, notes)?
+                    }
+                    // A board's copy carries its symbol's fields.
+                    _ if embedded => {}
                     _ if value.is_empty() => {}
                     _ => notes.ignore(format!("property.{name}")),
                 }
@@ -356,6 +416,11 @@ pub fn read(text: &str, notes: &mut Notes) -> Result<Read> {
             },
             "pad" => {
                 let id = gen_id("p", f.pads.len() + 1);
+                if embedded {
+                    board
+                        .pad_nets
+                        .push((id.to_string(), super::pcb::net_of(node)));
+                }
                 f.pads.insert(id, pad(node, notes)?);
             }
             "zone" => {
@@ -389,9 +454,24 @@ pub fn read(text: &str, notes: &mut Notes) -> Result<Read> {
             h => notes.ignore(h),
         }
     }
+    if embedded {
+        // A board's pads carry their nets and pins: board data, not the
+        // footprint's.
+        notes.ignored.retain(|x| {
+            !matches!(
+                x.as_str(),
+                "pad.net"
+                    | "pad.pintype"
+                    | "pad.pinfunction"
+                    | "pad.teardrops"
+                    | "pad.zone_connect"
+            )
+        });
+    }
     Ok(Read {
         footprint: f,
         models,
+        board: embedded.then_some(board),
     })
 }
 
@@ -424,7 +504,7 @@ fn attributes(f: &mut Footprint, node: &Sexpr, notes: &mut Notes) {
 }
 
 /// A user text `(fp_text user …)`: `None` off any equivalent layer.
-fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphic>> {
+pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphic>> {
     let Some(fl) = field(node, notes)? else {
         return Ok(None);
     };

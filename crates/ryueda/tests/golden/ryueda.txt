@@ -161,9 +161,15 @@ footprint.authored.svg 101593487d818f930b3d15dff1ac6d57
 generated.erc 78239ee711bef7fca90a828cc74caab3
 generated.netlist 5320f73be71d1afe60130384cd00fcea
 impedance.grid 50ec99d380f55a9864db00195a2e35c1
+import.kicad.project.answer 877cf22b88efbfc58f810c9212e55eea
+import.kicad.project.board.drc a00179d5551ac2db613111a9855bf51c
+import.kicad.project.board.top.png d336fde1776ea6b48f93be30d663fa3d
+import.kicad.project.files 0ffc5f069ab87185239ac646eeaf90e5
+import.kicad.project.netlist 88b87c994c1b06cc6291df1a5da3e311
+import.kicad.project.root.png ebd25beec01710f981ad5b36af1009c4
 kicad.library 9acdf4c928678cfba0ea7435e1848d06
 merge.breakout.clashes 62c1ecb50166ce5cebf422481a3c91b0
-merge.breakout.clashes.files 41151161eead7118410be1521513b6e2
+merge.breakout.clashes.files fd7c592444a322546af41152c3c6220d
 merge.breakout.layout 94d5d004668c8dfc7b12ddf155f51d1c
 merge.breakout.status f7620d56acd0f516e3357c79156d2aa7
 parts.digikey.records 22ee956abb9ece594e25dd55164199c9

@@ -1262,6 +1262,10 @@ enum ReviewCmd {
         /// The commit it is about (the PR's head by default).
         #[arg(long, value_name = "SHA")]
         commit: Option<String>,
+        /// The project's folder in the repository, when two projects have
+        /// the part (the service asks for it then).
+        #[arg(long, value_name = "PATH")]
+        project: Option<String>,
     },
     /// Reply to a thread.
     Reply { thread: String, text: String },
@@ -7034,11 +7038,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                     text,
                     pr,
                     commit,
+                    project,
                 } => Action::Comment {
                     reference: reference.clone(),
                     text: text.clone(),
                     pr: *pr,
                     commit: commit.clone(),
+                    project: project.clone(),
                 },
                 ReviewCmd::Reply { thread, text } => Action::Reply {
                     thread: thread.clone(),

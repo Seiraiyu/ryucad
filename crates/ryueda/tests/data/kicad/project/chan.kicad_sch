@@ -1,0 +1,31 @@
+(kicad_sch
+	(version 20250114)
+	(generator "ryueda_tests")
+	(generator_version "9.0")
+	(uuid "fcc6e31c-4aa6-5af8-ab3c-78001d08f8b2")
+	(paper "A4")
+	(lib_symbols
+	(symbol "Ryu_Test:R"
+		(pin_numbers (hide yes))
+		(exclude_from_sim no) (in_bom yes) (on_board yes)
+		(property "Reference" "R" (at 2.032 0 90) (effects (font (size 1.27 1.27))))
+		(property "Value" "R" (at 0 0 90) (effects (font (size 1.27 1.27))))
+		(property "Footprint" "Ryu_Test:R_0402" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Datasheet" "~" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(symbol "R_0_1"
+			(rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+		(symbol "R_1_1"
+			(pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+			(pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27))))))
+		(embedded_fonts no))
+	)
+	(symbol (lib_id "Ryu_Test:R") (at 76.2 63.5 0) (unit 1)
+		(exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid "b7757803-3f35-5e3f-b421-928eea50fb56")
+		(property "Reference" "R10" (at 78.74 63.5 0) (effects (font (size 1.27 1.27))))
+		(property "Value" "47k" (at 78.74 66.04 0) (effects (font (size 1.27 1.27))))
+		(instances (project "ryu_demo" (path "/22f3850c-a980-57f5-8679-2a24c9ddd8a5/4e6702a1-c200-5d46-839d-e600b0608c06" (reference "R10") (unit 1)) (path "/22f3850c-a980-57f5-8679-2a24c9ddd8a5/acad0ff7-09f0-5949-8ecc-146faecfaa54" (reference "R11") (unit 1)))))
+	(global_label "SDA" (shape bidirectional) (at 76.2 59.69 0) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "191905e1-9fed-559c-868c-73f43dcecb79"))
+	(hierarchical_label "IN" (shape input) (at 76.2 67.31 0) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "2e54bd32-eb9b-5bdd-9c3f-a4bf5b8ec3c8"))
+	(embedded_fonts no)
+)

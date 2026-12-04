@@ -551,6 +551,53 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Another tool's design (design 1145: a KiCad project, schematic or
+    /// board, by absolute path) imported: its library, connectivity,
+    /// drawing and boards, as one logged change, recorded in
+    /// `imports/<name>.json`.
+    #[serde(rename = "import.design")]
+    ImportDesign {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::import::record::Layout::is_keep"
+        )]
+        layout: crate::import::record::Layout,
+        /// The design's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        /// The board's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// The project's design imports (design 1145), each with whether its
+    /// source has moved since.
+    #[serde(rename = "import.list")]
+    ImportList {},
+    /// One design import's record; with `check`, `check_failed` when its
+    /// source has moved.
+    #[serde(rename = "import.show")]
+    ImportShow {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
+    },
+    /// A design import's record deleted; the files it wrote stay, as the
+    /// project's own.
+    #[serde(rename = "import.forget")]
+    ImportForget {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// A project-wide net, its ID random unless given.
     #[serde(rename = "rail.add")]
     RailAdd {
@@ -2488,6 +2535,7 @@ impl Request {
             Request::LibUpdate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
+            | Request::ImportDesign { .. }
             | Request::LintConfigure { .. }
             | Request::Layout { .. }
             | Request::LayoutPlace { .. }
@@ -2527,6 +2575,8 @@ impl Request {
                 | Request::LibcompEdit { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
+                | Request::ImportForget { .. }
+                | Request::ImportDesign { dry_run: false, .. }
                 | Request::RailAdd { .. }
                 | Request::RailEdit { .. }
                 | Request::Tag { .. }
@@ -2644,7 +2694,8 @@ mod tests {
                 "parts.show",
                 "lib.add",
                 "lib.fetch",
-                "lib.update"
+                "lib.update",
+                "import.design"
             ]
         );
         let r = Request::from_rpc(
