@@ -1085,10 +1085,31 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
     let v = ok(&board, &run, false, &["merge", "status"]);
     assert_eq!(v["clean"], false, "{v}");
     let list = v["conflicts"].as_array().unwrap();
-    assert!(
-        list.iter()
-            .any(|c| c["id"] == "faults:board:main/71fe55cf69247988"),
-        "{v}"
+    let c = list
+        .iter()
+        .find(|c| c["kind"] == "board_clash")
+        .unwrap_or_else(|| panic!("a board clash: {v}"));
+    assert_eq!(c["finding"]["code"], "drc_clearance", "{c}");
+    assert_eq!(c["id"], "board:main/71fe55cf69247988");
+    assert_eq!(c["cause"], "both");
+    assert_eq!(c["concerns"]["board"], "main");
+    assert_eq!(
+        c["concerns"]["refs"],
+        json!(["main:track/tscl", "main:track/tsda"])
+    );
+    assert_eq!(
+        c["files"],
+        json!([
+            "boards/main/tracks/tscl.json",
+            "boards/main/tracks/tsda.json"
+        ])
+    );
+    assert_eq!(
+        c["objects"],
+        json!([
+            {"file": "boards/main/tracks/tscl.json", "side": "theirs"},
+            {"file": "boards/main/tracks/tsda.json", "side": "ours"}
+        ])
     );
     // The breakout's open nets are on both sides: listed, not blocking.
     assert!(

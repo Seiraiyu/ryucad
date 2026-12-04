@@ -255,7 +255,13 @@ pub struct Judged {
 /// as items, errors a side has as `already`, new warnings as `warnings`.
 /// The sides' boards are checked only when the merged board has a
 /// finding.
-pub(crate) fn judge(checks: &Checks, three: &crate::clash::Three) -> Judged {
+pub(crate) fn judge(
+    p: &Project,
+    checks: &Checks,
+    three: &crate::clash::Three,
+    sides: &Sides,
+    full: &Files,
+) -> Judged {
     let mut out = Judged::default();
     for (id, check) in checks {
         let Ok(check) = check else { continue };
@@ -270,24 +276,109 @@ pub(crate) fn judge(checks: &Checks, three: &crate::clash::Three) -> Judged {
             side.as_ref()
                 .is_some_and(|s| s.iter().any(|g| g.id == f.id))
         };
+        let mut named: Vec<&Project> = vec![p, three.ours, three.theirs];
+        named.extend(three.base);
+        let names = occurrence_names(&named, id);
+        let nets = net_objects(id, &[full, &sides.ours, &sides.theirs, &sides.base]);
         for f in check.findings.iter().filter(|f| f.waived.is_none()) {
             let shared = on(&o, f) || on(&t, f);
             match (f.is_error(), shared) {
                 (true, true) => out.already.push(serde_json::json!(f)),
-                (true, false) => out.faults.push(crate::validate::item(
-                    format!("faults:board:{id}/{}", f.id),
-                    "merge_faults",
-                    Vec::new(),
-                    serde_json::json!({"board": id, "refs": f.refs}),
-                    "both",
-                    f.message.clone(),
-                )),
+                (true, false) => {
+                    let blamed = blame(&objects(id, f, &names, &nets), f.code, sides);
+                    match item(id, f, &blamed, sides) {
+                        (true, x) => out.clashes.push(x),
+                        (false, x) => out.faults.push(x),
+                    }
+                }
                 (false, false) => out.warnings.push(serde_json::json!(f)),
                 (false, true) => {}
             }
         }
     }
     out
+}
+
+/// One board finding new in the merge as a `merge status` item: a
+/// `board_clash` when both sides reach it, else `merge_faults` blamed on
+/// the side that does. The bool says which.
+pub fn item(board: &Id, f: &Finding, b: &Blamed, sides: &Sides) -> (bool, Value) {
+    let files: Vec<String> = b
+        .ours
+        .iter()
+        .chain(&b.theirs)
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let concerns = serde_json::json!({"board": board, "refs": f.refs});
+    if b.clash() {
+        let mut objects: Vec<Value> = b
+            .ours
+            .iter()
+            .map(|p| serde_json::json!({"file": p, "side": "ours"}))
+            .chain(
+                b.theirs
+                    .iter()
+                    .map(|p| serde_json::json!({"file": p, "side": "theirs"})),
+            )
+            .collect();
+        objects.sort_by(|x, y| x["file"].as_str().cmp(&y["file"].as_str()));
+        let mut x = crate::validate::item(
+            format!("board:{board}/{}", f.id),
+            "board_clash",
+            files,
+            concerns,
+            "both",
+            format!(
+                "board {board}: {} (ours changed {}, theirs {})",
+                f.message,
+                list(&b.ours, b.design.0),
+                list(&b.theirs, b.design.1)
+            ),
+        );
+        x["finding"] = serde_json::json!(f);
+        x["objects"] = serde_json::json!(objects);
+        x["repairs"] = serde_json::json!(repairs(board, f, b, sides));
+        (true, x)
+    } else {
+        let mut x = crate::validate::item(
+            format!("faults:board:{board}/{}", f.id),
+            "merge_faults",
+            files.clone(),
+            concerns,
+            b.cause(),
+            format!(
+                "the merge leaves board {board} a finding neither side had: {}",
+                f.message
+            ),
+        );
+        x["finding"] = serde_json::json!(f);
+        x["touched"] = serde_json::json!(files);
+        (false, x)
+    }
+}
+
+/// `tracks/a.json, vias/v.json` (each file less the board's folder), and
+/// `the design` when it changed it; `nothing on the board` when neither.
+fn list(files: &[String], design: bool) -> String {
+    let mut out: Vec<String> = files
+        .iter()
+        .map(|p| p.splitn(3, '/').nth(2).unwrap_or(p).to_owned())
+        .collect();
+    if design {
+        out.push("the design".to_owned());
+    }
+    if out.is_empty() {
+        "nothing on the board".to_owned()
+    } else {
+        out.join(", ")
+    }
+}
+
+/// The repairs a clash offers (Task 6).
+fn repairs(_: &Id, _: &Finding, _: &Blamed, _: &Sides) -> Vec<Value> {
+    Vec::new()
 }
 
 #[cfg(test)]
