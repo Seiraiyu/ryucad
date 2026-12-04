@@ -20,12 +20,12 @@ extent 7a43df54ac027bf9
 farthest 5ee4ff41edbc331b
 fill 25135c1d6598f06e
 flat_patterns fb1d143a9bde2f49
-flat_pieces 49f9c02cb80b3642
+flat_pieces fb89b55b8c1abf48
 general 0e4416b7abdb509d
-general_booleans 9d458b550334f0da
+general_booleans ca7baa6cf0a2bb8a
 geom 90cad8ca80df54df
 global_offsets 23255e45dfb40675
-heal 2d003d2e0f174a87
+heal 2bc4db53f06f7b54
 held_seams 41b243658818ede6
 helix faa69ae5dc869245
 hidden_lines 276ce7f53486bf55
@@ -44,7 +44,7 @@ nurbs_bodies 8827a1ca1af0b551
 nurbs_race bcceca76bea179c5
 offset_bodies eb19cbbe1a32ed46
 offsets 6ccbb59de7230ff0
-partial_deletes eb2f6ae1a52b7ede
+partial_deletes 68063b4c6725d7ba
 path_check a8332624802745dc
 pcurves 793fa833add523b0
 pinned_faces 854ad241dcf34974
@@ -53,11 +53,11 @@ predicates 582c63309c4c6f67
 primitives d1d75bf1aae07f71
 projection 5cabf36eda0e3960
 reference b16573e05f22ed3a
-released_pin ab365f2521c312d9
+released_pin 523a07109b823aa4
 retrim 76871ec6a0321e68
 ruled_pin a416fc1509f559a9
 section_views 85e6dc539783db2b
-self_union 63d790ba1aa91bdb
+self_union d95791f1229a6ced
 sewing 80759d2d847bc333
 sheet_blends 43f0b48c0378ac5e
 sheet_booleans 1dde527efde3aafe
@@ -65,7 +65,7 @@ sheet_metal cadb7988b38018f9
 sheets c32f4532c06b8006
 shells e6f4d61913ed09fd
 silhouettes 8aa9e6fba4a59e79
-slit_seeds e39ace0cc6882684
+slit_seeds 94abc34e6ad05acc
 spline_blends c5bc00a343d5cc83
 strips 51328ad7c17832e0
 sweep_offsets 3ca41faf3f1ebc3c
@@ -73,7 +73,7 @@ sweeps 29e005b0916afcbb
 sweeps_along a5396638500cc5f3
 swept_sheets 1436f7b869acfe5e
 thicken 5c25a37d9c0fd6c8
-tolerant_blends a918d497aeb32d77
-tolerant_booleans 7332d619380e36f9
+tolerant_blends 6f6887b83602116f
+tolerant_booleans a3ef63af6d88b330
 tweaks fb0bb0dc250a2010
 work bc845a9832f2bf6e
