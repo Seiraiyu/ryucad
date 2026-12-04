@@ -148,6 +148,11 @@ fn uuid(node: &Sexpr) -> String {
         .unwrap_or_default()
 }
 
+/// An item's `(net …)`.
+pub fn net_of(node: &Sexpr) -> NetId {
+    net(node)
+}
+
 fn net(node: &Sexpr) -> NetId {
     match node.child("net").and_then(|n| n.items().first()) {
         Some(Sexpr::Str(s, _)) => NetId::Name(s.clone()),
