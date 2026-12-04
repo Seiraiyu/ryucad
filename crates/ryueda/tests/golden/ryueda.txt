@@ -43,6 +43,7 @@ board.buck.in1.svg 4bbe6635634f0764774ba0382ad4556c
 board.buck.ipc2581 8862e3ad22f93d37327a0730f0c9a875
 board.buck.islands 7942396de91e5cf72683bd6f8d94da07
 board.buck.layout f3fdad51f23fadd06a5a96cc9dd5e984
+board.buck.mcad da29378a478e7982b057818982dfab9c
 board.buck.pours a78dc697b9fe8477f028c065674f3b76
 board.buck.rules fe7a56bda482307276b853507fad2c5b
 board.buck.scene fc2b933fa21cfdab19a1c72ef26cade7

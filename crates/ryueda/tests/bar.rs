@@ -2396,3 +2396,37 @@ fn the_scale_boards_ipc2581_through_a_warm_daemon() {
     );
     recorded_over(&each, Duration::from_secs(2), "ryueda 9.A");
 }
+
+/// The scale board's PCBA document (ryueda 9.B, design 1037): its 5,000
+/// parts, outline and holes written for ryucad through a warm daemon,
+/// worst of five recorded over 250 ms with `RYUEDA_BARS=1` (loose
+/// otherwise). The board has no models: the time is the document's.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_pcba() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let t = Instant::now();
+        let a = ryueda(&["board", "mcad", "main", "--out", &format!("mcad{i}")]);
+        each.push(t.elapsed());
+        if i == 0 {
+            println!("scale board: PCBA counts {}", a["counts"]);
+        }
+    }
+    println!(
+        "scale board: board mcad through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_millis(250), "ryueda 9.B");
+}

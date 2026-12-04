@@ -14,6 +14,8 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_models.rs"]
+mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -720,6 +722,88 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.scene", &scene);
     golden.json("board.buck.scene.copper", &scene_copper);
     golden.json("board.buck.scene.token", &token);
+}
+
+/// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
+/// the buck's document as `board mcad` writes it, its version written as
+/// 0.0.0. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
+/// ryucad's tests read what ryueda writes now (ryucad can't run ryueda's
+/// CLI in its own tests).
+fn fixture(text: &[u8]) {
+    let mut d = ryu_mcad::read(text).unwrap();
+    d.source.ryueda = "0.0.0".into();
+    let want = ryu_mcad::to_text(&d);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryucad/tests/data/pcba/buck.pcba.json");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &want).unwrap();
+    } else {
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            have == want,
+            "{} is stale: regenerate with UPDATE_GOLDEN=1",
+            path.display()
+        );
+    }
+}
+
+/// The buck with models on its inductor, regulator and capacitors
+/// (`support/buck_models.rs`, ryueda 9.B): `board mcad`'s PCBA document,
+/// alike on one thread and eight, hashed without the versions and
+/// revisions it names (as `export_hash` takes them out) or the project's
+/// random ID. The buck's own sections keep `buck_parts::footprints()`.
+fn buck_mcad(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let mut first: Option<String> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("mcad{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in buck_models::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for (path, bytes) in buck_models::models() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, 1, &args);
+        }
+        let a = ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
+        assert!(a["counts"]["models"].as_u64().unwrap() >= 3, "{a}");
+        let doc = std::fs::read_dir(board.join("mcad"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+            .expect("the PCBA document");
+        let text = std::fs::read(doc).unwrap();
+        if threads == 1 {
+            fixture(&text);
+        }
+        let mut v: Value = serde_json::from_slice(&text).unwrap();
+        let source = v["source"].as_object_mut().unwrap();
+        for k in ["ryueda", "project", "board_revision", "project_revision"] {
+            source.remove(k);
+        }
+        let hash =
+            blake3::hash(ryueda::canonical::to_string(&v).as_bytes()).to_hex()[..32].to_owned();
+        match &first {
+            None => first = Some(hash),
+            Some(one) => assert_eq!(&hash, one, "one thread and eight"),
+        }
+    }
+    golden
+        .got
+        .insert("board.buck.mcad".to_owned(), first.unwrap());
 }
 
 /// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it
@@ -2098,6 +2182,7 @@ fn netlists_and_erc_are_bit_exact() {
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
+    buck_mcad(&mut golden, &dir.path().join("buck"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
