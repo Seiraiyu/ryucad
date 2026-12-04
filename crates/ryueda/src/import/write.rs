@@ -693,7 +693,7 @@ pub fn models_line(attributes: Option<&str>, out: &Planned) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::import::model::{LibFootprint, SourceKind};
 

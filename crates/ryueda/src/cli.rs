@@ -732,6 +732,37 @@ enum ImportCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Another tool's design: a KiCad project (.kicad_pro, or a folder
+    /// holding one), schematic or board. Its symbols and footprints join
+    /// this project's library; its schematic becomes a design, drawn from
+    /// the source's places (--layout fresh lays it out anew); its board a
+    /// board of that design. One logged change, recorded in
+    /// imports/<name>.json.
+    Design {
+        path: PathBuf,
+        /// kicad (the extension says it when left out).
+        #[arg(long)]
+        format: Option<String>,
+        /// The import's name (the project file's name when left out).
+        #[arg(long)]
+        name: Option<String>,
+        /// keep: the source's places as the starting layout; fresh: laid
+        /// out from nothing.
+        #[arg(long, value_parser = ["keep", "fresh"])]
+        layout: Option<String>,
+        /// Make a ryueda project in DIR first (as `ryueda init` there), and
+        /// import into it.
+        #[arg(long, value_name = "DIR")]
+        init: Option<PathBuf>,
+        /// Read, plan and check everything, write nothing, and say what
+        /// would be written.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        long: LongArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// The project's design imports, each with whether its source has
     /// moved since it was imported.
     List,
@@ -3585,6 +3616,25 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             dry_run: *dry_run,
             expected_revision: expect.expect.clone(),
         },
+        Command::Import(ImportCmd::Design {
+            path,
+            format,
+            name,
+            layout,
+            dry_run,
+            expect,
+            ..
+        }) => Request::ImportDesign {
+            path: absolute(here, path),
+            format: format.clone(),
+            name: name.clone(),
+            layout: match layout.as_deref() {
+                Some("fresh") => ryueda::import::record::Layout::Fresh,
+                _ => ryueda::import::record::Layout::Keep,
+            },
+            dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
         Command::Import(ImportCmd::List) => Request::ImportList {},
         Command::Import(ImportCmd::Show { name, check }) => Request::ImportShow {
             name: name.clone(),
@@ -5742,7 +5792,22 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             if let Request::RequestCancel { name, .. } = &mut req {
                 *name = participant(cli);
             }
-            let root = find_root(&here)?;
+            // `import design --init DIR`: the project made first, as
+            // `ryueda init` makes it, and the import sent there (the CLI's
+            // alone: a project must be before a daemon can serve it).
+            let root = match cmd {
+                Command::Import(ImportCmd::Design {
+                    init: Some(dir), ..
+                }) => {
+                    let dir = here.join(dir);
+                    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
+                    let root =
+                        ryueda::source::plain(dir.canonicalize().map_err(|e| Error::io(&dir, &e))?);
+                    server::init(&root, None, false)?;
+                    root
+                }
+                _ => find_root(&here)?,
+            };
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
             if !no_daemon(cli) {
@@ -5799,6 +5864,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             | PartsCmd::Search { long, .. }
             | PartsCmd::Show { long, .. },
         ) => long,
+        Command::Import(ImportCmd::Design { long, .. }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {

@@ -545,6 +545,27 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Another tool's design (design 1145: a KiCad project, schematic or
+    /// board, by absolute path) imported: its library, connectivity,
+    /// drawing and boards, as one logged change, recorded in
+    /// `imports/<name>.json`.
+    #[serde(rename = "import.design")]
+    ImportDesign {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::import::record::Layout::is_keep"
+        )]
+        layout: crate::import::record::Layout,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// The project's design imports (design 1145), each with whether its
     /// source has moved since.
     #[serde(rename = "import.list")]
@@ -2443,6 +2464,7 @@ impl Request {
             Request::LibUpdate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
+            | Request::ImportDesign { .. }
             | Request::LintConfigure { .. }
             | Request::Layout { .. }
             | Request::LayoutPlace { .. }
@@ -2483,6 +2505,7 @@ impl Request {
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
                 | Request::ImportForget { .. }
+                | Request::ImportDesign { dry_run: false, .. }
                 | Request::RailAdd { .. }
                 | Request::RailEdit { .. }
                 | Request::Tag { .. }
@@ -2598,7 +2621,8 @@ mod tests {
                 "parts.show",
                 "lib.add",
                 "lib.fetch",
-                "lib.update"
+                "lib.update",
+                "import.design"
             ]
         );
         let r = Request::from_rpc(

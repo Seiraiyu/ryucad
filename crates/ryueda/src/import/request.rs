@@ -1,15 +1,270 @@
-//! The design import's requests: `import.design` (Task 10), `import.list`,
+//! The design import's requests: `import.design`, `import.list`,
 //! `import.show` and `import.forget`.
 
-use super::record::{self, Record};
+use super::model::{Import, SourceKind};
+use super::record::{self, Layout, Options, Record};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::project::Project;
 use crate::server::check_revision;
 use crate::session::Session;
 use crate::write::{Writes, commit};
+use ryu_session::job::{Job, Phase};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// What `import.design` is asked.
+#[derive(Clone, Debug, Default)]
+pub struct Ask {
+    /// A project file, a schematic or a board, or a folder holding one
+    /// project (absolute).
+    pub path: PathBuf,
+    pub format: Option<String>,
+    pub name: Option<String>,
+    pub layout: Layout,
+    pub dry_run: bool,
+}
+
+/// A reader: the source at a path into the model, and every file it read.
+pub type Reader = fn(&Path, &Job) -> Result<(Import, Vec<PathBuf>)>;
+
+/// The extensions each format's files take.
+const KICAD: [&str; 3] = ["kicad_pro", "kicad_sch", "kicad_pcb"];
+
+/// The source's format and the file to read: `path` itself, or the one
+/// project file a folder holds.
+fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
+    let unsupported = |ext: &str, msg: String| {
+        Error::new(Code::ImportUnsupported, msg)
+            .with("extension", ext)
+            .with("format", ask.format.clone().unwrap_or_default())
+    };
+    let path = if ask.path.is_dir() {
+        let mut pros: Vec<PathBuf> = std::fs::read_dir(&ask.path)
+            .map_err(|e| Error::io(&ask.path, &e))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "kicad_pro"))
+            .collect();
+        pros.sort();
+        match pros.len() {
+            1 => pros.remove(0),
+            0 => {
+                return Err(unsupported(
+                    "",
+                    format!(
+                        "{} holds no project ryueda imports (a .kicad_pro)",
+                        ask.path.display()
+                    ),
+                ));
+            }
+            _ => {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{} holds {} KiCad projects: name one",
+                        ask.path.display(),
+                        pros.len()
+                    ),
+                )
+                .with("param", "path"));
+            }
+        }
+    } else {
+        ask.path.clone()
+    };
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_owned();
+    let found = KICAD.contains(&ext.as_str()).then_some(SourceKind::Kicad);
+    match (found, ask.format.as_deref()) {
+        (Some(k), None | Some("auto" | "kicad")) => Ok((k, path)),
+        (Some(_), Some(f)) => Err(unsupported(
+            &ext,
+            format!("{} is a KiCad file, not {f}", path.display()),
+        )),
+        (None, _) => Err(unsupported(
+            &ext,
+            format!(
+                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb)"
+            ),
+        )),
+    }
+}
+
+/// `path` relative to `root`, with `..` where it lies outside it, `/`
+/// between parts; absolute where no relative path exists (another
+/// drive).
+pub fn relative(root: &Path, path: &Path) -> String {
+    use std::path::Component;
+    let root: Vec<Component> = root.components().collect();
+    let path_c: Vec<Component> = path.components().collect();
+    let common = root.iter().zip(&path_c).take_while(|(a, b)| a == b).count();
+    if common == 0 {
+        return path.to_string_lossy().replace('\\', "/");
+    }
+    let mut parts: Vec<String> =
+        std::iter::repeat_n("..".to_owned(), root.len() - common).collect();
+    parts.extend(
+        path_c[common..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+    );
+    parts.join("/")
+}
+
+fn hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// `import.design` with the reader given: reads, plans, records and
+/// writes in one logged change (nothing with `dry_run`).
+pub fn design_with(
+    session: &mut Session,
+    ask: &Ask,
+    expected: Option<&str>,
+    job: &Job,
+    read: Reader,
+) -> Result<Value> {
+    check_revision("the project", &session.project().revision, expected)?;
+    let (kind, path) = format_of(ask)?;
+    let stem = path
+        .file_stem()
+        .and_then(|x| x.to_str())
+        .unwrap_or("import");
+    let name = match &ask.name {
+        Some(n) => Id::parse(n, "import")?,
+        None => Id::parse(&crate::name::readable(stem), "import")
+            .map_err(|e| e.with("hint", "name the import with --name"))?,
+    };
+    let rec_path = record::path_of(&name);
+    if session.project().imports.contains_key(&name) {
+        return Err(Error::new(
+            Code::ImportExists,
+            format!("there is an import {name} already: `import forget {name}` it first, or name this one with --name"),
+        )
+        .with("name", name.as_str())
+        .with("path", &rec_path));
+    }
+    job.check()?;
+    let (model, read_files) = read(&path, job)?;
+    let _ = kind;
+    let opts = Options {
+        layout: ask.layout,
+        design: None,
+        board: None,
+    };
+    let mut planned = super::write::plan(session, &name, &model, &opts)?;
+    let root = session.root().to_path_buf();
+    if let Some(text) = super::write::models_line(
+        session
+            .files()
+            .get(crate::project::ATTRIBUTES)
+            .and_then(|b| std::str::from_utf8(b).ok()),
+        &planned,
+    ) {
+        planned
+            .writes
+            .0
+            .push((crate::project::ATTRIBUTES.to_owned(), Some(text)));
+    }
+    let mut files = std::collections::BTreeMap::new();
+    let canon =
+        |p: &Path| crate::source::plain(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+    let root = canon(&root);
+    for f in &read_files {
+        let bytes = std::fs::read(f).map_err(|e| Error::io(f, &e))?;
+        files.insert(relative(&root, &canon(f)), hash(&bytes));
+    }
+    let mut written = std::collections::BTreeMap::new();
+    for (p, t) in &planned.writes.0 {
+        if let Some(t) = t {
+            written.insert(p.clone(), hash(t.as_bytes()));
+        }
+    }
+    for (p, b) in &planned.blobs {
+        written.insert(p.clone(), hash(b));
+    }
+    let rec = Record {
+        source: model.kind,
+        files,
+        options: opts,
+        ryueda: env!("CARGO_PKG_VERSION").to_owned(),
+        written: written.clone(),
+    };
+    planned.writes.put(rec_path.clone(), &rec, record::KIND);
+    let blobs: Vec<(String, Arc<[u8]>)> = planned.blobs.clone();
+    if ask.dry_run {
+        let after = crate::write::proposed_with(session, &planned.writes, &blobs)?;
+        let added = crate::write::added_errors(&session.project().faults(), &after.faults());
+        if !added.is_empty() {
+            return Err(crate::write::refused(&format!("import {name}"), &added));
+        }
+    } else {
+        job.writing();
+        crate::write::commit_with(
+            session,
+            &format!("import design {name}"),
+            planned.writes.clone(),
+            blobs,
+        )?;
+    }
+    let design = model
+        .design
+        .as_ref()
+        .map(|d| super::write::id_of(&name, &super::model::Key::new("design", d.name.clone())));
+    let boards: Vec<Id> = model
+        .boards
+        .keys()
+        .map(|k| super::write::id_of(&name, k))
+        .collect();
+    let tally = |k: &str| {
+        let (added, reused) = planned.tally.get(k).cloned().unwrap_or_default();
+        json!({"added": added, "reused": reused})
+    };
+    let mut notes = model.clone();
+    notes.notes.extend(planned.notes.iter().cloned());
+    Ok(json!({
+        "name": name,
+        "source": model.kind,
+        "dry_run": ask.dry_run,
+        "revision": session.project().revision,
+        "design": design,
+        "boards": boards,
+        "record": rec_path,
+        "files": rec.files.keys().collect::<Vec<_>>(),
+        "written": written.keys().collect::<Vec<_>>(),
+        "library": {
+            "symbols": tally("symbol"),
+            "footprints": tally("footprint"),
+            "components": tally("libcomp"),
+            "models": {"added": planned.models.0, "reused": planned.models.1},
+        },
+        "notes": notes.notes_json(),
+    }))
+}
+
+/// `import.design`: the reader its format's.
+pub fn design(
+    session: &mut Session,
+    ask: &Ask,
+    expected: Option<&str>,
+    job: &Job,
+) -> Result<Value> {
+    design_with(session, ask, expected, job, read_any)
+}
+
+/// The reader for a path's format.
+fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
+    let _ = (path, job, Phase::Import);
+    Err(Error::new(
+        Code::ImportUnsupported,
+        "KiCad projects are read from ryueda 11.A's Task 20",
+    ))
+}
 
 /// A source file's BLAKE3 now, if it reads.
 fn now_hash(root: &Path, rel: &str) -> Option<String> {
@@ -115,6 +370,7 @@ pub fn forget(session: &mut Session, name: &str, expected: Option<&str>) -> Resu
 mod tests {
     use super::*;
     use crate::import::record::{KIND, Layout, Options, SourceKind};
+    use ryu_session::job::Job;
 
     fn project_with_record() -> (tempfile::TempDir, Session) {
         let dir = tempfile::tempdir().unwrap();
@@ -145,6 +401,113 @@ mod tests {
         .unwrap();
         let s = Session::open(&root).unwrap();
         (dir, s)
+    }
+
+    fn reader_at(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        Ok((
+            crate::import::write::tests::two_level_model(),
+            vec![path.to_path_buf()],
+        ))
+    }
+
+    fn empty() -> (tempfile::TempDir, Session, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        crate::project::tests::manifest(&root, crate::project::ProjectKind::Design, &[]);
+        let src = dir.path().join("src/demo.kicad_pro");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, "{}").unwrap();
+        let s = Session::open(&root).unwrap();
+        (dir, s, src)
+    }
+
+    #[test]
+    fn an_import_reads_plans_and_writes_once_and_records_what_it_wrote() {
+        let (_dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src.clone(),
+            ..Ask::default()
+        };
+        let a = design_with(&mut s, &ask, None, &Job::default(), reader_at).unwrap();
+        assert_eq!(a["name"], "demo");
+        let rec = record::read(
+            &std::fs::read(s.root().join("imports/demo.json")).unwrap(),
+            "x",
+        )
+        .unwrap();
+        assert_eq!(rec.files.keys().next().unwrap(), "../src/demo.kicad_pro");
+        assert!(!rec.written.is_empty());
+        for (path, h) in &rec.written {
+            assert_eq!(
+                &hash(&std::fs::read(s.root().join(path)).unwrap()),
+                h,
+                "{path}"
+            );
+        }
+        assert!(!rec.written.contains_key("imports/demo.json"));
+        // Again under the same name: refused, naming forget.
+        let e = design_with(&mut s, &ask, None, &Job::default(), reader_at).unwrap_err();
+        assert_eq!(e.code, Code::ImportExists);
+    }
+
+    #[test]
+    fn a_dry_run_writes_nothing_and_answers_the_same() {
+        let (_dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src.clone(),
+            dry_run: true,
+            ..Ask::default()
+        };
+        let dry = design_with(&mut s, &ask, None, &Job::default(), reader_at).unwrap();
+        assert!(!s.root().join("imports").exists());
+        let real = design_with(
+            &mut s,
+            &Ask {
+                dry_run: false,
+                ..ask
+            },
+            None,
+            &Job::default(),
+            reader_at,
+        )
+        .unwrap();
+        assert_eq!(dry["written"], real["written"]);
+    }
+
+    #[test]
+    fn a_cancelled_import_writes_nothing() {
+        let (_dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src,
+            ..Ask::default()
+        };
+        let e = design_with(&mut s, &ask, None, &Job::cancelled_at(1), reader_at).unwrap_err();
+        assert_eq!(e.code, Code::Cancelled);
+        assert!(!s.root().join("imports").exists());
+    }
+
+    #[test]
+    fn formats_are_known_by_extension() {
+        let (dir, mut s, _) = empty();
+        let other = dir.path().join("x.PcbDoc");
+        std::fs::write(&other, "x").unwrap();
+        let e = design_with(
+            &mut s,
+            &Ask {
+                path: other,
+                ..Ask::default()
+            },
+            None,
+            &Job::default(),
+            reader_at,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::ImportUnsupported);
+        assert_eq!(
+            relative(Path::new("/a/b/p"), Path::new("/a/b/src/x.kicad_pro")),
+            "../src/x.kicad_pro"
+        );
+        assert_eq!(relative(Path::new("/a/p"), Path::new("/a/p/in/x")), "in/x");
     }
 
     #[test]
