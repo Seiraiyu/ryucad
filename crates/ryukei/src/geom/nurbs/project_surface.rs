@@ -983,9 +983,21 @@ impl NurbsSurface {
         }
         // A stationary point within rounding of the boundary, which
         // neither the boundary nor the search inside kept: the boundary's
-        // feet stand for it, never a corner of the domain (#321).
-        if params.is_empty() {
-            params = rejected;
+        // feet stand for it, never a corner of the domain (#321). That
+        // holds too where the search kept other minima, all farther: a
+        // rejected foot nearer than every one kept, by more than the
+        // resolution, stands for the minimum lost beside it (#1253: a
+        // point 5e-10 off a rational patch's boundary semicircle, on its
+        // inward side, kept only the far side's foot, 2.95 mm away). With
+        // nothing kept, every rejected foot is taken, as before.
+        let kept = params
+            .iter()
+            .map(|&(u, v)| dist(self.point(u, v).to_vector()))
+            .fold(f64::INFINITY, f64::min);
+        for (u, v) in rejected {
+            if kept.is_infinite() || dist(self.point(u, v).to_vector()) < kept - LINEAR_RESOLUTION {
+                params.push((u, v));
+            }
         }
         if params.is_empty() {
             params.push((domain[0][0], domain[1][0]));
@@ -1265,6 +1277,56 @@ mod tests {
         let foot = s.project(p);
         assert!(foot.distance <= sampled(&s, p, 400) + 1e-12, "{foot:?}");
         assert!((foot.param.1 - 4.0).abs() < 1e-6, "{foot:?}");
+    }
+
+    /// A rational bicubic bend: a semicircle each way (weights 1, 1/3,
+    /// 1/3, 1), both its `v` boundaries semicircles in the plane x = -3
+    /// mm, 3 mm apart. A point 5e-10 m inside the `v = 1` semicircle (on
+    /// the side where moving into the domain comes closer) is on the
+    /// surface; the boundary's foot was refused and the search inside left
+    /// it to the boundary, but the `v = 0` side's foot was kept, so the
+    /// projection landed 3 mm away (#1253: an edge of a connector's
+    /// contact sampled there was off its face, and its other face's
+    /// refinement stalled).
+    #[test]
+    fn a_point_just_inside_a_boundary_semicircle_with_a_far_side() {
+        let third = 1.0 / 3.0;
+        let w4 = [1.0, third, third, 1.0];
+        // Rows along `u`, each a rectangle the `v` semicircle bulges into.
+        let rows: [(f64, f64, f64, f64); 4] = [
+            (0.0, -1.0, 2.0, 1.8),
+            (0.0, -1.0, 2.0, 2.1),
+            (0.3, -1.3, 2.3, 2.1),
+            (0.3, -1.3, 2.3, 1.8),
+        ];
+        let mut pts = Vec::new();
+        let mut w = Vec::new();
+        for (i, &(x1, y0, y1, z)) in rows.iter().enumerate() {
+            for (j, (x, y)) in [(-3.0, y0), (x1, y0), (x1, y1), (-3.0, y1)]
+                .into_iter()
+                .enumerate()
+            {
+                pts.push(Point3::new(x * 1e-3, y * 1e-3, z * 1e-3));
+                w.push(w4[i] * w4[j]);
+            }
+        }
+        let k = || KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+        let s = NurbsSurface::new([k(), k()], pts, Some(w)).unwrap();
+        let mut missed = 0;
+        for k in 1..40 {
+            let u = f64::from(k) / 40.0;
+            for side in [1.0, -1.0] {
+                let e = s.eval(u, 1.0);
+                let n = e.du.cross(e.dv);
+                let p = e.point + n * (side * 5e-10 / n.length()) - e.dv * (5e-15 / e.dv.length());
+                let foot = s.project(p);
+                if foot.distance > 1e-9 {
+                    missed += 1;
+                    eprintln!("u {u} side {side}: {foot:?}");
+                }
+            }
+        }
+        assert_eq!(missed, 0);
     }
 
     #[test]

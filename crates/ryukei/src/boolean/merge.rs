@@ -132,12 +132,42 @@ pub(crate) fn merge(
                 body.loop_fins(l)
                     .all(|f| body.edge_fins(body.fin(f).expect("live").edge).count() == 2)
             };
-            if body.loop_(lb).expect("live").face == face
+            // A ring may also be part of the other loop: the loop runs
+            // round the ring and, pinched at one of its vertices, round
+            // more (#1031: a cone's rim all along a torus's inner equator,
+            // and a block's corner on the rim, whose cut the torus face's
+            // loop joins at the corner). The ring is the loop whose every
+            // edge has its other fin in the other loop; it leaves as a
+            // face of its own the same way, and the pinched loop's ring
+            // edges then go by KEMR.
+            let within = |l, other| {
+                let mut seen = BTreeSet::new();
+                body.loop_fins(l).all(|f| {
+                    let edge = body.fin(f).expect("live").edge;
+                    let fins: Vec<_> = body.edge_fins(edge).collect();
+                    seen.insert(edge)
+                        && fins.len() == 2
+                        && fins
+                            .iter()
+                            .any(|&g| g != f && body.fin(g).expect("live").loop_ == other)
+                })
+            };
+            let same_face = body.loop_(lb).expect("live").face == face;
+            let ring_loop = if same_face
                 && paired(la)
                 && ring(la) == ring(lb)
                 && ring(la).windows(2).all(|w| w[0] != w[1])
             {
-                let m = euler::mfkrh(body, keys(), lb).map_err(topo)?.0;
+                Some(lb)
+            } else if same_face && within(la, lb) {
+                Some(la)
+            } else if same_face && within(lb, la) {
+                Some(lb)
+            } else {
+                None
+            };
+            if let Some(ring_loop) = ring_loop {
+                let m = euler::mfkrh(body, keys(), ring_loop).map_err(topo)?.0;
                 let kept = euler::kef(body, keys(), e).map_err(topo)?.0.face;
                 let gone = if kept == face { m.face } else { face };
                 let moved = sources.faces.remove(&gone).unwrap_or_default();

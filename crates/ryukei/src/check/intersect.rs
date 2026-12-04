@@ -74,6 +74,51 @@ pub(crate) fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
     faults
 }
 
+/// [`check_intersections_in`]'s first fault, for an operation that
+/// refuses on the first (a loft, a sweep along a path): the same fault,
+/// found without checking the pairs after it. The pairs go in chunks of
+/// 4, 8, 16, … in pair order, each chunk in parallel, stopping after the
+/// first chunk holding a fault: every pair before it is checked, so the
+/// first fault is the one the whole check finds first, and the chunks
+/// don't depend on the threads, so neither does the work charged (#934:
+/// a loft refused for faces crossing in its first pairs checked a pair
+/// far down the list for 12.6 s of its 15.7 s).
+pub(crate) fn first_fault_in(body: &Body, m: &Meter) -> Option<Fault> {
+    let pairs = candidate_pairs(body, |_, _| true);
+    let faces: Vec<FaceId> = body.faces().collect();
+    let (mut at, mut size) = (0, 4);
+    while at < pairs.len() {
+        let chunk = &pairs[at..(at + size).min(pairs.len())];
+        let found = m
+            .par_map(chunk, |m, &(i, j)| pair(body, faces[i], faces[j], m))
+            .into_iter()
+            .flatten()
+            .next();
+        if found.is_some() {
+            return found;
+        }
+        at += chunk.len();
+        size *= 2;
+    }
+    super::geometry::curved_orientation(body).into_iter().next()
+}
+
+/// The pairs of faces whose boxes meet that `wanted` keeps, as indices
+/// into the body's faces in order: [`check_pairs_in`]'s order.
+fn candidate_pairs(body: &Body, wanted: impl Fn(FaceId, FaceId) -> bool) -> Vec<(usize, usize)> {
+    let faces: Vec<FaceId> = body.faces().collect();
+    let boxes: Vec<_> = faces
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| (face_box(body, f).grow(slack(body, f)), i))
+        .collect();
+    BoxTree::new(boxes)
+        .self_pairs()
+        .into_iter()
+        .filter(|&(i, j)| wanted(faces[i], faces[j]))
+        .collect()
+}
+
 /// [`check_intersections_in`] over only the pairs of faces `wanted`
 /// says may meet wrongly (sheet metal's unfold and refold leave out
 /// pairs that moved rigidly together).
@@ -83,16 +128,7 @@ pub(crate) fn check_pairs_in(
     wanted: impl Fn(FaceId, FaceId) -> bool,
 ) -> Vec<Fault> {
     let faces: Vec<FaceId> = body.faces().collect();
-    let boxes: Vec<_> = faces
-        .iter()
-        .enumerate()
-        .map(|(i, &f)| (face_box(body, f).grow(slack(body, f)), i))
-        .collect();
-    let pairs: Vec<(usize, usize)> = BoxTree::new(boxes)
-        .self_pairs()
-        .into_iter()
-        .filter(|&(i, j)| wanted(faces[i], faces[j]))
-        .collect();
+    let pairs = candidate_pairs(body, wanted);
     m.par_map(&pairs, |m, &(i, j)| pair(body, faces[i], faces[j], m))
         .into_iter()
         .flatten()
@@ -1161,6 +1197,32 @@ mod tests {
             faults.iter().all(|f| matches!(f, Fault::FacesCross { .. })),
             "{faults:?}"
         );
+    }
+
+    /// #934: a loft refused for faces crossing in its first pairs checked
+    /// every pair after them too. The first fault alone is the whole
+    /// check's first, found for fewer units: the chunks after the one
+    /// holding it are never checked.
+    #[test]
+    fn the_first_fault_is_the_whole_checks_first_for_fewer_units() {
+        let folded = bipyramid(Point3::new(0.5, 0.5, 1.0), Point3::new(1.5, 1.5, 2.0));
+        let spent = |f: &dyn Fn(&Meter) -> Option<Fault>| {
+            let work = Work::unlimited();
+            let r = crate::work::run(&work, |m| Ok(f(m))).unwrap();
+            (r, work.spent())
+        };
+        let (all, all_units) = spent(&|m| check_intersections_in(&folded, m).first().cloned());
+        let (first, first_units) = spent(&|m| first_fault_in(&folded, m));
+        assert!(all.is_some());
+        assert_eq!(first, all);
+        assert!(candidate_pairs(&folded, |_, _| true).len() > 4);
+        assert!(first_units < all_units, "{first_units} of {all_units}");
+        // A sound body checks every pair, as the whole check does.
+        let sound = bipyramid(Point3::new(0.5, 0.5, 1.0), Point3::new(0.5, 0.5, -1.0));
+        let (none, sound_units) = spent(&|m| first_fault_in(&sound, m));
+        let (_, whole) = spent(&|m| check_intersections_in(&sound, m).first().cloned());
+        assert_eq!(none, None);
+        assert_eq!(sound_units, whole);
     }
 
     #[test]
