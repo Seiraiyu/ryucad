@@ -502,6 +502,8 @@ pub fn map(
             .contains(name)
             .then(|| NetRef::Rail(name.to_owned()))
     };
+    // Each kept track's net, width and UUID, for the rule sets' widths.
+    let mut drawn: Vec<(String, i64, String)> = Vec::new();
     for s in &b.segments {
         let Some(layer) = copper(&s.layer, n) else {
             return Err(Error::new(
@@ -550,6 +552,7 @@ pub fn map(
             },
             None => Track::straight(String::new(), layer, s.width, vec![s.start, s.end]),
         };
+        drawn.push((name.clone(), s.width, s.uuid.clone()));
         board
             .tracks
             .insert(Key::new("track", s.uuid.clone()), (r, t));
@@ -679,6 +682,15 @@ pub fn map(
             design.classes.entry(c.clone()).or_default();
         }
     }
+    narrower_tracks(
+        design,
+        &drawn,
+        ctx.pf,
+        &mut defaults,
+        &mut classes,
+        src,
+        notes,
+    );
     // The preset's largest drill holds every drill written: holes, and
     // every footprint pad's.
     written
@@ -710,6 +722,73 @@ pub fn map(
     board.class_rules = classes;
     notes.extend(kn.faults(src).into_iter().map(Note));
     Ok(board)
+}
+
+/// A rule set's track width as KiCad's DRC judges it (question 1661):
+/// ryueda's `track_width_nm` is both the least width and the width a new
+/// track takes, where KiCad's class width is only the router's. A rule set
+/// keeps KiCad's width where no track on its nets is narrower; else it
+/// takes the narrowest such track's width, never below KiCad's
+/// `min_track_width`, noted `import_rule_dropped` (`narrower_tracks`).
+/// Nets of a class with no width of its own are the defaults'.
+fn narrower_tracks(
+    design: &model::Design,
+    drawn: &[(String, i64, String)],
+    pf: Option<&super::project::ProjectFile>,
+    defaults: &mut crate::board::rules::RuleSet,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let class_of: BTreeMap<&str, &str> = design
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.values())
+        .filter_map(|n| Some((n.name.as_str(), n.class.as_deref()?)))
+        .collect();
+    let floor = rules::min_track_width(pf).unwrap_or(0);
+    // The narrowest track per rule set: None is the defaults'.
+    let mut least: BTreeMap<Option<&str>, (i64, &str)> = BTreeMap::new();
+    for (net, width, uuid) in drawn {
+        let set = class_of
+            .get(net.as_str())
+            .copied()
+            .filter(|c| classes.get(*c).is_some_and(|r| r.track_width_nm.is_some()));
+        let e = least.entry(set).or_insert((*width, uuid.as_str()));
+        if (*width, uuid.as_str()) < *e {
+            *e = (*width, uuid.as_str());
+        }
+    }
+    for (set, (width, uuid)) in least {
+        let rs = match set {
+            None => &mut *defaults,
+            Some(c) => classes.get_mut(c).expect("filtered above"),
+        };
+        let Some(kicad) = rs.track_width_nm else {
+            continue;
+        };
+        if width >= kicad {
+            continue;
+        }
+        let taken = width.max(floor);
+        rs.track_width_nm = Some(taken);
+        let class = set.unwrap_or("Default");
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                class,
+                &format!(
+                    "class {class}'s track width of {kicad} nm is the router's: track {uuid} is {width} nm, so its rule is {taken} nm"
+                ),
+            )
+            .with("reason", "narrower_tracks")
+            .with("class", class)
+            .with("kicad_nm", kicad)
+            .with("taken_nm", taken)
+            .with("track", uuid),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1037,6 +1116,16 @@ mod tests {
 
     /// `items` on a two-layer board whose `Edge.Cuts` are `edges`.
     fn map_edged(f: &crate::kicad::hier::Files, edges: &str, items: &str) -> Result<Mapped> {
+        map_with(f, edges, items, None)
+    }
+
+    /// [`map_edged`] with a project file.
+    fn map_with(
+        f: &crate::kicad::hier::Files,
+        edges: &str,
+        items: &str,
+        pf: Option<&super::super::project::ProjectFile>,
+    ) -> Result<Mapped> {
         let built = crate::kicad::hier::build(f).unwrap();
         let text = format!(
             r#"(kicad_pcb (version 20241229)
@@ -1053,7 +1142,7 @@ mod tests {
             source: "demo.kicad_pcb",
             files: f,
             built: &built,
-            pf: None,
+            pf,
             dru: None,
         };
         let b = map(&pcb, &ctx, &mut library, &mut design, &mut notes)?;
@@ -1238,5 +1327,42 @@ mod tests {
         let fp = &library.footprints["Lib R"].footprint;
         assert!(fp.graphics.values().all(|g| g.layer != "edge"), "{fp:?}");
         assert_eq!(reasons(&notes, "R1"), ["edge_in_outline"], "{notes:?}");
+    }
+
+    #[test]
+    fn a_rule_sets_width_is_no_stricter_than_the_tracks_kicad_accepted() {
+        // GB-CART256K-A: Default's router width 0.32 mm, KiCad's minimum
+        // 0.2 mm, tracks of 0.2 mm on nets of no class.
+        let pf = super::super::project::read(
+            r#"{"board": {"design_settings": {"rules": {"min_track_width": 0.2}}},
+                "net_settings": {"classes": [{"name": "Default", "clearance": 0.2, "track_width": 0.32}]}}"#,
+        )
+        .unwrap();
+        let edges = r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#;
+        let track = |w: &str| {
+            format!(
+                r#"{r1} (segment (start 9.5 10) (end 5 10) (width {w}) (layer "F.Cu") (net 1) (uuid "t1"))"#,
+                r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+            )
+        };
+        let (b, _, _, notes) = map_with(&one_sheet(), edges, &track("0.2"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(200_000));
+        let n: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "narrower_tracks")
+            .collect();
+        assert_eq!(n.len(), 1, "{notes:?}");
+        assert_eq!(n[0].0.error.details["track"], "t1");
+        assert_eq!(n[0].0.error.details["kicad_nm"], 320_000);
+        let (b, _, _, notes) = map_with(&one_sheet(), edges, &track("0.32"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(320_000));
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.details["reason"] != "narrower_tracks")
+        );
+        // A track under KiCad's own minimum doesn't take the rule below it.
+        let (b, _, _, _) = map_with(&one_sheet(), edges, &track("0.15"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(200_000));
     }
 }

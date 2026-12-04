@@ -129,6 +129,11 @@ fn minimum(pf: Option<&ProjectFile>, key: &str) -> Option<i64> {
         .filter(|v| *v > 0)
 }
 
+/// KiCad's least track width (`min_track_width`), if the project gives one.
+pub fn min_track_width(pf: Option<&ProjectFile>) -> Option<i64> {
+    minimum(pf, "min_track_width")
+}
+
 /// A design rule's value as the project gives it, zero included.
 fn setting(pf: Option<&ProjectFile>, key: &str) -> Option<i64> {
     pf.and_then(|p| mm_value(&p.design_settings["rules"][key]))
