@@ -8,6 +8,7 @@
 
 mod hash;
 mod journal;
+pub(crate) mod neutral;
 pub mod record;
 
 pub use journal::{Event, Journal};
