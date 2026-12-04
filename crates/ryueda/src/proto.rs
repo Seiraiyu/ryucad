@@ -561,6 +561,12 @@ pub enum Request {
             skip_serializing_if = "crate::import::record::Layout::is_keep"
         )]
         layout: crate::import::record::Layout,
+        /// The design's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        /// The board's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

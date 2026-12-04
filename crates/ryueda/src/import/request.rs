@@ -24,6 +24,9 @@ pub struct Ask {
     pub format: Option<String>,
     pub name: Option<String>,
     pub layout: Layout,
+    /// The design's ID, and the board's, in place of the derived ones.
+    pub design: Option<String>,
+    pub board: Option<String>,
     pub dry_run: bool,
 }
 
@@ -154,8 +157,8 @@ pub fn design_with(
     let _ = kind;
     let opts = Options {
         layout: ask.layout,
-        design: None,
-        board: None,
+        design: ask.design.clone(),
+        board: ask.board.clone(),
     };
     let mut planned = super::write::plan(session, &name, &model, &opts)?;
     let root = session.root().to_path_buf();
@@ -215,12 +218,14 @@ pub fn design_with(
     let design = model
         .design
         .as_ref()
-        .map(|d| super::write::id_of(&name, &super::model::Key::new("design", d.name.clone())));
+        .map(|d| super::write::design_id(&name, &d.name, &rec.options))
+        .transpose()?;
     let boards: Vec<Id> = model
         .boards
         .keys()
-        .map(|k| super::write::id_of(&name, k))
-        .collect();
+        .enumerate()
+        .map(|(n, k)| super::write::board_id(&name, k, n, &rec.options))
+        .collect::<Result<_>>()?;
     let tally = |k: &str| {
         let (added, reused) = planned.tally.get(k).cloned().unwrap_or_default();
         json!({"added": added, "reused": reused})

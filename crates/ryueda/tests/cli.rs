@@ -10199,9 +10199,15 @@ fn importing_a_kicad_project_from_the_cli() {
                 "fresh",
                 "--init",
                 "../fresh",
+                "--design",
+                "main",
+                "--board",
+                "pcb",
             ],
         );
         assert_eq!(code, 0, "{fresh}");
+        assert_eq!(fresh["result"]["design"], "main");
+        assert_eq!(fresh["result"]["boards"], json!(["pcb"]));
         let (code, nl_fresh) = p.run_in(
             top,
             "fresh",

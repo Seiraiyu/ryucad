@@ -746,6 +746,12 @@ enum ImportCmd {
         /// The import's name (the project file's name when left out).
         #[arg(long)]
         name: Option<String>,
+        /// The design's ID (derived from the import's name when left out).
+        #[arg(long, value_name = "ID")]
+        design: Option<String>,
+        /// The board's ID (derived from the import's name when left out).
+        #[arg(long, value_name = "ID")]
+        board: Option<String>,
         /// keep: the source's places as the starting layout; fresh: laid
         /// out from nothing.
         #[arg(long, value_parser = ["keep", "fresh"])]
@@ -3621,10 +3627,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             name,
             layout,
+            design,
+            board,
             dry_run,
             expect,
             ..
         }) => Request::ImportDesign {
+            design: design.clone(),
+            board: board.clone(),
             path: absolute(here, path),
             format: format.clone(),
             name: name.clone(),

@@ -48,6 +48,23 @@ pub fn id_of(name: &Id, key: &Key) -> Id {
     derived(name.as_str(), key.kind, &key.key)
 }
 
+/// The design's ID: the one asked for (`--design`), else derived.
+pub fn design_id(name: &Id, design: &str, opts: &Options) -> Result<Id> {
+    match &opts.design {
+        Some(d) => Id::parse(d, "design"),
+        None => Ok(id_of(name, &Key::new("design", design))),
+    }
+}
+
+/// The `n`th board's ID: the first the one asked for (`--board`), else
+/// derived.
+pub fn board_id(name: &Id, key: &Key, n: usize, opts: &Options) -> Result<Id> {
+    match (&opts.board, n) {
+        (Some(b), 0) => Id::parse(b, "board"),
+        _ => Ok(id_of(name, key)),
+    }
+}
+
 /// The plan of `m` imported as `name` into project `p`'s own library and
 /// designs. Nothing is judged here: the caller commits the plan.
 pub fn plan(session: &Session, name: &Id, m: &Import, opts: &Options) -> Result<Planned> {
@@ -56,10 +73,10 @@ pub fn plan(session: &Session, name: &Id, m: &Import, opts: &Options) -> Result<
     let mut out = Planned::default();
     plan_library(lib, m, &mut out)?;
     if let Some(d) = &m.design {
-        plan_design(p, name, d, &mut out)?;
+        plan_design(p, name, d, opts, &mut out)?;
         plan_layouts(session, name, d, opts, &mut out)?;
         if !m.boards.is_empty() {
-            plan_boards(session, name, d, m, &mut out)?;
+            plan_boards(session, name, d, m, opts, &mut out)?;
         }
     }
     Ok(out)
@@ -168,11 +185,12 @@ fn plan_boards(
     name: &Id,
     d: &model::Design,
     m: &Import,
+    opts: &Options,
     out: &mut Planned,
 ) -> Result<()> {
     use crate::board::file::{self as bf, Board};
     use crate::board::{preset, rules::RulesFile};
-    let design = id_of(name, &Key::new("design", d.name.clone()));
+    let design = design_id(name, &d.name, opts)?;
     let after = crate::write::proposed_with(session, &out.writes, &out.blobs)?;
     let (_, occs) = crate::board::occ::occurrences(&after, &design)?;
     let by_ref: BTreeMap<&str, &crate::board::occ::Occ> =
@@ -204,7 +222,7 @@ fn plan_boards(
         .filter_map(|(id, l)| Some((l.item.as_ref().ok()?.name.clone(), id.clone())))
         .collect();
     for (n, (bk, b)) in m.boards.iter().enumerate() {
-        let bid = id_of(name, bk);
+        let bid = board_id(name, bk, n, opts)?;
         out.objects.insert(bk.clone(), bid.clone());
         if after.boards.contains_key(&bid) {
             return Err(taken(&bid, bk, &bf::board_path(&bid)));
@@ -359,7 +377,13 @@ fn taken(id: &Id, key: &Key, path: &str) -> Error {
     .with("path", path)
 }
 
-fn plan_design(p: &Project, name: &Id, d: &model::Design, out: &mut Planned) -> Result<()> {
+fn plan_design(
+    p: &Project,
+    name: &Id,
+    d: &model::Design,
+    opts: &Options,
+    out: &mut Planned,
+) -> Result<()> {
     use crate::design::{Part, block_path, part_path, top_path};
     let objects = &mut out.objects;
     let mut id_for = |k: &Key| -> Id {
@@ -460,7 +484,7 @@ fn plan_design(p: &Project, name: &Id, d: &model::Design, out: &mut Planned) -> 
         })
     };
     let design_key = Key::new("design", d.name.clone());
-    let design_id = id_of(name, &design_key);
+    let design_id = design_id(name, &d.name, opts)?;
     out.objects.insert(design_key.clone(), design_id.clone());
     let path = top_path(conn::DESIGNS, &design_id);
     if p.conn.designs.contains_key(&design_id) {

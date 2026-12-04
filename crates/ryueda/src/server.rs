@@ -1073,6 +1073,8 @@ fn dispatch(
             format,
             name,
             layout,
+            design,
+            board,
             dry_run,
             expected_revision,
         } => {
@@ -1094,6 +1096,8 @@ fn dispatch(
                     format,
                     name,
                     layout,
+                    design,
+                    board,
                     dry_run,
                 },
                 expected_revision.as_deref(),
