@@ -5226,6 +5226,7 @@ dependencies = [
 name = "ryukei-bench"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "cxx",
  "cxx-build",
  "divan",
