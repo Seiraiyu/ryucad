@@ -691,7 +691,7 @@ fn held_text(lib: &Library, kind: ObjKind, id: &Id) -> Option<String> {
         }
         ObjKind::Footprint => {
             let f = lib.footprints.get(id)?.item.as_ref().ok()?;
-            Some(doc::to_string(f, footprint::KIND, footprint::FORMAT))
+            Some(doc::to_string(f, footprint::KIND, footprint::format_of(f)))
         }
         ObjKind::Libcomp => {
             let c = lib.components.get(id)?.item.as_ref().ok()?;
@@ -754,7 +754,7 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
         }
         fps.push((
             key.clone(),
-            doc::to_string(&f, footprint::KIND, footprint::FORMAT),
+            doc::to_string(&f, footprint::KIND, footprint::format_of(&f)),
         ));
     }
     out.footprints = place_items(ObjKind::Footprint, &lib.footprints, fps, lib, out);
