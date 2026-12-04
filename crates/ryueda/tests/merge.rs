@@ -1403,3 +1403,101 @@ fn the_hook_holds_a_board_clash_back_until_settled() {
         assert!(committed, "{said}");
     }
 }
+
+/// Ours moves R2 onto theirs' new SCL track: a clash of a placement and a
+/// track, whose keep_ours takes the track back (plan 14.C).
+#[test]
+fn a_part_moved_under_the_other_sides_track_clashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let t = track("scl", "tscl", "2");
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "place", "main", "R2", "--at", "10,2"]],
+        &[vec!["board", "track", "add", "main", "--ops", &t]],
+    );
+    let list = items(&board, &run, false);
+    let c = list
+        .iter()
+        .find(|c| {
+            c["kind"] == "board_clash"
+                && c["files"]
+                    == json!([
+                        "boards/main/placements/r2.json",
+                        "boards/main/tracks/tscl.json"
+                    ])
+        })
+        .unwrap_or_else(|| panic!("{list:?}"));
+    let keep = c["repairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "keep_ours")
+        .unwrap();
+    assert_eq!(
+        keep["writes"],
+        json!([{"path": "boards/main/tracks/tscl.json", "change": "removed"}])
+    );
+}
+
+/// Theirs unplaces R2 and deletes it from the design; ours moves R2. Git
+/// stops on the placement (modify/delete); kept as ours, the placement is
+/// an orphan neither side had, settled by unplace (plan 14.C).
+#[test]
+fn a_placement_kept_for_a_deleted_part_is_unplaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "place", "main", "R2", "--at", "11,5"]],
+        &[
+            vec!["board", "unplace", "main", "R2"],
+            vec!["component", "delete", "breakout/r2"],
+        ],
+    );
+    let list = items(&board, &run, false);
+    let md = list
+        .iter()
+        .find(|c| c["kind"] == "modify_delete")
+        .unwrap_or_else(|| panic!("{list:?}"));
+    ok(
+        &board,
+        &run,
+        false,
+        &["merge", "resolve", md["id"].as_str().unwrap(), "--ours"],
+    );
+    // Settled files wait for `git add`; staged, the merge is judged.
+    git(&top, &["add", "-A"]);
+    let list = items(&board, &run, false);
+    let c = list
+        .iter()
+        .find(|c| c["kind"] == "board_clash" && c["finding"]["code"] == "board_placement_orphan")
+        .unwrap_or_else(|| panic!("{list:?}"));
+    assert_eq!(c["repairs"][0]["id"], "unplace");
+    ok(
+        &board,
+        &run,
+        false,
+        &[
+            "merge",
+            "resolve",
+            c["id"].as_str().unwrap(),
+            "--repair",
+            "unplace",
+        ],
+    );
+    assert!(!board.join("boards/main/placements/r2.json").exists());
+    let after = items(&board, &run, false);
+    assert!(
+        after.iter().all(|c| c["kind"] != "board_clash"),
+        "{after:?}"
+    );
+}
