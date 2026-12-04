@@ -5,6 +5,7 @@
 //! file, never guessed at.
 
 pub mod connect;
+pub mod dru;
 pub mod embedded;
 pub mod footprint;
 pub mod hier;
