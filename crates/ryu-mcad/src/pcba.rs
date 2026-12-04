@@ -169,6 +169,124 @@ pub struct Pcba {
     pub left_out: Vec<LeftOut>,
 }
 
+/// Why a document can't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A newer format than this build reads.
+    TooNew(u64),
+    /// Not a document, or one a rule here refuses, at its JSON pointer.
+    Invalid { pointer: String, why: String },
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::TooNew(n) => write!(f, "format {n} is newer than this build reads ({FORMAT})"),
+            Fault::Invalid { pointer, why } if pointer.is_empty() => write!(f, "{why}"),
+            Fault::Invalid { pointer, why } => write!(f, "{pointer}: {why}"),
+        }
+    }
+}
+
+fn invalid(pointer: &str, why: &str) -> Fault {
+    Fault::Invalid {
+        pointer: pointer.to_owned(),
+        why: why.to_owned(),
+    }
+}
+
+/// A key as a JSON pointer's token (`~` and `/` escaped).
+fn token(s: &str) -> String {
+    s.replace('~', "~0").replace('/', "~1")
+}
+
+/// The document's canonical JSON, with `kind` and `format`.
+pub fn to_text(d: &Pcba) -> String {
+    let mut v = serde_json::to_value(d).expect("a document serialises");
+    v["kind"] = KIND.into();
+    v["format"] = FORMAT.into();
+    ryu_doc::canonical::to_string(&v)
+}
+
+/// A document from its bytes, judged.
+pub fn read(bytes: &[u8]) -> Result<Pcba, Fault> {
+    let mut v: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| invalid("", &e.to_string()))?;
+    if v.get("kind").and_then(|k| k.as_str()) != Some(KIND) {
+        return Err(invalid("/kind", "not a ryu.pcba document"));
+    }
+    match v.get("format").and_then(|f| f.as_u64()) {
+        Some(f) if f > FORMAT => return Err(Fault::TooNew(f)),
+        Some(_) => {}
+        None => return Err(invalid("/format", "no format")),
+    }
+    let o = v.as_object_mut().expect("an object, its kind read");
+    o.remove("kind");
+    o.remove("format");
+    let d: Pcba = serde_json::from_value(v).map_err(|e| invalid("", &e.to_string()))?;
+    judge(&d)?;
+    Ok(d)
+}
+
+/// What serde can't say: positive sizes, closed contours, model files
+/// beside the document, a unit quaternion.
+pub fn judge(d: &Pcba) -> Result<(), Fault> {
+    if let Some(f) = &d.frame {
+        let n: i128 = f
+            .rotation_q30
+            .iter()
+            .map(|&q| i128::from(q) * i128::from(q))
+            .sum();
+        if (n - (1i128 << 60)).abs() > 1i128 << 31 {
+            return Err(invalid("/frame/rotation_q30", "not a unit quaternion"));
+        }
+    }
+    if d.board.thickness_nm <= 0 {
+        return Err(invalid("/board/thickness_nm", "not positive"));
+    }
+    closed(&d.board.outline, "/board/outline")?;
+    for (i, c) in d.board.cutouts.iter().enumerate() {
+        closed(c, &format!("/board/cutouts/{i}"))?;
+    }
+    for (i, h) in d.board.holes.iter().enumerate() {
+        if h.drill_nm <= 0 {
+            return Err(invalid(
+                &format!("/board/holes/{i}/drill_nm"),
+                "not positive",
+            ));
+        }
+    }
+    for (occ, p) in &d.parts {
+        for (i, m) in p.models.iter().enumerate() {
+            if let ModelRef::Step { file, .. } = &m.model {
+                let ok = file.strip_prefix("models/").is_some_and(|f| {
+                    f.ends_with(".step") && !f.contains(['/', '\\']) && !f.starts_with('.')
+                });
+                if !ok {
+                    return Err(invalid(
+                        &format!("/parts/{}/models/{i}/model/step/file", token(occ)),
+                        "not models/<file>.step",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn closed(c: &Contour, pointer: &str) -> Result<(), Fault> {
+    let last = c.edges.last().map(|e| match e {
+        Edge::Line { to } | Edge::Arc { to, .. } => *to,
+    });
+    if last != Some(c.start) {
+        return Err(invalid(
+            pointer,
+            "not closed: the last edge doesn't end at the start",
+        ));
+    }
+    Ok(())
+}
+
 /// Documents for tests.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
@@ -275,5 +393,88 @@ mod tests {
         assert!(text.contains("\"frame\""));
         assert_eq!(serde_json::from_str::<Pcba>(&text).unwrap(), framed);
         assert!(!serde_json::to_string(&d).unwrap().contains("\"frame\""));
+    }
+
+    #[test]
+    fn canonical_bytes_carry_kind_and_format_and_read_back() {
+        let d = testing::two_parts();
+        let text = to_text(&d);
+        assert!(text.starts_with('{'));
+        assert!(text.contains("\"kind\": \"ryu.pcba\""), "{text}");
+        assert!(text.contains("\"format\": 1"));
+        assert!(ryu_doc::canonical::is_canonical(&text));
+        assert_eq!(read(text.as_bytes()).unwrap(), d);
+        assert_eq!(to_text(&read(text.as_bytes()).unwrap()), text, "canonical");
+    }
+
+    fn mutated(f: &dyn Fn(&mut serde_json::Value)) -> Fault {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&to_text(&testing::two_parts())).unwrap();
+        f(&mut v);
+        read(v.to_string().as_bytes()).unwrap_err()
+    }
+
+    fn at(f: Fault) -> String {
+        match f {
+            Fault::Invalid { pointer, .. } => pointer,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn faults_say_where() {
+        assert_eq!(mutated(&|v| v["format"] = 2.into()), Fault::TooNew(2));
+        assert_eq!(
+            mutated(&|v| v["kind"] = "x".into()),
+            Fault::Invalid {
+                pointer: "/kind".into(),
+                why: "not a ryu.pcba document".into()
+            }
+        );
+        assert_eq!(
+            at(mutated(&|v| v["board"]["thickness_nm"] = 0.into())),
+            "/board/thickness_nm"
+        );
+        assert_eq!(
+            at(mutated(
+                &|v| v["board"]["outline"]["edges"] = serde_json::json!([])
+            )),
+            "/board/outline"
+        );
+        assert_eq!(
+            at(mutated(
+                &|v| v["board"]["holes"][0]["drill_nm"] = (-1).into()
+            )),
+            "/board/holes/0/drill_nm"
+        );
+        assert_eq!(
+            at(mutated(
+                &|v| v["parts"]["s1/u1"]["models"][0]["model"]["step"]["file"] = "../x.step".into()
+            )),
+            "/parts/s1~1u1/models/0/model/step/file"
+        );
+        assert_eq!(
+            at(mutated(
+                &|v| v["frame"] =
+                    serde_json::json!({"origin_nm": [0, 0, 0], "rotation_q30": [1, 0, 0, 0]})
+            )),
+            "/frame/rotation_q30"
+        );
+        assert!(matches!(read(b"{"), Err(Fault::Invalid { .. })));
+        assert!(matches!(
+            mutated(&|v| v["extra"] = 1.into()),
+            Fault::Invalid { .. }
+        ));
+    }
+
+    #[test]
+    fn a_unit_quaternion_frame_reads() {
+        let mut d = testing::two_parts();
+        // A quarter turn about z: w = z = 2^30 / sqrt 2, rounded.
+        d.frame = Some(Frame {
+            origin_nm: [1_000_000, 0, 0],
+            rotation_q30: [759_250_125, 0, 0, 759_250_125],
+        });
+        assert_eq!(read(to_text(&d).as_bytes()).unwrap(), d);
     }
 }
