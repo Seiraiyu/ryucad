@@ -234,6 +234,15 @@ fn kicad_files(dir: &std::path::Path, depth: usize) -> usize {
         .sum()
 }
 
+/// One sheet file read: its path, the sheet, its notes, and the symbols
+/// it embeds by library key.
+type SheetRead = (
+    std::path::PathBuf,
+    super::sch::Sheet,
+    Vec<model::Note>,
+    std::collections::BTreeMap<String, super::symbol::Item>,
+);
+
 /// A KiCad project's files: `<stem>.kicad_pro` beside the path given (a
 /// `.kicad_pro`, `.kicad_sch` or `.kicad_pcb`), its root schematic and
 /// every sheet it reaches, read into the import model. Every file read is
@@ -289,22 +298,16 @@ pub fn read_project(
             sheets: std::collections::BTreeMap::new(),
             symbols: std::collections::BTreeMap::new(),
         };
-        let mut todo = vec![root.clone()];
-        while let Some(rel) = todo.pop() {
-            if files.sheets.contains_key(&rel) {
-                continue;
-            }
+        // Read a level of the hierarchy at a time, its files in parallel;
+        // each level's results are taken in its sorted order, so the notes
+        // and the first refusal are the same however the threads ran.
+        let read_sheet = |rel: &String| -> Result<SheetRead> {
             stage.step(|| rel.clone())?;
-            let p = dir.join(&rel);
+            let p = dir.join(rel);
             let text = read_text(&p)?;
-            let (s, notes) = sch::read(&text).map_err(|e| e.with("path", &rel))?;
-            list.push(p);
-            for f in notes.faults(&rel) {
-                m.note(model::Note(f));
-            }
-            for sh in &s.sheets {
-                todo.push(sh.file.replace('\\', "/"));
-            }
+            let (s, notes) = sch::read(&text).map_err(|e| e.with("path", rel))?;
+            let mut out: Vec<model::Note> =
+                notes.faults(rel).into_iter().map(model::Note).collect();
             let mut sym_notes = super::Notes::default();
             let mut items = std::collections::BTreeMap::new();
             if let Some(node) = &s.lib_symbols {
@@ -321,17 +324,38 @@ pub fn read_project(
                         Err(e) => {
                             // Refused unless a symbol draws it.
                             if s.symbols.iter().any(|x| x.lib_name == key) {
-                                return Err(e.with("path", &rel).with("item", &key));
+                                return Err(e.with("path", rel).with("item", &key));
                             }
                         }
                     }
                 }
             }
-            for f in sym_notes.faults(&rel) {
-                m.note(model::Note(f));
+            out.extend(sym_notes.faults(rel).into_iter().map(model::Note));
+            Ok((p, s, out, items))
+        };
+        let mut level = vec![root.clone()];
+        while !level.is_empty() {
+            level.sort();
+            level.dedup();
+            level.retain(|rel| !files.sheets.contains_key(rel));
+            let read: Vec<Result<SheetRead>> = {
+                use rayon::prelude::*;
+                level.par_iter().map(read_sheet).collect()
+            };
+            let mut next = Vec::new();
+            for (rel, r) in level.drain(..).zip(read) {
+                let (p, s, notes, items) = r?;
+                list.push(p);
+                for n in notes {
+                    m.note(n);
+                }
+                for sh in &s.sheets {
+                    next.push(sh.file.replace('\\', "/"));
+                }
+                files.symbols.insert(rel.clone(), items);
+                files.sheets.insert(rel, s);
             }
-            files.symbols.insert(rel.clone(), items);
-            files.sheets.insert(rel, s);
+            level = next;
         }
         let mut built = hier::build(&files)?;
         let mut notes = std::mem::take(&mut built.notes);
