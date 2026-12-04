@@ -72,6 +72,30 @@ pub(super) fn key(key: OpKey, bytes: &[u8]) {
     });
 }
 
+/// Whether a recording runs on this thread (plan 25.C): a parallel map
+/// then records each task and merges what it saw here, in task order.
+pub(crate) fn active() -> bool {
+    RECORDING.with(|r| r.try_borrow().is_ok_and(|r| !r.is_empty()))
+}
+
+/// Adds `seen`, recorded on another thread for this one's innermost
+/// recording, to it (plan 25.C). A name already recorded keeps its first
+/// derivation: every derivation of one name is the same.
+pub(crate) fn merge(seen: Derivations) {
+    RECORDING.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut()
+            && let Some(t) = r.last_mut()
+        {
+            for (n, d) in seen.names {
+                t.names.entry(n).or_insert(d);
+            }
+            for (k, b) in seen.keys {
+                t.keys.entry(k).or_insert(b);
+            }
+        }
+    });
+}
+
 /// Takes the innermost recording off this thread's stack even if `f`
 /// unwinds.
 struct Pop;
