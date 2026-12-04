@@ -512,6 +512,28 @@ mod tests {
     }
 
     #[test]
+    fn ignored_items_are_noted_once_each_in_one_warning() {
+        let (_, notes) = read(
+            r#"(kicad_sch (version 20250114) (generator eeschema) (uuid "r")
+      (text "a" (at 0 0 0)) (text "b" (at 5 0 0)) (text "c" (at 10 0 0))
+      (polyline (pts (xy 0 0) (xy 1 1))) (polyline (pts (xy 2 2) (xy 3 3)))
+      (image (at 0 0) (data "")) (rule_area (polyline (pts (xy 0 0) (xy 1 1)))))"#,
+        )
+        .unwrap();
+        let faults = notes.faults("x.kicad_sch");
+        let ignored: Vec<_> = faults
+            .iter()
+            .filter(|f| f.error.code == Code::ImportIgnored)
+            .collect();
+        assert_eq!(ignored.len(), 1, "{faults:?}");
+        assert_eq!(
+            ignored[0].error.details["fields"],
+            serde_json::json!(["image", "polyline", "rule_area", "text"])
+        );
+        assert!(!ignored[0].is_error());
+    }
+
+    #[test]
     fn version_6_keeps_instances_at_the_root() {
         let (s, _) = read(
             r#"(kicad_sch (version 20211123) (generator eeschema) (uuid "r")

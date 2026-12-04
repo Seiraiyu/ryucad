@@ -196,6 +196,32 @@ pub fn map(
     for node in &b.footprints {
         let r = kfp::read_node(node, &mut kn, true)?;
         let (mut f, ob, rotation) = library_form(&r);
+        let attrs = &ob.attributes;
+        if attrs.iter().any(|a| a == "board_only") {
+            // Mounting holes and logos: holes for their unnumbered
+            // unplated pads, nothing else (no part, no library footprint).
+            let place = ryu_board::geom::Place {
+                at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
+                rot: ryu_board::geom::Mdeg::new(rotation),
+                mirror: ob.bottom,
+                scale: None,
+            };
+            for (id, p) in &f.pads {
+                if p.kind == PadKind::Npth
+                    && let Some(crate::footprint::Drill::Round { diameter_nm, .. }) = &p.drill
+                {
+                    let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
+                    board.holes.insert(
+                        Key::new("hole", format!("{}:{id}", ob.uuid)),
+                        Hole {
+                            at: [at.x, at.y],
+                            drill_nm: *diameter_nm,
+                        },
+                    );
+                }
+            }
+            continue;
+        }
         let fp_name = node.arg(0, "the footprint's name").unwrap_or("").to_owned();
         let base = item_key(&fp_name);
         let fields = std::mem::take(&mut f.fields);
@@ -225,32 +251,6 @@ pub fn map(
         }
         if held.value != fields.value {
             pf.value = field_place(&fields.value);
-        }
-        let attrs = &ob.attributes;
-        if attrs.iter().any(|a| a == "board_only") {
-            // Mounting holes and logos: holes for their unnumbered
-            // unplated pads, nothing else.
-            let place = ryu_board::geom::Place {
-                at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
-                rot: ryu_board::geom::Mdeg::new(rotation),
-                mirror: ob.bottom,
-                scale: None,
-            };
-            for (id, p) in &f.pads {
-                if p.kind == PadKind::Npth
-                    && let Some(crate::footprint::Drill::Round { diameter_nm, .. }) = &p.drill
-                {
-                    let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
-                    board.holes.insert(
-                        Key::new("hole", format!("{}:{id}", ob.uuid)),
-                        Hole {
-                            at: [at.x, at.y],
-                            drill_nm: *diameter_nm,
-                        },
-                    );
-                }
-            }
-            continue;
         }
         let occ = ob
             .path
@@ -925,5 +925,212 @@ mod tests {
         let k = &b.keepouts[&Key::new("keepout", "k1")];
         assert_eq!(k.layers, ["all"]);
         assert_eq!(k.keeps, [Keep::Tracks, Keep::Pours]);
+    }
+
+    type Mapped = (model::Board, model::Design, Library, Vec<Note>);
+
+    /// A footprint `r` of `Lib:R` at (`x`, 10) turned `angle`° on `side`
+    /// (`F.Cu` or `B.Cu`), with `path` (empty for none), attributes
+    /// `attrs` and pads `size` mm square on nets A and B.
+    fn fp_on(
+        r: &str,
+        path: &str,
+        x: f64,
+        angle: f64,
+        side: &str,
+        attrs: &str,
+        size: f64,
+    ) -> String {
+        format!(
+            r#"(footprint "Lib:R" (layer "{side}") (uuid "{r}") (at {x} 10 {angle})
+              (property "Reference" "{r}" (at 0 -1 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (property "Value" "v" (at 0 1 0) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.15))))
+              {path} (attr smd {attrs})
+              (pad "1" smd rect (at -0.5 0) (size {size} {size}) (layers "{side}") (net 1 "A"))
+              (pad "2" smd rect (at 0.5 0) (size {size} {size}) (layers "{side}") (net 2 "B")))"#
+        )
+    }
+
+    /// `items` on a two-layer 40 × 20 mm board over `f`'s design.
+    fn map_items(f: &crate::kicad::hier::Files, items: &str) -> Result<Mapped> {
+        let built = crate::kicad::hier::build(f).unwrap();
+        let text = format!(
+            r#"(kicad_pcb (version 20241229)
+              (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.SilkS" user))
+              (net 0 "") (net 1 "A") (net 2 "B")
+              (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+              {items})"#
+        );
+        let (pcb, _) = pcb::read(&text)?;
+        let mut library = Library::default();
+        let mut design = built.design.clone();
+        let mut notes = Vec::new();
+        let ctx = Ctx {
+            source: "demo.kicad_pcb",
+            files: f,
+            built: &built,
+            pf: None,
+            dru: None,
+        };
+        let b = map(&pcb, &ctx, &mut library, &mut design, &mut notes)?;
+        Ok((b, design, library, notes))
+    }
+
+    /// The one-sheet design: R1 alone.
+    fn one_sheet() -> crate::kicad::hier::Files {
+        files(&[(
+            "demo.kicad_sch",
+            format!(
+                r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {r1})"#,
+                r1 = res("R1", "u1", 50.0, 50.0, &[("/r", "R1")])
+            ),
+        )])
+    }
+
+    fn reasons<'a>(notes: &'a [Note], item: &str) -> Vec<&'a serde_json::Value> {
+        notes
+            .iter()
+            .filter(|n| n.0.error.details["item"] == item)
+            .map(|n| &n.0.error.details["reason"])
+            .collect()
+    }
+
+    #[test]
+    fn pads_connect_by_spokes_unless_solid_and_islands_go_but_in_mode_1() {
+        let zone = |uuid: &str, connect: &str, mode: u8| {
+            format!(
+                r#"(zone (net 2) (net_name "B") (layer "F.Cu") (uuid "{uuid}")
+                  {connect} (min_thickness 0.2) (fill yes (island_removal_mode {mode}))
+                  (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))"#
+            )
+        };
+        let items = [
+            fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5),
+            zone("absent", "", 0),
+            zone("thru", "(connect_pads thru_hole_only (clearance 0.3))", 2),
+            zone("none", "(connect_pads no (clearance 0.3))", 1),
+            zone("solid", "(connect_pads yes (clearance 0.3))", 0),
+        ]
+        .join("\n");
+        let (b, _, _, notes) = map_items(&one_sheet(), &items).unwrap();
+        let pour = |uuid: &str| {
+            &b.pours
+                .iter()
+                .find(|(k, _)| k.key.starts_with(&format!("{uuid}:")))
+                .unwrap_or_else(|| panic!("{uuid}: {:?}", b.pours.keys()))
+                .1
+                .1
+        };
+        assert_eq!(pour("absent").connect, Connect::Thermal, "KiCad's default");
+        assert!(reasons(&notes, "absent").is_empty());
+        for z in ["thru", "none"] {
+            assert_eq!(pour(z).connect, Connect::Thermal, "{z}");
+            assert_eq!(reasons(&notes, z), ["connect_pads"], "{z}: {notes:?}");
+        }
+        assert_eq!(pour("solid").connect, Connect::Solid);
+        // Mode 0 removes islands, 1 keeps them, 2 removes those under an
+        // area (ryueda removes them all).
+        assert_eq!(pour("absent").islands, Islands::Remove);
+        assert_eq!(pour("thru").islands, Islands::Remove);
+        assert_eq!(pour("none").islands, Islands::Keep);
+    }
+
+    #[test]
+    fn a_board_only_footprint_is_holes_for_its_unplated_pads_and_no_part() {
+        let items = format!(
+            r#"{r1}
+            (footprint "Lib:Hole" (layer "F.Cu") (uuid "h1") (at 30 10 0)
+              (property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (attr board_only exclude_from_pos_files exclude_from_bom)
+              (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers "*.Cu" "*.Mask")))"#,
+            r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+        );
+        let (b, design, library, _) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(b.holes.len(), 1, "{:?}", b.holes);
+        let h = b.holes.values().next().unwrap();
+        assert_eq!(h.drill_nm, 3_200_000);
+        assert_eq!(h.at, [30_000_000, -10_000_000]);
+        assert_eq!(b.placements.len(), 1, "R1 alone is placed");
+        assert!(!library.footprints.contains_key("Lib Hole"));
+        let root = &design.blocks[&design.root];
+        assert!(root.components.values().all(|c| c.refdes != "H1"));
+    }
+
+    #[test]
+    fn copper_graphics_and_dimensions_are_left_out_and_said() {
+        let items = r#"
+            (gr_text "HI" (at 5 5 0) (layer "F.Cu") (uuid "gt") (effects (font (size 1 1) (thickness 0.15))))
+            (gr_line (start 1 1) (end 3 3) (layer "B.Cu") (stroke (width 0.2) (type solid)) (uuid "gl"))
+            (gr_text "OK" (at 5 15 0) (layer "F.SilkS") (uuid "st") (effects (font (size 1 1) (thickness 0.15))))
+            (dimension (type aligned) (layer "F.SilkS"))
+            (dimension (type aligned) (layer "F.SilkS"))"#;
+        let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
+        assert_eq!(b.drawings.len(), 1, "the silk text alone: {:?}", b.drawings);
+        let copper = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "copper_graphic")
+            .count();
+        assert_eq!(copper, 2, "{notes:?}");
+        let dims: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["item"] == "dimension")
+            .collect();
+        assert_eq!(dims.len(), 1, "one note for both: {notes:?}");
+        assert_eq!(dims[0].0.error.details["reason"], "not_held");
+        assert!(dims[0].0.error.message.contains("2 left out"), "{dims:?}");
+    }
+
+    #[test]
+    fn each_occurrence_is_placed_bottom_and_turned_ones_too_a_second_body_noted() {
+        // R10 in `chan`, placed under sheet A on top and under B on the
+        // bottom, turned and with larger pads: two placements, two
+        // footprints, and the component's library footprint the first.
+        let items = [
+            fp_on("R10", "(path \"/sa/u10\")", 10.0, 0.0, "F.Cu", "", 0.5),
+            fp_on("R11", "(path \"/sb/u10\")", 20.0, 90.0, "B.Cu", "", 0.6),
+        ]
+        .join("\n");
+        let (b, _, library, notes) = map_items(&crate::kicad::hier::tests::demo(), &items).unwrap();
+        assert_eq!(b.placements.len(), 2, "{:?}", b.placements.keys());
+        let sb = b
+            .placements
+            .iter()
+            .find(|(k, _)| k[0].key.ends_with(":sb"))
+            .unwrap()
+            .1;
+        assert_eq!(sb.side, PlacementSide::Bottom);
+        assert_eq!(sb.at, [20_000_000, -10_000_000]);
+        // KiCad's angle on the bottom is seen from the top; ryueda's
+        // placement turns the part as seen from its own side.
+        assert_eq!(sb.rotation_mdeg, 270_000);
+        let sa = b
+            .placements
+            .iter()
+            .find(|(k, _)| k[0].key.ends_with(":sa"))
+            .unwrap()
+            .1;
+        assert_eq!((sa.side, sa.rotation_mdeg), (PlacementSide::Top, 0));
+        assert!(library.footprints.contains_key("Lib R"));
+        assert!(library.footprints.contains_key("Lib R 2"));
+        let why: Vec<_> = notes
+            .iter()
+            .map(|n| n.0.error.details["reason"].clone())
+            .collect();
+        assert!(
+            why.contains(&serde_json::json!("footprint_per_occurrence")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn copper_on_a_layer_the_stackup_lacks_is_refused() {
+        let track =
+            r#"(segment (start 1 1) (end 2 1) (width 0.25) (layer "In1.Cu") (net 1) (uuid "t"))"#;
+        let e = map_items(&one_sheet(), track).unwrap_err();
+        assert_eq!(e.code, Code::KicadUnreadable, "{e:?}");
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5);
+        let via = r#"(via blind (at 5 5) (size 0.6) (drill 0.3) (layers "In1.Cu" "B.Cu") (net 1) (uuid "v"))"#;
+        let e = map_items(&one_sheet(), &format!("{r1}{via}")).unwrap_err();
+        assert_eq!(e.code, Code::KicadUnreadable, "{e:?}");
     }
 }
