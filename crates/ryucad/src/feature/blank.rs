@@ -72,6 +72,10 @@ impl FeatureKind for Blanks {
         id: &crate::doc::id::Id,
         f: &Feature,
     ) -> Result<crate::rebuild::Built> {
-        Err(super::built_elsewhere(id, f, "is built from its PCBA document"))
+        Err(super::built_elsewhere(
+            id,
+            f,
+            "is built from its PCBA document",
+        ))
     }
 }

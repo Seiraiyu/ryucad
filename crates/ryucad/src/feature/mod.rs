@@ -2,12 +2,12 @@
 //! feature type a request names, one module per kind, registered in
 //! `KINDS`. The file formats stay in `ryucad-doc`, which ryupdm reads.
 
+pub(crate) mod blank;
 pub(crate) mod blend;
 pub(crate) mod boolean;
 pub(crate) mod delete_body;
 pub(crate) mod extrude;
 pub(crate) mod hole;
-pub(crate) mod blank;
 pub(crate) mod import;
 pub(crate) mod insert;
 pub(crate) mod instance;
