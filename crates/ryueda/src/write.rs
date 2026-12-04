@@ -424,7 +424,9 @@ mod tests {
         let mut s = Session::open(&root).unwrap();
         let step: Arc<[u8]> = Arc::from(crate::library::tests::STEP);
         let mut fp = crate::footprint::tests::r0402();
-        let Model::Step(m) = &mut fp.models[0].model;
+        let Model::Step(m) = &mut fp.models[0].model else {
+            panic!("r0402's model is a STEP model")
+        };
         m.path = "library/models/m.step".into();
         m.blake3 = blake3::hash(&step).to_hex().to_string();
         let mut w = Writes::default();
