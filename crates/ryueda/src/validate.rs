@@ -350,9 +350,9 @@ fn unmerged(working: &Files, paths: &BTreeMap<String, Unmerged>) -> (Vec<Value>,
     (conflicts, unstaged)
 }
 
-/// Each side's files, from the merge's commits; the base's are empty
-/// when the sides share no ancestor.
-pub(crate) struct Sides {
+/// The merge's three sides' files, from its commits; the base's are
+/// empty when the sides share no ancestor.
+pub struct Sides {
     pub base: Files,
     pub ours: Files,
     pub theirs: Files,
