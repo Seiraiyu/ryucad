@@ -202,9 +202,53 @@ fn id_for(lib: &str, item: &str, taken: &mut BTreeSet<String>) -> Id {
     id
 }
 
+/// Where a model's bytes went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stored {
+    /// The library holds them already.
+    Held,
+    /// A new file.
+    Added,
+    /// Stored already by this import.
+    Again,
+}
+
+/// A model's bytes stored once by their BLAKE3: the file the library
+/// holds them in (`existing`, BLAKE3 to file name), else one this import
+/// already stored (`stored`), else a new `library/models/<stem>.step`
+/// (`-2`, `-3` past names `names` holds). Gives the file's name, the
+/// BLAKE3 and which it was.
+pub(crate) fn store_model(
+    existing: &BTreeMap<String, String>,
+    names: &mut BTreeSet<String>,
+    stored: &mut BTreeMap<String, (String, Arc<[u8]>)>,
+    bytes: Arc<[u8]>,
+    stem: &str,
+) -> (String, String, Stored) {
+    let blake3 = blake3::hash(&bytes).to_hex().to_string();
+    if let Some(name) = existing.get(&blake3) {
+        return (name.clone(), blake3, Stored::Held);
+    }
+    if let Some((name, _)) = stored.get(&blake3) {
+        return (name.clone(), blake3, Stored::Again);
+    }
+    let base = name::readable(stem);
+    let fname = std::iter::once(format!("{base}.step"))
+        .chain((2u64..).map(|n| format!("{base}-{n}.step")))
+        .find(|n| !names.contains(n))
+        .expect("some name is free");
+    names.insert(fname.clone());
+    stored.insert(blake3.clone(), (fname.clone(), bytes));
+    (fname, blake3, Stored::Added)
+}
+
 /// What a symbol's properties give a library component; the rest are
 /// parameters, as written.
-fn component(props: &[(String, String)], symbol: LibRef, footprints: Vec<Use>) -> LibComp {
+pub(crate) fn component(
+    props: &[(String, String)],
+    symbol: LibRef,
+    footprints: Vec<Use>,
+) -> LibComp {
     let squash = |k: &str| -> String {
         k.chars()
             .filter(char::is_ascii_alphanumeric)
@@ -559,28 +603,19 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
             let bytes: Arc<[u8]> = std::fs::read(&file)
                 .map_err(|e| Error::io(&file, &e))?
                 .into();
-            let blake3 = blake3::hash(&bytes).to_hex().to_string();
-            let stored = match existing_models.get(&blake3) {
-                Some(name) => {
-                    models_reused += 1;
-                    name.clone()
-                }
-                None => match model_files.get(&blake3) {
-                    Some((name, _)) => name.clone(),
-                    None => {
-                        let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or("model");
-                        let base = name::readable(stem);
-                        let fname = std::iter::once(format!("{base}.step"))
-                            .chain((2u64..).map(|n| format!("{base}-{n}.step")))
-                            .find(|n| !model_names.contains(n))
-                            .expect("some name is free");
-                        model_names.insert(fname.clone());
-                        models_added.push(fname.clone());
-                        model_files.insert(blake3.clone(), (fname.clone(), bytes));
-                        fname
-                    }
-                },
-            };
+            let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or("model");
+            let (stored, blake3, how) = store_model(
+                &existing_models,
+                &mut model_names,
+                &mut model_files,
+                bytes,
+                stem,
+            );
+            match how {
+                Stored::Held => models_reused += 1,
+                Stored::Added => models_added.push(stored.clone()),
+                Stored::Again => {}
+            }
             f.models.push(Placed {
                 model: Model::Step(StepModel {
                     path: format!("library/models/{stored}"),
@@ -622,7 +657,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         footprint_ok.insert(id.clone());
         planned.push(Planned {
             kind: ObjKind::Footprint,
-            text: doc::to_string(&f, footprint::KIND, footprint::FORMAT),
+            text: doc::to_string(&f, footprint::KIND, footprint::format_of(&f)),
             id,
         });
     }
@@ -923,7 +958,7 @@ fn written_faults(lib: &Library, planned: &[Planned]) -> Value {
 }
 
 /// A KiCad `Reference`'s letters, after any `#`: a component's prefix.
-fn prefix_letters(reference: &str) -> String {
+pub(crate) fn prefix_letters(reference: &str) -> String {
     reference
         .trim_start_matches('#')
         .chars()

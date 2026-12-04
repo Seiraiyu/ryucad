@@ -543,7 +543,7 @@ enum Command {
     /// Fab presets: the built-in ones and the project's own (presets/<id>.json).
     #[command(subcommand)]
     Preset(PresetCmd),
-    /// Import libraries from other tools: KiCad's for now.
+    /// Import from other tools: KiCad libraries, and design imports' records.
     #[command(subcommand)]
     Import(ImportCmd),
     /// The daemon's activity log: every change it made or saw, newest
@@ -742,6 +742,60 @@ enum ImportCmd {
         /// change.
         #[arg(long)]
         dry_run: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Another tool's design: a KiCad project (.kicad_pro, or a folder
+    /// holding one), schematic or board. Its symbols and footprints join
+    /// this project's library; its schematic becomes a design, drawn from
+    /// the source's places (--layout fresh lays it out anew); its board a
+    /// board of that design. One logged change, recorded in
+    /// imports/<name>.json.
+    Design {
+        path: PathBuf,
+        /// kicad (the extension says it when left out).
+        #[arg(long)]
+        format: Option<String>,
+        /// The import's name (the project file's name when left out).
+        #[arg(long)]
+        name: Option<String>,
+        /// The design's ID (derived from the import's name when left out).
+        #[arg(long, value_name = "ID")]
+        design: Option<String>,
+        /// The board's ID (derived from the import's name when left out).
+        #[arg(long, value_name = "ID")]
+        board: Option<String>,
+        /// keep: the source's places as the starting layout; fresh: laid
+        /// out from nothing.
+        #[arg(long, value_parser = ["keep", "fresh"])]
+        layout: Option<String>,
+        /// Make a ryueda project in DIR first (as `ryueda init` there), and
+        /// import into it.
+        #[arg(long, value_name = "DIR")]
+        init: Option<PathBuf>,
+        /// Read, plan and check everything, write nothing, and say what
+        /// would be written.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        long: LongArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The project's design imports, each with whether its source has
+    /// moved since it was imported.
+    List,
+    /// One design import's record: its source files then and now. With
+    /// --check, fail when the source has moved.
+    Show {
+        name: String,
+        #[arg(long)]
+        check: bool,
+    },
+    /// Delete a design import's record; the files it wrote stay, as the
+    /// project's own.
+    Forget {
+        name: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2274,6 +2328,24 @@ enum BoardCmd {
     },
     /// Parts placed, nets routed and open, findings by code.
     Status { board: String },
+    /// The board's mechanical description into --out (ryueda 9.B): its
+    /// PCBA document `<board>.pcba.json`, for `ryucad import`, and the
+    /// STEP models it names as `models/<blake3>.step`. The outline is the
+    /// effective one (parts' edge cuts included); vias' holes only with
+    /// --vias. With --check FILE nothing is written: it answers whether
+    /// FILE is what would be written now (mcad_stale names what differs).
+    Mcad {
+        board: String,
+        /// The folder to write into; required unless --check.
+        #[arg(long, required_unless_present = "check")]
+        out: Option<PathBuf>,
+        /// Vias' holes in the bare board too.
+        #[arg(long)]
+        vias: bool,
+        /// A PCBA document to compare with what would be written now.
+        #[arg(long, conflicts_with = "out")]
+        check: Option<PathBuf>,
+    },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
     /// drills, the BOM and pick and place, and manifest.json. Refused
     /// (drc_failed) while the board has a DRC error, unless
@@ -2291,6 +2363,16 @@ enum BoardCmd {
         out: PathBuf,
         #[arg(long)]
         allow_errors: bool,
+        /// What to write: `gerber` (the fabrication package: Gerbers,
+        /// drills, BOM and pick and place; the default) or `ipc2581`
+        /// (`<board>.ipc2581.xml`, IPC-2581 revision C); give it twice
+        /// for both.
+        #[arg(long = "format")]
+        formats: Vec<String>,
+        /// The IPC-2581 file's time (`2026-11-30T12:00:00Z`); else the
+        /// last commit's when the board is as committed, else now.
+        #[arg(long)]
+        time_stamp: Option<String>,
     },
 }
 
@@ -3419,6 +3501,10 @@ enum ReviewCmd {
         /// default).
         #[arg(long)]
         commit: Option<String>,
+        /// The project's folder in the repository, when two projects have
+        /// the part (the service asks for it then).
+        #[arg(long, value_name = "PATH")]
+        project: Option<String>,
     },
     /// Reply in a thread.
     Reply { thread: String, text: String },
@@ -3577,6 +3663,38 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             models: all(models),
             into: into.clone(),
             dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::Design {
+            path,
+            format,
+            name,
+            layout,
+            design,
+            board,
+            dry_run,
+            expect,
+            ..
+        }) => Request::ImportDesign {
+            design: design.clone(),
+            board: board.clone(),
+            path: absolute(here, path),
+            format: format.clone(),
+            name: name.clone(),
+            layout: match layout.as_deref() {
+                Some("fresh") => ryueda::import::record::Layout::Fresh,
+                _ => ryueda::import::record::Layout::Keep,
+            },
+            dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::List) => Request::ImportList {},
+        Command::Import(ImportCmd::Show { name, check }) => Request::ImportShow {
+            name: name.clone(),
+            check: *check,
+        },
+        Command::Import(ImportCmd::Forget { name, expect }) => Request::ImportForget {
+            name: name.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Info => Request::ProjectInfo {},
@@ -5529,13 +5647,24 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs: refs.clone(),
             }
         }
+        Command::Board(BoardCmd::Mcad {
+            board, vias, check, ..
+        }) => Request::BoardMcad {
+            board: board.clone(),
+            vias: *vias,
+            check: check.as_ref().map(|c| absolute(here, c)),
+        },
         Command::Board(BoardCmd::Export {
             board,
             allow_errors,
+            formats,
+            time_stamp,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
             allow_errors: *allow_errors,
+            formats: formats.clone(),
+            time_stamp: time_stamp.clone(),
         },
         Command::Doctor { repairs } if repairs.is_empty() => Request::Doctor {},
         Command::Merge(MergeCmd::Status { .. }) => Request::MergeStatus {},
@@ -5662,11 +5791,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                     text,
                     pr,
                     commit,
+                    project,
                 } => Action::Comment {
                     reference: reference.clone(),
                     text: text.clone(),
                     pr: *pr,
                     commit: commit.clone(),
+                    project: project.clone(),
                 },
                 ReviewCmd::Reply { thread, text } => Action::Reply {
                     thread: thread.clone(),
@@ -5742,7 +5873,22 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             if let Request::RequestCancel { name, .. } = &mut req {
                 *name = participant(cli);
             }
-            let root = find_root(&here)?;
+            // `import design --init DIR`: the project made first, as
+            // `ryueda init` makes it, and the import sent there (the CLI's
+            // alone: a project must be before a daemon can serve it).
+            let root = match cmd {
+                Command::Import(ImportCmd::Design {
+                    init: Some(dir), ..
+                }) => {
+                    let dir = here.join(dir);
+                    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
+                    let root =
+                        ryueda::source::plain(dir.canonicalize().map_err(|e| Error::io(&dir, &e))?);
+                    server::init(&root, None, false)?;
+                    root
+                }
+                _ => find_root(&here)?,
+            };
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
             if !no_daemon(cli) {
@@ -5799,6 +5945,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             | PartsCmd::Search { long, .. }
             | PartsCmd::Show { long, .. },
         ) => long,
+        Command::Import(ImportCmd::Design { long, .. }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {
@@ -5846,6 +5993,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
     let a = a.into_json()?;
+    if let Command::Board(BoardCmd::Mcad { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        write_mcad(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
     if let Command::Board(BoardCmd::Export { out, .. }) = cmd {
         let mut result = a.result;
         write_package(&here.join(out), &mut result)?;
@@ -5897,6 +6050,48 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     let mut result = a.result;
     result["out"] = json!(out);
     Ok(result)
+}
+
+/// `board mcad`'s answer into `dir` (ryueda 9.B): the document as its
+/// `file_name`, each model copied from its `source` to
+/// `models/<blake3>.step`, model files an earlier run left that aren't
+/// named removed. The document's text leaves the printed answer.
+fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+    let name = result["file_name"]
+        .as_str()
+        .unwrap_or("board.pcba.json")
+        .to_owned();
+    let text = result
+        .as_object_mut()
+        .and_then(|o| o.remove("document"))
+        .and_then(|t| t.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).map_err(|e| Error::io(&models, &e))?;
+    let mut named = std::collections::BTreeSet::new();
+    for m in result["models"].as_array().into_iter().flatten() {
+        let (Some(src), Some(b3)) = (m["source"].as_str(), m["blake3"].as_str()) else {
+            continue;
+        };
+        let to = format!("{b3}.step");
+        let bytes = std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?;
+        ryueda::source::write_atomic(&models.join(&to), &bytes)?;
+        named.insert(to);
+    }
+    if let Ok(entries) = std::fs::read_dir(&models) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let stale = n.len() == 64 + 5
+                && n.ends_with(".step")
+                && n[..64].bytes().all(|b| b.is_ascii_hexdigit())
+                && !named.contains(&n);
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    ryueda::source::write_atomic(&dir.join(&name), text.as_bytes())?;
+    Ok(())
 }
 
 /// Writes an export's files into `dir` (made when missing), each

@@ -2484,5 +2484,6 @@ fn names_derived_again_under_another_key_are_that_keys() {
             assert_eq!(journal, want.1);
         }
     }
-    assert!(same >= 4, "{same} of 10 healed alike");
+    // Under the neutral key every tie is broken alike (plan 25.C): all ten.
+    assert_eq!(same, 10, "{same} of 10 healed alike");
 }

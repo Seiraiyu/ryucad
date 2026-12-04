@@ -121,6 +121,27 @@ pub(crate) fn past_cap_seams(
         .collect()
 }
 
+/// The held seams of `held` whose two faces stand, by `origin` (working
+/// face to input face), for one of `pairs` (working-body faces, least
+/// first): the seams an ambiguous walk met past the cap (#1176, plan
+/// 25.B).
+pub(crate) fn seams_of_pairs(
+    origin: &BTreeMap<FaceId, FaceId>,
+    held: &[Held],
+    pairs: &std::collections::BTreeSet<(FaceId, FaceId)>,
+) -> std::collections::BTreeSet<EdgeId> {
+    let back: BTreeMap<FaceId, FaceId> = origin.iter().map(|(&w, &i)| (i, w)).collect();
+    held.iter()
+        .filter(|h| {
+            let (Some(&a), Some(&b)) = (back.get(&h.faces[0]), back.get(&h.faces[1])) else {
+                return false;
+            };
+            pairs.contains(&(a.min(b), a.max(b)))
+        })
+        .map(|h| h.edge)
+        .collect()
+}
+
 /// Whether every face round each end of edge `e` stays (a closed edge's
 /// one vertex is its only end).
 fn ends_stay(body: &Body, e: EdgeId, stays: &dyn Fn(FaceId) -> bool) -> bool {

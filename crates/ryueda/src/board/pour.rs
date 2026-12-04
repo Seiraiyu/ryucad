@@ -304,16 +304,18 @@ fn flat(shape: &Shape) -> Polygons {
 
 /// A polygon as a region shape: its outer ring and holes as contours.
 fn region(p: &poly::Polygon) -> Option<Shape> {
+    region_of(p).map(|r| Shape::regions(Polarity::Positive, [r]))
+}
+
+/// A polygon as a region: its outer ring and holes as contours.
+pub(crate) fn region_of(p: &poly::Polygon) -> Option<Region> {
     let outer = ryu_board::shape::polygon(&p.outer).ok()?;
     let holes = p
         .holes
         .iter()
         .filter_map(|h| ryu_board::shape::polygon(h).ok())
         .collect();
-    Some(Shape::regions(
-        Polarity::Positive,
-        [Region { outer, holes }],
-    ))
+    Some(Region { outer, holes })
 }
 
 fn contour_polys(c: &super::file::Contour) -> Option<Polygons> {

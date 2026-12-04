@@ -165,6 +165,7 @@ fn listed_at(root: &Path, rel: &str) -> Vec<(PathBuf, std::fs::Metadata)> {
 pub fn tracks(rel: &str) -> bool {
     use crate::board::{BOARDS, preset::PRESETS};
     use crate::conn::{BLOCKS, CLASSES, DESIGNS, RAILS};
+    use crate::import::record::IMPORTS;
     use crate::library::DIR as LIBRARY;
     use crate::pdm::{PROPERTIES, RELEASES};
     let p: Vec<&str> = rel.split('/').collect();
@@ -174,7 +175,7 @@ pub fn tracks(rel: &str) -> bool {
     match p.as_slice() {
         [f] => crate::project::ROOT_FILES.contains(f),
         [d, _] => [
-            DESIGNS, RAILS, CLASSES, PRESETS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
+            DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
         ]
         .contains(d),
         [d, _, _] => [RELEASES, BLOCKS, BOARDS, LIBRARY].contains(d),
@@ -203,6 +204,7 @@ impl ryu_session::fresh::Tracked for crate::Eda {
         crate::project::ROOT_FILES.contains(&rel)
             || crate::git::FOLDERS.contains(&first)
             || first == crate::board::preset::PRESETS
+            || first == crate::import::record::IMPORTS
     }
 
     fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {

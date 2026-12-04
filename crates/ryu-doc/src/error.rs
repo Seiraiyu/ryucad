@@ -471,6 +471,43 @@ pub enum Code {
     /// Import: a KiCad file in a format newer than KiCad 9's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
+    /// Import: an import of that name is already recorded (`import
+    /// forget` it, or update it).
+    ImportExists,
+    /// Import: no import of that name is recorded.
+    ImportNotFound,
+    /// Import: an ID an imported object derives is held by an object not
+    /// of this import.
+    ImportIdTaken,
+    /// Import: a source the design import doesn't read (yet), named.
+    ImportUnsupported,
+    /// Import: a source object ryueda has no place for, left out (a
+    /// warning).
+    ImportDropped,
+    /// Import: a source rule whose condition or constraint ryueda's rule
+    /// set can't say, left out (a warning).
+    ImportRuleDropped,
+    /// Import: an embedded symbol or footprint that differs from the one
+    /// the library holds under its name, imported under its own ID (a
+    /// warning).
+    ImportSymbolDiffers,
+    /// Import: a simulation model or field, kept nowhere until ryueda
+    /// holds simulation data (a warning).
+    ImportSimModelDropped,
+    /// Import: a part whose source place breaks a hard rule of the
+    /// schematic, placed by the engine instead (a warning).
+    ImportPartMoved,
+    /// Import: a component whose footprint nothing imported or held has
+    /// (a warning).
+    ImportFootprintMissing,
+    /// Import: a hidden power pin joined to the rail its name gives, as
+    /// KiCad joins it (a warning).
+    ImportImplicitPower,
+    /// Import: a name changed to be one ryueda takes (a warning).
+    ImportRenamed,
+    /// Import: a board with inner layers and no stackup, given an even
+    /// one (a warning).
+    ImportStackupGuessed,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1123,9 +1160,28 @@ pub enum Code {
     /// A board reference (`<board>:U1/1`) that names nothing the board
     /// draws.
     BoardReferenceNotFound,
-    /// A placed footprint the board can't build yet (an `edge` graphic, a
-    /// pad on `copper.inner`).
+    /// A placed footprint the board can't build yet: an `edge` graphic
+    /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
+    /// A footprint's closed `edge` graphic lies wholly outside the board's
+    /// outline, so it cuts nothing (a warning; ryueda 9.A).
+    BoardEdgeCutOutside,
+    /// A PCBA document isn't what `board mcad` would write now (`--check`, ryueda 9.B): `differs` names the keys that differ.
+    McadStale,
+    /// A footprint's ryucad model names a project folder that isn't a relative path inside the repository, or isn't there (ryueda 9.B).
+    ModelProjectMissing,
+    /// A PCBA document that doesn't read: not JSON, not `ryu.pcba`, or a rule refuses it, at its `pointer` (ryueda 9.B).
+    PcbaUnreadable,
+    /// A PCBA document newer than this build reads (ryueda 9.B).
+    PcbaFormatTooNew,
+    /// A model file a PCBA document names isn't beside it (ryueda 9.B).
+    PcbaModelMissing,
+    /// A model file beside a PCBA document isn't the bytes the document names (ryueda 9.B).
+    PcbaModelChanged,
+    /// A footprint's model is scaled, and placements are rigid: its part's instance is left out (a warning; ryueda 9.B).
+    PcbaModelScaled,
+    /// A PCBA's ryucad model names a part the project or its locked dependency hasn't (ryueda 9.B).
+    PcbaPartNotFound,
     /// A character the board's stroke font doesn't draw, left as a gap.
     BoardTextMissingGlyph,
     /// A board's track or via names a net its design doesn't have.
@@ -1651,6 +1707,19 @@ impl Code {
         Code::ImportModelSkipped,
         Code::ImportUnresolved,
         Code::ImportVersionNewer,
+        Code::ImportExists,
+        Code::ImportNotFound,
+        Code::ImportIdTaken,
+        Code::ImportUnsupported,
+        Code::ImportDropped,
+        Code::ImportRuleDropped,
+        Code::ImportSymbolDiffers,
+        Code::ImportSimModelDropped,
+        Code::ImportPartMoved,
+        Code::ImportFootprintMissing,
+        Code::ImportImplicitPower,
+        Code::ImportRenamed,
+        Code::ImportStackupGuessed,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -1852,6 +1921,15 @@ impl Code {
         Code::BoardRefAmbiguous,
         Code::BoardReferenceNotFound,
         Code::BoardFootprintUnsupported,
+        Code::BoardEdgeCutOutside,
+        Code::McadStale,
+        Code::ModelProjectMissing,
+        Code::PcbaUnreadable,
+        Code::PcbaFormatTooNew,
+        Code::PcbaModelMissing,
+        Code::PcbaModelChanged,
+        Code::PcbaModelScaled,
+        Code::PcbaPartNotFound,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
         Code::BoardUnplaced,
@@ -2068,6 +2146,15 @@ mod tests {
                 "board_footprint_unsupported",
             ),
             (Code::BoardTextMissingGlyph, "board_text_missing_glyph"),
+            (Code::BoardEdgeCutOutside, "board_edge_cut_outside"),
+            (Code::McadStale, "mcad_stale"),
+            (Code::ModelProjectMissing, "model_project_missing"),
+            (Code::PcbaUnreadable, "pcba_unreadable"),
+            (Code::PcbaFormatTooNew, "pcba_format_too_new"),
+            (Code::PcbaModelMissing, "pcba_model_missing"),
+            (Code::PcbaModelChanged, "pcba_model_changed"),
+            (Code::PcbaModelScaled, "pcba_model_scaled"),
+            (Code::PcbaPartNotFound, "pcba_part_not_found"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -2885,6 +2972,39 @@ mod tests {
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn design_import_codes_are_known() {
+        for (c, text) in [
+            (Code::ImportExists, "import_exists"),
+            (Code::ImportNotFound, "import_not_found"),
+            (Code::ImportIdTaken, "import_id_taken"),
+            (Code::ImportUnsupported, "import_unsupported"),
+            (Code::ImportDropped, "import_dropped"),
+            (Code::ImportRuleDropped, "import_rule_dropped"),
+            (Code::ImportSymbolDiffers, "import_symbol_differs"),
+            (Code::ImportSimModelDropped, "import_sim_model_dropped"),
+            (Code::ImportPartMoved, "import_part_moved"),
+            (Code::ImportFootprintMissing, "import_footprint_missing"),
+            (Code::ImportImplicitPower, "import_implicit_power"),
+            (Code::ImportRenamed, "import_renamed"),
+            (Code::ImportStackupGuessed, "import_stackup_guessed"),
+        ] {
+            assert_eq!(serde_json::to_value(c).unwrap(), text);
+            // The agent can act on each: forget, rename, or accept.
+            assert_eq!(c.exit_code(), 1, "{text}");
+            assert!(Code::ALL.contains(&c), "{text}");
+        }
+        let keys: Vec<&str> = Code::ImportSimModelDropped
+            .keys()
+            .unwrap()
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in ["source", "item", "field", "reason"] {
+            assert!(keys.contains(&k), "{k}");
         }
     }
 

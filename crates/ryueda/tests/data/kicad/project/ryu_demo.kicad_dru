@@ -1,0 +1,4 @@
+(version 1)
+(rule "tracks" (constraint track_width (min 0.15mm)))
+(rule "usb" (condition "A.NetClass == 'USB'") (constraint clearance (min 0.2mm)))
+(rule "inner" (layer inner) (constraint clearance (min 0.3mm)))

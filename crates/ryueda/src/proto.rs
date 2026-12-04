@@ -545,6 +545,53 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Another tool's design (design 1145: a KiCad project, schematic or
+    /// board, by absolute path) imported: its library, connectivity,
+    /// drawing and boards, as one logged change, recorded in
+    /// `imports/<name>.json`.
+    #[serde(rename = "import.design")]
+    ImportDesign {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::import::record::Layout::is_keep"
+        )]
+        layout: crate::import::record::Layout,
+        /// The design's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        /// The board's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// The project's design imports (design 1145), each with whether its
+    /// source has moved since.
+    #[serde(rename = "import.list")]
+    ImportList {},
+    /// One design import's record; with `check`, `check_failed` when its
+    /// source has moved.
+    #[serde(rename = "import.show")]
+    ImportShow {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
+    },
+    /// A design import's record deleted; the files it wrote stay, as the
+    /// project's own.
+    #[serde(rename = "import.forget")]
+    ImportForget {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// A project-wide net, its ID random unless given.
     #[serde(rename = "rail.add")]
     RailAdd {
@@ -1528,11 +1575,30 @@ pub enum Request {
     /// preset's assembly form) and `manifest.json`, each file's `text` in
     /// the answer. `drc_failed` while the board has a DRC error, unless
     /// `allow_errors`.
+    /// A board's mechanical description, its PCBA document (ryueda 9.B):
+    /// the document's text and the model files it names, or with `check`
+    /// (a document's absolute path) whether that file is what would be
+    /// written now.
+    #[serde(rename = "board.mcad")]
+    BoardMcad {
+        board: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vias: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+    },
     #[serde(rename = "board.export")]
     BoardExport {
         board: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_errors: bool,
+        /// `gerber`, `ipc2581`, or both; `gerber` alone when empty
+        /// (ryueda 9.A).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        formats: Vec<String>,
+        /// The IPC-2581 file's time, `YYYY-MM-DDTHH:MM:SSZ`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_stamp: Option<String>,
     },
     /// A functional block, its ID random unless given.
     #[serde(rename = "block.create")]
@@ -2439,6 +2505,7 @@ impl Request {
             Request::LibUpdate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
+            | Request::ImportDesign { .. }
             | Request::LintConfigure { .. }
             | Request::Layout { .. }
             | Request::LayoutPlace { .. }
@@ -2478,6 +2545,8 @@ impl Request {
                 | Request::LibcompEdit { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
+                | Request::ImportForget { .. }
+                | Request::ImportDesign { dry_run: false, .. }
                 | Request::RailAdd { .. }
                 | Request::RailEdit { .. }
                 | Request::Tag { .. }
@@ -2593,7 +2662,8 @@ mod tests {
                 "parts.show",
                 "lib.add",
                 "lib.fetch",
-                "lib.update"
+                "lib.update",
+                "import.design"
             ]
         );
         let r = Request::from_rpc(

@@ -14,6 +14,8 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_models.rs"]
+mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -26,6 +28,8 @@ mod footprints;
 mod frontend;
 #[path = "support/generated.rs"]
 mod generated;
+#[path = "support/notch_board.rs"]
+mod notch_board;
 #[path = "support/parts.rs"]
 mod parts;
 #[path = "support/rp2040.rs"]
@@ -138,6 +142,12 @@ fn ryueda_out(dir: &Path, threads: usize, args: &[&str], env: &[(&str, &str)]) -
 fn export_hash(name: &str, bytes: &[u8]) -> String {
     let v = env!("CARGO_PKG_VERSION");
     let text = String::from_utf8_lossy(bytes).replace(&format!("ryueda,{v}"), "ryueda,VERSION");
+    // IPC-2581's SoftwarePackage names the version as its revision.
+    let text = if name.ends_with(".xml") {
+        text.replace(&format!("revision=\"{v}\""), "revision=\"VERSION\"")
+    } else {
+        text
+    };
     let text = if name == "manifest.json" {
         let mut m: Value = serde_json::from_str(&text).unwrap();
         for k in ["board_revision", "project_revision", "ryueda"] {
@@ -755,6 +765,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        renders.insert("ipc2581".to_owned(), ipc2581_hash(&board, threads, id));
         ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
         let mut exported = BTreeMap::new();
         for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
@@ -817,6 +828,99 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.scene", &scene);
     golden.json("board.buck.scene.copper", &scene_copper);
     golden.json("board.buck.scene.token", &token);
+}
+
+/// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
+/// the buck's document as `board mcad` writes it, its version written as
+/// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
+/// ryucad's tests read what ryueda writes now (ryucad can't run ryueda's
+/// CLI in its own tests).
+fn fixture(text: &[u8]) {
+    let mut d = ryu_mcad::read(text).unwrap();
+    // What differs between projects made alike: the version, the random
+    // project ID and the revisions its files hash to.
+    d.source.ryueda = "0.0.0".into();
+    d.source.project = "0".repeat(32);
+    d.source.board_revision = "fixture".into();
+    d.source.project_revision = "fixture".into();
+    let want = ryu_mcad::to_text(&d);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryucad/tests/data/pcba/buck.pcba.json");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &want).unwrap();
+    } else {
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        let first = have
+            .lines()
+            .zip(want.lines())
+            .find(|(a, b)| a != b)
+            .map(|(a, b)| format!("committed {a:?}, written {b:?}"))
+            .unwrap_or_else(|| "a line added or removed".to_owned());
+        assert!(
+            have == want,
+            "{} is stale ({first}): regenerate with UPDATE_GOLDEN=1",
+            path.display()
+        );
+    }
+}
+
+/// The buck with models on its inductor, regulator and capacitors
+/// (`support/buck_models.rs`, ryueda 9.B): `board mcad`'s PCBA document,
+/// alike on one thread and eight, hashed without the versions and
+/// revisions it names (as `export_hash` takes them out) or the project's
+/// random ID. The buck's own sections keep `buck_parts::footprints()`.
+fn buck_mcad(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let mut first: Option<String> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("mcad{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in buck_models::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for (path, bytes) in buck_models::models() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, 1, &args);
+        }
+        let a = ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
+        assert!(a["counts"]["models"].as_u64().unwrap() >= 3, "{a}");
+        let doc = std::fs::read_dir(board.join("mcad"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+            .expect("the PCBA document");
+        let text = std::fs::read(doc).unwrap();
+        if threads == 1 {
+            fixture(&text);
+        }
+        let mut v: Value = serde_json::from_slice(&text).unwrap();
+        let source = v["source"].as_object_mut().unwrap();
+        for k in ["ryueda", "project", "board_revision", "project_revision"] {
+            source.remove(k);
+        }
+        let hash =
+            blake3::hash(ryueda::canonical::to_string(&v).as_bytes()).to_hex()[..32].to_owned();
+        match &first {
+            None => first = Some(hash),
+            Some(one) => assert_eq!(&hash, one, "one thread and eight"),
+        }
+    }
+    golden
+        .got
+        .insert("board.buck.mcad".to_owned(), first.unwrap());
 }
 
 /// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it
@@ -952,6 +1056,107 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
         golden
             .got
             .insert(format!("board.rp2040.export.{name}"), hash);
+    }
+}
+
+/// The board's IPC-2581 file (ryueda 9.A) at a fixed time, hashed as an
+/// exported file is.
+fn ipc2581_hash(board: &Path, threads: usize, id: &str) -> String {
+    ryueda(
+        board,
+        threads,
+        &[
+            "board",
+            "export",
+            id,
+            "--out",
+            "ipc",
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-01-01T00:00:00Z",
+        ],
+    );
+    let f = std::fs::read_dir(board.join("ipc"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(".ipc2581.xml"))
+        .unwrap();
+    export_hash(
+        &f.file_name().to_string_lossy(),
+        &std::fs::read(f.path()).unwrap(),
+    )
+}
+
+/// The notch board (ryueda 9.A): the breakout's round with a pin header
+/// whose edge rectangle notches the board. Its pads, DRC, a render and
+/// every exported file, alike on one thread and eight.
+fn notch_board(golden: &mut Golden, at: &Path) {
+    type Got = (Value, Value, String, BTreeMap<String, String>);
+    let id = notch_board::BOARD;
+    let mut first: Option<Got> = None;
+    let mut exported_ipc: Vec<String> = Vec::new();
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in notch_board::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in breakout::script()
+            .into_iter()
+            .chain(breakout_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+                o.remove("schema");
+            }
+            v
+        };
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        assert_eq!(drc["errors"], 0, "{drc}");
+        ryueda(
+            &board,
+            threads,
+            &["board", "render", id, "--out", "top.png"],
+        );
+        let render =
+            blake3::hash(&std::fs::read(board.join("top.png")).unwrap()).to_hex()[..32].to_owned();
+        exported_ipc.push(ipc2581_hash(&board, threads, id));
+        ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
+        let mut exported = BTreeMap::new();
+        for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            exported.insert(
+                name.clone(),
+                export_hash(&name, &std::fs::read(e.path()).unwrap()),
+            );
+        }
+        let got = (show, drc, render, exported);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (show, drc, render, exported) = first.unwrap();
+    golden.json("board.notch.show", &show);
+    golden.json("board.notch.drc", &drc);
+    golden.got.insert("board.notch.top.png".into(), render);
+    assert_eq!(exported_ipc[0], exported_ipc[1], "one thread and eight");
+    golden
+        .got
+        .insert("board.notch.ipc2581".into(), exported_ipc[0].clone());
+    for (name, hash) in exported {
+        golden
+            .got
+            .insert(format!("board.notch.export.{name}"), hash);
     }
 }
 
@@ -2030,6 +2235,13 @@ fn netlists_and_erc_are_bit_exact() {
     let one = kicad_library(1);
     assert_eq!(kicad_library(8), one);
     golden.json("kicad.library", &one);
+    // A KiCad project imported (design 1145): the answer, every file it
+    // wrote and the design's netlist, the same on one thread and eight.
+    let one = kicad_project(1);
+    assert_eq!(kicad_project(8), one);
+    for (k, v) in one.as_object().unwrap() {
+        golden.json(&format!("import.kicad.project.{k}"), v);
+    }
     // Every template's file under the built-in standards, both shapes (plan
     // 2.D): the standards' own drawings, byte for byte.
     let mut templates = serde_json::Map::new();
@@ -2095,6 +2307,8 @@ fn netlists_and_erc_are_bit_exact() {
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
     buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
+    buck_mcad(&mut golden, &dir.path().join("buck"));
+    notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
     pours(&mut golden, &dir.path().join("pours"));
@@ -2366,6 +2580,88 @@ fn kicad_library(threads: usize) -> Value {
         }
     }
     serde_json::to_value(files).unwrap()
+}
+
+/// The demo KiCad project (`tests/data/kicad/project`, ours) imported
+/// on `threads` threads: `answer` (its revision out), `files` (every
+/// project file it wrote, by path, each its BLAKE3) and `netlist`.
+fn kicad_project(threads: usize) -> Value {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for e in std::fs::read_dir(&data).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), src.join(e.file_name())).unwrap();
+    }
+    let root = dir.path().join("k");
+    std::fs::create_dir_all(&root).unwrap();
+    assert!(
+        ryu_git::git_env::isolated()
+            .args(["init", "-q"])
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    ryueda(&root, threads, &["init"]);
+    let mut answer = ryueda(
+        &root,
+        threads,
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+    );
+    answer.as_object_mut().unwrap().remove("revision");
+    let design = answer["design"].as_str().unwrap().to_owned();
+    let netlist = ryueda(&root, threads, &["netlist", &design]);
+    let board = answer["boards"][0].as_str().unwrap().to_owned();
+    // The fixture routes one net: its DRC is its open nets.
+    let drc = ryueda_out(&root, threads, &["board", "drc", &board], &[]);
+    // The root block's sheet as the formatter drew it over KiCad's
+    // places, and the board's top side.
+    let rb = ryueda::import::ident::derived("ryu_demo", "block", "/").to_string();
+    ryueda(
+        &root,
+        threads,
+        &["render", "--block", &rb, "--out", "../root.png"],
+    );
+    ryueda(
+        &root,
+        threads,
+        &["board", "render", &board, "--out", "../top.png"],
+    );
+    let png = |name: &str| {
+        blake3::hash(&std::fs::read(dir.path().join(name)).unwrap())
+            .to_hex()
+            .to_string()
+    };
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            let rel = ryueda::source::relative(&root, &path);
+            // The manifest holds the project's random ID.
+            if rel.starts_with(".git") || rel == "ryueda.json" {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let hash = blake3::hash(&std::fs::read(&path).unwrap())
+                    .to_hex()
+                    .to_string();
+                files.insert(rel, Value::from(hash));
+            }
+        }
+    }
+    serde_json::json!({
+        "answer": answer,
+        "files": files,
+        "netlist": netlist,
+        "board.drc": drc,
+        "root.png": png("root.png"),
+        "board.top.png": png("top.png"),
+    })
 }
 
 /// The KiCad test library imported, then judged by `lib check` on

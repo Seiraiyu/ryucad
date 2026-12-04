@@ -7,7 +7,8 @@
 #   RYUCAD_VERSION          tag to install (default: the latest release)
 #   RYUCAD_HOME             install root (default: ~/.ryucad); the binary goes in bin/
 #   RYUCAD_NO_MODIFY_PATH   set to 1 to leave shell profiles alone, and Git's
-#                           global config with them
+#                           global config and the desktop's registration of
+#                           the app with them (#1331)
 #   RYUCAD_NO_GIT_CONFIG    set to 1 to leave Git's global config alone (no
 #                           `ryucad git install --global`: try-outs, CI caches)
 #   RYUCAD_NO_APP           set to 1 to install the ryucad command only, not the
@@ -245,7 +246,13 @@ main() {
         cp "$staged/ryucad-app" "$bin/.ryucad-app.new"
         chmod 755 "$bin/.ryucad-app.new"
         mv -f "$bin/.ryucad-app.new" "$bin/ryucad-app"
-        register "$bin" "$staged/share"
+        # #1331 (as ryuplm's #1326): the desktop has one registration, the
+        # user's; an install told to leave the environment alone leaves it too.
+        if [ "${RYUCAD_NO_MODIFY_PATH:-0}" = 1 ]; then
+            say "RYUCAD_NO_MODIFY_PATH=1: the desktop registration is left as it was; run $bin/ryucad-app directly"
+        else
+            register "$bin" "$staged/share"
+        fi
         "$bin/ryucad-app" --version >/dev/null 2>&1 ||
             say "warning: ryucad-app doesn't run on this machine (on Linux it needs glibc 2.35 or newer); the ryucad command works without it"
     fi

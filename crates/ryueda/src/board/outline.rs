@@ -95,6 +95,15 @@ pub fn ccw(c: Contour) -> Contour {
     if c.area2() < 0.0 { c.reversed() } else { c }
 }
 
+/// A solid region's outer contour counterclockwise (a mirrored placement
+/// reverses it).
+pub fn ccw_region(r: Region) -> Region {
+    Region {
+        outer: ccw(r.outer),
+        holes: r.holes,
+    }
+}
+
 /// What is wrong with the board's outline and cutouts, each fault with
 /// its JSON pointer.
 pub fn judge(b: &Board) -> Vec<Fault> {

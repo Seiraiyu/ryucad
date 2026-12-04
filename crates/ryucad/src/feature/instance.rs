@@ -110,12 +110,17 @@ pub(crate) fn instance_from(
     let import = current
         .filter(|c| c.part == part)
         .and_then(|c| c.import.clone());
+    // And which PCBA occurrence (ryueda 9.B), likewise.
+    let pcba = current
+        .filter(|c| c.part == part)
+        .and_then(|c| c.pcba.clone());
     Ok(Instance {
         part,
         rev,
         pose,
         fixed: f.fixed.unwrap_or(current.is_some_and(|c| c.fixed)),
         import,
+        pcba,
     })
 }
 

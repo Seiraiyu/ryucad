@@ -923,6 +923,18 @@ fn live_equals_a_rebuild_after_every_edit() {
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
         let mut files = board_gen::files(d.path());
+        // Every fourth seed's parts cut the board (ryueda 9.A): a small
+        // edge rect between the 0402's pads, so moved parts move holes,
+        // and parts moved onto each other join theirs.
+        if seed.is_multiple_of(4) {
+            let path = "library/footprints/r_0402.json".to_owned();
+            let mut f: serde_json::Value = serde_json::from_slice(&files[&path]).unwrap();
+            f["graphics"]["e1"] = serde_json::json!({"layer": "edge", "type": "rect",
+                "start": [-100_000, -100_000], "end": [100_000, 100_000], "width_nm": 50_000});
+            let text = ryueda::canonical::to_string(&f);
+            std::fs::write(d.path().join(&path), &text).unwrap();
+            files.insert(path, text.into_bytes());
+        }
         let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
             ryueda::project::Project::load_from(
                 d.path(),

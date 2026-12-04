@@ -32,6 +32,8 @@ ryukei = { path = "../ryukei" }
 cxx-build = { version = "1", optional = true }
 
 [dev-dependencies]
+# The PCBA test names its models by BLAKE3, as ryucad does.
+blake3 = { version = "1", features = ["pure"] }
 divan = "0.1"
 rayon = "1"
 # Projects exported by ryucad, for OCCT to read (the `step` test).

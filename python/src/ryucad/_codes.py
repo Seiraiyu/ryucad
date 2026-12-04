@@ -181,6 +181,19 @@ class Code(str, Enum):
     IMPORT_MODEL_SKIPPED = "import_model_skipped"
     IMPORT_UNRESOLVED = "import_unresolved"
     IMPORT_VERSION_NEWER = "import_version_newer"
+    IMPORT_EXISTS = "import_exists"
+    IMPORT_NOT_FOUND = "import_not_found"
+    IMPORT_ID_TAKEN = "import_id_taken"
+    IMPORT_UNSUPPORTED = "import_unsupported"
+    IMPORT_DROPPED = "import_dropped"
+    IMPORT_RULE_DROPPED = "import_rule_dropped"
+    IMPORT_SYMBOL_DIFFERS = "import_symbol_differs"
+    IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
+    IMPORT_PART_MOVED = "import_part_moved"
+    IMPORT_FOOTPRINT_MISSING = "import_footprint_missing"
+    IMPORT_IMPLICIT_POWER = "import_implicit_power"
+    IMPORT_RENAMED = "import_renamed"
+    IMPORT_STACKUP_GUESSED = "import_stackup_guessed"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -382,6 +395,15 @@ class Code(str, Enum):
     BOARD_REF_AMBIGUOUS = "board_ref_ambiguous"
     BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
+    BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
+    MCAD_STALE = "mcad_stale"
+    MODEL_PROJECT_MISSING = "model_project_missing"
+    PCBA_UNREADABLE = "pcba_unreadable"
+    PCBA_FORMAT_TOO_NEW = "pcba_format_too_new"
+    PCBA_MODEL_MISSING = "pcba_model_missing"
+    PCBA_MODEL_CHANGED = "pcba_model_changed"
+    PCBA_MODEL_SCALED = "pcba_model_scaled"
+    PCBA_PART_NOT_FOUND = "pcba_part_not_found"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
     BOARD_NET_NOT_FOUND = "board_net_not_found"
     BOARD_UNPLACED = "board_unplaced"
@@ -669,6 +691,19 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_MODEL_SKIPPED: 1,
     Code.IMPORT_UNRESOLVED: 1,
     Code.IMPORT_VERSION_NEWER: 1,
+    Code.IMPORT_EXISTS: 1,
+    Code.IMPORT_NOT_FOUND: 1,
+    Code.IMPORT_ID_TAKEN: 1,
+    Code.IMPORT_UNSUPPORTED: 1,
+    Code.IMPORT_DROPPED: 1,
+    Code.IMPORT_RULE_DROPPED: 1,
+    Code.IMPORT_SYMBOL_DIFFERS: 1,
+    Code.IMPORT_SIM_MODEL_DROPPED: 1,
+    Code.IMPORT_PART_MOVED: 1,
+    Code.IMPORT_FOOTPRINT_MISSING: 1,
+    Code.IMPORT_IMPLICIT_POWER: 1,
+    Code.IMPORT_RENAMED: 1,
+    Code.IMPORT_STACKUP_GUESSED: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,
@@ -870,6 +905,15 @@ EXIT: dict[Code, int] = {
     Code.BOARD_REF_AMBIGUOUS: 1,
     Code.BOARD_REFERENCE_NOT_FOUND: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
+    Code.BOARD_EDGE_CUT_OUTSIDE: 1,
+    Code.MCAD_STALE: 1,
+    Code.MODEL_PROJECT_MISSING: 1,
+    Code.PCBA_UNREADABLE: 1,
+    Code.PCBA_FORMAT_TOO_NEW: 1,
+    Code.PCBA_MODEL_MISSING: 1,
+    Code.PCBA_MODEL_CHANGED: 1,
+    Code.PCBA_MODEL_SCALED: 1,
+    Code.PCBA_PART_NOT_FOUND: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
     Code.BOARD_NET_NOT_FOUND: 1,
     Code.BOARD_UNPLACED: 1,

@@ -5,7 +5,7 @@
 use super::bound::{Metric, Targets};
 use crate::geom::{Point2, Point3, Surface};
 use crate::tol::LINEAR_RESOLUTION;
-use crate::topo::{Body, FaceId, Sense};
+use crate::topo::{Body, FaceId, Sense, VertexId};
 
 /// The two parameter directions, as indices: 0 is `u`, 1 is `v`.
 pub(crate) const U: usize = 0;
@@ -39,6 +39,9 @@ pub(crate) struct FaceGeom<'a> {
     /// on the row (see [`FaceGeom::on_row`]): a second try's, never the
     /// first's.
     pub(crate) tube_rows: bool,
+    /// The body's coincident vertices, each to the one standing for them
+    /// ([`super::coincident`]); `None` where no two coincide.
+    pub(crate) weld: Option<std::sync::Arc<Vec<VertexId>>>,
 }
 
 /// The scale of a parameter direction: its speed at the first sample
@@ -370,7 +373,14 @@ impl<'a> FaceGeom<'a> {
             domain,
             collapsed,
             tube_rows: false,
+            weld: None,
         }
+    }
+
+    /// The vertex standing for `v`: the lowest of the vertices coincident
+    /// with it, or `v` itself.
+    pub(crate) fn canon(&self, v: VertexId) -> VertexId {
+        self.weld.as_ref().map_or(v, |w| w[v.index()])
     }
 
     /// Whether the face is meshed in a plane stretched from its speeds.

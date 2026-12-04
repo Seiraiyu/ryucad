@@ -4057,6 +4057,27 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_pcba_document_is_listed_as_imports_are() {
+        let files = |b: &str| -> Files {
+            [("ryucad.json", "{}"), ("imports/two.pcba.json", b)]
+                .iter()
+                .map(|(p, b)| ((*p).to_owned(), b.as_bytes().into()))
+                .collect()
+        };
+        let hash = |s: &str| blake3::hash(s.as_bytes()).to_hex().to_string();
+        let v = structural(
+            &files("one"),
+            &files("two"),
+            &Options::default(),
+            &Releases::default(),
+        );
+        assert_eq!(
+            v["imports"],
+            json!([{"path": "imports/two.pcba.json", "status": "changed", "from": hash("one"), "to": hash("two")}])
+        );
+    }
+
+    #[test]
     fn imported_files_that_differ_are_listed_with_their_hashes() {
         let files = |pairs: &[(&str, &str)]| -> Files {
             pairs

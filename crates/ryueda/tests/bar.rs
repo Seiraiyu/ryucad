@@ -978,14 +978,19 @@ fn boms_releases_and_where_used_are_within_their_bars() {
     let board = dir.path().join("board");
     generated::write(&board, 100, 100);
     at(&board, &["bom"]);
-    let mut worst = Duration::ZERO;
+    let mut rounds = Vec::new();
     for _ in 0..5 {
         let start = Instant::now();
         at(&board, &["bom"]);
-        worst = worst.max(start.elapsed());
+        rounds.push(start.elapsed());
     }
-    println!("a 10,000-occurrence BOM through a warm daemon: {worst:?} at worst of five");
-    assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    // The worst of five with RYUEDA_BARS=1; loose, the median (#1200,
+    // #1347): v0.11.0's dry run on windows-latest had one round of
+    // 817 ms where every other runner's worst was 19 to 37 ms, and the
+    // same job's `diff --layout` ran faster than on main.
+    let got = judged(&rounds, strict());
+    println!("a 10,000-occurrence BOM through a warm daemon: {got:?} judged of five, {rounds:?}");
+    assert!(got < bar(Duration::from_millis(50)), "{rounds:?}");
     // 10,000 components released at once, then listed.
     let repo = dir.path().join("repo");
     let lib = repo.join("lib");
@@ -2445,4 +2450,90 @@ fn the_router_alone_is_within_its_bar() {
     }
     println!("the shove alone on Spec::bar()'s board, {pushed} moved: worst {worst:?}");
     assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
+}
+
+/// IPC-2581 of the scale board (ryueda 9.A, design 1037): its 5,000
+/// parts, four layers, planes and pours written as one file through a
+/// warm daemon, worst of five within 2 s with `RYUEDA_BARS=1` (the median
+/// recorded, loose). Its time is the writer's and the XML's size: the
+/// check is warm.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_ipc2581_through_a_warm_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let t = Instant::now();
+        let a = ryueda(&[
+            "board",
+            "export",
+            "main",
+            "--out",
+            &format!("ipc{i}"),
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-01-01T00:00:00Z",
+            "--allow-errors",
+        ]);
+        each.push(t.elapsed());
+        if i == 0 {
+            let bytes: u64 = a["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["bytes"].as_u64().unwrap_or(0))
+                .sum();
+            println!("scale board: IPC-2581 of {bytes} bytes");
+        }
+    }
+    println!(
+        "scale board: IPC-2581 through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_secs(2), "ryueda 9.A");
+}
+
+/// The scale board's PCBA document (ryueda 9.B, design 1037): its 5,000
+/// parts, outline and holes written for ryucad through a warm daemon,
+/// worst of five recorded over 250 ms with `RYUEDA_BARS=1` (loose
+/// otherwise). The board has no models: the time is the document's.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_pcba() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let t = Instant::now();
+        let a = ryueda(&["board", "mcad", "main", "--out", &format!("mcad{i}")]);
+        each.push(t.elapsed());
+        if i == 0 {
+            println!("scale board: PCBA counts {}", a["counts"]);
+        }
+    }
+    println!(
+        "scale board: board mcad through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_millis(250), "ryueda 9.B");
 }

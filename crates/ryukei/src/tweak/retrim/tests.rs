@@ -2644,3 +2644,178 @@ fn ftc_07s_nurbs_cannot_be_kept_off_its_pin() {
         None
     );
 }
+
+/// Plan 25.B (#1176): an ambiguous walk retries with the held seams the
+/// table met past the cap, once, and from a build that capped nothing;
+/// no other walk failure does, and no build with nothing to cap.
+#[test]
+fn an_ambiguous_walk_retries_once_with_its_seams_past_the_cap() {
+    use super::ambiguous_retry;
+    use super::walk::WalkError;
+    use std::collections::BTreeSet;
+    let b = block();
+    let e: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let none = BTreeSet::new();
+    let some = BTreeSet::from([e[0]]);
+    let ambiguous = WalkError::Ambiguous { piece: 3 };
+    assert_eq!(
+        ambiguous_retry(ambiguous, &none, some.clone()),
+        Some(some.clone())
+    );
+    // Nothing past the cap there: no retry.
+    assert_eq!(ambiguous_retry(ambiguous, &none, BTreeSet::new()), None);
+    // A build that capped seams never retries again.
+    assert_eq!(
+        ambiguous_retry(ambiguous, &some, BTreeSet::from([e[1]])),
+        None
+    );
+    // Other walk failures don't.
+    for other in [
+        WalkError::Open { piece: 3 },
+        WalkError::Clipped { piece: 3 },
+        WalkError::Halted { piece: 3 },
+    ] {
+        assert_eq!(
+            ambiguous_retry(other, &none, some.clone()),
+            None,
+            "{other:?}"
+        );
+    }
+}
+
+/// Plan 25.B: a retry answers only if it built; anything else leaves the
+/// first failure.
+#[test]
+fn only_a_retry_that_builds_answers() {
+    use super::built;
+    assert!(built(built_rung()).is_some());
+    assert!(built(walked_rung()).is_none());
+    assert!(built(refused_rung()).is_none());
+    assert!(built(super::Rung::Unchanged).is_none());
+}
+
+/// Plan 25.B: the pairs whose stretches the table met past the cap, at a
+/// piece's own face or a face its arcs lie in; a stretch within the cap,
+/// an edge of an operand, or a pair touching neither face is not named.
+#[test]
+fn the_pairs_met_past_the_cap_at_a_piece_are_named() {
+    use super::seams_past_cap_at;
+    use crate::boolean::FaceRef;
+    use crate::boolean::table::{Ge, Member, Table};
+    use crate::geom::{Curve, Curve2, Line, Line2, Point2, Point3, Vector2};
+    use crate::topo::Sense;
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = block();
+    let fs: Vec<FaceId> = b.faces().collect();
+    let (own, lies, x, y) = (fs[0], fs[1], fs[2], fs[3]);
+    let fr = |face| FaceRef { op: 0, face };
+    let cap = crate::tol::TOLERANCE_CAP;
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap());
+    let line2 = Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+    let ge = |tolerance: f64, member: Member, on: &[FaceId]| Ge {
+        start: 0,
+        end: 0,
+        curve: line.clone(),
+        interval: [0.0, 1.0],
+        tolerance,
+        members: vec![member],
+        pcurves: on
+            .iter()
+            .map(|&f| (fr(f), (line2.clone(), [0.0, 1.0])))
+            .collect::<BTreeMap<_, _>>(),
+    };
+    let stretch = |pair| Member::Stretch { pair, index: 0 };
+    let table = Table {
+        // Pair 0: own and x; pair 1: lies and y; pair 2: x and y.
+        pairs: vec![(fr(own), fr(x)), (fr(y), fr(lies)), (fr(x), fr(y))],
+        edges: vec![
+            // The piece's arc: it lies in `lies`.
+            ge(1e-8, stretch(2), &[lies]),
+            // Past the cap on pair 0 (own) and pair 1 (lies): named.
+            ge(2.0 * cap, stretch(0), &[]),
+            ge(2.0 * cap, stretch(1), &[]),
+            // Past the cap on pair 2 (x and y): neither face is at the piece.
+            ge(2.0 * cap, stretch(2), &[]),
+        ],
+        ..Default::default()
+    };
+    let arcs = [(0usize, Sense::Forward)];
+    let named = seams_past_cap_at(&table, own, &arcs);
+    let pair = |a: FaceId, b: FaceId| (a.min(b), a.max(b));
+    assert_eq!(named, BTreeSet::from([pair(own, x), pair(lies, y)]));
+    // Within the cap: nothing.
+    let mut within = table.clone();
+    for g in &mut within.edges {
+        g.tolerance = cap;
+    }
+    assert!(seams_past_cap_at(&within, own, &arcs).is_empty());
+}
+
+/// Plan 25.B: the held seams whose two faces stand, in the working body,
+/// for a named pair; a held seam on another pair, or a face with no
+/// working face, is not named.
+#[test]
+fn the_held_seams_of_named_pairs_are_named() {
+    use super::held::{Held, seams_of_pairs};
+    use crate::intersect::SeamKind;
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = block();
+    let edges: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let held_of = |e: crate::topo::EdgeId| {
+        let fs: Vec<FaceId> = b
+            .edge_fins(e)
+            .map(|fin| b.loops[b.fins[fin].loop_].face)
+            .collect();
+        Held {
+            edge: e,
+            faces: [fs[0], fs[1]],
+            kind: SeamKind::Fixed,
+        }
+    };
+    let held = vec![held_of(edges[0]), held_of(edges[1])];
+    // The working body as the input, face for face.
+    let origin: BTreeMap<FaceId, FaceId> = b.faces().map(|f| (f, f)).collect();
+    let [a, c] = held[0].faces;
+    let pairs = BTreeSet::from([(a.min(c), a.max(c))]);
+    assert_eq!(
+        seams_of_pairs(&origin, &held, &pairs),
+        BTreeSet::from([edges[0]])
+    );
+    assert!(seams_of_pairs(&origin, &held, &BTreeSet::new()).is_empty());
+    // A face with no working face: not named.
+    let mut partial = origin.clone();
+    partial.remove(&a);
+    assert!(!seams_of_pairs(&partial, &held, &pairs).contains(&edges[0]));
+}
+
+/// Plan 25.C: a re-trim under two keys is one body after renaming: it runs
+/// under the neutral key, and its made names are derived again under the
+/// caller's, sorted stretches sorted again there.
+#[test]
+fn a_retrim_under_two_keys_is_one_body_after_renaming() {
+    use crate::name::record::recording;
+    use std::cell::RefCell;
+    let b = block();
+    let changes = raised(&b, 0.25);
+    let m = crate::work::Meter::free(); // unmetered: a unit test
+    let run =
+        |k: OpKey| super::retrim_with(k, &b, &changes, super::Narrow::AfterUncertain, &m).unwrap();
+    let from = OpKey(0x25c0);
+    let ((a, ja), d) = recording(|| run(from));
+    for to in (1..8).map(|i| OpKey(0x25c0 + i)) {
+        let (o, jo) = run(to);
+        let memo = RefCell::new(BTreeMap::new());
+        let f = |n| d.rekey(from, to, n, &mut memo.borrow_mut());
+        assert_eq!(a.renamed(f).unwrap().dump(), o.dump(), "{to:?}");
+        let mut x: Vec<String> = ja
+            .renamed(f)
+            .events()
+            .iter()
+            .map(|e| format!("{e:?}"))
+            .collect();
+        let mut y: Vec<String> = jo.events().iter().map(|e| format!("{e:?}")).collect();
+        x.sort();
+        y.sort();
+        assert_eq!(x, y, "{to:?}");
+    }
+}

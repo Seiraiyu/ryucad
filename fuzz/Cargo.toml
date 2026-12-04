@@ -13,6 +13,8 @@ libfuzzer-sys = "0.4"
 # ryuplm's decimals' oracle (mode 21 of plm).
 num-bigint = "0.4"
 ryu-board = { path = "../crates/ryu-board", features = ["testing"] }
+ryu-mcad = { path = "../crates/ryu-mcad", features = ["testing"] }
+ryu-ipc2581 = { path = "../crates/ryu-ipc2581", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
 ryu-route = { path = "../crates/ryu-route" }
 ryucad = { path = "../crates/ryucad" }
@@ -30,6 +32,8 @@ ryupdm = { path = "../crates/ryupdm" }
 ryusketch = { path = "../crates/ryusketch" }
 ryustep = { path = "../crates/ryustep" }
 rayon = "1"
+# The `pcba` target names its model by BLAKE3.
+blake3 = { version = "1", features = ["pure"] }
 # ryuformats' test readers, which the `export` target includes.
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode"] }
 roxmltree = "0.20"
@@ -378,3 +382,15 @@ path = "fuzz_targets/route.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ipc2581"
+path = "fuzz_targets/ipc2581.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "pcba"
+path = "fuzz_targets/pcba.rs"
+test = false
+doc = false

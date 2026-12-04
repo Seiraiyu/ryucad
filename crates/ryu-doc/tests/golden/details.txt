@@ -307,6 +307,72 @@ label_not_found exit 1 "Label not found"
   component str The library component whose label is missing (ryueda).
   param str The request parameter that named the label.
 
+import_exists exit 1 "Import exists"
+  name str The import's name, as `imports/<name>.json` records it.
+
+import_not_found exit 1 "Import not found"
+  name str The import's name asked for.
+  known arr The project's imports.
+
+import_id_taken exit 1 "Import ID taken"
+  id str The ID derived.
+  kind str The kind of object it would name (`net`, `component`).
+  key str The source item's own identity the ID derives from.
+
+import_unsupported exit 1 "Import unsupported"
+  format str The source format asked for or found.
+  extension str The file's extension.
+  item str The source item at fault, when one is.
+  files arr The source files concerned.
+
+import_dropped exit 1 "Import dropped"
+  source str The source file, as the import names it.
+  item str The source item left out.
+  reason str Why, as a word agents branch on.
+
+import_rule_dropped exit 1 "Import rule dropped"
+  source str The source file, as the import names it.
+  item str The rule's name.
+  condition str Its condition as written, when that is what ryueda can't say.
+  constraint str Its constraint, when that is what ryueda can't say.
+
+import_symbol_differs exit 1 "Import symbol differs"
+  source str The source file, as the import names it.
+  item str The library item, as `<library> <name>`.
+  id str The ID it was imported under.
+
+import_sim_model_dropped exit 1 "Import sim model dropped"
+  source str The source file, as the import names it.
+  item str The source item the model or field belongs to.
+  field str The field or model dropped (`Sim.Device`).
+  reason str Why, as a word agents branch on (`no_binding`, `unmapped`).
+
+import_part_moved exit 1 "Import part moved"
+  source str The source file, as the import names it.
+  item str The part's designator (with its unit).
+  block str The block it is in.
+  rule str The hard rule its source place breaks.
+
+import_footprint_missing exit 1 "Import footprint missing"
+  source str The source file, as the import names it.
+  item str The component's designator.
+  footprint str The footprint it names.
+
+import_implicit_power exit 1 "Import implicit power"
+  source str The source file, as the import names it.
+  item str The pin, as `<designator>.<number>`.
+  rail str The rail it joins.
+
+import_renamed exit 1 "Import renamed"
+  source str The source file, as the import names it.
+  item str What was renamed, as the source names it.
+  to str The name ryueda writes.
+  names arr Every name the source gives it, when it gives several.
+
+import_stackup_guessed exit 1 "Import stackup guessed"
+  source str The source file, as the import names it.
+  copper num Its copper layers.
+
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
   got str The project ID found there.
@@ -326,6 +392,42 @@ measure_check_failed exit 1 "Measure check failed"
 board_reference_not_found exit 1 "Board reference not found"
   board str The board's ID.
   reference str The reference, which nothing on the board answers to.
+
+board_edge_cut_outside exit 1 "Board edge cut outside"
+  occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.
+
+mcad_stale exit 1 "Mcad stale"
+  differs arr The JSON pointers that differ, at most 16.
+
+model_project_missing exit 1 "Model project missing"
+  occurrence str The placed part whose model it is (`board mcad`).
+  project str The project path the model names.
+  reason str `absolute`, `outside` or `missing`.
+
+pcba_unreadable exit 1 "Pcba unreadable"
+  reason str Why.
+
+pcba_format_too_new exit 1 "Pcba format too new"
+  format num The document's format.
+
+pcba_model_missing exit 1 "Pcba model missing"
+  occurrence str The part whose model it is.
+  file str The file the document names.
+
+pcba_model_changed exit 1 "Pcba model changed"
+  occurrence str The part whose model it is.
+  file str The file the document names.
+  expected str The BLAKE3 the document names.
+  found str The file's BLAKE3.
+
+pcba_model_scaled exit 1 "Pcba model scaled"
+  occurrence str The part whose model is scaled.
+  footprint str Its footprint.
+
+pcba_part_not_found exit 1 "Pcba part not found"
+  occurrence str The part whose model it is.
+  project str The ryucad project the model names.
+  part str The part it names.
 
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.

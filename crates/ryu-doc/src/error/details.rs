@@ -640,6 +640,42 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
     ],
     BoardContourInvalid => [],
+    BoardEdgeCutOutside => [
+        key("occurrence", Str, "The part whose edge cut lies outside, as `<board>:<designator>`."),
+    ],
+    McadStale => [
+        key("differs", Arr, "The JSON pointers that differ, at most 16."),
+    ],
+    ModelProjectMissing => [
+        key("occurrence", Str, "The placed part whose model it is (`board mcad`)."),
+        key("project", Str, "The project path the model names."),
+        key("reason", Str, "`absolute`, `outside` or `missing`."),
+    ],
+    PcbaUnreadable => [
+        key("reason", Str, "Why."),
+    ],
+    PcbaFormatTooNew => [
+        key("format", Num, "The document's format."),
+    ],
+    PcbaModelMissing => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("file", Str, "The file the document names."),
+    ],
+    PcbaModelChanged => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("file", Str, "The file the document names."),
+        key("expected", Str, "The BLAKE3 the document names."),
+        key("found", Str, "The file's BLAKE3."),
+    ],
+    PcbaModelScaled => [
+        key("occurrence", Str, "The part whose model is scaled."),
+        key("footprint", Str, "Its footprint."),
+    ],
+    PcbaPartNotFound => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("project", Str, "The ryucad project the model names."),
+        key("part", Str, "The part it names."),
+    ],
     BoardReferenceNotFound => [
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
@@ -993,6 +1029,75 @@ details! {
     // ryuplm's change requests (design 1063).
     // `path` (a common key) names the form's file.
     RequestTemplateDiffers => [],
+    // ryueda's design import (design 1145). Shared with ryueda 12, which
+    // raises it for library fields it can't map: whichever lands second
+    // reuses it.
+    ImportExists => [
+        key("name", Str, "The import's name, as `imports/<name>.json` records it."),
+    ],
+    ImportNotFound => [
+        key("name", Str, "The import's name asked for."),
+        key("known", Arr, "The project's imports."),
+    ],
+    ImportIdTaken => [
+        key("id", Str, "The ID derived."),
+        key("kind", Str, "The kind of object it would name (`net`, `component`)."),
+        key("key", Str, "The source item's own identity the ID derives from."),
+    ],
+    ImportUnsupported => [
+        key("format", Str, "The source format asked for or found."),
+        key("extension", Str, "The file's extension."),
+        key("item", Str, "The source item at fault, when one is."),
+        key("files", Arr, "The source files concerned."),
+    ],
+    ImportDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The source item left out."),
+        key("reason", Str, "Why, as a word agents branch on."),
+    ],
+    ImportRuleDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The rule's name."),
+        key("condition", Str, "Its condition as written, when that is what ryueda can't say."),
+        key("constraint", Str, "Its constraint, when that is what ryueda can't say."),
+    ],
+    ImportSymbolDiffers => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The library item, as `<library> <name>`."),
+        key("id", Str, "The ID it was imported under."),
+    ],
+    ImportPartMoved => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The part's designator (with its unit)."),
+        key("block", Str, "The block it is in."),
+        key("rule", Str, "The hard rule its source place breaks."),
+    ],
+    ImportFootprintMissing => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The component's designator."),
+        key("footprint", Str, "The footprint it names."),
+    ],
+    ImportImplicitPower => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The pin, as `<designator>.<number>`."),
+        key("rail", Str, "The rail it joins."),
+    ],
+    ImportRenamed => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "What was renamed, as the source names it."),
+        key("to", Str, "The name ryueda writes."),
+        key("names", Arr, "Every name the source gives it, when it gives several."),
+    ],
+    ImportStackupGuessed => [
+        key("source", Str, "The source file, as the import names it."),
+        key("copper", Num, "Its copper layers."),
+    ],
+    ImportSimModelDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The source item the model or field belongs to."),
+        key("field", Str, "The field or model dropped (`Sim.Device`)."),
+        key("reason", Str, "Why, as a word agents branch on (`no_binding`, `unmapped`)."),
+    ],
 }
 
 /// Words written their own way in titles.
@@ -1474,6 +1579,15 @@ mod tests {
             Code::BoardStackupInvalid,
             Code::BoardLayerNotFound,
             Code::BoardReferenceNotFound,
+            Code::BoardEdgeCutOutside,
+            Code::McadStale,
+            Code::ModelProjectMissing,
+            Code::PcbaUnreadable,
+            Code::PcbaFormatTooNew,
+            Code::PcbaModelMissing,
+            Code::PcbaModelChanged,
+            Code::PcbaModelScaled,
+            Code::PcbaPartNotFound,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,

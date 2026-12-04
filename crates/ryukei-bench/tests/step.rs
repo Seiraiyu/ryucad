@@ -11,6 +11,10 @@
 //! - Files ryucad exports (design 120, plan 6.C): parts and an assembly
 //!   of a project, each read by OCCT as a solid per lump and occurrence,
 //!   of the volumes ryucad's solids have.
+//! - The buck's PCBA (ryueda 9.B): ryucad's import of the document
+//!   ryueda writes (`crates/ryucad/tests/data/pcba/buck.pcba.json`),
+//!   exported, read by OCCT as a solid per placed model and the board's,
+//!   each of a ryucad solid's volume.
 //! - The pinned corpus `scripts/fetch-corpus.sh` downloads: no file heals
 //!   fewer bodies than `crates/ryustep/tests/corpus/pinned.txt` records,
 //!   and every body builds as a reference (design 364).
@@ -299,6 +303,79 @@ fn occt_reads_what_ryucad_exports() {
 }
 
 /// Where `scripts/fetch-corpus.sh` keeps the pinned corpus.
+#[test]
+fn occt_reads_ryucads_pcba() {
+    use ryucad::doc::assembly::Rev;
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let text = std::fs::read(here.join("ryucad/tests/data/pcba/buck.pcba.json")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(out.path().join("models")).unwrap();
+    for e in std::fs::read_dir(here.join("ryueda/tests/data/models")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "step") {
+            let b = std::fs::read(&p).unwrap();
+            let b3 = blake3::hash(&b).to_hex().to_string();
+            std::fs::write(out.path().join(format!("models/{b3}.step")), b).unwrap();
+        }
+    }
+    let doc = out.path().join("buck.pcba.json");
+    std::fs::write(&doc, &text).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = ryucad::session::Session::open(dir.path()).unwrap();
+    let req = ryucad::proto::Request::from_rpc(
+        "import",
+        Some(serde_json::json!({"path": doc, "solid": true})),
+    )
+    .unwrap();
+    let v = ryucad::server::handle(&mut s, req).unwrap();
+    let asm = ryucad::doc::id::Id::parse(v["pcba"]["assembly"].as_str().unwrap(), "part").unwrap();
+    // ryucad's solids, each occurrence once, in mm³.
+    let model = s.model(&asm, &Rev::Working).unwrap();
+    let mut ours: Vec<f64> = model
+        .occurrences
+        .iter()
+        .flat_map(|o| o.solids.iter())
+        .map(|sd| {
+            ryukei::measure::mass(
+                &sd.built.body,
+                1.0,
+                &ryukei::measure::MassOptions::default(),
+            )
+            .unwrap()
+            .volume
+            .value()
+                * 1e9
+        })
+        .collect();
+    let params = serde_json::json!({"part": asm, "schema": "ap214", "unit": "mm",
+                                    "time_stamp": "2026-01-01T00:00:00"});
+    let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+    let a = ryucad::server::answer_live(&mut s, None, None, req).unwrap();
+    let path = out.path().join("buck.stp");
+    std::fs::write(&path, a.binary.unwrap()).unwrap();
+    let mut theirs: Vec<f64> = occt::Solid::read_step(&path, false)
+        .map(|x| x.solids())
+        .unwrap()
+        .iter()
+        .map(|y| y.volume)
+        .collect();
+    ours.sort_by(f64::total_cmp);
+    theirs.sort_by(f64::total_cmp);
+    println!("buck PCBA: {} solids, OCCT {}", ours.len(), theirs.len());
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{ours:?} against OCCT's {theirs:?}"
+    );
+    for (o, t) in ours.iter().zip(&theirs) {
+        assert!(
+            (o - t).abs() <= 1e-6 * o.abs(),
+            "{o} mm³ against OCCT's {t}"
+        );
+    }
+}
+
 fn pinned_dir() -> PathBuf {
     match std::env::var_os("RYUCAD_CORPUS") {
         Some(d) => PathBuf::from(d),

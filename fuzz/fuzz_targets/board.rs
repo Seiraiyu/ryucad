@@ -132,6 +132,19 @@ fuzz_target!(|data: &[u8]| {
         };
     }
     put(&mut files, "boards/f/board.json", "ryueda.board", board);
+    // Now and then the resistors cut the board (ryueda 9.A): a closed
+    // edge rect or circle, or a line that doesn't close, anywhere.
+    if b.next() % 4 == 0 {
+        let g = match b.next() % 3 {
+            0 => json!({"layer": "edge", "type": "rect", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": 50_000}),
+            1 => json!({"layer": "edge", "type": "circle", "center": [b.coord(), b.coord()], "radius_nm": b.length(), "width_nm": 50_000}),
+            _ => json!({"layer": "edge", "type": "line", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": 50_000}),
+        };
+        let path = "library/footprints/r_0402.json";
+        let mut f: Value = serde_json::from_slice(&files[path]).unwrap();
+        f["graphics"]["e1"] = g;
+        put(&mut files, path, "ryueda.footprint", f);
+    }
     // Any name `CopperLayer::parse` takes, the board's or not.
     const LAYERS: [&str; 8] = ["top", "bottom", "in1", "in2", "in3", "in4", "in7", "in30"];
     for i in 0..5 {

@@ -714,26 +714,39 @@ fn the_released_pin_twin_is_rounded_and_slotted() {
 /// The twin's wrong pin (#658, CTC 02 with PMI's shape): the slot's far
 /// end deleted. In rung 3's narrowed build the walk fails at the pinned
 /// start plane; plan 23.A builds the rung again with the plane released,
-/// whose walk fails at the plane too (census VIII), so the delete refuses
-/// `HealAmbiguous` at the start plane, as main does, one capped build
-/// later. The units are the release's guard: without the released build
-/// they are main's, `MAIN_UNITS`. Update both deliberately, as a golden.
-/// Run in debug, as CI runs it.
+/// whose walk fails too (census VIII), so the delete refuses
+/// `HealAmbiguous`, one capped build later. Until plan 25.C it named the
+/// start plane; under neutral keys the walk's first failing piece is the
+/// slot's +y wall's, the neutral order's choice, and the refusal names
+/// it. The units are the release's guard: without the released build
+/// they are main's, `MAIN_UNITS` (before 25.C). Update both deliberately,
+/// as a golden. Run in debug, as CI runs it.
 #[test]
 fn the_released_pin_twin_asks_its_start_plane_released() {
     use ryukei::work::Work;
-    use ryukei_testkit::released_pin::{slotted, spec, start_end};
-    /// Spent on main (the release never asked): census VIII.
+    use ryukei_testkit::pinned_faces::{SLOT_WIDTH, WIDTH};
+    use ryukei_testkit::released_pin::{slotted, spec};
+    /// Spent on main before plan 25.C (the release never asked): census
+    /// VIII.
     const MAIN_UNITS: u64 = 70_462;
-    /// Spent with the start plane released once.
-    const UNITS: u64 = 71_126;
+    /// Spent with the start plane released once (71,126 before plan 25.C).
+    const UNITS: u64 = 71_236;
     let s = slotted();
-    let start = s.face(start_end(&s)).unwrap().name;
+    // The slot's +y wall: the plane face at y = (WIDTH + SLOT_WIDTH) / 2.
+    let y = (WIDTH + SLOT_WIDTH) / 2.0;
+    let wall = s
+        .faces()
+        .find(|&f| {
+            let bx = ryukei::intersect::face_box(&s, f);
+            (bx.min().y - y).abs() < 1e-9 && (bx.max().y - y).abs() < 1e-9
+        })
+        .map(|f| s.face(f).unwrap().name)
+        .expect("the slot's +y wall");
     let w = Work::unlimited();
     let r = ryukei::tweak::delete_faces_with(OpKey(0x23a5), &s, &spec(&s), &w);
     println!("released_pin twin: {r:?}, {} units", w.spent());
     assert!(
-        matches!(r, Err(Error::InvalidTweak(TweakError::HealAmbiguous { face })) if face == start),
+        matches!(r, Err(Error::InvalidTweak(TweakError::HealAmbiguous { face })) if face == wall),
         "{r:?}"
     );
     assert_ne!(w.spent(), MAIN_UNITS, "the release wasn't built");

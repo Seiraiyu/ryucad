@@ -620,7 +620,7 @@ pub fn footprint_create(
         &path,
         &f,
         crate::footprint::KIND,
-        crate::footprint::FORMAT,
+        crate::footprint::format_of(&f),
     )?;
     let mut v = footprint_json(session.project().library(SELF)?, &id)?;
     v["added"] = json!(applied.added);
@@ -761,7 +761,7 @@ pub fn footprint_edit(
         &path,
         &f,
         crate::footprint::KIND,
-        crate::footprint::FORMAT,
+        crate::footprint::format_of(&f),
     )?;
     let mut v = footprint_json(session.project().library(SELF)?, &id)?;
     v["added"] = json!(applied.added);

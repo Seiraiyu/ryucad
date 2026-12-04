@@ -160,6 +160,7 @@ fn shared_actions_ask_the_service_about_the_clones_pull_request() {
             text: "why 10k?".into(),
             pr: Some(7),
             commit: None,
+            project: None,
         },
     )
     .unwrap();
@@ -167,6 +168,27 @@ fn shared_actions_ask_the_service_about_the_clones_pull_request() {
     let seen = fake.seen.lock().unwrap();
     let posted: serde_json::Value = serde_json::from_str(&seen.last().unwrap().body).unwrap();
     assert_eq!(posted, j!({"ref": "board:breakout/r1", "body": "why 10k?"}));
+    drop(seen);
+    // A part two projects share is named by its project (#1300).
+    let v = ryu_review::run::<Toy>(
+        top,
+        &P,
+        Action::Comment {
+            reference: "board:breakout/r1".into(),
+            text: "which one?".into(),
+            pr: Some(7),
+            commit: None,
+            project: Some("packages".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(v["id"], "t1");
+    let seen = fake.seen.lock().unwrap();
+    let posted: serde_json::Value = serde_json::from_str(&seen.last().unwrap().body).unwrap();
+    assert_eq!(
+        posted,
+        j!({"ref": "board:breakout/r1", "body": "which one?", "project": "packages"})
+    );
 }
 
 #[test]
