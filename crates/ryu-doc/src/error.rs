@@ -1145,6 +1145,28 @@ pub enum Code {
     PcbaModelScaled,
     /// A PCBA's ryucad model names a part the project or its locked dependency hasn't (ryueda 9.B).
     PcbaPartNotFound,
+    /// An envelope's face isn't a plane (ryueda 9.C).
+    EnvelopeFaceNotPlanar,
+    /// An envelope's keepout sketch isn't parallel to its face (ryueda 9.C).
+    EnvelopeSketchNotParallel,
+    /// A loop of an envelope's face doesn't close (ryueda 9.C).
+    EnvelopeLoopOpen,
+    /// A keepout sketch has no closed profile, so it keeps nothing out (a warning; ryueda 9.C).
+    EnvelopeKeepoutOpen,
+    /// An envelope isn't what `ryucad envelope` would write now (`--check`, ryueda 9.C): `differs` names the keys that differ.
+    EnvelopeStale,
+    /// An envelope that doesn't read: not JSON, not `ryu.envelope`, or a rule refuses it, at its `pointer` (ryueda 9.C).
+    EnvelopeUnreadable,
+    /// An envelope newer than this build reads (ryueda 9.C).
+    EnvelopeFormatTooNew,
+    /// An edit of a board's outline, cutouts, or a hole or keepout an envelope wrote: MCAD owns them until `board envelope detach` (ryueda 9.C).
+    McadOwned,
+    /// A board isn't what applying an envelope would make it (`board envelope apply --check`, ryueda 9.C): `differs` names the items.
+    EnvelopeUnapplied,
+    /// ryueda DRC finding (an error): a part taller than a height keepout it meets, on the keepout's side (ryueda 9.C).
+    DrcKeepoutHeight,
+    /// ryueda DRC finding (a warning): a part with no footprint height meets a height keepout (ryueda 9.C).
+    KeepoutHeightUnknown,
     /// A character the board's stroke font doesn't draw, left as a gap.
     BoardTextMissingGlyph,
     /// A board's track or via names a net its design doesn't have.
@@ -1880,6 +1902,17 @@ impl Code {
         Code::PcbaModelChanged,
         Code::PcbaModelScaled,
         Code::PcbaPartNotFound,
+        Code::EnvelopeFaceNotPlanar,
+        Code::EnvelopeSketchNotParallel,
+        Code::EnvelopeLoopOpen,
+        Code::EnvelopeKeepoutOpen,
+        Code::EnvelopeStale,
+        Code::EnvelopeUnreadable,
+        Code::EnvelopeFormatTooNew,
+        Code::McadOwned,
+        Code::EnvelopeUnapplied,
+        Code::DrcKeepoutHeight,
+        Code::KeepoutHeightUnknown,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
         Code::BoardUnplaced,
@@ -2105,6 +2138,17 @@ mod tests {
             (Code::PcbaModelChanged, "pcba_model_changed"),
             (Code::PcbaModelScaled, "pcba_model_scaled"),
             (Code::PcbaPartNotFound, "pcba_part_not_found"),
+            (Code::EnvelopeFaceNotPlanar, "envelope_face_not_planar"),
+            (Code::EnvelopeSketchNotParallel, "envelope_sketch_not_parallel"),
+            (Code::EnvelopeLoopOpen, "envelope_loop_open"),
+            (Code::EnvelopeKeepoutOpen, "envelope_keepout_open"),
+            (Code::EnvelopeStale, "envelope_stale"),
+            (Code::EnvelopeUnreadable, "envelope_unreadable"),
+            (Code::EnvelopeFormatTooNew, "envelope_format_too_new"),
+            (Code::McadOwned, "mcad_owned"),
+            (Code::EnvelopeUnapplied, "envelope_unapplied"),
+            (Code::DrcKeepoutHeight, "drc_keepout_height"),
+            (Code::KeepoutHeightUnknown, "keepout_height_unknown"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
