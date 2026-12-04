@@ -328,6 +328,24 @@ pub(crate) fn delete(
                     .with(what, text.as_str()),
             );
         }
+        // A hole or keepout an envelope wrote is MCAD's until detached.
+        let item = match folder {
+            KEEPOUTS => b.keepouts[&rid]
+                .item
+                .as_ref()
+                .ok()
+                .and_then(|k| k.mcad.clone()),
+            HOLES => b.holes[&rid]
+                .item
+                .as_ref()
+                .ok()
+                .and_then(|h| h.mcad.clone()),
+            _ => None,
+        };
+        if let Some(m) = item {
+            let file = board_of(b)?;
+            return Err(super::envelope::owned(&id, file, &m.item));
+        }
         w.delete(route_path(&id, folder, &rid));
     }
     commit(session, &format!("board {id} {what} delete"), w)?;

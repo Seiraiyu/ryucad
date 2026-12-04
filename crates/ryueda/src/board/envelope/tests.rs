@@ -189,3 +189,61 @@ fn a_file_that_isnt_an_envelope_is_unreadable() {
     assert_eq!(e.code, Code::EnvelopeUnreadable, "{e:?}");
     assert_eq!(e.details["pointer"], "/kind");
 }
+
+/// The IDs of `b`'s holes and keepouts an envelope wrote, and of one it
+/// didn't.
+fn marked(s: &Session) -> (String, String) {
+    let b = &s.project().boards[&id()];
+    let h = b
+        .holes
+        .iter()
+        .find(|(_, h)| h.item.as_ref().unwrap().mcad.is_some())
+        .unwrap()
+        .0
+        .to_string();
+    let k = b
+        .keepouts
+        .iter()
+        .find(|(_, k)| k.item.as_ref().unwrap().mcad.is_some())
+        .unwrap()
+        .0
+        .to_string();
+    (h, k)
+}
+
+#[test]
+fn what_an_envelope_wrote_is_mcads_until_detached() {
+    use super::super::{cmd, keepcmd, route};
+    let (dir, mut s) = board();
+    let path = file(&dir, "plate.envelope.json", &plate());
+    apply(&mut s, "b", &path, false, None).unwrap();
+    let rect = json!({"start": [0, 0], "edges": [{"type": "line", "to": [1, 0]}]});
+    let e = cmd::edit(&mut s, "b", None, Some(&rect), None, None, None, None).unwrap_err();
+    assert_eq!(e.code, Code::McadOwned, "{e:?}");
+    assert_eq!(e.details["item"], "outline");
+    assert_eq!(e.details["envelope"], "plate.envelope.json");
+    let e = cmd::edit(&mut s, "b", None, None, Some(&json!([])), None, None, None).unwrap_err();
+    assert_eq!(e.details["item"], "cutouts");
+    let (h, k) = marked(&s);
+    let e = route::hole_delete(&mut s, "b", &[h.clone()], None).unwrap_err();
+    assert_eq!(e.code, Code::McadOwned);
+    assert!(e.details["item"].as_str().unwrap().starts_with("circle/"));
+    let e = keepcmd::delete(&mut s, "b", &[k.clone()], None).unwrap_err();
+    assert_eq!(e.code, Code::McadOwned);
+    let e = keepcmd::edit(&mut s, "b", &k, &json!({"layer": ["bottom"]}), None).unwrap_err();
+    assert_eq!(e.code, Code::McadOwned);
+    // The name is still ryueda's.
+    cmd::edit(&mut s, "b", Some("Renamed"), None, None, None, None, None).unwrap();
+    // Detached: the shapes stay, the marks go, and the edits work.
+    let v = detach(&mut s, "b", None).unwrap();
+    assert_eq!(v["detached"], "plate.envelope.json");
+    assert_eq!(v["items"], 5);
+    let f = board_file(&s);
+    assert!(f.mcad.is_none());
+    assert_eq!(f.outline, contour(&plate().outline.contour));
+    assert!(holes(&s).iter().all(|h| h.mcad.is_none()));
+    route::hole_delete(&mut s, "b", &[h], None).unwrap();
+    keepcmd::delete(&mut s, "b", &[k], None).unwrap();
+    let e = detach(&mut s, "b", None).unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam);
+}

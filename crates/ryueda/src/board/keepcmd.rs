@@ -169,6 +169,10 @@ pub fn edit(
             )
             .with("keepout", keepout)
         })?;
+    if let Some(m) = &k.mcad {
+        let file = super::cmd::board_of(&p.boards[&id])?;
+        return Err(super::envelope::owned(&id, file, &m.item));
+    }
     if let Some(c) = contour_of(a, unit)? {
         k.contour = c;
     }

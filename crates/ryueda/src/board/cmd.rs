@@ -208,6 +208,15 @@ pub fn edit(
         }
         file.name = n.to_owned();
     }
+    // An envelope's outline and cutouts are MCAD's until detached.
+    if file.mcad.is_some() {
+        if outline.is_some() {
+            return Err(super::envelope::owned(&id, &file, "outline"));
+        }
+        if cutouts.is_some() {
+            return Err(super::envelope::owned(&id, &file, "cutouts"));
+        }
+    }
     if let Some(o) = outline {
         file.outline = contour_from(o, unit)?;
     }
