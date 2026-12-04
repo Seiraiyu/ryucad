@@ -102,10 +102,10 @@ mod tests {
         let d = netlist_differs(&src, &now);
         assert_eq!(d.len(), 2, "{d:?}");
         assert!(d.iter().all(|f| f.error.code == Code::ImportNetlistDiffers));
-        // By the source's nets in order: R1.2's net gained R2.1, and R2.1
-        // left R1.1's.
+        // By the source's nets in order: R1.2's net gained R2.1, and R1.1's
+        // lost it, so both its pins' net-mates changed.
         assert_eq!(d[0].error.details["pins"], json!(["C1.1", "R1.2"]));
-        assert_eq!(d[1].error.details["pins"], json!(["R2.1"]));
+        assert_eq!(d[1].error.details["pins"], json!(["R1.1", "R2.1"]));
         assert_eq!(d[1].error.details["source"], json!(["R1.1", "R2.1"]));
     }
 
