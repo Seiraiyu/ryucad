@@ -3,6 +3,7 @@
 //! the `board.*` commands.
 
 pub mod assembly;
+pub mod clash;
 pub mod cmd;
 pub mod connect;
 pub mod controlled;
