@@ -1111,6 +1111,17 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
             {"file": "boards/main/tracks/tsda.json", "side": "ours"}
         ])
     );
+    let ids: Vec<&str> = c["repairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["keep_ours", "keep_theirs"],
+        "one file each: ours' kept first"
+    );
     // The breakout's open nets are on both sides: listed, not blocking.
     assert!(
         v["already_failing"]

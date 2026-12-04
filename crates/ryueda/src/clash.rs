@@ -1177,6 +1177,21 @@ pub(crate) fn repair(
             }
         }
         ("id_collision", "renumber") => renumber_library(files, x, &planned, sides)?,
+        // Board repairs (plan 14.C): each write the status planned.
+        ("board_clash", "keep_ours" | "keep_theirs" | "unplace") => {
+            for w in planned["writes"].as_array().into_iter().flatten() {
+                let path = w["path"].as_str().unwrap_or_default();
+                if w["change"] == "restored" {
+                    let bytes = sides.base.get(path).cloned().ok_or_else(|| {
+                        Error::new(Code::RepairConflict, format!("the base has no {path}"))
+                            .with("path", path)
+                    })?;
+                    files.insert(path.to_owned(), bytes);
+                } else {
+                    files.remove(path);
+                }
+            }
+        }
         (kind, _) => {
             return Err(
                 Error::new(Code::RepairConflict, format!("{kind} has no repair {id}"))

@@ -376,9 +376,46 @@ fn list(files: &[String], design: bool) -> String {
     }
 }
 
-/// The repairs a clash offers (Task 6).
-fn repairs(_: &Id, _: &Finding, _: &Blamed, _: &Sides) -> Vec<Value> {
-    Vec::new()
+/// A side's board objects taken back to the base: each file the base
+/// has restored, each it hasn't removed.
+fn writes(back: &[String], sides: &Sides) -> Vec<Value> {
+    back.iter()
+        .map(|p| {
+            let change = if sides.base.contains_key(p) {
+                "restored"
+            } else {
+                "removed"
+            };
+            serde_json::json!({"path": p, "change": change})
+        })
+        .collect()
+}
+
+/// The repairs a clash offers: `keep_ours` (theirs' objects back to the
+/// base) and `keep_theirs`, the smaller undo first; none for a side that
+/// reached the finding only through the design.
+fn repairs(board: &Id, f: &Finding, b: &Blamed, sides: &Sides) -> Vec<Value> {
+    let _ = (board, f);
+    let keep = |kept: &str, other: &str, back: &[String]| {
+        (!back.is_empty()).then(|| {
+            serde_json::json!({
+                "id": format!("keep_{kept}"),
+                "summary": format!(
+                    "keep {kept}' board: {other}' {} taken back to the base",
+                    list(back, false)
+                ),
+                "writes": writes(back, sides),
+            })
+        })
+    };
+    let ours = keep("ours", "theirs", &b.theirs);
+    let theirs = keep("theirs", "ours", &b.ours);
+    let pair = if b.theirs.len() <= b.ours.len() {
+        [ours, theirs]
+    } else {
+        [theirs, ours]
+    };
+    pair.into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -515,5 +552,57 @@ mod tests {
         let b = blame(&only_a, Code::NetOpen, &sides);
         assert!(b.clash(), "{b:?}");
         assert!(b.theirs.is_empty() && b.design.1);
+    }
+
+    #[test]
+    fn the_smaller_undo_is_offered_first_and_each_plans_its_writes() {
+        let base = files(&[("boards/main/tracks/a.json", "1")]);
+        let ours = files(&[
+            ("boards/main/tracks/a.json", "2"),
+            ("boards/main/vias/v.json", "1"),
+        ]);
+        let theirs = files(&[
+            ("boards/main/tracks/a.json", "1"),
+            ("boards/main/tracks/b.json", "1"),
+        ]);
+        let sides = crate::validate::Sides { base, ours, theirs };
+        let b = Blamed {
+            ours: vec![
+                "boards/main/tracks/a.json".into(),
+                "boards/main/vias/v.json".into(),
+            ],
+            theirs: vec!["boards/main/tracks/b.json".into()],
+            design: (false, false),
+        };
+        let f = finding(Code::DrcClearance, &[], json!(null));
+        let r = repairs(&id("main"), &f, &b, &sides);
+        let ids: Vec<&str> = r.iter().map(|x| x["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            ["keep_ours", "keep_theirs"],
+            "theirs' one file is the smaller undo"
+        );
+        assert_eq!(
+            r[0]["writes"],
+            json!([{"path": "boards/main/tracks/b.json", "change": "removed"}])
+        );
+        assert_eq!(
+            r[1]["writes"],
+            json!([
+                {"path": "boards/main/tracks/a.json", "change": "restored"},
+                {"path": "boards/main/vias/v.json", "change": "removed"}
+            ])
+        );
+        // Ours' one file against theirs' two: keep_theirs first.
+        let b = Blamed {
+            ours: vec!["boards/main/vias/v.json".into()],
+            theirs: vec![
+                "boards/main/tracks/a.json".into(),
+                "boards/main/tracks/b.json".into(),
+            ],
+            design: (false, false),
+        };
+        let r = repairs(&id("main"), &f, &b, &sides);
+        assert_eq!(r[0]["id"], "keep_theirs");
     }
 }
