@@ -26,9 +26,6 @@ case 14e908705d6645bb #299 whole_import/import_failed/invalid_geometry/ADVANCED_
 case 37fab8d50abbca07 #299 whole_import/import_failed/invalid_geometry/ADVANCED_BREP_SHAPE_REPRESENTATION
 case d3789af429c3a26d #303 check/timeout/faces<1000/B_SPLINE_SURFACE_WITH_KNOTS+CYLINDRICAL_SURFACE+PLANE
 
-# committed: step-hunt's first campaign (ryucad 12.B)
-case bf67ee770e7b607e limit ref_mesh/reference_faces_unmeshed a reference keeps the file's edges untightened and its pcurves unfitted, and some of FTC 07's faces then don't mesh at normal quality: they draw as holes (design 364, ryucad-step.md)
-
 # occt: step-hunt's first campaign (ryucad 12.B)
 case 36ac16769f67bf2f #308 volume/slow/faces<50/BOUNDED_SURFACE&B_SPLINE_SURFACE&B_SPLINE_SURFACE_WITH_KNOTS&GEOMETRIC_REPRESENTATION_ITEM&RATIONAL_B_SPLINE_SURFACE&REPRESENTATION_ITEM&SURFACE+B_SPLINE_SURFACE_WITH_KNOTS
 case 871eb46fb0a6274c #307 volume/slow/faces<50/PLANE+SURFACE_OF_REVOLUTION
