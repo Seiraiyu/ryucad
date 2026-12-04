@@ -269,8 +269,9 @@ fn from_reader(
             continue;
         };
         for m in &f.models {
-            let Model::Step(s) = &m.model;
-            models.push(s.path.clone());
+            if let Model::Step(s) = &m.model {
+                models.push(s.path.clone());
+            }
         }
     }
     for path in models {
