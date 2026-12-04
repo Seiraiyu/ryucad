@@ -919,6 +919,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some("b"),
             None,
         )
@@ -952,6 +953,7 @@ mod tests {
             "B",
             &design,
             Some(&["30".into(), "20".into()]),
+            None,
             None,
             None,
             None,

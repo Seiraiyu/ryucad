@@ -247,3 +247,42 @@ fn what_an_envelope_wrote_is_mcads_until_detached() {
     let e = detach(&mut s, "b", None).unwrap_err();
     assert_eq!(e.code, Code::InvalidParam);
 }
+
+#[test]
+fn a_board_made_from_an_envelope_is_one_change() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "plate.envelope.json", &plate());
+    let design = s.project().boards[&id()]
+        .board
+        .item
+        .as_ref()
+        .unwrap()
+        .design
+        .to_string();
+    let v = super::super::cmd::create(
+        &mut s,
+        "C",
+        &design,
+        None,
+        None,
+        Some(&path),
+        None,
+        None,
+        Some("c"),
+        None,
+    )
+    .unwrap();
+    assert!(v["drc"].is_object(), "{v}");
+    let c = Id::parse("c", "board").unwrap();
+    let b = &s.project().boards[&c];
+    let f = board_of(b).unwrap();
+    assert_eq!(f.outline, contour(&plate().outline.contour));
+    assert_eq!(f.mcad.as_ref().unwrap().envelope, "plate.envelope.json");
+    assert_eq!(b.holes.len(), 4);
+    assert_eq!(b.keepouts.len(), 1);
+    // As made, it is applied.
+    assert_eq!(
+        apply(&mut s, "c", &path, true, None).unwrap()["applied"],
+        true
+    );
+}

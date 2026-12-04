@@ -707,6 +707,9 @@ pub enum Request {
         /// An outline as `board::file::Contour`, its coordinates lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outline: Option<Value>,
+        /// An envelope's file: the board's shape from MCAD (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        envelope: Option<String>,
         /// Copper layers: 2 (the default) or an even stackup of `n`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layers: Option<u32>,
@@ -2658,6 +2661,7 @@ mod tests {
         let reqs = [
             Request::ProjectInfo {},
             Request::BoardCreate {
+                envelope: None,
                 name: "Main".into(),
                 design: "board".into(),
                 rect: Some(["30 mm".into(), "20 mm".into()]),

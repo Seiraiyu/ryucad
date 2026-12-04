@@ -1734,8 +1734,12 @@ enum BoardCmd {
         /// {type: arc, mid: [x, y], to: [x, y]}]}; integers are nanometres, strings
         /// lengths ("10 mm", or "10" in the project's unit).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "OPS", conflicts_with = "envelope")]
         outline: Option<String>,
+        /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
+        /// its outline, cutouts, holes and keepouts, MCAD's until detached.
+        #[arg(long, value_name = "FILE", conflicts_with = "rect")]
+        envelope: Option<PathBuf>,
         /// Copper layers (the preset's by default): N of the preset's copper
         /// with equal FR-4 between, filling its board thickness.
         #[arg(long, value_name = "N")]
@@ -4916,6 +4920,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             design,
             rect,
             outline,
+            envelope,
             layers,
             preset,
             id,
@@ -4928,6 +4933,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .as_deref()
                 .map(|o| json_arg("--outline", o))
                 .transpose()?,
+            envelope: envelope.as_ref().map(|e| absolute(here, e)),
             layers: *layers,
             preset: preset.clone(),
             id: id.clone(),
