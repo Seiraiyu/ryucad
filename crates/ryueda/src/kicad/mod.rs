@@ -8,6 +8,7 @@ pub mod connect;
 pub mod footprint;
 pub mod hier;
 pub mod import;
+pub mod libgroup;
 pub mod names;
 pub mod place;
 pub mod project;

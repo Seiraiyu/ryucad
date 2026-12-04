@@ -244,7 +244,11 @@ pub(crate) fn store_model(
 
 /// What a symbol's properties give a library component; the rest are
 /// parameters, as written.
-fn component(props: &[(String, String)], symbol: LibRef, footprints: Vec<Use>) -> LibComp {
+pub(crate) fn component(
+    props: &[(String, String)],
+    symbol: LibRef,
+    footprints: Vec<Use>,
+) -> LibComp {
     let squash = |k: &str| -> String {
         k.chars()
             .filter(char::is_ascii_alphanumeric)
@@ -954,7 +958,7 @@ fn written_faults(lib: &Library, planned: &[Planned]) -> Value {
 }
 
 /// A KiCad `Reference`'s letters, after any `#`: a component's prefix.
-fn prefix_letters(reference: &str) -> String {
+pub(crate) fn prefix_letters(reference: &str) -> String {
     reference
         .trim_start_matches('#')
         .chars()
