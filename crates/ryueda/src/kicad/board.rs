@@ -679,6 +679,24 @@ pub fn map(
             design.classes.entry(c.clone()).or_default();
         }
     }
+    // The preset's largest drill holds every drill written: holes, and
+    // every footprint pad's.
+    written
+        .drills
+        .extend(board.holes.values().map(|h| h.drill_nm));
+    for lf in library.footprints.values() {
+        for p in lf.footprint.pads.values() {
+            match &p.drill {
+                Some(crate::footprint::Drill::Round { diameter_nm, .. }) => {
+                    written.drills.push(*diameter_nm);
+                }
+                Some(crate::footprint::Drill::Slot { size, .. }) => {
+                    written.drills.push(size[0].max(size[1]));
+                }
+                None => {}
+            }
+        }
+    }
     written.of_rules(&defaults);
     for r in classes.values() {
         written.of_rules(r);

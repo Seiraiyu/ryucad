@@ -163,7 +163,7 @@ impedance.grid 50ec99d380f55a9864db00195a2e35c1
 import.kicad.project.answer 877cf22b88efbfc58f810c9212e55eea
 import.kicad.project.board.drc a00179d5551ac2db613111a9855bf51c
 import.kicad.project.board.top.png d336fde1776ea6b48f93be30d663fa3d
-import.kicad.project.files 0ffc5f069ab87185239ac646eeaf90e5
+import.kicad.project.files c5c22eca60b0badaa97c2683bb7175dc
 import.kicad.project.netlist 88b87c994c1b06cc6291df1a5da3e311
 import.kicad.project.root.png ebd25beec01710f981ad5b36af1009c4
 kicad.library 9acdf4c928678cfba0ea7435e1848d06
