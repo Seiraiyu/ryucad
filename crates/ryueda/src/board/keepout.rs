@@ -248,6 +248,76 @@ pub fn check(s: &BoardShapes, board: &str, scope: super::drc::Scope) -> Vec<Find
     out
 }
 
+/// `drc_keepout_height` (an error) and `keepout_height_unknown` (a
+/// warning), ryueda 9.C: each part on a height keepout's side whose
+/// courtyard meets it, taller than it, or with no footprint height to
+/// judge (a height of 0 keeps out every part, height or not). Judged
+/// over the whole board: a height lives on the footprint, not the board.
+pub fn check_heights(s: &BoardShapes, occs: &[super::occ::Occ], board: &str) -> Vec<Finding> {
+    let opts = BodyOptions::default();
+    let mut out = Vec::new();
+    for k in &s.keepouts {
+        let Some(max) = k.max_height_nm else { continue };
+        let area = Body::of_shape(&k.shape, &opts);
+        for c in &s.courtyards {
+            if k.part.as_deref() == Some(c.occurrence.as_str()) {
+                continue;
+            }
+            match k.side {
+                Some(Side::Top) if c.bottom => continue,
+                Some(Side::Bottom) if !c.bottom => continue,
+                _ => {}
+            }
+            if measure::touches(&area, &Body::of_shape(&c.shape, &opts)) == Verdict::No {
+                continue;
+            }
+            let height = occs
+                .iter()
+                .find(|o| o.reference == c.occurrence)
+                .and_then(|o| o.footprint)
+                .and_then(|f| f.height_nm);
+            let refs = vec![k.reference.clone(), c.owner.clone()];
+            match height {
+                Some(h) if h > max || max == 0 => out.push(finding(
+                    Code::DrcKeepoutHeight,
+                    Severity::Error,
+                    board,
+                    refs,
+                    format!(
+                        "{} is {:.3} mm tall, over keepout {}'s {:.3} mm",
+                        c.owner,
+                        h as f64 / 1e6,
+                        k.reference,
+                        max as f64 / 1e6
+                    ),
+                    json!({"keepout": k.reference, "occurrence": c.owner, "height_nm": h, "max_height_nm": max}),
+                )),
+                Some(_) => {}
+                None if max == 0 => out.push(finding(
+                    Code::DrcKeepoutHeight,
+                    Severity::Error,
+                    board,
+                    refs,
+                    format!("{} is inside keepout {}, which keeps out every part", c.owner, k.reference),
+                    json!({"keepout": k.reference, "occurrence": c.owner, "max_height_nm": max}),
+                )),
+                None => out.push(finding(
+                    Code::KeepoutHeightUnknown,
+                    Severity::Warning,
+                    board,
+                    refs,
+                    format!(
+                        "{} meets height keepout {}, and its footprint has no height to judge: set one with `ryueda footprint edit <id> --height`",
+                        c.owner, k.reference
+                    ),
+                    json!({"keepout": k.reference, "occurrence": c.owner}),
+                )),
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +329,8 @@ mod tests {
 
     fn ko(keeps: Vec<Keep>, layers: Vec<usize>, part: Option<&str>) -> KeepoutInfo {
         KeepoutInfo {
+            max_height_nm: None,
+            side: None,
             reference: "b:keepout/k1".into(),
             part: part.map(Into::into),
             layers,

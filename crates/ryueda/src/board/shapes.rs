@@ -103,6 +103,9 @@ pub struct KeepoutInfo {
     pub layers: Vec<usize>,
     pub keeps: Vec<crate::footprint::Keep>,
     pub shape: Shape,
+    /// A height keepout's height and side (ryueda 9.C).
+    pub max_height_nm: Option<i64>,
+    pub side: Option<super::keepout::Side>,
 }
 
 /// A track as drawn.
@@ -737,6 +740,8 @@ fn one(
                 layers,
                 keeps: k.keeps.clone(),
                 shape,
+                max_height_nm: None,
+                side: None,
             });
         }
     }
@@ -1108,6 +1113,8 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
                 layers: ko.indices(n),
                 keeps: ko.keeps.clone(),
                 shape: Shape::regions(Polarity::Positive, [Region::solid(super::outline::ccw(c))]),
+                max_height_nm: ko.max_height_nm,
+                side: ko.side,
             }],
             ..ObjShapes::default()
         };

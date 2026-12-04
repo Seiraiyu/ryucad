@@ -1855,12 +1855,14 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             id,
             ops,
             expected_revision,
         } => {
-            let one =
-                json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep, "id": id});
+            let one = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                             "max_height": max_height, "side": side, "id": id});
             crate::board::keepcmd::add(
                 session,
                 &board,
@@ -1877,9 +1879,12 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             expected_revision,
         } => {
-            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep});
+            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                           "max_height": max_height, "side": side});
             crate::board::keepcmd::edit(session, &board, &keepout, &a, expected_revision.as_deref())
         }
         Request::BoardKeepoutDelete {

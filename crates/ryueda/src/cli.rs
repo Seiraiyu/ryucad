@@ -2625,6 +2625,14 @@ enum KeepoutCmd {
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
+        /// Keep out parts taller than this (a length; 0 keeps out every part):
+        /// judged against footprints' heights (ryueda 9.C).
+        #[arg(long)]
+        max_height: Option<String>,
+        /// The side a height keepout judges parts on: top or bottom (both by
+        /// default).
+        #[arg(long)]
+        side: Option<String>,
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..], id?}].
@@ -2648,6 +2656,12 @@ enum KeepoutCmd {
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
+        /// A height keepout's height (a length), or none.
+        #[arg(long)]
+        max_height: Option<String>,
+        /// top, bottom, or both.
+        #[arg(long)]
+        side: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5372,10 +5386,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect,
             layers,
             keeps,
+            max_height,
+            side,
             id,
             ops,
             expect,
         })) => Request::BoardKeepoutAdd { dry_run: false, brief: false,
+            max_height: max_height.clone(),
+            side: side.clone(),
             board: board.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
@@ -5392,8 +5410,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect,
             layers,
             keeps,
+            max_height,
+            side,
             expect,
         })) => Request::BoardKeepoutEdit { dry_run: false, brief: false,
+            max_height: max_height.clone(),
+            side: side.clone(),
             board: board.clone(),
             keepout: keepout.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,

@@ -9954,3 +9954,66 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
     ]);
     assert_eq!(fixed["faults"], json!([]), "{fixed}");
 }
+
+/// Height keepouts (ryueda 9.C): a part taller than the keepout is
+/// drc_keepout_height, one whose footprint has no height
+/// keepout_height_unknown, alike direct and through the daemon.
+#[test]
+fn a_height_keepout_judges_parts_by_their_footprints_height() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let codes = |v: &Value, code: &str| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code)
+            .map(|f| f["details"]["occurrence"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let k = p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect=-100,-100,100,100",
+        "--layer",
+        "top",
+        "--max-height",
+        "0.5mm",
+        "--side",
+        "top",
+        "--id",
+        "lid",
+    ]);
+    assert_eq!(k["keepouts"][0]["keepout"]["max_height_nm"], 500_000, "{k}");
+    let drc = p.ok(&["board", "drc", id]);
+    let unknown = codes(&drc, "keepout_height_unknown");
+    assert!(
+        !unknown.is_empty(),
+        "every top part, none with a height: {drc}"
+    );
+    assert!(codes(&drc, "drc_keepout_height").is_empty());
+    // The 0402s 1 mm tall: over the keepout.
+    p.ok(&["footprint", "edit", "r_0402", "--height", "1mm"]);
+    // An error fails the check; its report holds the findings.
+    let drc = p.fails(&["board", "drc", id], "check_failed", 1)["details"]["report"].clone();
+    let over = codes(&drc, "drc_keepout_height");
+    assert!(!over.is_empty(), "{drc}");
+    for o in &over {
+        assert!(!codes(&drc, "keepout_height_unknown").contains(o));
+    }
+    // A taller keepout clears them.
+    p.ok(&["board", "keepout", "edit", id, "lid", "--max-height", "2mm"]);
+    let drc = p.ok(&["board", "drc", id]);
+    assert!(codes(&drc, "drc_keepout_height").is_empty(), "{drc}");
+    p.fails(
+        &["board", "keepout", "edit", id, "lid", "--max-height=-1mm"],
+        "invalid_param",
+        1,
+    );
+}

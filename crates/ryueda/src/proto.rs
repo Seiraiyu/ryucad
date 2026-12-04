@@ -1320,6 +1320,12 @@ pub enum Request {
         /// copper, tracks, vias, pads, pours, placements, holes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep: Vec<String>,
+        /// Parts taller than this length are kept out (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_height: Option<String>,
+        /// The side a height keepout judges parts on: top or bottom.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         /// `[{contour | rect, layer?, keep, id?}]`.
@@ -1347,6 +1353,12 @@ pub enum Request {
         layer: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep: Vec<String>,
+        /// A length, or `none` (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_height: Option<String>,
+        /// top, bottom, or `both`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
