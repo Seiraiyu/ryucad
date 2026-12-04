@@ -77,6 +77,47 @@ pub fn netlist_differs(src: &Pins, now: &Pins) -> Vec<Fault> {
     out
 }
 
+/// Opens and shorts the project's board has that the source view's board
+/// doesn't: opens by net, shorts by their sorted net names. Each the
+/// project's finding, as JSON.
+pub fn copper_differs(
+    src: &[crate::board::drc::Finding],
+    now: &[crate::board::drc::Finding],
+) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    use crate::board::drc::Finding;
+    // (whether it is an open, its nets).
+    let key = |f: &Finding| -> Option<(bool, String)> {
+        match f.code {
+            Code::NetOpen => Some((true, f.details["net"].as_str()?.to_owned())),
+            Code::NetShort => {
+                let mut nets: Vec<&str> = f.details["nets"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|n| n["net"].as_str())
+                    .collect();
+                nets.sort_unstable();
+                Some((false, nets.join(" ")))
+            }
+            _ => None,
+        }
+    };
+    let had: BTreeSet<(bool, String)> = src.iter().filter_map(key).collect();
+    let (mut opens, mut shorts) = (Vec::new(), Vec::new());
+    for f in now {
+        if let Some(k) = key(f)
+            && !had.contains(&k)
+        {
+            let v = serde_json::to_value(f).expect("findings serialize");
+            if k.0 {
+                opens.push(v);
+            } else {
+                shorts.push(v);
+            }
+        }
+    }
+    (opens, shorts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,5 +157,34 @@ mod tests {
         let d = netlist_differs(&src, &now);
         assert_eq!(d[0].error.details["pins"], json!(["R1.1", "R2.1"]));
         assert!(d[0].error.details["now"].is_null());
+    }
+
+    fn found(code: Code, details: serde_json::Value) -> crate::board::drc::Finding {
+        crate::board::drc::finding(
+            code,
+            crate::fault::Severity::Error,
+            "b",
+            vec!["b:x".into()],
+            "m".into(),
+            details,
+        )
+    }
+
+    #[test]
+    fn copper_the_source_has_whole_and_the_project_doesnt_is_named() {
+        let open = |n: &str| found(Code::NetOpen, json!({"net": n}));
+        let short =
+            |a: &str, b: &str| found(Code::NetShort, json!({"nets": [{"net": a}, {"net": b}]}));
+        let src = [open("GND")];
+        let now = [open("GND"), open("SDA"), short("B", "A")];
+        let (opens, shorts) = copper_differs(&src, &now);
+        assert_eq!(opens.len(), 1, "GND was open in the source too");
+        assert_eq!(opens[0]["details"]["net"], "SDA");
+        assert_eq!(shorts.len(), 1);
+        let (_, shorts) = copper_differs(&[short("A", "B")], &[short("B", "A")]);
+        assert!(
+            shorts.is_empty(),
+            "the same short, its nets in either order"
+        );
     }
 }
