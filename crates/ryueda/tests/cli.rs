@@ -76,8 +76,12 @@ fn ryueda(run: &Path) -> Command {
 
 fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
     let text = String::from_utf8(out.stdout).unwrap();
-    let mut json =
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {text}"));
+    let mut json = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {text}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
     let root = root.to_str().unwrap();
     let plain = root.strip_prefix(r"\\?\").unwrap_or(root);
     replace_root(&mut json, &[root, plain]);
@@ -6693,6 +6697,28 @@ fn a_board_exports_as_ipc2581_alone_or_beside_gerber() {
 /// `board mcad` (ryueda 9.B): the breakout's PCBA document and its one
 /// model, both ways; `--check` holds until a part moves, then names it;
 /// `--vias` adds the vias' holes.
+#[test]
+fn a_ryucad_model_leaving_the_repository_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "add", "model": null, "ryucad": {"project": "../../../../../../../../../../../../elsewhere", "part": "x", "rev": "working"}}]"#,
+    ]);
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let e = p.fails(
+        &["board", "mcad", breakout_board::BOARD, "--out", "m"],
+        "model_project_missing",
+        1,
+    );
+    assert_eq!(e["details"]["reason"], "outside", "{e}");
+}
+
 #[test]
 fn the_breakout_writes_its_pcba() {
     let p = Pair::breakout();

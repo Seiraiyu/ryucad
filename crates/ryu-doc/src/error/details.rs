@@ -647,6 +647,7 @@ details! {
         key("differs", Arr, "The JSON pointers that differ, at most 16."),
     ],
     ModelProjectMissing => [
+        key("occurrence", Str, "The placed part whose model it is (`board mcad`)."),
         key("project", Str, "The project path the model names."),
         key("reason", Str, "`absolute`, `outside` or `missing`."),
     ],

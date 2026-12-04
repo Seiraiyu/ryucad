@@ -174,6 +174,33 @@ pub fn document(
 
 /// `board.mcad`: the board's PCBA document and its model files, or with
 /// `check` (a document's path) whether it is what would be written now.
+/// Whether `project`, relative to the project at `root`, leaves the
+/// repository: the Git top level above `root` when there is one, else
+/// `root` itself. Judged lexically (`..` taken off a name), so a link
+/// isn't followed.
+pub fn outside(root: &std::path::Path, project: &str) -> bool {
+    use std::path::Component;
+    let top = root
+        .ancestors()
+        .find(|a| a.join(".git").exists())
+        .unwrap_or(root);
+    let mut at: Vec<Component> = root.components().collect();
+    for c in std::path::Path::new(project).components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if at.pop().is_none() {
+                    return true;
+                }
+            }
+            Component::Normal(_) => at.push(c),
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    let path: std::path::PathBuf = at.iter().collect();
+    !path.starts_with(top)
+}
+
 pub fn run(
     session: &mut crate::session::Session,
     board: &str,
@@ -190,9 +217,24 @@ pub fn run(
     let file = super::cmd::board_of(b)?;
     let (_, occs) = super::occ::occurrences(p, &file.design)?;
     let (doc, files) = document(p, b, &checked.shapes, &occs, vias, version)?;
-    // A ryucad model's project folder, judged where the disk is.
+    // A ryucad model's project folder, judged where the disk is: inside
+    // the repository, and there.
     for (occ, part) in &doc.parts {
         for m in &part.models {
+            if let mcad::ModelRef::Ryucad { project, .. } = &m.model
+                && outside(&p.root, project)
+            {
+                return Err(Error::new(
+                    Code::ModelProjectMissing,
+                    format!(
+                        "{}'s model names {project}, which leaves this repository",
+                        part.designator
+                    ),
+                )
+                .with("occurrence", occ)
+                .with("project", project)
+                .with("reason", "outside"));
+            }
             if let mcad::ModelRef::Ryucad { project, .. } = &m.model
                 && !p.root.join(project).is_dir()
             {
@@ -370,6 +412,28 @@ fn mid(a: Point, b: Point, c: Point, dir: Dir) -> [i64; 2] {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_ryucad_project_may_not_leave_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let eda = repo.join("boards/eda");
+        std::fs::create_dir_all(&eda).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        // Beside it, in the same repository: fine.
+        assert!(!super::outside(&eda, "../mech"));
+        assert!(!super::outside(&eda, "../../mech"));
+        assert!(!super::outside(&eda, "./sub/../mech"));
+        // Past the repository's top.
+        assert!(super::outside(&eda, "../../../elsewhere"));
+        assert!(super::outside(&eda, "../../../../../../../../.."));
+        // No repository: the project's own root is the bound.
+        let alone = dir.path().join("alone");
+        std::fs::create_dir_all(&alone).unwrap();
+        assert!(super::outside(&alone, "../x"));
+        assert!(!super::outside(&alone, "x/y"));
+    }
+
     use super::*;
     use crate::board::shapes::tests::{placed, with_edge};
 

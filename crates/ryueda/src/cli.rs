@@ -5904,14 +5904,6 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     Ok(result)
 }
 
-/// Writes an export's files into `dir` (made when missing), each
-/// atomically, and drops their `text` from the printed answer. A folder
-/// holding files but no manifest is refused. The manifest is written
-/// last, once every other file is in place, and only then are an
-/// earlier export's files this one didn't write removed. So an export
-/// that fails partway leaves the earlier manifest, and the folder is
-/// taken again (5.C's review: it was refused as `invalid_param` until
-/// someone cleared it by hand).
 /// `board mcad`'s answer into `dir` (ryueda 9.B): the document as its
 /// `file_name`, each model copied from its `source` to
 /// `models/<blake3>.step`, model files an earlier run left that aren't
@@ -5954,6 +5946,14 @@ fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Writes an export's files into `dir` (made when missing), each
+/// atomically, and drops their `text` from the printed answer. A folder
+/// holding files but no manifest is refused. The manifest is written
+/// last, once every other file is in place, and only then are an
+/// earlier export's files this one didn't write removed. So an export
+/// that fails partway leaves the earlier manifest, and the folder is
+/// taken again (5.C's review: it was refused as `invalid_param` until
+/// someone cleared it by hand).
 fn write_package(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     use ryueda::board::export::MANIFEST;
     let mut earlier: Vec<String> = Vec::new();

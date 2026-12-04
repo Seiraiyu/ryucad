@@ -334,6 +334,7 @@ mcad_stale exit 1 "Mcad stale"
   differs arr The JSON pointers that differ, at most 16.
 
 model_project_missing exit 1 "Model project missing"
+  occurrence str The placed part whose model it is (`board mcad`).
   project str The project path the model names.
   reason str `absolute`, `outside` or `missing`.
 
