@@ -530,6 +530,22 @@ pub fn build(f: &Files) -> Result<Built> {
             }
         }
     }
+    // A part's pin on a sheet not its home, in a group carried by name (a
+    // global label's), is bound at the home through a port of that name:
+    // the home carries it too (#1354).
+    for (file, b) in &blocks {
+        for (i, p) in b.pins.iter().enumerate() {
+            let Some(r) = refs.get(&(file.clone(), p.symbol)) else {
+                continue;
+            };
+            let Some(h) = home.get(r).filter(|h| *h != file) else {
+                continue;
+            };
+            if let Some(Res::Carried(n)) = b.res.get(&b.groups[i]) {
+                carries.entry(n.clone()).or_default().insert(h.clone());
+            }
+        }
+    }
     let mut children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for file in &files {
         for sh in &f.sheets[file].sheets {
@@ -1142,6 +1158,30 @@ pub(crate) mod tests {
         )
     }
 
+    /// `LIB` with a two-unit part: unit 1's pin 1 and unit 2's pin 2,
+    /// each 3.81 mm above the symbol's origin.
+    const LIB2: &str = r##"(lib_symbols
+      (symbol "Device:Q2" (property "Reference" "U") (property "Value" "Q")
+        (symbol "Q2_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "A") (number "1")))
+        (symbol "Q2_2_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "B") (number "2"))))
+      (symbol "Device:R" (property "Reference" "R") (property "Value" "R")
+        (symbol "R_1_1"
+          (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+          (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))"##;
+
+    /// A unit of `Device:Q2`, as [`res`] places a resistor.
+    fn unit(r: &str, uuid: &str, n: u32, x: f64, y: f64, paths: &[(&str, &str)]) -> String {
+        let inst: String = paths
+            .iter()
+            .map(|(p, d)| format!("(path \"{p}\" (reference \"{d}\") (unit {n}))"))
+            .collect();
+        format!(
+            "(symbol (lib_id \"Device:Q2\") (at {x} {y} 0) (unit {n}) (uuid \"{uuid}\") \
+             (property \"Reference\" \"{r}\" (at 0 0 0)) (property \"Value\" \"Q\" (at 0 0 0)) \
+             (instances (project \"demo\" {inst})))"
+        )
+    }
+
     pub(crate) fn power(v: &str, uuid: &str, x: f64, y: f64) -> String {
         format!(
             "(symbol (lib_id \"power:{v}\") (at {x} {y} 0) (unit 1) (uuid \"{uuid}\") \
@@ -1481,5 +1521,53 @@ pub(crate) mod tests {
             ["I2C.SDA", "I2C.SCL"]
         );
         assert!(bus_members("SDA", &none).is_none());
+    }
+
+    #[test]
+    fn a_units_pin_on_a_global_is_carried_to_its_parts_home() {
+        // The root places sheets A and B. A holds U1's unit 1 (its home,
+        // the lowest unit); B holds unit 2, whose pin 2 is on global label
+        // G, which only B and the root name (osm-l-bmc-som's U2, #1354).
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB2} {r9}
+              (global_label "G" (shape bidirectional) (at 0 3.81 0))
+              (sheet (at 100 40) (size 20 10) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "a.kicad_sch" (at 0 0 0)))
+              (sheet (at 100 60) (size 20 10) (uuid "sb")
+                (property "Sheetname" "B" (at 0 0 0)) (property "Sheetfile" "b.kicad_sch" (at 0 0 0))))"#,
+            r9 = res("R9", "u9", 0.0, 0.0, &[("/r", "R9")])
+        );
+        let a = format!(
+            r#"(kicad_sch (version 20250114) (uuid "a") {LIB2} {u1})"#,
+            u1 = unit("U1", "q1", 1, 50.0, 50.0, &[("/r/sa", "U1")])
+        );
+        let b = format!(
+            r#"(kicad_sch (version 20250114) (uuid "b") {LIB2} {u1}
+              (global_label "G" (shape bidirectional) (at 80 46.19 0)))"#,
+            u1 = unit("U1", "q2", 2, 80.0, 50.0, &[("/r/sb", "U1")])
+        );
+        let f = files(&[
+            ("demo.kicad_sch", root),
+            ("a.kicad_sch", a),
+            ("b.kicad_sch", b),
+        ]);
+        let built = build(&f).unwrap();
+        let blk = &built.design.blocks[&Key::new("block", "a.kicad_sch")];
+        assert!(
+            blk.ports
+                .contains_key(&Key::new("port", "a.kicad_sch:carried:G")),
+            "{:?}",
+            blk.ports.keys()
+        );
+        // Every port a component's pin names is its block's.
+        for (bk, blk) in &built.design.blocks {
+            for c in blk.components.values() {
+                for t in c.pins.values() {
+                    if let To::Port(k) = t {
+                        assert!(blk.ports.contains_key(k), "{bk:?}: {k:?}");
+                    }
+                }
+            }
+        }
     }
 }
