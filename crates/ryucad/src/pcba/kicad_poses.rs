@@ -32,6 +32,8 @@ fn kicad_poses_are_recorded() {
     let bytes = std::fs::read(&step).unwrap();
     let opened = ryustep::open(&bytes).unwrap();
     let mut found: Vec<([f64; 3], [f64; 3])> = Vec::new();
+    // The board's own body: KiCad puts its bottom at z = 0.
+    let mut board: Option<([f64; 3], [f64; 3])> = None;
     for w in walk(&opened, "poses.step").unwrap() {
         let Some(k) = w.definition else { continue };
         let held: Vec<usize> = opened
@@ -66,9 +68,27 @@ fn kicad_poses_are_recorded() {
         // The board itself spans 90 mm: only the 1 x 2 x 3 mm boxes.
         if hi[0] - lo[0] < 10.0 && hi[1] - lo[1] < 10.0 {
             found.push((lo, hi));
+        } else {
+            assert!(board.is_none(), "two boards");
+            board = Some((lo, hi));
         }
     }
     assert_eq!(found.len(), FOOTPRINTS.len(), "{found:?}");
+    // ryueda's frame has the board's top at z = 0. KiCad's board body is
+    // the substrate alone and seats models on its copper and mask above
+    // it: the datum is where it seats C1, whose model has no offset and
+    // no turn.
+    let (blo, bhi) = board.expect("the board's body");
+    let c1 = found
+        .iter()
+        .min_by(|a, b| {
+            let d = |(l, h): &&([f64; 3], [f64; 3])| {
+                ((l[0] + h[0]) / 2.0 - 10.5).powi(2) + ((l[1] + h[1]).abs() / 2.0 - 19.0).powi(2)
+            };
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap();
+    let top = c1.0[2];
     // KiCad writes STEP with y up: a footprint at KiCad's y is at -y.
     let up = found.iter().all(|(lo, hi)| lo[1] + hi[1] < 0.0);
     let sign = if up { -1.0 } else { 1.0 };
@@ -76,6 +96,13 @@ fn kicad_poses_are_recorded() {
         "# KiCad 9.0.8's placement of box_1x2x3.step (scripts/kicad-model-poses.sh): per footprint,".to_owned(),
         "# its place and its model's bounds, micrometres, in ryueda's frame (y up, the board's top at z = 0)".to_owned(),
         format!("# kicad's STEP y: {}", if up { "up" } else { "down" }),
+        format!(
+            "# in KiCad's STEP the board's body is z {:.1} to {:.1} and C1 sits at {:.1}; z moved by {:.1}",
+            blo[2] * 1e3,
+            bhi[2] * 1e3,
+            top * 1e3,
+            -top * 1e3
+        ),
     ];
     for (r, x, y) in FOOTPRINTS {
         let (fx, fy) = (x, sign * y);
@@ -97,10 +124,10 @@ fn kicad_poses_are_recorded() {
             um(-y),
             um(lo[0]),
             um(ylo),
-            um(lo[2]),
+            um(lo[2] - top),
             um(hi[0]),
             um(yhi),
-            um(hi[2])
+            um(hi[2] - top)
         ));
     }
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
