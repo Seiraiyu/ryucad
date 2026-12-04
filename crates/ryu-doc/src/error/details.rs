@@ -643,6 +643,39 @@ details! {
     BoardEdgeCutOutside => [
         key("occurrence", Str, "The part whose edge cut lies outside, as `<board>:<designator>`."),
     ],
+    McadStale => [
+        key("differs", Arr, "The JSON pointers that differ, at most 16."),
+    ],
+    ModelProjectMissing => [
+        key("occurrence", Str, "The placed part whose model it is (`board mcad`)."),
+        key("project", Str, "The project path the model names."),
+        key("reason", Str, "`absolute`, `outside` or `missing`."),
+    ],
+    PcbaUnreadable => [
+        key("reason", Str, "Why."),
+    ],
+    PcbaFormatTooNew => [
+        key("format", Num, "The document's format."),
+    ],
+    PcbaModelMissing => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("file", Str, "The file the document names."),
+    ],
+    PcbaModelChanged => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("file", Str, "The file the document names."),
+        key("expected", Str, "The BLAKE3 the document names."),
+        key("found", Str, "The file's BLAKE3."),
+    ],
+    PcbaModelScaled => [
+        key("occurrence", Str, "The part whose model is scaled."),
+        key("footprint", Str, "Its footprint."),
+    ],
+    PcbaPartNotFound => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("project", Str, "The ryucad project the model names."),
+        key("part", Str, "The part it names."),
+    ],
     BoardReferenceNotFound => [
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
@@ -1478,6 +1511,14 @@ mod tests {
             Code::BoardLayerNotFound,
             Code::BoardReferenceNotFound,
             Code::BoardEdgeCutOutside,
+            Code::McadStale,
+            Code::ModelProjectMissing,
+            Code::PcbaUnreadable,
+            Code::PcbaFormatTooNew,
+            Code::PcbaModelMissing,
+            Code::PcbaModelChanged,
+            Code::PcbaModelScaled,
+            Code::PcbaPartNotFound,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,

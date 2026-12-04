@@ -85,7 +85,8 @@ pub const MANIFEST_FORMAT: u64 = 4;
 /// pattern that follows a part's features or a sketch's points (ryucad
 /// 25.C), 25 a hole's new geometry and cosmetic threads (ryucad 28.B), 26
 /// a hole at places and a fill pattern (ryucad 28.C), 27 a partial
-/// `delete_blend` (ryukei 23.D). A
+/// `delete_blend` (ryukei 23.D), 28 a board blank and an instance's
+/// `pcba` usage (ryueda 9.B). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -101,6 +102,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::body::TOOL_FORMAT,
         super::edit::FORMAT,
         super::edit::PARTIAL_FORMAT,
+        super::blank::FORMAT,
         super::hole::INTENT_FORMAT,
         super::hole::GEOMETRY_FORMAT,
         super::hole::PLACES_FORMAT,
@@ -223,6 +225,8 @@ pub enum Feature {
     Mate(Box<Mate>),
     InstancePattern(Box<InstancePattern>),
     Import(Import),
+    /// The bare board of a PCBA document (ryueda 9.B), written by import.
+    BoardBlank(super::blank::BoardBlank),
     Datum(Box<Datum>),
     /// A path or a helix.
     Path(Box<PathFeature>),
@@ -775,7 +779,12 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a partial delete_blend is 27.
+    // Highest first: a board blank and an instance's pcba usage are 28
+    // (ryueda 9.B).
+    if ty == Some("board_blank") || (ty == Some("instance") && v.get("pcba").is_some()) {
+        return super::blank::FORMAT;
+    }
+    // Then a partial delete_blend is 27.
     if ty == Some("delete_blend") && v.get("partial") == Some(&Value::Bool(true)) {
         return super::edit::PARTIAL_FORMAT;
     }
@@ -1131,7 +1140,7 @@ pub fn rename_in_feature(v: &mut Value, from: &str, to: &str) -> bool {
 fn unknown_type(s: &str) -> Error {
     Error::new(
         Code::UnknownFeatureType,
-        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, insert, delete_body, plane, axis, point, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
+        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, insert, delete_body, plane, axis, point, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
     )
     .with("type", s)
 }
@@ -1156,6 +1165,7 @@ impl Feature {
             Feature::Mate(_) => "mate",
             Feature::InstancePattern(_) => "instance_pattern",
             Feature::Import(_) => "import",
+            Feature::BoardBlank(_) => "board_blank",
             Feature::Datum(d) => d.type_name(),
             Feature::Path(p) => p.type_name(),
             Feature::Sweep(_) => "sweep",
@@ -1322,10 +1332,12 @@ impl Feature {
             | Feature::Pattern(_) => 3,
             // An instance of another project's part says so in format 6,
             // an imported one in format 5.
+            Feature::Instance(i) if i.pcba.is_some() => super::blank::FORMAT,
             Feature::Instance(i) if i.rev.project().is_some() => 6,
             Feature::Instance(i) if i.import.is_some() => 5,
             Feature::Instance(_) | Feature::Mate(_) | Feature::InstancePattern(_) => 4,
             Feature::Import(i) => i.format(),
+            Feature::BoardBlank(_) => super::blank::FORMAT,
             Feature::Insert(_) | Feature::DeleteBody(_) => super::insert::FORMAT,
             Feature::CosmeticThread(_) => super::thread::FORMAT,
             Feature::Datum(_) => super::datum::FORMAT,
@@ -1373,6 +1385,7 @@ impl Feature {
             Feature::Mate(m) => m.fields(),
             Feature::InstancePattern(p) => p.fields(),
             Feature::Import(i) => i.fields(),
+            Feature::BoardBlank(b) => b.fields(),
             Feature::Datum(d) => d.fields(),
             Feature::Path(p) => p.fields(),
             Feature::Sweep(w) => w.fields(),
@@ -1453,6 +1466,7 @@ impl Feature {
                 &mut o, default, env,
             )?)),
             "import" => Feature::Import(Import::from_fields(&mut o)?),
+            "board_blank" => Feature::BoardBlank(super::blank::BoardBlank::from_fields(&mut o)?),
             "delete_body" => {
                 Feature::DeleteBody(Box::new(super::body::DeleteBody::from_fields(&mut o)?))
             }
@@ -1494,9 +1508,11 @@ impl Feature {
             Feature::Loft(l) => Some(&l.combine),
             // An import always founds its own solid, a planar face, a
             // fill and an extract their own sheet.
-            Feature::Import(_) | Feature::Planar(_) | Feature::Fill(_) | Feature::Extract(_) => {
-                Some(&NEW)
-            }
+            Feature::Import(_)
+            | Feature::BoardBlank(_)
+            | Feature::Planar(_)
+            | Feature::Fill(_)
+            | Feature::Extract(_) => Some(&NEW),
             // A sew founds the body it sews.
             Feature::Sew(_) => Some(&NEW),
             Feature::Thicken(t) => Some(&t.combine),
@@ -1692,6 +1708,16 @@ impl Feature {
     pub fn import(&self) -> Option<&Import> {
         match self {
             Feature::Import(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The file under `imports/` it reads: an import's STEP file, a board
+    /// blank's PCBA document (ryueda 9.B).
+    pub fn read_file(&self) -> Option<&super::import::FileRef> {
+        match self {
+            Feature::Import(i) => Some(&i.file),
+            Feature::BoardBlank(b) => Some(&b.file),
             _ => None,
         }
     }

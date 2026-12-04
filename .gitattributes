@@ -8,6 +8,8 @@ crates/ryustep/tests/corpus/*.stp binary
 # STEP files ryucad's tests read (NIST's, public domain), kept byte for byte.
 crates/ryucad/tests/data/*.stp binary
 crates/ryucad/tests/data/*.step binary
+# The PCBA tests' models (ryueda 9.B), byte for byte as ryustep wrote them.
+crates/ryueda/tests/data/models/*.step binary
 # Encoded bodies (ryukei.body.1) the kernel's tests read, kept byte for byte.
 crates/ryukei/tests/data/*.body binary
 # The committed ODB++ corpus is kept byte for byte as exported (Altium's

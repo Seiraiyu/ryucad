@@ -622,7 +622,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         footprint_ok.insert(id.clone());
         planned.push(Planned {
             kind: ObjKind::Footprint,
-            text: doc::to_string(&f, footprint::KIND, footprint::FORMAT),
+            text: doc::to_string(&f, footprint::KIND, footprint::format_of(&f)),
             id,
         });
     }

@@ -452,3 +452,33 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
 - **The schema check.** `scripts/fetch-ipc2581.sh` fetches the consortium's IPC-2581C XSD from KiCad 10.0.0's copy (`qa/data/pcbnew/ipc2581/IPC-2581C.xsd`, SHA-256 in `tests/ipc2581/pinned.txt`; webstds.ipc.org refuses scripts) into `target/ipc2581`, never committed (questions 1399 and 1419). `xmllint` (`libxml2-utils`) is in the devcontainer; `tests/ipc2581.rs` (`RYUEDA_REQUIRE_XMLLINT=1`, full.yml's "ryueda's IPC-2581 against the schema") validates the breakout's, the buck's, the notch board's and a generated board's files.
 - **Bars.** `the_scale_boards_ipc2581_through_a_warm_daemon` (5,000 parts, ignored: a quiet machine), 2 s on the worst of five with `RYUEDA_BARS=1`. Met on cox-worker-5 (Intel Core Ultra 7 265KF, 8 cores, load 1.8 falling, `RYUEDA_BARS=1`): a 144,752,346-byte file through a warm daemon in 1.37 to 1.41 s, median 1.40 s. Loose on cox-worker-4 at a load of about 11 it took 7.6 to 18.2 s.
 
+
+## The PCBA document (decided in ryueda 9.B)
+
+The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 9.B (doc 1183).
+
+- **`ryu-mcad`** (new, product-neutral, over `ryu-doc`, `ryu-math`, `serde` and `serde_json` only; `tests/deps.rs`): the `ryu.pcba` document, format 1, canonical JSON with `kind` and `format`, unknown fields refused. It holds:
+  - `source`: the project, board, name, revisions, libraries and ryueda's version;
+  - `board`: its outline and cutouts as contours of lines and three-point arcs in nanometres, its thickness, and its holes (`key`, `at`, a slot's `to`, drill, plated, kind), vias only with `--vias`;
+  - `parts` by occurrence: designator, value, footprint, place, rotation, side, DNP and models;
+  - `left_out`, and a declared `frame` that nothing writes yet.
+  `read` gives `Fault::TooNew` or `Fault::Invalid { pointer, why }`. Every coordinate must lie within ryukei's ±500 m box and every angle within a whole turn either way (`within`); `model_pose` also reduces an angle to a turn before negating it, so no input overflows it. `testing::two_parts()` is the shared fixture. The envelope document (`ryu.envelope`) is plan 9.C's.
+- **A model's pose, settled against KiCad.** `model_pose` is the one meaning of a footprint's model transform for both products:
+  - the model is turned about x, then y, then z, by the footprint's `rotation_mdeg` **negated** (KiCad's angles turn clockwise looking down each axis);
+  - it is moved by `offset_nm` as written;
+  - on the bottom it is turned over about the board's **x** axis (y and z reversed), with z taken from the bottom face;
+  - it is then turned by the part's rotation and moved to its place.
+  Quarter turns are exact. A scaled model has no pose (`None`). `frame_pose` turns a q30 quaternion into a matrix, snapping entries within 2^-26.
+- **The KiCad reference.**
+  - `scripts/kicad-model-poses.sh` (devcontainer only, run once): kicad-cli 9.0.8 exports `crates/ryu-mcad/tests/data/kicad/poses.kicad_pcb` to STEP. Its eight footprints cover plain, offset, each axis's turn, a compound turn, a turned part and a bottom part, all on `box_1x2x3.step`. Set `KICAD_IMAGE=ryucad-dev:latest` to run kicad-cli in a throwaway container of the devcontainer image.
+  - ryucad's `pcba::kicad_poses` reads that STEP into `poses.txt`: each footprint's model bounds in micrometres, in ryueda's frame, z measured from where KiCad seats C1's model. KiCad's board body in the export is the 1.51 mm substrate, and it seats models 85 µm above it, on copper and mask.
+  - `tests/kicad.rs` holds `model_pose` to all eight to 0.1 µm. On the stackup-less test board KiCad seats bottom models 1.68 mm below top ones.
+- **The models.** `crates/ryueda/tests/data/models` holds `box_1x2x3`, `box_2x2x1` and `cyl_5x10`, AP214 in mm, written by ryucad (`UPDATE_MODELS=1 cargo test -p ryucad --test pcba_models`).
+- **A footprint's ryucad model.** `Model::Ryucad { project, part, rev }` names a part of a ryucad project in the same repository, with `project` relative to the root (an absolute path is `model_project_missing`, reason `absolute`). A footprint holding one is written at format 2 (`footprint::format_of`); every other footprint stays at format 1. `footprint edit`'s add-model op takes `ryucad` or `path`, never both.
+- **`board mcad <board> [--out <dir>] [--vias] [--check <file>]`** (`board.mcad`):
+  - `--out` writes `<board>.pcba.json` and every STEP model as `models/<blake3>.step`.
+  - A `ryucad` model's project is judged here, where the disk is, not when the footprint loads. It is `model_project_missing` with `occurrence`, reason `outside` when it leaves the repository (taken lexically from the project's root, bounded by the Git top level above it, else by the root), or reason `missing` when the folder isn't there. The footprint's own check refuses only an absolute path (reason `absolute`).
+  - `--check` compares a written document with the board as it is now: `mcad_stale` lists the JSON pointers that differ.
+  - Codes: `mcad_stale`, `model_project_missing`, and ryucad's `pcba_*`.
+- **Goldens.** `board.buck.mcad` hashes the buck's document with models on a copy of its footprints (`tests/support/buck_models.rs`), with its versions, revisions and project ID taken out. No `board.buck.*` line moved. The same section writes ryucad's fixture `crates/ryucad/tests/data/pcba/buck.pcba.json` under `UPDATE_GOLDEN=1` and holds it otherwise: ryucad's tests can't run ryueda's CLI, which lives in its binary.
+- **Bar.** `the_scale_boards_pcba` (ignored, a quiet machine): `board mcad` of the 5,000-part board through a warm daemon, the worst of five recorded over 250 ms. Run it with `RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_scale_boards_pcba --nocapture`. The scale board has no models and no through-holes (its vias go in only with `--vias`), so the bar times the document over its 5,000 parts. It was recorded on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, load 1.4) at a worst of 61.4 ms and a median of 52.0 ms (rounds 61.43, 51.93, 51.96, 52.39 and 40.53 ms). Loose on cox-worker-4 at a load of about 7 it took 251 to 287 ms.

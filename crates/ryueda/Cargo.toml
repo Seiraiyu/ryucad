@@ -36,6 +36,7 @@ ryu-git = { path = "../ryu-git" }
 # Boards (design 732): integer geometry, shapes and renders.
 ryu-board = { path = "../ryu-board" }
 ryu-ipc2581 = { path = "../ryu-ipc2581" }
+ryu-mcad = { path = "../ryu-mcad" }
 # Offsets of custom pads' openings; stage 5.B's copper and DRC.
 ryu-copper = { path = "../ryu-copper" }
 ryu-route = { path = "../ryu-route" }
@@ -58,6 +59,8 @@ ryu-gerber = { path = "../ryu-gerber", features = ["testing"] }
 # gerbv's PNGs decoded (tests/gerbv.rs).
 png = "0.18"
 ryu-board = { path = "../ryu-board", features = ["testing"] }
+# The PCBA document read back (ryueda 9.B).
+ryu-mcad = { path = "../ryu-mcad", features = ["testing"] }
 # Its reader of its own IPC-2581, for the export's tests.
 ryu-ipc2581 = { path = "../ryu-ipc2581", features = ["testing"] }
 ryu-review = { path = "../ryu-review", features = ["testing"] }

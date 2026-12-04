@@ -7793,4 +7793,80 @@ sections! {
     drawing_sections => drawing_sections_section(&mut golden),
     drawing_annotations => drawing_annotations_section(&mut golden),
     script => script_section(&mut golden),
+    pcba => pcba_section(&mut golden),
+}
+
+/// The buck's PCBA (ryueda 9.B, `tests/data/pcba/buck.pcba.json`, which
+/// ryueda writes): imported on one thread and four alike, its blank's
+/// body hash, every instance's pose, and the assembly's STEP with its
+/// time stamp fixed.
+fn pcba_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("pcba");
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read(here.join("tests/data/pcba/buck.pcba.json")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(out.path().join("models")).unwrap();
+    for e in std::fs::read_dir(here.join("../ryueda/tests/data/models")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "step") {
+            let b = std::fs::read(&p).unwrap();
+            let b3 = blake3::hash(&b).to_hex().to_string();
+            std::fs::write(out.path().join(format!("models/{b3}.step")), b).unwrap();
+        }
+    }
+    let doc = out.path().join("buck.pcba.json");
+    std::fs::write(&doc, &text).unwrap();
+    let mut answers = Vec::new();
+    for threads in [1, 4] {
+        let lines = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let dir = tempfile::tempdir().unwrap();
+                ryucad::server::init(dir.path(), None).unwrap();
+                let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+                let v = common::must(&mut session, "import", json!({"path": doc, "solid": true}));
+                let asm = Id::parse(v["pcba"]["assembly"].as_str().unwrap(), "part").unwrap();
+                let board = Id::parse(v["pcba"]["board"].as_str().unwrap(), "part").unwrap();
+                let mut lines = Vec::new();
+                let r = session.rebuilt(&board).unwrap().clone();
+                for (id, o) in &r.features {
+                    for (solid, b) in o.as_ref().unwrap().solids() {
+                        lines.push(format!("blank {id} {solid} {}", b.hash));
+                    }
+                }
+                let p = session.project().part(&asm).unwrap().clone();
+                for fid in p.order() {
+                    if let Some(Ok(Feature::Instance(i))) = p.features.get(fid) {
+                        lines.push(format!(
+                            "instance {fid} {} {}",
+                            i.part,
+                            ryucad::doc::canonical::to_string(&i.pose.to_json())
+                        ));
+                    }
+                }
+                let stp = dir.path().join("buck.stp");
+                let req = ryucad::proto::Request::from_rpc(
+                    "export",
+                    Some(
+                        json!({"part": asm, "out": stp, "unit": "mm", "schema": "ap214",
+                                "time_stamp": "2026-01-01T00:00:00"}),
+                    ),
+                )
+                .unwrap();
+                if let Err(e) = ryucad::server::answer_live(&mut session, None, None, req) {
+                    panic!("export: {e}");
+                }
+                let bytes = stamp_free("step", std::fs::read(&stp).unwrap());
+                lines.push(format!("step {}", blake3::hash(&bytes).to_hex()));
+                lines
+            });
+        answers.push(lines);
+    }
+    assert_eq!(answers[0], answers[1], "one thread and four");
+    for l in &answers[0] {
+        s.str(l);
+    }
 }

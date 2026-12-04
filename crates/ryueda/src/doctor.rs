@@ -438,8 +438,9 @@ fn orphaned_models(root: &Path, p: &Project, out: &mut Vec<Issue>) {
         .values()
         .filter_map(|f| f.item.as_ref().ok())
         .flat_map(|f| f.models.iter())
-        .map(|m| match &m.model {
-            crate::footprint::Model::Step(s) => s.path.as_str(),
+        .filter_map(|m| match &m.model {
+            crate::footprint::Model::Step(s) => Some(s.path.as_str()),
+            crate::footprint::Model::Ryucad(_) => None,
         })
         .collect();
     let dir = crate::source::join(crate::library::DIR, crate::library::MODELS);

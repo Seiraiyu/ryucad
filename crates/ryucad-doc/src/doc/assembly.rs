@@ -205,6 +205,49 @@ pub struct Instance {
     pub pose: Pose,
     pub fixed: bool,
     pub import: Option<ImportUsage>,
+    /// The PCBA document's occurrence it places (ryueda 9.B), when an
+    /// import of a PCBA document made it: what an update matches it by.
+    pub pcba: Option<PcbaUsage>,
+}
+
+/// The occurrence of a PCBA document (`imports/<id>.pcba.json`) an
+/// instance places: its own field, not [`ImportUsage`], which names a
+/// STEP file's product. Written at feature format 28.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PcbaUsage {
+    pub file: String,
+    pub occurrence: String,
+}
+
+impl PcbaUsage {
+    pub fn to_json(&self) -> Value {
+        json!({"file": self.file, "occurrence": self.occurrence})
+    }
+
+    /// `{file, occurrence}` at `/pcba`.
+    pub fn from_json(v: &Value) -> Result<PcbaUsage> {
+        use super::import::{ImportKind, import_kind};
+        let mut o = Obj::new(v, "/pcba")?;
+        let file = o
+            .take("file")?
+            .as_str()
+            .filter(|p| import_kind(p) == Some(ImportKind::Pcba))
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("/pcba/file", "pcba.file must be imports/<id>.pcba.json"))?;
+        let occurrence = o
+            .take("occurrence")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                invalid(
+                    "/pcba/occurrence",
+                    "pcba.occurrence is the board's occurrence",
+                )
+            })?;
+        o.finish()?;
+        Ok(PcbaUsage { file, occurrence })
+    }
 }
 
 /// The use of a product an imported instance is: the file under
@@ -283,6 +326,9 @@ impl Instance {
         if let Some(i) = &self.import {
             v["import"] = i.to_json();
         }
+        if let Some(p) = &self.pcba {
+            v["pcba"] = p.to_json();
+        }
         v
     }
 
@@ -328,12 +374,23 @@ impl Instance {
             None => None,
             Some(v) => Some(ImportUsage::from_json(&v)?),
         };
+        let pcba = match o.take_opt("pcba") {
+            None => None,
+            Some(v) => Some(PcbaUsage::from_json(&v)?),
+        };
+        if import.is_some() && pcba.is_some() {
+            return Err(invalid(
+                "/pcba",
+                "an instance places a STEP file's product (import) or a PCBA's occurrence (pcba), not both",
+            ));
+        }
         Ok(Instance {
             part,
             rev,
             pose,
             fixed,
             import,
+            pcba,
         })
     }
 }
@@ -343,6 +400,27 @@ mod tests {
     use super::*;
     use crate::doc::files::{FEATURE_FORMAT, Feature, feature_format};
     use crate::error::Code;
+
+    #[test]
+    fn an_instance_places_a_pcbas_occurrence_at_format_28() {
+        let v = json!({"format": 28, "kind": "ryucad.feature", "type": "instance",
+            "part": "box", "rev": "working", "fixed": true,
+            "pose": Pose::IDENTITY.to_json(),
+            "pcba": {"file": "imports/b.pcba.json", "occurrence": "s1/u1"}});
+        let f = Feature::from_json(&v, crate::units::Unit::Mm, &crate::expr::Env::empty()).unwrap();
+        assert_eq!(f.format(), 28);
+        assert_eq!(feature_format(&v), 28);
+        assert_eq!(f.to_json(), v);
+        assert_eq!(
+            f.instance().unwrap().pcba.as_ref().unwrap().occurrence,
+            "s1/u1"
+        );
+        let mut both = v.clone();
+        both["import"] = json!({"file": "imports/a.step", "product": {"id": "p", "name": "p"}});
+        assert!(
+            Feature::from_json(&both, crate::units::Unit::Mm, &crate::expr::Env::empty()).is_err()
+        );
+    }
     use crate::expr::Env;
     use crate::units::Unit;
 

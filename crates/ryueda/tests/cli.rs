@@ -76,8 +76,12 @@ fn ryueda(run: &Path) -> Command {
 
 fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
     let text = String::from_utf8(out.stdout).unwrap();
-    let mut json =
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {text}"));
+    let mut json = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {text}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
     let root = root.to_str().unwrap();
     let plain = root.strip_prefix(r"\\?\").unwrap_or(root);
     replace_root(&mut json, &[root, plain]);
@@ -947,6 +951,7 @@ fn every_protocol_method_has_a_command() {
         ("board.pour.delete", &["board", "pour", "delete"]),
         ("board.group.move", &["board", "group", "move"]),
         ("board.group.flip", &["board", "group", "flip"]),
+        ("board.mcad", &["board", "mcad"]),
         ("board.export", &["board", "export"]),
         ("block.create", &["block", "create"]),
         ("block.edit", &["block", "edit"]),
@@ -6687,6 +6692,95 @@ fn a_board_exports_as_ipc2581_alone_or_beside_gerber() {
             back.components
         );
     }
+}
+
+/// `board mcad` (ryueda 9.B): the breakout's PCBA document and its one
+/// model, both ways; `--check` holds until a part moves, then names it;
+/// `--vias` adds the vias' holes.
+#[test]
+fn a_ryucad_model_leaving_the_repository_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "add", "model": null, "ryucad": {"project": "../../../../../../../../../../../../elsewhere", "part": "x", "rev": "working"}}]"#,
+    ]);
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let e = p.fails(
+        &["board", "mcad", breakout_board::BOARD, "--out", "m"],
+        "model_project_missing",
+        1,
+    );
+    assert_eq!(e["details"]["reason"], "outside", "{e}");
+}
+
+#[test]
+fn the_breakout_writes_its_pcba() {
+    let p = Pair::breakout();
+    let model =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"))
+            .unwrap();
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/library/models");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("box_1x2x3.step"), &model).unwrap();
+    }
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "add", "model": null, "path": "library/models/box_1x2x3.step", "rotation": [0, 0, "90 deg"]}]"#,
+    ]);
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&["board", "mcad", id, "--out", "m"]);
+    assert_eq!(a["counts"]["models"], 1, "{a}");
+    assert!(
+        a.get("document").is_none(),
+        "the text goes to the file: {a}"
+    );
+    let b3 = blake3::hash(&model).to_hex().to_string();
+    for top in [&p.direct, &p.daemon] {
+        let m = top.join("board/m");
+        let doc = fs::read(m.join("breakout.pcba.json")).unwrap();
+        let d = ryu_mcad::read(&doc).unwrap();
+        assert!(d.parts.values().any(|x| !x.models.is_empty()));
+        assert!(!d.board.vias);
+        assert_eq!(
+            fs::read(m.join(format!("models/{b3}.step"))).unwrap(),
+            model
+        );
+    }
+    let c = p.ok(&["board", "mcad", id, "--check", "m/breakout.pcba.json"]);
+    assert_eq!(c["current"], true, "{c}");
+    p.ok(&["board", "place", id, "R1", "--at", "9,8"]);
+    let e = p.fails(
+        &["board", "mcad", id, "--check", "m/breakout.pcba.json"],
+        "mcad_stale",
+        1,
+    );
+    assert!(
+        e["details"]["differs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d.as_str().unwrap().starts_with("/parts/")),
+        "{e}"
+    );
+    let v = p.ok(&["board", "mcad", id, "--out", "v", "--vias"]);
+    assert!(
+        v["counts"]["holes"].as_u64().unwrap() > a["counts"]["holes"].as_u64().unwrap(),
+        "{v}"
+    );
 }
 
 /// The buck made ready for its board (ryueda 7.G): every part has a

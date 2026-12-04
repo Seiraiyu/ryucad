@@ -383,6 +383,14 @@ class Code(str, Enum):
     BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
     BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
+    MCAD_STALE = "mcad_stale"
+    MODEL_PROJECT_MISSING = "model_project_missing"
+    PCBA_UNREADABLE = "pcba_unreadable"
+    PCBA_FORMAT_TOO_NEW = "pcba_format_too_new"
+    PCBA_MODEL_MISSING = "pcba_model_missing"
+    PCBA_MODEL_CHANGED = "pcba_model_changed"
+    PCBA_MODEL_SCALED = "pcba_model_scaled"
+    PCBA_PART_NOT_FOUND = "pcba_part_not_found"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
     BOARD_NET_NOT_FOUND = "board_net_not_found"
     BOARD_UNPLACED = "board_unplaced"
@@ -872,6 +880,14 @@ EXIT: dict[Code, int] = {
     Code.BOARD_REFERENCE_NOT_FOUND: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
     Code.BOARD_EDGE_CUT_OUTSIDE: 1,
+    Code.MCAD_STALE: 1,
+    Code.MODEL_PROJECT_MISSING: 1,
+    Code.PCBA_UNREADABLE: 1,
+    Code.PCBA_FORMAT_TOO_NEW: 1,
+    Code.PCBA_MODEL_MISSING: 1,
+    Code.PCBA_MODEL_CHANGED: 1,
+    Code.PCBA_MODEL_SCALED: 1,
+    Code.PCBA_PART_NOT_FOUND: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
     Code.BOARD_NET_NOT_FOUND: 1,
     Code.BOARD_UNPLACED: 1,

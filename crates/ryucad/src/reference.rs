@@ -170,6 +170,7 @@ impl Follow {
             | Feature::Mate(_)
             | Feature::InstancePattern(_)
             | Feature::Import(_)
+            | Feature::BoardBlank(_)
             | Feature::Sew(_)
             | Feature::BaseFlange(_) => None,
         }
