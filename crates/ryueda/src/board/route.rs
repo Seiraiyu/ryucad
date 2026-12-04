@@ -507,6 +507,7 @@ pub fn hole_add(
         })?;
         taken.insert(hid.to_string());
         let h = Hole {
+            mcad: None,
             at,
             drill_nm: drill,
         };

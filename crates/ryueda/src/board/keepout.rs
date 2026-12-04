@@ -24,6 +24,24 @@ pub struct Keepout {
     /// `top`, `in1` …, `bottom`, or `all`.
     pub layers: Vec<String>,
     pub keeps: Vec<Keep>,
+    /// Parts taller than this on `side` are kept out (ryueda 9.C); `0`
+    /// keeps out every part there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height_nm: Option<i64>,
+    /// The side a height keepout judges parts on: both when unsaid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    /// The envelope item it came from (ryueda 9.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcad: Option<super::file::McadItem>,
+}
+
+/// A board side a height keepout judges parts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Top,
+    Bottom,
 }
 
 impl Keepout {
@@ -399,6 +417,9 @@ mod tests {
     #[test]
     fn layer_names_cover_the_stackup() {
         let k = |l: &[&str]| Keepout {
+            max_height_nm: None,
+            mcad: None,
+            side: None,
             contour: square(),
             layers: l.iter().map(|x| x.to_string()).collect(),
             keeps: vec![Keep::Tracks],

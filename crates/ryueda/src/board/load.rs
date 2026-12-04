@@ -409,9 +409,12 @@ fn routes<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
         let bytes = read(src, &at)?;
         piece(h, join(folder, &file).as_bytes());
         piece(h, &bytes);
-        // Holes have no format 2.
-        let newest = if [HOLE_KIND, KEEPOUT_KIND, DRAWING_KIND, POUR_KIND].contains(&kind) {
+        // Drawings and pours have no format 2; holes and keepouts an
+        // envelope wrote do (ryueda 9.C).
+        let newest = if [DRAWING_KIND, POUR_KIND].contains(&kind) {
             FORMAT
+        } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
+            super::file::NEWEST_ITEM
         } else {
             NEWEST
         };

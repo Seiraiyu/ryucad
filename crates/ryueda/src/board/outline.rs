@@ -188,6 +188,7 @@ mod tests {
 
     fn board(outline: FileContour, cutouts: Vec<FileContour>) -> Board {
         Board {
+            mcad: None,
             name: "b".into(),
             design: Id::parse("d", "design").unwrap(),
             preset: "jlc-2l".into(),

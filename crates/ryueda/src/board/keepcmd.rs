@@ -131,6 +131,9 @@ pub fn add(
         })?;
         taken.insert(kid.to_string());
         let k = Keepout {
+            max_height_nm: None,
+            mcad: None,
+            side: None,
             contour,
             layers,
             keeps,

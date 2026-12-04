@@ -67,9 +67,10 @@ fn footprint_atom(at: &str) -> bool {
     )
 }
 
-/// A board's stackup is one value: two stackups never interleave.
+/// A board's stackup is one value: two stackups never interleave; nor do
+/// two envelopes' marks (ryueda 9.C).
 fn board_atom(at: &str) -> bool {
-    matches!(segs(at).as_slice(), ["stackup"])
+    matches!(segs(at).as_slice(), ["stackup"] | ["mcad"])
 }
 
 /// A waiver is one value; a via rule is one value; so are a pair's,
@@ -91,9 +92,14 @@ fn placement_atom(at: &str) -> bool {
     matches!(segs(at).as_slice(), ["constraints"] | ["fields", _])
 }
 
-/// A keepout's contour is one value.
+/// A keepout's contour is one value, and its envelope's mark (ryueda 9.C).
 fn keepout_atom(at: &str) -> bool {
-    matches!(segs(at).as_slice(), ["contour"])
+    matches!(segs(at).as_slice(), ["contour"] | ["mcad"])
+}
+
+/// A hole's envelope mark is one value (ryueda 9.C).
+fn hole_atom(at: &str) -> bool {
+    matches!(segs(at).as_slice(), ["mcad"])
 }
 
 /// A pour's contour, cutouts and thermal are each one value.
@@ -133,6 +139,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::board::RULES_KIND => rules_atom,
         crate::board::PLACEMENT_KIND => placement_atom,
         crate::board::file::KEEPOUT_KIND => keepout_atom,
+        crate::board::HOLE_KIND => hole_atom,
         crate::board::file::POUR_KIND => pour_atom,
         crate::board::TRACK_KIND => track_atom,
         crate::project::LOCK_KIND => ryupdm::git::lock_atom,
@@ -396,14 +403,14 @@ pub fn newest(kind: &str) -> Option<u64> {
         ryupdm::record::RELEASE_KIND => ryupdm::record::PRODUCT_FORMAT,
         ryupdm::record::OBSOLETE_KIND => ryupdm::record::FORMAT,
         crate::project::LOCK_KIND => ryu_doc::lock::FORMAT,
-        crate::board::BOARD_KIND
-        | crate::board::PLACEMENT_KIND
-        | crate::board::TRACK_KIND
-        | crate::board::VIA_KIND => crate::board::file::NEWEST,
-        crate::board::HOLE_KIND
-        | crate::board::file::KEEPOUT_KIND
-        | crate::board::file::DRAWING_KIND
-        | crate::board::file::POUR_KIND => crate::board::FORMAT,
+        crate::board::BOARD_KIND => crate::board::file::BOARD_NEWEST,
+        crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND | crate::board::VIA_KIND => {
+            crate::board::file::NEWEST
+        }
+        crate::board::HOLE_KIND | crate::board::file::KEEPOUT_KIND => {
+            crate::board::file::NEWEST_ITEM
+        }
+        crate::board::file::DRAWING_KIND | crate::board::file::POUR_KIND => crate::board::FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
         _ => return None,
@@ -543,14 +550,21 @@ mod tests {
     #[test]
     fn a_newer_board_merges_as_text() {
         for k in [
-            crate::board::BOARD_KIND,
             crate::board::PLACEMENT_KIND,
             crate::board::TRACK_KIND,
             crate::board::VIA_KIND,
         ] {
             assert_eq!(newest(k), Some(crate::board::file::NEWEST), "{k}");
         }
-        assert_eq!(newest(crate::board::HOLE_KIND), Some(crate::board::FORMAT));
+        // An envelope's board, hole and keepout marks (ryueda 9.C).
+        assert_eq!(
+            newest(crate::board::BOARD_KIND),
+            Some(crate::board::file::BOARD_NEWEST)
+        );
+        assert_eq!(
+            newest(crate::board::HOLE_KIND),
+            Some(crate::board::file::NEWEST_ITEM)
+        );
     }
 
     #[test]
