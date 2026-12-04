@@ -1780,7 +1780,6 @@ impl Error {
     /// renamed by `f` (plan 25.C: a refusal made under neutral names
     /// answers in the caller's), a pair of faces sorted again. Every
     /// other error is as it is.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn renamed(self, f: &dyn Fn(Name) -> Name) -> Error {
         match self {
             Error::InvalidTweak(t) => Error::InvalidTweak(t.renamed(f)),

@@ -2787,3 +2787,35 @@ fn the_held_seams_of_named_pairs_are_named() {
     partial.remove(&a);
     assert!(!seams_of_pairs(&partial, &held, &pairs).contains(&edges[0]));
 }
+
+/// Plan 25.C: a re-trim under two keys is one body after renaming: it runs
+/// under the neutral key, and its made names are derived again under the
+/// caller's, sorted stretches sorted again there.
+#[test]
+fn a_retrim_under_two_keys_is_one_body_after_renaming() {
+    use crate::name::record::recording;
+    use std::cell::RefCell;
+    let b = block();
+    let changes = raised(&b, 0.25);
+    let m = crate::work::Meter::free(); // unmetered: a unit test
+    let run =
+        |k: OpKey| super::retrim_with(k, &b, &changes, super::Narrow::AfterUncertain, &m).unwrap();
+    let from = OpKey(0x25c0);
+    let ((a, ja), d) = recording(|| run(from));
+    for to in (1..8).map(|i| OpKey(0x25c0 + i)) {
+        let (o, jo) = run(to);
+        let memo = RefCell::new(BTreeMap::new());
+        let f = |n| d.rekey(from, to, n, &mut memo.borrow_mut());
+        assert_eq!(a.renamed(f).unwrap().dump(), o.dump(), "{to:?}");
+        let mut x: Vec<String> = ja
+            .renamed(f)
+            .events()
+            .iter()
+            .map(|e| format!("{e:?}"))
+            .collect();
+        let mut y: Vec<String> = jo.events().iter().map(|e| format!("{e:?}")).collect();
+        x.sort();
+        y.sort();
+        assert_eq!(x, y, "{to:?}");
+    }
+}

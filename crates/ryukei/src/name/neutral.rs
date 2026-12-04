@@ -6,7 +6,6 @@
 //! derived again under the caller's key from their recorded parents
 //! ([`super::record::Derivations::rekey`]), a stretch the deriving site
 //! sorted by value sorted again there.
-#![allow(dead_code)] // wired in by Tasks 8 and 9 (plan 25.C)
 
 use super::record::{Derivations, recording};
 use super::{Journal, Name, OpKey};
