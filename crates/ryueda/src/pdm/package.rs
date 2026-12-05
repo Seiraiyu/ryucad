@@ -6,8 +6,10 @@
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
-use ryupdm::package::{BuiltWith, Format};
-use ryupdm::record::{Kind, Records};
+use ryupdm::package::{BuiltWith, Child, File, Format, Manifest, RECORD};
+use ryupdm::product::PartKind;
+use ryupdm::record::{Kind, Record, Records};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// ryueda's formats when the project names none (design 1035): a board
@@ -148,6 +150,210 @@ impl At {
     pub fn session(&mut self) -> &mut Session {
         &mut self.session
     }
+}
+
+/// A package built in memory.
+#[derive(Debug)]
+pub struct Built {
+    pub manifest: Manifest,
+    /// Its files, the record among them, in path order.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+impl Built {
+    pub fn zip(&self) -> Result<Vec<u8>> {
+        ryupdm::package::archive(&self.manifest, &self.files)
+    }
+}
+
+/// One file that failed, as `package_failed` lists it.
+fn failure(file: &str, e: &Error) -> Value {
+    json!({"file": file, "code": e.code, "message": e.message, "details": e.details})
+}
+
+/// Builds the package of `part`'s release `label` (its latest official
+/// one if `None`) in memory, from its official commit's files (design
+/// 1035): a board's `fab` and `render`, a design's `bom`, `assembly`,
+/// `schematic` and `children`. `built` names the ryueda that builds it;
+/// `with_children` builds each board's package for its hash.
+pub fn build(
+    session: &mut Session,
+    part: &Id,
+    label: Option<&str>,
+    formats: Option<&[Format]>,
+    built: &BuiltWith,
+    with_children: bool,
+) -> Result<Built> {
+    let (label, commit, record_bytes) = official(session, part, label)?;
+    let record = std::str::from_utf8(&record_bytes)
+        .ok()
+        .and_then(|t| crate::canonical::parse(t).ok())
+        .and_then(|v| Record::from_json(&v, Kind::Release).ok())
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidDocument,
+                format!("{part} {label}'s record doesn't read"),
+            )
+        })?;
+    let content = record
+        .release()
+        .map(|r| r.content.clone())
+        .expect("a release record");
+    let project = record.project().clone();
+    let mut at = At::open(session.root(), &commit)?;
+    let snap = at.session().snapshot();
+    let formats = match formats {
+        Some(f) => f.to_vec(),
+        None => self::formats(&snap)?,
+    };
+    let unit = at.session().project().manifest.default_unit;
+    let number = super::cmd::pdm_of(&snap, unit)
+        .parts
+        .get(part)
+        .and_then(|pp| pp.effective())
+        .and_then(|p| {
+            p.values
+                .get("number")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| part.to_string());
+    let kind = super::kind_of(&snap, part)?;
+    let mut files: Vec<(String, Vec<u8>)> = vec![(RECORD.to_owned(), record_bytes)];
+    let mut failures = Vec::new();
+    let mut warnings = Vec::new();
+    let mut children = Vec::new();
+    match kind {
+        PartKind::Board => board_files(
+            at.session(),
+            part,
+            &formats,
+            built,
+            &mut files,
+            &mut failures,
+        ),
+        _ => design_files(
+            &mut at,
+            session,
+            part,
+            &formats,
+            built,
+            with_children,
+            &project,
+            &mut files,
+            &mut failures,
+            &mut warnings,
+            &mut children,
+        )?,
+    }
+    if !failures.is_empty() {
+        return Err(Error::new(
+            Code::PackageFailed,
+            format!(
+                "{part} {label} can't be packaged: {} file{} failed (nothing was written)",
+                failures.len(),
+                if failures.len() == 1 { "" } else { "s" }
+            ),
+        )
+        .with("part", part)
+        .with("label", &label)
+        .with("failures", failures));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let record = blake3::hash(
+        &files
+            .iter()
+            .find(|(p, _)| p == RECORD)
+            .expect("the record")
+            .1,
+    )
+    .to_hex()
+    .to_string();
+    let manifest = Manifest {
+        built_with: built.clone(),
+        children,
+        commit,
+        content,
+        files: files.iter().map(|(p, d)| File::of(p, d)).collect(),
+        label,
+        number,
+        formats,
+        part: part.clone(),
+        project,
+        record,
+        warnings,
+    };
+    Ok(Built { manifest, files })
+}
+
+/// A board's files (design 1035): `fab/` (what `board export` writes,
+/// refused whole on a DRC error) and `render/top.png`, `render/bottom.png`.
+fn board_files(
+    s: &mut Session,
+    part: &Id,
+    formats: &[Format],
+    built: &BuiltWith,
+    files: &mut Vec<(String, Vec<u8>)>,
+    failures: &mut Vec<Value>,
+) {
+    if formats.contains(&Format::Fab) {
+        let gerber = ["gerber".to_owned()];
+        let ask = crate::board::export::Ask {
+            allow_errors: false,
+            formats: &gerber,
+            time_stamp: None,
+        };
+        match crate::board::export::package(s, part.as_str(), &ask, &built.version) {
+            Ok(v) => {
+                for f in v["files"].as_array().into_iter().flatten() {
+                    let name = f["name"].as_str().unwrap_or_default();
+                    let text = f["text"].as_str().unwrap_or_default();
+                    files.push((format!("fab/{name}"), text.as_bytes().to_vec()));
+                }
+            }
+            Err(e) => failures.push(failure("fab/", &e)),
+        }
+    }
+    if formats.contains(&Format::Render) {
+        for side in ["top", "bottom"] {
+            let ask = crate::board::cmd::RenderAsk {
+                layers: &[],
+                side: Some(side),
+                net: None,
+                window: None,
+                size: Some(1600),
+                format: "png",
+                marks: crate::board::cmd::Marks {
+                    ratsnest: false,
+                    findings: false,
+                },
+                compare: None,
+            };
+            let file = format!("render/{side}.png");
+            match crate::board::cmd::render(s, part.as_str(), &ask) {
+                Ok(a) => files.push((file, a.binary.unwrap_or_default())),
+                Err(e) => failures.push(failure(&file, &e)),
+            }
+        }
+    }
+}
+
+/// A design's files (Task 6).
+#[allow(clippy::too_many_arguments)]
+fn design_files(
+    _at: &mut At,
+    _session: &mut Session,
+    _part: &Id,
+    _formats: &[Format],
+    _built: &BuiltWith,
+    _with_children: bool,
+    _project: &crate::id::ProjectId,
+    _files: &mut Vec<(String, Vec<u8>)>,
+    _failures: &mut Vec<Value>,
+    _warnings: &mut Vec<Value>,
+    _children: &mut Vec<Child>,
+) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

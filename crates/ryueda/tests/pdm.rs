@@ -1397,3 +1397,42 @@ fn a_package_is_of_an_official_release() {
         ryueda::pdm::package::DEFAULT.to_vec()
     );
 }
+
+/// A board's package holds its fabrication files and its renders (plan
+/// 14.E).
+#[test]
+fn a_boards_package_holds_its_fab_and_renders() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let b = ryueda::id::Id::parse(buck_board::BOARD, "part").unwrap();
+    let this = ryueda::pdm::package::this_build();
+    let built = ryueda::pdm::package::build(&mut s, &b, None, None, &this, false).unwrap();
+    let paths: Vec<&str> = built.files.iter().map(|(p, _)| p.as_str()).collect();
+    assert!(paths.contains(&"record.json"));
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with("fab/") && p.contains("-copper-top.")),
+        "{paths:?}"
+    );
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with("fab/") && p.ends_with(".drl")),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&"fab/manifest.json"), "{paths:?}");
+    assert!(paths.contains(&"render/top.png") && paths.contains(&"render/bottom.png"));
+    assert!(
+        !paths.iter().any(|p| p.starts_with("bom/")),
+        "a board has no BOM"
+    );
+    assert_eq!(built.manifest.part, b);
+    assert_eq!(built.manifest.label, "A");
+    assert_eq!(built.manifest.number, "PCB-0001");
+    assert_eq!(built.manifest.built_with.product, "ryueda");
+    assert!(built.zip().is_ok());
+}
