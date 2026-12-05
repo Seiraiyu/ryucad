@@ -1,8 +1,9 @@
 //! The Measures tile (design 1087, ryucad 35.E): each saved measurement
 //! with its value and pass/fail badge, Show, its range, Add to drawing…
-//! and Delete.
+//! and Delete, each write gated by the window's mode (#1366).
 
 use crate::core::workspace::Workspace;
+use crate::ui::modes::{gated, gated_if};
 use eframe::egui;
 
 pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace) {
@@ -40,7 +41,13 @@ pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace) {
             if ui.small_button("Show").clicked() {
                 todo.push(Do::Show(row.spec.clone()));
             }
-            if ui.small_button("Delete").clicked() {
+            if gated(
+                ui,
+                &ws.control("measure.delete"),
+                egui::Button::new("Delete").small(),
+            )
+            .clicked()
+            {
                 todo.push(Do::Delete(row.id.clone()));
             }
         });
@@ -56,7 +63,7 @@ pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace) {
                     ui.add(egui::TextEdit::singleline(&mut lo).desired_width(70.0));
                     ui.label("Max");
                     ui.add(egui::TextEdit::singleline(&mut hi).desired_width(70.0));
-                    if ui.button("Set range").clicked() {
+                    if crate::ui::modes::button(ui, ws, "measure.edit", "Set range").clicked() {
                         todo.push(Do::Range(row.id.clone(), lo.clone(), hi.clone()));
                     }
                 });
@@ -74,12 +81,13 @@ pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace) {
                             .desired_width(40.0)
                             .hint_text("v1"),
                     );
-                    if ui
-                        .add_enabled(
-                            !drawing.is_empty() && !view.is_empty(),
-                            egui::Button::new("Add to drawing"),
-                        )
-                        .clicked()
+                    if gated_if(
+                        ui,
+                        &ws.control("drawing.edit"),
+                        !drawing.is_empty() && !view.is_empty(),
+                        egui::Button::new("Add to drawing"),
+                    )
+                    .clicked()
                     {
                         todo.push(Do::ToDrawing(
                             row.part.clone(),

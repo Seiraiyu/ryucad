@@ -566,7 +566,10 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                                 .desired_width(140.0)
                                 .hint_text("name"),
                         );
-                        if ui.button("Save").on_hover_text("Keep it with the project, updated with the model").clicked() {
+                        if crate::ui::modes::button(ui, ws, "measure.save", "Save")
+                            .on_hover_text("Keep it with the project, updated with the model")
+                            .clicked()
+                        {
                             todo.push(Do::Save(name.clone()));
                         }
                         ui.data_mut(|d| d.insert_temp(key, name));
