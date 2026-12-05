@@ -11,10 +11,10 @@ project vna-se-probe
   notes import_dropped=6 import_ignored=3 import_rounded=1 import_symbol_differs=1
   board-check errors 7 warnings 3
 project osm-l-bmc-som
-  written blocks/*=34 blocks/*/components=372 blocks/*/instances=19 blocks/*/nets=839 boards/*=2 boards/*/drawings=252 boards/*/keepouts=9 boards/*/placements=384 boards/*/pours=83 boards/*/tracks=7768 boards/*/vias=1761 classes=6 designs=1 library/components=64 library/footprints=219 library/symbols=64 presets=1 rails=11
+  written blocks/*=34 blocks/*/components=372 blocks/*/instances=19 blocks/*/nets=837 boards/*=2 boards/*/drawings=252 boards/*/keepouts=9 boards/*/placements=384 boards/*/pours=83 boards/*/tracks=7768 boards/*/vias=1761 classes=6 designs=1 library/components=64 library/footprints=219 library/symbols=64 presets=1 rails=11
   notes import_dropped=61 import_ignored=23 import_part_moved=34 import_rounded=1 import_rule_dropped=34 import_symbol_differs=186
-  board-check errors 289 warnings 155
+  board-check errors 287 warnings 155
 project lpddr4-test-board
-  written blocks/*=18 blocks/*/components=469 blocks/*/instances=8 blocks/*/nets=504 boards/*=2 boards/*/drawings=179 boards/*/keepouts=1 boards/*/placements=469 boards/*/pours=78 boards/*/tracks=5712 boards/*/vias=1207 classes=4 designs=1 library/components=95 library/footprints=109 library/symbols=95 presets=1 rails=1
-  notes import_dropped=13 import_ignored=12 import_part_moved=46 import_renamed=2 import_rounded=1 import_symbol_differs=56
-  board-check errors 40 warnings 121
+  written blocks/*=18 blocks/*/components=469 blocks/*/instances=8 blocks/*/nets=503 boards/*=2 boards/*/drawings=179 boards/*/holes=4 boards/*/keepouts=1 boards/*/placements=469 boards/*/pours=78 boards/*/tracks=5712 boards/*/vias=1207 classes=4 designs=1 library/components=95 library/footprints=109 library/symbols=95 presets=1 rails=1
+  notes import_dropped=17 import_ignored=12 import_part_moved=46 import_renamed=1 import_rounded=1 import_symbol_differs=56
+  board-check errors 39 warnings 121

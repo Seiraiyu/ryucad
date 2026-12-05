@@ -532,12 +532,15 @@ pub fn build(f: &Files) -> Result<Built> {
         // Hierarchical bus labels' members are ports, and local labels of
         // their names join them.
         let aliases = &all_aliases;
+        // A global bus label's members are global nets likewise
+        // (osm-l-bmc-som's BOOT_SEL[0..1]).
         let mut bus_ports: BTreeSet<String> = BTreeSet::new();
+        let mut bus_globals: BTreeSet<String> = BTreeSet::new();
         for l in &s.labels {
-            if l.kind == LabelKind::Hierarchical
-                && let Some(m) = bus_members(&l.text, aliases)
-            {
-                bus_ports.extend(m);
+            match (l.kind, bus_members(&l.text, aliases)) {
+                (LabelKind::Hierarchical, Some(m)) => bus_ports.extend(m),
+                (LabelKind::Global, Some(m)) => bus_globals.extend(m),
+                _ => {}
             }
         }
         for (li, l) in s.labels.iter().enumerate() {
@@ -547,6 +550,9 @@ pub fn build(f: &Files) -> Result<Built> {
                     labels.entry(g).or_default().insert(l.text.clone());
                     if bus_ports.contains(&l.text) {
                         ports.entry(g).or_default().insert(l.text.clone());
+                    }
+                    if bus_globals.contains(&l.text) {
+                        globals.entry(g).or_default().insert(l.text.clone());
                     }
                 }
                 LabelKind::Hierarchical => {
@@ -2078,6 +2084,51 @@ pub(crate) mod tests {
         assert_ne!(
             port("a.kicad_sch", "J_{IN}.TCK"),
             port("a.kicad_sch", "J_{IN}.TMS")
+        );
+    }
+
+    #[test]
+    fn a_global_bus_labels_members_are_global_nets() {
+        // osm-l-bmc-som's BOOT_SEL[0..1] on two sheets, each with a local
+        // label BOOT_SEL1 on a part's pin.
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB}
+              (sheet (at 100 40) (size 20 10) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "a.kicad_sch" (at 0 0 0)))
+              (sheet (at 100 60) (size 20 10) (uuid "sb")
+                (property "Sheetname" "B" (at 0 0 0)) (property "Sheetfile" "b.kicad_sch" (at 0 0 0))))"#
+        );
+        let sheet = |u: &str, r: &str, path: &str| {
+            format!(
+                r#"(kicad_sch (version 20250114) (uuid "{u}") {LIB} {r1}
+                  (global_label "BOOT_SEL[0..1]" (shape input) (at 5 5 0))
+                  (label "BOOT_SEL1" (at 20 16.19 0)))"#,
+                r1 = res(r, &format!("q{u}"), 20.0, 20.0, &[(path, r)])
+            )
+        };
+        let built = build(&files(&[
+            ("demo.kicad_sch", root),
+            ("a.kicad_sch", sheet("a", "R1", "/r/sa")),
+            ("b.kicad_sch", sheet("b", "R2", "/r/sb")),
+        ]))
+        .unwrap();
+        let pin1 = |file: &str| {
+            built.design.blocks[&Key::new("block", file)]
+                .components
+                .values()
+                .next()
+                .unwrap()
+                .pins["1"]
+                .clone()
+        };
+        let (a, b) = (pin1("a.kicad_sch"), pin1("b.kicad_sch"));
+        assert!(
+            matches!(&a, To::Port(k) if k.key.contains("carried:BOOT_SEL1")),
+            "{a:?}"
+        );
+        assert!(
+            matches!(&b, To::Port(k) if k.key.contains("carried:BOOT_SEL1")),
+            "{b:?}"
         );
     }
 

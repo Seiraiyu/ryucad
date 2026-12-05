@@ -7,7 +7,7 @@
 //! the pins at its place without joining anything. Buses carry nothing
 //! here: their members join by their labels.
 
-use super::sch::{LabelKind, Point, Sheet};
+use super::sch::{Point, Sheet};
 use std::collections::BTreeMap;
 
 /// A pin's end on the sheet: its symbol (by index in `Sheet::symbols`),
@@ -185,16 +185,17 @@ pub fn connect(s: &Sheet, pins: &[PinEnd]) -> Connect {
             }
         }
     }
-    // Local and hierarchical labels of one name.
+    // Labels of one name, of any kind: KiCad joins a local label to a
+    // global one of its name on the same sheet (lpddr4-test-board's
+    // supply sheet: a local VDD1V1 and a global VDD1V1, one net in
+    // KiCad's netlist).
     let mut by_name: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, l) in s.labels.iter().enumerate() {
-        if matches!(l.kind, LabelKind::Local | LabelKind::Hierarchical) {
-            let node = wires + i + pins.len();
-            match by_name.get(l.text.as_str()) {
-                Some(&first) => c.union(first, node),
-                None => {
-                    by_name.insert(&l.text, node);
-                }
+        let node = wires + i + pins.len();
+        match by_name.get(l.text.as_str()) {
+            Some(&first) => c.union(first, node),
+            None => {
+                by_name.insert(&l.text, node);
             }
         }
     }
@@ -213,7 +214,7 @@ pub fn connect(s: &Sheet, pins: &[PinEnd]) -> Connect {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
-    use crate::kicad::sch::{Label, Line};
+    use crate::kicad::sch::{Label, LabelKind, Line};
 
     fn wire(a: Point, b: Point) -> Line {
         Line { pts: [a, b] }
@@ -288,10 +289,10 @@ mod tests {
         assert_eq!(g[0], g[1], "two wires named MID by local labels join");
         assert_eq!(g[2], g[3]);
         assert_ne!(g[0], g[2]);
-        assert_ne!(
+        assert_eq!(
             c.label_group(2),
             g[0],
-            "a global label joins by its wire alone here"
+            "a global label joins the local labels of its name on its sheet"
         );
         assert_ne!(g[4], g[5]);
         let w = c.find(2);

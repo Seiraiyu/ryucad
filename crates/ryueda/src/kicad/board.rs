@@ -22,7 +22,7 @@ use crate::board::keepout::Keepout;
 use crate::board::pour::{Connect, Islands, Pour, ThermalRule};
 use crate::conn::{refdes_ok, refdes_placeholder};
 use crate::error::{Code, Error, Result};
-use crate::footprint::{Footprint, Keep, PadKind, Shape};
+use crate::footprint::{Footprint, Keep, Shape};
 use crate::import::model::{self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To};
 use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
@@ -319,8 +319,11 @@ pub fn map(
         }
         let attrs = &ob.attributes;
         if attrs.iter().any(|a| a == "board_only") {
-            // Mounting holes and logos: holes for their unnumbered
-            // unplated pads, nothing else (no part, no library footprint).
+            // Mounting holes and logos: holes for their pads' round
+            // drills, nothing else (no part, no library footprint). A
+            // plated one's copper ring has no place on a board without a
+            // part (lpddr4-test-board's mounting holes): its hole is kept
+            // and its copper noted; anything else of it is noted too.
             let place = ryu_board::geom::Place {
                 at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
                 rot: ryu_board::geom::Mdeg::new(rotation),
@@ -328,16 +331,36 @@ pub fn map(
                 scale: None,
             };
             for (id, p) in &f.pads {
-                if p.kind == PadKind::Npth
-                    && let Some(crate::footprint::Drill::Round { diameter_nm, .. }) = &p.drill
-                {
+                let round = match &p.drill {
+                    Some(crate::footprint::Drill::Round { diameter_nm, .. }) => Some(*diameter_nm),
+                    _ => None,
+                };
+                if let Some(d) = round {
                     let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
                     board.holes.insert(
                         Key::new("hole", format!("{}:{id}", ob.uuid)),
                         Hole {
                             at: [at.x, at.y],
-                            drill_nm: *diameter_nm,
+                            drill_nm: d,
                         },
+                    );
+                }
+                let copper = !crate::board::pad::drilled_away(p)
+                    && crate::board::pad::copper_sides(p) != (false, false, false);
+                if round.is_none() || copper {
+                    let what = if round.is_none() {
+                        "a pad of a board-only footprint with no round hole: left out"
+                    } else {
+                        "a board-only footprint's pad copper: its hole is kept, its copper left out"
+                    };
+                    notes.push(
+                        Note::warning(
+                            Code::ImportDropped,
+                            src,
+                            &format!("{}:{}", ob.uuid, p.number.as_deref().unwrap_or("")),
+                            what,
+                        )
+                        .with("reason", "board_only_pad"),
                     );
                 }
             }
@@ -1354,6 +1377,28 @@ mod tests {
         assert!(!library.footprints.contains_key("Lib Hole"));
         let root = &design.blocks[&design.root];
         assert!(root.components.values().all(|c| c.refdes != "H1"));
+    }
+
+    #[test]
+    fn a_board_only_plated_pad_keeps_its_hole_and_says_its_copper_is_gone() {
+        // lpddr4-test-board's mounting holes: plated, on no net.
+        let items = format!(
+            r#"{r1}
+            (footprint "Lib:Hole" (layer "F.Cu") (uuid "h1") (at 30 10 0)
+              (property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (attr through_hole board_only exclude_from_bom)
+              (pad "1" thru_hole circle (at 0 0) (size 6 6) (drill 3.2) (layers "*.Cu" "*.Mask")))"#,
+            r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+        );
+        let (b, _, _, notes) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(b.holes.len(), 1, "{:?}", b.holes);
+        assert_eq!(b.holes.values().next().unwrap().drill_nm, 3_200_000);
+        let said: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "board_only_pad")
+            .map(|n| n.0.error.details["item"].as_str().unwrap())
+            .collect();
+        assert_eq!(said, ["h1:1"]);
     }
 
     #[test]
