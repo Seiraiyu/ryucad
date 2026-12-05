@@ -14,6 +14,7 @@ pub mod bom;
 pub mod cmd;
 pub mod content;
 pub mod diff;
+pub mod package;
 pub mod release;
 pub mod where_used;
 

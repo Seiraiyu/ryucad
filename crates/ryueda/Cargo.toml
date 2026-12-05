@@ -52,6 +52,8 @@ ryu-session = { path = "../ryu-session" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# A release package opens its official commit in a folder of its own (plan 14.E).
+tempfile = "3"
 
 [dev-dependencies]
 # Its reader of its own output, for the export's tests.
