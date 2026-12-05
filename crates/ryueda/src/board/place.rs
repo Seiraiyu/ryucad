@@ -693,6 +693,8 @@ mod tests {
         let y = first["at"][1].as_i64().unwrap();
         let keep = crate::board::testing::rect(ryu_board::geom::Point::new(x, y), MM / 2, MM / 2);
         s.keepouts.push(crate::board::shapes::KeepoutInfo {
+            max_height_nm: None,
+            side: None,
             reference: "b:keepout/k1".into(),
             part: None,
             layers: vec![0],

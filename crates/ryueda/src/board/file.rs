@@ -19,6 +19,12 @@ pub const FORMAT: u64 = 1;
 /// what format 1 can't (a stackup, a bottom placement, an inner track, a
 /// via's span).
 pub const NEWEST: u64 = 2;
+/// The newest board format read: 3 when an envelope set its shape
+/// (`mcad`, ryueda 9.C), else as `NEWEST` says.
+pub const BOARD_NEWEST: u64 = 3;
+/// The newest hole and keepout format read: 2 when an envelope wrote the
+/// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
+pub const NEWEST_ITEM: u64 = 2;
 pub const TRACKS: &str = "tracks";
 pub const VIAS: &str = "vias";
 pub const HOLES: &str = "holes";
@@ -259,6 +265,29 @@ impl Via {
 pub struct Hole {
     pub at: Point,
     pub drill_nm: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcad: Option<McadItem>,
+}
+
+/// The envelope a board's shape came from (ryueda 9.C): its file name and
+/// BLAKE3 as applied, the board frame in the MCAD part, and the envelope
+/// item each of the board's cutouts came from, in order (a cutout has no
+/// file to mark).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mcad {
+    pub envelope: String,
+    pub blake3: String,
+    pub frame: ryu_mcad::Frame,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cutouts: Vec<String>,
+}
+
+/// The envelope item a hole or keepout was written from (ryueda 9.C).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McadItem {
+    pub item: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +302,9 @@ pub struct Board {
     pub cutouts: Vec<Contour>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stackup: Option<super::stackup::Stackup>,
+    /// The envelope that set its outline and cutouts (ryueda 9.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcad: Option<Mcad>,
 }
 
 /// One closed contour: from `start`, each edge to its `to`; closed when
@@ -601,7 +633,33 @@ mod tests {
         );
         assert_eq!(crate::conn::format_of(HOLE_KIND, &json!({"at": [0, 0]})), 1);
         assert_eq!(crate::merge::newest(TRACK_KIND), Some(2));
-        assert_eq!(crate::merge::newest(HOLE_KIND), Some(1));
+        // What an envelope wrote (ryueda 9.C).
+        let mcad = json!({"envelope": "e.json", "blake3": "x", "frame": {"origin_nm": [0, 0, 0], "rotation_q30": [1 << 30, 0, 0, 0]}});
+        assert_eq!(
+            crate::conn::format_of(
+                BOARD_KIND,
+                &json!({"name": "b", "stackup": {}, "mcad": mcad})
+            ),
+            3
+        );
+        assert_eq!(
+            crate::conn::format_of(
+                HOLE_KIND,
+                &json!({"at": [0, 0], "mcad": {"item": "circle/a"}})
+            ),
+            2
+        );
+        assert_eq!(
+            crate::conn::format_of(KEEPOUT_KIND, &json!({"keeps": [], "max_height_nm": 1})),
+            2
+        );
+        assert_eq!(
+            crate::conn::format_of(KEEPOUT_KIND, &json!({"keeps": []})),
+            1
+        );
+        assert_eq!(crate::merge::newest(BOARD_KIND), Some(3));
+        assert_eq!(crate::merge::newest(HOLE_KIND), Some(2));
+        assert_eq!(crate::merge::newest(KEEPOUT_KIND), Some(2));
     }
 
     #[test]

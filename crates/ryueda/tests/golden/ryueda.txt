@@ -26,6 +26,7 @@ board.buck.compare.scene.copper 5fa399444d6dc9d903fba2f0ae16fca1
 board.buck.compare.top.png 3424afa6576c7b2ac620f0b099c5f643
 board.buck.compare.top.svg 81b21c07d0abc8d19a367069b22010f6
 board.buck.drc 1de2a16050d3e3e8ff07ad09e528242c
+board.buck.envelope f48ded0f4ce73d2fb1e21c3fdd8f601a
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
 board.buck.export.buck-bom.csv 4351c6699391bb0733e4e9a43c921eb5
 board.buck.export.buck-copper-bottom.gbl 303482010eb0462302fb686cb4fe7143

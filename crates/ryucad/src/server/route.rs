@@ -363,6 +363,33 @@ pub(crate) fn dispatch(
         Request::SheetGet { part, solid, rev } => {
             crate::sheet_metal::report::get(session, &part, solid.as_deref(), rev.as_deref())
         }
+        Request::Envelope {
+            part,
+            face,
+            x_axis,
+            keepouts,
+            rev,
+            again,
+            check,
+        } => {
+            let ask = match (part, face) {
+                (Some(part), Some(face)) => Some(crate::envelope::Ask {
+                    part,
+                    face,
+                    x_axis,
+                    keepouts,
+                    rev,
+                }),
+                (None, None) => None,
+                _ => {
+                    return Err(Error::new(
+                        Code::Usage,
+                        "envelope takes a part and its face together",
+                    ));
+                }
+            };
+            crate::envelope::run(session, ask, again.as_deref(), check.as_deref())
+        }
         Request::FeatureFacesGet { face, rev } => {
             crate::tweak::feature_faces_get(session, &face, rev.as_deref())
         }

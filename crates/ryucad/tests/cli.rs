@@ -1591,6 +1591,7 @@ fn every_protocol_method_has_a_command() {
         ("holes.check", &["holes"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
+        ("envelope", &["envelope"]),
         ("feature_faces.get", &["feature-faces"]),
         ("blends.get", &["blends"]),
         ("flat.get", &["flat"]),
@@ -11183,4 +11184,48 @@ fn assume_help_gives_the_etiquette() {
             "{text}"
         );
     }
+}
+
+/// `ryucad envelope` (ryueda 9.C): written, checked and made again, alike
+/// in process and through the daemon.
+#[test]
+fn an_envelope_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "plate"]);
+    p.ok(&[
+        "feature", "add", "plate", "box", "--id", "b", "--param", "x=32", "--param", "y=26",
+        "--param", "z=1.6",
+    ]);
+    let body = p.ok(&["inspect", "plate", "b"])["bodies"][0].clone();
+    let top = named(&body, "faces", |f| {
+        let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+        f["surface"]["type"] == "plane"
+            && f["surface"]["frame"]["z"][2].as_f64().unwrap() * sign > 0.5
+    });
+    let face = format!("plate/b/{top}");
+    let v = p.ok(&["envelope", "plate", "--face", &face, "--out", "e.json"]);
+    assert!(
+        v.get("document").is_none(),
+        "the text goes to the file: {v}"
+    );
+    assert_eq!(v["counts"]["circles"], 0);
+    for root in [&p.direct, &p.daemon] {
+        let d = ryu_mcad::envelope::read(&fs::read(root.join("e.json")).unwrap()).unwrap();
+        assert_eq!(d.outline.contour.edges.len(), 4);
+    }
+    assert_eq!(p.ok(&["envelope", "--check", "e.json"])["current"], true);
+    p.ok(&["envelope", "--again", "e.json", "--out", "f.json"]);
+    for root in [&p.direct, &p.daemon] {
+        assert_eq!(
+            fs::read(root.join("e.json")).unwrap(),
+            fs::read(root.join("f.json")).unwrap()
+        );
+    }
+    p.ok(&["feature", "edit", "plate", "b", "--param", "y=30"]);
+    let e = p.fails(&["envelope", "--check", "e.json"], "envelope_stale", 1);
+    assert!(
+        !e["details"]["differs"].as_array().unwrap().is_empty(),
+        "{e}"
+    );
 }

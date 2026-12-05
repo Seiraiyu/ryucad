@@ -438,6 +438,49 @@ pcba_part_not_found exit 1 "Pcba part not found"
   project str The ryucad project the model names.
   part str The part it names.
 
+envelope_face_not_planar exit 1 "Envelope face not planar"
+  face str The face's reference.
+  surface str The face's surface kind.
+
+envelope_sketch_not_parallel exit 1 "Envelope sketch not parallel"
+  sketch str The sketch.
+  angle_deg num The angle between the sketch and the face, in degrees.
+
+envelope_loop_open exit 1 "Envelope loop open"
+  face str The face's reference.
+  loop num Which of the face's loops, from 0.
+
+envelope_keepout_open exit 1 "Envelope keepout open"
+  sketch str The sketch.
+  entities arr The open chain's entities.
+
+envelope_stale exit 1 "Envelope stale"
+  differs arr The JSON pointers that differ, at most 16.
+
+envelope_unreadable exit 1 "Envelope unreadable"
+  reason str Why.
+
+envelope_format_too_new exit 1 "Envelope format too new"
+  format num The document's format.
+
+mcad_owned exit 1 "Mcad owned"
+  board str The board's ID.
+  envelope str The envelope's file name.
+  item str The envelope item, or `outline` or `cutouts`.
+
+envelope_unapplied exit 1 "Envelope unapplied"
+  differs arr The envelope items that would change, at most 16.
+
+drc_keepout_height exit 1 "DRC keepout height"
+  keepout str The keepout's reference.
+  occurrence str The part, as `<board>:<designator>`.
+  height_nm num The part's footprint height.
+  max_height_nm num The keepout's height.
+
+keepout_height_unknown exit 1 "Keepout height unknown"
+  keepout str The keepout's reference.
+  occurrence str The part, as `<board>:<designator>`.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.

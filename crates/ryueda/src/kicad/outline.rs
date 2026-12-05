@@ -234,6 +234,7 @@ pub fn outline(b: &Pcb, notes: &mut Notes) -> Result<(Contour, Vec<Contour>)> {
     // and apart from the others, and whether every loop is simple, is
     // the board's own judge's, exactly.
     let judged = crate::board::file::Board {
+        mcad: None,
         name: String::new(),
         design: crate::id::Id::parse("judged", "design").expect("an ID"),
         preset: String::new(),
@@ -279,6 +280,7 @@ mod tests {
         assert_eq!(o.edges.len(), 4);
         assert!(c.is_empty());
         let mut b = crate::board::file::Board {
+            mcad: None,
             name: "b".into(),
             design: crate::id::Id::parse("d", "d").unwrap(),
             preset: "jlc-2l".into(),

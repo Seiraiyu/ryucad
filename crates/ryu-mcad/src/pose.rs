@@ -149,6 +149,54 @@ pub fn frame_pose(f: &Frame) -> Pose {
     }
 }
 
+/// The frame a pose is, for a document: its rotation as a unit quaternion
+/// in parts per 2^30 (Shepperd's method, from the largest of the four
+/// squares so nothing cancels; `w >= 0`), its translation in nanometres.
+/// `frame_pose` gives it back, exactly for the identity and quarter turns.
+pub fn frame_of(p: &Pose) -> Frame {
+    let r = p.r;
+    let tr = r[0][0] + r[1][1] + r[2][2];
+    let q = if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (r[2][1] - r[1][2]) / s,
+            (r[0][2] - r[2][0]) / s,
+            (r[1][0] - r[0][1]) / s,
+        ]
+    } else if r[0][0] > r[1][1] && r[0][0] > r[2][2] {
+        let s = (1.0 + r[0][0] - r[1][1] - r[2][2]).sqrt() * 2.0;
+        [
+            (r[2][1] - r[1][2]) / s,
+            0.25 * s,
+            (r[0][1] + r[1][0]) / s,
+            (r[0][2] + r[2][0]) / s,
+        ]
+    } else if r[1][1] > r[2][2] {
+        let s = (1.0 + r[1][1] - r[0][0] - r[2][2]).sqrt() * 2.0;
+        [
+            (r[0][2] - r[2][0]) / s,
+            (r[0][1] + r[1][0]) / s,
+            0.25 * s,
+            (r[1][2] + r[2][1]) / s,
+        ]
+    } else {
+        let s = (1.0 + r[2][2] - r[0][0] - r[1][1]).sqrt() * 2.0;
+        [
+            (r[1][0] - r[0][1]) / s,
+            (r[0][2] + r[2][0]) / s,
+            (r[1][2] + r[2][1]) / s,
+            0.25 * s,
+        ]
+    };
+    let sign = if q[0] < 0.0 { -1.0 } else { 1.0 };
+    let unit = (1u64 << 30) as f64;
+    Frame {
+        origin_nm: p.t.map(|v| (v / NM).round() as i64),
+        rotation_q30: q.map(|v| (sign * v * unit).round() as i64),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +304,46 @@ mod tests {
         let mut m = model([0; 3], [0; 3]);
         m.scale_ppm = [2_000_000, 1_000_000, 1_000_000];
         assert_eq!(model_pose(&part([0, 0], 0, Side::Top), &m, 1_600_000), None);
+    }
+
+    #[test]
+    fn a_frame_of_a_pose_gives_the_pose_back() {
+        let exact = [
+            Pose::IDENTITY,
+            Pose::turn(2, 90_000),
+            Pose::turn(2, 180_000),
+            Pose::turn(2, 270_000),
+            Pose::turn(0, 180_000),
+            Pose::turn(1, 90_000).after(&Pose::turn(0, 270_000)),
+        ];
+        for p in exact {
+            let back = frame_pose(&frame_of(&p));
+            assert_eq!(back.r, p.r, "{p:?}");
+        }
+        let odd = Pose::turn(2, 30_000)
+            .after(&Pose::turn(1, 20_000))
+            .after(&Pose::turn(0, 10_000));
+        let back = frame_pose(&frame_of(&odd));
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!(
+                    (back.r[i][j] - odd.r[i][j]).abs() < 1e-9,
+                    "{back:?} {odd:?}"
+                );
+            }
+        }
+        let moved = Pose {
+            r: Pose::IDENTITY.r,
+            t: [0.001, 0.002, 0.003],
+        };
+        assert_eq!(
+            frame_of(&moved).origin_nm,
+            [1_000_000, 2_000_000, 3_000_000]
+        );
+        assert_eq!(
+            frame_of(&Pose::turn(2, 90_000)).rotation_q30,
+            [759_250_125, 0, 0, 759_250_125]
+        );
     }
 
     #[test]

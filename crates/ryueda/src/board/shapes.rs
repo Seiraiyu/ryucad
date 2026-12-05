@@ -103,6 +103,9 @@ pub struct KeepoutInfo {
     pub layers: Vec<usize>,
     pub keeps: Vec<crate::footprint::Keep>,
     pub shape: Shape,
+    /// A height keepout's height and side (ryueda 9.C).
+    pub max_height_nm: Option<i64>,
+    pub side: Option<super::keepout::Side>,
 }
 
 /// A track as drawn.
@@ -737,6 +740,8 @@ fn one(
                 layers,
                 keeps: k.keeps.clone(),
                 shape,
+                max_height_nm: None,
+                side: None,
             });
         }
     }
@@ -1108,6 +1113,8 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
                 layers: ko.indices(n),
                 keeps: ko.keeps.clone(),
                 shape: Shape::regions(Polarity::Positive, [Region::solid(super::outline::ccw(c))]),
+                max_height_nm: ko.max_height_nm,
+                side: ko.side,
             }],
             ..ObjShapes::default()
         };
@@ -1296,6 +1303,7 @@ pub(crate) mod tests {
         let (_, occs) = occ::occurrences(&p, &design).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let board = super::super::file::Board {
+            mcad: None,
             name: "B".into(),
             design: design.clone(),
             preset: "jlc-2l".into(),
@@ -1379,6 +1387,7 @@ pub(crate) mod tests {
         let design = crate::netlist::one_design(p, None).unwrap();
         let net = a_net(p);
         let board = super::super::file::Board {
+            mcad: None,
             name: "B".into(),
             design,
             preset: "jlc-2l".into(),
@@ -1840,6 +1849,7 @@ pub(crate) mod tests {
 
     fn square_board(mm: i64) -> Board {
         Board {
+            mcad: None,
             name: "B".into(),
             design: crate::id::Id::parse("d", "design").unwrap(),
             preset: "jlc-2l".into(),

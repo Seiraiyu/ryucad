@@ -989,6 +989,10 @@ enum FootprintCmd {
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
+        /// Its tallest point above the board, placed on top (a length): what
+        /// height keepouts judge.
+        #[arg(long)]
+        height: Option<String>,
         /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
@@ -1018,6 +1022,10 @@ enum FootprintCmd {
         /// for more (the whole list).
         #[arg(long = "flag")]
         flags: Vec<String>,
+        /// Its tallest point above the board, placed on top (a length), or
+        /// none: what height keepouts judge.
+        #[arg(long)]
+        height: Option<String>,
         /// No flags.
         #[arg(long)]
         no_flags: bool,
@@ -1801,8 +1809,12 @@ enum BoardCmd {
         /// {type: arc, mid: [x, y], to: [x, y]}]}; integers are nanometres, strings
         /// lengths ("10 mm", or "10" in the project's unit).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "OPS", conflicts_with = "envelope")]
         outline: Option<String>,
+        /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
+        /// its outline, cutouts, holes and keepouts, MCAD's until detached.
+        #[arg(long, value_name = "FILE", conflicts_with = "rect")]
+        envelope: Option<PathBuf>,
         /// Copper layers (the preset's by default): N of the preset's copper
         /// with equal FR-4 between, filling its board thickness.
         #[arg(long, value_name = "N")]
@@ -2240,6 +2252,11 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
+    /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
+    /// drill, keepouts, all MCAD's until detached), or `detach` it.
+    #[command(subcommand)]
+    Envelope(EnvelopeCmd),
     /// Pours: copper of one net filled over an area or the whole board,
     /// clear of other nets, with thermal spokes to its pads; refilled on
     /// every write.
@@ -2641,6 +2658,30 @@ enum DrawingCmd {
 }
 
 #[derive(Subcommand)]
+enum EnvelopeCmd {
+    /// Apply an envelope: the board's outline and cutouts, its circles as
+    /// NPTH holes (larger than the preset's largest drill: routed cutouts) and
+    /// its keepouts. Applied again, it replaces what the last one wrote and
+    /// nothing else. --check answers envelope_unapplied when it isn't applied.
+    Apply {
+        board: String,
+        /// The envelope's file.
+        file: PathBuf,
+        #[arg(long)]
+        check: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Take the envelope's marks off: the shapes stay, and ryueda's commands
+    /// edit them again.
+    Detach {
+        board: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum KeepoutCmd {
     /// A keepout by --rect X0,Y0,X1,Y1 or --contour JSON, keeping --keep
     /// kinds (copper, tracks, vias, pads, pours, placements, holes; repeat)
@@ -2659,6 +2700,14 @@ enum KeepoutCmd {
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
+        /// Keep out parts taller than this (a length; 0 keeps out every part):
+        /// judged against footprints' heights (ryueda 9.C).
+        #[arg(long)]
+        max_height: Option<String>,
+        /// The side a height keepout judges parts on: top or bottom (both by
+        /// default).
+        #[arg(long)]
+        side: Option<String>,
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..], id?}].
@@ -2682,6 +2731,12 @@ enum KeepoutCmd {
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
+        /// A height keepout's height (a length), or none.
+        #[arg(long)]
+        max_height: Option<String>,
+        /// top, bottom, or both.
+        #[arg(long)]
+        side: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3966,17 +4021,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
             footprint: footprint.clone(),
         },
-        Command::Footprint(FootprintCmd::Create { name, id, mount, ops, expect }) => {
+        Command::Footprint(FootprintCmd::Create { name, id, mount, height, ops, expect }) => {
             Request::FootprintCreate {
                 name: name.clone(),
                 id: id.clone(),
                 mount: mount.clone(),
+                height: height.clone(),
                 ops: ops.0.clone(),
                 expected_revision: expect.expect.clone(),
             }
         }
         Command::Footprint(FootprintCmd::Edit {
-            footprint, name, description, tags, no_tags, mount, flags, no_flags, ops, expect,
+            footprint, name, description, tags, no_tags, mount, flags, no_flags, height, ops, expect,
         }) => {
             let list = |none: bool, v: &Vec<String>| match (none, v.is_empty()) {
                 (true, _) => Some(Vec::new()),
@@ -3990,6 +4046,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 tags: list(*no_tags, tags),
                 mount: mount.clone(),
                 flags: list(*no_flags, flags),
+                height: height.clone(),
                 ops: ops.0.clone(),
                 expected_revision: expect.expect.clone(),
             }
@@ -5014,6 +5071,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             design,
             rect,
             outline,
+            envelope,
             layers,
             preset,
             id,
@@ -5026,6 +5084,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .as_deref()
                 .map(|o| json_arg("--outline", o))
                 .transpose()?,
+            envelope: envelope.as_ref().map(|e| absolute(here, e)),
             layers: *layers,
             preset: preset.clone(),
             id: id.clone(),
@@ -5458,10 +5517,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect,
             layers,
             keeps,
+            max_height,
+            side,
             id,
             ops,
             expect,
         })) => Request::BoardKeepoutAdd { dry_run: false, brief: false,
+            max_height: max_height.clone(),
+            side: side.clone(),
             board: board.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
@@ -5478,8 +5541,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect,
             layers,
             keeps,
+            max_height,
+            side,
             expect,
         })) => Request::BoardKeepoutEdit { dry_run: false, brief: false,
+            max_height: max_height.clone(),
+            side: side.clone(),
             board: board.clone(),
             keepout: keepout.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
@@ -5646,6 +5713,27 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             Request::BoardRulesExplain {
                 board: board.clone(),
                 refs: refs.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Envelope(EnvelopeCmd::Apply {
+            board,
+            file,
+            check,
+            expect,
+        })) => Request::BoardEnvelopeApply {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            file: absolute(here, file),
+            check: *check,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Envelope(EnvelopeCmd::Detach { board, expect })) => {
+            Request::BoardEnvelopeDetach {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                expected_revision: expect.expect.clone(),
             }
         }
         Command::Board(BoardCmd::Mcad {

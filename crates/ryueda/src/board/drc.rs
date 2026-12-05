@@ -1563,7 +1563,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 21] = [
+const RULES: [Rule; 22] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -1580,6 +1580,7 @@ const RULES: [Rule; 21] = [
     |c| silk_edges(c.shapes, c.board, c.scope),
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
+    |c| super::keepout::check_heights(c.shapes, c.occs, c.board),
     |c| super::pour::findings(c.shapes, c.board),
     |c| empty_layers(c.conn, c.board, c.incomplete),
     |c| super::pairs::judge(c.shapes, c.board, c.rules),

@@ -7794,6 +7794,121 @@ sections! {
     drawing_annotations => drawing_annotations_section(&mut golden),
     script => script_section(&mut golden),
     pcba => pcba_section(&mut golden),
+    envelope => envelope_section(&mut golden),
+}
+
+/// The enclosure plate's envelope (ryueda 9.C): a 32 × 26 × 1.6 mm plate
+/// with four ⌀3.2 holes 3.5 mm in from its corners, a 3 × 6 mm notch in
+/// its left edge, one corner rounded 2 mm and a keepout sketch `lid`
+/// (6 × 4 mm, `lid:top@2mm`), alike on one thread and four. Its text, with
+/// the version and project ID taken out, is golden, and is ryueda's
+/// fixture `crates/ryueda/tests/data/envelope/plate.envelope.json`:
+/// written under `UPDATE_GOLDEN=1`, held to otherwise (ryueda's tests
+/// can't run ryucad, as ryucad's can't run ryueda: 9.B's buck the other
+/// way).
+fn envelope_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("envelope");
+    let mut texts = Vec::new();
+    for threads in [1, 4] {
+        let text = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let dir = tempfile::tempdir().unwrap();
+                ryucad::server::init(dir.path(), None).unwrap();
+                let mut m = ryucad::session::Session::open(dir.path()).unwrap();
+                let mut must = |method: &str, p: serde_json::Value| common::must(&mut m, method, p);
+                must("part.create", json!({"part": "plate"}));
+                must("feature.add", json!({"part": "plate", "type": "box", "id": "b",
+                                          "params": {"x": 32, "y": 26, "z": 1.6}}));
+                must("feature.add", json!({"part": "plate", "type": "box", "id": "notch",
+                                          "params": {"x": 4, "y": 6, "z": 4}, "operation": "cut",
+                                          "targets": ["b"], "placement": {"origin": [-1, 10, -1]}}));
+                let top_sketch = |must: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value,
+                                  id: &str,
+                                  ops: serde_json::Value| {
+                    must("feature.add", json!({"part": "plate", "type": "sketch", "id": id,
+                        "placement": {"origin": [0, 0, 1.6], "x": [1, 0, 0], "z": [0, 0, 1]}}));
+                    must("sketch.edit", json!({"part": "plate", "sketch": id, "ops": ops}));
+                };
+                top_sketch(&mut must, "holes", json!([
+                    {"op": "add", "id": "p1", "type": "point", "at": [3.5, 3.5]},
+                    {"op": "add", "id": "p2", "type": "point", "at": [28.5, 3.5]},
+                    {"op": "add", "id": "p3", "type": "point", "at": [28.5, 22.5]},
+                    {"op": "add", "id": "p4", "type": "point", "at": [3.5, 22.5]},
+                    {"op": "add", "type": "fix", "a": "p1"}, {"op": "add", "type": "fix", "a": "p2"},
+                    {"op": "add", "type": "fix", "a": "p3"}, {"op": "add", "type": "fix", "a": "p4"}]));
+                must("feature.add", json!({"part": "plate", "type": "hole", "id": "h", "sketch": "holes",
+                    "points": ["p1", "p2", "p3", "p4"], "diameter": 3.2, "depth": "through_all"}));
+                let body = must("inspect", json!({"part": "plate", "feature": "h"}))["bodies"][0].clone();
+                let named = |kind: &str, pick: &dyn Fn(&serde_json::Value) -> bool| -> String {
+                    body[kind].as_array().unwrap().iter().find(|e| pick(e)).unwrap()["name"]
+                        .as_str().unwrap().to_owned()
+                };
+                let near = |v: &serde_json::Value, p: [f64; 3]| {
+                    (0..3).all(|k| (v["point"][k].as_f64().unwrap() - p[k]).abs() < 1e-9)
+                };
+                let lo = named("vertices", &|v| near(v, [0.032, 0.026, 0.0]));
+                let hi = named("vertices", &|v| near(v, [0.032, 0.026, 0.0016]));
+                let edge = named("edges", &|e| {
+                    (e["start"] == lo.as_str() && e["end"] == hi.as_str())
+                        || (e["start"] == hi.as_str() && e["end"] == lo.as_str())
+                });
+                must("feature.add", json!({"part": "plate", "type": "fillet", "id": "round",
+                    "radius": 2, "edges": [format!("plate/b/{edge}")]}));
+                top_sketch(&mut must, "lid", json!([
+                    {"op": "add", "id": "p1", "type": "point", "at": [13, 11]},
+                    {"op": "add", "id": "p2", "type": "point", "at": [19, 11]},
+                    {"op": "add", "id": "p3", "type": "point", "at": [19, 15]},
+                    {"op": "add", "id": "p4", "type": "point", "at": [13, 15]},
+                    {"op": "add", "id": "l1", "type": "line", "start": "p1", "end": "p2"},
+                    {"op": "add", "id": "l2", "type": "line", "start": "p2", "end": "p3"},
+                    {"op": "add", "id": "l3", "type": "line", "start": "p3", "end": "p4"},
+                    {"op": "add", "id": "l4", "type": "line", "start": "p4", "end": "p1"},
+                    {"op": "add", "type": "fix", "a": "p1"}, {"op": "add", "type": "fix", "a": "p2"},
+                    {"op": "add", "type": "fix", "a": "p3"}, {"op": "add", "type": "fix", "a": "p4"}]));
+                let body = must("inspect", json!({"part": "plate", "feature": "round"}))["bodies"][0].clone();
+                let top = body["faces"].as_array().unwrap().iter().find(|f| {
+                    let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+                    f["surface"]["type"] == "plane"
+                        && f["surface"]["frame"]["z"][2].as_f64().unwrap() * sign > 0.5
+                }).unwrap()["name"].as_str().unwrap().to_owned();
+                let v = must("envelope", json!({"part": "plate", "face": format!("plate/b/{top}"),
+                                               "keepouts": ["lid:top@2mm"]}));
+                let mut d = ryu_mcad::envelope::read(v["document"].as_str().unwrap().as_bytes()).unwrap();
+                d.source.ryucad = "0.0.0".into();
+                d.source.project = "0".repeat(32);
+                ryu_mcad::envelope::to_text(&d)
+            });
+        texts.push(text);
+    }
+    assert_eq!(texts[0], texts[1], "one thread and four");
+    let text = &texts[0];
+    let d = ryu_mcad::envelope::read(text.as_bytes()).unwrap();
+    assert_eq!(d.circles.len(), 4, "{text}");
+    assert_eq!(d.keepouts.len(), 1, "{text}");
+    s.str(text);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryueda/tests/data/envelope/plate.envelope.json");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+    } else {
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        let first = have
+            .lines()
+            .zip(text.lines())
+            .find(|(a, b)| a != b)
+            .map(|(a, b)| format!("committed {a:?}, written {b:?}"))
+            .unwrap_or_else(|| "a line added or removed".to_owned());
+        assert!(
+            have == *text,
+            "{} is stale ({first}): regenerate with UPDATE_GOLDEN=1",
+            path.display()
+        );
+    }
 }
 
 /// The buck's PCBA (ryueda 9.B, `tests/data/pcba/buck.pcba.json`, which
