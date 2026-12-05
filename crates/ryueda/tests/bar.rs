@@ -2615,6 +2615,82 @@ fn the_bucks_board_merge_status() {
     assert!(best <= bar(Duration::from_secs(2)), "{best:?}");
 }
 
+/// Design 1035's package bar (ryueda 14.E): the buck's board released,
+/// then its design (its parts given maker part numbers), and each
+/// packaged to a zip through a warm daemon, best of three each; their
+/// sum within 5 s. The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let b = buck_board::BOARD;
+    ryueda(&["pdm", "init"]);
+    ryueda(&["props", "set", b, "number=PCB-0001"]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "buck"]);
+    ryueda(&["release", "propose", b]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "board A"]);
+    ryueda(&["props", "set", "supply", "number=PCBA-0001"]);
+    let list = ryueda(&["libcomp", "list"]);
+    for c in list["libcomps"].as_array().unwrap() {
+        if c["mpn"].as_str().unwrap_or_default().is_empty() {
+            let id = c["id"].as_str().unwrap();
+            let mpn = format!("TEST-{id}");
+            ryueda(&[
+                "libcomp",
+                "edit",
+                id,
+                "--manufacturer",
+                "Yageo",
+                "--mpn",
+                &mpn,
+            ]);
+        }
+    }
+    ryueda(&["release", "propose", "supply"]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "supply A"]);
+    let mut total = Duration::ZERO;
+    for part in [b, "supply"] {
+        let out = dir.path().join(format!("{part}.zip"));
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let t = Instant::now();
+            let v = ryueda(&["release", "package", part, "--out", out.to_str().unwrap()]);
+            best = best.min(t.elapsed());
+            assert_eq!(v["label"], "A", "{v}");
+        }
+        println!("the buck's {part} package through a warm daemon: best of three {best:?}");
+        total += best;
+    }
+    println!("the buck's packages, board and design: {total:?}");
+    ryueda(&["daemon", "stop"]);
+    assert!(total <= bar(Duration::from_secs(5)), "{total:?}");
+}
+
 /// The buck's envelope applied (ryueda 9.C, design 1037): the plate's
 /// envelope (`tests/data/envelope/plate.envelope.json`, written by
 /// ryucad) and a variant with one circle moved, applied alternately
