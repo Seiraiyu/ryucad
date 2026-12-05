@@ -1133,3 +1133,19 @@ fn a_boards_proposal_records_its_drc_and_islands() {
         <ryueda::Eda as Product>::content(&files, &id).unwrap()
     );
 }
+
+/// Where-used of a board is the design that assembles it (plan 14.D).
+#[test]
+fn a_boards_where_used_is_its_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let v = ok(&board, &run, false, &["where-used", buck_board::BOARD]);
+    assert_eq!(v["part"], buck_board::BOARD);
+    assert_eq!(
+        v["working"],
+        json!([{"design": "supply", "quantity": 1}]),
+        "{v}"
+    );
+    assert_eq!(v["released"], json!([]));
+}
