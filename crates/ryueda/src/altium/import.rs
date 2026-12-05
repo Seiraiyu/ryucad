@@ -409,9 +409,22 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         }
     }
     comps.sort_by(|a, b| (a.0, &a.3.lib_ref).cmp(&(b.0, &b.3.lib_ref)));
+    // Every component's IDs are taken before any is mapped, so a refused
+    // one keeps its own and a sibling's never moves when it's fixed.
     let mut sym_taken = BTreeSet::new();
     let mut comp_taken = BTreeSet::new();
-    for (s, path, sl, c) in &comps {
+    let ids: Vec<(Id, Vec<Id>)> = comps
+        .iter()
+        .map(|(s, _, _, c)| {
+            let sid = id_for(s, &c.lib_ref, &mut sym_taken);
+            let cids = std::iter::once(&c.lib_ref)
+                .chain(&c.aliases)
+                .map(|name| id_for(s, name, &mut comp_taken))
+                .collect();
+            (sid, cids)
+        })
+        .collect();
+    for ((_, path, sl, c), (sid, cids)) in comps.iter().zip(ids) {
         let n = notes.entry((*path).clone()).or_default();
         let drawn = match schlib::symbol_of(c, &sl.fonts, &mut n.rounding) {
             Ok(d) => d,
@@ -435,7 +448,6 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
             refused.push(refusal(path, &c.lib_ref, ObjKind::Symbol, &e));
             continue;
         }
-        let sid = id_for(s, &c.lib_ref, &mut sym_taken);
         planned.push(Planned {
             kind: ObjKind::Symbol,
             text: doc::to_string::<symbol::Symbol>(sym, symbol::KIND, symbol::format_of(sym)),
@@ -466,7 +478,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
                 }
             }
         }
-        for name in std::iter::once(&c.lib_ref).chain(&c.aliases) {
+        for cid in cids {
             let comp = crate::kicad::import::component(
                 &drawn.props,
                 LibRef::local(sid.clone()),
@@ -475,7 +487,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
             planned.push(Planned {
                 kind: ObjKind::Libcomp,
                 text: doc::to_string(&comp, libcomp::KIND, libcomp::format_of(&comp)),
-                id: id_for(s, name, &mut comp_taken),
+                id: cid,
             });
         }
     }
@@ -573,6 +585,68 @@ mod tests {
         assert!(c.contains("\"value\": \"10k\""), "{c}");
         let again = import(&mut s, &opts, None).unwrap();
         assert_eq!(again["files"], serde_json::json!([]));
+    }
+
+    /// A SchLib holding `LED 0603` and `LED_0603`, whose IDs collide;
+    /// `LED 0603`'s two pins are both numbered 1 when `broken`.
+    fn colliding(dir: &Path, broken: bool) -> PathBuf {
+        let mut b = ryu_cfb::testing::Builder::default();
+        b.stream(
+            "FileHeader",
+            &text_record(b"|HEADER=Protel for Windows - Schematic Library Editor Binary File Version 5.0|CompCount=2|LibRef0=LED 0603|LibRef1=LED_0603"),
+        );
+        for (name, second) in [
+            ("LED 0603", if broken { "1" } else { "2" }),
+            ("LED_0603", "2"),
+        ] {
+            let data = [
+                text_record(format!("|RECORD=1|LibReference={name}|PartCount=2").as_bytes()),
+                text_record(b"|RECORD=34|Text=D?|Name=Designator"),
+                crate::altium::schlib::tests::pin_record(1, 4, 2, 10, -10, 0, "A", "1"),
+                crate::altium::schlib::tests::pin_record(1, 4, 0, 10, 10, 0, "K", second),
+                text_record(b"|RECORD=44"),
+            ]
+            .concat();
+            b.stream(&format!("{name}/Data"), &data);
+        }
+        let sch = dir.join("Leds.SchLib");
+        std::fs::write(&sch, b.build()).unwrap();
+        sch
+    }
+
+    #[test]
+    fn a_refused_component_keeps_its_ids_so_a_sibling_never_moves() {
+        let run = |broken: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("p");
+            crate::project::tests::manifest(&root, crate::project::ProjectKind::Design, &[]);
+            let sch = colliding(dir.path(), broken);
+            let mut s = Session::open(&root).unwrap();
+            let opts = Options {
+                paths: vec![sch],
+                ..Default::default()
+            };
+            import(&mut s, &opts, None).unwrap()
+        };
+        let broken = run(true);
+        let fixed = run(false);
+        assert_eq!(broken["refused"].as_array().unwrap().len(), 1, "{broken}");
+        assert_eq!(fixed["refused"], serde_json::json!([]), "{fixed}");
+        assert_eq!(
+            broken["symbols"]["added"],
+            serde_json::json!(["lib/self/symbol/leds_led_0603-2"])
+        );
+        assert_eq!(
+            fixed["symbols"]["added"],
+            serde_json::json!([
+                "lib/self/symbol/leds_led_0603",
+                "lib/self/symbol/leds_led_0603-2"
+            ])
+        );
+        assert_eq!(
+            broken["components"]["added"],
+            serde_json::json!(["lib/self/libcomp/leds_led_0603-2"])
+        );
     }
 
     #[test]

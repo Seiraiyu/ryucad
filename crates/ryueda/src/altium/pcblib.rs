@@ -613,7 +613,7 @@ impl Pad6 {
             1 if size[0] == size[1] => PadShape::Circle,
             1 => PadShape::Oval,
             2 => PadShape::Rect,
-            // An octagon: each corner cut by (1 − 1/√2)/... of the
+            // An octagon: each corner cut by (1 − 1/√2) of the
             // smaller side, 29.2893 %.
             3 => PadShape::Chamfered {
                 ratio_ppm: 292_893,
