@@ -6,6 +6,8 @@
 //! `UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism` and review
 //! the diff like any other change.
 
+#[path = "support/altium_gen.rs"]
+mod altium_gen;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -2598,6 +2600,65 @@ fn the_bucks_board_diff_is_bit_exact() {
     ));
     let dir = tempfile::tempdir().unwrap();
     buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
+    golden.finish();
+}
+
+/// The Altium fixtures (ryueda 11.C, written by our own writer) imported
+/// on `threads` threads: the answer (its revision out, the source folder
+/// as `<src>`) and every library file written, by path, each its BLAKE3.
+fn altium_library(threads: usize) -> (Value, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let (sch, pcb, _) = altium_gen::write(&src);
+    let root = dir.path().join("a");
+    std::fs::create_dir_all(&root).unwrap();
+    ryueda(&root, threads, &["init"]);
+    let mut a = ryueda(
+        &root,
+        threads,
+        &[
+            "import",
+            "altium",
+            sch.to_str().unwrap(),
+            pcb.to_str().unwrap(),
+        ],
+    );
+    a.as_object_mut().unwrap().remove("revision");
+    let text = a
+        .to_string()
+        .replace(&src.to_string_lossy().into_owned(), "<src>");
+    let a: Value = serde_json::from_str(&text).unwrap();
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.join("library")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = ryueda::source::relative(&root, &path);
+                let hash = blake3::hash(&std::fs::read(&path).unwrap())
+                    .to_hex()
+                    .to_string();
+                files.insert(rel, Value::from(hash));
+            }
+        }
+    }
+    (a, serde_json::to_value(files).unwrap())
+}
+
+#[test]
+fn altium_libraries_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/altium.txt"
+    ));
+    let one = altium_library(1);
+    assert_eq!(altium_library(8), one, "8 threads as one");
+    assert_eq!(one.1.as_object().unwrap().len(), 12, "{}", one.1);
+    assert_eq!(one.0["refused"], serde_json::json!([]), "{}", one.0);
+    golden.json("altium.answer", &one.0);
+    golden.json("altium.library", &one.1);
     golden.finish();
 }
 

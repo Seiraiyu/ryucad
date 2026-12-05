@@ -1242,7 +1242,8 @@ fn dispatch(
                                 "mechanical {n}={layer}: a mechanical layer is 1 to 16, named courtyard, fab or edge"
                             ),
                         )
-                        .with("mechanical", format!("{n}={layer}")));
+                        .with("param", "mechanical")
+                        .with("value", format!("{n}={layer}")));
                     }
                 }
             }
