@@ -1699,8 +1699,8 @@ enum FeatureCmd {
     /// plane, what an extrude or revolve sweeps and how far, a fillet's or
     /// chamfer's sizes and edges, a hole's points, form, sizes and depth,
     /// a pattern's seeds, form, directions, counts and skips, an instance's
-    /// revision, pose and fixing, or a mate's form, connectors, offsets and
-    /// driven values.
+    /// part (--of), revision, pose and fixing (keeping its ID and mates), or
+    /// a mate's form, connectors, offsets and driven values.
     Edit {
         part: String,
         id: String,
