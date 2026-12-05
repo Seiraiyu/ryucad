@@ -515,10 +515,25 @@ fn plan_design(
     }
     let ids = out.objects.clone();
     let of = |k: &Key| ids[k].clone();
+    // A key the model names but no block declares (a reader's slip, #1354's
+    // kind): an internal error naming it, never a panic.
+    let get = |k: &Key| -> Result<Id> {
+        ids.get(k).cloned().ok_or_else(|| {
+            Error::new(
+                Code::Internal,
+                format!(
+                    "the import model names {} {}, which no block declares",
+                    k.kind, k.key
+                ),
+            )
+            .with("kind", k.kind)
+            .with("key", &k.key)
+        })
+    };
     let node = |t: &To| -> Result<Node> {
         Ok(match t {
-            To::Net(k) => Node::Net(of(k)),
-            To::Port(k) => Node::Port(of(k)),
+            To::Net(k) => Node::Net(get(k)?),
+            To::Port(k) => Node::Port(get(k)?),
             To::Rail(r) => Node::Rail(rails.get(r).cloned().ok_or_else(|| {
                 Error::new(
                     Code::Internal,
@@ -539,7 +554,7 @@ fn plan_design(
         path,
         &conn::Design {
             name: d.name.clone(),
-            root: of(&d.root),
+            root: get(&d.root)?,
         },
         conn::DESIGN_KIND,
     );
@@ -571,15 +586,15 @@ fn plan_design(
                     .buses
                     .iter()
                     .map(|(k, x)| {
-                        (
+                        Ok((
                             of(k),
                             conn::Bus {
                                 name: x.name.clone(),
-                                nets: x.nets.iter().map(of).collect(),
+                                nets: x.nets.iter().map(get).collect::<Result<_>>()?,
                             },
-                        )
+                        ))
                     })
-                    .collect(),
+                    .collect::<Result<_>>()?,
                 properties: Default::default(),
             },
             conn::BLOCK_KIND,
@@ -593,10 +608,16 @@ fn plan_design(
                     voltage: None,
                     current: None,
                     impedance: None,
-                    pair: n.pair.as_ref().map(|(with, polarity)| conn::Pair {
-                        with: of(with),
-                        polarity: *polarity,
-                    }),
+                    pair: n
+                        .pair
+                        .as_ref()
+                        .map(|(with, polarity)| {
+                            Ok::<_, Error>(conn::Pair {
+                                with: get(with)?,
+                                polarity: *polarity,
+                            })
+                        })
+                        .transpose()?,
                     tags: BTreeSet::new(),
                 },
                 conn::NET_KIND,
@@ -644,12 +665,12 @@ fn plan_design(
             let ports = i
                 .ports
                 .iter()
-                .map(|(pk, t)| Ok((of(pk), node(t)?)))
+                .map(|(pk, t)| Ok((get(pk)?, node(t)?)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             out.writes.put(
                 part_path(&bid, Part::Instance, &of(k)),
                 &conn::Instance {
-                    of: of(&i.of),
+                    of: get(&i.of)?,
                     ports,
                     refdes: None,
                     properties: Default::default(),
@@ -657,10 +678,13 @@ fn plan_design(
                         .overrides
                         .iter()
                         .map(|(path, r)| {
-                            let p: Vec<String> = path.iter().map(|k| of(k).to_string()).collect();
-                            (p.join("/"), r.clone())
+                            let p: Vec<String> = path
+                                .iter()
+                                .map(|k| get(k).map(|id| id.to_string()))
+                                .collect::<Result<_>>()?;
+                            Ok((p.join("/"), r.clone()))
                         })
-                        .collect(),
+                        .collect::<Result<_>>()?,
                 },
                 conn::INSTANCE_KIND,
             );
@@ -1121,6 +1145,24 @@ pub(crate) mod tests {
             .unwrap()
             .1;
         assert!(text.as_deref().unwrap().contains("held_gnd"), "{text:?}");
+    }
+
+    #[test]
+    fn a_key_no_block_declares_is_an_internal_error_not_a_panic() {
+        let (_dir, s) = project();
+        let mut m = two_level_model();
+        let d = m.design.as_mut().unwrap();
+        let c = d
+            .blocks
+            .values_mut()
+            .flat_map(|b| b.components.values_mut())
+            .next()
+            .unwrap();
+        c.pins
+            .insert("1".into(), To::Port(k("port", "nowhere:carried:X")));
+        let e = plan(&s, &id("demo"), &m, &Options::default()).unwrap_err();
+        assert_eq!(e.code, Code::Internal);
+        assert_eq!(e.details["key"], "nowhere:carried:X");
     }
 
     #[test]
