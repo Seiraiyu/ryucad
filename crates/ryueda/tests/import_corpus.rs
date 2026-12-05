@@ -421,9 +421,17 @@ fn pinned_projects_against_kicad() {
             continue;
         }
         let fab = tmp.path().join("fab");
+        // KiCad's boards carry their own DRC errors: exported regardless.
         ok(
             &root,
-            &["board", "export", &board, "--out", fab.to_str().unwrap()],
+            &[
+                "board",
+                "export",
+                &board,
+                "--out",
+                fab.to_str().unwrap(),
+                "--allow-errors",
+            ],
         );
         let pcb_path = project.with_extension("kicad_pcb");
         let (pcb, _) =
@@ -499,7 +507,32 @@ fn pinned_projects_against_kicad() {
                 }
             }
             let c = compare(&ours, &theirs);
-            println!("{name}: {layer}: {:.4} of the ink differs", c.share());
+            // Where they differ: ink only ours has and only KiCad's has,
+            // each with its box in board millimetres.
+            let mut only = [(0usize, [f64::MAX, f64::MAX, f64::MIN, f64::MIN]); 2];
+            for py in 0..ours.h.min(theirs.h) {
+                for px in 0..ours.w.min(theirs.w) {
+                    let (a, b) = (ours.ink[py * ours.w + px], theirs.ink[py * theirs.w + px]);
+                    if a == b {
+                        continue;
+                    }
+                    let (x, y) = (
+                        (minx as f64 + (px as f64 + 0.5) * npp) / 1e6,
+                        (maxy as f64 - (py as f64 + 0.5) * npp) / 1e6,
+                    );
+                    let o = &mut only[usize::from(b)];
+                    o.0 += 1;
+                    o.1 = [o.1[0].min(x), o.1[1].min(y), o.1[2].max(x), o.1[3].max(y)];
+                }
+            }
+            println!(
+                "{name}: {layer}: {:.4} of the ink differs; ours only {} px in {:?} mm, KiCad's only {} px in {:?} mm",
+                c.share(),
+                only[0].0,
+                only[0].1,
+                only[1].0,
+                only[1].1
+            );
             if c.share() > MAX_SHARE || c.far.is_some() {
                 failed.push(format!(
                     "{name}: {layer}'s copper differs from KiCad's: {:.4} of the ink, far from an edge at {:?} (edge reach {EDGE_REACH})",
