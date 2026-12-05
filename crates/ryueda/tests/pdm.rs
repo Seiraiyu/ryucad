@@ -4,6 +4,12 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
 #[path = "support/gitrepo.rs"]
@@ -1002,4 +1008,61 @@ fn a_library_in_another_repository_is_fetched_pinned_updated_and_refused_when_re
             ok(&board, &run, true, &["daemon", "stop"]);
         }
     }
+}
+
+/// The buck with its board laid out (ryueda 7.G's fixture), committed in
+/// a repository of its own under `dir`: its top and project folders
+/// (plan 14.D).
+fn buck_board_project(dir: &Path) -> (PathBuf, PathBuf) {
+    let top = dir.join("repo");
+    let run = dir.join("run");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q"]);
+    let board = top.join("buck");
+    std::fs::create_dir_all(&board).unwrap();
+    ok(&board, &run, false, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "buck"]);
+    (top, board)
+}
+
+/// A board is a part of its own, with its kind and the notice of a
+/// random-looking ID (plan 14.D).
+#[test]
+fn a_board_is_a_part_with_properties_and_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let v = ok(&board, &run, false, &["props", "show", buck_board::BOARD]);
+    assert_eq!(v["kind"], "board", "{v}");
+    assert!(
+        v["notices"]
+            .as_array()
+            .is_some_and(|n| n.iter().any(|n| n["code"] == "board_id_random")),
+        "{v}"
+    );
+    assert_eq!(v["state"]["state"], "in_work", "{v}");
+    let (code, v) = ryueda(&board, &run, false, &["props", "show", "nope"]);
+    assert_ne!(code, 0);
+    assert_eq!(v["error"]["code"], "not_found");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("design or board"),
+        "{v}"
+    );
 }

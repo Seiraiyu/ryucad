@@ -267,30 +267,44 @@ pub fn configure(session: &mut Session, change: Change, expected: Option<&str>) 
     config(session)
 }
 
-/// The part `part` names, if the project has it: a design in a design
-/// project, a library component in a library project.
+/// The part `part` names, if the project has it: a design or a board in
+/// a design project (plan 14.D), a library component in a library
+/// project.
 pub(crate) fn part_id(session: &Session, part: &str) -> Result<Id> {
     let id = Id::parse(part, "part")?;
     if !ryupdm::product::part_ids::<crate::Eda>(&session.snapshot())?.contains(&id) {
-        let kind = super::kind_name(session.project().manifest.project_kind);
+        let kind = match session.project().manifest.project_kind {
+            crate::project::ProjectKind::Design => "design or board",
+            crate::project::ProjectKind::Library => "component",
+        };
         return Err(Error::new(Code::NotFound, format!("no {kind} {id}")).with("part", &id));
     }
     Ok(id)
 }
 
-/// A notice for a design about to get its first property or release
-/// with a random-looking ID, which its tags will carry (design 629).
+/// The kind of part `id` is (`design`, `board`, `component`).
+pub(crate) fn kind_name_of(session: &Session, id: &Id) -> &'static str {
+    super::kind_of(&session.snapshot(), id)
+        .map(|k| k.as_str())
+        .unwrap_or_else(|_| super::kind_name(session.project().manifest.project_kind))
+}
+
+/// A notice for a design or a board about to get its first property or
+/// release with a random-looking ID, which its tags will carry (design
+/// 629; boards, plan 14.D).
 pub(crate) fn notice(session: &Session, id: &Id) -> Option<Value> {
-    (session.project().manifest.project_kind == crate::project::ProjectKind::Design
-        && super::random_looking(id))
-    .then(|| {
-        json!({
-            "code": "design_id_random",
-            "message": format!(
-                "design {id} has a random ID, which its tags (ryupdm/{id}/<label>) will carry: create designs with --id to give them readable ones"
-            ),
-        })
-    })
+    if session.project().manifest.project_kind != crate::project::ProjectKind::Design
+        || !super::random_looking(id)
+    {
+        return None;
+    }
+    let kind = kind_name_of(session, id);
+    Some(json!({
+        "code": format!("{kind}_id_random"),
+        "message": format!(
+            "{kind} {id} has a random ID, which its tags (ryupdm/{id}/<label>) will carry: create {kind}s with --id to give them readable ones"
+        ),
+    }))
 }
 
 /// `props.get`: every core and declared property, set or not, with its
@@ -342,7 +356,7 @@ pub fn get(session: &mut Session, part: &str) -> Result<Value> {
     let faults = pp.faults.clone();
     let mut v = json!({
         "part": id,
-        "kind": super::kind_name(session.project().manifest.project_kind),
+        "kind": kind_name_of(session, &id),
         "properties": list,
         "faults": faults,
         "state": super::state_of(session, &id),
