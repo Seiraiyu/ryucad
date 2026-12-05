@@ -205,7 +205,10 @@ enum Command {
     /// Import a STEP file: store it in the project (imports/) and make a part of each
     /// product's bodies and an assembly of each product's children, add one product's
     /// bodies to a part with --into, or replace a file imported before with --update.
-    /// `import convert` turns a reference into a healed solid, or back.
+    /// A ryueda PCBA document (<board>.pcba.json, from `ryueda board mcad`, its models/
+    /// beside it) makes the board as a part (<board>-board), a part per model, and an
+    /// assembly <board> placing them. `import convert` turns a reference into a healed
+    /// solid, or back.
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Import {
         #[command(subcommand)]
@@ -3141,14 +3144,14 @@ struct Groups(Value);
 
 #[derive(Args)]
 struct ImportArgs {
-    /// The STEP file (.step or .stp).
+    /// The STEP file (.step or .stp), or a ryueda PCBA document (.pcba.json).
     #[arg(required = true)]
     file: Option<std::path::PathBuf>,
     /// The part or assembly to make of the file's one root.
     #[arg(long)]
     part: Option<String>,
-    /// Replace this imported file (imports/<name>.step) with the file's bytes, and
-    /// update what was made of it.
+    /// Replace this imported file (imports/<name>.step, or imports/<name>.pcba.json for a
+    /// PCBA) with the file's bytes, and update what was made of it.
     #[arg(long, value_name = "IMPORTED")]
     update: Option<String>,
     /// Add the bodies to this part instead of making parts.
