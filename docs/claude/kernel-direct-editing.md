@@ -932,3 +932,36 @@ Design 1170, plan 25.C (#1255).
 - **Answers.** Question 1645 (the retry): yes, refusals that retry may spend up to about 3x their units until 25.D's caps. 1646 (sorted stretches noted): yes. 1648 and 1650: the two exceptions above. 1649: restate the fixed point; seed 339 in `KNOWN_RENAMED`.
 - **Testing.** Unit tests: `name::neutral`'s `index_names_are_distinct_and_by_slot` and `the_wrap_names_its_result_as_the_callers_key`; `name::record`'s `a_sorted_stretch_is_sorted_again_under_the_other_key`; `boolean`'s `a_booleans_names_derived_again_are_the_other_keys`; `work`'s `a_parallel_maps_names_are_recorded_for_its_caller` (1, 2 and 8 threads); `error`'s `a_refusals_names_are_renamed`; `heal::tests::names_derived_again_under_another_key_are_that_keys`; `retrim::tests`' `a_retrim_under_two_keys_is_one_body_after_renaming` (a raised block: it passes without the wrap too, since nothing there breaks a tie by name, and is kept as the property's twin). `key_props` in release; ryucad's `an_import_under_two_part_ids_deletes_its_blends_to_one_body`; ryustep's ignored `ctc_02_with_pmi_deletes_at_its_first_rung` (after `scripts/fetch-corpus.sh`). Ten mutations were run; all ten are caught in debug CI. A piece's cutters back to plain `derive` passed the first version of `a_booleans_names_derived_again_are_the_other_keys`, whose inputs had fixed names and split no face; it now subtracts two crossing slots from a plate whose names, and the tools', are derived under keys made from the boolean's, and catches it. The re-trims unwrapped (`retrim_with` and `retrim_gap` calling `retrim_within` directly) passes `ryukei --lib`, `key_props`, ryucad's two part IDs and CTC 02's 11 keys, but fails `ryukei --test determinism` (`partial_deletes`, `released_pin`) and `tests/retrim.rs`' `the_released_pin_twin_asks_its_start_plane_released` (its refusal names another face, at 71,126 units): the twins' re-trims break ties by name (#1352's review). Fuzzing: 30 minutes a target on cox-worker-2 under `fuzz.yml`'s flags, from the committed corpora, with no crash, timeout or out-of-memory (`edit` 18,398 runs, `tweak` 28,443, `heal` 12,379, `step` 587,477, `boolean` 1,534, `intersect` 8,970), and `fuzz.yml` run 47317809864 (the same six targets, the workflow's 10 minutes each), green.
 - **Limits.** Only heals and re-trims are wrapped. Sweeps, lofts, offsets, sheets and sheet metal still build under keys fixed inside their builders, as 25.A left them, and sheet metal's recognition still differs in the last bit with its key. FTC 07 rd #7830 and linkrods #11, known refusals that refused inside 120 s under the tests' keys on main, now run past the deadline; both are in `KNOWN_REFUSED` and the pinned refused lists, whose tallies count a cancel as the known outcome. Their speed is 25.D's, and so is the `RYUKEI_BARS` defeature run's green.
+
+## Fast refusals (decided in ryukei phase 25.D)
+
+Design 1170, plan 25.D (#1261). The rules are in `kernel-work.md`'s "Fast refusals": `Scope::Meet` at `1 << 23`, honest NURBS bound charges, `GAP` at `1 << 25`, and no ladder memory.
+
+- **The refusals before and after** (cox-worker-2, AMD Ryzen 7 9700X, 2026-12-05, release, one thread, deadline lifted; main `bb57a0689` against the branch; units exact):
+
+| Body | Main | Branch |
+|---|---|---|
+| FTC 07 rd #7830 | 57,153,806 units, 185.7 s | 33,555,905, 91.9 s, `Uncertain` |
+| linkrods #11 | 33,624,904, 722.8 s | 33,622,837, 132.6 s, `ExtensionUnsupported` |
+| STC 07 AP242 e3 #11020 | 33,556,792, 103.5 s | 33,556,396, 98.8 s, `Uncertain` at another face |
+| FTC 10 AP242 #17967 | 47,441,520, 99.5 s | 47,459,790, 101.5 s, `GapNotHealed` |
+| STC 10 AP242 #3044 | 48,851,399, 62.4 s | 49,386,773, 63.5 s, `GapNotHealed` |
+| FTC 07 AP242 #13541 | 29,470,307, 26.3 s | 29,475,698, 27.3 s, `Uncertain` |
+| FTC 10 rb #6468 | 16,741,401, 27.3 s | 16,748,871, 26.9 s, `HealAmbiguous` |
+| FTC 09 AP242 #6016 | 11,714,383, 20.6 s | 11,714,383, 20.4 s, `GapNotHealed` |
+| FTC 11 AP242 #466 | 134,703, 2.0 s | 134,703, 1.9 s, `Uncertain` |
+
+- **The bars** (`RYUKEI_BARS=1`, main and the branch alternated):
+  - The committed defeature run passes again: FTC 07 rd refuses in 92.0 s; 7 defeatured, 2 refused, none past the deadline. On main it failed with FTC 07 rd past the deadline.
+  - The pinned corpus: 19 defeatured at their face counts, every body that deletes within 10% of main, 620.5 s against 590.3 s. Linkrods is still past the 120 s deadline.
+  - `edit_props` builds 40 of 78 and its partial seeds 10 of 17, every line as main's.
+  - No golden moved. Of `tests/work.rs`' figures only the bent rod's delete moved (9,871,290 to 8,652,978).
+- **Design 919's bars stay unmet** (question 1664: recorded on #1261, which stays open for a later stage). The 10 s bar for the four one-operation refusals: FTC 07 rd 91.9 s, FTC 10 rb 26.9 s, STC 10 63.5 s, FTC 07 AP242 27.3 s. The 60 s bar for every corpus refusal: FTC 07 rd, FTC 10 AP242, STC 07 AP242 e3 (about 110 s per body from ryucad), STC 10 AP242 and linkrods are over it. What is left (census XV):
+  - held pairs that never certify (FTC 07 rd's torus/cylinder pairs, linkrods' NURBS/plane pair);
+  - narrowed rebuilds that meet the same pairs again;
+  - several sets, each under its own gap (FTC 10 AP242, STC 10 AP242).
+
+  No cap at the kernel's own rules separates any of them from building work.
+- **STC 08 AP242 #1781** deletes in 2.84 s on main and on the branch. That is 25.C's +26% (2.34 s before 25.C: its sets grow in slot order, question 1648), recorded here as a finding; 25.D neither adds to it nor removes it.
+- **Testing.** See `kernel-work.md`. Fuzzing: 30 minutes a target on cox-worker-2 under `fuzz.yml`'s flags, from the committed corpora, with no crash, timeout or out-of-memory (`edit` 15,849 runs, `tweak` 13,309, `heal` 11,780, `step` 460,689, `boolean` 1,707, `intersect` 9,084), and `fuzz.yml` run 47503431438 (the same six targets, 10 minutes each), green.
+- **Limits.** The re-trim still rebuilds narrowed faces from the start after each ask, meeting pairs it met before. A later stage takes this.

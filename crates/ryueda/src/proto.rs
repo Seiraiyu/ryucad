@@ -610,6 +610,30 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check: bool,
     },
+    /// A design import's source read again (design 1145, ryueda 11.B):
+    /// files untouched here take the source's; files edited here and not
+    /// in the source stay; files changed on both sides are
+    /// `import_conflict`, kept unless `take_all` or `take_source` names
+    /// them. One logged change with the new record; nothing written when
+    /// nothing moved.
+    #[serde(rename = "import.update")]
+    ImportUpdate {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        take_all: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        take_source: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A design import's project against its source as ryueda reads it
+    /// (design 1145, ryueda 11.B): the same pins on the same nets, and no
+    /// copper open or joined that the source has whole; `check_failed`
+    /// with the report when they differ.
+    #[serde(rename = "import.check")]
+    ImportCheck { name: String },
     /// A design import's record deleted; the files it wrote stay, as the
     /// project's own.
     #[serde(rename = "import.forget")]
@@ -2579,6 +2603,7 @@ impl Request {
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
             | Request::ImportDesign { .. }
+            | Request::ImportUpdate { .. }
             | Request::LintConfigure { .. }
             | Request::Layout { .. }
             | Request::LayoutPlace { .. }
@@ -2620,6 +2645,7 @@ impl Request {
                 | Request::ImportKicad { .. }
                 | Request::ImportForget { .. }
                 | Request::ImportDesign { dry_run: false, .. }
+                | Request::ImportUpdate { dry_run: false, .. }
                 | Request::RailAdd { .. }
                 | Request::RailEdit { .. }
                 | Request::Tag { .. }
@@ -2739,6 +2765,8 @@ mod tests {
                 "lib.fetch",
                 "lib.update",
                 "import.design",
+                "import.update",
+                "import.check",
                 "release.package",
                 "release.package.verify"
             ]

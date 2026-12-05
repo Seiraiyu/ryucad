@@ -129,6 +129,17 @@ fn minimum(pf: Option<&ProjectFile>, key: &str) -> Option<i64> {
         .filter(|v| *v > 0)
 }
 
+/// KiCad's least track width (`min_track_width`), if the project gives one.
+pub fn min_track_width(pf: Option<&ProjectFile>) -> Option<i64> {
+    minimum(pf, "min_track_width")
+}
+
+/// A design rule's value as the project gives it, zero included.
+fn setting(pf: Option<&ProjectFile>, key: &str) -> Option<i64> {
+    pf.and_then(|p| mm_value(&p.design_settings["rules"][key]))
+        .filter(|v| *v >= 0)
+}
+
 /// The board's default rules and each class's (by its name).
 pub fn rules(pf: Option<&ProjectFile>) -> (RuleSet, BTreeMap<String, RuleSet>) {
     let Some(p) = pf else {
@@ -176,6 +187,9 @@ pub struct Written {
     pub clearances: Vec<i64>,
     pub widths: Vec<i64>,
     pub vias: Vec<ViaRule>,
+    /// Every other drill written (pads' and holes'), for the preset's
+    /// largest.
+    pub drills: Vec<i64>,
 }
 
 impl Written {
@@ -228,6 +242,7 @@ pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &
         .vias
         .iter()
         .map(|v| v.drill_nm)
+        .chain(w.drills.iter().copied())
         .fold(p.drill_max_nm, i64::max);
     p.via_diameter_min_nm = least(
         p.via_diameter_min_nm,
@@ -275,6 +290,10 @@ pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &
         .inner_pth_hole_clearance_nm
         .map(|v| v.min(p.pth_hole_clearance_nm));
     p.mask_expansion_nm = b.pad_to_mask.unwrap_or(0);
+    // KiCad's own setting, taken as it is (0 is "no rule"), not a floor.
+    if let Some(v) = setting(pf, "solder_mask_to_copper_clearance") {
+        p.mask_trace_clearance_nm = v;
+    }
     p.paste_margin_nm = b.pad_to_paste.unwrap_or(0);
     if let Some(t) = b.thickness {
         p.board_thickness_nm = t;
@@ -370,5 +389,25 @@ mod tests {
         assert_eq!(p.track_width_min_nm, 90_000);
         assert!(p.via_diameter_min_nm <= 300_000);
         // Every rule written is at or above the floors.
+    }
+
+    #[test]
+    fn the_largest_drill_written_and_the_projects_mask_clearance_bound_the_preset() {
+        let b = board("");
+        let pf = super::super::project::read(
+            r#"{"board": {"design_settings": {"rules": {"solder_mask_to_copper_clearance": 0.0}}}}"#,
+        )
+        .unwrap();
+        let mut w = Written::default();
+        w.drills.push(7_200_000);
+        let p = preset(&b, Some(&pf), None, &w);
+        assert_eq!(p.drill_max_nm, 7_200_000);
+        assert_eq!(p.mask_trace_clearance_nm, 0);
+        let p = preset(&b, None, None, &Written::default());
+        assert_eq!(
+            p.mask_trace_clearance_nm,
+            base_for(4).mask_trace_clearance_nm,
+            "unsaid: the base's"
+        );
     }
 }

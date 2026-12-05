@@ -2671,6 +2671,7 @@ dependencies = [
  "ryu-ipc2581",
  "ryu-mcad",
  "ryu-route",
+ "ryu-session",
  "ryucad",
  "ryucad-doc",
  "ryudfm",

@@ -68,18 +68,70 @@ pub fn board_id(name: &Id, key: &Key, n: usize, opts: &Options) -> Result<Id> {
 /// The plan of `m` imported as `name` into project `p`'s own library and
 /// designs. Nothing is judged here: the caller commits the plan.
 pub fn plan(session: &Session, name: &Id, m: &Import, opts: &Options) -> Result<Planned> {
-    let p = session.project();
+    plan_over(session, name, m, opts, &Writes::default())
+}
+
+/// The deletions that make a project's baseline for an import (ryueda
+/// 11.B): every path its record says it owns, `.gitattributes` aside
+/// (planned again as the first import planned it).
+pub fn baseline(rec: &super::record::Record) -> Writes {
+    let mut w = Writes::default();
+    for p in rec.written.keys() {
+        if p != crate::project::ATTRIBUTES {
+            w.delete(p.clone());
+        }
+    }
+    w
+}
+
+/// [`plan`] over the project with `base` applied first (an update's or a
+/// check's baseline): `out.writes` starts as `base`, so every proposed
+/// project the planner judges is the baseline and what it planned, and
+/// library reuse, rails and classes joined by name and taken IDs are
+/// judged as at the first import.
+pub fn plan_over(
+    session: &Session,
+    name: &Id,
+    m: &Import,
+    opts: &Options,
+    base: &Writes,
+) -> Result<Planned> {
+    let base_project;
+    let p = if base.0.is_empty() {
+        session.project()
+    } else {
+        base_project = crate::write::proposed(session, base)?;
+        &base_project
+    };
     let lib = p.library(SELF)?;
-    let mut out = Planned::default();
-    plan_library(lib, m, &mut out)?;
+    let mut out = Planned {
+        writes: base.clone(),
+        ..Planned::default()
+    };
+    {
+        let _s = crate::profile::stage("import.plan.library");
+        plan_library(lib, m, &mut out)?;
+    }
     if let Some(d) = &m.design {
-        plan_design(p, name, d, opts, &mut out)?;
-        plan_layouts(session, name, d, opts, &mut out)?;
+        {
+            let _s = crate::profile::stage("import.plan.design");
+            plan_design(p, name, d, opts, &mut out)?;
+        }
+        {
+            let _s = crate::profile::stage("import.plan.layouts");
+            plan_layouts(session, name, d, opts, &mut out)?;
+        }
         if !m.boards.is_empty() {
+            let _s = crate::profile::stage("import.plan.boards");
             plan_boards(session, name, d, m, opts, &mut out)?;
         }
     }
     Ok(out)
+}
+
+/// A plan's writes folded to the last per path (`None` deletes).
+pub fn final_state(w: &Writes) -> BTreeMap<String, Option<String>> {
+    w.0.iter().cloned().collect()
 }
 
 /// Each drawn block laid out: over a seed of the source's places
@@ -108,6 +160,7 @@ fn plan_layouts(
             let Some(bf) = after.conn.blocks.get(&bid) else {
                 continue;
             };
+            let _s = crate::profile::stage("import.layouts.seed");
             let built = crate::schem::build(&after, bf)?;
             let units: BTreeMap<String, u32> = built
                 .input
@@ -160,20 +213,12 @@ fn plan_layouts(
                 .push((layout_path(&bid), Some(layout_text(&seed))));
         }
     }
-    let after = crate::write::proposed_with(session, &out.writes, &out.blobs)?;
-    for (bk, _) in drawn {
-        let bid = id_of(name, bk);
-        let Some(bf) = after.conn.blocks.get(&bid) else {
-            continue;
-        };
-        let laid = crate::schem::lay(&after, bf, None, &[], ryusch::input::Relayout::None)?;
-        let text = layout_text(&laid.outcome.layout);
-        let path = layout_path(&bid);
-        match out.writes.0.iter_mut().find(|(p, _)| *p == path) {
-            Some(w) => w.1 = Some(text),
-            None => out.writes.0.push((path, Some(text))),
-        }
-    }
+    // The seeds are written as they are, never laid out here (the owner's
+    // choice, ryueda 11.B): a seed is a stale layout, laid out over when a
+    // sheet is first shown (`ryueda layout`) or edited (`keep_current`), as
+    // any block's. lpddr4-test-board's largest sheet took 137 s to lay
+    // out; its import without them takes about 5 s. `--layout fresh`
+    // writes no layout: the blocks are never laid out until shown.
     Ok(())
 }
 
@@ -471,10 +516,25 @@ fn plan_design(
     }
     let ids = out.objects.clone();
     let of = |k: &Key| ids[k].clone();
+    // A key the model names but no block declares (a reader's slip, #1354's
+    // kind): an internal error naming it, never a panic.
+    let get = |k: &Key| -> Result<Id> {
+        ids.get(k).cloned().ok_or_else(|| {
+            Error::new(
+                Code::Internal,
+                format!(
+                    "the import model names {} {}, which no block declares",
+                    k.kind, k.key
+                ),
+            )
+            .with("kind", k.kind)
+            .with("key", &k.key)
+        })
+    };
     let node = |t: &To| -> Result<Node> {
         Ok(match t {
-            To::Net(k) => Node::Net(of(k)),
-            To::Port(k) => Node::Port(of(k)),
+            To::Net(k) => Node::Net(get(k)?),
+            To::Port(k) => Node::Port(get(k)?),
             To::Rail(r) => Node::Rail(rails.get(r).cloned().ok_or_else(|| {
                 Error::new(
                     Code::Internal,
@@ -495,7 +555,7 @@ fn plan_design(
         path,
         &conn::Design {
             name: d.name.clone(),
-            root: of(&d.root),
+            root: get(&d.root)?,
         },
         conn::DESIGN_KIND,
     );
@@ -527,15 +587,15 @@ fn plan_design(
                     .buses
                     .iter()
                     .map(|(k, x)| {
-                        (
+                        Ok((
                             of(k),
                             conn::Bus {
                                 name: x.name.clone(),
-                                nets: x.nets.iter().map(of).collect(),
+                                nets: x.nets.iter().map(get).collect::<Result<_>>()?,
                             },
-                        )
+                        ))
                     })
-                    .collect(),
+                    .collect::<Result<_>>()?,
                 properties: Default::default(),
             },
             conn::BLOCK_KIND,
@@ -549,10 +609,16 @@ fn plan_design(
                     voltage: None,
                     current: None,
                     impedance: None,
-                    pair: n.pair.as_ref().map(|(with, polarity)| conn::Pair {
-                        with: of(with),
-                        polarity: *polarity,
-                    }),
+                    pair: n
+                        .pair
+                        .as_ref()
+                        .map(|(with, polarity)| {
+                            Ok::<_, Error>(conn::Pair {
+                                with: get(with)?,
+                                polarity: *polarity,
+                            })
+                        })
+                        .transpose()?,
                     tags: BTreeSet::new(),
                 },
                 conn::NET_KIND,
@@ -600,12 +666,12 @@ fn plan_design(
             let ports = i
                 .ports
                 .iter()
-                .map(|(pk, t)| Ok((of(pk), node(t)?)))
+                .map(|(pk, t)| Ok((get(pk)?, node(t)?)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             out.writes.put(
                 part_path(&bid, Part::Instance, &of(k)),
                 &conn::Instance {
-                    of: of(&i.of),
+                    of: get(&i.of)?,
                     ports,
                     refdes: None,
                     properties: Default::default(),
@@ -613,10 +679,13 @@ fn plan_design(
                         .overrides
                         .iter()
                         .map(|(path, r)| {
-                            let p: Vec<String> = path.iter().map(|k| of(k).to_string()).collect();
-                            (p.join("/"), r.clone())
+                            let p: Vec<String> = path
+                                .iter()
+                                .map(|k| get(k).map(|id| id.to_string()))
+                                .collect::<Result<_>>()?;
+                            Ok((p.join("/"), r.clone()))
                         })
-                        .collect(),
+                        .collect::<Result<_>>()?,
                 },
                 conn::INSTANCE_KIND,
             );
@@ -1080,12 +1149,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_no_block_declares_is_an_internal_error_not_a_panic() {
+        let (_dir, s) = project();
+        let mut m = two_level_model();
+        let d = m.design.as_mut().unwrap();
+        let c = d
+            .blocks
+            .values_mut()
+            .flat_map(|b| b.components.values_mut())
+            .next()
+            .unwrap();
+        c.pins
+            .insert("1".into(), To::Port(k("port", "nowhere:carried:X")));
+        let e = plan(&s, &id("demo"), &m, &Options::default()).unwrap_err();
+        assert_eq!(e.code, Code::Internal);
+        assert_eq!(e.details["key"], "nowhere:carried:X");
+    }
+
+    #[test]
     fn an_id_held_by_another_object_is_refused() {
         let (_dir, mut s) = project();
         let p = plan(&s, &id("demo"), &two_level_model(), &Options::default()).unwrap();
         crate::write::commit(&mut s, "t", p.writes).unwrap();
         let e = plan(&s, &id("demo"), &two_level_model(), &Options::default()).unwrap_err();
         assert_eq!(e.code, Code::ImportIdTaken);
+    }
+
+    #[test]
+    fn planned_again_over_its_baseline_an_import_writes_the_same_files() {
+        let (_dir, mut s) = project();
+        let m = with_board();
+        let first = plan(&s, &id("demo"), &m, &Options::default()).unwrap();
+        crate::write::commit_with(&mut s, "t", first.writes.clone(), first.blobs.clone()).unwrap();
+        let rec = crate::import::record::Record {
+            source: crate::import::record::SourceKind::Kicad,
+            files: Default::default(),
+            options: Options::default(),
+            ryueda: "0.0.0".into(),
+            written: first
+                .writes
+                .0
+                .iter()
+                .filter_map(|(p, t)| {
+                    Some((
+                        p.clone(),
+                        blake3::hash(t.as_ref()?.as_bytes()).to_hex().to_string(),
+                    ))
+                })
+                .chain(
+                    first
+                        .blobs
+                        .iter()
+                        .map(|(p, b)| (p.clone(), blake3::hash(b).to_hex().to_string())),
+                )
+                .collect(),
+        };
+        assert_eq!(
+            plan(&s, &id("demo"), &m, &Options::default())
+                .unwrap_err()
+                .code,
+            Code::ImportIdTaken,
+            "planned plainly, its own files are taken"
+        );
+        let base = baseline(&rec);
+        let again = plan_over(&s, &id("demo"), &m, &Options::default(), &base).unwrap();
+        let puts = |w: &crate::write::Writes| -> BTreeMap<String, String> {
+            final_state(w)
+                .into_iter()
+                .filter_map(|(p, t)| Some((p, t?)))
+                .collect()
+        };
+        assert_eq!(puts(&again.writes), puts(&first.writes));
+        assert_eq!(again.blobs, first.blobs);
     }
 
     fn rect(w: i64, h: i64) -> crate::board::file::Contour {

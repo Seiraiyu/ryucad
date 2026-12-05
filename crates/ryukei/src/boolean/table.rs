@@ -299,7 +299,9 @@ pub(crate) fn build_in(ops: &[Body], scope: Scope, m: &Meter) -> Result<Table, F
 
 /// [`build_in`] for one body whose pairs in `seams` are known to meet
 /// along those curves (the re-trim's kept faces tangent along an edge of
-/// its input, design 551, #652).
+/// its input, design 551, #652). Only the tests call it: the re-trim
+/// builds its table through [`build_capped`] (plan 25.D).
+#[cfg(test)]
 pub(crate) fn build_seamed(
     ops: &[Body],
     scope: Scope,
@@ -314,7 +316,7 @@ pub(crate) fn build_seamed(
 const SEAM_TRACE_FIRST: u64 = 1 << 16;
 
 /// [`build_in`], each face pair met under `pair`'s cap when given (a
-/// file's union, #550), and the pairs in `seams` met along them where
+/// file's union, #550; a re-trim's table, plan 25.D), and the pairs in `seams` met along them where
 /// their first trace fails.
 pub(crate) fn build_capped(
     ops: &[Body],

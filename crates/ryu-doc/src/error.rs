@@ -508,6 +508,9 @@ pub enum Code {
     /// Import: a board with inner layers and no stackup, given an even
     /// one (a warning).
     ImportStackupGuessed,
+    /// Import: `import check` found pins on another net than the source
+    /// puts them on.
+    ImportNetlistDiffers,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1419,7 +1422,10 @@ pub enum Code {
     /// the source and in the catalogue since the last import, to different
     /// values. `details` has `item`, `key`, `row`, `field`, `base`,
     /// `catalogue` and `source`; the field is left alone until
-    /// `--prefer source|catalogue` or an edit settles it.
+    /// `--prefer source|catalogue` or an edit settles it. ryueda's design
+    /// import update gives it for a project file changed on both sides
+    /// (`path`, `base`, `ours`, `source`, `taken`), the project's kept
+    /// unless `--take source`.
     ImportConflict,
     /// ryuplm import finding (a warning): an item or a BOM line an import
     /// made before is no longer in its source. Nothing is deleted.
@@ -1757,6 +1763,7 @@ impl Code {
         Code::ImportImplicitPower,
         Code::ImportRenamed,
         Code::ImportStackupGuessed,
+        Code::ImportNetlistDiffers,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -3072,6 +3079,7 @@ mod tests {
             (Code::ImportImplicitPower, "import_implicit_power"),
             (Code::ImportRenamed, "import_renamed"),
             (Code::ImportStackupGuessed, "import_stackup_guessed"),
+            (Code::ImportNetlistDiffers, "import_netlist_differs"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

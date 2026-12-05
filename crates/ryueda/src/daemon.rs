@@ -39,6 +39,8 @@ impl ryu_session::Serve for Eda {
         "lib.fetch",
         "lib.update",
         "import.design",
+        "import.update",
+        "import.check",
         "release.package",
         "release.package.verify",
     ];

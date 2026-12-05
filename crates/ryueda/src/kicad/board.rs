@@ -22,7 +22,7 @@ use crate::board::keepout::Keepout;
 use crate::board::pour::{Connect, Islands, Pour, ThermalRule};
 use crate::conn::{refdes_ok, refdes_placeholder};
 use crate::error::{Code, Error, Result};
-use crate::footprint::{Footprint, Keep, PadKind, Shape};
+use crate::footprint::{Footprint, Keep, Shape};
 use crate::import::model::{self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To};
 use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,8 +133,43 @@ fn occurrence(
         out.push(Key::new("instance", format!("{file}:{seg}")));
         file = sh.file.clone();
     }
-    out.push(by_symbol.get(&(file, (*last).to_owned()))?.clone());
+    let ck = by_symbol.get(&(file.clone(), (*last).to_owned()))?.clone();
+    // A part whose units are on several sheets lives in its home's file
+    // (its lowest unit's); the footprint may name another unit's symbol,
+    // under another sheet. Such files are placed once (11.A refuses
+    // otherwise), so the home's one path is the occurrence.
+    let home = ck.key.rsplit_once(':').map(|(f, _)| f.to_owned())?;
+    if home != file {
+        out = path_to(ctx, &home)?;
+    }
+    out.push(ck);
     Some(out)
+}
+
+/// The instances from the root to the one placement of `target` (the
+/// first found, depth first by the sheets' order).
+fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
+    fn walk(ctx: &Ctx, file: &str, target: &str, path: &mut Vec<Key>, depth: usize) -> bool {
+        if file == target {
+            return true;
+        }
+        if depth > 64 {
+            return false;
+        }
+        let Some(s) = ctx.files.sheets.get(file) else {
+            return false;
+        };
+        for sh in &s.sheets {
+            path.push(Key::new("instance", format!("{file}:{}", sh.uuid)));
+            if walk(ctx, &sh.file, target, path, depth + 1) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    walk(ctx, &ctx.files.root, target, &mut path, 0).then_some(path)
 }
 
 fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
@@ -162,7 +197,52 @@ pub fn map(
         b.copper.len().max(2),
         crate::board::stackup::Stackup::copper,
     );
-    let (outline, cutouts) = super::outline::outline(b, &mut kn)?;
+    // Footprints' edge lines and arcs, placed: KiCad chains them with the
+    // board's own, and those the outline takes leave the footprint.
+    let mut edge_owners: Vec<(String, crate::id::Id)> = Vec::new();
+    let mut extras: Vec<super::outline::Extra> = Vec::new();
+    for node in &b.footprints {
+        let r = kfp::read_node(node, &mut Notes::default(), true)?;
+        let (f, ob, rotation) = library_form(&r);
+        let place = ryu_board::geom::Place {
+            at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
+            rot: ryu_board::geom::Mdeg::new(rotation),
+            mirror: ob.bottom,
+            scale: None,
+        };
+        let pt = |p: Point| {
+            let q = place.point(ryu_board::geom::Point::new(p[0], p[1]));
+            [q.x, q.y]
+        };
+        for (gid, g) in &f.graphics {
+            if g.layer != "edge" {
+                continue;
+            }
+            let piece = match &g.shape {
+                Shape::Line { start, end, .. } => {
+                    super::outline::Piece::new(pt(*start), pt(*end), None)
+                }
+                Shape::Arc {
+                    start, mid, end, ..
+                } => super::outline::Piece::new(pt(*start), pt(*end), Some(pt(*mid))),
+                _ => continue,
+            };
+            extras.push(super::outline::Extra {
+                owner: edge_owners.len(),
+                piece,
+            });
+            edge_owners.push((ob.uuid.clone(), gid.clone()));
+        }
+    }
+    let (outline, cutouts, taken) = super::outline::outline_with(b, &extras, &mut kn)?;
+    let mut in_outline: BTreeMap<String, BTreeSet<crate::id::Id>> = BTreeMap::new();
+    for k in taken {
+        let (uuid, gid) = &edge_owners[k];
+        in_outline
+            .entry(uuid.clone())
+            .or_default()
+            .insert(gid.clone());
+    }
     // Symbols by their file and UUID.
     let mut by_symbol: BTreeMap<(String, String), Key> = BTreeMap::new();
     for (file, list) in &ctx.built.placed {
@@ -196,10 +276,54 @@ pub fn map(
     for node in &b.footprints {
         let r = kfp::read_node(node, &mut kn, true)?;
         let (mut f, ob, rotation) = library_form(&r);
+        // Texts of no characters (KiCad keeps `fp_text user ""`): nothing
+        // drawn, and no text ryueda holds.
+        let empty: Vec<crate::id::Id> = f
+            .graphics
+            .iter()
+            .filter(|(_, g)| matches!(&g.shape, Shape::Text { text, .. } if text.trim().is_empty()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !empty.is_empty() {
+            f.graphics.retain(|id, _| !empty.contains(id));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.uuid,
+                    &format!("{} text(s) of no characters", empty.len()),
+                )
+                .with("reason", "empty_text"),
+            );
+        }
+        for pad in f.pads.values_mut() {
+            if let crate::footprint::PadShape::Custom { primitives, .. } = &mut pad.shape {
+                for pr in primitives {
+                    if let Shape::Polygon { points, .. } = pr {
+                        *points = tidy(points);
+                    }
+                }
+            }
+        }
+        if let Some(gone) = in_outline.get(&ob.uuid) {
+            f.graphics.retain(|id, _| !gone.contains(id));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.uuid,
+                    "its edge cuts are part of the board's outline",
+                )
+                .with("reason", "edge_in_outline"),
+            );
+        }
         let attrs = &ob.attributes;
         if attrs.iter().any(|a| a == "board_only") {
-            // Mounting holes and logos: holes for their unnumbered
-            // unplated pads, nothing else (no part, no library footprint).
+            // Mounting holes and logos: holes for their pads' round
+            // drills, nothing else (no part, no library footprint). A
+            // plated one's copper ring has no place on a board without a
+            // part (lpddr4-test-board's mounting holes): its hole is kept
+            // and its copper noted; anything else of it is noted too.
             let place = ryu_board::geom::Place {
                 at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
                 rot: ryu_board::geom::Mdeg::new(rotation),
@@ -207,17 +331,37 @@ pub fn map(
                 scale: None,
             };
             for (id, p) in &f.pads {
-                if p.kind == PadKind::Npth
-                    && let Some(crate::footprint::Drill::Round { diameter_nm, .. }) = &p.drill
-                {
+                let round = match &p.drill {
+                    Some(crate::footprint::Drill::Round { diameter_nm, .. }) => Some(*diameter_nm),
+                    _ => None,
+                };
+                if let Some(d) = round {
                     let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
                     board.holes.insert(
                         Key::new("hole", format!("{}:{id}", ob.uuid)),
                         Hole {
                             mcad: None,
                             at: [at.x, at.y],
-                            drill_nm: *diameter_nm,
+                            drill_nm: d,
                         },
+                    );
+                }
+                let copper = !crate::board::pad::drilled_away(p)
+                    && crate::board::pad::copper_sides(p) != (false, false, false);
+                if round.is_none() || copper {
+                    let what = if round.is_none() {
+                        "a pad of a board-only footprint with no round hole: left out"
+                    } else {
+                        "a board-only footprint's pad copper: its hole is kept, its copper left out"
+                    };
+                    notes.push(
+                        Note::warning(
+                            Code::ImportDropped,
+                            src,
+                            &format!("{}:{}", ob.uuid, p.number.as_deref().unwrap_or("")),
+                            what,
+                        )
+                        .with("reason", "board_only_pad"),
                     );
                 }
             }
@@ -446,6 +590,8 @@ pub fn map(
             .contains(name)
             .then(|| NetRef::Rail(name.to_owned()))
     };
+    // Each kept track's net, width and UUID, for the rule sets' widths.
+    let mut drawn: Vec<(String, i64, String)> = Vec::new();
     for s in &b.segments {
         let Some(layer) = copper(&s.layer, n) else {
             return Err(Error::new(
@@ -494,6 +640,7 @@ pub fn map(
             },
             None => Track::straight(String::new(), layer, s.width, vec![s.start, s.end]),
         };
+        drawn.push((name.clone(), s.width, s.uuid.clone()));
         board
             .tracks
             .insert(Key::new("track", s.uuid.clone()), (r, t));
@@ -559,6 +706,21 @@ pub fn map(
             continue;
         }
         let head = g.head().unwrap_or("");
+        let empty = head == "gr_text" && g.arg(0, "the text").unwrap_or("").trim().is_empty();
+        if empty {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    g.child("uuid")
+                        .and_then(|u| u.arg(0, "").ok())
+                        .unwrap_or("gr_text"),
+                    "a text of no characters",
+                )
+                .with("reason", "empty_text"),
+            );
+            continue;
+        }
         let drawn = if head == "gr_text" {
             field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
                 layer: fl.layer,
@@ -623,6 +785,33 @@ pub fn map(
             design.classes.entry(c.clone()).or_default();
         }
     }
+    narrower_tracks(
+        design,
+        &drawn,
+        ctx.pf,
+        &mut defaults,
+        &mut classes,
+        src,
+        notes,
+    );
+    // The preset's largest drill holds every drill written: holes, and
+    // every footprint pad's.
+    written
+        .drills
+        .extend(board.holes.values().map(|h| h.drill_nm));
+    for lf in library.footprints.values() {
+        for p in lf.footprint.pads.values() {
+            match &p.drill {
+                Some(crate::footprint::Drill::Round { diameter_nm, .. }) => {
+                    written.drills.push(*diameter_nm);
+                }
+                Some(crate::footprint::Drill::Slot { size, .. }) => {
+                    written.drills.push(size[0].max(size[1]));
+                }
+                None => {}
+            }
+        }
+    }
     written.of_rules(&defaults);
     for r in classes.values() {
         written.of_rules(r);
@@ -638,6 +827,109 @@ pub fn map(
     Ok(board)
 }
 
+/// A custom pad's primitive polygon as KiCad writes them, tidied: a last
+/// point repeating the first, points repeated in a row, and points where
+/// the outline turns straight back on its own line (a spike of no area)
+/// are left out. KiCad draws them the same; ryueda's pads judge such
+/// touching edges a crossing (osm-l-bmc-som's QFN pads).
+pub(crate) fn tidy(points: &[Point]) -> Vec<Point> {
+    let mut p: Vec<Point> = points.to_vec();
+    loop {
+        let n = p.len();
+        if n < 3 {
+            return p;
+        }
+        // A point equal to the next (cyclically).
+        if let Some(i) = (0..n).find(|&i| p[i] == p[(i + 1) % n]) {
+            p.remove(i);
+            continue;
+        }
+        // A point between two neighbours on its line, the outline turning
+        // back there (not running on through it).
+        let spike = (0..n).find(|&i| {
+            let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            let cross = i128::from(b[0] - a[0]) * i128::from(c[1] - a[1])
+                - i128::from(b[1] - a[1]) * i128::from(c[0] - a[0]);
+            let dot = i128::from(b[0] - a[0]) * i128::from(c[0] - b[0])
+                + i128::from(b[1] - a[1]) * i128::from(c[1] - b[1]);
+            cross == 0 && dot < 0
+        });
+        match spike {
+            Some(i) => {
+                p.remove(i);
+            }
+            None => return p,
+        }
+    }
+}
+
+/// A rule set's track width as KiCad's DRC judges it (question 1661):
+/// ryueda's `track_width_nm` is both the least width and the width a new
+/// track takes, where KiCad's class width is only the router's. A rule set
+/// keeps KiCad's width where no track on its nets is narrower; else it
+/// takes the narrowest such track's width, never below KiCad's
+/// `min_track_width`, noted `import_rule_dropped` (`narrower_tracks`).
+/// Nets of a class with no width of its own are the defaults'.
+fn narrower_tracks(
+    design: &model::Design,
+    drawn: &[(String, i64, String)],
+    pf: Option<&super::project::ProjectFile>,
+    defaults: &mut crate::board::rules::RuleSet,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let class_of: BTreeMap<&str, &str> = design
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.values())
+        .filter_map(|n| Some((n.name.as_str(), n.class.as_deref()?)))
+        .collect();
+    let floor = rules::min_track_width(pf).unwrap_or(0);
+    // The narrowest track per rule set: None is the defaults'.
+    let mut least: BTreeMap<Option<&str>, (i64, &str)> = BTreeMap::new();
+    for (net, width, uuid) in drawn {
+        let set = class_of
+            .get(net.as_str())
+            .copied()
+            .filter(|c| classes.get(*c).is_some_and(|r| r.track_width_nm.is_some()));
+        let e = least.entry(set).or_insert((*width, uuid.as_str()));
+        if (*width, uuid.as_str()) < *e {
+            *e = (*width, uuid.as_str());
+        }
+    }
+    for (set, (width, uuid)) in least {
+        let rs = match set {
+            None => &mut *defaults,
+            Some(c) => classes.get_mut(c).expect("filtered above"),
+        };
+        let Some(kicad) = rs.track_width_nm else {
+            continue;
+        };
+        if width >= kicad {
+            continue;
+        }
+        let taken = width.max(floor);
+        rs.track_width_nm = Some(taken);
+        let class = set.unwrap_or("Default");
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                class,
+                &format!(
+                    "class {class}'s track width of {kicad} nm is the router's: track {uuid} is {width} nm, so its rule is {taken} nm"
+                ),
+            )
+            .with("reason", "narrower_tracks")
+            .with("class", class)
+            .with("kicad_nm", kicad)
+            .with("taken_nm", taken)
+            .with("track", uuid),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn zone(
     z: &Zone,
@@ -649,6 +941,18 @@ fn zone(
     written: &mut rules::Written,
     notes: &mut Vec<Note>,
 ) {
+    if z.teardrop {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                "a teardrop: ryueda's boards don't hold them",
+            )
+            .with("reason", "teardrop"),
+        );
+        return;
+    }
     let Some(contour) = pts_contour(&z.polygon) else {
         notes.push(
             Note::warning(
@@ -957,12 +1261,31 @@ mod tests {
 
     /// `items` on a two-layer 40 × 20 mm board over `f`'s design.
     fn map_items(f: &crate::kicad::hier::Files, items: &str) -> Result<Mapped> {
+        map_edged(
+            f,
+            r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#,
+            items,
+        )
+    }
+
+    /// `items` on a two-layer board whose `Edge.Cuts` are `edges`.
+    fn map_edged(f: &crate::kicad::hier::Files, edges: &str, items: &str) -> Result<Mapped> {
+        map_with(f, edges, items, None)
+    }
+
+    /// [`map_edged`] with a project file.
+    fn map_with(
+        f: &crate::kicad::hier::Files,
+        edges: &str,
+        items: &str,
+        pf: Option<&super::super::project::ProjectFile>,
+    ) -> Result<Mapped> {
         let built = crate::kicad::hier::build(f).unwrap();
         let text = format!(
             r#"(kicad_pcb (version 20241229)
               (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.SilkS" user))
               (net 0 "") (net 1 "A") (net 2 "B")
-              (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+              {edges}
               {items})"#
         );
         let (pcb, _) = pcb::read(&text)?;
@@ -973,7 +1296,7 @@ mod tests {
             source: "demo.kicad_pcb",
             files: f,
             built: &built,
-            pf: None,
+            pf,
             dru: None,
         };
         let b = map(&pcb, &ctx, &mut library, &mut design, &mut notes)?;
@@ -1061,6 +1384,28 @@ mod tests {
     }
 
     #[test]
+    fn a_board_only_plated_pad_keeps_its_hole_and_says_its_copper_is_gone() {
+        // lpddr4-test-board's mounting holes: plated, on no net.
+        let items = format!(
+            r#"{r1}
+            (footprint "Lib:Hole" (layer "F.Cu") (uuid "h1") (at 30 10 0)
+              (property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (attr through_hole board_only exclude_from_bom)
+              (pad "1" thru_hole circle (at 0 0) (size 6 6) (drill 3.2) (layers "*.Cu" "*.Mask")))"#,
+            r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+        );
+        let (b, _, _, notes) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(b.holes.len(), 1, "{:?}", b.holes);
+        assert_eq!(b.holes.values().next().unwrap().drill_nm, 3_200_000);
+        let said: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "board_only_pad")
+            .map(|n| n.0.error.details["item"].as_str().unwrap())
+            .collect();
+        assert_eq!(said, ["h1:1"]);
+    }
+
+    #[test]
     fn copper_graphics_and_dimensions_are_left_out_and_said() {
         let items = r#"
             (gr_text "HI" (at 5 5 0) (layer "F.Cu") (uuid "gt") (effects (font (size 1 1) (thickness 0.15))))
@@ -1136,5 +1481,163 @@ mod tests {
         let via = r#"(via blind (at 5 5) (size 0.6) (drill 0.3) (layers "In1.Cu" "B.Cu") (net 1) (uuid "v"))"#;
         let e = map_items(&one_sheet(), &format!("{r1}{via}")).unwrap_err();
         assert_eq!(e.code, Code::KicadUnreadable, "{e:?}");
+    }
+
+    #[test]
+    fn a_footprints_edge_cut_closing_the_outline_leaves_the_footprint() {
+        // The board's left side has a gap at y 9..11 (KiCad's y down); R1,
+        // at (10, 10), draws the line at local x -10 that closes it, as an
+        // edge-launch connector does.
+        let edges = r#"(gr_line (start 0 0) (end 40 0) (layer "Edge.Cuts"))
+          (gr_line (start 40 0) (end 40 20) (layer "Edge.Cuts"))
+          (gr_line (start 40 20) (end 0 20) (layer "Edge.Cuts"))
+          (gr_line (start 0 20) (end 0 11) (layer "Edge.Cuts"))
+          (gr_line (start 0 9) (end 0 0) (layer "Edge.Cuts"))"#;
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5).replace(
+            "(attr smd )",
+            r#"(attr smd ) (fp_line (start -10 -1) (end -10 1) (stroke (width 0.05) (type solid)) (layer "Edge.Cuts") (uuid "e1"))"#,
+        );
+        assert!(r1.contains("Edge.Cuts"), "{r1}");
+        let (b, _, library, notes) = map_edged(&one_sheet(), edges, &r1).unwrap();
+        assert_eq!(b.outline.edges.len(), 6, "{:?}", b.outline);
+        let fp = &library.footprints["Lib R"].footprint;
+        assert!(fp.graphics.values().all(|g| g.layer != "edge"), "{fp:?}");
+        assert_eq!(reasons(&notes, "R1"), ["edge_in_outline"], "{notes:?}");
+    }
+
+    #[test]
+    fn a_rule_sets_width_is_no_stricter_than_the_tracks_kicad_accepted() {
+        // GB-CART256K-A: Default's router width 0.32 mm, KiCad's minimum
+        // 0.2 mm, tracks of 0.2 mm on nets of no class.
+        let pf = super::super::project::read(
+            r#"{"board": {"design_settings": {"rules": {"min_track_width": 0.2}}},
+                "net_settings": {"classes": [{"name": "Default", "clearance": 0.2, "track_width": 0.32}]}}"#,
+        )
+        .unwrap();
+        let edges = r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#;
+        let track = |w: &str| {
+            format!(
+                r#"{r1} (segment (start 9.5 10) (end 5 10) (width {w}) (layer "F.Cu") (net 1) (uuid "t1"))"#,
+                r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+            )
+        };
+        let (b, _, _, notes) = map_with(&one_sheet(), edges, &track("0.2"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(200_000));
+        let n: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "narrower_tracks")
+            .collect();
+        assert_eq!(n.len(), 1, "{notes:?}");
+        assert_eq!(n[0].0.error.details["track"], "t1");
+        assert_eq!(n[0].0.error.details["kicad_nm"], 320_000);
+        let (b, _, _, notes) = map_with(&one_sheet(), edges, &track("0.32"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(320_000));
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.details["reason"] != "narrower_tracks")
+        );
+        // A track under KiCad's own minimum doesn't take the rule below it.
+        let (b, _, _, _) = map_with(&one_sheet(), edges, &track("0.15"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(200_000));
+    }
+
+    #[test]
+    fn teardrops_and_empty_texts_are_left_out_and_said() {
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5).replace(
+            "(attr smd )",
+            r#"(attr smd ) (fp_text user "" (at 0 2 0) (layer "F.Fab") (uuid "x1") (effects (font (size 1 1) (thickness 0.15))))"#,
+        );
+        let items = format!(
+            r#"{r1}
+            (zone (net 2) (net_name "B") (layer "F.Cu") (uuid "td") (attr (teardrop (type padvia)))
+              (connect_pads yes (clearance 0)) (min_thickness 0.0254)
+              (polygon (pts (xy 9 9) (xy 11 9) (xy 11 11))))
+            (zone (net 2) (net_name "B") (layer "F.Cu") (uuid "z0")
+              (connect_pads yes (clearance 0)) (min_thickness 0.2)
+              (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))"#
+        );
+        let (b, _, library, notes) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(reasons(&notes, "td"), ["teardrop"]);
+        assert_eq!(b.pours.len(), 1, "the teardrop isn't a pour");
+        let (_, p) = b.pours.values().next().unwrap();
+        assert_eq!(p.clearance_nm, None, "a clearance of 0 is the net's");
+        let fp = &library.footprints["Lib R"].footprint;
+        assert!(
+            fp.graphics
+                .values()
+                .all(|g| !matches!(&g.shape, Shape::Text { text, .. } if text.is_empty())),
+            "{fp:?}"
+        );
+        assert_eq!(reasons(&notes, "R1"), ["empty_text"]);
+    }
+
+    #[test]
+    fn a_footprint_naming_a_unit_away_from_its_parts_sheet_is_placed_at_the_part() {
+        // U1's unit 1 (its home) on sheet A, unit 2 on sheet B; KiCad's
+        // footprint path names unit 2's symbol, under B (osm-l-bmc-som's
+        // U2, lpddr4-test-board's).
+        use crate::kicad::hier::tests::{LIB2, unit};
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB2}
+              (sheet (at 100 40) (size 20 10) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "a.kicad_sch" (at 0 0 0)))
+              (sheet (at 100 60) (size 20 10) (uuid "sb")
+                (property "Sheetname" "B" (at 0 0 0)) (property "Sheetfile" "b.kicad_sch" (at 0 0 0))))"#
+        );
+        let a = format!(
+            r#"(kicad_sch (version 20250114) (uuid "a") {LIB2} {u})"#,
+            u = unit("U1", "q1", 1, 50.0, 50.0, &[("/r/sa", "U1")])
+        );
+        let b = format!(
+            r#"(kicad_sch (version 20250114) (uuid "b") {LIB2} {u})"#,
+            u = unit("U1", "q2", 2, 80.0, 50.0, &[("/r/sb", "U1")])
+        );
+        let f = files(&[
+            ("demo.kicad_sch", root),
+            ("a.kicad_sch", a),
+            ("b.kicad_sch", b),
+        ]);
+        let fp = fp_on("U1", "(path \"/sb/q2\")", 10.0, 0.0, "F.Cu", "", 0.5);
+        let (b, _, _, _) = map_items(&f, &fp).unwrap();
+        let keys: Vec<&Vec<Key>> = b.placements.keys().collect();
+        assert_eq!(
+            keys,
+            [&vec![
+                Key::new("instance", "demo.kicad_sch:sa"),
+                Key::new("component", "a.kicad_sch:q1"),
+            ]],
+            "U1 lives on A, its home"
+        );
+    }
+
+    #[test]
+    fn a_pads_polygon_is_tidied_of_kicads_repeats_and_spikes() {
+        // p12: closed by repeating its first point.
+        let p = tidy(&[[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]]);
+        assert_eq!(p, [[0, 0], [10, 0], [10, 5], [0, 5]]);
+        assert!(crate::footprint::simple(&p));
+        // p5: and running back over its first edge before closing.
+        let p = tidy(&[
+            [432_210, 0],
+            [-436_000, 0],
+            [-436_000, 270_000],
+            [540_000, 108_000],
+            [432_000, 0],
+            [432_210, 0],
+        ]);
+        assert!(crate::footprint::simple(&p), "{p:?}");
+        assert_eq!(p.len(), 4, "{p:?}");
+        // A point on a straight run stays (the outline runs on through it).
+        let p = tidy(&[[0, 0], [5, 0], [10, 0], [10, 5], [0, 5]]);
+        assert_eq!(p.len(), 5);
+    }
+
+    #[test]
+    fn a_boards_empty_text_is_left_out_and_said() {
+        let items = r#"(gr_text "" (at 5 5 0) (layer "F.SilkS") (uuid "e0") (effects (font (size 1 1) (thickness 0.15))))"#;
+        let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
+        assert!(b.drawings.is_empty());
+        assert_eq!(reasons(&notes, "e0"), ["empty_text"]);
     }
 }
