@@ -884,6 +884,7 @@ fn every_protocol_method_has_a_command() {
         ("parts.show", &["parts", "show"]),
         ("parts.configure", &["parts", "configure"]),
         ("import.kicad", &["import", "kicad"]),
+        ("import.altium", &["import", "altium"]),
         ("import.design", &["import", "design"]),
         ("import.list", &["import", "list"]),
         ("import.show", &["import", "show"]),

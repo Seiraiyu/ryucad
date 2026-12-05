@@ -281,7 +281,8 @@ pub fn answer(
     // An import into a library project writes that project's library:
     // its entry keeps exactly the files under it, so undo reverts them.
     let into = match &req {
-        Request::ImportKicad { into: Some(a), .. } => session
+        Request::ImportKicad { into: Some(a), .. }
+        | Request::ImportAltium { into: Some(a), .. } => session
             .project()
             .library(a)
             .ok()
@@ -1201,6 +1202,57 @@ fn dispatch(
                 dry_run,
             };
             crate::kicad::import::import(session, &opts, expected_revision.as_deref())
+        }
+        Request::ImportAltium {
+            paths,
+            mechanical,
+            into,
+            dry_run,
+            expected_revision,
+        } => {
+            let paths = paths
+                .into_iter()
+                .map(|p| {
+                    let path = std::path::PathBuf::from(&p);
+                    if path.is_absolute() {
+                        Ok(path)
+                    } else {
+                        Err(Error::new(
+                            Code::InvalidParam,
+                            format!(
+                                "{p} isn't an absolute path; the daemon has no folder of yours"
+                            ),
+                        )
+                        .with("path", p))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut mech = crate::altium::pcblib::Mechanical::new();
+            for (n, layer) in mechanical {
+                let k = n.trim().parse::<u8>().ok().filter(|k| (1..=16).contains(k));
+                let ok = matches!(layer.as_str(), "courtyard" | "fab" | "edge");
+                match k {
+                    Some(k) if ok => {
+                        mech.insert(k, layer);
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            Code::InvalidParam,
+                            format!(
+                                "mechanical {n}={layer}: a mechanical layer is 1 to 16, named courtyard, fab or edge"
+                            ),
+                        )
+                        .with("mechanical", format!("{n}={layer}")));
+                    }
+                }
+            }
+            let opts = crate::altium::import::Options {
+                paths,
+                into,
+                mechanical: mech,
+                dry_run,
+            };
+            crate::altium::import::import(session, &opts, expected_revision.as_deref())
         }
         Request::FootprintShow { footprint } => {
             libcmd::footprint_show(session.project(), &footprint)

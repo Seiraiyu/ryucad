@@ -745,6 +745,29 @@ enum ImportCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Altium Designer libraries (.SchLib, .PcbLib, .IntLib), with their
+    /// embedded STEP models, into this project's library (or --into a
+    /// library project it names). Importing again updates what changed
+    /// and deletes nothing.
+    Altium {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Name an Altium mechanical layer: N=courtyard, N=fab or N=edge
+        /// (N 1 to 16; repeatable). Each other mechanical layer becomes
+        /// user.N.
+        #[arg(long = "mechanical", value_name = "N=LAYER")]
+        mechanical: Vec<String>,
+        /// A library project's alias to write instead of this project's
+        /// library.
+        #[arg(long, value_name = "ALIAS")]
+        into: Option<String>,
+        /// Read and check everything, write nothing, and say what would
+        /// change.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Another tool's design: a KiCad project (.kicad_pro, or a folder
     /// holding one), schematic or board. Its symbols and footprints join
     /// this project's library; its schematic becomes a design, drawn from
@@ -3746,6 +3769,25 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             paths: all(paths),
             footprints: all(footprints),
             models: all(models),
+            into: into.clone(),
+            dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::Altium {
+            paths,
+            mechanical,
+            into,
+            dry_run,
+            expect,
+        }) => Request::ImportAltium {
+            paths: all(paths),
+            mechanical: mechanical
+                .iter()
+                .map(|m| match m.split_once('=') {
+                    Some((n, l)) => (n.trim().to_owned(), l.trim().to_owned()),
+                    None => (m.clone(), String::new()),
+                })
+                .collect(),
             into: into.clone(),
             dry_run: *dry_run,
             expected_revision: expect.expect.clone(),
