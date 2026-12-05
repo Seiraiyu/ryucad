@@ -12,6 +12,8 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -2295,6 +2297,28 @@ impl Pair {
             p.write(&format!("board/{path}"), &text);
         }
         for args in buck::script().into_iter().chain(buck_parts::script()) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The buck with its parts' bodies (`support/buck_bodies.rs`, ryueda
+    /// 9.D): footprints with heights and models, the models' files, and
+    /// 7.G's board replayed.
+    fn buck_bodies() -> Pair {
+        let p = Pair::buck();
+        for (path, text) in buck_bodies::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for (path, bytes) in buck_bodies::models() {
+            for top in [&p.direct, &p.daemon] {
+                let at = top.join("board").join(&path);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, &bytes).unwrap();
+            }
+        }
+        for args in buck_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             p.ok(&args);
         }
@@ -10448,6 +10472,31 @@ fn the_plate_envelope_fits_the_buck() {
             .count(),
         4
     );
+}
+
+/// The buck with its bodies (ryueda 9.D): still DRC clean (bodies change
+/// no copper), every footprint but the test point's modelled, and the
+/// PCBA's parts each with a model but TP3.
+#[test]
+fn the_bucks_bodies_keep_it_clean_and_model_it() {
+    let p = Pair::buck_bodies();
+    let id = buck_board::BOARD;
+    let drc = p.ok(&["board", "drc", id]);
+    assert_eq!(drc["findings"], json!([]), "{drc}");
+    let m = p.ok(&["board", "mcad", id, "--out", "m"]);
+    assert_eq!(m["counts"]["parts"], 20, "{m}");
+    let dir = p.direct.join("board/m");
+    let doc = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+        .unwrap();
+    let d = ryu_mcad::read(&fs::read(doc).unwrap()).unwrap();
+    for (occ, part) in &d.parts {
+        let want = usize::from(part.designator != "TP3");
+        assert_eq!(part.models.len(), want, "{occ}: {}", part.designator);
+    }
+    assert_eq!(fs::read_dir(dir.join("models")).unwrap().count(), 8);
 }
 
 /// Height keepouts' edges (ryueda 9.C): a height equal to the keepout's
