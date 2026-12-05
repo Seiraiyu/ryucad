@@ -5676,6 +5676,23 @@ fn tiles_close_reopen_and_the_layout_resets() {
     }
 }
 
+/// #1370: the Measures tile has a way in besides View > Panels, whose
+/// list a short window may scroll: Tools > Measures opens it.
+#[test]
+fn tools_measures_opens_the_measures_tile() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    use ryucad_app::ui::shell;
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    assert!(!shell::is_open(&h.state().opened().tiles, "measures"));
+    menu(&mut h, "Tools", "Measures");
+    frames(&mut h, |a| shell::is_open(&a.opened().tiles, "measures"));
+}
+
 /// Clicks `item` in the context menu a right-click just opened.
 fn context_item(h: &mut Harness<'static, App>, item: &str) {
     for _ in 0..10 {
