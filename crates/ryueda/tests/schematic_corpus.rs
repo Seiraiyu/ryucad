@@ -9,6 +9,8 @@
 mod breakout;
 #[path = "support/buck.rs"]
 mod buck;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_board.rs"]
 mod buck_board;
 #[path = "support/buck_parts.rs"]
@@ -2485,7 +2487,9 @@ fn a_region_moved_on_one_side_and_edited_on_the_other_merge() {
 /// Agent round projects: each circuit entered by its script and every
 /// block laid out again from nothing, with no instructions, and the buck
 /// given its footprints and power class for a board round (7.G), and the
-/// RP2040 its footprints, pairs and class for a board round (8.D), written into
+/// RP2040 its footprints, pairs and class for a board round (8.D), and
+/// `buck-enclosure`, the buck with its bodies and 7.G's board, for the
+/// enclosure round (9.D), written into
 /// `RYUEDA_ROUND_OUT/<circuit>` for a round's sessions to start from (with
 /// each block's lint as `<circuit>/baseline.json`). Run by hand:
 /// `RYUEDA_ROUND_OUT=<dir> cargo test -p ryueda --test schematic_corpus -- --ignored round_projects`.
@@ -2545,6 +2549,22 @@ fn round_projects() {
             for args in buck_board::script() {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&laid, 1, &args);
+            }
+            // The enclosure round (ryueda 9.D) starts from the buck with
+            // its bodies, 7.G's board replayed on them: `buck-enclosure`.
+            let fitted = out.join("buck-enclosure");
+            copy_dir(&board, &fitted);
+            for (path, text) in buck_bodies::footprints() {
+                std::fs::write(fitted.join(path), text).unwrap();
+            }
+            for (path, bytes) in buck_bodies::models() {
+                let at = fitted.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, bytes).unwrap();
+            }
+            for args in buck_board::script() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&fitted, 1, &args);
             }
         }
         // The RP2040's round routes a board (ryueda 8.D): footprints, the
