@@ -11,9 +11,14 @@
 //! UPDATE_MANIFEST=1 cargo test -p ryueda --release --test import_corpus -- --ignored   # after a deliberate change (review it)
 //! ```
 
+#[path = "support/d356.rs"]
+mod d356;
+#[path = "support/gerbv.rs"]
+mod gerbv_support;
+
 use assert_cmd::Command;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Projects whose `import check` failure is printed rather than asserted,
@@ -191,4 +196,318 @@ fn kinds_are_folders_with_ids_starred() {
         "blocks/*/components"
     );
     assert_eq!(kind_of("blocks/7bnnhb757y/layout.json"), "blocks/*");
+}
+
+/// Opens and shorts printed rather than asserted, by project and key (an
+/// open's KiCad net, a short's KiCad nets joined by spaces), each with the
+/// issue that holds it.
+const KNOWN_DRC: &[(&str, &str, &str)] = &[];
+
+/// A DRC item's net, as KiCad brackets it (`Pad 2 [GND] of U1 on F.Cu`).
+fn bracketed(description: &str) -> Option<String> {
+    let a = description.find('[')?;
+    let b = description[a..].find(']')? + a;
+    Some(description[a + 1..b].to_owned())
+}
+
+/// KiCad's DRC report's opens (by net) and shorts (by nets joined).
+fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
+    let nets_of = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| bracketed(i["description"].as_str()?))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let opens = report["unconnected_items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| nets_of(u).into_iter().next())
+        .collect();
+    let shorts = report["violations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["type"] == "shorting_items")
+        .map(|v| {
+            let set: BTreeSet<String> = nets_of(v).into_iter().collect();
+            set.into_iter().collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    (opens, shorts)
+}
+
+/// `board:R1/2` as `R1.2`.
+fn pad_key(reference: &str) -> String {
+    let r = reference.split_once(':').map_or(reference, |(_, x)| x);
+    r.replace('/', ".")
+}
+
+/// A KiCad copper layer's name as ryueda's Gerber names it.
+fn our_layer(kicad: &str) -> String {
+    match kicad {
+        "F.Cu" => "top".into(),
+        "B.Cu" => "bottom".into(),
+        k => format!("in{}", k.trim_start_matches("In").trim_end_matches(".Cu")),
+    }
+}
+
+/// Whether (x, y) lies inside a polygon of points (even-odd).
+fn inside(poly: &[[i64; 2]], x: f64, y: f64) -> bool {
+    let mut c = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
+        let (ax, ay, bx, by) = (a[0] as f64, a[1] as f64, b[0] as f64, b[1] as f64);
+        if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax {
+            c = !c;
+        }
+    }
+    c
+}
+
+/// The pinned projects against KiCad's own outputs (the fetch script's
+/// kicad-cli exports): every pad on the net KiCad's IPC-D-356 puts it,
+/// grouped as KiCad groups them; KiCad's DRC opens and shorts against
+/// ours, by KiCad's nets; and each copper layer's Gerber, KiCad's and
+/// ours rasterised by gerbv, alike outside every zone's outline (fills
+/// are refilled by design). The devcontainer, after the fetch with
+/// kicad-cli:
+///
+/// ```sh
+/// sh scripts/fetch-import-corpus.sh
+/// RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture against_kicad
+/// ```
+#[test]
+#[ignore = "needs the fetch's kicad-cli exports and gerbv: the devcontainer"]
+fn pinned_projects_against_kicad() {
+    use gerbv_support::{EDGE_REACH, MAX_SHARE, compare, gerbv_raster, have_gerbv};
+    let require = std::env::var("RYUEDA_REQUIRE_KICAD_CLI").is_ok_and(|v| v == "1");
+    let dir = corpus();
+    let mut failed = Vec::new();
+    for name in pinned() {
+        let out = dir.join(&name);
+        if !out.join("netlist.d356").is_file() {
+            assert!(
+                !require,
+                "{name}: no kicad-cli exports: run scripts/fetch-import-corpus.sh with kicad-cli"
+            );
+            println!("{name}: no kicad-cli exports, skipped");
+            continue;
+        }
+        let project = std::fs::read_to_string(out.join("PROJECT")).unwrap();
+        let project = Path::new(project.trim());
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let a = ok(&root, &["import", "design", project.to_str().unwrap()]);
+        let Some(board) = a["boards"][0].as_str().map(str::to_owned) else {
+            continue;
+        };
+        // The netlist: each pad KiCad lists, ours where it puts it and on
+        // a net grouping the same pads.
+        let kicad = d356::pads(&std::fs::read_to_string(out.join("netlist.d356")).unwrap());
+        let net_of: BTreeMap<String, String> = kicad
+            .iter()
+            .map(|(k, (_, n))| (k.clone(), n.clone()))
+            .collect();
+        let show = ok(&root, &["board", "show", &board, "--pads"]);
+        let mut ours_of: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut kicad_of: BTreeMap<String, String> = BTreeMap::new();
+        for pd in show["pads"].as_array().unwrap() {
+            let r = pad_key(pd["reference"].as_str().unwrap());
+            let Some(((x, y), knet)) = kicad.get(&r) else {
+                continue;
+            };
+            let (ox, oy) = (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap());
+            if (ox - x).abs() > 2_540 || (oy - y).abs() > 2_540 {
+                failed.push(format!("{name}: {r} at ({ox}, {oy}), KiCad's ({x}, {y})"));
+            }
+            let ours = pd["net"].as_str().map(str::to_owned);
+            if knet == "N/C" {
+                continue;
+            }
+            match ours_of.get(knet) {
+                Some(prev) if *prev != ours => failed.push(format!(
+                    "{name}: KiCad's net {knet} splits in ryueda at {r}"
+                )),
+                _ => {
+                    ours_of.insert(knet.clone(), ours.clone());
+                }
+            }
+            if let Some(o) = ours
+                && let Some(prev) = kicad_of.insert(o.clone(), knet.clone())
+                && prev != *knet
+            {
+                failed.push(format!(
+                    "{name}: ryueda's net {o} joins KiCad's {prev} and {knet}"
+                ));
+            }
+        }
+        // DRC: opens and shorts by KiCad's nets.
+        let report: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("drc.json")).unwrap()).unwrap();
+        let (k_opens, k_shorts) = kicad_drc(&report);
+        let (_, v) = ryueda(&root, &["board", "drc", &board]);
+        let r = if v["ok"] == json!(true) {
+            v["result"].clone()
+        } else {
+            v["error"]["details"]["report"].clone()
+        };
+        let kicad_net = |pads: &Value| -> Option<String> {
+            pads.as_array()?
+                .iter()
+                .filter_map(|p| net_of.get(&pad_key(p.as_str()?)))
+                .next()
+                .cloned()
+        };
+        let mut r_opens = BTreeSet::new();
+        let mut r_shorts = BTreeSet::new();
+        for f in r["findings"].as_array().into_iter().flatten() {
+            match f["code"].as_str() {
+                Some("net_open") => {
+                    if let Some(n) = f["details"]["islands"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find_map(|i| kicad_net(&i["pads"]))
+                    {
+                        r_opens.insert(n);
+                    }
+                }
+                Some("net_short") => {
+                    let set: BTreeSet<String> = f["details"]["nets"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| kicad_net(&n["pads"]))
+                        .collect();
+                    r_shorts.insert(set.into_iter().collect::<Vec<_>>().join(" "));
+                }
+                _ => {}
+            }
+        }
+        for (what, ours, theirs) in [
+            ("open", &r_opens, &k_opens),
+            ("short", &r_shorts, &k_shorts),
+        ] {
+            for k in ours.symmetric_difference(theirs) {
+                let side = if ours.contains(k) {
+                    "ryueda only"
+                } else {
+                    "KiCad only"
+                };
+                match KNOWN_DRC.iter().find(|(n, key, _)| *n == name && key == k) {
+                    Some((_, _, issue)) => println!("{name}: {what} {k} ({side}, {issue})"),
+                    None => failed.push(format!("{name}: {what} {k}: {side}")),
+                }
+            }
+        }
+        println!(
+            "{name}: KiCad DRC {} violations, {} unconnected; ours {} errors, {} warnings",
+            report["violations"].as_array().map_or(0, Vec::len),
+            report["unconnected_items"].as_array().map_or(0, Vec::len),
+            r["errors"],
+            r["warnings"]
+        );
+        // Gerbers: each copper layer alike outside the zones' outlines.
+        if !have_gerbv() {
+            continue;
+        }
+        let fab = tmp.path().join("fab");
+        ok(
+            &root,
+            &["board", "export", &board, "--out", fab.to_str().unwrap()],
+        );
+        let pcb_path = project.with_extension("kicad_pcb");
+        let (pcb, _) =
+            ryueda::kicad::pcb::read(&std::fs::read_to_string(&pcb_path).unwrap()).unwrap();
+        let stem = pcb_path.file_stem().unwrap().to_string_lossy().into_owned();
+        let outline = ok(&root, &["board", "show", &board]);
+        let pts: Vec<[i64; 2]> =
+            serde_json::from_value::<Vec<Value>>(outline["board"]["outline"]["edges"].clone())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|e| Some([e["to"][0].as_i64()?, e["to"][1].as_i64()?]))
+                .collect();
+        let (minx, maxx) = (
+            pts.iter().map(|p| p[0]).min().unwrap() - 1_000_000,
+            pts.iter().map(|p| p[0]).max().unwrap() + 1_000_000,
+        );
+        let (miny, maxy) = (
+            pts.iter().map(|p| p[1]).min().unwrap() - 1_000_000,
+            pts.iter().map(|p| p[1]).max().unwrap() + 1_000_000,
+        );
+        let long = (maxx - minx).max(maxy - miny) as f64 / 25_400_000.0;
+        let dpi = (1900.0 / long).floor().max(1.0) as u32;
+        let npp = 25_400_000.0 / f64::from(dpi);
+        let (w, h) = (
+            ((maxx - minx) as f64 / npp).ceil() as usize,
+            ((maxy - miny) as f64 / npp).ceil() as usize,
+        );
+        let window = ryu_board::geom::Rect {
+            min: ryu_board::geom::Point::new(minx, miny),
+            max: ryu_board::geom::Point::new(maxx, maxy),
+        };
+        for layer in &pcb.copper {
+            let theirs_file = out
+                .join("gerber")
+                .join(format!("{stem}-{}.gbr", layer.replace('.', "_")));
+            let ours_file = std::fs::read_dir(&fab)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .contains(&format!("-copper-{}.", our_layer(layer)))
+                });
+            let (Some(ours_file), true) = (ours_file, theirs_file.is_file()) else {
+                failed.push(format!("{name}: no Gerber pair for {layer}"));
+                continue;
+            };
+            let (mut ours, _) = gerbv_raster(&ours_file, dpi, Some((window, w, h)), tmp.path());
+            let (mut theirs, _) = gerbv_raster(&theirs_file, dpi, Some((window, w, h)), tmp.path());
+            let zones: Vec<Vec<[i64; 2]>> = pcb
+                .zones
+                .iter()
+                .filter(|z| {
+                    z.layers.iter().any(|l| {
+                        l == layer
+                            || l == "*.Cu"
+                            || (l == "F&B.Cu" && (layer == "F.Cu" || layer == "B.Cu"))
+                    })
+                })
+                .map(|z| z.polygon.iter().map(|(p, _)| *p).collect())
+                .collect();
+            for r in [&mut ours, &mut theirs] {
+                for py in 0..r.h {
+                    for px in 0..r.w {
+                        let x = minx as f64 + (px as f64 + 0.5) * npp;
+                        let y = maxy as f64 - (py as f64 + 0.5) * npp;
+                        if zones.iter().any(|z| inside(z, x, y)) {
+                            r.ink[py * r.w + px] = false;
+                        }
+                    }
+                }
+            }
+            let c = compare(&ours, &theirs);
+            println!("{name}: {layer}: {:.4} of the ink differs", c.share());
+            if c.share() > MAX_SHARE || c.far.is_some() {
+                failed.push(format!(
+                    "{name}: {layer}'s copper differs from KiCad's: {:.4} of the ink, far from an edge at {:?} (edge reach {EDGE_REACH})",
+                    c.share(),
+                    c.far
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
