@@ -398,6 +398,9 @@ pub struct BoardShown {
     /// A reference to frame when the next scene draws it, as an owner or
     /// a compare's ghost: a removed object's Show (plan 14.B).
     pub frame_ref: Option<String>,
+    /// References to frame together when the next scene draws them: a
+    /// board merge item's Show (plan 14.C).
+    pub frame_refs: Vec<String>,
 }
 
 impl Window {
@@ -766,6 +769,13 @@ impl Window {
     /// A conflict's Show: its references selected and framed on the
     /// working sheet that draws them (a layout area's first sheet).
     pub fn show_conflict(&mut self, row: &crate::core::merge::Row) {
+        if let Some(board) = row.board.clone() {
+            self.peek = None;
+            self.show_on_board(&board, row);
+            self.selection = row.refs.clone();
+            self.select.due();
+            return;
+        }
         self.peek = None;
         let Some(block) = row.block.clone().or_else(|| {
             row.refs
@@ -798,6 +808,12 @@ impl Window {
             return;
         };
         self.peek = Some(p);
+        // A board item's side is the board at that side's commit, read
+        // only (plan 14.C).
+        if let Some(board) = row.board.clone() {
+            self.show_on_board(&board, row);
+            return;
+        }
         self.frame_refs = row.refs.clone();
         let block = row.block.clone().or_else(|| self.shown.block.clone());
         let sheet = row
@@ -807,6 +823,17 @@ impl Window {
             .or_else(|| self.shown.sheet.clone());
         let layer = self.shown.layer.clone();
         self.show(block, sheet, layer);
+    }
+
+    /// The board tile opened on `board` and active, the row's references
+    /// framed when its scene arrives (plan 14.C).
+    fn show_on_board(&mut self, board: &str, row: &crate::core::merge::Row) {
+        self.show_board(board);
+        self.board_active = true;
+        if let Some(b) = self.board.as_mut() {
+            b.frame_refs = row.refs.clone();
+        }
+        self.ask_board();
     }
 
     /// Whether the panel may send a resolve now.
@@ -838,6 +865,7 @@ impl Window {
     pub fn back_to_working(&mut self) {
         if self.peek.take().is_some() {
             self.ask_scene();
+            self.ask_board();
         }
     }
 
@@ -959,6 +987,35 @@ impl Window {
                         b.frame = Some([x[0] - m, x[1] - m, x[2] + m, x[3] + m]);
                         b.frame_ref = None;
                     }
+                }
+                // A board merge item's Show: its references framed
+                // together (plan 14.C).
+                if !b.frame_refs.is_empty() {
+                    let boxes: Vec<[i64; 4]> = b
+                        .frame_refs
+                        .iter()
+                        .filter_map(|r| {
+                            scene.owners.get(r).map(|o| o.bbox).or_else(|| {
+                                scene.compare.as_ref().and_then(|c| {
+                                    c.ghosts.iter().find(|g| g.reference == *r).map(|g| g.bbox)
+                                })
+                            })
+                        })
+                        .filter(|x| x[0] <= x[2] && x[1] <= x[3])
+                        .collect();
+                    if let Some(first) = boxes.first() {
+                        let u = boxes.iter().fold(*first, |a, x| {
+                            [
+                                a[0].min(x[0]),
+                                a[1].min(x[1]),
+                                a[2].max(x[2]),
+                                a[3].max(x[3]),
+                            ]
+                        });
+                        let m = crate::core::board::FRAME_MARGIN;
+                        b.frame = Some([u[0] - m, u[1] - m, u[2] + m, u[3] + m]);
+                    }
+                    b.frame_refs.clear();
                 }
                 b.scene = Some(scene);
                 b.error = None;
@@ -2780,6 +2837,49 @@ pub(crate) mod tests {
             "layers": [{"name": "copper.top", "side": "top", "colour": [1, 2, 3], "alpha": 200}],
             "owners": [owner("b:R1/1", 0), owner("b:R2/1", 5_000_000)],
             "ratsnest": [], "findings": findings, "unplaced": []})
+    }
+
+    /// A board item's row (plan 14.C), concerning board `b`'s two pads.
+    fn board_row() -> crate::core::merge::Row {
+        crate::core::merge::rows(&json!({"conflicts": [{
+            "id": "board:b/f1", "kind": "board_clash", "cause": "both", "message": "m",
+            "files": [], "choices": [], "repairs": [],
+            "concerns": {"board": "b", "refs": ["b:R1/1", "b:R2/1"]}}]}))
+        .remove(0)
+    }
+
+    #[test]
+    fn a_board_rows_show_opens_the_board_and_frames_its_refs() {
+        let mut w = Window::for_test();
+        let row = board_row();
+        w.show_conflict(&row);
+        assert_eq!(w.board.as_ref().map(|b| b.id.as_str()), Some("b"));
+        assert!(w.take_open_board() && w.board_active);
+        assert_eq!(w.selection, row.refs);
+        assert_eq!(w.board.as_ref().unwrap().frame_refs, row.refs);
+        w.answer_for_test("board.scene", scene_with_findings(&[]));
+        let b = w.board.as_ref().unwrap();
+        assert!(b.frame_refs.is_empty(), "framed once");
+        let m = crate::core::board::FRAME_MARGIN;
+        assert_eq!(b.frame, Some([-m, -m, 6_000_000 + m, 1_000_000 + m]));
+    }
+
+    #[test]
+    fn show_theirs_on_a_board_row_asks_the_board_at_their_commit() {
+        let mut w = Window::for_test();
+        w.merge = Some(Merge::of(
+            json!({"step": "merge", "clean": false, "conflicts": [],
+            "ours": {"commit": "o1"}, "theirs": {"commit": "t1"}, "base": {"commit": null}}),
+        ));
+        w.show_side(&board_row(), "theirs");
+        let asked = w
+            .sent_for_test()
+            .into_iter()
+            .rfind(|r| r.method == "board.scene")
+            .expect("the board asked");
+        assert_eq!(asked.params["board"], "b");
+        assert_eq!(asked.params["rev"], "t1");
+        assert!(w.board_read_only());
     }
 
     #[test]
