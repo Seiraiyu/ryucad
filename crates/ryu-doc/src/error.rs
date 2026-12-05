@@ -1131,6 +1131,13 @@ pub enum Code {
     /// read, or its design doesn't flatten) though each side's could;
     /// `merge status`'s kind, blocking as a record does.
     BoardUnchecked,
+    /// ryueda: a design's board has no official release whose content is
+    /// its current content (design 1035); a problem of
+    /// `release_not_ready`, never a `check` fault.
+    BoardNotReleased,
+    /// ryueda: a board's DRC error not waived, as a release's problem
+    /// (design 1035): the finding in `details.finding`.
+    BoardDrcError,
     /// ryueda: a design places another project's library component at
     /// `working`, which a release can't pin (design 629); `ryueda lib pin`
     /// gives it a label. A problem of `release_not_ready`, never a `check`
@@ -1918,6 +1925,8 @@ impl Code {
         Code::MergeFaults,
         Code::BoardClash,
         Code::BoardUnchecked,
+        Code::BoardNotReleased,
+        Code::BoardDrcError,
         Code::ComponentNotReleased,
         Code::ComponentObsolete,
         Code::ComponentOutdated,
@@ -2941,6 +2950,19 @@ mod tests {
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn eda_board_pdm_codes() {
+        for (c, s) in [
+            (Code::BoardNotReleased, "board_not_released"),
+            (Code::BoardDrcError, "board_drc_error"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
         }
     }
 
