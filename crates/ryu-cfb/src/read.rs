@@ -63,6 +63,7 @@ pub struct Cfb {
     pub(crate) minifat: Vec<u32>,
     pub(crate) mini: Vec<u8>,
     pub(crate) entries: Vec<Entry>,
+    pub(crate) dir_start: u32,
 }
 
 pub(crate) const MAXREGSECT: u32 = 0xFFFF_FFFA;
@@ -270,10 +271,246 @@ fn fat(b: &[u8], h: &Header, n: usize) -> Result<Vec<u32>, CfbError> {
     Ok(out)
 }
 
+/// A directory entry as stored (MS-CFB §2.6.1), before its tree is walked.
+struct Raw {
+    name: String,
+    kind: u8,
+    left: u32,
+    right: u32,
+    child: u32,
+    start: u32,
+    size: u64,
+}
+
+/// Every directory entry, `count` of them read from `dir` (the directory
+/// stream), names decoded and fields judged.
+fn raw_entries(dir: &[u8], major: u16, at: u64) -> Result<Vec<Raw>, CfbError> {
+    let count = dir.len() / 128;
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let e = &dir[k * 128..k * 128 + 128];
+        let here = at + (k * 128) as u64;
+        let name_len = usize::from(u16_at(e, 0x40));
+        let kind = e[0x42];
+        if !matches!(kind, 0 | 1 | 2 | 5) {
+            return Err(corrupt(
+                format!("directory entry {k} has type {kind}"),
+                here + 0x42,
+            ));
+        }
+        if name_len > 64 || name_len % 2 != 0 || (kind != 0 && name_len < 2) {
+            return Err(corrupt(
+                format!("directory entry {k}'s name is {name_len} bytes"),
+                here + 0x40,
+            ));
+        }
+        let units: Vec<u16> = (0..(name_len / 2).saturating_sub(1))
+            .map(|j| u16_at(e, 2 * j))
+            .collect();
+        let name = String::from_utf16(&units)
+            .map_err(|_| corrupt(format!("directory entry {k}'s name isn't UTF-16"), here))?;
+        let mut size = u64::from(u32_at(e, 0x78)) | (u64::from(u32_at(e, 0x7C)) << 32);
+        if major == 3 {
+            // A version 3 size's high half is garbage from old writers
+            // (MS-CFB §2.6.3).
+            size &= 0xFFFF_FFFF;
+        }
+        out.push(Raw {
+            name,
+            kind,
+            left: u32_at(e, 0x44),
+            right: u32_at(e, 0x48),
+            child: u32_at(e, 0x4C),
+            start: u32_at(e, 0x74),
+            size,
+        });
+    }
+    Ok(out)
+}
+
+/// Each entry's place in the tree: storages' children by an in-order walk
+/// of their sibling trees (MS-CFB §2.6.4), every entry placed at most once.
+fn tree(raw: &[Raw], at: u64) -> Result<Vec<Entry>, CfbError> {
+    let n = raw.len();
+    if n == 0 || raw[0].kind != 5 {
+        return Err(corrupt("the first directory entry isn't the root", at));
+    }
+    let mut entries: Vec<Entry> = raw
+        .iter()
+        .map(|r| Entry {
+            name: r.name.clone(),
+            kind: match r.kind {
+                5 => EntryKind::Root,
+                1 => EntryKind::Storage,
+                _ => EntryKind::Stream,
+            },
+            size: r.size,
+            start: r.start,
+            children: Vec::new(),
+        })
+        .collect();
+    let mut placed = vec![false; n];
+    placed[0] = true;
+    let id = |v: u32, from: usize| -> Result<Option<usize>, CfbError> {
+        if v == NOSTREAM {
+            return Ok(None);
+        }
+        let i = v as usize;
+        if i >= n {
+            return Err(corrupt(
+                format!("directory entry {from} names entry {v}, past the directory"),
+                at + (from * 128) as u64,
+            ));
+        }
+        Ok(Some(i))
+    };
+    let mut storages = vec![0usize];
+    while let Some(st) = storages.pop() {
+        let mut kids = Vec::new();
+        let mut stack: Vec<usize> = Vec::new();
+        let mut cur = id(raw[st].child, st)?;
+        loop {
+            while let Some(c) = cur {
+                if placed[c] || !matches!(raw[c].kind, 1 | 2) {
+                    return Err(corrupt(
+                        format!(
+                            "directory entry {c} is in a tree twice, or isn't a storage or stream"
+                        ),
+                        at + (c * 128) as u64,
+                    ));
+                }
+                placed[c] = true;
+                stack.push(c);
+                cur = id(raw[c].left, c)?;
+            }
+            let Some(c) = stack.pop() else { break };
+            kids.push(c);
+            if raw[c].kind == 1 {
+                storages.push(c);
+            }
+            cur = id(raw[c].right, c)?;
+        }
+        entries[st].children = kids;
+    }
+    Ok(entries)
+}
+
+/// MS-CFB §2.6.4's comparison: per character, simple uppercase where it
+/// stays one character.
+fn same_name(a: &str, b: &str) -> bool {
+    fn up(c: char) -> char {
+        let mut u = c.to_uppercase();
+        match (u.next(), u.next()) {
+            (Some(x), None) => x,
+            _ => c,
+        }
+    }
+    a.chars().map(up).eq(b.chars().map(up))
+}
+
 impl Cfb {
-    /// The FAT, mini FAT, mini stream and directory (Tasks 3 to 5).
-    fn tables(_bytes: &[u8], _h: &Header) -> Result<Cfb, CfbError> {
-        Err(corrupt("the tables aren't read yet", 0))
+    /// The FAT, the directory, the mini FAT and the mini stream.
+    fn tables(b: &[u8], h: &Header) -> Result<Cfb, CfbError> {
+        let n = (b.len() - h.sector).div_ceil(h.sector);
+        let fat = fat(b, h, n)?;
+        let per = h.sector / 4;
+        // The directory.
+        let dir_secs = chain(&fat, h.dir_start, None, n, 0x30)?;
+        let mut dir = Vec::with_capacity(dir_secs.len() * h.sector);
+        for &s in &dir_secs {
+            let sec = sector_of(b, h.sector, s);
+            if sec.len() < h.sector {
+                return Err(corrupt(
+                    format!("directory sector {s} runs past the file"),
+                    0x30,
+                ));
+            }
+            dir.extend_from_slice(sec);
+        }
+        let dir_at = (h.dir_start as u64 + 1) * h.sector as u64;
+        let raw = raw_entries(&dir, h.major, dir_at)?;
+        let entries = tree(&raw, dir_at)?;
+        // The mini FAT and the mini stream (the root's chain).
+        let mf_secs = chain(&fat, h.minifat_start, None, n, 0x3C)?;
+        if mf_secs.len() > h.minifat_sectors as usize {
+            return Err(corrupt(
+                format!(
+                    "the mini FAT chain is {} sectors where {} are declared",
+                    mf_secs.len(),
+                    h.minifat_sectors
+                ),
+                0x40,
+            ));
+        }
+        let mut minifat = Vec::with_capacity(mf_secs.len() * per);
+        for &s in &mf_secs {
+            let sec = sector_of(b, h.sector, s);
+            if sec.len() < h.sector {
+                return Err(corrupt(
+                    format!("mini FAT sector {s} runs past the file"),
+                    0x3C,
+                ));
+            }
+            minifat.extend((0..per).map(|k| u32_at(sec, 4 * k)));
+        }
+        if entries[0].size > b.len() as u64 {
+            return Err(corrupt(
+                "the mini stream is larger than the file",
+                dir_at + 0x78,
+            ));
+        }
+        let mut c = Cfb {
+            bytes: b.to_vec(),
+            sector: h.sector,
+            fat,
+            minifat,
+            mini: Vec::new(),
+            entries,
+            dir_start: h.dir_start,
+        };
+        if c.entries[0].size > 0 {
+            let (start, size) = (c.entries[0].start, c.entries[0].size);
+            c.mini = c.sectors(start, size, dir_at + 0x74)?;
+        }
+        Ok(c)
+    }
+
+    /// `size` bytes from the FAT chain at `start`, the chain exactly long
+    /// enough and in the file.
+    fn sectors(&self, start: u32, size: u64, at: u64) -> Result<Vec<u8>, CfbError> {
+        if size > self.bytes.len() as u64 {
+            return Err(corrupt(
+                format!("a stream of {size} bytes in a file of {}", self.bytes.len()),
+                at,
+            ));
+        }
+        let size = size as usize;
+        let n = (self.bytes.len() - self.sector).div_ceil(self.sector);
+        let secs = chain(&self.fat, start, Some(size.div_ceil(self.sector)), n, at)?;
+        let mut out = Vec::with_capacity(size);
+        for s in secs {
+            let sec = sector_of(&self.bytes, self.sector, s);
+            let take = (size - out.len()).min(self.sector);
+            if sec.len() < take {
+                return Err(corrupt(format!("sector {s} runs past the file"), at));
+            }
+            out.extend_from_slice(&sec[..take]);
+        }
+        Ok(out)
+    }
+
+    /// `size` bytes from the mini FAT chain at `start`, in the mini stream.
+    fn mini_sectors(&self, start: u32, size: u64, at: u64) -> Result<Vec<u8>, CfbError> {
+        let size = size as usize;
+        let limit = self.mini.len() / MINI;
+        let secs = chain(&self.minifat, start, Some(size.div_ceil(MINI)), limit, at)?;
+        let mut out = Vec::with_capacity(size);
+        for s in secs {
+            let from = s as usize * MINI;
+            let take = (size - out.len()).min(MINI);
+            out.extend_from_slice(&self.mini[from..from + take]);
+        }
+        Ok(out)
     }
 
     /// Reads `bytes`' header, FAT, mini FAT, mini stream and directory,
@@ -281,6 +518,95 @@ impl Cfb {
     pub fn parse(bytes: &[u8]) -> Result<Cfb, CfbError> {
         let h = header(bytes)?;
         Self::tables(bytes, &h)
+    }
+
+    /// Entry `i` (0 is the root).
+    pub fn entry(&self, i: usize) -> &Entry {
+        &self.entries[i]
+    }
+
+    /// How many directory entries the file has, unused ones included.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.len() <= 1
+    }
+
+    /// The entry at `path` (`Comp/Data`), names compared as MS-CFB says.
+    pub fn find(&self, path: &str) -> Option<usize> {
+        let mut at = 0usize;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            at = *self.entries[at]
+                .children
+                .iter()
+                .find(|&&c| same_name(&self.entries[c].name, part))?;
+        }
+        Some(at)
+    }
+
+    /// Stream `i`'s bytes: from the mini stream when smaller than 4,096
+    /// bytes, else from sectors; every chain checked first.
+    pub fn read(&self, i: usize) -> Result<Vec<u8>, CfbError> {
+        let e = self
+            .entries
+            .get(i)
+            .ok_or_else(|| err(Reason::NotFound, format!("no entry {i}"), None))?;
+        if e.kind != EntryKind::Stream {
+            return Err(err(
+                Reason::NotFound,
+                format!("{} is a storage, not a stream", e.name),
+                None,
+            ));
+        }
+        let at = (self.dir_start as u64 + 1) * self.sector as u64 + (i * 128) as u64 + 0x74;
+        if e.size == 0 {
+            Ok(Vec::new())
+        } else if e.size < CUTOFF {
+            self.mini_sectors(e.start, e.size, at)
+        } else {
+            self.sectors(e.start, e.size, at)
+        }
+    }
+
+    /// The stream at `path`.
+    pub fn stream(&self, path: &str) -> Result<Vec<u8>, CfbError> {
+        match self.find(path) {
+            Some(i) => self.read(i),
+            None => Err(err(Reason::NotFound, format!("no stream {path}"), None)),
+        }
+    }
+
+    /// Every entry below the root, by path (`A/B/Data`), depth first in
+    /// MS-CFB's order.
+    pub fn walk(&self) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        let mut stack: Vec<(String, usize)> = self.entries[0]
+            .children
+            .iter()
+            .rev()
+            .map(|&c| (self.entries[c].name.clone(), c))
+            .collect();
+        while let Some((p, i)) = stack.pop() {
+            for &c in self.entries[i].children.iter().rev() {
+                stack.push((format!("{p}/{}", self.entries[c].name), c));
+            }
+            out.push((p, i));
+        }
+        out
+    }
+
+    /// Entry `i`'s starting sector, for tests that break a file.
+    #[cfg(feature = "testing")]
+    pub fn start_of(&self, i: usize) -> u32 {
+        self.entries[i].start
+    }
+
+    /// The directory's first sector, for tests that break a file.
+    #[cfg(feature = "testing")]
+    pub fn dir_start(&self) -> u32 {
+        self.dir_start
     }
 }
 
@@ -299,6 +625,47 @@ mod tests {
         b[0x20..0x22].copy_from_slice(&6u16.to_le_bytes());
         b[0x38..0x3C].copy_from_slice(&4096u32.to_le_bytes());
         b
+    }
+
+    fn one_stream() -> Vec<u8> {
+        let mut b = crate::testing::Builder::default();
+        b.stream("A", b"abc");
+        b.build()
+    }
+
+    #[test]
+    fn the_directory_gives_each_storage_its_children_in_order() {
+        let c = Cfb::parse(&one_stream()).unwrap();
+        let root = c.entry(0);
+        assert_eq!(
+            (root.name.as_str(), root.kind),
+            ("Root Entry", EntryKind::Root)
+        );
+        let kids: Vec<&str> = root
+            .children
+            .iter()
+            .map(|&i| c.entry(i).name.as_str())
+            .collect();
+        assert_eq!(kids, ["A"]);
+    }
+
+    #[test]
+    fn streams_are_read_by_path_from_the_mini_stream_or_sectors() {
+        let c = Cfb::parse(&one_stream()).unwrap();
+        assert_eq!(c.stream("A").unwrap(), b"abc");
+        assert_eq!(c.stream("a").unwrap(), b"abc", "names compare without case");
+        assert_eq!(c.stream("B").unwrap_err().reason, Reason::NotFound);
+        assert_eq!(c.read(0).unwrap_err().reason, Reason::NotFound, "the root");
+    }
+
+    #[test]
+    fn names_compare_by_simple_uppercase() {
+        assert!(same_name("Data", "DATA"));
+        assert!(
+            same_name("straße", "STRAßE"),
+            "ß has no one-character uppercase"
+        );
+        assert!(!same_name("Data", "Dat"));
     }
 
     #[test]
