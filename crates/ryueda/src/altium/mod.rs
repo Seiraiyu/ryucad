@@ -16,6 +16,7 @@
 //!
 //! No GPL or LGPL importer (KiCad's included) was read.
 
+pub mod intlib;
 pub mod pcblib;
 pub mod records;
 pub mod schlib;
