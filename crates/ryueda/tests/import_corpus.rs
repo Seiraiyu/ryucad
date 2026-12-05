@@ -222,17 +222,9 @@ const KNOWN_DRC: &[(&str, &str, &str)] = &[
     ),
     // KiCad's own opens of copper without a pad (an In4 GND zone not tied
     // to In3's; a TMS_JTAG via at the edge its track doesn't reach):
-    // ryueda's net_open judges a net's pads, so neither is one there.
-    (
-        "lpddr4-test-board",
-        "GND",
-        "by design: net_open judges pads",
-    ),
-    (
-        "lpddr4-test-board",
-        "TMS_JTAG",
-        "by design: net_open judges pads",
-    ),
+    // ryueda's net_open judges a net's pads and counts neither (#1388).
+    ("lpddr4-test-board", "GND", "#1388"),
+    ("lpddr4-test-board", "TMS_JTAG", "#1388"),
 ];
 
 /// A DRC item's net, as KiCad brackets it (`Pad 2 [GND] of U1 on F.Cu`).

@@ -14,7 +14,8 @@ libfuzzer-sys = "0.4"
 num-bigint = "0.4"
 ryu-board = { path = "../crates/ryu-board", features = ["testing"] }
 ryu-mcad = { path = "../crates/ryu-mcad", features = ["testing"] }
-# The `envelope` target answers requests in process.
+# The `envelope` target answers requests in process; the design import's
+# targets (kicad_project, import_write) take its job handle.
 ryu-session = { path = "../crates/ryu-session" }
 ryu-ipc2581 = { path = "../crates/ryu-ipc2581", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
@@ -25,8 +26,6 @@ ryuformats = { path = "../crates/ryuformats" }
 ryudfm = { path = "../crates/ryudfm", features = ["testing"] }
 ryuplm = { path = "../crates/ryuplm", features = ["testing"] }
 ryueda = { path = "../crates/ryueda" }
-# The design import's job handle (kicad_project, import_write).
-ryu-session = { path = "../crates/ryu-session" }
 ryueda-parts = { path = "../crates/ryueda-parts", features = ["testing"] }
 ryusch = { path = "../crates/ryusch", features = ["testing"] }
 ryukei = { path = "../crates/ryukei" }
