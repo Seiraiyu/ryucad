@@ -1,8 +1,8 @@
 #!/bin/sh
 # Drives a built ryucad binary through a short agent session: every
-# primitive, a rebuild, inspection, the live session (participants, camera,
-# status, watch), settings, a mesh, a render, undo, doctor and history, and
-# the daemon started and stopped. Given the desktop app too, it checks that
+# primitive, a rebuild, a PCBA from ryueda imported, inspection, the live
+# session (participants, camera, status, watch), settings, a mesh, a
+# render, undo, doctor and history, and the daemon started and stopped. Given the desktop app too, it checks that
 # the app loads the project and draws a frame offscreen (`--smoke`); with no
 # graphics adapter that is skipped, unless RYUCAD_REQUIRE_GPU=1. With
 # RYUCAD_SMOKE_RELEASE=1 (release.yml) the binary must be a release whose
@@ -12,6 +12,9 @@
 set -eu
 
 exe=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+here=$(cd "$(dirname "$0")" && pwd)
+# The PCBA to import (below), made absolute before the session's cd.
+pcba=$(cd "${RYUCAD_SMOKE_PCBA:-$here/../crates/ryucad/tests/data/pcba/enclosure}" && pwd)
 app=""
 [ $# -ge 2 ] && app=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 work=$(mktemp -d)
@@ -45,6 +48,16 @@ run feature add smoke cylinder --param radius=5 --param "height=1 in" --origin 0
 run feature add smoke cone --param radius=5 --param height=10 --param top_radius=2 --z 1,0,0
 run feature add smoke sphere --param radius=8 --origin 50,0,0
 run feature add smoke torus --param major_radius=20 --param minor_radius=3 --x 0,1,0
+run rebuild
+# A PCBA from ryueda (design 1037's gate): the folder ryueda's smoke test
+# wrote ($RYUCAD_SMOKE_PCBA, full.yml), else the committed enclosure
+# round's (crates/ryucad/tests/data/pcba/enclosure), imported as solids:
+# a board part, its assembly and a part per model.
+cp -R "$pcba" "$work/pcba"
+doc=$(find "$work/pcba" -maxdepth 1 -name '*.pcba.json' | head -n 1)
+[ -n "$doc" ] || { echo "FAIL no PCBA document in $pcba" && exit 1; }
+run import "$doc" --solid
+case "$out" in *'"pcba":'*) ;; *) echo "FAIL the import made no PCBA: $out" && exit 1 ;; esac
 run rebuild
 run part create rig --assembly
 run feature add rig instance --id body --of smoke

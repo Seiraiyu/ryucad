@@ -661,14 +661,6 @@ jobs:
       - if: runner.os == 'Linux'
         name: a software graphics adapter for the app's smoke run
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - name: smoke test
-        shell: bash
-        run: |
-          x=""
-          [ "$RUNNER_OS" = Windows ] && x=".exe"
-          sh scripts/smoke.sh "target/release/ryucad$x" "target/release/ryucad-app$x"
-        env:
-          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
       - name: ryueda's smoke test
         shell: bash
         run: |
@@ -677,6 +669,18 @@ jobs:
           sh scripts/smoke-ryueda.sh "target/release/ryueda$x" "" "target/release/ryueda-app$x"
         env:
           RYUEDA_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+          # Its PCBA, for ryucad's smoke test to import (ryueda 9.D).
+          RYUEDA_SMOKE_MCAD: target/smoke-pcba
+      - name: smoke test
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          sh scripts/smoke.sh "target/release/ryucad$x" "target/release/ryucad-app$x"
+        env:
+          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+          # ryueda's smoke test's small board's PCBA (ryueda 9.D).
+          RYUCAD_SMOKE_PCBA: target/smoke-pcba
       - name: ryudfm's smoke test
         shell: bash
         run: |
