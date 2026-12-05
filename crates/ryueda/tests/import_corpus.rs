@@ -253,6 +253,7 @@ const KNOWN_GERBER: &[(&str, &str, &str)] = &[
     // The footprints' copper logos, and the plated mounting holes' rings.
     ("lpddr4-test-board", "F.Cu", "#1381 #1383"),
     ("lpddr4-test-board", "B.Cu", "#1383"),
+    ("lpddr4-test-board", "In2.Cu", "#1383"),
 ];
 
 /// Differing pixels too few to judge a layer's share by (about a square
