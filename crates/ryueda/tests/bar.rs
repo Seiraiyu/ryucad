@@ -25,6 +25,8 @@ mod buck_board;
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/kicad_gen.rs"]
+mod kicad_gen;
 #[path = "support/parts.rs"]
 mod parts;
 #[path = "support/rp2040.rs"]
@@ -775,6 +777,52 @@ fn warm<'a>(
         assert_eq!(v["ok"], true, "{args:?}: {v}");
         v["result"].clone()
     }
+}
+
+/// The KiCad generator's project imports whole (ryueda 11.B): one block
+/// placed twice, every occurrence placed on the board, every link of
+/// every chain a track, and `import check` clean.
+#[test]
+fn the_kicad_generators_project_imports_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = kicad_gen::write(&dir.path().join("src"), 2, 20);
+    let board = dir.path().join("p");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    let a = ryueda(&["import", "design", pro.to_str().unwrap()]);
+    let count = |part: &str| {
+        a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x.as_str().unwrap().contains(part))
+            .count()
+    };
+    let in_blocks = |part: &str| {
+        a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| {
+                let x = x.as_str().unwrap();
+                x.starts_with("blocks/") && x.contains(part)
+            })
+            .count()
+    };
+    assert_eq!(in_blocks("/components/"), 20, "one cell block: {a}");
+    assert_eq!(in_blocks("/instances/"), 2, "placed twice");
+    assert_eq!(count("/placements/"), 40, "every occurrence");
+    assert_eq!(count("/tracks/"), 38, "every link");
+    let notes = &a["notes"]["counts"];
+    assert!(
+        notes.get("import_dropped").is_none() && notes.get("import_rounded").is_none(),
+        "{notes}"
+    );
+    let c = ryueda(&["import", "check", "gen"]);
+    assert_eq!(c["ok"], true, "{c}");
+    ryueda(&["daemon", "stop"]);
 }
 
 /// Design 688's bar: a compare scene of the RP2040's largest sheet
