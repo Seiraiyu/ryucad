@@ -1889,6 +1889,40 @@ mod tests {
     use super::*;
     use crate::geom::{Box3, Cylinder, Ellipse, Frame, Plane, Sphere, Torus};
 
+    /// Plan 25.D's honest charges: a span bounded on a NURBS surface is
+    /// charged one unit and what bounding the pieces its box meets costs
+    /// (`derivative_bounds_cost`). A target of infinity certifies the
+    /// first span, so the bound reads one box: a pcurve along the whole
+    /// `u` domain of a torus's exact NURBS form.
+    #[test]
+    fn a_nurbs_spans_bound_is_charged_its_pieces() {
+        let tau = core::f64::consts::TAU;
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 2.0, 0.5).unwrap());
+        let (n, _) = torus.to_nurbs([[0.0, tau], [0.0, tau]]).unwrap();
+        let n = std::sync::Arc::new(n);
+        let s = Surface::Nurbs(n.clone());
+        let (a, b) = (Vector2::new(0.0, 0.3), Vector2::new(tau, 0.3));
+        let d = b - a;
+        let p = piece([a, a + d * (1.0 / 3.0), a + d * (2.0 / 3.0), b], [0.0, 1.0]);
+        let span = piece(
+            [
+                Vector3::new(2.5, 0.0, 0.0),
+                Vector3::new(2.5, 1.0, 0.0),
+                Vector3::new(2.0, 2.0, 0.0),
+                Vector3::new(1.0, 2.5, 0.0),
+            ],
+            [0.0, 1.0],
+        );
+        // unmetered: a unit test, counted by its own meter.
+        let w = crate::work::Work::unlimited();
+        let m = Meter::new(&w);
+        let bound = pcurve_bound(&s, &p, &SpanTarget(&span), f64::INFINITY, &m);
+        assert!(bound.is_finite());
+        let cost = n.derivative_bounds_cost([[0.0, tau], [0.3, 0.3]]);
+        assert!(cost > 1, "{cost}");
+        assert_eq!(m.spent(), 1 + cost);
+    }
+
     fn frame(o: (f64, f64, f64), z: (f64, f64, f64)) -> Frame {
         Frame::new(
             Point3::new(o.0, o.1, o.2),
