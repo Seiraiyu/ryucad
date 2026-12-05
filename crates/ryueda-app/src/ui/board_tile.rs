@@ -77,6 +77,31 @@ fn strip(ui: &mut egui::Ui, b: &mut BoardShown) {
     });
 }
 
+/// The board's compare bar: its compare's counts and colours, and why
+/// the revision's board doesn't check when it doesn't (plan 14.B).
+fn board_bar(w: &Window, rev: &str) -> crate::ui::canvas::Bar {
+    let c = w
+        .board
+        .as_ref()
+        .and_then(|b| b.scene.as_ref())
+        .and_then(|s| s.compare.as_ref());
+    let colour = |c: [u8; 3]| egui::Color32::from_rgb(c[0], c[1], c[2]);
+    crate::ui::canvas::Bar {
+        counts: c.map(|c| c.counts),
+        diff: c.map(|c| crate::core::scene::DiffColours {
+            added: colour(c.added),
+            changed: colour(c.changed),
+            removed: colour(c.removed),
+        }),
+        invalid: c.and_then(|c| c.invalid.as_ref()).map(|e| {
+            format!(
+                "{rev}'s board doesn't check: {}",
+                e["message"].as_str().unwrap_or_default()
+            )
+        }),
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: &mut Kept) {
     // What `view.set` sends of the board: sent again when this frame
     // moves it.
@@ -87,6 +112,12 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     };
     let before = view(w);
     let me = w.me().to_owned();
+    // The compare bar, as over the sheet, with the board's counts (plan
+    // 14.B); none while peeking a merge's side.
+    if let (None, Some(rev)) = (w.peek.as_ref(), w.blink.of.clone()) {
+        let bar = board_bar(w, &rev);
+        crate::ui::canvas::compare_bar(ui, w, &rev, bar);
+    }
     if let Some(b) = w.board.as_mut() {
         strip(ui, b);
     }
@@ -190,6 +221,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 screen: px,
                 mirror,
                 marks,
+                tints: crate::core::paint::board_tints(scene)
+                    .into_iter()
+                    .map(|(o, c)| (o, [c.r(), c.g(), c.b()]))
+                    .collect(),
+                compare: crate::ui::board::compare_groups(scene),
             };
             let ppp = ui.ctx().pixels_per_point();
             let size_px = [
@@ -224,7 +260,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         }
     }
     if let Some((reference, add)) = clicked {
-        w.pick(reference, add);
+        w.board_click(reference, add);
     }
     if view(w) != before {
         w.board_view_changed();

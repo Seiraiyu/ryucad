@@ -8,6 +8,13 @@ use serde_json::{Map, Value};
 
 /// The file as text for `git diff`.
 pub fn textconv(bytes: &[u8]) -> Vec<u8> {
+    textconv_named(bytes, None)
+}
+
+/// [`textconv`] of the file `name` (as Git hands it over: the file, or a
+/// temporary copy named `XXXXXX_<basename>`): a board file's lines name
+/// the object its file's name says (plan 14.B).
+pub fn textconv_named(bytes: &[u8], name: Option<&str>) -> Vec<u8> {
     let Some(v) = std::str::from_utf8(bytes)
         .ok()
         .and_then(|t| crate::canonical::parse(t).ok())
@@ -30,7 +37,7 @@ pub fn textconv(bytes: &[u8]) -> Vec<u8> {
     if ryupdm::git::textconv(kind, &mut body, &mut lines, &mut last, &flat) {
         flatten("", &Value::Object(body), &mut lines);
     } else {
-        others(kind, body, &mut lines);
+        others(kind, key_of(name), body, &mut lines);
     }
     lines.sort();
     let mut out = format!("{kind} format {format}\n");
@@ -42,8 +49,17 @@ pub fn textconv(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// The lines of a ryueda file of `kind`, unsorted.
-fn others(kind: &str, body: Map<String, Value>, lines: &mut Vec<String>) {
+fn others(kind: &str, key: Option<String>, body: Map<String, Value>, lines: &mut Vec<String>) {
     match kind {
+        "ryueda.placement" => placement(&key, &body, lines),
+        "ryueda.track" => track(&key, &body, lines),
+        "ryueda.via" => via(&key, &body, lines),
+        "ryueda.hole" => hole(&key, &body, lines),
+        "ryueda.pour" => pour(&key, &body, lines),
+        "ryueda.keepout" => each_member("keepout", &key, &body, lines),
+        "ryueda.board-drawing" => each_member("drawing", &key, &body, lines),
+        "ryueda.board" => board(&body, lines),
+        "ryueda.board-rules" => rules(&body, lines),
         "ryueda.component" => component(&body, lines),
         "ryueda.block" => block(&body, lines),
         "ryueda.layout" => layout(&body, lines),
@@ -60,6 +76,260 @@ fn others(kind: &str, body: Map<String, Value>, lines: &mut Vec<String>) {
         "ryueda.style" => style(&body, lines),
         "ryueda.net" | "ryueda.rail" => net(&body, lines),
         _ => flatten("", &Value::Object(body), lines),
+    }
+}
+
+/// The object a board file's name says: its stem (a placement's is its
+/// file name, `s1.u1`). A file under a board's object folder is the
+/// working file itself, read whole: an ID may hold `_`. Anywhere else
+/// it is Git's temporary copy, less its `XXXXXX_` prefix.
+fn key_of(name: Option<&str>) -> Option<String> {
+    let path = std::path::Path::new(name?);
+    let base = path.file_name()?.to_str()?;
+    let stem = base.strip_suffix(".json")?;
+    let in_folder = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|f| f.to_str())
+        .is_some_and(|f| crate::board::diff::KINDS.iter().any(|(_, d, _)| *d == f));
+    let stem = match stem.split_once('_') {
+        Some((pre, rest))
+            if !in_folder && pre.len() == 6 && pre.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            rest
+        }
+        _ => stem,
+    };
+    Some(stem.to_owned())
+}
+
+/// Millidegrees as degrees: `90000` is `90`, `45500` is `45.5`.
+fn deg(mdeg: i64) -> String {
+    let s = if mdeg < 0 { "-" } else { "" };
+    let n = mdeg.unsigned_abs();
+    let frac = format!("{:03}", n % 1000);
+    let frac = frac.trim_end_matches('0');
+    if frac.is_empty() {
+        format!("{s}{}", n / 1000)
+    } else {
+        format!("{s}{}.{frac}", n / 1000)
+    }
+}
+
+/// `<word> <key>`, or `<word>` without a key.
+fn named(word: &str, key: &Option<String>) -> String {
+    match key {
+        Some(k) => format!("{word} {k}"),
+        None => word.to_owned(),
+    }
+}
+
+/// `x mm, y mm` of a point `[x, y]`.
+fn at(p: Option<&Value>) -> String {
+    let n = |i: usize| {
+        p.and_then(|p| p.get(i))
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    };
+    format!("{}, {}", mm(n(0)), mm(n(1)))
+}
+
+/// A placement: its place as words, its other members by name.
+fn placement(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
+    let occ = key
+        .as_ref()
+        .map(|k| crate::board::file::occurrence_of(k).unwrap_or_else(|| k.clone()));
+    let side = o.get("side").and_then(Value::as_str).unwrap_or("top");
+    let rot = o.get("rotation_mdeg").and_then(Value::as_i64).unwrap_or(0);
+    out.push(format!(
+        "{} = {side} at {}, {} deg",
+        named("placed", &occ),
+        at(o.get("at")),
+        deg(rot)
+    ));
+    for (k, v) in o {
+        match k.as_str() {
+            "at" | "rotation_mdeg" | "side" => {}
+            "constraints" => {
+                for (i, c) in v.as_array().into_iter().flatten().enumerate() {
+                    out.push(format!("constraint {i} = {}", one(c)));
+                }
+            }
+            "fields" => {
+                for (f, x) in v.as_object().into_iter().flatten() {
+                    out.push(format!("field {f} = {}", one(x)));
+                }
+            }
+            _ => out.push(format!("{k} = {}", one(v))),
+        }
+    }
+}
+
+/// Whether `o` says `locked: true`.
+fn locked(o: &Map<String, Value>) -> &'static str {
+    if o.get("locked") == Some(&Value::Bool(true)) {
+        ", locked"
+    } else {
+        ""
+    }
+}
+
+/// A track: its net, layer, width and shape on one line; its path's
+/// edges whole on another.
+fn track(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
+    let s = |k: &str| o.get(k).map(one).unwrap_or_default();
+    let w = o.get("width_nm").and_then(Value::as_i64).unwrap_or(0);
+    let shape = match (o.get("points").and_then(Value::as_array), o.get("path")) {
+        (Some(p), _) => format!("{} points", p.len()),
+        (None, Some(p)) => format!(
+            "a path of {} edges",
+            p["edges"].as_array().map_or(0, Vec::len)
+        ),
+        _ => "no points".into(),
+    };
+    let me = named("track", key);
+    out.push(format!(
+        "{me} = net {} on {}, {}, {shape}{}",
+        s("net"),
+        s("layer"),
+        mm(w),
+        locked(o)
+    ));
+    for (k, v) in o {
+        if !["net", "layer", "width_nm", "points", "locked"].contains(&k.as_str()) {
+            out.push(format!("{me} {k} = {}", one(v)));
+        }
+    }
+}
+
+/// A via: its net, place, drill, diameter, span and lock on one line.
+fn via(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
+    let n = |k: &str| o.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let mut s = format!(
+        "{} = net {} at {}, drill {}, diameter {}",
+        named("via", key),
+        o.get("net").map(one).unwrap_or_default(),
+        at(o.get("at")),
+        mm(n("drill_nm")),
+        mm(n("diameter_nm"))
+    );
+    if o.contains_key("from") || o.contains_key("to") {
+        let l = |k: &str, d: &str| o.get(k).map(one).unwrap_or_else(|| d.to_owned());
+        s.push_str(&format!(", {} to {}", l("from", "top"), l("to", "bottom")));
+    }
+    s.push_str(locked(o));
+    out.push(s);
+    for (k, v) in o {
+        if ![
+            "net",
+            "at",
+            "drill_nm",
+            "diameter_nm",
+            "from",
+            "to",
+            "locked",
+        ]
+        .contains(&k.as_str())
+        {
+            out.push(format!("{} {k} = {}", named("via", key), one(v)));
+        }
+    }
+}
+
+/// An unplated hole: its place and drill.
+fn hole(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
+    let d = o.get("drill_nm").and_then(Value::as_i64).unwrap_or(0);
+    out.push(format!(
+        "{} = at {}, drill {}",
+        named("hole", key),
+        at(o.get("at")),
+        mm(d)
+    ));
+}
+
+/// A pour: its net, layer and priority on one line, the rest by member.
+fn pour(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
+    let p = o.get("priority").and_then(Value::as_i64).unwrap_or(0);
+    let me = named("pour", key);
+    out.push(format!(
+        "{me} = net {} on {}, priority {p}",
+        o.get("net").map(one).unwrap_or_default(),
+        o.get("layer").map(one).unwrap_or_default()
+    ));
+    for (k, v) in o {
+        if !["net", "layer", "priority"].contains(&k.as_str()) {
+            out.push(format!("{me} {k} = {}", one(v)));
+        }
+    }
+}
+
+/// Every member of a keepout or drawing, one line each.
+fn each_member(word: &str, key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
+    for (k, v) in o {
+        out.push(format!("{} {k} = {}", named(word, key), one(v)));
+    }
+}
+
+/// `board.json`: its name, design and preset on one line, each cutout
+/// and stackup layer on its own.
+fn board(o: &Map<String, Value>, out: &mut Vec<String>) {
+    let s = |k: &str| o.get(k).map(one).unwrap_or_default();
+    out.push(format!(
+        "board = {}, design {}, preset {}",
+        s("name"),
+        s("design"),
+        s("preset")
+    ));
+    for (k, v) in o {
+        match k.as_str() {
+            "name" | "design" | "preset" => {}
+            "cutouts" => {
+                for (i, c) in v.as_array().into_iter().flatten().enumerate() {
+                    out.push(format!("cutout {i} = {}", one(c)));
+                }
+            }
+            "stackup" => {
+                for (i, l) in v["layers"].as_array().into_iter().flatten().enumerate() {
+                    out.push(format!("stackup layer {i} = {}", one(l)));
+                }
+            }
+            _ => out.push(format!("{k} = {}", one(v))),
+        }
+    }
+}
+
+/// `rules.json`: defaults and classes by key, each waiver on a line.
+fn rules(o: &Map<String, Value>, out: &mut Vec<String>) {
+    for (k, v) in o {
+        match k.as_str() {
+            "defaults" => flatten("defaults", v, out),
+            "classes" => {
+                for (c, x) in v.as_object().into_iter().flatten() {
+                    flatten(&format!("class {c}"), x, out);
+                }
+            }
+            "waivers" => {
+                for (id, w) in v.as_object().into_iter().flatten() {
+                    let refs: Vec<String> = w["refs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(one)
+                        .collect();
+                    out.push(format!(
+                        "waiver {id} = {} on {} by {}: {}",
+                        one(&w["code"]),
+                        refs.join(" "),
+                        one(&w["by"]),
+                        one(&w["reason"])
+                    ));
+                    if let Some(l) = w.get("limit") {
+                        out.push(format!("waiver {id} limit = {}", one(l)));
+                    }
+                }
+            }
+            _ => flatten(k, v, out),
+        }
     }
 }
 
@@ -330,33 +600,115 @@ mod tests {
         );
     }
 
+    /// An ID with a six-character prefix and `_` is read whole when the
+    /// file is a board's own (review of #1356); Git's temporary copy
+    /// elsewhere still loses its `XXXXXX_`.
+    #[test]
+    fn an_id_like_gits_prefix_is_kept_in_a_board_folder() {
+        assert_eq!(
+            key_of(Some("boards/main/tracks/abcdef_x.json")).as_deref(),
+            Some("abcdef_x")
+        );
+        assert_eq!(
+            key_of(Some("/w/boards/main/placements/abcdef_x.u1.json")).as_deref(),
+            Some("abcdef_x.u1")
+        );
+        assert_eq!(
+            key_of(Some("/tmp/Ab12Cd_abcdef_x.json")).as_deref(),
+            Some("abcdef_x")
+        );
+        assert_eq!(key_of(Some("/tmp/Ab12Cd_t3.json")).as_deref(), Some("t3"));
+        let track = serde_json::json!({"kind": "ryueda.track", "format": 1, "net": "gnd",
+            "layer": "top", "width_nm": 250_000, "points": [[0, 0], [1, 0]]});
+        let bytes = crate::canonical::to_string(&track);
+        let working = String::from_utf8(textconv_named(
+            bytes.as_bytes(),
+            Some("boards/main/tracks/abcdef_x.json"),
+        ))
+        .unwrap();
+        let old = String::from_utf8(textconv_named(
+            bytes.as_bytes(),
+            Some("/tmp/Zz99Yy_abcdef_x.json"),
+        ))
+        .unwrap();
+        assert!(working.contains("track abcdef_x = "), "{working}");
+        assert_eq!(working, old);
+    }
+
     fn conv(json: &str) -> String {
         String::from_utf8(textconv(json.as_bytes())).unwrap()
     }
 
     #[test]
-    fn boards_and_placements_flatten_by_key() {
-        let t = conv(
-            r#"{"at":[1000000,2000000],"format":1,"kind":"ryueda.placement","rotation_mdeg":90000}"#,
+    fn board_files_read_by_reference() {
+        let t = |name: &str, v: serde_json::Value| -> String {
+            String::from_utf8(textconv_named(
+                crate::canonical::to_string(&v).as_bytes(),
+                Some(name),
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            t(
+                "/tmp/Ab12Cd_s1.u1.json",
+                serde_json::json!({"kind": "ryueda.placement", "format": 1,
+                    "at": [12_700_000, 3_200_000], "rotation_mdeg": 90_000})
+            ),
+            "ryueda.placement format 1\nplaced s1/u1 = top at 12.7 mm, 3.2 mm, 90 deg\n"
         );
         assert_eq!(
-            t,
-            "ryueda.placement format 1\nat = 1000000, 2000000\nrotation_mdeg = 90000\n"
+            t(
+                "t3.json",
+                serde_json::json!({"kind": "ryueda.track", "format": 1, "net": "gnd",
+                    "layer": "top", "width_nm": 250_000, "points": [[0, 0], [1, 0], [1, 1]]})
+            ),
+            "ryueda.track format 1\ntrack t3 = net gnd on top, 0.25 mm, 3 points\n"
         );
-        let t = conv(
-            r#"{"design":"d","format":1,"kind":"ryueda.board","name":"B","outline":{"edges":[],"start":[0,0]},"preset":"jlc-2l"}"#,
+        let via = t(
+            "v1.json",
+            serde_json::json!({"kind": "ryueda.via", "format": 2, "net": "gnd",
+                "at": [1_000_000, 2_000_000], "drill_nm": 300_000, "diameter_nm": 600_000,
+                "from": "top", "to": "in1", "locked": true}),
         );
         assert!(
-            t.contains("design = d\n") && t.contains("preset = jlc-2l\n"),
-            "{t}"
+            via.contains(
+                "via v1 = net gnd at 1 mm, 2 mm, drill 0.3 mm, diameter 0.6 mm, top to in1, locked"
+            ),
+            "{via}"
         );
-        let t = conv(
-            r#"{"format":1,"kind":"ryueda.track","layer":"top","net":"sda","points":[[0,0],[10,0]],"width_nm":250000}"#,
+        let pour = t(
+            "p1.json",
+            serde_json::json!({"kind": "ryueda.pour", "format": 1, "net": "gnd",
+                "layer": "bottom", "priority": 2, "whole": true}),
         );
-        assert!(t.starts_with("ryueda.track format 1\n"), "{t}");
         assert!(
-            t.contains("net = sda\n") && t.contains("width_nm = 250000\n"),
-            "{t}"
+            pour.contains("pour p1 = net gnd on bottom, priority 2")
+                && pour.contains("pour p1 whole = true"),
+            "{pour}"
+        );
+        let board = t(
+            "board.json",
+            serde_json::json!({"design": "d", "format": 1, "kind": "ryueda.board", "name": "B",
+                "outline": {"edges": [], "start": [0, 0]}, "preset": "jlc-2l"}),
+        );
+        assert!(
+            board.contains("board = B, design d, preset jlc-2l\n"),
+            "{board}"
+        );
+        let rules = t(
+            "rules.json",
+            serde_json::json!({"kind": "ryueda.board-rules", "format": 1,
+                "waivers": {"w1": {"code": "drc_clearance", "refs": ["b:R1", "b:R2"],
+                    "reason": "spaced by hand", "by": "ann"}}}),
+        );
+        assert!(
+            rules.contains("waiver w1 = drc_clearance on b:R1 b:R2 by ann: spaced by hand"),
+            "{rules}"
+        );
+        // No name: the key is left out.
+        assert_eq!(
+            conv(r#"{"kind":"ryueda.hole","format":1,"at":[0,0],"drill_nm":1000000}"#),
+            "ryueda.hole format 1\nhole = at 0 mm, 0 mm, drill 1 mm\n"
         );
     }
 

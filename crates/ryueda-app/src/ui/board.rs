@@ -65,6 +65,25 @@ pub struct Frame<'a> {
     /// Owners drawn over the layers, each in one colour (sRGB) at alpha
     /// 255, on every visible layer.
     pub marks: Vec<(String, [u8; 3])>,
+    /// A compare's marks, each owner tinted in one colour at
+    /// [`crate::core::paint::TINT_ALPHA`] on every visible layer, before
+    /// [`Frame::marks`] (plan 14.B).
+    pub tints: Vec<(String, [u8; 3])>,
+    /// A compare's dashed groups (`ghost`, `leader`) and their colours,
+    /// drawn after the marks and before the overlays (plan 14.B); empty
+    /// without a compare.
+    pub compare: Vec<(&'static str, [u8; 3])>,
+}
+
+/// A board's compare groups and their colours: its ghosts in the removed
+/// colour, its leaders in the changed one (plan 14.B); none without a
+/// compare.
+pub fn compare_groups(board: &crate::core::board::Board) -> Vec<(&'static str, [u8; 3])> {
+    board
+        .compare
+        .as_ref()
+        .map(|c| vec![("ghost", c.removed), ("leader", c.changed)])
+        .unwrap_or_default()
 }
 
 impl<'a> Frame<'a> {
@@ -84,6 +103,8 @@ impl<'a> Frame<'a> {
             screen,
             mirror: false,
             marks: Vec::new(),
+            tints: Vec::new(),
+            compare: compare_groups(board),
         }
     }
 
@@ -373,9 +394,10 @@ impl Gpu {
         }
     }
 
-    /// Writes `cut`'s overlays, growing their buffer when they outgrow it.
+    /// Writes `cut`'s overlays and then its compare's dashes (plan 14.B)
+    /// into one buffer, growing it when they outgrow it.
     fn upload_overlays(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, cut: &Cut) {
-        let n = cut.overlays.len();
+        let n = cut.overlays.len() + cut.compare.len();
         if n == 0 {
             return;
         }
@@ -391,6 +413,10 @@ impl Gpu {
         }
         let (buffer, _) = self.overlays.as_ref().expect("just made");
         queue.write_buffer(buffer, 0, bytemuck::cast_slice(&cut.overlays.vertices));
+        if !cut.compare.is_empty() {
+            let at = (cut.overlays.len() * std::mem::size_of::<[f32; 2]>()) as u64;
+            queue.write_buffer(buffer, at, bytemuck::cast_slice(&cut.compare.vertices));
+        }
     }
 
     fn target(&mut self, device: &wgpu::Device, size: [u32; 2]) {
@@ -503,14 +529,36 @@ impl Gpu {
             draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4])));
             draws.push((Draw::Cover, full(ink)));
         }
-        // A cover per layer, each layer's polygons wound alone.
-        for (owner, colour) in &frame.marks {
+        // A compare's tints, then the marks over them: a cover per layer,
+        // each layer's polygons wound alone.
+        let tints = frame
+            .tints
+            .iter()
+            .map(|(o, c)| (o, *c, crate::core::paint::TINT_ALPHA));
+        let marks = frame.marks.iter().map(|(o, c)| (o, *c, 255));
+        for (owner, colour, alpha) in tints.chain(marks) {
             for (name, _, _, _) in &frame.layers {
                 if let Some(r) = frame.cut.range(name, owner).filter(|r| !r.is_empty()) {
                     let r = r.start as u32..r.end as u32;
                     draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
-                    draws.push((Draw::Cover, full(linear(*colour, 255))));
+                    draws.push((Draw::Cover, full(linear(colour, alpha))));
                 }
+            }
+        }
+        // The compare's dashes, after the overlays' vertices in their
+        // buffer (plan 14.B).
+        let past = frame.cut.overlays.len() as u32;
+        for (group, colour) in &frame.compare {
+            if let Some(r) = frame
+                .cut
+                .compare
+                .owners
+                .get(*group)
+                .filter(|r| !r.is_empty())
+            {
+                let r = past + r.start as u32..past + r.end as u32;
+                draws.push((Draw::Fill(r), at([0.0; 4])));
+                draws.push((Draw::Cover, full(linear(*colour, 255))));
             }
         }
         for (group, colour) in OVERLAYS {
@@ -935,5 +983,61 @@ mod tests {
         assert_eq!(at(&px, 50, 20), WARNING, "all round");
         let px = near(8.0, 2.0);
         assert_eq!(at(&px, 50, 50), green, "a waived finding isn't drawn");
+    }
+
+    #[test]
+    fn a_ghost_draws_dashed_in_the_removed_colour() {
+        use crate::core::board::{BoardCompare, BoardGhost};
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = gpu() else {
+            return;
+        };
+        let mut board = square_with_hole_on_two_layers();
+        let mm = |x: f64, y: f64| [(x * 1e6) as i64, (y * 1e6) as i64];
+        let removed = [255, 0, 255];
+        // A ghost ring from (1, 1) mm: its bottom edge dashes 1.0-1.4 mm,
+        // a gap to 1.65 mm, then 1.65-2.05 mm.
+        board.compare = Some(BoardCompare {
+            ghosts: vec![BoardGhost {
+                reference: "b:gone".into(),
+                kind: "part".into(),
+                layers: [(
+                    "copper.top".to_string(),
+                    vec![vec![vec![
+                        mm(1.0, 1.0),
+                        mm(9.0, 1.0),
+                        mm(9.0, 9.0),
+                        mm(1.0, 9.0),
+                    ]]],
+                )]
+                .into(),
+                bbox: [0; 4],
+            }],
+            removed,
+            changed: [255, 255, 0],
+            ..Default::default()
+        });
+        let cut = Cut::of(&board);
+        let mut g = Gpu::new(&device, &adapter);
+        let size = [N as u32; 2];
+        let mut near = |x: f64, y: f64| {
+            let mut f = Frame::fitted(&cut, &board, size);
+            f.camera.centre = [x, y];
+            f.camera.zoom = 100.0;
+            g.render_and_read(&device, &queue, size, &f)
+        };
+        assert_eq!(at(&near(1.2, 1.0), 50, 50), removed, "on a dash");
+        assert_ne!(at(&near(1.52, 1.0), 50, 50), removed, "in a gap");
+        assert_eq!(at(&near(1.85, 1.0), 50, 50), removed, "the next dash");
+        // Without a compare, nothing dashed.
+        board.compare = None;
+        let cut = Cut::of(&board);
+        let mut f = Frame::fitted(&cut, &board, size);
+        f.camera.centre = [1.2, 1.0];
+        f.camera.zoom = 100.0;
+        assert_ne!(
+            at(&g.render_and_read(&device, &queue, size, &f), 50, 50),
+            removed
+        );
     }
 }

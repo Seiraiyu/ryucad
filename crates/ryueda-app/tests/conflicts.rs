@@ -560,3 +560,78 @@ fn a_typed_values_command_stays_inside_its_tile() {
     );
     assert!(cmd.max.x <= 1280.0, "{cmd:?}");
 }
+
+/// A board clash in the panel (plan 14.C): Show opens the board with the
+/// two tracks selected and framed; Show theirs draws theirs' board, read
+/// only; Keep ours settles it and the merge is clean.
+#[test]
+fn a_board_clash_is_shown_on_the_board_and_settled() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let o = common::track_ops("sda", "tsda", "2.25");
+    let t = common::track_ops("scl", "tscl", "2");
+    let (_top, board) = common::merging_from(
+        "cf-board",
+        common::BOARD_BASE,
+        &[&["board", "track", "add", "main", "--ops", &o]],
+        &[&["board", "track", "add", "main", "--ops", &t]],
+    );
+    let mut h = window(&board);
+    until(&mut h, "the clash", |a| {
+        kinds(a).iter().any(|k| k == "board_clash") && quiet(a)
+    });
+    let row = row_of(h.state(), "board_clash");
+    assert_eq!(row.board.as_deref(), Some("main"));
+    assert_eq!(row.refs, ["main:track/tscl", "main:track/tsda"]);
+    h.state_mut().opened_mut().unwrap().show_conflict(&row);
+    until(&mut h, "the board shown", |a| {
+        a.opened().is_some_and(|w| {
+            w.selection == row.refs
+                && w.board
+                    .as_ref()
+                    .is_some_and(|b| b.scene.is_some() && b.frame_refs.is_empty())
+        })
+    });
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .show_side(&row, "theirs");
+    until(&mut h, "theirs' board", |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .and_then(|b| b.scene.as_ref())
+            .is_some_and(|s| {
+                s.commit.is_some()
+                    && s.owners.contains_key("main:track/tscl")
+                    && !s.owners.contains_key("main:track/tsda")
+            })
+    });
+    assert!(h.state().opened().unwrap().board_read_only());
+    h.state_mut().opened_mut().unwrap().back_to_working();
+    until(&mut h, "the working board", |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .and_then(|b| b.scene.as_ref())
+            .is_some_and(|s| s.commit.is_none())
+            && quiet(a)
+    });
+    let keep = row
+        .actions
+        .iter()
+        .find(|a| a.repair.as_deref() == Some("keep_ours"))
+        .unwrap()
+        .clone();
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .resolve(Batch::one(&row, &keep));
+    until(&mut h, "clean", |a| {
+        quiet(a)
+            && a.opened()
+                .and_then(|w| w.merge.as_ref())
+                .is_some_and(|m| m.clean())
+    });
+    assert!(!board.join("boards/main/tracks/tscl.json").exists());
+}

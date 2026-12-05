@@ -1143,6 +1143,8 @@ pub struct RenderAsk<'a> {
     pub size: Option<u32>,
     pub format: &'a str,
     pub marks: Marks,
+    /// The working board marked against this Git revision (plan 14.B).
+    pub compare: Option<&'a str>,
 }
 
 /// `board render`: the board's shapes (kept by the session) drawn.
@@ -1158,13 +1160,46 @@ pub fn render(
     } else {
         None
     };
-    render_of(
+    let Some(rev) = ask.compare else {
+        return render_of(
+            session.project(),
+            &session.project().boards[&id],
+            &shapes,
+            check.as_deref(),
+            ask,
+            None,
+        );
+    };
+    if ask.net.is_some() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--compare colours what changed; a highlighted --net would hide it: ask one or the other",
+        )
+        .with("param", "compare"));
+    }
+    let owners = session.board_scene_owners(&id)?;
+    let against = super::scene::compared(session, &id, rev, &owners, !ask.layers.is_empty())?;
+    let drawn = super::render::Compared {
+        now: &owners,
+        then: &against.then,
+        compare: &against.compare,
+        diff: against.diff,
+    };
+    let mut a = render_of(
         session.project(),
         &session.project().boards[&id],
         &shapes,
         check.as_deref(),
         ask,
-    )
+        Some(&drawn),
+    )?;
+    let mut c =
+        json!({"rev": against.rev, "commit": against.commit, "counts": against.compare.counts});
+    if let Some(e) = &against.invalid {
+        c["invalid"] = json!(e);
+    }
+    a.result["compare"] = c;
+    Ok(a)
 }
 
 /// `board render`'s picture of `b`, a board of `p` (the working files or
@@ -1175,6 +1210,7 @@ pub fn render_of(
     shapes: &super::shapes::BoardShapes,
     check: Option<&super::drc::BoardCheck>,
     ask: &RenderAsk,
+    compare: Option<&super::render::Compared>,
 ) -> Result<ryu_session::rpc::Answer> {
     let unit = p.manifest.default_unit;
     let id = &b.id;
@@ -1235,6 +1271,7 @@ pub fn render_of(
         svg,
         ratsnest: &lines,
         findings: &points,
+        compare,
     };
     let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;
     v["notices"] = fault::list(&shapes.notices);

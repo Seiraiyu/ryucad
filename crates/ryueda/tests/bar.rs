@@ -1856,6 +1856,108 @@ fn the_scale_boards_scene_cold_and_after_a_write() {
     assert!(after <= bar(Duration::from_millis(150)), "{after:?}");
 }
 
+/// Design 1035's bars for plan 14.B on `Spec::scale()`'s board, through
+/// a warm daemon: `diff --boards --drc` between two committed revisions (a
+/// top track added between them) in 3 s, best of three after one
+/// untimed (the revisions' boards checked once and kept); and a compare
+/// scene against HEAD since the window's token, after a working write,
+/// in 250 ms (the plain scene's 150 ms and 100 ms for the compare).
+#[test]
+#[cfg(unix)]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_diff_and_compare() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "scale"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let p1 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1).as_str() && x["number"] == "2")
+        .cloned()
+        .unwrap();
+    let net = p1["net"].as_str().unwrap().to_owned();
+    let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    let track = |id: &str, dy: i64| {
+        ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--layer",
+            "top",
+            "--path",
+            &format!("{},{}", mm(x), mm(y + dy)),
+            &format!("{},{}", mm(x + 300_000), mm(y + dy)),
+            "--id",
+            id,
+        ]);
+    };
+    track("x0", 100_000);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "a track"]);
+    let diff = || {
+        let t = Instant::now();
+        let v = ryueda(&[
+            "diff", "--from", "HEAD~1", "--to", "HEAD", "--boards", "--drc",
+        ]);
+        (t.elapsed(), v)
+    };
+    let (first, v) = diff();
+    assert_eq!(
+        v["boards"][0]["counts"]["tracks"]["added"], 1,
+        "{}",
+        v["boards"]
+    );
+    let best = (0..3).map(|_| diff().0).min().unwrap();
+    // The compare scene: whole once, then since its token after a write.
+    let mut rpc = Rpc::open(&run);
+    let ask = |since: Option<&str>| {
+        let mut p = json!({"board": "main", "planes": "binary", "compare": "HEAD"});
+        if let Some(t) = since {
+            p["since"] = json!(t);
+        }
+        p
+    };
+    let (sc, _) = rpc.request_bytes("board.scene", ask(None));
+    let token = sc["token"].as_str().unwrap().to_owned();
+    track("x1", 200_000);
+    let (sc, _) = rpc.request_bytes("board.scene", ask(Some(&token)));
+    let token = sc["token"].as_str().unwrap().to_owned();
+    track("x2", 300_000);
+    let t = Instant::now();
+    let (again, _) = rpc.request_bytes("board.scene", ask(Some(&token)));
+    let compare = t.elapsed();
+    assert_eq!(again["since"], token.as_str(), "a delta, not whole");
+    assert_eq!(
+        again["marks"]["main:track/x2"], "added",
+        "{}",
+        again["marks"]
+    );
+    println!(
+        "scale board: diff --boards --drc between two revisions first {first:?}, best of three after {best:?}; a compare scene after a write {compare:?} ({} marks)",
+        again["marks"].as_object().unwrap().len()
+    );
+    drop(rpc);
+    ryueda(&["daemon", "stop"]);
+    assert!(best <= bar(Duration::from_secs(3)), "{best:?}");
+    assert!(compare <= bar(Duration::from_millis(250)), "{compare:?}");
+}
+
 /// Design 1036's bars (ryueda 8.A) on the buck through a warm daemon: a
 /// `board route` of one leg (R8/2 to R7/1, its track deleted) in
 /// walkaround, with its DRC delta, in 50 ms; and a dry run of a track
@@ -2434,6 +2536,83 @@ fn the_scale_boards_pcba() {
         judged(&each, false)
     );
     recorded_over(&each, Duration::from_millis(250), "ryueda 9.B");
+}
+
+/// Design 1035's merge bar (ryueda 14.C): the buck's board merged on two
+/// branches (`buck_board::sides`: two board clashes), `merge status`
+/// through a warm daemon after a hand edit of the board's name (so the
+/// kept status is judged again: the merged board's check, ours' and
+/// theirs', and each repair's `leaves`), best of three, within 2 s. The
+/// times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_board_merge_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let script = |cmds: Vec<Vec<String>>| {
+        for args in cmds {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+    };
+    script(
+        buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+            .collect(),
+    );
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "buck"]);
+    let (ours, theirs) = buck_board::sides();
+    git(&board, &["checkout", "-q", "-b", "theirs"]);
+    script(theirs);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "theirs"]);
+    git(&board, &["checkout", "-q", "main"]);
+    script(ours);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "ours"]);
+    // The board files merge cleanly: what they break is the status's.
+    git(&board, &["merge", "--no-commit", "-q", "theirs"]);
+    let first = ryueda(&["merge", "status"]);
+    let clashes = |v: &serde_json::Value| {
+        v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "board_clash")
+            .count()
+    };
+    assert!(clashes(&first) >= 2, "{}", first["conflicts"]);
+    let path = board.join(format!("boards/{}/board.json", buck_board::BOARD));
+    let mut best = Duration::MAX;
+    for round in 0..3 {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["name"] = serde_json::json!(format!("buck {round}"));
+        std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+        let t = Instant::now();
+        let v = ryueda(&["merge", "status"]);
+        best = best.min(t.elapsed());
+        assert_eq!(clashes(&v), clashes(&first));
+    }
+    println!("the buck's board merge status through a warm daemon: best of three {best:?}");
+    ryueda(&["daemon", "stop"]);
+    assert!(best <= bar(Duration::from_secs(2)), "{best:?}");
 }
 
 /// The buck's envelope applied (ryueda 9.C, design 1037): the plate's
