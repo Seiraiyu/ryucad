@@ -3,9 +3,102 @@
 //! commands an agent calls, over a session of the release's official
 //! commit, so a package and a clone's rebuild are the same bytes.
 
-use crate::error::{Error, Result};
+use crate::error::{Code, Error, Result};
+use crate::id::Id;
 use crate::session::Session;
+use ryupdm::package::{BuiltWith, Format};
+use ryupdm::record::{Kind, Records};
 use std::path::{Path, PathBuf};
+
+/// ryueda's formats when the project names none (design 1035): a board
+/// takes `fab` and `render`, a design `bom`, `assembly` and `schematic`.
+pub const DEFAULT: [Format; 5] = [
+    Format::Bom,
+    Format::Render,
+    Format::Fab,
+    Format::Assembly,
+    Format::Schematic,
+];
+
+/// The formats `ryupdm.json` in `files` names, else ryueda's.
+pub fn formats(files: &dyn ryu_doc::source::Source) -> Result<Vec<Format>> {
+    let c = ryupdm::config::Config::read_in(files, super::NAME)?;
+    Ok(c.packages.clone().unwrap_or_else(|| DEFAULT.to_vec()))
+}
+
+/// This build, as a package names it.
+pub fn this_build() -> BuiltWith {
+    BuiltWith {
+        product: "ryueda",
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        commit: env!("RYUEDA_COMMIT").to_owned(),
+    }
+}
+
+/// The record of `part`'s release `label` (else its latest official
+/// one), official in this clone: its label, official commit and bytes.
+pub fn official(
+    session: &mut Session,
+    part: &Id,
+    label: Option<&str>,
+) -> Result<(String, String, Vec<u8>)> {
+    let (repo, releases) = super::history(session)?;
+    let label = match label {
+        Some(l) => l.to_owned(),
+        None => match ryupdm::state::derive_for::<crate::Eda>(&session.snapshot(), part, &releases)
+            .status
+        {
+            ryupdm::state::Status::Released(l)
+            | ryupdm::state::Status::Modified(l)
+            | ryupdm::state::Status::Obsolete(l) => l,
+            _ => {
+                return Err(Error::new(
+                    Code::LabelNotFound,
+                    format!("{part} has no official release to package"),
+                )
+                .with("part", part));
+            }
+        },
+    };
+    let obsolete = format!("{}/{part}/{label}.obsolete.json", super::RELEASES);
+    if releases.official.contains_key(&obsolete) {
+        return Err(Error::new(
+            Code::ReleaseObsolete,
+            format!("{part} {label} is obsolete: obsolete releases have no package"),
+        )
+        .with("part", part)
+        .with("label", &label));
+    }
+    let path = format!("{}/{part}/{label}.json", super::RELEASES);
+    let Some(o) = releases.official.get(&path) else {
+        let records = Records::read_in(&session.snapshot(), super::NAME)?;
+        let known = records
+            .of(part)
+            .any(|e| e.label == label && e.kind == Kind::Release);
+        return Err(if known {
+            Error::new(
+                Code::LabelNotOfficial,
+                format!(
+                    "{part} {label} is proposed, not official: only official releases are packaged"
+                ),
+            )
+        } else {
+            Error::new(
+                Code::LabelNotFound,
+                format!("{part} has no release {label}"),
+            )
+        }
+        .with("part", part)
+        .with("label", &label));
+    };
+    let bytes = repo
+        .gix()
+        .find_object(o.blob)
+        .map_err(|e| Error::new(Code::Internal, format!("reading {path}: {e}")))?
+        .data
+        .clone();
+    Ok((label, o.commit.clone(), bytes))
+}
 
 /// A session over a commit's files, written into a folder of its own:
 /// the project at a depth that holds every alias (`../…`), gone on drop.

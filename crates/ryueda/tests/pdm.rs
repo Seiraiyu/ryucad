@@ -1372,3 +1372,28 @@ fn a_board_edit_revises_the_board_and_its_design() {
         "{v}"
     );
 }
+
+/// The release a package is of (plan 14.E): the latest official one, or
+/// the label asked; none for a part in work.
+#[test]
+fn a_package_is_of_an_official_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let b = ryueda::id::Id::parse(buck_board::BOARD, "part").unwrap();
+    let (label, commit, bytes) = ryueda::pdm::package::official(&mut s, &b, None).unwrap();
+    assert_eq!(label, "A");
+    assert_eq!(commit.len(), 40);
+    assert!(!bytes.is_empty());
+    let e = ryueda::pdm::package::official(&mut s, &b, Some("Z")).unwrap_err();
+    assert_eq!(e.code, ryueda::error::Code::LabelNotFound);
+    let d = ryueda::id::Id::parse("supply", "part").unwrap();
+    let e = ryueda::pdm::package::official(&mut s, &d, None).unwrap_err();
+    assert_eq!(e.code, ryueda::error::Code::LabelNotFound);
+    assert_eq!(
+        ryueda::pdm::package::formats(&ryueda::session::current(&board).unwrap()).unwrap(),
+        ryueda::pdm::package::DEFAULT.to_vec()
+    );
+}
