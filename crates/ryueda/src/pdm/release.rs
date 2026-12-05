@@ -759,16 +759,41 @@ pub fn obsolete(
     )
 }
 
+/// An official board's or design's release's `package` in
+/// `release.list` (design 1035, as ryucad's): how its package tag
+/// stands, and the hash it attests; `missing` until the service signs
+/// one.
+fn package_of(repo: &crate::git::Repo, releases: &Releases, path: &str) -> Value {
+    use ryupdm::package::attest::Verdict as V;
+    let v = ryupdm::package::attest::of_release(repo.gix(), releases, repo.prefix(), path, None);
+    let mut out = json!({"tag": v.status()});
+    match &v {
+        V::Attested { attestation, key } => {
+            out["hash"] = json!(attestation.hash);
+            out["key"] = json!(key);
+            out["built_with"] = attestation.built_with.to_json();
+        }
+        V::Invalid(c) => out["clause"] = json!(c.name()),
+        V::Revoked { key, revoked } => {
+            out["key"] = json!(key);
+            out["revoked"] = json!(revoked);
+        }
+        V::Missing => {}
+    }
+    out
+}
+
 /// `release.list`: every record (or one part's) with where it became
 /// official and its tag, and each part's state. In a fork, records
 /// naming the ID it had are listed apart as `inherited`.
 pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
     let part = part.map(|p| Id::parse(p, "part")).transpose()?;
-    let (has_repo, releases) = match super::history(session) {
-        Ok((_, r)) => (true, r),
-        Err(e) if e.code == Code::NotAGitRepo => (false, Releases::default()),
+    let (repo, releases) = match super::history(session) {
+        Ok((repo, r)) => (Some(repo), r),
+        Err(e) if e.code == Code::NotAGitRepo => (None, Releases::default()),
         Err(e) => return Err(e),
     };
+    let has_repo = repo.is_some();
     let files = session.snapshot();
     let config = Config::read_in(&files, NAME)?;
     let records = Records::read_in(&files, NAME)?;
@@ -797,7 +822,22 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
         .partition(|e| upstream(e));
     let show = |l: Vec<&ryupdm::record::Entry>| -> Vec<Value> {
         l.into_iter()
-            .map(|e| ryupdm::release::listed(e, &releases, has_repo))
+            .map(|e| {
+                let mut v = ryupdm::release::listed(e, &releases, has_repo);
+                if let Some(repo) = &repo
+                    && e.kind == ryupdm::record::Kind::Release
+                    && releases.official.contains_key(&e.path)
+                    && super::kind_of(&files, &e.part).is_ok_and(|k| {
+                        matches!(
+                            k,
+                            ryupdm::product::PartKind::Board | ryupdm::product::PartKind::Design
+                        )
+                    })
+                {
+                    v["package"] = package_of(repo, &releases, &e.path);
+                }
+                v
+            })
             .collect()
     };
     let parts: Vec<Value> = ryupdm::state::derive_all_for::<crate::Eda>(&files, &releases)

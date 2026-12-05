@@ -1663,3 +1663,20 @@ fn release_package_verify_judges_a_package() {
         .collect();
     assert!(codes.contains(&"package_built_with_other"), "{v}");
 }
+
+/// `release list` says an official board release's package tag:
+/// `missing` until the service signs one (plan 14.E).
+#[test]
+fn release_list_says_each_official_packages_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let v = ok(&board, &run, false, &["release", "list", buck_board::BOARD]);
+    let records = v["records"].as_array().unwrap();
+    let official = records
+        .iter()
+        .find(|r| r["label"] == "A")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(official["package"]["tag"], "missing", "{v}");
+}
