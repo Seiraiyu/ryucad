@@ -401,6 +401,26 @@ pub fn show(session: &mut Session, eco: &str) -> Result<Value> {
                     if let Some(n) = &i.name {
                         x["name"] = json!(n);
                     }
+                    // #1322: an own row by its child's number and quantity,
+                    // the row a person knows; a representation's keeps its
+                    // key alone.
+                    for r in x["rows"].as_array_mut().into_iter().flatten() {
+                        let Some(line) = r["row"].as_str().and_then(|k| k.strip_prefix("own:"))
+                        else {
+                            continue;
+                        };
+                        if let Some(l) = i.bom.iter().find(|l| l.line.as_str() == line) {
+                            let own = l
+                                .item
+                                .catalogue
+                                .as_ref()
+                                .is_none_or(|c| *c == cat.manifest.project);
+                            if let Some(c) = cat.items.get(&l.item.item).filter(|_| own) {
+                                r["child"] = json!(c.number);
+                            }
+                            r["quantity"] = json!(l.quantity);
+                        }
+                    }
                 }
                 (None, Some(d)) => {
                     x["number"] = json!(d.number);
@@ -1300,6 +1320,57 @@ pub(crate) mod tests {
         assert_eq!(v["state"], "cancelled");
         let v = resolve(&mut s, &id, None, None, None).unwrap();
         assert_eq!(v["state"], "open", "no status clears the resolution");
+    }
+
+    /// #1322: `eco show` gives an own BOM row's child, by number, and its
+    /// quantity, so a reader names the row a person knows.
+    #[test]
+    fn a_row_is_shown_with_its_child_and_quantity() {
+        let (_d, mut s) = session();
+        crate::bom::add(
+            &mut s,
+            "A-1",
+            crate::bom::LineFields {
+                child: Some("A-2".into()),
+                quantity: Some("4".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let a1 = s.catalogue().find_part("A-1").unwrap();
+        let line = s.catalogue().items[&a1].bom[0].line.to_string();
+        let id = create(
+            &mut s,
+            New {
+                title: Some("T".into()),
+                ..Default::default()
+            },
+            Some("ECO-1".into()),
+            None,
+            None,
+        )
+        .unwrap()["eco"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let d = Dispositions {
+            stock: Some("use_as_is".into()),
+            wip: Some("rework".into()),
+            field: Some("use_as_is".into()),
+            effectivity: Some("immediate".into()),
+            notes: None,
+        };
+        affect(&mut s, &id, &["A-1".into()], &d, None).unwrap();
+        let key = format!("own:{line}");
+        row(&mut s, &id, "A-1", &key, &d, false, None).unwrap();
+        let v = show(&mut s, &id).unwrap();
+        let r = &v["affected"][0]["rows"][0];
+        assert_eq!(
+            (&r["row"], &r["child"], &r["quantity"]),
+            (&json!(key), &json!("A-2"), &json!("4")),
+            "{v}"
+        );
     }
 
     /// #1233: a BOM row has no notes of its own, so `eco row` refuses

@@ -225,7 +225,7 @@ impl App {
                             .keymap
                             .chords(c.id)
                             .first()
-                            .map(|k| k.text())
+                            .map(|k| k.label(cfg!(target_os = "macos")))
                             .unwrap_or_default();
                         let clicked = match (c.kind, self.checked(c.id)) {
                             (Kind::Toggle, Some(on)) => ui
@@ -324,7 +324,7 @@ impl App {
         let Some(w) = self.opened() else { return };
         ui.horizontal(|ui| {
             match w.rows.total {
-                Some(n) => ui.label(format!("{n} items")),
+                Some(n) => ui.label(crate::core::rows::items_text(n)),
                 None => ui.label("Reading the catalogue…"),
             };
             if let Some(c) = &w.card.value {
