@@ -676,6 +676,10 @@ details! {
         key("project", Str, "The ryucad project the model names."),
         key("part", Str, "The part it names."),
     ],
+    PcbaModelEmpty => [
+        key("blake3", Str, "The model file's BLAKE3, as the document names it."),
+        key("occurrences", Arr, "The parts whose model it is."),
+    ],
     EnvelopeFaceNotPlanar => [
         key("face", Str, "The face's reference."),
         key("surface", Str, "The face's surface kind."),
@@ -1640,6 +1644,7 @@ mod tests {
             Code::PcbaModelChanged,
             Code::PcbaModelScaled,
             Code::PcbaPartNotFound,
+            Code::PcbaModelEmpty,
             Code::EnvelopeFaceNotPlanar,
             Code::EnvelopeSketchNotParallel,
             Code::EnvelopeLoopOpen,

@@ -438,6 +438,10 @@ pcba_part_not_found exit 1 "Pcba part not found"
   project str The ryucad project the model names.
   part str The part it names.
 
+pcba_model_empty exit 1 "Pcba model empty"
+  blake3 str The model file's BLAKE3, as the document names it.
+  occurrences arr The parts whose model it is.
+
 envelope_face_not_planar exit 1 "Envelope face not planar"
   face str The face's reference.
   surface str The face's surface kind.
