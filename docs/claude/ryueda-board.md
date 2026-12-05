@@ -522,3 +522,38 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - The golden `board.buck.envelope` (the board shown with pads, and its DRC) was the one line UPDATE_GOLDEN added.
 - **Fuzzing.** The `envelope` target applies envelopes from bytes, or the bytes as the file, as dry runs through the server in process. It must give `Ok` or a typed refusal with declared details. Its seeded twin is `tests/envelope_props.rs`, which also checks the plate applies as written. The ASan run goes through `fuzz.yml`.
 - **Bar.** `the_bucks_envelope_apply` (ignored, a quiet machine) applies the plate and a variant to the buck alternately through a warm daemon, recorded over 50 ms: `RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_bucks_envelope_apply --nocapture`. Recorded on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, 30 GiB, load 0.80 at start and end) at f8d99862: worst 33.24 ms, median 6.25 ms (rounds 33.24, 6.77, 6.58, 6.16, 6.25, 5.37, 5.61, 6.77, 6.16, 6.10 ms). Loose on cox-worker-4 (load about 10): median 31 ms, worst 149 ms (the first round).
+
+## The enclosure (decided in ryueda 9.D)
+
+The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; this is its phase 8, plan 9.D (doc 1206), the stage's gate.
+
+- **The bodies.** `tests/support/buck_bodies.rs` copies `buck_parts::footprints()` and gives each footprint:
+  - a `height_nm`;
+  - a box model, `tests/data/models/body_*.step`. ryucad's `pcba_models.rs` writes these boxes (corner at the origin, centred by the model's `offset_nm`) and sizes each to its part, clipped to the footprint's courtyard. A DRC-clean board therefore has no overlapping models, and interference in an enclosure finds only real hits.
+
+  The test point is a bare pad, 0.1 mm high, with no model. 9.B's `buck_models.rs` placeholders (a 5 × 10 mm cylinder on every capacitor) stay for `board.buck.mcad` and ryucad's `pcba` section.
+- **The round's start.** `round_projects` writes `buck-enclosure`: the buck with its bodies, with 7.G's board replayed on them. The ryucad side is a copy of the corpus project `enclosure` (see `ryucad-step.md`).
+- **The kit.** `scripts/board-round/` drives both products:
+  - **The wrapper.** The logging wrapper chooses its product by its name, so the same file serves as `bin/ryucad` (`ROUND_RYUCAD`, `ROUND_RYUCAD_LOG`).
+  - **`session.sh`** takes `ROUND_RYUCAD` and `ROUND_RYUCAD_PROJECT`, copies the project to `<round>/enclosure`, and fills `{{ENCLOSURE}}` in the brief (`brief-enclosure.md`).
+  - **`fixture.py`** keeps `board envelope apply|detach`, with the envelope's path written `{envelope}`, and the `enclosure` header, which takes `buck_board::BOARD`. A `--check` is never a write. `fixture.py --ryucad` renders ryucad's writes (import, parts, features, sketches, moves, undo and redo replayed), with a PCBA document written `{pcba}/<file>`, and the round's last `envelope` call as `ENVELOPE`.
+- **Round `enclosure-1`** (one round; it finished): a fresh session with the brief and `--help` alone.
+  - **What it did.** It took the envelope from the blank's top face with `--keepout lid:top@2mm` and applied it. It moved TP3 and a GND via off the bottom-left hole, turned J5 90° clear of the notch and re-pathed its track, moved J4 (and C8, C9) off the bottom-right hole, and moved D1 (2.3 mm) out of the lid keepout, stretching the `ph_top` pour to it. DRC ended clean with no waiver. It exported the fabrication package with IPC-2581, wrote the PCBA, imported it, and put it at the blank's pose in place of the blank. Interference: 43 pairs, all clear.
+  - **Numbers.** ryueda 58 calls with 2 refused (`check_failed`, DRC with errors); ryucad 53 calls with 1 refused (`not_found`, a face named by feature rather than solid). About 6 minutes and 166,520 tokens.
+- **The fixtures chain across the products.** Each link is held by a test:
+  - **The envelope.** `tests/data/envelope/enclosure.envelope.json` is the envelope the round wrote. ryucad's corpus test `the_enclosures_envelope_is_current` holds it current against the committed project, and to the plate's shape.
+  - **The board.** `tests/support/enclosure_board.rs` (`fixture.py … enclosure`) holds the round's 10 board writes. `the_buck_fits_its_enclosure` (tests/cli.rs, both ways) replays them DRC clean, with the envelope applied and the PCBA framed as it is.
+  - **The goldens.** `board.enclosure.show`, `.drc`, `.ipc2581` and `.mcad`, alike on one thread and eight. On one thread the same section writes ryucad's `tests/data/pcba/enclosure/` (the document with its version, project ID and revisions fixed, and its eight models) under `UPDATE_GOLDEN=1`, and holds it otherwise.
+  - **ryucad's replay.** ryucad's `tests/common/enclosure_round.rs` (`fixture.py --ryucad`) replays the round's ryucad writes on that folder (see `ryucad-step.md`).
+- **Readers.** `the_enclosure_boards_ipc2581_validates` (tests/ipc2581.rs) checks the board's IPC-2581 against the schema, which full.yml's schema step runs. OCCT reads the enclosure's STEP (`ryucad-step.md`).
+- **The smoke test.** `scripts/smoke-ryueda.sh` writes the small board's PCBA (`board mcad main --out mcad`) and checks it current. With `RYUEDA_SMOKE_MCAD` it copies the folder there, and full.yml hands that to ryucad's smoke test.
+- **What the round found.**
+  - **Fixed** (ryucad help only):
+    - `feature edit --help` now names an instance's part (`--of`), which already swapped the part in place;
+    - `import --help` names ryueda's PCBA documents and `imports/<name>.pcba.json`.
+  - **Filed** (issue #1380): the buck's `jlc-4l` stackup is 1.5862 mm and the blank 1.6 mm, so the PCBA's top sits at the blank's top and the board floats 13.8 µm over the standoffs. The envelope carries no thickness to compare.
+  - **Stage notes:**
+    - a moved part doesn't drag its tracks' ends;
+    - `pour_thermal_starved` doesn't say what blocked its spokes;
+    - silk over an NPTH hole raises no finding;
+    - nor does a body past the outline.
