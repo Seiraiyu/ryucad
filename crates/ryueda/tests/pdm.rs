@@ -1281,3 +1281,71 @@ fn the_boms_last_line_is_the_bare_board() {
     let (l, _) = last(&["bom"]);
     assert_eq!(l["revision"], "A", "{l}");
 }
+
+/// The board and then its design released and official; a part moved on
+/// the board then modifies both, and `release check --results` works
+/// both releases' results out again as they were (plan 14.D).
+#[test]
+fn a_board_edit_revises_the_board_and_its_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    release_buck_board(&top, &board, &run);
+    ok(
+        &board,
+        &run,
+        false,
+        &["props", "set", "supply", "number=PCBA-0001"],
+    );
+    let list = ok(&board, &run, false, &["libcomp", "list"]);
+    for c in list["libcomps"].as_array().unwrap() {
+        if c["mpn"].as_str().unwrap_or_default().is_empty() {
+            let id = c["id"].as_str().unwrap();
+            let mpn = format!("TEST-{id}");
+            ok(
+                &board,
+                &run,
+                false,
+                &[
+                    "libcomp",
+                    "edit",
+                    id,
+                    "--manufacturer",
+                    "Yageo",
+                    "--mpn",
+                    &mpn,
+                ],
+            );
+        }
+    }
+    let dry = ok(
+        &board,
+        &run,
+        false,
+        &["release", "propose", "supply", "--dry-run"],
+    );
+    assert_eq!(dry["parts"][0]["ready"], true, "{dry}");
+    ok(&board, &run, false, &["release", "propose", "supply"]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "supply A"]);
+    let rec: Value =
+        serde_json::from_slice(&std::fs::read(board.join("releases/supply/A.json")).unwrap())
+            .unwrap();
+    assert!(rec["results"].get(format!("drc_{b}")).is_some(), "{rec}");
+    let v = ok(&board, &run, false, &["release", "check", "--results"]);
+    assert_eq!(v["passed"], true, "{v}");
+    let used = ok(&board, &run, false, &["where-used", b]);
+    assert_eq!(used["released"][0]["label"], "A", "{used}");
+    // TP3 moved: the board and its design are both modified.
+    ok(
+        &board,
+        &run,
+        false,
+        &["board", "place", b, "TP3", "--at", "3.5,2.5"],
+    );
+    for part in [b, "supply"] {
+        let v = ok(&board, &run, false, &["release", "list", part]);
+        assert_eq!(v["parts"][0]["state"], "modified", "{part}: {v}");
+    }
+}
