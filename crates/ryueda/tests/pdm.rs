@@ -1180,3 +1180,37 @@ fn a_board_releases_before_its_design_and_is_tagged() {
     let v = ok(&board, &run, false, &["release", "list", "supply"]);
     assert_eq!(v["parts"][0]["state"], "in_work", "{v}");
 }
+
+/// A design waits for its board to be released as it is (plan 14.D).
+#[test]
+fn a_design_waits_for_its_board_to_be_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    let problems = || -> Vec<Value> {
+        let v = ok(
+            &board,
+            &run,
+            false,
+            &["release", "propose", "supply", "--dry-run"],
+        );
+        v["parts"][0]["problems"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let found = problems();
+    let p = found
+        .iter()
+        .find(|p| p["code"] == "board_not_released")
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(p["details"]["board"], b);
+    assert_eq!(p["details"]["status"], "in_work");
+    release_buck_board(&top, &board, &run);
+    assert!(
+        problems().iter().all(|p| p["code"] != "board_not_released"),
+        "released as it is"
+    );
+}

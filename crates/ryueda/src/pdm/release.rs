@@ -327,6 +327,41 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
             .filter(|f| f["severity"] == "error")
             .cloned(),
     );
+    // Each board of the design (design 1035, plan 14.D): its DRC, and
+    // released as it is.
+    let boards: Vec<Id> = p
+        .boards
+        .iter()
+        .filter(|(_, b)| {
+            b.board
+                .item
+                .as_ref()
+                .is_ok_and(|f| f.design.as_str() == part.as_str())
+        })
+        .filter_map(|(id, _)| Id::parse(id.as_str(), "part").ok())
+        .collect();
+    if boards.is_empty() {
+        return Ok(());
+    }
+    let files = session.snapshot();
+    let releases = super::releases_or_none(session);
+    for b in boards {
+        board_problems(session, &b, &mut r.problems);
+        let s = ryupdm::state::derive_for::<crate::Eda>(&files, &b, &releases);
+        if !matches!(s.status, Status::Released(_)) {
+            r.problems.push(json!(
+                Error::new(
+                    Code::BoardNotReleased,
+                    format!(
+                        "board {b} isn't released as it is ({}): release it first (`ryueda release propose {b}`)",
+                        s.status.name()
+                    ),
+                )
+                .with("board", &b)
+                .with("status", s.status.name())
+            ));
+        }
+    }
     Ok(())
 }
 
