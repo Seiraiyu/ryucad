@@ -1337,7 +1337,19 @@ fn a_board_edit_revises_the_board_and_its_design() {
     assert_eq!(v["passed"], true, "{v}");
     let used = ok(&board, &run, false, &["where-used", b]);
     assert_eq!(used["released"][0]["label"], "A", "{used}");
-    // TP3 moved: the board and its design are both modified.
+    // The commit guard refuses a commit that changes the board's official
+    // record.
+    let rec_path = board.join(format!("releases/{b}/A.json"));
+    let official = std::fs::read(&rec_path).unwrap();
+    let mut changed: Value = serde_json::from_slice(&official).unwrap();
+    changed["note"] = json!("rewritten");
+    std::fs::write(&rec_path, ryueda::canonical::to_string(&changed)).unwrap();
+    git(&top, &["add", "-A"]);
+    let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "rewrite A"]);
+    assert!(!committed, "the guard refuses it: {said}");
+    std::fs::write(&rec_path, &official).unwrap();
+    git(&top, &["add", "-A"]);
+    // TP3 moved: the board and its design are both modified, by content.
     ok(
         &board,
         &run,
@@ -1347,5 +1359,16 @@ fn a_board_edit_revises_the_board_and_its_design() {
     for part in [b, "supply"] {
         let v = ok(&board, &run, false, &["release", "list", part]);
         assert_eq!(v["parts"][0]["state"], "modified", "{part}: {v}");
+        assert_eq!(v["parts"][0]["changes"], json!(["content"]), "{part}: {v}");
     }
+    // The official commits' results don't depend on the working board.
+    let v = ok(&board, &run, false, &["release", "check", "--results"]);
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] != "release_result_changed"),
+        "{v}"
+    );
 }

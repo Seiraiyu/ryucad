@@ -509,6 +509,11 @@ pub(crate) mod tests {
                 json!("22k")),
             first
         );
+        assert_ne!(
+            edited("blocks/top/components/r1.json", &|v| v["pins"]["1"] =
+                json!("nc")),
+            first
+        );
         // The component's MPN and a style: not.
         assert_eq!(
             edited("library/components/r_100k.json", &|v| v["mpn"] =

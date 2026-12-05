@@ -2134,9 +2134,6 @@ fn the_rp2040_board_is_bit_exact() {
     golden.finish();
 }
 
-/// The buck's board merge (plan 14.C) in a test of its own, so it has a
-/// process and nextest's time of its own: in `netlists_and_erc_are_bit_exact`
-/// it took that test past its 300 s.
 /// The buck's board as a part (plan 14.D): its content, its design's
 /// content, the design's readiness problems (a dry run, PDM initialised),
 /// the BOM and the board's and the design's results, alike on one thread
@@ -2201,6 +2198,9 @@ fn the_bucks_board_pdm_is_bit_exact() {
     golden.finish();
 }
 
+/// The buck's board merge (plan 14.C) in a test of its own, so it has a
+/// process and nextest's time of its own: in `netlists_and_erc_are_bit_exact`
+/// it took that test past its 300 s.
 #[test]
 fn the_bucks_board_merge_is_bit_exact() {
     let mut golden = Golden::new(concat!(
