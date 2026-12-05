@@ -1214,3 +1214,31 @@ fn a_design_waits_for_its_board_to_be_released() {
         "released as it is"
     );
 }
+
+/// A design's results cover its boards, by flat names (plan 14.D): a
+/// record's result names are IDs.
+#[test]
+fn a_designs_results_cover_its_boards() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let files = ryueda::session::current(&board).unwrap();
+    let d = ryueda::id::Id::parse("supply", "part").unwrap();
+    let r =
+        ryueda::pdm::release::results(&board, &files, &d, &ryueda::pin::Pins::default()).unwrap();
+    let b = buck_board::BOARD;
+    let keys: Vec<&str> = r.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            format!("drc_{b}").as_str(),
+            "erc",
+            format!("islands_{b}").as_str(),
+            "netlist"
+        ],
+        "{r:?}"
+    );
+    let bid = ryueda::id::Id::parse(b, "part").unwrap();
+    let own =
+        ryueda::pdm::release::results(&board, &files, &bid, &ryueda::pin::Pins::default()).unwrap();
+    assert_eq!(r[&format!("drc_{b}")], own["drc"], "the board's own");
+}

@@ -422,6 +422,16 @@ pub fn results(
             "erc".to_owned(),
             hex(&json!(crate::erc::check_design(&p, part)?)),
         );
+        // Each board of the design (plan 14.D), by flat names.
+        for (bid, b) in &p.boards {
+            if b.board
+                .item
+                .as_ref()
+                .is_ok_and(|f| f.design.as_str() == part.as_str())
+            {
+                out.extend(board_results(&p, bid, &format!("_{bid}"))?);
+            }
+        }
     }
     Ok(out)
 }
