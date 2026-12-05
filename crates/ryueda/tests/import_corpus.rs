@@ -198,10 +198,29 @@ fn kinds_are_folders_with_ids_starred() {
     assert_eq!(kind_of("blocks/7bnnhb757y/layout.json"), "blocks/*");
 }
 
+/// KiCad nets ryueda splits or joins for a known reason, printed rather
+/// than asserted: (project, KiCad's net, the issue).
+const KNOWN_NET: &[(&str, &str, &str)] = &[(
+    "osm-l-bmc-som",
+    "/Application Processor/JTAG_{IN}.TDO",
+    "#1384",
+)];
+
 /// Opens and shorts printed rather than asserted, by project and key (an
 /// open's KiCad net, a short's KiCad nets joined by spaces), each with the
 /// issue that holds it.
-const KNOWN_DRC: &[(&str, &str, &str)] = &[];
+const KNOWN_DRC: &[(&str, &str, &str)] = &[
+    // The pour's refill doesn't reach C186.1 and R13.1.
+    ("osm-l-bmc-som", "GND", "#1385"),
+    // Stacked V_BAT pins joined, two nets in KiCad.
+    ("osm-l-bmc-som", "unconnected-(U19A-V_BAT-PadAA18)", "#1386"),
+    // JTAG.TDO and JTAG_{IN}.TDO, one net in KiCad, joined by copper.
+    (
+        "osm-l-bmc-som",
+        "/Application Processor/JTAG_{IN}.TDO",
+        "#1384",
+    ),
+];
 
 /// A DRC item's net, as KiCad brackets it (`Pad 2 [GND] of U1 on F.Cu`).
 fn bracketed(description: &str) -> Option<String> {
@@ -423,10 +442,17 @@ fn pinned_projects_against_kicad() {
             if knet.starts_with("unconnected-(") {
                 continue;
             }
+            let known = KNOWN_NET
+                .iter()
+                .find(|(n, k, _)| *n == name && *k == knet)
+                .map(|(_, _, issue)| *issue);
             match ours_of.get(&knet) {
-                Some(prev) if *prev != ours => failed.push(format!(
-                    "{name}: KiCad's net {knet} splits in ryueda at {r}"
-                )),
+                Some(prev) if *prev != ours => match known {
+                    Some(issue) => println!("{name}: KiCad's net {knet} splits at {r} ({issue})"),
+                    None => failed.push(format!(
+                        "{name}: KiCad's net {knet} splits in ryueda at {r}"
+                    )),
+                },
                 _ => {
                     ours_of.insert(knet.clone(), ours.clone());
                 }
