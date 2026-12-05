@@ -2480,12 +2480,23 @@ fn netlists_and_erc_are_bit_exact() {
     let one = kicad_lint(1);
     assert_eq!(kicad_lint(8), one);
     golden.json("symbols.lint", &one);
+    golden.finish();
+}
+
+/// The boards' goldens (ryueda 5 to 8): the breakout's and the four-layer
+/// board's, rules, placement, pours, routes, impedance, pairs and lengths,
+/// footprints and the notch. In a test of their own (#1301): in
+/// `netlists_and_erc_are_bit_exact` they took that test to 264-281 s,
+/// past nextest's 300 s on macOS and Windows' 45-minute shard.
+#[test]
+fn the_boards_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/boards.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
-    buck_board(&mut golden, &dir.path().join("buck"));
-    buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
-    buck_mcad(&mut golden, &dir.path().join("buck"));
-    buck_envelope(&mut golden, &dir.path().join("buck"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
@@ -2494,6 +2505,35 @@ fn netlists_and_erc_are_bit_exact() {
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
     footprint_section(&mut golden, &dir.path().join("footprints"));
+    golden.finish();
+}
+
+/// The buck's board (ryueda 7.G), its PCBA (9.B) and its envelope (9.C),
+/// in a test of their own (#1301): `buck_mcad` and `buck_envelope` read
+/// the board `buck_board` built.
+#[test]
+fn the_buck_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_board(&mut golden, &dir.path().join("buck"));
+    buck_mcad(&mut golden, &dir.path().join("buck"));
+    buck_envelope(&mut golden, &dir.path().join("buck"));
+    golden.finish();
+}
+
+/// The buck's board diffed and compared (ryueda 14.B), in a test of its
+/// own (#1301).
+#[test]
+fn the_bucks_board_diff_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-diff.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
     golden.finish();
 }
 
