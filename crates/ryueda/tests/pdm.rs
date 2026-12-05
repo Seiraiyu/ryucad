@@ -1680,3 +1680,71 @@ fn release_list_says_each_official_packages_tag() {
         .unwrap_or_else(|| panic!("{v}"));
     assert_eq!(official["package"]["tag"], "missing", "{v}");
 }
+
+/// The board's and the design's packages, each built twice in process
+/// and twice through the daemon, are the same bytes; a working edit
+/// after the release leaves them as they were, since they are built from
+/// the official commit; and each rebuilds (plan 14.E).
+#[test]
+fn packages_built_twice_alike_from_the_official_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    release_buck_design(&top, &board, &run);
+    let b = buck_board::BOARD;
+    let mut n = 0;
+    let mut build = |part: &str, daemon: bool| -> (PathBuf, Vec<u8>) {
+        n += 1;
+        let out = dir.path().join(format!("p{n}.zip"));
+        ok(
+            &board,
+            &run,
+            daemon,
+            &["release", "package", part, "--out", out.to_str().unwrap()],
+        );
+        let bytes = std::fs::read(&out).unwrap();
+        (out, bytes)
+    };
+    let mut zips = Vec::new();
+    for part in [b, "supply"] {
+        let all: Vec<(PathBuf, Vec<u8>)> = [false, false, true, true]
+            .into_iter()
+            .map(|daemon| build(part, daemon))
+            .collect();
+        for (_, z) in &all[1..] {
+            assert!(*z == all[0].1, "{part}'s packages differ");
+        }
+        zips.push((part, all[0].clone()));
+    }
+    // TP3 moved in the working board: the packages don't move.
+    ok(
+        &board,
+        &run,
+        false,
+        &["board", "place", b, "TP3", "--at", "3.5,2.5"],
+    );
+    for (part, (_, z)) in &zips {
+        for daemon in [false, true] {
+            let (_, again) = build(part, daemon);
+            assert!(again == *z, "{part}'s package followed the working files");
+        }
+    }
+    for (part, (out, _)) in &zips {
+        let v = ok(
+            &board,
+            &run,
+            false,
+            &[
+                "release",
+                "package",
+                "verify",
+                out.to_str().unwrap(),
+                "--rebuild",
+            ],
+        );
+        assert_eq!(v["rebuilt"], true, "{part}: {v}");
+    }
+    ok(&board, &run, true, &["daemon", "stop"]);
+    let _ = top;
+}
