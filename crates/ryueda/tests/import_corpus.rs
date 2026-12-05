@@ -242,6 +242,69 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
     (opens, shorts)
 }
 
+/// What the comparison reads of a `.kicad_pcb` itself.
+struct KicadBoard {
+    /// The auxiliary axis origin IPC-D-356's places are from, y up.
+    aux: [i64; 2],
+    /// Each pad (`R1.2`) and its net's whole name; none for no net.
+    pads: BTreeMap<String, Option<String>>,
+    /// A copper layer's user name (`In1.Cu` to `In1_GND`), which KiCad
+    /// names its Gerber by.
+    layer_names: BTreeMap<String, String>,
+}
+
+fn kicad_board(text: &str) -> KicadBoard {
+    use ryueda::kicad::sexpr::{self, Sexpr};
+    let root = sexpr::parse(text).unwrap();
+    let mm = |s: &str| (s.parse::<f64>().unwrap() * 1e6).round() as i64;
+    let aux = root
+        .child("setup")
+        .and_then(|s| s.child("aux_axis_origin"))
+        .map_or([0, 0], |a| {
+            [mm(a.arg(0, "x").unwrap()), -mm(a.arg(1, "y").unwrap())]
+        });
+    let mut layer_names = BTreeMap::new();
+    for l in root.child("layers").map(Sexpr::items).unwrap_or_default() {
+        let t: Vec<&str> = l.items().iter().filter_map(Sexpr::text).collect();
+        if let [name, _, user, ..] = t[..]
+            && name.ends_with(".Cu")
+        {
+            layer_names.insert(name.to_owned(), user.to_owned());
+        }
+    }
+    let mut pads = BTreeMap::new();
+    for f in root
+        .items()
+        .iter()
+        .filter(|s| matches!(s.head(), Some("footprint" | "module")))
+    {
+        let reference = f
+            .children("property")
+            .chain(f.children("fp_text"))
+            .find(|p| matches!(p.arg(0, "").ok(), Some("Reference" | "reference")))
+            .and_then(|p| p.arg(1, "").ok())
+            .unwrap_or("")
+            .to_owned();
+        for pad in f.children("pad") {
+            let number = pad.arg(0, "").unwrap_or("");
+            if number.is_empty() || reference.is_empty() {
+                continue;
+            }
+            let net = pad
+                .child("net")
+                .and_then(|n| n.items().iter().rev().find_map(Sexpr::text))
+                .filter(|n| !n.is_empty() && n.parse::<u32>().is_err())
+                .map(str::to_owned);
+            pads.insert(format!("{reference}.{number}"), net);
+        }
+    }
+    KicadBoard {
+        aux,
+        pads,
+        layer_names,
+    }
+}
+
 /// `board:R1/2` as `R1.2`.
 fn pad_key(reference: &str) -> String {
     let r = reference.split_once(':').map_or(reference, |(_, x)| x);
@@ -311,18 +374,27 @@ fn pinned_projects_against_kicad() {
             continue;
         };
         // The netlist: each pad KiCad lists, ours where it puts it and on
-        // a net grouping the same pads.
+        // a net grouping the same pads. IPC-D-356's places are from the
+        // board's auxiliary origin and its names cut to 14 characters, so
+        // the nets are the board file's own, whole.
+        let pcb_path = project.with_extension("kicad_pcb");
+        let kb = kicad_board(&std::fs::read_to_string(&pcb_path).unwrap());
         let kicad = d356::pads(&std::fs::read_to_string(out.join("netlist.d356")).unwrap());
-        let net_of: BTreeMap<String, String> = kicad
+        let net_of: BTreeMap<String, String> = kb
+            .pads
             .iter()
-            .map(|(k, (_, n))| (k.clone(), n.clone()))
+            .filter_map(|(k, n)| Some((k.clone(), n.clone()?)))
             .collect();
         let show = ok(&root, &["board", "show", &board, "--pads"]);
         let mut ours_of: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut kicad_of: BTreeMap<String, String> = BTreeMap::new();
         for pd in show["pads"].as_array().unwrap() {
             let r = pad_key(pd["reference"].as_str().unwrap());
-            let Some(((x, y), knet)) = kicad.get(&r) else {
+            let Some(((x, y), _)) = kicad.get(&r) else {
+                continue;
+            };
+            let (x, y) = (x + kb.aux[0], y - kb.aux[1]);
+            let Some(knet) = kb.pads.get(&r).cloned().flatten() else {
                 continue;
             };
             let (ox, oy) = (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap());
@@ -330,10 +402,10 @@ fn pinned_projects_against_kicad() {
                 failed.push(format!("{name}: {r} at ({ox}, {oy}), KiCad's ({x}, {y})"));
             }
             let ours = pd["net"].as_str().map(str::to_owned);
-            if knet == "N/C" {
+            if knet.starts_with("unconnected-(") {
                 continue;
             }
-            match ours_of.get(knet) {
+            match ours_of.get(&knet) {
                 Some(prev) if *prev != ours => failed.push(format!(
                     "{name}: KiCad's net {knet} splits in ryueda at {r}"
                 )),
@@ -343,7 +415,7 @@ fn pinned_projects_against_kicad() {
             }
             if let Some(o) = ours
                 && let Some(prev) = kicad_of.insert(o.clone(), knet.clone())
-                && prev != *knet
+                && prev != knet
             {
                 failed.push(format!(
                     "{name}: ryueda's net {o} joins KiCad's {prev} and {knet}"
@@ -433,7 +505,6 @@ fn pinned_projects_against_kicad() {
                 "--allow-errors",
             ],
         );
-        let pcb_path = project.with_extension("kicad_pcb");
         let (pcb, _) =
             ryueda::kicad::pcb::read(&std::fs::read_to_string(&pcb_path).unwrap()).unwrap();
         let stem = pcb_path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -464,9 +535,10 @@ fn pinned_projects_against_kicad() {
             max: ryu_board::geom::Point::new(maxx, maxy),
         };
         for layer in &pcb.copper {
-            let theirs_file = out
-                .join("gerber")
-                .join(format!("{stem}-{}.gbr", layer.replace('.', "_")));
+            let theirs_file = out.join("gerber").join(format!(
+                "{stem}-{}.gbr",
+                kb.layer_names.get(layer).unwrap_or(layer).replace('.', "_")
+            ));
             let ours_file = std::fs::read_dir(&fab)
                 .unwrap()
                 .flatten()
@@ -525,13 +597,21 @@ fn pinned_projects_against_kicad() {
                     o.1 = [o.1[0].min(x), o.1[1].min(y), o.1[2].max(x), o.1[3].max(y)];
                 }
             }
+            let at = |(n, b): (usize, [f64; 4])| {
+                if n == 0 {
+                    "none".to_owned()
+                } else {
+                    format!(
+                        "{n} px in ({:.2}, {:.2})..({:.2}, {:.2}) mm",
+                        b[0], b[1], b[2], b[3]
+                    )
+                }
+            };
             println!(
-                "{name}: {layer}: {:.4} of the ink differs; ours only {} px in {:?} mm, KiCad's only {} px in {:?} mm",
+                "{name}: {layer}: {:.4} of the ink differs; ours only {}, KiCad's only {}",
                 c.share(),
-                only[0].0,
-                only[0].1,
-                only[1].0,
-                only[1].1
+                at(only[0]),
+                at(only[1])
             );
             if c.share() > MAX_SHARE || c.far.is_some() {
                 failed.push(format!(
