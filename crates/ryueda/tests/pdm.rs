@@ -1108,3 +1108,28 @@ fn a_boards_readiness_is_its_drc_and_its_properties() {
     assert_eq!(drc["details"]["board"], b);
     assert_eq!(drc["details"]["finding"]["code"], "net_claim_mismatch");
 }
+
+/// A board's proposal records its own content and its results, `drc` and
+/// `islands` (plan 14.D).
+#[test]
+fn a_boards_proposal_records_its_drc_and_islands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    ok(&board, &run, false, &["props", "set", b, "number=PCB-0001"]);
+    ok(&board, &run, false, &["release", "propose", b]);
+    let rec: Value =
+        serde_json::from_slice(&std::fs::read(board.join(format!("releases/{b}/A.json"))).unwrap())
+            .unwrap();
+    let keys: Vec<&String> = rec["results"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["drc", "islands"], "{rec}");
+    let files = ryueda::session::current(&board).unwrap();
+    let id = ryueda::id::Id::parse(b, "part").unwrap();
+    use ryupdm::product::Product;
+    assert_eq!(
+        rec["content"],
+        <ryueda::Eda as Product>::content(&files, &id).unwrap()
+    );
+}

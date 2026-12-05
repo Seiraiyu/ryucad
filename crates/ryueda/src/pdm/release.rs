@@ -375,6 +375,11 @@ pub fn results(
     let p =
         crate::project::Project::load_from(root, src, &std::collections::BTreeMap::new(), pins)?;
     let mut out = std::collections::BTreeMap::new();
+    // A board's own (plan 14.D).
+    if let Some(bid) = p.boards.keys().find(|b| b.as_str() == part.as_str()) {
+        out.extend(board_results(&p, bid, "")?);
+        return Ok(out);
+    }
     if p.manifest.project_kind == ProjectKind::Design {
         let n = crate::netlist::flatten(&p, part)?;
         out.insert("netlist".to_owned(), hex(&n.to_json()));
@@ -384,6 +389,30 @@ pub fn results(
         );
     }
     Ok(out)
+}
+
+/// A board's `drc` (its findings, waivers applied) and `islands` (its
+/// copper islands by reference), each BLAKE3 of canonical JSON (plan
+/// 14.D); `suffix` names them in a design's results (`_<board>`): a
+/// record's result names are IDs, so they are flat.
+pub(crate) fn board_results(
+    p: &crate::project::Project,
+    bid: &Id,
+    suffix: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let c = crate::board::drc::check(p, &p.boards[bid])?;
+    let islands: Vec<Vec<String>> = c
+        .conn
+        .copper
+        .islands()
+        .iter()
+        .map(|i| i.items.iter().map(|k| c.conn.built.reference(k)).collect())
+        .collect();
+    Ok([
+        (format!("drc{suffix}"), hex(&json!(c.findings))),
+        (format!("islands{suffix}"), hex(&json!(islands))),
+    ]
+    .into())
 }
 
 /// Works results out again for `release_result_changed`.
