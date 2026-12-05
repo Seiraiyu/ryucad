@@ -2,8 +2,9 @@
 //! file merged as `ryueda git merge-driver` merges them. The first byte
 //! picks the reading: below 0x80, raw (three versions split at 0xff
 //! bytes, so anything at all reaches the driver); else a seeded file of
-//! one of six kinds (a component, a net, a block, a style, a layout, a
-//! `ryueda.lock`, whose clean merges read as a lock) and
+//! one of nine kinds (a component, a net, a block, a style, a layout, a
+//! `ryueda.lock`, whose clean merges read as a lock, and a board's
+//! placement, track and via: plan 14.C) and
 //! two sides' edits to it, two bytes an edit, the sides split at a 0xfe
 //! byte. Merging never panics and gives the same bytes twice; a merge by
 //! value is canonical JSON whose record holds as many conflicts as it
@@ -29,6 +30,12 @@ fn base(kind: usize) -> Value {
         3 => json!({"kind": "ryueda.style", "format": 1,
                     "palette": {"wire": {"light": "#000000", "dark": "#ffffff"}}}),
         4 => json!({"kind": "ryueda.layout", "format": 5, "placed": {}}),
+        6 => json!({"kind": "ryueda.placement", "format": 1, "at": [5000000, 5000000],
+                    "rotation_mdeg": 0}),
+        7 => json!({"kind": "ryueda.track", "format": 1, "net": "sda", "layer": "top",
+                    "width_nm": 200000, "points": [[0, 0], [1000000, 0]]}),
+        8 => json!({"kind": "ryueda.via", "format": 1, "net": "sda", "at": [1000000, 1000000],
+                    "drill_nm": 300000, "diameter_nm": 600000}),
         _ => json!({"kind": "ryueda.lock", "format": 1, "projects": {
             "02020202020202020202020202020202": {"labels": {"r/A": locked(0)},
                 "path": "lib", "release_branch": "main", "url": "file:///libs", "via": []}}}),
@@ -122,6 +129,23 @@ fn edited(kind: usize, b: &Value, edits: &[u8]) -> Value {
                     _ => labels[key.as_str()] = locked(x / 2),
                 }
             }
+            (6 | 8, 0 | 1) => {
+                v["at"] = json!([i64::from(x) * 100_000, i64::from(x % 7) * 100_000])
+            }
+            (6, 2) => v["rotation_mdeg"] = json!(i64::from(x % 4) * 90_000),
+            (6, 3) => {
+                if v["side"] == "bottom" {
+                    remove(&mut v, "side")
+                } else {
+                    v["side"] = json!("bottom")
+                }
+            }
+            (6, _) => v["group"] = json!(format!("g{}", x % 3)),
+            (7, 0) => v["width_nm"] = json!(i64::from(x % 5 + 1) * 100_000),
+            (7, 1) => v["points"] = json!([[0, 0], [1_000_000, i64::from(x) * 100_000]]),
+            (7 | 8, 2 | 3) => v["net"] = json!(["sda", "scl", "rail:gnd"][usize::from(x) % 3]),
+            (7, _) => v["layer"] = json!(["top", "bottom"][usize::from(x) % 2]),
+            (8, _) => v["drill_nm"] = json!(i64::from(x % 4 + 2) * 100_000),
             (_, 0) => {
                 v["placed"][format!("r{}", x % 4)] =
                     json!({"sheet": "s1", "at": [i64::from(x) * 1_270_000, 0]})
@@ -184,7 +208,7 @@ fuzz_target!(|data: &[u8]| {
         check(b, o, t, false);
         return;
     }
-    let kind = usize::from(mode) % 6;
+    let kind = usize::from(mode) % 9;
     let mut sides = rest.splitn(2, |b| *b == 0xfe);
     let (eo, et) = (
         sides.next().unwrap_or_default(),
