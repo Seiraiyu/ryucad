@@ -37,9 +37,52 @@ pub fn verb(method: &str, kind: &Value) -> String {
         "view.save" | "view.delete" | "view.rename" => "saved views",
         "doctor.repair" => "repaired",
         "config.set" => "changed settings",
+        "measure.save" => "saved a measurement",
+        "measure.edit" => "edited a measurement",
+        "measure.delete" => "deleted a measurement",
         m => m,
     }
     .to_owned()
+}
+
+/// Whether `entry` wrote only marks: a model request with `--assume`
+/// whose edit changed nothing, so its one file is `annotations/<id>.json`
+/// (#1371: its toast read a bare "agent edited").
+pub fn mark_only(entry: &Value) -> bool {
+    let method = entry["method"].as_str().unwrap_or_default();
+    let files = entry["files"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    !method.starts_with("annotation.")
+        && !files.is_empty()
+        && files.iter().all(|f| {
+            f["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("annotations/"))
+        })
+}
+
+/// [`verb`] of the entry's method, or `marked` for a write of only marks.
+pub fn verb_of(entry: &Value) -> String {
+    if mark_only(entry) && !matches!(entry["kind"].as_str(), Some("undo" | "redo")) {
+        return "marked".into();
+    }
+    verb(entry["method"].as_str().unwrap_or_default(), &entry["kind"])
+}
+
+/// [`features_of`], or for a write of only marks the feature its request
+/// names (`params.part` and `params.id`), which the marks are on.
+pub fn objects_of(entry: &Value) -> Vec<(String, String)> {
+    let features = features_of(entry);
+    if !features.is_empty() || !mark_only(entry) {
+        return features;
+    }
+    let p = &entry["params"];
+    match (p["part"].as_str(), p["id"].as_str()) {
+        (Some(part), Some(id)) => vec![(part.to_owned(), id.to_owned())],
+        _ => Vec::new(),
+    }
 }
 
 /// The features an entry's files are: `parts/<part>/features/<f>.json`,
@@ -143,6 +186,47 @@ mod tests {
         assert!(t.shown().is_empty());
         t.activity(&e("annotation.apply"), "me", Instant::now());
         assert_eq!(t.shown().len(), 1, "applying writes the model");
+    }
+
+    /// #1371: saved measurements' writes have words, and a write of only
+    /// a mark (`--assume` on an edit that changed nothing) names its
+    /// feature.
+    #[test]
+    fn measurements_and_marks_are_said_in_words() {
+        let t0 = Instant::now();
+        let mut t = Toasts::default();
+        let e = entry(1, "p-2", "measure.edit", &["measures/aaaaaaaaaa.json"]);
+        t.activity(&e, "p-1", t0);
+        assert_eq!(t.shown()[0].text, "edited a measurement");
+        for (m, words) in [
+            ("measure.save", "saved a measurement"),
+            ("measure.delete", "deleted a measurement"),
+        ] {
+            assert_eq!(verb(m, &Value::Null), words);
+        }
+        let mut t = Toasts::default();
+        let mut e = entry(2, "p-2", "feature.edit", &["annotations/bbbbbbbbbb.json"]);
+        e["params"] = json!({"part": "box", "id": "base", "params": {"y": 30}});
+        t.activity(&e, "p-1", t0);
+        assert_eq!(t.shown()[0].text, "marked base in box");
+        assert_eq!(
+            t.shown()[0].actions.first(),
+            Some(&Action::Show(vec!["box/base".into()]))
+        );
+        // An edit that changed its feature and marked it is an edit.
+        let mut t = Toasts::default();
+        let mut e = entry(
+            3,
+            "p-2",
+            "feature.edit",
+            &[
+                "annotations/bbbbbbbbbb.json",
+                "parts/box/features/base.json",
+            ],
+        );
+        e["params"] = json!({"part": "box", "id": "base"});
+        t.activity(&e, "p-1", t0);
+        assert_eq!(t.shown()[0].text, "edited base in box");
     }
 
     /// #426: a change of no feature names its part.

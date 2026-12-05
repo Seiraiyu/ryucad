@@ -207,6 +207,7 @@ pub fn write_atomic_with<T>(
 ) -> Result<T> {
     let dir = path.parent().expect("a file path has a parent");
     fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+    keep_found(path);
     let name = path.file_name().expect("a file path has a name");
     let tmp = dir.join(temporary_name(&name.to_string_lossy()));
     let deferred = SYNCER.get().copied();
@@ -697,9 +698,84 @@ pub fn take_written(roots: &[PathBuf]) -> Vec<PathBuf> {
     taken
 }
 
+/// What a file held on disk just before this process first wrote or
+/// removed it, `None` when there was no file: by path, for [`take_found`].
+pub type Found = BTreeMap<PathBuf, Option<Arc<[u8]>>>;
+
+/// The folders whose files' contents are kept before this process writes
+/// or removes them ([`keep_found_under`]), and what was kept.
+#[derive(Default)]
+struct Keeping {
+    roots: Vec<PathBuf>,
+    found: Found,
+}
+
+static KEEPING: Mutex<Option<Keeping>> = Mutex::new(None);
+/// Whether any folder is kept: writes outside a daemon's request pay
+/// nothing.
+static KEEPS: AtomicBool = AtomicBool::new(false);
+
+/// From now until [`take_found`], each file under `root` this process
+/// writes ([`write_atomic`]) or removes ([`remove_file`]) has its bytes
+/// read first, once: what a daemon's undo puts back is what the disk
+/// held, even when its stamps missed another process's write just before
+/// the request (#1373: FSEvents can name it after the request's marker).
+/// Starts afresh for `root`.
+pub fn keep_found_under(root: &Path) {
+    let mut k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
+    let k = k.get_or_insert_with(Keeping::default);
+    k.found.retain(|p, _| !p.starts_with(root));
+    if !k.roots.iter().any(|r| r == root) {
+        k.roots.push(root.to_path_buf());
+    }
+    KEEPS.store(true, Ordering::Relaxed);
+}
+
+/// Stops keeping `root`'s files and gives what was kept of them.
+pub fn take_found(root: &Path) -> Found {
+    let mut k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(k) = k.as_mut() else {
+        return Found::new();
+    };
+    k.roots.retain(|r| r != root);
+    let (taken, rest): (Found, Found) = std::mem::take(&mut k.found)
+        .into_iter()
+        .partition(|(p, _)| p.starts_with(root));
+    k.found = rest;
+    KEEPS.store(!k.roots.is_empty(), Ordering::Relaxed);
+    taken
+}
+
+/// Keeps what `path` holds before it is first written or removed, if a
+/// folder it is under is kept. A file that can't be read is left out:
+/// the write that follows says why, or the record keeps what the stamps
+/// said.
+fn keep_found(path: &Path) {
+    if !KEEPS.load(Ordering::Relaxed) {
+        return;
+    }
+    {
+        let k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(k) = k.as_ref() else { return };
+        if !k.roots.iter().any(|r| path.starts_with(r)) || k.found.contains_key(path) {
+            return;
+        }
+    }
+    let bytes = match fs::read(path) {
+        Ok(b) => Some(Arc::from(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return,
+    };
+    let mut k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(k) = k.as_mut() {
+        k.found.entry(path.to_path_buf()).or_insert(bytes);
+    }
+}
+
 /// Removes the file at `path` and notes it; a file already gone is no
 /// error.
 pub fn remove_file(path: &Path) -> Result<()> {
+    keep_found(path);
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
