@@ -512,6 +512,22 @@ jobs:
             kicad-cli version
             RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture
           push: never
+      - name: ryueda's pinned KiCad projects
+        uses: devcontainers/ci@v0.3
+        with:
+          # ryueda's import corpus (ryueda 11.B): four open KiCad projects,
+          # fetched pinned (never committed), each imported, checked and
+          # updated clean to tests/import/manifest.txt, and compared with
+          # the devcontainer's kicad-cli: its IPC-D-356 netlist, its DRC's
+          # opens and shorts, and its copper Gerbers read by gerbv.
+          runCmd: |
+            set -e
+            export CARGO_BUILD_JOBS=2
+            export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+            kicad-cli version
+            sh scripts/fetch-import-corpus.sh
+            RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture
+          push: never
       - name: ryueda's IPC-2581 against the schema
         uses: devcontainers/ci@v0.3
         with:
@@ -638,7 +654,7 @@ jobs:
       - run: cargo build --locked --release -p ryucad -p ryucad-app -p ryueda -p ryueda-app -p ryudfm -p ryuplm -p ryuplm-app
       - if: runner.os == 'Linux'
         run: |
-          shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh
+          shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh scripts/fetch-import-corpus.sh
           shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh
           shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
           shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
