@@ -213,36 +213,12 @@ fn plan_layouts(
                 .push((layout_path(&bid), Some(layout_text(&seed))));
         }
     }
-    let after = crate::write::proposed_with(session, &out.writes, &out.blobs)?;
-    // Each sheet laid out apart, in parallel (lpddr4-test-board's nine took
-    // 183 s one after another); taken in the blocks' order.
-    let laid: Vec<Result<Option<(Id, String)>>> = {
-        use rayon::prelude::*;
-        drawn
-            .par_iter()
-            .map(|(bk, _)| {
-                let bid = id_of(name, bk);
-                let Some(bf) = after.conn.blocks.get(&bid) else {
-                    return Ok(None);
-                };
-                let _s = crate::profile::stage("import.layouts.lay");
-                let laid = crate::schem::lay(&after, bf, None, &[], ryusch::input::Relayout::None)?;
-                Ok(Some((bid, layout_text(&laid.outcome.layout))))
-            })
-            .collect()
-    };
-    for l in laid {
-        let Some((bid, text)) = l? else {
-            continue;
-        };
-        let path = layout_path(&bid);
-        // The last write of the path (an update's baseline deletes it
-        // first): the seed becomes the laid out sheet.
-        match out.writes.0.iter_mut().rev().find(|(p, _)| *p == path) {
-            Some(w) => w.1 = Some(text),
-            None => out.writes.0.push((path, Some(text))),
-        }
-    }
+    // The seeds are written as they are, never laid out here (the owner's
+    // choice, ryueda 11.B): a seed is a stale layout, laid out over when a
+    // sheet is first shown (`ryueda layout`) or edited (`keep_current`), as
+    // any block's. lpddr4-test-board's largest sheet took 137 s to lay
+    // out; its import without them takes about 5 s. `--layout fresh`
+    // writes no layout: the blocks are never laid out until shown.
     Ok(())
 }
 

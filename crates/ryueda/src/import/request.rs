@@ -398,6 +398,21 @@ pub fn update_with(
         .chain(blob_paths.iter().copied())
         .filter_map(|p| Some((p.clone(), now_of(p)?)))
         .collect();
+    // A sheet laid out by the engine over the import's seed (first shown
+    // or edited: ryueda 11.B's seeds) isn't an edit of ours: a layout file
+    // with no lasting instructions and no part held in place is taken as
+    // untouched, so the source's new seed replaces it rather than meeting
+    // it as a conflict.
+    let mut now = now;
+    for (bid, b) in &session.project().conn.blocks {
+        let path = crate::schem::layout_path(bid);
+        let (Some(rh), Some(Ok(l))) = (rec_text.get(&path), &b.layout) else {
+            continue;
+        };
+        if l.instructions.is_empty() && l.placed.values().all(|p| !p.held) {
+            now.insert(path, rh.clone());
+        }
+    }
     let Outcome {
         writes,
         added,
