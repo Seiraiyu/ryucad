@@ -1501,7 +1501,8 @@ pub(crate) mod tests {
         // lower left, on whole grid steps.
         assert_eq!(a.at[0], snap(50_000_000 - 10_160_000));
         assert_eq!(c.at[0], snap(70_000_000 - 10_160_000));
-        // Fresh: laid out from nothing, the same nets.
+        // Fresh: no seed written; the block is laid out from nothing when
+        // first shown (ryueda 11.B, the owner's choice).
         let dir2 = tempfile::tempdir().unwrap();
         let root2 = dir2.path().join("p");
         crate::project::tests::manifest(&root2, crate::project::ProjectKind::Design, &[]);
@@ -1512,7 +1513,7 @@ pub(crate) mod tests {
         };
         let p2 = crate::import::write::plan(&s2, &name, &m, &opts).unwrap();
         let path = crate::schem::layout_path(&rb);
-        assert!(p2.writes.0.iter().any(|(x, _)| *x == path));
+        assert!(p2.writes.0.iter().all(|(x, _)| *x != path));
     }
 
     #[test]
