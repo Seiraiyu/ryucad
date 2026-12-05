@@ -15,6 +15,9 @@
 //!   ryueda writes (`crates/ryucad/tests/data/pcba/buck.pcba.json`),
 //!   exported, read by OCCT as a solid per placed model and the board's,
 //!   each of a ryucad solid's volume.
+//! - The buck in its enclosure (ryueda 9.D): the round's ryucad writes
+//!   replayed on the corpus's `enclosure` through the ryucad binary
+//!   `RYUCAD_EXE` names, exported, read by OCCT solid for solid.
 //! - The pinned corpus `scripts/fetch-corpus.sh` downloads: no file heals
 //!   fewer bodies than `crates/ryustep/tests/corpus/pinned.txt` records,
 //!   and every body builds as a reference (design 364).
@@ -23,6 +26,11 @@
 //!   fixing and writing it: ryukei must be faster.
 //!
 //! Prints a report (run with `--nocapture`).
+
+#[path = "../../ryucad/tests/common/enclosure.rs"]
+mod enclosure;
+#[path = "../../ryucad/tests/common/enclosure_round.rs"]
+mod enclosure_round;
 
 use ryukei::geom::{Rigid, Vector3};
 use ryukei::heal::HealOptions;
@@ -363,6 +371,76 @@ fn occt_reads_ryucads_pcba() {
     ours.sort_by(f64::total_cmp);
     theirs.sort_by(f64::total_cmp);
     println!("buck PCBA: {} solids, OCCT {}", ours.len(), theirs.len());
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{ours:?} against OCCT's {theirs:?}"
+    );
+    for (o, t) in ours.iter().zip(&theirs) {
+        assert!(
+            (o - t).abs() <= 1e-6 * o.abs(),
+            "{o} mm³ against OCCT's {t}"
+        );
+    }
+}
+
+/// The buck in its enclosure (ryueda 9.D): the round's ryucad writes
+/// replayed through the ryucad binary `RYUCAD_EXE` names, the assembly
+/// exported as AP214 in mm, and OCCT's solids against ryucad's, volume
+/// for volume. Without `RYUCAD_EXE` it skips with a note, unless
+/// `RYUCAD_REQUIRE_EXE` is set (full.yml sets both).
+#[test]
+fn occt_reads_ryucads_enclosure() {
+    use ryucad::doc::assembly::Rev;
+    let Some(exe) = std::env::var_os("RYUCAD_EXE") else {
+        assert!(
+            std::env::var_os("RYUCAD_REQUIRE_EXE").is_none(),
+            "RYUCAD_EXE unset"
+        );
+        eprintln!("skipped: RYUCAD_EXE names no ryucad");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let exe = std::fs::canonicalize(exe).unwrap();
+    let root = enclosure::replay(&exe, dir.path(), enclosure_round::script());
+    let mut s = ryucad::session::Session::open(&root).unwrap();
+    let asm = ryucad::doc::id::Id::parse("enclosure", "part").unwrap();
+    let model = s.model(&asm, &Rev::Working).unwrap();
+    let mut ours: Vec<f64> = model
+        .occurrences
+        .iter()
+        .flat_map(|o| o.solids.iter())
+        .map(|sd| {
+            ryukei::measure::mass(
+                &sd.built.body,
+                1.0,
+                &ryukei::measure::MassOptions::default(),
+            )
+            .unwrap()
+            .volume
+            .value()
+                * 1e9
+        })
+        .collect();
+    let params = serde_json::json!({"part": asm, "schema": "ap214", "unit": "mm",
+                                    "time_stamp": "2026-01-01T00:00:00"});
+    let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+    let a = ryucad::server::answer_live(&mut s, None, None, req).unwrap();
+    let path = dir.path().join("enclosure.stp");
+    std::fs::write(&path, a.binary.unwrap()).unwrap();
+    let mut theirs: Vec<f64> = occt::Solid::read_step(&path, false)
+        .map(|x| x.solids())
+        .unwrap()
+        .iter()
+        .map(|y| y.volume)
+        .collect();
+    ours.sort_by(f64::total_cmp);
+    theirs.sort_by(f64::total_cmp);
+    println!(
+        "the enclosure: {} solids, OCCT {}",
+        ours.len(),
+        theirs.len()
+    );
     assert_eq!(
         ours.len(),
         theirs.len(),
