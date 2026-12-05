@@ -56,6 +56,10 @@ board.buck.scene.copper 2e383203c80131d2dc6f04962e497b98
 board.buck.scene.token 038dda1be4314621fb229222c08fc497
 board.buck.show f44815a04ede5d6b02f559bf6bcbec91
 board.buck.top.png 774db4aaabefa06171995b4acf61c43b
+board.enclosure.drc 1de2a16050d3e3e8ff07ad09e528242c
+board.enclosure.ipc2581 cc034c8c711d1774a00f11a6cd12041c
+board.enclosure.mcad 9cc42095cfba97a2bea27098cc16a078
+board.enclosure.show 8e60db6e9989e0d33755d09c1078687d
 board.four.drc 9c1162adacae434a2e7786da50c4ce85
 board.four.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.four.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
