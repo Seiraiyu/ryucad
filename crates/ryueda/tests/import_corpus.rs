@@ -242,6 +242,10 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
     (opens, shorts)
 }
 
+/// Differing pixels too few to judge a layer's share by (about a square
+/// millimetre at the comparison's 33 µm).
+const FEW_PX: usize = 1_000;
+
 /// What the comparison reads of a `.kicad_pcb` itself.
 struct KicadBoard {
     /// The auxiliary axis origin IPC-D-356's places are from, y up.
@@ -393,7 +397,7 @@ fn pinned_projects_against_kicad() {
             let Some(((x, y), _)) = kicad.get(&r) else {
                 continue;
             };
-            let (x, y) = (x + kb.aux[0], y - kb.aux[1]);
+            let (x, y) = (x + kb.aux[0], y + kb.aux[1]);
             let Some(knet) = kb.pads.get(&r).cloned().flatten() else {
                 continue;
             };
@@ -613,7 +617,10 @@ fn pinned_projects_against_kicad() {
                 at(only[0]),
                 at(only[1])
             );
-            if c.share() > MAX_SHARE || c.far.is_some() {
+            // A layer with next to no ink outside the zones makes any
+            // pixel a large share: there only a shape missing (`far`)
+            // fails, never a few pixels along edges.
+            if (c.share() > MAX_SHARE && c.diff > FEW_PX) || c.far.is_some() {
                 failed.push(format!(
                     "{name}: {layer}'s copper differs from KiCad's: {:.4} of the ink, far from an edge at {:?} (edge reach {EDGE_REACH})",
                     c.share(),
