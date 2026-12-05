@@ -1159,6 +1159,14 @@ details! {
         key("source", Arr, "The source's net they were on: its pins."),
         key("now", Arr, "The project's net the first of them is on now: its pins; null when it is on none."),
     ],
+    ImportUnreadable => [
+        key("stream", Str, "The stream inside a compound file (`Comp/Data`); empty for the file itself."),
+        key("offset", Num, "Where in the stream, or the file, the fault is, in bytes."),
+        key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`."),
+    ],
+    ImportCodepageAssumed => [
+        key("count", Num, "How many values held bytes outside ASCII."),
+    ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),

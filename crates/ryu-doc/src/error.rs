@@ -511,6 +511,14 @@ pub enum Code {
     /// Import: `import check` found pins on another net than the source
     /// puts them on.
     ImportNetlistDiffers,
+    /// Import: a source file ryueda can't read: not the container its
+    /// extension says, a broken chain, a record running past its stream,
+    /// or text that doesn't decode (details `path`, `stream`, `offset`,
+    /// `reason`).
+    ImportUnreadable,
+    /// Import: text outside ASCII read as Windows-1252, the file saying no
+    /// code page (a warning).
+    ImportCodepageAssumed,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1764,6 +1772,8 @@ impl Code {
         Code::ImportRenamed,
         Code::ImportStackupGuessed,
         Code::ImportNetlistDiffers,
+        Code::ImportUnreadable,
+        Code::ImportCodepageAssumed,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -3080,6 +3090,8 @@ mod tests {
             (Code::ImportRenamed, "import_renamed"),
             (Code::ImportStackupGuessed, "import_stackup_guessed"),
             (Code::ImportNetlistDiffers, "import_netlist_differs"),
+            (Code::ImportUnreadable, "import_unreadable"),
+            (Code::ImportCodepageAssumed, "import_codepage_assumed"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

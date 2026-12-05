@@ -378,6 +378,14 @@ import_netlist_differs exit 1 "Import netlist differs"
   source arr The source's net they were on: its pins.
   now arr The project's net the first of them is on now: its pins; null when it is on none.
 
+import_unreadable exit 1 "Import unreadable"
+  stream str The stream inside a compound file (`Comp/Data`); empty for the file itself.
+  offset num Where in the stream, or the file, the fault is, in bytes.
+  reason str What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`.
+
+import_codepage_assumed exit 1 "Import codepage assumed"
+  count num How many values held bytes outside ASCII.
+
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
   got str The project ID found there.
