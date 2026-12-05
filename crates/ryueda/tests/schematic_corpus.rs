@@ -2538,6 +2538,14 @@ fn round_projects() {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&board, 1, &args);
             }
+            // The board merge round (ryueda 14.C) starts from the buck
+            // laid out: `buck-board`, ryueda 7.G's fixture replayed.
+            let laid = out.join("buck-board");
+            copy_dir(&board, &laid);
+            for args in buck_board::script() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&laid, 1, &args);
+            }
         }
         // The RP2040's round routes a board (ryueda 8.D): footprints, the
         // USB pairs and the qspi class, after the baseline.
