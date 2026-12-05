@@ -23,6 +23,8 @@ ryuformats = { path = "../crates/ryuformats" }
 ryudfm = { path = "../crates/ryudfm", features = ["testing"] }
 ryuplm = { path = "../crates/ryuplm", features = ["testing"] }
 ryueda = { path = "../crates/ryueda" }
+# The design import's job handle (kicad_project, import_write).
+ryu-session = { path = "../crates/ryu-session" }
 ryueda-parts = { path = "../crates/ryueda-parts", features = ["testing"] }
 ryusch = { path = "../crates/ryusch", features = ["testing"] }
 ryukei = { path = "../crates/ryukei" }
@@ -282,6 +284,20 @@ bench = false
 [[bin]]
 name = "kicad"
 path = "fuzz_targets/kicad.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kicad_project"
+path = "fuzz_targets/kicad_project.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_write"
+path = "fuzz_targets/import_write.rs"
 test = false
 doc = false
 bench = false
