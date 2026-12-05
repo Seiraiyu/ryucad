@@ -177,6 +177,16 @@ pub fn kind_name(kind: ProjectKind) -> &'static str {
     part_kind(kind).as_str()
 }
 
+/// What kind of part `part` is in `src` (plan 14.D): a board when
+/// `boards/<part>/` holds a board file, else the project's own kind.
+pub fn kind_of(src: &dyn Source, part: &Id) -> Result<ryupdm::product::PartKind> {
+    let at = format!("{BOARDS}/{part}/{}", crate::board::BOARD_FILE);
+    if src.read(&at)?.is_some() {
+        return Ok(ryupdm::product::PartKind::Board);
+    }
+    Ok(part_kind(manifest(src)?.project_kind))
+}
+
 /// The board a file under `boards/<id>/` belongs to (plan 14.D).
 fn board_of(path: &str) -> Option<Id> {
     let rest = path.strip_prefix(BOARDS)?.strip_prefix('/')?;
@@ -278,7 +288,10 @@ impl Product for crate::Eda {
     }
 
     fn content(src: &dyn Source, part: &Id) -> Result<String> {
-        content::hash(src, part)
+        match kind_of(src, part)? {
+            ryupdm::product::PartKind::Board => content::board_hash(src, part),
+            _ => content::hash(src, part),
+        }
     }
 
     /// A library component's `name` (its `value`), `description` and
@@ -286,6 +299,18 @@ impl Product for crate::Eda {
     /// design's `name`, where `properties/` doesn't set them (design 629).
     fn defaults(src: &dyn Source, part: &Id) -> Result<std::collections::BTreeMap<String, Value>> {
         let mut out = std::collections::BTreeMap::new();
+        // A board's name, bought from a fabricator (plan 14.D).
+        if kind_of(src, part)? == ryupdm::product::PartKind::Board {
+            let at = format!("{BOARDS}/{part}/{}", crate::board::BOARD_FILE);
+            if let Some(b) = src.read(&at)?
+                && let Ok(v) = serde_json::from_slice::<Value>(&b)
+                && let Some(n) = v["name"].as_str()
+            {
+                out.insert("name".to_owned(), Value::from(n));
+            }
+            out.insert("make_buy".to_owned(), Value::from("buy"));
+            return Ok(out);
+        }
         match manifest(src)?.project_kind {
             ProjectKind::Library => {
                 let c = content::libcomp(src, part)?;
@@ -449,6 +474,24 @@ pub(crate) mod tests {
         let err = <crate::Eda as Product>::parts(&f).unwrap_err();
         assert_eq!(err.code, Code::InvalidParam);
         assert_eq!(err.details["part"], "d");
+    }
+
+    #[test]
+    fn a_boards_content_and_defaults_are_its_own() {
+        let f = super::content::tests::breakout_with_board_source();
+        let b = id("main");
+        assert_eq!(kind_of(&f, &b).unwrap(), ryupdm::product::PartKind::Board);
+        assert_eq!(
+            kind_of(&f, &id("d")).unwrap(),
+            ryupdm::product::PartKind::Design
+        );
+        assert_eq!(
+            <crate::Eda as Product>::content(&f, &b).unwrap(),
+            super::content::board_hash(&f, &b).unwrap()
+        );
+        let d = <crate::Eda as Product>::defaults(&f, &b).unwrap();
+        assert_eq!(d["name"], "Main");
+        assert_eq!(d["make_buy"], "buy");
     }
 
     #[test]
