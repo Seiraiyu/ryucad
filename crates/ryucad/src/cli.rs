@@ -459,6 +459,39 @@ enum Command {
         #[command(flatten)]
         rev: RevArg,
     },
+    /// A board's envelope for ryueda (ryueda 9.C): a planar face's outer loop as the
+    /// outline, inner loops as cutouts or circles (ryueda drills circles up to its
+    /// preset's largest drill), and keepout sketches, in the face's frame. Lines and
+    /// arcs stay so; other edges are flattened within 1 µm. --again FILE writes a
+    /// written envelope's recipe again; --check FILE answers envelope_stale when it
+    /// isn't what this writes now.
+    Envelope {
+        /// The part.
+        #[arg(required_unless_present_any = ["again", "check"])]
+        part: Option<String>,
+        /// The planar face: <part>/<solid>/<name>.
+        #[arg(long, required_unless_present_any = ["again", "check"])]
+        face: Option<String>,
+        /// A straight edge or datum axis the board's x follows (else the face's
+        /// default frame).
+        #[arg(long)]
+        x_axis: Option<String>,
+        /// A keepout sketch, SKETCH[:top|bottom|both][@HEIGHT] (both sides when
+        /// unsaid; no height keeps out placements, @0 every part). Repeatable.
+        #[arg(long = "keepout", value_name = "SKETCH")]
+        keepout: Vec<String>,
+        #[command(flatten)]
+        rev: RevArg,
+        /// Write the envelope here.
+        #[arg(long, required_unless_present = "check", conflicts_with = "check")]
+        out: Option<PathBuf>,
+        /// Make a written envelope again from its recipe.
+        #[arg(long, conflicts_with_all = ["part", "face", "x_axis", "keepout"])]
+        again: Option<PathBuf>,
+        /// Whether a written envelope is current: envelope_stale with what differs.
+        #[arg(long, conflicts_with_all = ["part", "face", "x_axis", "keepout"])]
+        check: Option<PathBuf>,
+    },
     /// The faces of the hole, boss or pocket a face belongs to, as a delete_face
     /// --seed takes them: <part>/<solid>/<name>. It is the smallest set a cap
     /// closes, so a counterbored hole's bore is the bore alone; seed from the
@@ -6101,6 +6134,24 @@ fn request(cmd: &Command) -> Option<Request> {
             solid: solid.clone(),
             rev: rev.rev.clone(),
         },
+        Command::Envelope {
+            part,
+            face,
+            x_axis,
+            keepout,
+            rev,
+            out: _,
+            again,
+            check,
+        } => Request::Envelope {
+            part: part.clone(),
+            face: face.clone(),
+            x_axis: x_axis.clone(),
+            keepouts: keepout.clone(),
+            rev: rev.rev.clone(),
+            again: again.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            check: check.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        },
         Command::FeatureFaces { face, rev } => Request::FeatureFacesGet {
             face: face.clone(),
             rev: rev.rev.clone(),
@@ -7804,6 +7855,15 @@ fn drawing_request(d: &DrawingCmd) -> Result<Request> {
 /// The result to print, once text a command writes to its `--out` file
 /// (a BOM's CSV) is written there, atomically.
 fn written(cmd: &Command, mut result: Value) -> Result<Value> {
+    if let Command::Envelope { out: Some(out), .. } = cmd {
+        let text = result
+            .as_object_mut()
+            .and_then(|o| o.remove("document"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        ryucad::doc::project::write_atomic(out, text)?;
+        result["out"] = json!(out);
+    }
     if let Command::Bom {
         cmd: None,
         show: BomShow { out: Some(out), .. },

@@ -300,6 +300,9 @@ pub enum Request {
         /// `smd`, `through` or `unspecified` (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mount: Option<String>,
+        /// Its height above the board, a length (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ops: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +325,9 @@ pub enum Request {
         /// The whole list (`board_only`, `exclude_from_pos`, …).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flags: Option<Vec<String>>,
+        /// Its height above the board, a length, or `none` (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ops: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -754,6 +760,9 @@ pub enum Request {
         /// An outline as `board::file::Contour`, its coordinates lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outline: Option<Value>,
+        /// An envelope's file: the board's shape from MCAD (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        envelope: Option<String>,
         /// Copper layers: 2 (the default) or an even stackup of `n`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layers: Option<u32>,
@@ -764,6 +773,34 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         /// The project's revision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Apply an envelope `ryucad envelope` wrote to a board (ryueda 9.C):
+    /// its outline, cutouts, holes and keepouts, marked as MCAD's; with
+    /// `check`, whether it already is (`envelope_unapplied`).
+    #[serde(rename = "board.envelope.apply")]
+    BoardEnvelopeApply {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        /// The envelope's file.
+        file: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Take an envelope's marks off a board, keeping its shapes (ryueda 9.C).
+    #[serde(rename = "board.envelope.detach")]
+    BoardEnvelopeDetach {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1340,6 +1377,12 @@ pub enum Request {
         /// copper, tracks, vias, pads, pours, placements, holes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep: Vec<String>,
+        /// Parts taller than this length are kept out (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_height: Option<String>,
+        /// The side a height keepout judges parts on: top or bottom.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         /// `[{contour | rect, layer?, keep, id?}]`.
@@ -1367,6 +1410,12 @@ pub enum Request {
         layer: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep: Vec<String>,
+        /// A length, or `none` (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_height: Option<String>,
+        /// top, bottom, or `both`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2418,6 +2467,8 @@ impl Request {
             | Request::BoardDrawingDelete { dry_run, brief, .. }
             | Request::BoardDrawingEdit { dry_run, brief, .. }
             | Request::BoardEdit { dry_run, brief, .. }
+            | Request::BoardEnvelopeApply { dry_run, brief, .. }
+            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
             | Request::BoardGroupFlip { dry_run, brief, .. }
             | Request::BoardGroupMove { dry_run, brief, .. }
             | Request::BoardHoleAdd { dry_run, brief, .. }
@@ -2466,6 +2517,8 @@ impl Request {
             | Request::BoardDrawingDelete { dry_run, brief, .. }
             | Request::BoardDrawingEdit { dry_run, brief, .. }
             | Request::BoardEdit { dry_run, brief, .. }
+            | Request::BoardEnvelopeApply { dry_run, brief, .. }
+            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
             | Request::BoardGroupFlip { dry_run, brief, .. }
             | Request::BoardGroupMove { dry_run, brief, .. }
             | Request::BoardHoleAdd { dry_run, brief, .. }
@@ -2584,6 +2637,8 @@ impl Request {
                 | Request::BoardPourDelete { .. }
                 | Request::BoardGroupFlip { .. }
                 | Request::BoardEdit { .. }
+                | Request::BoardEnvelopeApply { .. }
+                | Request::BoardEnvelopeDetach { .. }
                 | Request::BoardDelete { .. }
                 | Request::BoardPlace { .. }
                 | Request::BoardUnplace { .. }
@@ -2711,6 +2766,7 @@ mod tests {
                 drc: true,
             },
             Request::BoardCreate {
+                envelope: None,
                 name: "Main".into(),
                 design: "board".into(),
                 rect: Some(["30 mm".into(), "20 mm".into()]),

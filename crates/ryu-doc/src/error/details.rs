@@ -676,6 +676,49 @@ details! {
         key("project", Str, "The ryucad project the model names."),
         key("part", Str, "The part it names."),
     ],
+    EnvelopeFaceNotPlanar => [
+        key("face", Str, "The face's reference."),
+        key("surface", Str, "The face's surface kind."),
+    ],
+    EnvelopeSketchNotParallel => [
+        key("sketch", Str, "The sketch."),
+        key("angle_deg", Num, "The angle between the sketch and the face, in degrees."),
+    ],
+    EnvelopeLoopOpen => [
+        key("face", Str, "The face's reference."),
+        key("loop", Num, "Which of the face's loops, from 0."),
+    ],
+    EnvelopeKeepoutOpen => [
+        key("sketch", Str, "The sketch."),
+        key("entities", Arr, "The open chain's entities."),
+    ],
+    EnvelopeStale => [
+        key("differs", Arr, "The JSON pointers that differ, at most 16."),
+    ],
+    EnvelopeUnreadable => [
+        key("reason", Str, "Why."),
+    ],
+    EnvelopeFormatTooNew => [
+        key("format", Num, "The document's format."),
+    ],
+    McadOwned => [
+        key("board", Str, "The board's ID."),
+        key("envelope", Str, "The envelope's file name."),
+        key("item", Str, "The envelope item, or `outline` or `cutouts`."),
+    ],
+    EnvelopeUnapplied => [
+        key("differs", Arr, "The envelope items that would change, at most 16."),
+    ],
+    DrcKeepoutHeight => [
+        key("keepout", Str, "The keepout's reference."),
+        key("occurrence", Str, "The part, as `<board>:<designator>`."),
+        key("height_nm", Num, "The part's footprint height."),
+        key("max_height_nm", Num, "The keepout's height."),
+    ],
+    KeepoutHeightUnknown => [
+        key("keepout", Str, "The keepout's reference."),
+        key("occurrence", Str, "The part, as `<board>:<designator>`."),
+    ],
     BoardReferenceNotFound => [
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
@@ -1605,6 +1648,17 @@ mod tests {
             Code::PcbaModelChanged,
             Code::PcbaModelScaled,
             Code::PcbaPartNotFound,
+            Code::EnvelopeFaceNotPlanar,
+            Code::EnvelopeSketchNotParallel,
+            Code::EnvelopeLoopOpen,
+            Code::EnvelopeKeepoutOpen,
+            Code::EnvelopeStale,
+            Code::EnvelopeUnreadable,
+            Code::EnvelopeFormatTooNew,
+            Code::McadOwned,
+            Code::EnvelopeUnapplied,
+            Code::DrcKeepoutHeight,
+            Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,

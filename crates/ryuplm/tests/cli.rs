@@ -1708,6 +1708,112 @@ fn json_flags_take_a_file_or_stdin() {
     }
 }
 
+/// #1311: --approvals reads @FILE and stdin too, as #1193's flags do, so
+/// rules holding a space reach ryuplm from Windows PowerShell 5.1.
+#[test]
+fn approvals_take_a_file_or_stdin() {
+    let p = Pair::project();
+    let rules = r#"{"rules": [{"count": 1, "from": ["dana"], "parts": ["*"], "priority": ["critical"]}], "self": true}"#;
+    for top in [&p.direct, &p.daemon] {
+        let mut b = vec![0xFF, 0xFE];
+        for u in rules.encode_utf16() {
+            b.extend(u.to_le_bytes());
+        }
+        fs::write(top.join("rules.json"), b).unwrap();
+    }
+    let v = p.ok(&["settings", "edit", "--approvals", "@../rules.json"]);
+    assert_eq!(v["ryupdm"]["approvals"]["self"], true, "{v}");
+    p.ok(&["settings", "edit", "--no-approvals"]);
+    let piped = |top: &Path| {
+        let mut cmd = ryuplm(&p.run);
+        cmd.current_dir(top.join("p"))
+            .args(["settings", "edit", "--approvals", "-"])
+            .write_stdin(rules.to_owned());
+        if top == p.direct {
+            cmd.env("RYUPLM_NO_DAEMON", "1");
+        }
+        parse(cmd.output().unwrap(), top)
+    };
+    let a = piped(&p.direct);
+    assert_eq!(a, piped(&p.daemon));
+    assert_eq!(
+        (
+            a.0,
+            &a.1["result"]["ryupdm"]["approvals"]["rules"][0]["from"]
+        ),
+        (0, &json!(["dana"])),
+        "{}",
+        a.1
+    );
+    let h = help(&["settings", "edit"]);
+    let at = h.find("--approvals <JSON>").unwrap();
+    let said = &h[at..at + h[at..].find("--no-approvals").unwrap()];
+    assert!(said.contains("@FILE") && said.contains("stdin"), "{said}");
+}
+
+/// #1316: the ECO help says which changes need an ECO and what makes one
+/// implemented, so an agent working from --help needn't guess.
+#[test]
+fn the_eco_help_says_what_needs_one_and_when_it_is_implemented() {
+    let eco = help(&["eco"]);
+    for words in [
+        "a BOM row",
+        "a release record",
+        "Costs",
+        "--revising",
+        "implemented once its file is on the release branch",
+    ] {
+        assert!(eco.contains(words), "eco --help lacks {words:?}: {eco}");
+    }
+    assert!(help(&["eco", "check"]).contains("--uncovered"));
+    assert!(help(&["eco", "show"]).contains("implemented"));
+    assert!(help(&["settings", "edit"]).contains("needs an ECO"));
+}
+
+/// #1327: compliance show, list and diff take the regulation positionally
+/// too, as declare and clear do (or as --regulation, not both); declare's
+/// help says a regulation is declared before it is used.
+#[test]
+fn compliance_takes_the_regulation_positionally_everywhere() {
+    let p = Pair::project();
+    p.ok(&[
+        "settings",
+        "edit",
+        "--regulation",
+        "rohs",
+        "--title",
+        "EU RoHS",
+    ]);
+    p.ok(&["item", "create", "A-1"]);
+    p.ok(&[
+        "compliance",
+        "declare",
+        "A-1",
+        "rohs",
+        "--status",
+        "compliant",
+    ]);
+    let at = ["--as-of", "2026-12-01"];
+    let a = p.ok(&[&["compliance", "show", "A-1", "rohs"][..], &at].concat());
+    let b = p.ok(&[
+        &["compliance", "show", "A-1", "--regulation", "rohs"][..],
+        &at,
+    ]
+    .concat());
+    assert_eq!(a, b);
+    assert_eq!(a["regulations"].as_array().unwrap().len(), 1, "{a}");
+    let l = p.ok(&[&["compliance", "list", "rohs"][..], &at].concat());
+    assert_eq!(l["counts"]["rohs"]["compliant"], 1, "{l}");
+    p.fails(
+        &["compliance", "show", "A-1", "rohs", "--regulation", "rohs"],
+        "usage",
+        2,
+    );
+    assert!(help(&["compliance", "diff"]).contains("[REGULATION]"));
+    let h = help(&["compliance", "declare"]);
+    assert!(h.contains("settings edit --regulation"), "{h}");
+}
+
 /// #1165: undo never takes back an official release record (committed on
 /// the release branch, tagged by sync); one deleted by hand fails
 /// `release check` and `check`.

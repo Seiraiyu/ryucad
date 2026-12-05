@@ -67,6 +67,12 @@ fn kind_of(path: &str) -> Option<(&'static str, Option<String>)> {
     if path == "ryuplm.json" || path == "ryupdm.json" {
         return Some(("settings", None));
     }
+    if let Some(id) = path
+        .strip_prefix("changes/")
+        .and_then(|n| n.strip_suffix(".json"))
+    {
+        return Some(("eco", Some(id.to_owned())));
+    }
     None
 }
 
@@ -110,10 +116,27 @@ impl ryu_app::toast::Words for Plm {
         .to_owned()
     }
     fn objects(entry: &Value) -> Vec<(String, String)> {
-        paths(entry)
+        let mut out: Vec<(String, String)> = paths(entry)
             .filter_map(kind_of)
             .filter_map(|(k, o)| Some((k.to_owned(), o?)))
-            .collect()
+            .collect();
+        // #1322: by the number the request gave, where it named one part
+        // of the group and the entry wrote one: a toast says "edited
+        // BRK-1", and its Show takes `item/BRK-1`. A renumber's old number
+        // resolves no more, so it keeps the ID.
+        let method = entry["method"].as_str().unwrap_or_default();
+        if !method.ends_with(".renumber") {
+            for (group, param) in [("item", "item"), ("eco", "eco")] {
+                let Some(named) = entry["params"][param].as_str() else {
+                    continue;
+                };
+                let mut of = out.iter_mut().filter(|(g, _)| g == group);
+                if let (Some(one), None) = (of.next(), of.next()) {
+                    one.1 = named.to_owned();
+                }
+            }
+        }
+        out
     }
     fn groups(entry: &Value) -> BTreeSet<String> {
         paths(entry)
@@ -156,5 +179,33 @@ mod tests {
         assert_eq!(Plm::verb("import.run", &e["kind"]), "imported");
         assert_eq!(Plm::verb("item.edit", &json!("undo")), "undid");
         assert!(Plm::undoable(&e));
+    }
+
+    /// #1322: a toast names the part by the number the request gave, and an
+    /// ECO's change names the ECO, so "alice edited BRK-1 in item", never
+    /// its ID; a renumber keeps the ID (its old number no longer resolves).
+    #[test]
+    fn an_entry_names_its_part_by_number() {
+        let item = json!({"method": "item.edit", "kind": "change",
+            "params": {"item": "BRK-1", "description": "d"},
+            "files": [{"path": "items/03/03v9ewnrj7z06.json"}]});
+        assert_eq!(
+            Plm::objects(&item),
+            [("item".to_owned(), "BRK-1".to_owned())]
+        );
+        let eco = json!({"method": "eco.edit", "kind": "change",
+            "params": {"eco": "CO-0003", "description": "d"},
+            "files": [{"path": "changes/2naf09wcqjeb4.json"}]});
+        assert_eq!(
+            Plm::objects(&eco),
+            [("eco".to_owned(), "CO-0003".to_owned())]
+        );
+        let renumber = json!({"method": "item.renumber", "kind": "change",
+            "params": {"item": "BRK-1", "number": "BRK-2"},
+            "files": [{"path": "items/03/03v9ewnrj7z06.json"}]});
+        assert_eq!(
+            Plm::objects(&renumber),
+            [("item".to_owned(), "03v9ewnrj7z06".to_owned())]
+        );
     }
 }

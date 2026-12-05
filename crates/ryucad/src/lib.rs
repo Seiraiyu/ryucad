@@ -90,6 +90,7 @@ pub mod drawing;
 pub mod drivers;
 pub mod endpoint;
 pub mod entity;
+pub mod envelope;
 pub mod equations;
 pub mod explode;
 pub mod export;

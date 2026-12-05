@@ -1559,6 +1559,28 @@ pub enum Request {
     /// `<part>/<solid>/<name>`, in the part as it shows at `rev`. The
     /// smallest set a cap closes: a counterbored hole's bore is the bore
     /// alone, and its counterbore's wall takes it all.
+    /// A board's envelope for ryueda (ryueda 9.C): the planar `face` of
+    /// `part` as an outline, cutouts and circles, and `keepouts` sketches
+    /// (`SKETCH[:top|bottom|both][@HEIGHT]`), in the board frame; or with
+    /// `again` the envelope a written one's recipe makes now, or with
+    /// `check` whether it is current (`envelope_stale`).
+    #[serde(rename = "envelope")]
+    Envelope {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x_axis: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keepouts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+    },
     #[serde(rename = "feature_faces.get")]
     FeatureFacesGet {
         face: String,

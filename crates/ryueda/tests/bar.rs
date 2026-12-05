@@ -2614,3 +2614,59 @@ fn the_bucks_board_merge_status() {
     ryueda(&["daemon", "stop"]);
     assert!(best <= bar(Duration::from_secs(2)), "{best:?}");
 }
+
+/// The buck's envelope applied (ryueda 9.C, design 1037): the plate's
+/// envelope (`tests/data/envelope/plate.envelope.json`, written by
+/// ryucad) and a variant with one circle moved, applied alternately
+/// through a warm daemon with their DRC deltas, five rounds each; the
+/// worst recorded over 50 ms with `RYUEDA_BARS=1` (loose otherwise).
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_bucks_envelope_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    let plate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/plate.envelope.json");
+    let mut moved = ryu_mcad::envelope::read(&std::fs::read(&plate).unwrap()).unwrap();
+    moved.circles[0].at[0] += 500_000;
+    let other = dir.path().join("moved.envelope.json");
+    std::fs::write(&other, ryu_mcad::envelope::to_text(&moved)).unwrap();
+    let (a, b) = (
+        plate.to_string_lossy().into_owned(),
+        other.to_string_lossy().into_owned(),
+    );
+    ryueda(&["board", "envelope", "apply", id, &a]);
+    let mut each = Vec::new();
+    for i in 0..10 {
+        let file = if i % 2 == 0 { &b } else { &a };
+        let t = Instant::now();
+        let v = ryueda(&["board", "envelope", "apply", id, file]);
+        each.push(t.elapsed());
+        assert!(v.get("drc").is_some(), "{v}");
+    }
+    println!(
+        "the buck's envelope applied through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_millis(50), "ryueda 9.C");
+}

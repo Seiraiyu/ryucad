@@ -158,7 +158,8 @@ pub fn document(
             libraries,
             ryueda: version.to_owned(),
         },
-        frame: None,
+        // Where an envelope put the board in its MCAD part (ryueda 9.C).
+        frame: file.mcad.as_ref().map(|m| m.frame.clone()),
         board: mcad::Bare {
             outline,
             cutouts,

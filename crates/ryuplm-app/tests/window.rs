@@ -709,6 +709,56 @@ fn standing_with(
         .expect("the seed has one")
 }
 
+/// #1320: a representation's Open comes first in its row, and the row
+/// doesn't carry the project's 32-character hash, so at the default size
+/// Open isn't pushed off the Item tile.
+#[test]
+fn a_representation_s_open_leads_its_row() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = catalogue("rep-open", 20);
+    let item = &cli(&root, &["item", "list", "--limit", "1"])["items"][0];
+    let (id, number) = (
+        item["id"].as_str().unwrap().to_owned(),
+        item["number"].as_str().unwrap().to_owned(),
+    );
+    let project = "0123456789abcdef0123456789abcdef";
+    cli(
+        &root,
+        &["item", "link", &number, "ryucad", project, "bracket"],
+    );
+    let mut h = window(&root);
+    loaded(&mut h, 20);
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .open_item(Some(id.clone()));
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.card.value.as_ref())
+            .is_some_and(|c| c.id == id && !c.links.is_empty())
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    let open = h.get_by_label("Open").rect();
+    let row = h.get_by_label("ryucad bracket").rect();
+    assert!(
+        open.right() <= row.left(),
+        "Open {open:?} before the row's text {row:?}"
+    );
+    assert!(
+        h.query_by_label_contains(project).is_none(),
+        "the hash isn't drawn in the row"
+    );
+    assert!(
+        h.query_by_label("not found").is_some(),
+        "the project's folder, or that it wasn't found"
+    );
+}
+
 #[test]
 fn the_item_tile_s_show_selects_an_unknown_child_and_open_waits_for_the_card() {
     use egui_kittest::kittest::NodeT;
@@ -745,7 +795,12 @@ fn the_item_tile_s_show_selects_an_unknown_child_and_open_waits_for_the_card() {
             .is_some_and(|s| !s.regs.is_empty())
     });
     h.step();
-    let show = format!("Show {child}");
+    // #1322: the path names the child by its number.
+    let number = cli(&root, &["item", "show", &child])["item"]["number"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let show = format!("Show {number}");
     h.get_by_label(&show).scroll_to_me();
     for _ in 0..4 {
         h.step();

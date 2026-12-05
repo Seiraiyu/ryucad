@@ -738,6 +738,8 @@ mod tests {
         use crate::board::testing::{MM, board, rect};
         let mut s = board(10 * MM, 5 * MM);
         s.keepouts.push(crate::board::shapes::KeepoutInfo {
+            max_height_nm: None,
+            side: None,
             reference: "b:keepout/k1".into(),
             part: None,
             layers: vec![0],

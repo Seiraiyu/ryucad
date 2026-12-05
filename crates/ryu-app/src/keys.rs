@@ -95,6 +95,40 @@ impl Chord {
         out
     }
 
+    /// The chord as its platform writes one, for menus (#1325): ⇧⌘Z on
+    /// macOS (Control, Option, Shift, Command, then the key), Ctrl+Shift+Z
+    /// elsewhere, where Mod is Ctrl. `text` is what ui.keys stores.
+    pub fn label(&self, mac: bool) -> String {
+        if mac {
+            let mut out = String::new();
+            for (on, sym) in [
+                (self.ctrl, "⌃"),
+                (self.alt, "⌥"),
+                (self.shift, "⇧"),
+                (self.command, "⌘"),
+            ] {
+                if on {
+                    out.push_str(sym);
+                }
+            }
+            out.push_str(self.key.name());
+            out
+        } else {
+            let mut out = String::new();
+            for (on, name) in [
+                (self.command || self.ctrl, "Ctrl+"),
+                (self.alt, "Alt+"),
+                (self.shift, "Shift+"),
+            ] {
+                if on {
+                    out.push_str(name);
+                }
+            }
+            out.push_str(self.key.name());
+            out
+        }
+    }
+
     /// Whether it has a modifier other than Shift: only such chords fire
     /// while a text field has the keyboard.
     pub fn modified(&self) -> bool {
@@ -182,10 +216,29 @@ pub fn captured(events: &[egui::Event]) -> Option<(Key, Modifiers)> {
     })
 }
 
+/// A to Z: keys whose Shift makes another chord (#1321).
+fn is_letter(k: Key) -> bool {
+    let n = k.name();
+    n.len() == 1 && n.as_bytes()[0].is_ascii_uppercase()
+}
+
 /// Takes a press of `s` out of this frame's input: by the key it types,
 /// or by where it sits on the keyboard (Shift+1 types `!` on most
 /// layouts, which no shortcut on 1 would otherwise see).
 pub fn consume(i: &mut egui::InputState, s: &egui::KeyboardShortcut) -> bool {
+    // #1321: egui matches shortcuts logically, an extra Shift allowed, for
+    // keys a layout types with Shift (`+`). A letter's Shift is a chord of
+    // its own: Mod+Z must not take Mod+Shift+Z's press, or Undo, listed
+    // first, takes every Redo.
+    if !s.modifiers.shift && is_letter(s.logical_key) {
+        let shifted = i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                if *key == s.logical_key && modifiers.shift)
+        });
+        if shifted {
+            return false;
+        }
+    }
     if i.consume_shortcut(s) {
         return true;
     }
@@ -451,6 +504,66 @@ mod tests {
             let k = Key::from_name(&name).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(k.name(), name);
         }
+    }
+
+    /// What `consume` takes for each shortcut, in order, from one frame
+    /// holding a press of `key` with `m`.
+    fn taken(key: Key, m: Modifiers, shortcuts: &[KeyboardShortcut]) -> Vec<bool> {
+        let ctx = egui::Context::default();
+        let mut got = Vec::new();
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: m,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_pass(input, |ctx| {
+            ctx.input_mut(|i| {
+                got = shortcuts.iter().map(|s| consume(i, s)).collect();
+            });
+        });
+        out.textures_delta.clear();
+        got
+    }
+
+    /// #1321: Shift makes a letter's chord another chord. Undo (Mod+Z)
+    /// comes before Redo (Mod+Shift+Z) in every app's command list, and
+    /// must not take Redo's press.
+    #[test]
+    fn a_letter_with_shift_is_not_the_letter_without() {
+        let undo = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+        let redo = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+        let both = [undo, redo];
+        assert_eq!(
+            taken(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT, &both),
+            [false, true]
+        );
+        assert_eq!(taken(Key::Z, Modifiers::COMMAND, &both), [true, false]);
+        // A key a layout types with Shift still matches without it.
+        let plus = KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus);
+        assert_eq!(
+            taken(Key::Plus, Modifiers::COMMAND | Modifiers::SHIFT, &[plus]),
+            [true]
+        );
+    }
+
+    /// #1325: a menu shows a chord as its platform writes one: ⇧⌘Z on
+    /// macOS (Control, Option, Shift, Command, then the key), Ctrl+Shift+Z
+    /// elsewhere. `text` stays the portable form that ui.keys stores.
+    #[test]
+    fn a_chord_is_labelled_as_its_platform_writes_it() {
+        let label = |s: &str, mac: bool| Chord::parse(s).unwrap().label(mac);
+        assert_eq!(label("Mod+Shift+Z", true), "⇧⌘Z");
+        assert_eq!(label("Mod+Alt+C", true), "⌥⌘C");
+        assert_eq!(label("Ctrl+K", true), "⌃K");
+        assert_eq!(label("F6", true), "F6");
+        assert_eq!(label("Mod+Shift+Z", false), "Ctrl+Shift+Z");
+        assert_eq!(label("Mod+F", false), "Ctrl+F");
+        assert_eq!(Chord::parse("Mod+Shift+Z").unwrap().text(), "Mod+Shift+Z");
     }
 
     #[test]

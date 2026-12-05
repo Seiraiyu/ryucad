@@ -1,0 +1,182 @@
+{
+  "circles": [
+    {
+      "at": [
+        3500000,
+        22500000
+      ],
+      "diameter_nm": 3200000,
+      "id": "circle/25d946c29ff80407ed4c032c5a63ac9f"
+    },
+    {
+      "at": [
+        3500000,
+        3500000
+      ],
+      "diameter_nm": 3200000,
+      "id": "circle/30d8b5dc6907a6aed664cb6d646f9e12"
+    },
+    {
+      "at": [
+        28500000,
+        22500000
+      ],
+      "diameter_nm": 3200000,
+      "id": "circle/322e33a5a24eaddb7243cca23af17f2b"
+    },
+    {
+      "at": [
+        28500000,
+        3500000
+      ],
+      "diameter_nm": 3200000,
+      "id": "circle/d7e3973145bb3632977714db8ee4156d"
+    }
+  ],
+  "format": 1,
+  "frame": {
+    "origin_nm": [
+      0,
+      0,
+      1600000
+    ],
+    "rotation_q30": [
+      1073741824,
+      0,
+      0,
+      0
+    ]
+  },
+  "keepouts": [
+    {
+      "contour": {
+        "edges": [
+          {
+            "to": [
+              19000000,
+              11000000
+            ],
+            "type": "line"
+          },
+          {
+            "to": [
+              19000000,
+              15000000
+            ],
+            "type": "line"
+          },
+          {
+            "to": [
+              13000000,
+              15000000
+            ],
+            "type": "line"
+          },
+          {
+            "to": [
+              13000000,
+              11000000
+            ],
+            "type": "line"
+          }
+        ],
+        "start": [
+          13000000,
+          11000000
+        ]
+      },
+      "id": "keepout/lid/742457c861aa2202f44af0de7435faf9",
+      "max_height_nm": 2000000,
+      "side": "top"
+    }
+  ],
+  "kind": "ryu.envelope",
+  "outline": {
+    "contour": {
+      "edges": [
+        {
+          "to": [
+            32000000,
+            0
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            32000000,
+            24000000
+          ],
+          "type": "line"
+        },
+        {
+          "mid": [
+            31414214,
+            25414214
+          ],
+          "to": [
+            30000000,
+            26000000
+          ],
+          "type": "arc"
+        },
+        {
+          "to": [
+            0,
+            26000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            0,
+            16000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            3000000,
+            16000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            3000000,
+            10000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            0,
+            10000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            0,
+            0
+          ],
+          "type": "line"
+        }
+      ],
+      "start": [
+        0,
+        0
+      ]
+    },
+    "id": "loop/1c1bd2b9cecad5bd8494c7f8c162f71c"
+  },
+  "source": {
+    "face": "plate/b/f88c17e15f2c2872cf2922e7c23130a4",
+    "keepouts": [
+      "lid:top@2mm"
+    ],
+    "part": "plate",
+    "project": "00000000000000000000000000000000",
+    "rev": "working",
+    "ryucad": "0.0.0"
+  }
+}

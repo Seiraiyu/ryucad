@@ -482,3 +482,43 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - Codes: `mcad_stale`, `model_project_missing`, and ryucad's `pcba_*`.
 - **Goldens.** `board.buck.mcad` hashes the buck's document with models on a copy of its footprints (`tests/support/buck_models.rs`), with its versions, revisions and project ID taken out. No `board.buck.*` line moved. The same section writes ryucad's fixture `crates/ryucad/tests/data/pcba/buck.pcba.json` under `UPDATE_GOLDEN=1` and holds it otherwise: ryucad's tests can't run ryueda's CLI, which lives in its binary.
 - **Bar.** `the_scale_boards_pcba` (ignored, a quiet machine): `board mcad` of the 5,000-part board through a warm daemon, the worst of five recorded over 250 ms. Run it with `RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_scale_boards_pcba --nocapture`. The scale board has no models and no through-holes (its vias go in only with `--vias`), so the bar times the document over its 5,000 parts. It was recorded on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, load 1.4) at a worst of 61.4 ms and a median of 52.0 ms (rounds 61.43, 51.93, 51.96, 52.39 and 40.53 ms). Loose on cox-worker-4 at a load of about 7 it took 251 to 287 ms.
+
+## Envelopes and height keepouts (decided in ryueda 9.C)
+
+The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; these are its phases 6 and 7, plan 9.C (doc 1188).
+
+- **The envelope** (`ryu_mcad::envelope`, `ryu.envelope` format 1) is what `ryucad envelope` writes (see `ryucad-formats.md`). It holds:
+  - the outline, cutouts, circles (`at`, `diameter_nm`) and keepouts (`side` top, bottom or both, an optional `max_height_nm`), each with a stable `id`, in nanometres in the board frame;
+  - the `frame` (the board frame's pose in the MCAD part);
+  - `source`, its recipe.
+  Reading one maps faults to `envelope_unreadable` (with `pointer`) and `envelope_format_too_new` (question 1654).
+- **`board envelope apply B FILE [--check] [--expect REV]`** (`board.envelope.apply`) is one logged, undoable write:
+  - **The board:** `board.json` takes the outline and cutouts, and `mcad: {envelope, blake3, frame, cutouts}`. `cutouts` names each cutout's item in order, since a cutout has no file to mark.
+  - **Circles:** a circle up to the preset's `drill_max_nm` becomes an NPTH `holes/<id>.json`; a larger one is routed as a cutout of two half arcs.
+  - **Keepouts:** each becomes `keepouts/<id>.json`, on `top`, `bottom` or both. With no height it keeps `placements` out; with one it keeps nothing else.
+  - **Marks:** every hole and keepout written carries `mcad: {item}`. The answer is the write's DRC delta and `written: {added, changed, removed}` by item.
+- **Applying again** matches the board's marked holes and keepouts by item. Matched ones are rewritten only when they differ, new ones are added and vanished ones are deleted; nothing unmarked is read. The same file writes nothing.
+- **`--check`** is `envelope_unapplied`, with `differs` naming the items, while applying would change anything.
+- **`board create --envelope FILE`** makes the board, its holes and keepouts as one change.
+- **Owned by MCAD.** While `board.json` has `mcad`:
+  - `board edit --outline` and `--cutouts` are `mcad_owned` (`board`, `envelope`, `item`);
+  - so is deleting a marked hole or keepout, or editing a marked keepout.
+  - `board envelope detach B` takes every mark off and keeps the shapes.
+- **Formats.** All are written only when needed:
+  - `board.json` 3 with `mcad` (`BOARD_NEWEST`);
+  - holes 2 with `mcad`, keepouts 2 with `mcad`, `max_height_nm` or `side` (`NEWEST_ITEM`);
+  - footprints 2 with `height_nm` (question 1656).
+  Each mark merges as one value.
+- **The PCBA's frame.** `board mcad` writes the board's `mcad.frame` as the document's `frame`, so ryucad places the imported PCBA where the blank was.
+- **Height keepouts and footprint heights.**
+  - **Keepouts:** `board keepout add|edit --max-height LEN [--side top|bottom]`. A height keepout needs no `--keep`.
+  - **Footprints:** `footprint create|edit --height LEN` (`none` takes it off) sets a footprint's tallest point above the board.
+  - **DRC's 22nd rule** (`keepout::check_heights`) judges the whole board, since a height lives on the footprint. For each part on the keepout's side whose courtyard meets it:
+    - taller than the keepout, or the keepout's height is 0: `drc_keepout_height`, an error (waivable);
+    - no height on its footprint: `keepout_height_unknown`, a warning.
+  ryucad's interference in the enclosure is the exact check.
+- **The plate fixture.** `tests/data/envelope/plate.envelope.json` is written by ryucad's `envelope` golden section, never by hand (its README). It is 9.B's buck fixture in the other direction.
+  - `the_plate_envelope_fits_the_buck` (tests/cli.rs) applies it to the buck, direct and through the daemon: four NPTH holes, the notch and rounded corner, the lid's keepout, the DRC delta, and the PCBA's frame.
+  - The golden `board.buck.envelope` (the board shown with pads, and its DRC) was the one line UPDATE_GOLDEN added.
+- **Fuzzing.** The `envelope` target applies envelopes from bytes, or the bytes as the file, as dry runs through the server in process. It must give `Ok` or a typed refusal with declared details. Its seeded twin is `tests/envelope_props.rs`, which also checks the plate applies as written. The ASan run goes through `fuzz.yml`.
+- **Bar.** `the_bucks_envelope_apply` (ignored, a quiet machine) applies the plate and a variant to the buck alternately through a warm daemon, recorded over 50 ms: `RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_bucks_envelope_apply --nocapture`. Recorded on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, 30 GiB, load 0.80 at start and end) at f8d99862: worst 33.24 ms, median 6.25 ms (rounds 33.24, 6.77, 6.58, 6.16, 6.25, 5.37, 5.61, 6.77, 6.16, 6.10 ms). Loose on cox-worker-4 (load about 10): median 31 ms, worst 149 ms (the first round).

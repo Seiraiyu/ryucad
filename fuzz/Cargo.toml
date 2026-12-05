@@ -14,6 +14,8 @@ libfuzzer-sys = "0.4"
 num-bigint = "0.4"
 ryu-board = { path = "../crates/ryu-board", features = ["testing"] }
 ryu-mcad = { path = "../crates/ryu-mcad", features = ["testing"] }
+# The `envelope` target answers requests in process.
+ryu-session = { path = "../crates/ryu-session" }
 ryu-ipc2581 = { path = "../crates/ryu-ipc2581", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
 ryu-route = { path = "../crates/ryu-route" }
@@ -392,5 +394,11 @@ doc = false
 [[bin]]
 name = "pcba"
 path = "fuzz_targets/pcba.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
 test = false
 doc = false

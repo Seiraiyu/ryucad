@@ -1189,6 +1189,7 @@ fn dispatch(
             name,
             id,
             mount,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_create(
@@ -1196,6 +1197,7 @@ fn dispatch(
             &name,
             id.as_deref(),
             mount.as_deref(),
+            height.as_deref(),
             &ops,
             expected_revision.as_deref(),
         ),
@@ -1206,6 +1208,7 @@ fn dispatch(
             tags,
             mount,
             flags,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_edit(
@@ -1217,6 +1220,7 @@ fn dispatch(
                 tags,
                 mount,
                 flags,
+                height,
             },
             &ops,
             expected_revision.as_deref(),
@@ -1554,6 +1558,7 @@ fn dispatch(
             design,
             rect,
             outline,
+            envelope,
             layers,
             preset,
             id,
@@ -1564,11 +1569,30 @@ fn dispatch(
             &design,
             rect.as_ref(),
             outline.as_ref(),
+            envelope.as_deref(),
             layers,
             preset.as_deref(),
             id.as_deref(),
             expected_revision.as_deref(),
         ),
+        Request::BoardEnvelopeApply {
+            board,
+            file,
+            check,
+            expected_revision,
+            ..
+        } => crate::board::envelope::apply(
+            session,
+            &board,
+            &file,
+            check,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardEnvelopeDetach {
+            board,
+            expected_revision,
+            ..
+        } => crate::board::envelope::detach(session, &board, expected_revision.as_deref()),
         Request::BoardEdit {
             dry_run: _,
             brief: _,
@@ -1907,12 +1931,14 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             id,
             ops,
             expected_revision,
         } => {
-            let one =
-                json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep, "id": id});
+            let one = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                             "max_height": max_height, "side": side, "id": id});
             crate::board::keepcmd::add(
                 session,
                 &board,
@@ -1929,9 +1955,12 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             expected_revision,
         } => {
-            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep});
+            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                           "max_height": max_height, "side": side});
             crate::board::keepcmd::edit(session, &board, &keepout, &a, expected_revision.as_deref())
         }
         Request::BoardKeepoutDelete {
