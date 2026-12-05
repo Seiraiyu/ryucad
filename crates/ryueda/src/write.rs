@@ -14,6 +14,8 @@ use crate::project::{Project, resolve};
 use crate::session::{Session, path_of};
 use crate::source::write_atomic;
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// The files a write changes: each path's new text, or `None` to delete
@@ -177,14 +179,7 @@ pub fn commit_with(
     for (path, bytes) in &blobs {
         write_atomic(&path_of(&root, path), bytes)?;
     }
-    for (path, text) in writes.0 {
-        let at = path_of(&root, &path);
-        match text {
-            Some(t) => write_atomic(&at, t)?,
-            None if at.exists() => crate::activity::remove_file(&root, &at)?,
-            None => {}
-        }
-    }
+    put_files(&root, writes.0)?;
     drop(writing);
     session.phase("write.files", t.elapsed());
     let t = std::time::Instant::now();
@@ -195,6 +190,28 @@ pub fn commit_with(
     };
     session.phase("write.adopt", t.elapsed());
     adopted
+}
+
+/// Puts `writes` on disk: each path's last write (`None` deletes). Many
+/// at once are written in parallel (a design import's thousands: 6.5 s of
+/// osm-l-bmc-som's 12,000 files one after another, ryueda 11.B); the first
+/// error by path is the one given.
+fn put_files(root: &Path, writes: Vec<(String, Option<String>)>) -> Result<()> {
+    let last: BTreeMap<String, Option<String>> = writes.into_iter().collect();
+    let put = |(path, text): (&String, &Option<String>)| -> Result<()> {
+        let at = path_of(root, path);
+        match text {
+            Some(t) => write_atomic(&at, t),
+            None if at.exists() => crate::activity::remove_file(root, &at),
+            None => Ok(()),
+        }
+    };
+    if last.len() < 256 {
+        return last.iter().try_for_each(put);
+    }
+    use rayon::prelude::*;
+    let done: Vec<Result<()>> = last.par_iter().map(put).collect();
+    done.into_iter().collect()
 }
 
 /// Makes the session's dry run real (ryueda 8.A): the writes it judged
