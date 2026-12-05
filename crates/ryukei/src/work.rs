@@ -150,11 +150,14 @@ pub(crate) enum Scope {
     /// One deleted set's whole re-trim ladder (design 919, plan 23.B):
     /// every rung and build of it, their own caps nested inside.
     Gap,
+    /// One face pair a re-trim's table meets (design 1170, plan 25.D):
+    /// `face_face`, its traces and searches, and a held pair's seams.
+    Meet,
 }
 
 impl Scope {
     #[cfg_attr(not(feature = "work-stats"), allow(dead_code))]
-    pub(crate) const ALL: [Scope; 7] = [
+    pub(crate) const ALL: [Scope; 8] = [
         Scope::Trace,
         Scope::Search,
         Scope::Fit,
@@ -162,6 +165,7 @@ impl Scope {
         Scope::Union,
         Scope::Rung,
         Scope::Gap,
+        Scope::Meet,
     ];
 
     pub(crate) fn limit(self) -> u64 {
@@ -173,6 +177,7 @@ impl Scope {
             Scope::Union => UNION,
             Scope::Rung => RUNG,
             Scope::Gap => GAP,
+            Scope::Meet => MEET,
         }
     }
 
@@ -186,6 +191,7 @@ impl Scope {
             Scope::Union => "union",
             Scope::Rung => "rung",
             Scope::Gap => "gap",
+            Scope::Meet => "meet",
         }
     }
 }
@@ -235,6 +241,17 @@ const RUNG: u64 = 1 << 24;
 /// the owner chose the rule's figure (2026-11-18) over a margin under
 /// four. A work bound, not a tolerance.
 const GAP: u64 = 1 << 26;
+/// One face pair of a re-trim's table (design 1170, plan 25.D): 16 times
+/// the largest pair met in a build that builds, rounded up to a power of
+/// two (census XV on cox-worker-2, 2026-12-04, main `c842d1dab`: largest
+/// 264,071 units, a plane/extrusion pair in ryukei's `retrim` suite; the
+/// largest certified pair of any build of a ladder that builds is
+/// 304,032; the committed corpus's 14,617, the pinned corpus's 70,537,
+/// ryucad's `direct_edits`' 14,617). Past it the pair answers
+/// `Uncertain`, as at any cap: linkrods' held NURBS/plane pair spent
+/// 11,861,125 and the bent rod's rim's first build 9,606,922 (its
+/// narrowed build builds). A work bound, not a tolerance.
+const MEET: u64 = 1 << 23;
 
 static FREE: Work<'static> = Work::unlimited();
 
@@ -683,6 +700,17 @@ pub mod stats {
 
 #[cfg(test)]
 mod tests {
+    /// A face pair of a re-trim's table is capped by its own scope (plan
+    /// 25.D): 16 times the largest pair of a build that builds, inside a
+    /// rung's cap.
+    #[test]
+    fn a_meets_cap_is_its_scopes() {
+        assert_eq!(Scope::Meet.limit(), 1 << 23);
+        assert_eq!(Scope::Meet.name(), "meet");
+        assert!(Scope::ALL.contains(&Scope::Meet));
+        assert!(Scope::Meet.limit() < Scope::Rung.limit());
+    }
+
     use super::*;
 
     fn pool(threads: usize) -> rayon::ThreadPool {
