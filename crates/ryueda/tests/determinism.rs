@@ -2625,8 +2625,17 @@ fn altium_library(threads: usize) -> (Value, Value) {
     );
     a.as_object_mut().unwrap().remove("revision");
     let mut froms = vec![src.to_string_lossy().into_owned()];
+    // Windows' canonical form is verbatim (`\\?\C:\Users\runneradmin\…`)
+    // and the import may print it without the prefix, while `tempfile`
+    // gives the 8.3 form (`C:\Users\RUNNER~1\…`): every spelling goes.
     if let Ok(c) = src.canonicalize() {
-        froms.push(c.to_string_lossy().into_owned());
+        let c = c.to_string_lossy().into_owned();
+        if let Some(plain) = c.strip_prefix(r"\\?\UNC\") {
+            froms.push(format!(r"\\{plain}"));
+        } else if let Some(plain) = c.strip_prefix(r"\\?\") {
+            froms.push(plain.to_owned());
+        }
+        froms.push(c);
     }
     // The longest first, so a canonical form holding the other goes whole.
     froms.sort_by_key(|f| std::cmp::Reverse(f.len()));
