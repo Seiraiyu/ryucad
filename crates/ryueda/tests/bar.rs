@@ -825,6 +825,86 @@ fn the_kicad_generators_project_imports_whole() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1145's bars (ryueda 11.B): a generated KiCad project of 3,000
+/// parts (one 300-part sheet placed ten times, with its board) imported
+/// from nothing through a warm daemon within 10 s, and updated after one
+/// value changed within 2 s: the worst of three with RYUEDA_BARS=1, else
+/// the median, ten times looser. The import writes the source's places as
+/// seeds and lays nothing out (the owner's choice, 2026-12-05): the sheet's
+/// first layout, when it is first shown, is printed beside them, not
+/// asserted.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_kicad_project_imports_and_updates_within_its_bars() {
+    let mut imports = Vec::new();
+    let mut updates = Vec::new();
+    let mut first_view = Vec::new();
+    for round in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let pro = kicad_gen::write(&src, 10, 300);
+        let board = dir.path().join("p");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = dir.path().join("run");
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["init"]);
+        ryueda(&["info"]);
+        let t = Instant::now();
+        let a = ryueda(&["import", "design", pro.to_str().unwrap()]);
+        imports.push(t.elapsed());
+        let placed = a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x.as_str().unwrap().contains("/placements/"))
+            .count();
+        assert_eq!(placed, 3_000, "every occurrence placed");
+        let cell = src.join("cell.kicad_sch");
+        let text = std::fs::read_to_string(&cell).unwrap();
+        std::fs::write(
+            &cell,
+            text.replacen(kicad_gen::FIRST_VALUE, "(property \"Value\" \"22k\"", 1),
+        )
+        .unwrap();
+        let t = Instant::now();
+        let u = ryueda(&["import", "update", "gen"]);
+        updates.push(t.elapsed());
+        assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+        if round == 0 {
+            // The cell's first layout over its seed: its sheet first shown.
+            let d = ryueda(&["design", "list"]);
+            let root = d["designs"][0]["root"].as_str().unwrap().to_owned();
+            let blocks = ryueda(&["block", "list"]);
+            let cell_block = blocks["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["id"].as_str().unwrap().to_owned())
+                .find(|b| *b != root)
+                .unwrap();
+            let t = Instant::now();
+            ryueda(&["layout", "--block", &cell_block]);
+            first_view.push(t.elapsed());
+        }
+        ryueda(&["daemon", "stop"]);
+    }
+    println!("a 3,000-part KiCad project imported through a warm daemon: {imports:?}");
+    println!("updated after one value changed: {updates:?}");
+    println!("its 300-part sheet first laid out (recorded, not a bar): {first_view:?}");
+    let strict = strict();
+    assert!(
+        judged(&imports, strict) < bar(Duration::from_secs(10)),
+        "{imports:?}"
+    );
+    assert!(
+        judged(&updates, strict) < bar(Duration::from_secs(2)),
+        "{updates:?}"
+    );
+}
+
 /// Design 688's bar: a compare scene of the RP2040's largest sheet
 /// against HEAD through a warm daemon, under 100 ms with the revision's
 /// lay-out kept (another sheet of the block asked first: the working
