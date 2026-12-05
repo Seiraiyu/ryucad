@@ -222,6 +222,8 @@ pub struct Row {
     pub refs: Vec<String>,
     /// The block it concerns, or its references' one block.
     pub block: Option<String>,
+    /// The board it concerns (plan 14.C): its Show is on the board tile.
+    pub board: Option<String>,
     /// A layout area's sheets.
     pub sheets: Vec<String>,
     /// `(side, shortened, in full)` for base, ours and theirs.
@@ -238,7 +240,7 @@ pub struct Row {
 impl Row {
     /// Whether Show has something to show.
     pub fn showable(&self) -> bool {
-        !self.refs.is_empty() || self.block.is_some()
+        !self.refs.is_empty() || self.block.is_some() || self.board.is_some()
     }
 }
 
@@ -267,6 +269,10 @@ fn block_of(c: &Value) -> Option<String> {
     if let Some(b) = c["concerns"]["block"].as_str() {
         return Some(b.to_owned());
     }
+    // A board's references (`<board>:…`) are no block's.
+    if c["concerns"]["board"].is_string() {
+        return None;
+    }
     let refs = owned(&c["concerns"]["refs"]);
     let first = refs.first()?.split('/').next()?.to_owned();
     refs.iter()
@@ -278,6 +284,8 @@ fn label(repair: &str) -> String {
     match repair {
         "relayout" => "Relay out".to_owned(),
         "merge" => "Merge layouts".to_owned(),
+        "keep_ours" => "Keep ours".to_owned(),
+        "keep_theirs" => "Keep theirs".to_owned(),
         other => {
             let mut c = other.chars();
             c.next()
@@ -321,12 +329,32 @@ fn plan(c: &Value, r: &Value) -> Vec<String> {
                 out.push(format!("brings back {f}"));
             }
         }
+        // Board repairs (plan 14.C): each file written, as the status planned.
+        "keep_ours" | "keep_theirs" | "unplace" => {
+            for w in r["writes"].as_array().into_iter().flatten() {
+                let verb = if w["change"] == "restored" {
+                    "restores"
+                } else {
+                    "removes"
+                };
+                out.push(format!("{verb} {}", text(&w["path"])));
+            }
+        }
+        "remove" => {
+            for f in owned(&r["files"]) {
+                out.push(format!("removes {f}"));
+            }
+        }
         "relayout" if c["kind"] == "layout_conflict" => {
             if let Some((b, n)) = c["id"].as_str().and_then(|i| i.split_once("#area:")) {
                 out.push(format!("relays out area {n} of {b}"));
             }
         }
         _ => {}
+    }
+    // What the board would still find after it (plan 14.C).
+    for l in r["leaves"].as_array().into_iter().flatten() {
+        out.push(format!("still finds: {}", text(&l["message"])));
     }
     out
 }
@@ -383,6 +411,10 @@ fn row(c: &Value) -> Row {
             "Unlock all but one of them (`ryueda component edit <component> --unlock`); the status is read again."
                 .to_owned(),
         ),
+        "board_unchecked" => Some(
+            "The merged board can't be checked: fix what its error names (Show opens the board); the status is read again."
+                .to_owned(),
+        ),
         "pdm_broke" if actions.is_empty() => Some(
             "Set the property with `ryueda props set`; the status is read again.".to_owned(),
         ),
@@ -399,6 +431,7 @@ fn row(c: &Value) -> Row {
         kind,
         files,
         block,
+        board: c["concerns"]["board"].as_str().map(str::to_owned),
         values,
         actions,
         typed,
@@ -514,30 +547,40 @@ pub fn groups(rows: Vec<Row>) -> (Vec<Row>, Vec<Group>) {
     (singles, groups)
 }
 
+/// An object's string members, by key.
+fn strings_of(v: &Value) -> std::collections::BTreeMap<String, String> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+        .collect()
+}
+
 /// The revisions `--expect` names, as `project.info` last gave them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Revisions {
     pub project: Option<String>,
     pub blocks: std::collections::BTreeMap<String, String>,
+    /// Each board's (plan 14.C).
+    pub boards: std::collections::BTreeMap<String, String>,
 }
 
 impl Revisions {
     pub fn read(info: &Value) -> Revisions {
         Revisions {
             project: info["revision"].as_str().map(str::to_owned),
-            blocks: info["blocks"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                .collect(),
+            blocks: strings_of(&info["blocks"]),
+            boards: strings_of(&info["boards"]),
         }
     }
 
-    /// A scope's revision: `project`, or a block's.
+    /// A scope's revision: `project`, a board's (`board:<b>`), or a
+    /// block's.
     pub fn of(&self, scope: &str) -> Option<&str> {
         if scope == "project" {
             self.project.as_deref()
+        } else if let Some(b) = scope.strip_prefix("board:") {
+            self.boards.get(b).map(String::as_str)
         } else {
             self.blocks.get(scope).map(String::as_str)
         }
@@ -618,6 +661,44 @@ pub(crate) mod tests {
     use super::*;
     use ryu_doc::error::Code;
     use serde_json::json;
+
+    #[test]
+    fn a_board_clash_row_names_its_board_and_plans_its_writes() {
+        let c = json!({
+            "id": "board:main/71fe55cf69247988", "kind": "board_clash", "cause": "both",
+            "message": "board main: too close", "files": ["boards/main/tracks/tscl.json"],
+            "concerns": {"board": "main", "refs": ["main:track/tscl", "main:track/tsda"]},
+            "choices": [],
+            "repairs": [
+                {"id": "keep_ours", "summary": "keep ours' board", "leaves": [],
+                 "writes": [{"path": "boards/main/tracks/tscl.json", "change": "removed"}]},
+                {"id": "keep_theirs", "summary": "keep theirs' board",
+                 "leaves": [{"id": "x", "code": "drc_clearance", "message": "still too close"}],
+                 "writes": [{"path": "boards/main/tracks/tsda.json", "change": "restored"}]}
+            ]
+        });
+        let r = row(&c);
+        assert_eq!(r.board.as_deref(), Some("main"));
+        assert_eq!(r.block, None, "a board's refs aren't a block's");
+        assert!(r.showable());
+        assert_eq!(r.actions[0].label, "Keep ours");
+        assert_eq!(
+            r.actions[0].plan,
+            ["keep ours' board", "removes boards/main/tracks/tscl.json"]
+        );
+        assert_eq!(
+            r.actions[1].plan,
+            [
+                "keep theirs' board",
+                "restores boards/main/tracks/tsda.json",
+                "still finds: still too close"
+            ]
+        );
+        let revs =
+            Revisions::read(&json!({"revision": "p", "blocks": {}, "boards": {"main": "b1"}}));
+        assert_eq!(revs.of("board:main"), Some("b1"));
+        assert_eq!(revs.of("project"), Some("p"));
+    }
 
     /// A status with one item of every kind the panel shows, in the
     /// daemon's shapes (`validate.rs`, `clash.rs`).
