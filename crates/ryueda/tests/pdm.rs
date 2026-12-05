@@ -1242,3 +1242,42 @@ fn a_designs_results_cover_its_boards() {
         ryueda::pdm::release::results(&board, &files, &bid, &ryueda::pin::Pins::default()).unwrap();
     assert_eq!(r[&format!("drc_{b}")], own["drc"], "the board's own");
 }
+
+/// The BOM's last line is the bare board, with its number, counted by
+/// the build (plan 14.D).
+#[test]
+fn the_boms_last_line_is_the_bare_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    ok(&board, &run, false, &["props", "set", b, "number=PCB-0001"]);
+    let last = |args: &[&str]| -> (Value, Value) {
+        let v = ok(&board, &run, false, args);
+        (v["lines"].as_array().unwrap().last().unwrap().clone(), v)
+    };
+    let (l, v) = last(&["bom"]);
+    assert_eq!(l["part"], format!("board/{b}"), "{l}");
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["part"] != format!("board/{b}")),
+        "a board has no maker part number: {v}"
+    );
+    assert_eq!(l["quantity"], 1);
+    assert_eq!(l["revision"], "working");
+    assert_eq!(l["properties"]["number"], "PCB-0001");
+    assert_eq!(l["properties"]["name"], "buck");
+    let (l, v) = last(&["bom", "--build"]);
+    assert_eq!(l["quantity"], v["build_quantity"], "{v}");
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "numbered"]);
+    ok(&board, &run, false, &["release", "propose", b]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "board A"]);
+    let (l, _) = last(&["bom"]);
+    assert_eq!(l["revision"], "A", "{l}");
+}
