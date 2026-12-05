@@ -1,0 +1,12 @@
+{
+  "features": [
+    "shell",
+    "cavity",
+    "standoff-1",
+    "standoff-2",
+    "standoff-3",
+    "standoff-4"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

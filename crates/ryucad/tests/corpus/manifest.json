@@ -1,5 +1,77 @@
 {
   "projects": {
+    "enclosure": {
+      "check": {
+        "codes": {},
+        "errors": 0,
+        "warnings": 0
+      },
+      "drawings": {},
+      "parts": {
+        "base": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 6,
+          "kind": "part",
+          "solids": {
+            "shell": {
+              "counts": {
+                "edges": 32,
+                "faces": 19,
+                "vertices": 24
+              },
+              "hash": "e02761a24833b73fea39406703f07b3d",
+              "shown": "standoff-4"
+            }
+          }
+        },
+        "blank": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 6,
+          "kind": "part",
+          "solids": {
+            "b": {
+              "counts": {
+                "edges": 35,
+                "faces": 15,
+                "vertices": 26
+              },
+              "hash": "408b6afef78bcea766eb825abea91076",
+              "shown": "round"
+            }
+          }
+        },
+        "enclosure": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 3,
+          "kind": "assembly",
+          "occurrences": 3,
+          "solve": {
+            "dof": null,
+            "state": null
+          }
+        },
+        "lid": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 2,
+          "kind": "part",
+          "solids": {
+            "plate": {
+              "counts": {
+                "edges": 24,
+                "faces": 11,
+                "vertices": 16
+              },
+              "hash": "8dc379ff69056f8662262728bfc9dd7f",
+              "shown": "boss"
+            }
+          }
+        }
+      }
+    },
     "gearbox": {
       "check": {
         "codes": {
