@@ -382,6 +382,8 @@ class Code(str, Enum):
     REFDES_CLASH = "refdes_clash"
     NAME_CLASH = "name_clash"
     MERGE_FAULTS = "merge_faults"
+    BOARD_CLASH = "board_clash"
+    BOARD_UNCHECKED = "board_unchecked"
     COMPONENT_NOT_RELEASED = "component_not_released"
     COMPONENT_OBSOLETE = "component_obsolete"
     COMPONENT_OUTDATED = "component_outdated"
@@ -892,6 +894,8 @@ EXIT: dict[Code, int] = {
     Code.REFDES_CLASH: 1,
     Code.NAME_CLASH: 1,
     Code.MERGE_FAULTS: 1,
+    Code.BOARD_CLASH: 1,
+    Code.BOARD_UNCHECKED: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
     Code.COMPONENT_OBSOLETE: 1,
     Code.COMPONENT_OUTDATED: 1,

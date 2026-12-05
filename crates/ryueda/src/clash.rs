@@ -152,7 +152,7 @@ fn brought(three: &Three, p: &Project, b: &Id, c: &Id) -> Vec<&'static str> {
 }
 
 /// Which side caused an item, from whether each brought part of it.
-fn cause(ours: bool, theirs: bool) -> &'static str {
+pub(crate) fn cause(ours: bool, theirs: bool) -> &'static str {
     match (ours, theirs) {
         (true, false) => "ours",
         (false, true) => "theirs",
@@ -621,6 +621,7 @@ fn deleted(
         let x = match f.error.code {
             Code::NetNotFound => net_gone(p, three, full, &path, &pointer),
             Code::NotFound => library_gone(full, sides, &path, &pointer),
+            Code::BoardNetNotFound => board_net_gone(three, full, &path),
             _ => None,
         };
         if let Some(mut x) = x {
@@ -694,6 +695,72 @@ fn net_gone(p: &Project, three: &Three, full: &Files, path: &str, pointer: &str)
         ),
     );
     x["net"] = json!(format!("{b}/{n}"));
+    x["removed_by"] = json!(removed_by);
+    x["edited_by"] = json!(edited_by);
+    x["repairs"] = json!(repairs);
+    Some(x)
+}
+
+/// A board object naming a net the base's design had and one side's
+/// design lost (`board_net_not_found` new in the merge, plan 14.C):
+/// `delete_edit` with `restore` (the base's net or rail file) and
+/// `remove` (the object's file).
+fn board_net_gone(three: &Three, full: &Files, path: &str) -> Option<Value> {
+    let mut seg = path.strip_prefix("boards/")?.split('/');
+    let (b, folder, file) = (seg.next()?, seg.next()?, seg.next()?);
+    let board = Id::parse(b, "board").ok()?;
+    let obj = file.strip_suffix(".json")?;
+    let word = crate::board::diff::KINDS
+        .iter()
+        .find(|(_, f, _)| *f == folder)
+        .map(|(_, _, w)| *w)?;
+    let net = json_of(full.get(path)?)?["net"].as_str()?.to_owned();
+    let base = three.base?;
+    let design = base
+        .boards
+        .get(&board)?
+        .board
+        .item
+        .as_ref()
+        .ok()?
+        .design
+        .clone();
+    let flat = |q: &Project| {
+        crate::netlist::flatten(q, &design).ok().and_then(|n| {
+            n.nets
+                .into_iter()
+                .find(|x| crate::board::occ::local(&design, &x.id) == net)
+        })
+    };
+    let was = flat(base)?;
+    let (removed_by, edited_by) = if flat(three.ours).is_none() {
+        ("ours", "theirs")
+    } else if flat(three.theirs).is_none() {
+        ("theirs", "ours")
+    } else {
+        return None;
+    };
+    let source = match (&was.net, &was.rail) {
+        (Some((blk, n)), _) => Some(part_path(blk, Part::Net, n)),
+        (_, Some(r)) => Some(crate::topcmd::rail_path(r)),
+        _ => None,
+    };
+    let mut repairs = Vec::new();
+    if let Some(s) = source {
+        repairs.push(json!({"id": "restore", "files": [s],
+            "summary": format!("bring net {net} back from the base")}));
+    }
+    repairs.push(json!({"id": "remove", "files": [path],
+        "summary": format!("remove {word} {obj}, which names it")}));
+    let mut x = item(
+        format!("{path}#/net"),
+        "delete_edit",
+        vec![path.to_owned()],
+        json!({"board": b, "refs": [format!("{b}:{word}/{obj}")]}),
+        "both",
+        format!("{edited_by} put {word} {obj} on net {net}, which {removed_by} removed"),
+    );
+    x["net"] = json!(net);
     x["removed_by"] = json!(removed_by);
     x["edited_by"] = json!(edited_by);
     x["repairs"] = json!(repairs);
@@ -1038,9 +1105,15 @@ fn broke(
 
 /// The semantic items of the merge `state` for the merged project `p`
 /// over the session's files `full`.
-pub(crate) fn find(root: &Path, state: &MergeState, p: &Project, full: &Files) -> Result<Found> {
+pub(crate) fn find(
+    root: &Path,
+    state: &MergeState,
+    p: &Project,
+    full: &Files,
+    boards: &crate::board::clash::Checks,
+) -> Result<Found> {
     let merged = judge(p);
-    if merged.faults.is_empty() && merged.erc.is_empty() {
+    if merged.faults.is_empty() && merged.erc.is_empty() && !crate::board::clash::anything(boards) {
         return Ok(Found::default());
     }
     let (ours, theirs) = rayon::join(|| side(root, &state.ours), || side(root, &state.theirs));
@@ -1090,6 +1163,12 @@ pub(crate) fn find(root: &Path, state: &MergeState, p: &Project, full: &Files) -
         .filter(|f| f.severity == Severity::Warning)
         .map(|f| json!(f))
         .collect();
+    // Each merged board against its sides (plan 14.C).
+    let b = crate::board::clash::judge(root, p, boards, &three, &files, full);
+    found.clashes.extend(b.clashes);
+    found.faults.extend(b.faults);
+    found.already.extend(b.already);
+    found.warnings.extend(b.warnings);
     Ok(found)
 }
 
@@ -1155,6 +1234,11 @@ pub(crate) fn repair(
         }
         ("delete_edit", "follow") => place(files, x, Some(planned["node"].clone()))?,
         ("delete_edit", "disconnect") => place(files, x, None)?,
+        ("delete_edit", "remove") => {
+            for f in planned["files"].as_array().into_iter().flatten() {
+                files.remove(f.as_str().unwrap_or_default());
+            }
+        }
         ("delete_edit", "restore") => {
             for f in planned["files"].as_array().into_iter().flatten() {
                 let f = f.as_str().unwrap_or_default();
@@ -1165,6 +1249,21 @@ pub(crate) fn repair(
             }
         }
         ("id_collision", "renumber") => renumber_library(files, x, &planned, sides)?,
+        // Board repairs (plan 14.C): each write the status planned.
+        ("board_clash", "keep_ours" | "keep_theirs" | "unplace") => {
+            for w in planned["writes"].as_array().into_iter().flatten() {
+                let path = w["path"].as_str().unwrap_or_default();
+                if w["change"] == "restored" {
+                    let bytes = sides.base.get(path).cloned().ok_or_else(|| {
+                        Error::new(Code::RepairConflict, format!("the base has no {path}"))
+                            .with("path", path)
+                    })?;
+                    files.insert(path.to_owned(), bytes);
+                } else {
+                    files.remove(path);
+                }
+            }
+        }
         (kind, _) => {
             return Err(
                 Error::new(Code::RepairConflict, format!("{kind} has no repair {id}"))

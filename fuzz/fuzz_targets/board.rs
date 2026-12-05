@@ -391,6 +391,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(c) = &fresh {
             let now_owners = ryueda::board::scene::owners(&c.shapes, &mut Default::default());
             diffed(&before, &files, &then_owners, &now_owners, step);
+            clashed(&p, &c.findings, &before, &files, step);
             then_owners = now_owners;
             before = files.clone();
         }
@@ -586,5 +587,51 @@ fn edit(files: &mut BTreeMap<String, Vec<u8>>, b: &mut Bytes, nets: &[String]) {
                     json!({"of": {"id": "r"}, "refdes": "R9", "pins": {"1": "n1", "2": "n1"}}));
             }
         }
+    }
+}
+
+/// A merge's view of two edits' boards (ryueda 14.C): every finding's
+/// objects are the board's files, and with `before` as base and theirs
+/// and `after` as ours, ours reached exactly the objects whose bytes
+/// differ and theirs nothing; nothing panics.
+fn clashed(
+    p: &ryueda::project::Project,
+    findings: &[ryueda::board::drc::Finding],
+    before: &BTreeMap<String, Vec<u8>>,
+    after: &BTreeMap<String, Vec<u8>>,
+    step: usize,
+) {
+    use ryueda::board::clash;
+    let shared = |m: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, std::sync::Arc<[u8]>> {
+        m.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect()
+    };
+    let (fa, fb) = (shared(before), shared(after));
+    let board = ryueda::id::Id::parse("f", "board").unwrap();
+    let names = clash::occurrence_names(&[p], &board);
+    let mut nets = clash::net_objects(&board, &[&fa, &fb]);
+    for (net, parts) in clash::net_parts(&[p], &board) {
+        nets.entry(net).or_default().extend(parts);
+    }
+    let sides = ryueda::validate::Sides {
+        base: fa.clone(),
+        ours: fb.clone(),
+        theirs: fa.clone(),
+    };
+    for f in findings {
+        let _ = clash::references(f);
+        let objs = clash::objects(&board, f, &names, &nets);
+        assert!(
+            objs.iter().all(|o| o.starts_with("boards/f/")),
+            "step {step}: {objs:?}"
+        );
+        let b = clash::blame(&objs, f.code, &sides);
+        let differ: Vec<String> = objs
+            .iter()
+            .filter(|o| fa.get(*o) != fb.get(*o))
+            .cloned()
+            .collect();
+        assert_eq!(b.ours, differ, "step {step}");
+        assert!(b.theirs.is_empty(), "step {step}");
+        assert!(matches!(b.cause(), "ours" | "both"), "step {step}");
     }
 }

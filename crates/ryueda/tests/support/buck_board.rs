@@ -176,3 +176,31 @@ pub fn pour_net_edit(project: &std::path::Path) {
     v["net"] = serde_json::json!("rail:v5v");
     std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
 }
+
+/// Two branches' edits to the buck's board that clash once merged (plan
+/// 14.C), `(ours, theirs)`: theirs runs an SS track along the bottom
+/// edge and another SS track just right of TP3; ours runs a VSNS track
+/// 0.05 mm from theirs' first and moves TP3 2 mm right, onto the second.
+pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
+    let s = |x: &[&str]| x.iter().map(|y| (*y).to_owned()).collect::<Vec<_>>();
+    let ours = vec![
+        s(&[
+            "board",
+            "track",
+            "add",
+            BOARD,
+            "--ops",
+            r#"[{"net":"vsns","layer":"top","width":"0.25mm","path":[["10mm","1.3mm"],["16mm","1.3mm"]],"id":"tvs"}]"#,
+        ]),
+        s(&["board", "place", BOARD, "TP3", "--at", "4.5,2.5"]),
+    ];
+    let theirs = vec![s(&[
+        "board",
+        "track",
+        "add",
+        BOARD,
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.25mm","path":[["10mm","1mm"],["16mm","1mm"]],"id":"tss"},{"net":"ss","layer":"top","width":"0.25mm","path":[["4mm","3.35mm"],["8mm","3.35mm"]],"id":"tss2"}]"#,
+    ])];
+    (ours, theirs)
+}

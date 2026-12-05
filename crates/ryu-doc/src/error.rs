@@ -1123,6 +1123,14 @@ pub enum Code {
     /// ryueda: an error the merged project holds that neither side did
     /// and no other item explains, blamed on a side; `merge status`'s kind.
     MergeFaults,
+    /// ryueda: a board finding new in a merge whose objects both sides
+    /// changed since the base (design 1035); `merge status`'s kind, with
+    /// the repairs `keep_ours`, `keep_theirs` and `unplace`.
+    BoardClash,
+    /// ryueda: a merged board that can't be checked (its file doesn't
+    /// read, or its design doesn't flatten) though each side's could;
+    /// `merge status`'s kind, blocking as a record does.
+    BoardUnchecked,
     /// ryueda: a design places another project's library component at
     /// `working`, which a release can't pin (design 629); `ryueda lib pin`
     /// gives it a label. A problem of `release_not_ready`, never a `check`
@@ -1908,6 +1916,8 @@ impl Code {
         Code::RefdesClash,
         Code::NameClash,
         Code::MergeFaults,
+        Code::BoardClash,
+        Code::BoardUnchecked,
         Code::ComponentNotReleased,
         Code::ComponentObsolete,
         Code::ComponentOutdated,
@@ -2940,6 +2950,8 @@ mod tests {
             (Code::RefdesClash, "refdes_clash"),
             (Code::NameClash, "name_clash"),
             (Code::MergeFaults, "merge_faults"),
+            (Code::BoardClash, "board_clash"),
+            (Code::BoardUnchecked, "board_unchecked"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

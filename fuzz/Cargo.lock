@@ -2465,6 +2465,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-mcad"
+version = "0.0.0"
+dependencies = [
+ "ryu-doc",
+ "ryu-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ryu-part21"
 version = "0.0.0"
 dependencies = [
@@ -2530,6 +2540,7 @@ dependencies = [
  "ryu-draw",
  "ryu-git",
  "ryu-math",
+ "ryu-mcad",
  "ryu-review",
  "ryu-session",
  "ryu-standards",
@@ -2599,7 +2610,9 @@ dependencies = [
  "ryu-draw",
  "ryu-gerber",
  "ryu-git",
+ "ryu-ipc2581",
  "ryu-math",
+ "ryu-mcad",
  "ryu-part21",
  "ryu-review",
  "ryu-route",
@@ -2647,6 +2660,7 @@ dependencies = [
 name = "ryukei-fuzz"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "libfuzzer-sys",
  "lz4_flex",
  "num-bigint",
@@ -2655,6 +2669,7 @@ dependencies = [
  "ryu-board",
  "ryu-copper",
  "ryu-ipc2581",
+ "ryu-mcad",
  "ryu-route",
  "ryucad",
  "ryucad-doc",

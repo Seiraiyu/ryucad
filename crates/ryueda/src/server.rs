@@ -2999,6 +2999,12 @@ fn info(p: &Project) -> Value {
             .iter()
             .map(|(id, b)| (id.to_string(), json!(b.revision)))
             .collect::<Map<String, Value>>(),
+        // Each board's revision, which guards its writes (plan 14.C).
+        "boards": p
+            .boards
+            .iter()
+            .map(|(id, b)| (id.to_string(), json!(b.revision)))
+            .collect::<Map<String, Value>>(),
         "version": VersionInfo::current(),
     })
 }
