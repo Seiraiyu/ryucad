@@ -2624,10 +2624,20 @@ fn altium_library(threads: usize) -> (Value, Value) {
         ],
     );
     a.as_object_mut().unwrap().remove("revision");
-    let text = a
-        .to_string()
-        .replace(&src.to_string_lossy().into_owned(), "<src>");
-    let a: Value = serde_json::from_str(&text).unwrap();
+    let mut froms = vec![src.to_string_lossy().into_owned()];
+    if let Ok(c) = src.canonicalize() {
+        froms.push(c.to_string_lossy().into_owned());
+    }
+    // The longest first, so a canonical form holding the other goes whole.
+    froms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    redact(&mut a, &froms);
+    let tmp = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(!a.to_string().contains(&tmp), "{a}");
     let mut files = BTreeMap::new();
     let mut stack = vec![root.join("library")];
     while let Some(d) = stack.pop() {
@@ -2645,6 +2655,26 @@ fn altium_library(threads: usize) -> (Value, Value) {
         }
     }
     (a, serde_json::to_value(files).unwrap())
+}
+
+/// `v` with every string's mention of the source folder (any of `froms`)
+/// as `<src>`, and the path after it in `/`s, so the answer is the same
+/// on every platform and in every temporary folder.
+fn redact(v: &mut Value, froms: &[String]) {
+    match v {
+        Value::String(s) => {
+            let mut t = s.clone();
+            for f in froms {
+                t = t.replace(f.as_str(), "<src>");
+            }
+            if t != *s {
+                *s = t.replace('\\', "/");
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| redact(v, froms)),
+        Value::Object(o) => o.values_mut().for_each(|v| redact(v, froms)),
+        _ => {}
+    }
 }
 
 #[test]
