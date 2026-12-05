@@ -157,13 +157,44 @@ pub fn readiness(session: &mut Session, part: &Id) -> Result<Readiness> {
 fn readiness_in(session: &mut Session, part: &Id, shared: &Shared) -> Result<Readiness> {
     let config = shared.config.clone()?;
     let mut r = Readiness::default();
-    match session.project().manifest.project_kind {
-        ProjectKind::Library => r.problems.extend(component_problems(shared, part)),
-        ProjectKind::Design => design_problems(session, part, &mut r)?,
+    match super::kind_of(&shared.files, part)? {
+        ryupdm::product::PartKind::Board => board_problems(session, part, &mut r.problems),
+        _ => match session.project().manifest.project_kind {
+            ProjectKind::Library => r.problems.extend(component_problems(shared, part)),
+            ProjectKind::Design => design_problems(session, part, &mut r)?,
+        },
     }
     r.problems
         .extend(property_problems(&shared.pdm, part, &config));
     Ok(r)
+}
+
+/// A board's DRC problems (design 1035, plan 14.D): each error not waived
+/// as `board_unplaced`, `board_footprint_unsupported` (a warning too:
+/// its pads are left out) or `board_drc_error`, with the board and the
+/// finding; the board's own error when it doesn't check.
+pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Value>) {
+    let Ok(bid) = Id::parse(part.as_str(), "board") else {
+        return;
+    };
+    match session.board_check(&bid) {
+        Err(e) => out.push(json!(e)),
+        Ok(c) => {
+            for f in c.findings.iter().filter(|f| {
+                f.is_error() || (f.code == Code::BoardFootprintUnsupported && f.waived.is_none())
+            }) {
+                let code = match f.code {
+                    Code::BoardUnplaced | Code::BoardFootprintUnsupported => f.code,
+                    _ => Code::BoardDrcError,
+                };
+                out.push(json!(
+                    Error::new(code, format!("board {part}: {}", f.message))
+                        .with("board", part)
+                        .with("finding", f)
+                ));
+            }
+        }
+    }
 }
 
 /// A design's problems (design 629): every error fault of the project's

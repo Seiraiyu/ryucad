@@ -1066,3 +1066,45 @@ fn a_board_is_a_part_with_properties_and_a_notice() {
         "{v}"
     );
 }
+
+/// A board's readiness is its DRC and its properties (plan 14.D): the
+/// buck's clean board lacks only its number; TP3 moved onto an SS track
+/// gives a `board_drc_error` with the finding.
+#[test]
+fn a_boards_readiness_is_its_drc_and_its_properties() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    let problems = |board: &Path| -> Vec<Value> {
+        let v = ok(board, &run, false, &["release", "propose", b, "--dry-run"]);
+        v["parts"][0]["problems"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let clean = problems(&board);
+    assert!(
+        !clean.is_empty() && clean.iter().all(|p| p["code"] == "property_invalid"),
+        "{clean:?}"
+    );
+    let (_ours, theirs) = buck_board::sides();
+    for args in theirs {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    ok(
+        &board,
+        &run,
+        false,
+        &["board", "place", b, "TP3", "--at", "4.5,2.5"],
+    );
+    let found = problems(&board);
+    let drc = found
+        .iter()
+        .find(|p| p["code"] == "board_drc_error")
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(drc["details"]["board"], b);
+    assert_eq!(drc["details"]["finding"]["code"], "net_claim_mismatch");
+}
