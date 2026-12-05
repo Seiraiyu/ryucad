@@ -227,12 +227,22 @@ pub struct Fresh {
     watching: Option<Watching>,
 }
 
+/// Whether a narrowed check may trust events to name every change made
+/// before the request: not on macOS, where FSEvents can hand over another
+/// process's write after the request's marker (#1373), so every check
+/// there checks every file too (a stat each; only files whose stamp moved
+/// are read), and what events missed is counted. The watch still runs:
+/// its counts show how often they would have misled.
+pub const EVENTS_IN_ORDER: bool = !cfg!(target_os = "macos");
+
 /// A daemon's watch of its folder, or why it has none, and its counts.
 struct Watching {
     watch: std::result::Result<Watch, String>,
     last_full: Instant,
     every: Duration,
     stats: WatchStats,
+    /// [`EVENTS_IN_ORDER`], unless a test says otherwise.
+    trust: bool,
 }
 
 impl Fresh {
@@ -317,7 +327,16 @@ impl Fresh {
             last_full: Instant::now(),
             every,
             stats: WatchStats::default(),
+            trust: EVENTS_IN_ORDER,
         });
+    }
+
+    /// Whether narrowed checks trust events alone ([`EVENTS_IN_ORDER`]
+    /// by default): tests of either way on any platform.
+    pub fn trust_events(&mut self, trust: bool) {
+        if let Some(w) = &mut self.watching {
+            w.trust = trust;
+        }
     }
 
     /// The watch's counts for `daemon status` (`session.watch`), `None`
@@ -340,6 +359,7 @@ impl Fresh {
             last_full,
             every,
             stats,
+            trust,
         }) = &mut self.watching
         else {
             // Every file is read anyway: drop what this process noted.
@@ -368,12 +388,17 @@ impl Fresh {
             under.push(path_of(&root, rel));
         }
         let mut changes = self.stamps.scan_under(&root, files, &under)?;
-        if last_full.elapsed() >= *every {
+        let due = last_full.elapsed() >= *every;
+        if due || !*trust {
             // The safety net: what events missed, which a platform whose
-            // events lie would show here, not as stale answers.
-            *last_full = Instant::now();
-            stats.full += 1;
-            stats.last_full = Some("the time came to check every file");
+            // events lie would show here, not as stale answers. Where
+            // events can come late (macOS, #1373) it is every check's, and
+            // not counted as a full check.
+            if due {
+                *last_full = Instant::now();
+                stats.full += 1;
+                stats.last_full = Some("the time came to check every file");
+            }
             let missed = self.stamps.scan(&root, T::listed(&root)?)?;
             if !missed.is_empty() {
                 if stats.missed == 0 {
@@ -644,6 +669,7 @@ mod tests {
         let (_d, root, marks) = project();
         let mut f = Fresh::open::<Toy>(&root).unwrap();
         f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        f.trust_events(true);
         // The watch started: every file, once.
         assert!(f.check::<Toy>(false).unwrap().is_empty());
         fs::write(root.join("a/x.json"), "xx").unwrap();
@@ -690,6 +716,30 @@ mod tests {
         );
     }
 
+    /// #1373: where events may come after the request's marker (macOS),
+    /// a narrowed check checks every file too, and counts what events
+    /// missed; it isn't counted as a full check.
+    #[test]
+    fn where_events_come_late_every_check_checks_every_file() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Blind>(&root).unwrap();
+        f.watch::<Blind>(&marks, std::time::Duration::from_secs(3600));
+        f.trust_events(false);
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        assert_eq!(
+            f.check::<Blind>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["watching"], json!(true), "{s}");
+        assert_eq!(s["full_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(1), "{s}");
+        assert_eq!(s["missed"], json!(1), "{s}");
+        assert_eq!(s["last_full"], json!("the watch started"), "{s}");
+        assert_eq!(super::EVENTS_IN_ORDER, !cfg!(target_os = "macos"));
+    }
+
     #[test]
     fn a_frozen_session_holds_its_files_and_reads_none() {
         use std::sync::Arc;
@@ -722,6 +772,7 @@ mod tests {
         let (_d, root, marks) = project();
         let mut f = Fresh::open::<Blind>(&root).unwrap();
         f.watch::<Blind>(&marks, std::time::Duration::from_secs(3600));
+        f.trust_events(true);
         assert!(f.check::<Blind>(false).unwrap().is_empty());
         fs::write(root.join("a/x.json"), "xx").unwrap();
         // Blind's events are all dropped: a narrowed check misses the
@@ -742,6 +793,7 @@ mod tests {
         let (_d, root, marks) = project();
         let mut f = Fresh::open::<Toy>(&root).unwrap();
         f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        f.trust_events(true);
         assert!(f.check::<Toy>(false).unwrap().is_empty());
         fs::write(root.join("a/x.json"), "xx").unwrap();
         fs::write(root.join("m.json"), "mm").unwrap();
