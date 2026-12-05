@@ -119,8 +119,12 @@ pub fn copper(p: &Pad) -> Result<Shape, ShapeError> {
 }
 
 /// Which copper layers the pad is on: (top, bottom, every inner layer).
-/// A through pad, and a pad on `copper.all`, is on every layer.
+/// A through pad, and a pad on `copper.all`, is on every layer. An
+/// unplated pad its hole takes whole (`drilled_away`) is on none.
 pub fn copper_sides(p: &Pad) -> (bool, bool, bool) {
+    if drilled_away(p) {
+        return (false, false, false);
+    }
     let has = |l: &str| p.layers.iter().any(|x| x == l);
     let all = has("copper.all") || matches!(p.kind, PadKind::Through);
     (
@@ -128,6 +132,25 @@ pub fn copper_sides(p: &Pad) -> (bool, bool, bool) {
         all || has("copper.bottom"),
         all || has("copper.inner"),
     )
+}
+
+/// Whether an unplated pad's hole removes all its copper: a circle or
+/// oval no larger than its centred drill in either direction, as KiCad
+/// judges it (it plots, connects and clears nothing there). Its copper
+/// would be a ring of no width, so it has none.
+pub fn drilled_away(p: &Pad) -> bool {
+    if p.kind != PadKind::Npth || !matches!(p.shape, PadShape::Circle | PadShape::Oval) {
+        return false;
+    }
+    let (size, offset) = match &p.drill {
+        Some(Drill::Round {
+            diameter_nm,
+            offset,
+        }) => ([*diameter_nm, *diameter_nm], offset),
+        Some(Drill::Slot { size, offset }) => (*size, offset),
+        None => return false,
+    };
+    *offset == [0, 0] && p.size[0] <= size[0] && p.size[1] <= size[1]
 }
 
 /// The pad's drill in the footprint's frame, and whether it is plated.
@@ -238,6 +261,46 @@ mod tests {
         assert_eq!(copper_sides(&p), (true, false, false));
         p.kind = PadKind::Through;
         assert_eq!(copper_sides(&p), (true, true, true));
+    }
+
+    #[test]
+    fn an_unplated_pad_its_hole_takes_whole_has_no_copper() {
+        let mut p = r0402().pads.into_values().next().unwrap();
+        p.kind = PadKind::Npth;
+        p.shape = PadShape::Circle;
+        p.layers = vec!["copper.all".into(), "mask.top".into()];
+        p.size = [3_200_000, 3_200_000];
+        p.drill = Some(Drill::Round {
+            diameter_nm: 3_200_000,
+            offset: [0, 0],
+        });
+        assert!(drilled_away(&p));
+        assert_eq!(copper_sides(&p), (false, false, false));
+        // A ring left around the hole is copper.
+        p.size = [3_200_001, 3_200_000];
+        assert_eq!(copper_sides(&p), (true, true, true));
+        // So is a hole off the pad's centre, and a plated pad.
+        p.size = [3_200_000, 3_200_000];
+        p.drill = Some(Drill::Round {
+            diameter_nm: 3_200_000,
+            offset: [1, 0],
+        });
+        assert_eq!(copper_sides(&p), (true, true, true));
+        p.drill = Some(Drill::Round {
+            diameter_nm: 3_200_000,
+            offset: [0, 0],
+        });
+        p.kind = PadKind::Through;
+        assert_eq!(copper_sides(&p), (true, true, true));
+        // An oval within its slot.
+        p.kind = PadKind::Npth;
+        p.shape = PadShape::Oval;
+        p.size = [1_000_000, 2_000_000];
+        p.drill = Some(Drill::Slot {
+            size: [1_000_000, 2_000_000],
+            offset: [0, 0],
+        });
+        assert_eq!(copper_sides(&p), (false, false, false));
     }
 
     #[test]

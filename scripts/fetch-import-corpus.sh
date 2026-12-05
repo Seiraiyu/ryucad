@@ -1,0 +1,102 @@
+#!/bin/sh
+# Fetches ryueda's pinned KiCad projects (crates/ryueda/tests/import/pinned.txt)
+# into <dir> (default $RYUEDA_IMPORT_CORPUS, else target/import-corpus),
+# each project's KiCad files checked against its SHA-256, and with the pinned
+# kicad-cli exports what tests/import_corpus.rs compares with:
+# <dir>/<name>/netlist.d356 (IPC-D-356), drc.json (KiCad's DRC at the
+# project's own rules, zones as filled) and gerber/ (every copper layer).
+# Every project gets <dir>/<name>/SOURCE and PROJECT (the .kicad_pro's
+# absolute path). With --no-kicad only the sources are fetched.
+#
+#   scripts/fetch-import-corpus.sh [--no-kicad] [dir]
+#
+# Needs curl, tar and sha256sum (or shasum); kicad-cli at the pinned version
+# for the exports (the devcontainer has it). The projects are third
+# parties', under their own licences, and never committed.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+kicad=1
+if [ "${1:-}" = --no-kicad ]; then
+    kicad=0
+    shift
+fi
+dir=${1:-${RYUEDA_IMPORT_CORPUS:-$root/target/import-corpus}}
+list=$root/crates/ryueda/tests/import/pinned.txt
+mkdir -p "$dir/.src"
+dir=$(cd "$dir" && pwd)
+
+sha() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$@"
+    else
+        shasum -a 256 "$@"
+    fi
+}
+
+# The SHA-256 of a project folder's KiCad files, as pinned.txt pins it.
+set_hash() {
+    (
+        cd "$1" && ls | grep -E '\.kicad_(pro|sch|pcb|dru)$' | LC_ALL=C sort |
+            while read -r f; do sha "$f"; done
+    ) | sha | cut -d' ' -f1
+}
+
+# kicad-cli writes its settings under $HOME; keep them out of a read-only home.
+HOME=$dir/.src/home
+export HOME
+mkdir -p "$HOME"
+
+want=$(sed -n 's/^cli //p' "$list")
+have=none
+if [ "$kicad" = 1 ]; then
+    command -v kicad-cli >/dev/null 2>&1 || {
+        echo "kicad-cli not found: the corpus is exported with KiCad $want (or pass --no-kicad)" >&2
+        exit 1
+    }
+    have=$(kicad-cli version)
+    if [ "$have" != "$want" ]; then
+        echo "kicad-cli is $have, the corpus is pinned to $want" >&2
+        exit 1
+    fi
+fi
+
+grep -E '^kicad ' "$list" | while read -r _ name repo commit project licence hash; do
+    src=$dir/.src/$name
+    pdir=$src/$(dirname "$project")
+    if [ ! -f "$src/$project" ] || [ "$(set_hash "$pdir")" != "$hash" ]; then
+        echo "fetching $name ($repo at $commit)"
+        rm -rf "$src"
+        mkdir -p "$src"
+        curl -fsSL -o "$src.tar.gz.part" "https://github.com/$repo/archive/$commit.tar.gz"
+        tar -xzf "$src.tar.gz.part" -C "$src" --strip-components=1
+        rm -f "$src.tar.gz.part"
+        if [ ! -f "$src/$project" ]; then
+            echo "$name: no $project in $repo at $commit" >&2
+            exit 1
+        fi
+        got=$(set_hash "$pdir")
+        if [ "$got" != "$hash" ]; then
+            echo "$name: its KiCad files hash $got, pinned $hash" >&2
+            exit 1
+        fi
+    fi
+    out=$dir/$name
+    mkdir -p "$out"
+    stamp="$name $repo $commit $project $licence $hash"
+    printf '%s\n%s\nlicence %s\n' "$stamp" "https://github.com/$repo/tree/$commit" "$licence" >"$out/SOURCE"
+    echo "$src/$project" >"$out/PROJECT"
+    [ "$kicad" = 1 ] || continue
+    pcb=$src/${project%.kicad_pro}.kicad_pcb
+    if [ ! -f "$out/EXPORTED" ] || [ "$(cat "$out/EXPORTED")" != "$stamp kicad $have" ]; then
+        echo "exporting $name"
+        rm -rf "$out/gerber"
+        mkdir -p "$out/gerber"
+        kicad-cli pcb export ipcd356 -o "$out/netlist.d356" "$pcb"
+        # kicad-cli exits non-zero when DRC finds violations: keep the report.
+        kicad-cli pcb drc --format json --severity-all --units mm -o "$out/drc.json" "$pcb" || true
+        layers=$(sed -n 's/^[[:space:]]*([0-9]* "\([^"]*\.Cu\)".*/\1/p' "$pcb" | paste -sd, -)
+        kicad-cli pcb export gerbers --no-protel-ext -l "$layers" -o "$out/gerber/" "$pcb"
+        echo "$stamp kicad $have" >"$out/EXPORTED"
+    fi
+done

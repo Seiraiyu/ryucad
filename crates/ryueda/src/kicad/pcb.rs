@@ -80,6 +80,8 @@ pub struct Zone {
     pub polygon: Vec<(Point, Option<Point>)>,
     /// A rule area's restrictions: what is `not_allowed`.
     pub keepout: Option<Vec<String>>,
+    /// A teardrop KiCad 8 and 9 made (`(attr (teardrop …))`).
+    pub teardrop: bool,
 }
 
 /// A board file.
@@ -271,8 +273,9 @@ fn zone(node: &Sexpr, notes: &mut Notes) -> Result<Zone> {
             None => 0,
         },
         connect: connect.and_then(|c| c.items().first().and_then(Sexpr::text).map(str::to_owned)),
+        // A clearance of 0 is no zone rule of its own: the net's.
         clearance: match connect {
-            Some(c) => mm_of(c, "clearance", notes)?,
+            Some(c) => mm_of(c, "clearance", notes)?.filter(|v| *v > 0),
             None => None,
         },
         min_thickness: mm_of(node, "min_thickness", notes)?,
@@ -289,6 +292,10 @@ fn zone(node: &Sexpr, notes: &mut Notes) -> Result<Zone> {
             .and_then(|s| s.parse().ok()),
         polygon,
         keepout,
+        teardrop: node
+            .child("attr")
+            .and_then(|a| a.child("teardrop"))
+            .is_some(),
     })
 }
 
