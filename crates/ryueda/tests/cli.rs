@@ -10449,3 +10449,107 @@ fn the_plate_envelope_fits_the_buck() {
         4
     );
 }
+
+/// Height keepouts' edges (ryueda 9.C): a height equal to the keepout's
+/// gives nothing; a bottom part isn't judged by a top keepout; a height
+/// of 0 keeps out every part, height or not; a waiver clears the error.
+#[test]
+fn a_height_keepout_at_its_edges() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let of = |v: &Value, code: &str| -> Vec<(String, String)> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code && f["waived"].is_null())
+            .map(|f| {
+                (
+                    f["details"]["occurrence"].as_str().unwrap().to_owned(),
+                    f["id"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let report = |p: &Pair| -> Value {
+        let (code, v) = p.both_in("board", &["board", "drc", id]);
+        if code == 0 {
+            v["result"].clone()
+        } else {
+            v["error"]["details"]["report"].clone()
+        }
+    };
+    let r = |s: &str| format!("{id}:{s}");
+    p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect=-100,-100,100,100",
+        "--layer",
+        "top",
+        "--max-height",
+        "1mm",
+        "--side",
+        "top",
+        "--id",
+        "lid",
+    ]);
+    // Equal to the keepout's height: nothing.
+    p.ok(&["footprint", "edit", "r_0402", "--height", "1mm"]);
+    let v = report(&p);
+    assert!(of(&v, "drc_keepout_height").is_empty(), "{v}");
+    // R1 on the bottom isn't judged by a top keepout; R2 on top is.
+    p.ok(&[
+        "board", "place", id, "R1", "--at", "9,8", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board",
+        "keepout",
+        "edit",
+        id,
+        "lid",
+        "--max-height",
+        "0.5mm",
+    ]);
+    let v = report(&p);
+    let over: Vec<String> = of(&v, "drc_keepout_height")
+        .into_iter()
+        .map(|(o, _)| o)
+        .collect();
+    assert!(over.contains(&r("R2")), "{v}");
+    assert!(!over.contains(&r("R1")), "a bottom part: {v}");
+    assert!(
+        !of(&v, "keepout_height_unknown")
+            .iter()
+            .any(|(o, _)| *o == r("R1")),
+        "{v}"
+    );
+    // A height of 0: every top part there, with a height or not.
+    p.ok(&["board", "keepout", "edit", id, "lid", "--max-height", "0"]);
+    let v = report(&p);
+    let over: Vec<String> = of(&v, "drc_keepout_height")
+        .into_iter()
+        .map(|(o, _)| o)
+        .collect();
+    assert!(over.contains(&r("R2")) && over.contains(&r("C1")), "{v}");
+    assert!(of(&v, "keepout_height_unknown").is_empty(), "{v}");
+    // A waiver clears R2's.
+    let fid = of(&v, "drc_keepout_height")
+        .into_iter()
+        .find(|(o, _)| *o == r("R2"))
+        .unwrap()
+        .1;
+    p.ok(&["board", "waive", id, &fid, "--reason", "the lid clears it"]);
+    let v = report(&p);
+    assert!(
+        !of(&v, "drc_keepout_height")
+            .iter()
+            .any(|(o, _)| *o == r("R2")),
+        "{v}"
+    );
+}

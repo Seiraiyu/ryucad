@@ -305,3 +305,48 @@ fn the_pcba_carries_the_frame_the_envelope_gave() {
     apply(&mut s, "b", &path, false, None).unwrap();
     assert_eq!(pcba(&mut s).frame, Some(d.frame));
 }
+
+#[test]
+fn a_cutout_that_changes_shape_under_its_item_is_changed() {
+    let (dir, mut s) = board();
+    // An 8 mm circle, routed as a cutout, beside the plate's own cutout.
+    let mut d = plate();
+    d.circles[0].diameter_nm = 8_000_000;
+    d.circles[0].at = [10_000_000, 6_000_000];
+    let path = file(&dir, "plate.envelope.json", &d);
+    apply(&mut s, "b", &path, false, None).unwrap();
+    // The plate's cutout widened 1 mm to the right, the routed circle
+    // moved 1 mm up: the same items, other shapes.
+    let mut e = d.clone();
+    if let ryu_mcad::Edge::Arc { to, .. } = &mut e.cutouts[0].contour.edges[0] {
+        to[0] += 1_000_000;
+    }
+    if let ryu_mcad::Edge::Arc { mid, .. } = &mut e.cutouts[0].contour.edges[0] {
+        mid[0] += 500_000;
+    }
+    if let ryu_mcad::Edge::Arc { mid, .. } = &mut e.cutouts[0].contour.edges[1] {
+        mid[0] += 500_000;
+    }
+    e.circles[0].at[1] += 1_000_000;
+    let path2 = file(&dir, "plate2.envelope.json", &e);
+    let c = apply(&mut s, "b", &path2, true, None).unwrap_err();
+    assert_eq!(c.code, Code::EnvelopeUnapplied);
+    let mut differs: Vec<&str> = c.details["differs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    differs.sort();
+    assert_eq!(differs, ["circle/0", "loop/round"], "{c:?}");
+    let v = apply(&mut s, "b", &path2, false, None).unwrap();
+    let mut changed: Vec<&str> = v["written"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    changed.sort();
+    assert_eq!(changed, ["circle/0", "loop/round"], "{v}");
+    assert!(v["written"]["added"].as_array().unwrap().is_empty(), "{v}");
+}

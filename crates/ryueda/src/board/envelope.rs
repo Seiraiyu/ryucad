@@ -161,9 +161,18 @@ pub(crate) fn plan(
         if file.outline != board.outline || file.mcad.is_none() {
             changed.push("outline".to_owned());
         }
-        for i in &items {
-            if !was.contains(i) {
-                added.push(i.clone());
+        // Each cutout by its item: one whose contour moved under the same
+        // item (a resized cutout, a moved routed circle) is changed.
+        let before: BTreeMap<&String, &Contour> = file
+            .mcad
+            .as_ref()
+            .map(|m| m.cutouts.iter().zip(&file.cutouts).collect())
+            .unwrap_or_default();
+        for (i, c) in items.iter().zip(&board.cutouts) {
+            match before.get(i) {
+                None => added.push(i.clone()),
+                Some(old) if *old != c => changed.push(i.clone()),
+                Some(_) => {}
             }
         }
         for i in &was {
@@ -209,7 +218,13 @@ pub(crate) fn plan(
                 }
             }
             None => {
-                let hid = new_id(None, "hole", |s| taken_holes.contains(s))?;
+                // The circle's own ID's tail (ryucad's edge name), so the
+                // same envelope gives the same hole IDs on every board;
+                // a generated one when that is no ID or taken.
+                let tail = c.id.rsplit('/').next().unwrap_or_default();
+                let asked = (Id::parse(tail, "hole").is_ok() && !taken_holes.contains(tail))
+                    .then_some(tail);
+                let hid = new_id(asked, "hole", |s| taken_holes.contains(s))?;
                 taken_holes.insert(hid.to_string());
                 w.put(route_path(id, HOLES, &hid), &h, HOLE_KIND);
                 added.push(c.id.clone());

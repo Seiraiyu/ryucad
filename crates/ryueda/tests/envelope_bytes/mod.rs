@@ -1,12 +1,14 @@
 //! An envelope from bytes (ryueda 9.C, plan 1188 Task 23):
 //! `ryu_mcad::envelope::testing::plate()` mutated by the bytes
 //! (coordinates far, zero and negative, contours left open, IDs twice,
-//! thousands of circles, circles past the drill, heights below 0, a
-//! quaternion off unit), or the bytes themselves as the file, applied as
-//! a dry run to a 40 × 30 mm board. Every answer is `Ok` or an error
-//! whose code isn't `internal` and whose details are declared; any panic
-//! is a bug. The fuzz target `envelope` runs it on libFuzzer's bytes,
-//! `tests/envelope_props.rs` on seeded ones.
+//! up to 255 small circles that never touch, circles past the drill,
+//! heights below 0, a quaternion off unit), or the bytes themselves as
+//! the file, applied as a dry run to a 40 × 30 mm board. Thousands of
+//! overlapping holes are left out: DRC's memory on them is #1358's.
+//! Every answer is `Ok` or an error whose code isn't `internal` and whose
+//! details are declared; any panic is a bug. The fuzz target `envelope`
+//! runs it on libFuzzer's bytes, `tests/envelope_props.rs` on seeded
+//! ones.
 
 use ryu_mcad::envelope::{self as env, Circle, Sides};
 use ryueda::error::Code;
