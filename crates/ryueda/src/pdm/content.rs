@@ -376,6 +376,36 @@ fn design(h: &mut Pieces, src: &dyn Source, m: &Manifest, part: &Id) -> Result<(
             h.piece(foreign_content(src, project, id, label)?.as_bytes());
         }
     }
+    // Each board whose design is this one, in board ID order (design
+    // 1035, plan 14.D): a design without boards keeps its hash.
+    if src.is_dir(crate::board::BOARDS)? {
+        let mut boards: Vec<Id> = Vec::new();
+        for (name, kind) in src.list(crate::board::BOARDS)? {
+            if kind != crate::source::Kind::Dir {
+                continue;
+            }
+            let at = format!(
+                "{}/{name}/{}",
+                crate::board::BOARDS,
+                crate::board::BOARD_FILE
+            );
+            let Some(bytes) = src.read(&at)? else {
+                continue;
+            };
+            let names_it = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .is_some_and(|v| v["design"].as_str() == Some(part.as_str()));
+            if names_it && let Ok(id) = Id::parse(&name, "part") {
+                boards.push(id);
+            }
+        }
+        boards.sort();
+        for b in boards {
+            h.piece(b"board");
+            h.piece(b.as_str().as_bytes());
+            h.piece(board_hash(src, &b)?.as_bytes());
+        }
+    }
     Ok(())
 }
 
@@ -428,6 +458,31 @@ pub(crate) mod tests {
                 .to_vec(),
         );
         f
+    }
+
+    #[test]
+    fn a_designs_hash_covers_its_boards_only_when_it_has_them() {
+        let with = breakout_with_board_source();
+        let plain = board(ProjectKind::Design);
+        let d = id("d");
+        let first = hash(&with, &d).unwrap();
+        assert_ne!(first, hash(&plain, &d).unwrap(), "its board is a piece");
+        // A board edit modifies the design too.
+        let mut moved = with.clone();
+        let path = "boards/main/placements/r1.json";
+        let mut v: Value = serde_json::from_slice(&moved[path]).unwrap();
+        v["at"] = json!([1, 2]);
+        moved.insert(path.into(), crate::canonical::to_string(&v).into_bytes());
+        assert_ne!(hash(&moved, &d).unwrap(), first);
+        // A board of another design isn't.
+        let mut other = plain.clone();
+        let mut b: Value = serde_json::from_slice(&with["boards/main/board.json"]).unwrap();
+        b["design"] = json!("other");
+        other.insert(
+            "boards/main/board.json".into(),
+            crate::canonical::to_string(&b).into_bytes(),
+        );
+        assert_eq!(hash(&other, &d).unwrap(), hash(&plain, &d).unwrap());
     }
 
     #[test]
