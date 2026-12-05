@@ -754,6 +754,21 @@ impl NurbsSurface {
         self.derivative_bounds(range).1
     }
 
+    /// What [`Self::derivative_bounds`] over the box costs, in work units
+    /// (design 1170, plan 25.D's honest charges): each Bézier piece the
+    /// box meets, at the sheet cost of a patch of these degrees,
+    /// `(p + 1)(q + 1) / 2 + 1` (plan 15.C's `Sheet::cost`). Census XV
+    /// found these bounds at 119 µs a unit when charged one a span
+    /// (linkrods #11's working sheets).
+    pub(crate) fn derivative_bounds_cost(&self, [ru, rv]: [[f64; 2]; 2]) -> u64 {
+        let (pu, pv) = self.periods();
+        let [du, dv] = self.domain();
+        let (cu, cv) = (clip(du, pu, ru), clip(dv, pv, rv));
+        let [p, q] = self.degrees().map(|d| d as u64);
+        let pieces = self.patches_meeting(&cu, &cv).len() as u64;
+        pieces * ((p + 1) * (q + 1) / 2 + 1)
+    }
+
     /// [`Self::derivative_bound`] and [`Self::first_bound`] at once.
     pub fn derivative_bounds(&self, [ru, rv]: [[f64; 2]; 2]) -> (SurfaceBound, [f64; 2]) {
         let (pu, pv) = self.periods();

@@ -332,6 +332,11 @@ fn pcurve_bound(
         let (second, (su, sv)) = match s {
             // One pass over the patches gives both.
             Surface::Nurbs(n) => {
+                // Charged what bounding its pieces costs (plan 25.D): a
+                // span over many patches is many units.
+                if meter.charge(n.derivative_bounds_cost(ranges)).is_err() {
+                    return f64::INFINITY;
+                }
                 let (second, [du, dv]) = n.derivative_bounds(ranges);
                 (second, (du, dv))
             }
