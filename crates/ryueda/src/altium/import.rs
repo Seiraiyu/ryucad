@@ -230,12 +230,7 @@ impl FileNotes {
             );
         }
         if !self.noted.unmapped.is_empty() {
-            let list: Vec<String> = self
-                .noted
-                .unmapped
-                .iter()
-                .map(|(l, _)| l.to_string())
-                .collect();
+            let list: Vec<String> = self.noted.unmapped.keys().map(u8::to_string).collect();
             out.push(
                 Fault::warning(
                     Code::ImportLayerUnmapped,
