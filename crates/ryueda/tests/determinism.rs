@@ -592,16 +592,35 @@ fn make_buck(board: &Path, threads: usize) {
     }
 }
 
+/// `from`'s files copied into `to`, folders and all.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_dir(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
 /// The buck's board on two branches (plan 14.C, `buck_board::sides`),
 /// merged: the status (commits stripped) and the files after every item
-/// is settled by its first repair, alike on one thread and eight.
+/// is settled by its first repair, alike on one thread and eight. The buck
+/// is built once and copied into each run's repository (its bytes are
+/// one thread's and eight's alike: `buck_board`'s goldens hold that).
 fn buck_merged(golden: &mut Golden, at: &Path) {
+    let built = at.join("built");
+    make_buck(&built, 1);
     let run = |threads: usize| {
         let repo = at.join(format!("m{threads}"));
         let board = repo.join("board");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q"]);
-        make_buck(&board, threads);
+        copy_dir(&built, &board);
+        // ryueda's merge driver, as `init` inside the repository installs it.
+        ryueda(&board, threads, &["git", "install"]);
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "buck"]);
         let (ours, theirs) = buck_board::sides();
@@ -2115,6 +2134,20 @@ fn the_rp2040_board_is_bit_exact() {
     golden.finish();
 }
 
+/// The buck's board merge (plan 14.C) in a test of its own, so it has a
+/// process and nextest's time of its own: in `netlists_and_erc_are_bit_exact`
+/// it took that test past its 300 s.
+#[test]
+fn the_bucks_board_merge_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-merge.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_merged(&mut golden, &dir.path().join("buck-merged"));
+    golden.finish();
+}
+
 #[test]
 fn netlists_and_erc_are_bit_exact() {
     let mut golden = Golden::new(concat!(
@@ -2400,7 +2433,6 @@ fn netlists_and_erc_are_bit_exact() {
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
     buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
-    buck_merged(&mut golden, &dir.path().join("buck-merged"));
     buck_mcad(&mut golden, &dir.path().join("buck"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));

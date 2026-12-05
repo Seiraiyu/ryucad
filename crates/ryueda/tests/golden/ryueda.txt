@@ -178,8 +178,6 @@ merge.breakout.clashes 62c1ecb50166ce5cebf422481a3c91b0
 merge.breakout.clashes.files fd7c592444a322546af41152c3c6220d
 merge.breakout.layout 94d5d004668c8dfc7b12ddf155f51d1c
 merge.breakout.status f7620d56acd0f516e3357c79156d2aa7
-merge.buck.boards 71aea05bd718bc67efefd68cc6ce9a7b
-merge.buck.boards.files a161a69c0bea22f02cb6aa62f9a38ec0
 parts.digikey.records 22ee956abb9ece594e25dd55164199c9
 parts.erc 2ff58524a6d1db3950b280aa911f6dcb
 parts.jlc.search 89035579682f3f880b534a9c10a8223e

@@ -1,0 +1,3 @@
+# ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
+merge.buck.boards 71aea05bd718bc67efefd68cc6ce9a7b
+merge.buck.boards.files a161a69c0bea22f02cb6aa62f9a38ec0
