@@ -479,6 +479,12 @@ pub fn build(f: &Files) -> Result<Built> {
                 if p.unit.is_some_and(|u| u != si.unit) {
                     continue;
                 }
+                // A pin of type not-connected joins nothing, as KiCad
+                // keeps it (osm-l-bmc-som's flash RFU pins, hidden and
+                // stacked, each its own net in KiCad's netlist).
+                if p.ty == PinType::NoConnect {
+                    continue;
+                }
                 pins.push(PinEnd {
                     symbol: i,
                     number: num.clone(),
@@ -2130,6 +2136,33 @@ pub(crate) mod tests {
             matches!(&b, To::Port(k) if k.key.contains("carried:BOOT_SEL1")),
             "{b:?}"
         );
+    }
+
+    #[test]
+    fn not_connected_pins_join_nothing() {
+        // Two hidden not-connected pins stacked at one place (a flash's
+        // RFU pins): KiCad keeps each its own; a power input pin stacked
+        // with its twin joins it.
+        let lib = r#"(lib_symbols
+          (symbol "X:F" (property "Reference" "U") (property "Value" "F")
+            (symbol "F_1_1"
+              (pin no_connect line (at 0 0 0) (length 2.54) (hide yes) (name "RFU") (number "A3"))
+              (pin no_connect line (at 0 0 0) (length 2.54) (hide yes) (name "RFU") (number "A5"))
+              (pin power_in line (at 0 5.08 0) (length 2.54) (name "V") (number "B1"))
+              (pin power_in line (at 0 5.08 0) (length 2.54) (name "V") (number "B2")))))"#;
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {lib}
+              (symbol (lib_id "X:F") (at 50 50 0) (unit 1) (uuid "u1")
+                (property "Reference" "U1" (at 0 0 0)) (property "Value" "F" (at 0 0 0))
+                (instances (project "demo" (path "/r" (reference "U1") (unit 1))))))"#
+        );
+        let built = build(&files(&[("demo.kicad_sch", root)])).unwrap();
+        let root = &built.design.blocks[&built.design.root];
+        let u1 = root.components.values().find(|c| c.refdes == "U1").unwrap();
+        assert!(!u1.pins.contains_key("A3"), "{:?}", u1.pins);
+        assert!(!u1.pins.contains_key("A5"), "{:?}", u1.pins);
+        assert_eq!(u1.pins.get("B1"), u1.pins.get("B2"));
+        assert!(u1.pins.contains_key("B1"), "{:?}", u1.pins);
     }
 
     #[test]
