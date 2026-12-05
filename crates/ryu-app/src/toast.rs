@@ -26,6 +26,12 @@ pub trait Words: 'static {
     }
     /// An activity method in words: `feature.edit` is `edited`.
     fn verb(method: &str, kind: &Value) -> String;
+    /// The entry's verb: [`Words::verb`] of its method, unless the product
+    /// words it by what it wrote (ryucad: a write of only a mark,
+    /// `marked`; #1371).
+    fn verb_of(entry: &Value) -> String {
+        Self::verb(entry["method"].as_str().unwrap_or_default(), &entry["kind"])
+    }
     /// The objects the entry wrote, as `(group, object)`.
     fn objects(entry: &Value) -> Vec<(String, String)>;
     /// The groups the entry's files are in, objects or not.
@@ -249,7 +255,7 @@ impl<W: Words> Toasts<W> {
             return;
         }
         let seq = entry["seq"].as_u64().unwrap_or_default();
-        let verb = W::verb(entry["method"].as_str().unwrap_or_default(), &entry["kind"]);
+        let verb = W::verb_of(entry);
         let undoable = W::undoable(entry);
         let touched = W::objects(entry);
         let in_groups = W::groups(entry);

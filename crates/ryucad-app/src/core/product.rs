@@ -36,11 +36,20 @@ impl ryu_app::toast::Words for Ryucad {
     fn verb(method: &str, kind: &serde_json::Value) -> String {
         crate::core::toast::verb(method, kind)
     }
+    fn verb_of(entry: &serde_json::Value) -> String {
+        crate::core::toast::verb_of(entry)
+    }
     fn objects(entry: &serde_json::Value) -> Vec<(String, String)> {
-        crate::core::toast::features_of(entry)
+        crate::core::toast::objects_of(entry)
     }
     fn groups(entry: &serde_json::Value) -> std::collections::BTreeSet<String> {
-        crate::core::toast::parts_of(entry)
+        let mut parts = crate::core::toast::parts_of(entry);
+        parts.extend(
+            crate::core::toast::objects_of(entry)
+                .into_iter()
+                .map(|(p, _)| p),
+        );
+        parts
     }
     fn undoable(entry: &serde_json::Value) -> bool {
         crate::core::activity::can_undo(entry)
