@@ -765,6 +765,14 @@ details! {
         key("board", Str, "The board, by ID."),
         key("error", Obj, "Why the merged board can't be checked."),
     ],
+    BoardNotReleased => [
+        key("board", Str, "The board, by ID."),
+        key("status", Str, "The board's release status now: in_work, modified, obsolete or unknown."),
+    ],
+    BoardDrcError => [
+        key("board", Str, "The board, by ID."),
+        key("finding", Obj, "The DRC finding, as `board drc` lists it."),
+    ],
     PairCrossed => [
         key("nets", Arr, "The pair's two nets."),
         key("at", Arr, "Where one half can change layer to swap sides, [x, y] nm."),

@@ -157,13 +157,44 @@ pub fn readiness(session: &mut Session, part: &Id) -> Result<Readiness> {
 fn readiness_in(session: &mut Session, part: &Id, shared: &Shared) -> Result<Readiness> {
     let config = shared.config.clone()?;
     let mut r = Readiness::default();
-    match session.project().manifest.project_kind {
-        ProjectKind::Library => r.problems.extend(component_problems(shared, part)),
-        ProjectKind::Design => design_problems(session, part, &mut r)?,
+    match super::kind_of(&shared.files, part)? {
+        ryupdm::product::PartKind::Board => board_problems(session, part, &mut r.problems),
+        _ => match session.project().manifest.project_kind {
+            ProjectKind::Library => r.problems.extend(component_problems(shared, part)),
+            ProjectKind::Design => design_problems(session, part, &mut r)?,
+        },
     }
     r.problems
         .extend(property_problems(&shared.pdm, part, &config));
     Ok(r)
+}
+
+/// A board's DRC problems (design 1035, plan 14.D): each error not waived
+/// as `board_unplaced`, `board_footprint_unsupported` (a warning too:
+/// its pads are left out) or `board_drc_error`, with the board and the
+/// finding; the board's own error when it doesn't check.
+pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Value>) {
+    let Ok(bid) = Id::parse(part.as_str(), "board") else {
+        return;
+    };
+    match session.board_check(&bid) {
+        Err(e) => out.push(json!(e)),
+        Ok(c) => {
+            for f in c.findings.iter().filter(|f| {
+                f.is_error() || (f.code == Code::BoardFootprintUnsupported && f.waived.is_none())
+            }) {
+                let code = match f.code {
+                    Code::BoardUnplaced | Code::BoardFootprintUnsupported => f.code,
+                    _ => Code::BoardDrcError,
+                };
+                out.push(json!(
+                    Error::new(code, format!("board {part}: {}", f.message))
+                        .with("board", part)
+                        .with("finding", f)
+                ));
+            }
+        }
+    }
 }
 
 /// A design's problems (design 629): every error fault of the project's
@@ -296,6 +327,41 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
             .filter(|f| f["severity"] == "error")
             .cloned(),
     );
+    // Each board of the design (design 1035, plan 14.D): its DRC, and
+    // released as it is.
+    let boards: Vec<Id> = p
+        .boards
+        .iter()
+        .filter(|(_, b)| {
+            b.board
+                .item
+                .as_ref()
+                .is_ok_and(|f| f.design.as_str() == part.as_str())
+        })
+        .filter_map(|(id, _)| Id::parse(id.as_str(), "part").ok())
+        .collect();
+    if boards.is_empty() {
+        return Ok(());
+    }
+    let files = session.snapshot();
+    let releases = super::releases_or_none(session);
+    for b in boards {
+        board_problems(session, &b, &mut r.problems);
+        let s = ryupdm::state::derive_for::<crate::Eda>(&files, &b, &releases);
+        if !matches!(s.status, Status::Released(_)) {
+            r.problems.push(json!(
+                Error::new(
+                    Code::BoardNotReleased,
+                    format!(
+                        "board {b} isn't released as it is ({}): release it first (`ryueda release propose {b}`)",
+                        s.status.name()
+                    ),
+                )
+                .with("board", &b)
+                .with("status", s.status.name())
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -344,6 +410,11 @@ pub fn results(
     let p =
         crate::project::Project::load_from(root, src, &std::collections::BTreeMap::new(), pins)?;
     let mut out = std::collections::BTreeMap::new();
+    // A board's own (plan 14.D).
+    if let Some(bid) = p.boards.keys().find(|b| b.as_str() == part.as_str()) {
+        out.extend(board_results(&p, bid, "")?);
+        return Ok(out);
+    }
     if p.manifest.project_kind == ProjectKind::Design {
         let n = crate::netlist::flatten(&p, part)?;
         out.insert("netlist".to_owned(), hex(&n.to_json()));
@@ -351,8 +422,42 @@ pub fn results(
             "erc".to_owned(),
             hex(&json!(crate::erc::check_design(&p, part)?)),
         );
+        // Each board of the design (plan 14.D), by flat names.
+        for (bid, b) in &p.boards {
+            if b.board
+                .item
+                .as_ref()
+                .is_ok_and(|f| f.design.as_str() == part.as_str())
+            {
+                out.extend(board_results(&p, bid, &format!("_{bid}"))?);
+            }
+        }
     }
     Ok(out)
+}
+
+/// A board's `drc` (its findings, waivers applied) and `islands` (its
+/// copper islands by reference), each BLAKE3 of canonical JSON (plan
+/// 14.D); `suffix` names them in a design's results (`_<board>`): a
+/// record's result names are IDs, so they are flat.
+pub(crate) fn board_results(
+    p: &crate::project::Project,
+    bid: &Id,
+    suffix: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let c = crate::board::drc::check(p, &p.boards[bid])?;
+    let islands: Vec<Vec<String>> = c
+        .conn
+        .copper
+        .islands()
+        .iter()
+        .map(|i| i.items.iter().map(|k| c.conn.built.reference(k)).collect())
+        .collect();
+    Ok([
+        (format!("drc{suffix}"), hex(&json!(c.findings))),
+        (format!("islands{suffix}"), hex(&json!(islands))),
+    ]
+    .into())
 }
 
 /// Works results out again for `release_result_changed`.

@@ -331,10 +331,12 @@ pub struct Ask<'a> {
 }
 
 /// `bom_unidentified` for each populated line with no maker part number
-/// (design 629), once per line.
+/// (design 629), once per line; a bare board's line (`board/<id>`, plan
+/// 14.D) is the board part, numbered, with no maker part number.
 pub fn unidentified(design: &Id, lines: &[Line]) -> Vec<Value> {
     lines
         .iter()
+        .filter(|l| !l.part.starts_with("board/"))
         .filter(|l| l.quantity > 0 && l.columns.get("mpn").is_none_or(|m| m.trim().is_empty()))
         .map(|l| {
             serde_json::json!({
@@ -400,6 +402,13 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
     };
     let design = design_id(session.project(), ask.design)?;
     let (commit, then, config) = read_at(session, &design, ask.rev)?;
+    // The boards' properties as the files read have them, and the
+    // releases their revisions are judged by (plan 14.D).
+    let board_files = match &commit {
+        None => session.snapshot(),
+        Some(c) => session.files_at(c)?.1,
+    };
+    let releases = super::releases_or_none(session);
     // The working netlist is the session's, flattened once per reading of
     // the project (#976); a revision's is flattened here.
     let n = match &then {
@@ -416,6 +425,7 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
     let all: Vec<&Occurrence> = n.occurrences.iter().collect();
     let mut lines = lines_of(p, &all, build);
     with_properties(session, p, commit.as_deref(), &mut lines);
+    lines.extend(board_lines(&board_files, p, &design, build, &releases));
     let mut v = serde_json::json!({
         "schema": ryupdm::lines::SCHEMA,
         "design": design,
@@ -447,6 +457,60 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
         }
     }
     Ok(v)
+}
+
+/// One line per board of `design` (design 1035, plan 14.D): the bare
+/// board a buyer orders, `board/<id>`, counted `build`, its properties
+/// (its `properties/<id>.json` over its name and `make_buy` `buy`), its
+/// revision the label it is released at as it is, else `working`.
+fn board_lines(
+    files: &ryu_session::fresh::Files,
+    p: &Project,
+    design: &Id,
+    build: u64,
+    releases: &ryupdm::history::Releases,
+) -> Vec<Line> {
+    p.boards
+        .iter()
+        .filter(|(_, b)| b.board.item.as_ref().is_ok_and(|f| &f.design == design))
+        .filter_map(|(id, b)| {
+            let part = Id::parse(id.as_str(), "part").ok()?;
+            let name = b
+                .board
+                .item
+                .as_ref()
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
+            let revision =
+                match ryupdm::state::derive_for::<crate::Eda>(files, &part, releases).status {
+                    ryupdm::state::Status::Released(l) => l,
+                    _ => "working".to_owned(),
+                };
+            let mut line = Line {
+                key: format!("board/{id}"),
+                part: format!("board/{id}"),
+                project: None,
+                revision,
+                quantity: build,
+                properties: [
+                    ("name".to_owned(), Value::from(name.clone())),
+                    ("make_buy".to_owned(), Value::from("buy")),
+                ]
+                .into(),
+                defaulted: vec!["name".to_owned(), "make_buy".to_owned()],
+                columns: [
+                    ("value".to_owned(), name),
+                    ("footprint".to_owned(), String::new()),
+                    ("refdes".to_owned(), String::new()),
+                    ("dnp".to_owned(), String::new()),
+                ]
+                .into(),
+            };
+            let props = format!("{}/{part}.json", super::PROPERTIES);
+            overlay(&mut line, files.get(&props).map(|b| &b[..]));
+            Some(line)
+        })
+        .collect()
 }
 
 /// The block occurrence an occurrence sits in: its reference up to its

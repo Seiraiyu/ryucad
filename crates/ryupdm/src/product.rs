@@ -48,6 +48,8 @@ pub enum PartKind {
     Item,
     /// ryuplm's: a controlled document of a catalogue (design 937).
     Document,
+    /// ryueda's: a design project's bare board (design 1035, plan 14.D).
+    Board,
 }
 
 impl PartKind {
@@ -59,6 +61,7 @@ impl PartKind {
             PartKind::Component => "component",
             PartKind::Item => "item",
             PartKind::Document => "document",
+            PartKind::Board => "board",
         }
     }
 
@@ -71,6 +74,7 @@ impl PartKind {
             PartKind::Component,
             PartKind::Item,
             PartKind::Document,
+            PartKind::Board,
         ]
         .into_iter()
         .find(|k| k.as_str() == s)
@@ -169,6 +173,12 @@ pub fn identity<P: Product>(src: &dyn Source) -> Option<Identity> {
 #[cfg(test)]
 mod tests {
     use super::PartKind;
+
+    #[test]
+    fn a_board_is_a_kind_of_part() {
+        assert_eq!(PartKind::Board.as_str(), "board");
+        assert_eq!(PartKind::parse("board"), Some(PartKind::Board));
+    }
 
     #[test]
     fn part_kinds_read_and_write_by_name() {

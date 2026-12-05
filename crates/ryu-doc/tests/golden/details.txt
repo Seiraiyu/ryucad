@@ -398,6 +398,14 @@ board_unchecked exit 1 "Board unchecked"
   board str The board, by ID.
   error obj Why the merged board can't be checked.
 
+board_not_released exit 1 "Board not released"
+  board str The board, by ID.
+  status str The board's release status now: in_work, modified, obsolete or unknown.
+
+board_drc_error exit 1 "Board DRC error"
+  board str The board, by ID.
+  finding obj The DRC finding, as `board drc` lists it.
+
 board_reference_not_found exit 1 "Board reference not found"
   board str The board's ID.
   reference str The reference, which nothing on the board answers to.

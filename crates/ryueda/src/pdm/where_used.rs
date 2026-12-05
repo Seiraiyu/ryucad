@@ -346,6 +346,12 @@ pub struct Ask<'a> {
 /// checkouts'.
 pub fn answer(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Result<Value> {
     use crate::error::{Code, Error};
+    // A board (plan 14.D): the design that assembles it.
+    if let Ok(id) = Id::parse(ask.part, "part")
+        && super::kind_of(&session.snapshot(), &id).ok() == Some(ryupdm::product::PartKind::Board)
+    {
+        return board_rows(session, &id);
+    }
     let p = session.project();
     if p.manifest.project_kind != crate::project::ProjectKind::Library {
         return Err(Error::new(
@@ -409,6 +415,50 @@ pub fn answer(session: &mut crate::session::Session, ask: &Ask) -> crate::error:
         v["direct"] = json!(true);
     }
     Ok(v)
+}
+
+/// Where a board is used (design 1035, plan 14.D): the design that
+/// assembles it (`working`, quantity 1) and that design's official
+/// releases whose results cover it (`drc_<board>`), with ryupdm's rows.
+fn board_rows(session: &mut crate::session::Session, id: &Id) -> crate::error::Result<Value> {
+    let bid = Id::parse(id.as_str(), "board")?;
+    let design = session.project().boards[&bid]
+        .board
+        .item
+        .as_ref()
+        .map_err(Clone::clone)?
+        .design
+        .clone();
+    let releases = super::releases_or_none(session);
+    let files = session.snapshot();
+    let prefix = format!("{}/{design}/", super::RELEASES);
+    let key = format!("drc_{id}");
+    let released: Vec<Value> = releases
+        .official
+        .iter()
+        .filter(|(path, _)| path.starts_with(&prefix))
+        .filter(|(path, _)| {
+            files
+                .get(*path)
+                .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+                .is_some_and(|r| r["results"].get(&key).is_some())
+        })
+        .map(|(path, o)| {
+            let label = path
+                .strip_prefix(&prefix)
+                .and_then(|f| f.strip_suffix(".json"))
+                .unwrap_or_default();
+            json!({"design": design, "label": label, "commit": o.commit})
+        })
+        .collect();
+    Ok(json!({
+        "schema": ryupdm::lines::SCHEMA,
+        "part": id,
+        "project": session.project().manifest.project,
+        "working": [{"design": design, "quantity": 1}],
+        "released": released,
+        "problems": [],
+    }))
 }
 
 #[cfg(test)]
