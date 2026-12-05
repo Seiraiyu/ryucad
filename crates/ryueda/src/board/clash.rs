@@ -119,8 +119,38 @@ pub fn net_objects(board: &Id, sides: &[&Files]) -> BTreeMap<String, BTreeSet<St
     out
 }
 
+/// Each net's parts on board `board`, by placement file: every
+/// occurrence with a pad on it, on every side given. A finding that names
+/// a net (an open's, a claim mismatch's) stands on them too: a part moved
+/// onto copper of another net is named by neither.
+pub fn net_parts(sides: &[&Project], board: &Id) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for p in sides {
+        let Some(design) = p
+            .boards
+            .get(board)
+            .and_then(|b| b.board.item.as_ref().ok())
+            .map(|b| b.design.clone())
+        else {
+            continue;
+        };
+        let Ok((_, occs)) = super::occ::occurrences(p, &design) else {
+            continue;
+        };
+        for o in occs {
+            for net in o.nets.values() {
+                out.entry(net.clone())
+                    .or_default()
+                    .insert(super::file::placement_path(board, &o.reference));
+            }
+        }
+    }
+    out
+}
+
 /// The files finding `f` of board `board` stands on: what its references
-/// name, an open's net's copper, and the board's `board.json` and
+/// name, the copper and parts of the net it names (an open's, a claim
+/// mismatch's), and the board's `board.json` and
 /// `rules.json` (a rule or outline changed on one side is a cause of what
 /// the other side's copper breaks).
 pub fn objects(
@@ -303,7 +333,10 @@ pub(crate) fn judge(
         let mut named: Vec<&Project> = vec![p, three.ours, three.theirs];
         named.extend(three.base);
         let names = occurrence_names(&named, id);
-        let nets = net_objects(id, &[full, &sides.ours, &sides.theirs, &sides.base]);
+        let mut nets = net_objects(id, &[full, &sides.ours, &sides.theirs, &sides.base]);
+        for (net, parts) in net_parts(&named, id) {
+            nets.entry(net).or_default().extend(parts);
+        }
         for f in check.findings.iter().filter(|f| f.waived.is_none()) {
             let shared = on(&o, f) || on(&t, f);
             match (f.is_error(), shared) {

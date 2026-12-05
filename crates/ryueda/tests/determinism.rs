@@ -592,6 +592,99 @@ fn make_buck(board: &Path, threads: usize) {
     }
 }
 
+/// The buck's board on two branches (plan 14.C, `buck_board::sides`),
+/// merged: the status (commits stripped) and the files after every item
+/// is settled by its first repair, alike on one thread and eight.
+fn buck_merged(golden: &mut Golden, at: &Path) {
+    let run = |threads: usize| {
+        let repo = at.join(format!("m{threads}"));
+        let board = repo.join("board");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        make_buck(&board, threads);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "buck"]);
+        let (ours, theirs) = buck_board::sides();
+        let side = |cmds: &[Vec<String>]| {
+            for args in cmds {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&board, threads, &args);
+            }
+        };
+        git(&repo, &["checkout", "-q", "-b", "theirs"]);
+        side(&theirs);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "theirs"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        side(&ours);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "ours"]);
+        let _ = git_try(&repo, &["merge", "--no-commit", "-q", "theirs"]);
+        let mut status = ryueda(&board, threads, &["merge", "status"]);
+        for side in ["ours", "theirs", "base"] {
+            status[side]["commit"] = Value::Null;
+        }
+        for _ in 0..8 {
+            let now = ryueda(&board, threads, &["merge", "status"]);
+            let Some(c) = now["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["repairs"].as_array().is_some_and(|r| !r.is_empty()))
+                .cloned()
+            else {
+                break;
+            };
+            let repair = c["repairs"][0]["id"].as_str().unwrap().to_owned();
+            ryueda(
+                &board,
+                threads,
+                &[
+                    "merge",
+                    "resolve",
+                    c["id"].as_str().unwrap(),
+                    "--repair",
+                    &repair,
+                ],
+            );
+        }
+        let mut h = blake3::Hasher::new();
+        for (path, bytes) in files_of(&board) {
+            h.update(path.as_bytes());
+            h.update(&bytes);
+        }
+        git(&repo, &["reset", "-q", "--hard"]);
+        (status, h.finalize().to_hex()[..32].to_owned())
+    };
+    let one = run(1);
+    if std::env::var_os("SHOW_14C").is_some() {
+        for k in ["conflicts", "already_failing", "warnings"] {
+            for c in one.0[k].as_array().unwrap() {
+                println!(
+                    "14C {k}: {} {} {} {} {} {}",
+                    c["kind"], c["id"], c["code"], c["refs"], c["finding"], c["touched"]
+                );
+            }
+        }
+    }
+    assert_eq!(run(8), one, "one thread and eight");
+    assert!(
+        one.0["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "board_clash")
+            .count()
+            >= 2,
+        "the tracks and TP3 over the via: {}",
+        one.0["conflicts"]
+    );
+    golden.json("merge.buck.boards", &one.0);
+    golden
+        .got
+        .insert("merge.buck.boards.files".to_owned(), one.1);
+}
+
 /// The buck's board committed, edited (`buck_board::edits` and the pour
 /// whose net changed), diffed (counts, by object, and with DRC) and
 /// compared (its scene, whole and on copper.top, and its renders), as
@@ -2307,6 +2400,7 @@ fn netlists_and_erc_are_bit_exact() {
     four_layers(&mut golden, &dir.path().join("four"));
     buck_board(&mut golden, &dir.path().join("buck"));
     buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
+    buck_merged(&mut golden, &dir.path().join("buck-merged"));
     buck_mcad(&mut golden, &dir.path().join("buck"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
