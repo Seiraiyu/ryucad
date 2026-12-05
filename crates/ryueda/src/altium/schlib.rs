@@ -718,7 +718,7 @@ pub fn symbol_of(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A binary pin record's payload, framed (flag 1).
