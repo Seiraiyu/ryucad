@@ -6,7 +6,9 @@
 # <dir>/<name>/netlist.d356 (IPC-D-356), drc.json (KiCad's DRC at the
 # project's own rules, zones as filled) and gerber/ (every copper layer).
 # Every project gets <dir>/<name>/SOURCE and PROJECT (the .kicad_pro's
-# absolute path). With --no-kicad only the sources are fetched.
+# absolute path). With --no-kicad only the sources are fetched. Its pinned
+# Altium libraries (ryueda 11.C) go to <dir>/altium/<set>/, each file checked
+# against its SHA-256.
 #
 #   scripts/fetch-import-corpus.sh [--no-kicad] [dir]
 #
@@ -98,5 +100,24 @@ grep -E '^kicad ' "$list" | while read -r _ name repo commit project licence has
         layers=$(sed -n 's/^[[:space:]]*([0-9]* "\([^"]*\.Cu\)".*/\1/p' "$pcb" | paste -sd, -)
         kicad-cli pcb export gerbers --no-protel-ext -l "$layers" -o "$out/gerber/" "$pcb"
         echo "$stamp kicad $have" >"$out/EXPORTED"
+    fi
+done
+
+# Altium libraries (ryueda 11.C): each file fetched at its commit and
+# checked by its SHA-256, into <dir>/altium/<set>/; no tool needed.
+grep -E '^altium ' "$list" | while read -r _ set repo commit path licence hash; do
+    out=$dir/altium/$set
+    file=$out/$(basename "$path" | sed 's/%20/ /g')
+    mkdir -p "$out"
+    if [ ! -f "$file" ] || [ "$(sha "$file" | cut -d' ' -f1)" != "$hash" ]; then
+        echo "fetching $set: $path"
+        curl -fsSL -o "$file.part" "https://raw.githubusercontent.com/$repo/$commit/$path"
+        got=$(sha "$file.part" | cut -d' ' -f1)
+        if [ "$got" != "$hash" ]; then
+            echo "$set: $path hashes $got, pinned $hash" >&2
+            rm -f "$file.part"
+            exit 1
+        fi
+        mv "$file.part" "$file"
     fi
 done

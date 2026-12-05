@@ -1,0 +1,37 @@
+# ryueda's pinned Altium libraries (tests/import_corpus.rs,
+# pinned_altium_libraries_import): a block per set, written by
+# `UPDATE_MANIFEST=1`: the objects written by kind, the items refused
+# and the notices, each by code.
+
+altium francescosacco
+  symbols 1 footprints 2 components 1 models 0
+  refused none
+  notices import_rounded=1 import_unresolved=1
+altium francescosacco-intlib
+  symbols 1 footprints 1 components 1 models 0
+  refused none
+  notices import_rounded=1
+altium raphaelchang
+  symbols 1 footprints 8 components 1 models 7
+  refused none
+  notices import_rounded=1 import_unresolved=1
+altium raphaelchang-intlib
+  symbols 15 footprints 8 components 15 models 7
+  refused none
+  notices import_rounded=1 import_sim_model_dropped=1
+altium krgouveia
+  symbols 4 footprints 3 components 4 models 2
+  refused none
+  notices import_rounded=1
+altium celeron
+  symbols 1 footprints 1 components 1 models 0
+  refused none
+  notices import_codepage_assumed=2 import_rounded=1
+altium blinkinlabs
+  symbols 1 footprints 18 components 1 models 0
+  refused none
+  notices import_rounded=1
+altium qwave
+  symbols 5 footprints 0 components 5 models 0
+  refused none
+  notices import_dropped=1 import_rounded=1 import_unresolved=1

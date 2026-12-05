@@ -183,6 +183,123 @@ fn pinned_projects_import_check_and_update_clean() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Every `altium` line's set, in order, each once.
+fn altium_sets() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in std::fs::read_to_string(here().join("tests/import/pinned.txt"))
+        .unwrap()
+        .lines()
+    {
+        if let Some(set) = l
+            .strip_prefix("altium ")
+            .and_then(|r| r.split_whitespace().next())
+            && !out.iter().any(|s| s == set)
+        {
+            out.push(set.to_owned());
+        }
+    }
+    out
+}
+
+/// The pinned Altium libraries (ryueda 11.C), fetched by
+/// `scripts/fetch-import-corpus.sh`: each set's files imported together
+/// into a new project with `import altium`, no file refused, and the
+/// objects written, items refused and notices by code matching
+/// `tests/import/altium-manifest.txt` (`UPDATE_MANIFEST=1` writes it;
+/// review). Without the corpus it says so and passes, unless
+/// `RYUEDA_REQUIRE_ALTIUM=1`.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_altium_libraries_import() {
+    let dir = corpus().join("altium");
+    let require = std::env::var("RYUEDA_REQUIRE_ALTIUM").is_ok_and(|v| v == "1");
+    if !dir.is_dir() {
+        assert!(
+            !require,
+            "no {}: run scripts/fetch-import-corpus.sh",
+            dir.display()
+        );
+        println!("no {}: run scripts/fetch-import-corpus.sh", dir.display());
+        return;
+    }
+    let mut got = String::new();
+    for set in altium_sets() {
+        let sdir = dir.join(&set);
+        let mut files: Vec<String> = std::fs::read_dir(&sdir)
+            .unwrap_or_else(|_| panic!("no {}: run scripts/fetch-import-corpus.sh", sdir.display()))
+            .flatten()
+            .map(|e| e.path().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let mut args = vec!["import", "altium"];
+        args.extend(files.iter().map(String::as_str));
+        let t = std::time::Instant::now();
+        let a = ok(&root, &args);
+        println!("{set}: imported in {:?}", t.elapsed());
+        let count = |k: &str| -> usize {
+            ["added", "updated"]
+                .iter()
+                .map(|w| a[k][w].as_array().map_or(0, Vec::len))
+                .sum::<usize>()
+                + a[k]["unchanged"].as_u64().unwrap_or(0) as usize
+        };
+        let by_code = |list: &Value, key: &str| -> String {
+            let mut m: BTreeMap<String, usize> = BTreeMap::new();
+            for x in list.as_array().into_iter().flatten() {
+                *m.entry(x[key].as_str().unwrap_or("?").to_owned())
+                    .or_default() += 1;
+            }
+            if m.is_empty() {
+                return "none".to_owned();
+            }
+            m.iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let refused: Value = a["refused"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| json!({"code": r["error"]["code"]}))
+            .collect();
+        for r in a["refused"].as_array().unwrap() {
+            println!(
+                "{set}: refused {} {}: {}",
+                r["kind"], r["item"], r["error"]["message"]
+            );
+        }
+        got.push_str(&format!(
+            "altium {set}\n  symbols {} footprints {} components {} models {}\n  refused {}\n  notices {}\n",
+            count("symbols"),
+            count("footprints"),
+            count("components"),
+            a["models"]["added"].as_array().map_or(0, Vec::len),
+            by_code(&refused, "code"),
+            by_code(&a["notices"], "code"),
+        ));
+    }
+    let path = here().join("tests/import/altium-manifest.txt");
+    let head = "# ryueda's pinned Altium libraries (tests/import_corpus.rs,\n\
+                # pinned_altium_libraries_import): a block per set, written by\n\
+                # `UPDATE_MANIFEST=1`: the objects written by kind, the items refused\n\
+                # and the notices, each by code.\n\n";
+    if std::env::var_os("UPDATE_MANIFEST").is_some() {
+        std::fs::write(&path, format!("{head}{got}")).unwrap();
+    } else {
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        let want = want.strip_prefix(head).unwrap_or(&want);
+        assert_eq!(
+            got, want,
+            "tests/import/altium-manifest.txt is out of step: UPDATE_MANIFEST=1 and review"
+        );
+    }
+}
+
 #[test]
 fn kinds_are_folders_with_ids_starred() {
     assert_eq!(
