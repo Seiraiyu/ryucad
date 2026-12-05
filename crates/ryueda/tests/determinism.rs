@@ -2249,6 +2249,125 @@ fn the_bucks_board_pdm_is_bit_exact() {
     golden.finish();
 }
 
+/// A package file's bytes with what names this build or a commit taken
+/// out: ryueda's commit as `COMMIT`, every 40-hex commit as `-`, and the
+/// version as `export_hash` takes it (a record names the build that made
+/// it, so official commits differ between builds).
+fn package_hash(path: &str, bytes: &[u8]) -> String {
+    if path.ends_with(".png") || path.ends_with(".pdf") {
+        return blake3::hash(bytes).to_hex()[..32].to_owned();
+    }
+    let text = String::from_utf8_lossy(bytes).replace(env!("RYUEDA_COMMIT"), "COMMIT");
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_hexdigit() && c.is_ascii_lowercase() || c.is_ascii_digit() {
+            run.push(c);
+            continue;
+        }
+        out.push_str(if run.len() == 40 { "-" } else { &run });
+        run.clear();
+        out.push(c);
+    }
+    out.pop();
+    let name = path.rsplit('/').next().unwrap_or(path);
+    export_hash(name, out.as_bytes())
+}
+
+/// The buck's board and design packages (plan 14.E), released in a
+/// repository and packaged on one thread and eight: every file but the
+/// record hashed by [`package_hash`], and the manifest without its
+/// commits, record, build and the hashes of files that name them.
+#[test]
+fn the_bucks_packages_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-package.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let built = dir.path().join("built");
+    make_buck(&built, 1);
+    let b = buck_board::BOARD;
+    let mut first: Option<Vec<(String, Value)>> = None;
+    for threads in [1, 8] {
+        let at = dir.path().join(format!("p{threads}")).join("board");
+        copy_dir(&built, &at);
+        git(&at, &["init", "-q"]);
+        ryueda(&at, threads, &["pdm", "init"]);
+        ryueda(&at, threads, &["props", "set", b, "number=PCB-0001"]);
+        ryueda(&at, threads, &["release", "propose", b]);
+        git(&at, &["add", "-A"]);
+        git(&at, &["commit", "-q", "-m", "board A"]);
+        ryueda(
+            &at,
+            threads,
+            &["props", "set", "supply", "number=PCBA-0001"],
+        );
+        let list = ryueda(&at, threads, &["libcomp", "list"]);
+        for c in list["libcomps"].as_array().unwrap() {
+            if c["mpn"].as_str().unwrap_or_default().is_empty() {
+                let id = c["id"].as_str().unwrap();
+                let mpn = format!("TEST-{id}");
+                ryueda(
+                    &at,
+                    threads,
+                    &[
+                        "libcomp",
+                        "edit",
+                        id,
+                        "--manufacturer",
+                        "Yageo",
+                        "--mpn",
+                        &mpn,
+                    ],
+                );
+            }
+        }
+        ryueda(&at, threads, &["release", "propose", "supply"]);
+        git(&at, &["add", "-A"]);
+        git(&at, &["commit", "-q", "-m", "supply A"]);
+        let mut got = Vec::new();
+        for (key, part) in [("board", b), ("design", "supply")] {
+            let out = at.join("..").join(format!("{key}.zip"));
+            ryueda(
+                &at,
+                threads,
+                &["release", "package", part, "--out", out.to_str().unwrap()],
+            );
+            let zip = std::fs::read(&out).unwrap();
+            let (m, files) = ryupdm::package::verify::files(&zip).unwrap();
+            let hashes: BTreeMap<String, String> = files
+                .iter()
+                .filter(|(p, _)| p != ryupdm::package::RECORD)
+                .map(|(p, d)| (p.clone(), package_hash(p, d)))
+                .collect();
+            let mut v = m.to_json();
+            for k in ["commit", "content", "record", "project", "built_with"] {
+                v[k] = Value::from("-");
+            }
+            for c in v["children"].as_array_mut().into_iter().flatten() {
+                c["project"] = Value::from("-");
+            }
+            for f in v["files"].as_array_mut().unwrap() {
+                f["blake3"] = Value::from("-");
+                f["size"] = Value::from("-");
+            }
+            got.push((
+                format!("pdm.buck.package.{key}"),
+                serde_json::json!({"manifest": v, "files": hashes}),
+            ));
+        }
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(&got, f, "one thread and eight"),
+        }
+    }
+    for (name, v) in first.unwrap() {
+        golden.json(&name, &v);
+    }
+    golden.finish();
+}
+
 /// The buck's board merge (plan 14.C) in a test of its own, so it has a
 /// process and nextest's time of its own: in `netlists_and_erc_are_bit_exact`
 /// it took that test past its 300 s.
