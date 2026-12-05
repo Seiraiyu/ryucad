@@ -131,7 +131,7 @@ Two more products in this repo share ryucad's files, sessions and CLI convention
 - A daemon that holds a catalogue in memory for agents, at 100,000 items.
 
 ```sh
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.1.0/install-ryuplm.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.0/install-ryuplm.sh | sh
 ```
 
 ## Install
@@ -226,8 +226,9 @@ The default build has no C++ dependency; OCCT and SMLib appear only behind featu
 | [ryueda-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.1.0) | 2026-11-30 | ryueda's first release, on its own line with its own installers: symbol, footprint and component libraries with KiCad import, hierarchical blocks, the netlist and ERC, schematics laid out, drawn and linted, the live session and its window, Git diffs and merges by value, the first board placed, routed, checked by DRC and exported as Gerber X2, Excellon, BOM and pick and place, part data, releases, BOMs and where-used |
 | [ryueda-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.2.0) | 2026-12-02 | The board: stackups of any layer count with blind and buried vias, parts on both sides, rules and fab presets as data with net classes and waivers, placement by constraint, keepouts and text, pours and planes, DRC re-run as each write lands, footprints authored by command, routing with push and shove, differential pairs, lengths and impedance, and exports named for the board. A four-layer buck converter laid out clean. Installs over ryueda-v0.1.0 in place |
 | [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, on its own line with its own installers: catalogues of items in Git with or without CAD, numbering schemes, classes and AMLs, releases through ryupdm's core with labels, links to ryucad assemblies and ryueda designs, BOMs joining them, where-used across checkouts, documents, and imports from CSV, XLSX, JSON, JSON Lines and XML through committed mappings, at 100,000 items |
+| [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`, following agents through items, BOMs, where-used, findings, ECOs, compliance and cost, with undo and redo. ECOs with affected parts, dispositions, effectivity, approval rules and implementation on the release branch. Compliance with regulations as data, declarations, exemptions, substances and evidence that expires, rolled up through BOMs; costs in exact decimals by currency. Change requests written and read as GitHub issues. Installs over ryuplm-v0.1.0 in place |
 
-Each release is tested end to end on a Mac, Linux and Windows before it is tagged. v0.8.0-pre.1 passed 319 of 322 scenario steps on davids-m4 (Apple M4, #380) and failed 5 of 321 on seiraiyu2 (AMD Ryzen 9 9955HX, Windows 11, #381). The failures are filed and burnt down in v0.8.x. ryueda-v0.1.0-pre.1's findings were burnt down before the tag, and ryueda-v0.1.0 passed 203 of 203 scenario steps on each of the three (#1090, #1092, #1098). ryueda-v0.2.0, the same way, passed 307 of 307, a four-layer board and the buck included (#1282, #1287, #1289). ryuplm-v0.1.0-pre.5's findings were burnt down the same way, and ryuplm-v0.1.0 passed 295 of 295 on each of the three (#1159, #1160, #1156).
+Each release is tested end to end on a Mac, Linux and Windows before it is tagged. v0.8.0-pre.1 passed 319 of 322 scenario steps on davids-m4 (Apple M4, #380) and failed 5 of 321 on seiraiyu2 (AMD Ryzen 9 9955HX, Windows 11, #381). The failures are filed and burnt down in v0.8.x. ryueda-v0.1.0-pre.1's findings were burnt down before the tag, and ryueda-v0.1.0 passed 203 of 203 scenario steps on each of the three (#1090, #1092, #1098). ryueda-v0.2.0, the same way, passed 307 of 307, a four-layer board and the buck included (#1282, #1287, #1289). ryuplm-v0.1.0-pre.5's findings were burnt down the same way, and ryuplm-v0.1.0 passed 295 of 295 on each of the three (#1159, #1160, #1156). ryuplm-v0.2.0, the same way, passed 497 of 497 on Linux and Windows, the upgrade from v0.1.0 included (#1314, #1317); on the Mac, three runs passed 494 to 496, the misses all one file-watch race also in pre.1, filed as #1373 (#1319).
 
 ### Next
 
@@ -238,7 +239,7 @@ Each release is tested end to end on a Mac, Linux and Windows before it is tagge
 | ryupdm | | Teams and hosting (6), release packages (7) |
 | ryueda | The board (7) | Routing, outputs and MCAD, design import, verification |
 | ryudfm | The copper engine (1) | Rules and waivers, fabrication and assembly checks |
-| ryuplm | Change requests (5) | Releasing what is finished: items in the app and the hosted pages (1), ECOs (4), compliance and cost (7); then across domains (6) |
+| ryuplm | | Across domains (6) |
 
 Roadmaps are plans, not commitments, and versions aren't assigned ahead of time.
 
