@@ -2404,6 +2404,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-cfb"
+version = "0.0.0"
+
+[[package]]
 name = "ryu-copper"
 version = "0.0.0"
 dependencies = [
@@ -2601,10 +2605,12 @@ dependencies = [
  "clap",
  "getrandom 0.3.4",
  "mimalloc",
+ "miniz_oxide 0.8.9",
  "pdf-writer",
  "rayon",
  "resvg",
  "ryu-board",
+ "ryu-cfb",
  "ryu-copper",
  "ryu-doc",
  "ryu-draw",
@@ -2667,6 +2673,7 @@ dependencies = [
  "rayon",
  "roxmltree 0.20.0",
  "ryu-board",
+ "ryu-cfb",
  "ryu-copper",
  "ryu-ipc2581",
  "ryu-mcad",

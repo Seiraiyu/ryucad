@@ -551,6 +551,23 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Altium Designer libraries (`.SchLib`, `.PcbLib`, `.IntLib`, by
+    /// absolute path; design 1145, ryueda 11.C) into this project's
+    /// library, or with `into` a library project's it names.
+    /// `mechanical` names Altium's mechanical layers (`"15": "courtyard"`;
+    /// question 1675): each else becomes `user.<n>`.
+    #[serde(rename = "import.altium")]
+    ImportAltium {
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        mechanical: std::collections::BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Another tool's design (design 1145: a KiCad project, schematic or
     /// board, by absolute path) imported: its library, connectivity,
     /// drawing and boards, as one logged change, recorded in
@@ -2582,6 +2599,7 @@ impl Request {
             Request::LibUpdate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
+            | Request::ImportAltium { .. }
             | Request::ImportDesign { .. }
             | Request::ImportUpdate { .. }
             | Request::LintConfigure { .. }
@@ -2623,6 +2641,7 @@ impl Request {
                 | Request::LibcompEdit { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
+                | Request::ImportAltium { dry_run: false, .. }
                 | Request::ImportForget { .. }
                 | Request::ImportDesign { dry_run: false, .. }
                 | Request::ImportUpdate { dry_run: false, .. }
