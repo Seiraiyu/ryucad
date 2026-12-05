@@ -113,6 +113,10 @@ pub fn answer_live(
     me: Option<&str>,
     req: Request,
 ) -> Result<Answer> {
+    // A write starts from the disk as it is, events late or not (#1373).
+    if live.is_some() && req.mutates() {
+        ryu_session::fresh::next_check_writes();
+    }
     let external = session.refresh_changes()?;
     let changed = !external.is_empty();
     let epoch = session.epoch();

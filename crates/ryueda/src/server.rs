@@ -232,6 +232,10 @@ pub fn answer(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
+    // A write starts from the disk as it is, events late or not (#1373).
+    if live.is_some() && req.mutates() {
+        ryu_session::fresh::next_check_writes();
+    }
     let refreshing = std::time::Instant::now();
     let external = {
         let _s = crate::profile::stage("refresh");
