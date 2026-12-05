@@ -1016,6 +1016,26 @@ impl NurbsSurface {
 mod tests {
     use super::*;
 
+    /// Plan 25.D: a bound's cost is its pieces at the sheet cost of their
+    /// degrees: one piece for a box inside a span, every piece for the
+    /// whole domain.
+    #[test]
+    fn a_bounds_cost_counts_its_pieces() {
+        use crate::geom::{Frame, Surface, Torus};
+        let t = Surface::Torus(Torus::new(Frame::WORLD, 2.0, 0.5).unwrap());
+        let tau = core::f64::consts::TAU;
+        let (n, _) = t.to_nurbs([[0.0, tau], [0.0, tau]]).unwrap();
+        let [p, q] = n.degrees().map(|d| d as u64);
+        let each = (p + 1) * (q + 1) / 2 + 1;
+        assert_eq!(n.derivative_bounds_cost([[0.1, 0.2], [0.1, 0.2]]), each);
+        let all = n.patches().len() as u64;
+        assert!(all > 1);
+        assert_eq!(
+            n.derivative_bounds_cost([[0.0, tau], [0.0, tau]]),
+            all * each
+        );
+    }
+
     /// `jet3_box_small` meets `jet3_box` on every box and holds `jet3` at
     /// boxes' middles, on a torus's exact rational form, boxes from a
     /// point to a tenth of the domain (#254).
