@@ -35,17 +35,33 @@ const LIB_FOOTPRINTS: &str = "library/footprints";
 /// content hashes read, what ERC reads to work a design's results out
 /// again at a commit (the whole library: a footprint's model must be
 /// there, though no hash reads its bytes), and the properties.
-const PART_FOLDERS: [&str; 6] = [
+const PART_FOLDERS: [&str; 8] = [
     DESIGNS,
     BLOCKS,
     RAILS,
     CLASSES,
     crate::library::DIR,
     PROPERTIES,
+    BOARDS,
+    PRESETS,
 ];
 
+/// A design project's boards and its presets (design 1035, plan 14.D).
+const BOARDS: &str = crate::board::BOARDS;
+const PRESETS: &str = crate::board::preset::PRESETS;
+
 /// The folders one part's revision reads ([`Product::part_files`]).
-const READ_FOLDERS: [&str; 4] = [BLOCKS, RAILS, CLASSES, crate::library::DIR];
+/// A board's revision reads its design and its preset too, and a design's
+/// its boards (plan 14.D): one list serves every part.
+const READ_FOLDERS: [&str; 7] = [
+    BLOCKS,
+    RAILS,
+    CLASSES,
+    crate::library::DIR,
+    BOARDS,
+    DESIGNS,
+    PRESETS,
+];
 
 /// The folders whose files may belong to any part ([`Product::shared`]).
 const SHARED_FOLDERS: [&str; 6] = [
@@ -161,6 +177,16 @@ pub fn kind_name(kind: ProjectKind) -> &'static str {
     part_kind(kind).as_str()
 }
 
+/// The board a file under `boards/<id>/` belongs to (plan 14.D).
+fn board_of(path: &str) -> Option<Id> {
+    let rest = path.strip_prefix(BOARDS)?.strip_prefix('/')?;
+    let (id, file) = rest.split_once('/')?;
+    if file.is_empty() {
+        return None;
+    }
+    Id::parse(id, "part").ok()
+}
+
 /// The ID a part's file (`<folder>/<id>.json`) names, if `path` is one.
 fn file_id(path: &str, folder: &str) -> Option<Id> {
     let name = path.strip_prefix(folder)?.strip_prefix('/')?;
@@ -177,14 +203,44 @@ impl Product for crate::Eda {
             ProjectKind::Design => DESIGNS,
             ProjectKind::Library => LIB_COMPONENTS,
         };
-        let mut out: Vec<Id> = src
+        let mut ids: Vec<Id> = src
             .list(folder)?
             .into_iter()
             .filter(|(_, k)| *k == crate::source::Kind::File)
             .filter_map(|(n, _)| file_id(&format!("{folder}/{n}"), folder))
             .collect();
-        out.sort();
-        Ok(out.into_iter().map(|id| (id, part_kind(kind))).collect())
+        ids.sort();
+        let mut out: Vec<(Id, ryupdm::product::PartKind)> =
+            ids.into_iter().map(|id| (id, part_kind(kind))).collect();
+        // A design project's boards, each a part of its own (plan 14.D).
+        if kind == ProjectKind::Design && src.is_dir(BOARDS)? {
+            let mut boards: Vec<Id> = Vec::new();
+            for (name, k) in src.list(BOARDS)? {
+                let at = format!("{BOARDS}/{name}/{}", crate::board::BOARD_FILE);
+                if k == crate::source::Kind::Dir
+                    && let Ok(id) = Id::parse(&name, "part")
+                    && src.read(&at)?.is_some()
+                {
+                    boards.push(id);
+                }
+            }
+            boards.sort();
+            if let Some(both) = boards.iter().find(|b| out.iter().any(|(d, _)| d == *b)) {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{both} is both a design and a board: their properties and releases would share one ID; give the board another --id"
+                    ),
+                )
+                .with("part", both));
+            }
+            out.extend(
+                boards
+                    .into_iter()
+                    .map(|b| (b, ryupdm::product::PartKind::Board)),
+            );
+        }
+        Ok(out)
     }
 
     fn properties_path(part: &Id) -> String {
@@ -205,6 +261,7 @@ impl Product for crate::Eda {
         file_id(path, DESIGNS)
             .or_else(|| file_id(path, LIB_COMPONENTS))
             .or_else(|| file_id(path, PROPERTIES))
+            .or_else(|| board_of(path))
     }
 
     /// The manifest, `erc.json`, blocks, rails, classes and the library's
@@ -216,6 +273,7 @@ impl Product for crate::Eda {
             || path == crate::project::ERC
             || SHARED_FOLDERS
                 .iter()
+                .chain(&[BOARDS, PRESETS])
                 .any(|d| path.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
     }
 
@@ -349,15 +407,48 @@ pub(crate) mod tests {
             <crate::Eda as Product>::part_files(&id("d")),
             PartFiles {
                 files: vec!["designs/d.json".into(), "properties/d.json".into()],
-                folders: ["blocks", "rails", "classes", "library"]
-                    .map(String::from)
-                    .to_vec(),
+                folders: [
+                    "blocks", "rails", "classes", "library", "boards", "designs", "presets"
+                ]
+                .map(String::from)
+                .to_vec(),
             }
         );
         let v: Value = serde_json::from_slice(&f[MANIFEST]).unwrap();
         let i = <crate::Eda as Product>::identity(&v).unwrap();
         assert_eq!(i.project, Some(crate::project::tests::pid(1)));
         assert_eq!((i.forked_from, i.unit), (None, crate::units::Unit::Mm));
+    }
+
+    #[test]
+    fn a_design_projects_boards_are_parts_of_kind_board() {
+        use ryupdm::product::PartKind;
+        let mut f = board(ProjectKind::Design);
+        f.insert(
+            "boards/mainb/board.json".into(),
+            br#"{"design":"d","format":1,"kind":"ryueda.board","name":"Main","outline":{"edges":[{"to":[10,0],"type":"line"},{"to":[10,10],"type":"line"},{"to":[0,10],"type":"line"},{"to":[0,0],"type":"line"}],"start":[0,0]},"preset":"jlc-2l"}"#.to_vec(),
+        );
+        assert_eq!(
+            <crate::Eda as Product>::parts(&f).unwrap(),
+            [(id("d"), PartKind::Design), (id("mainb"), PartKind::Board)]
+        );
+        let e = |p: &str| <crate::Eda as Product>::part_of(p);
+        assert_eq!(e("boards/mainb/board.json"), Some(id("mainb")));
+        assert_eq!(e("boards/mainb/tracks/t1.json"), Some(id("mainb")));
+        assert_eq!(e("boards/mainb"), None);
+        for s in ["boards/mainb/placements/r1.json", "presets/p.json"] {
+            assert!(<crate::Eda as Product>::shared(s), "{s}");
+        }
+        let own = <crate::Eda as Product>::part_files(&id("mainb"));
+        for d in ["boards", "designs", "presets"] {
+            assert!(own.folders.iter().any(|x| x == d), "{d}: {own:?}");
+        }
+        // One ID as both a design and a board is refused.
+        let b = f["boards/mainb/board.json"].clone();
+        f.insert("boards/d/board.json".into(), b);
+        let err = <crate::Eda as Product>::parts(&f).unwrap_err();
+        assert_eq!(err.code, Code::InvalidParam);
+        assert_eq!(err.details["part"], "d");
     }
 
     #[test]
