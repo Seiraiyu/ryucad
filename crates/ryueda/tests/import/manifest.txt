@@ -9,7 +9,7 @@ project gb-cart256k-a
 project vna-se-probe
   written blocks/*=2 blocks/*/components=4 blocks/*/nets=1 boards/*=2 boards/*/drawings=5 boards/*/keepouts=1 boards/*/placements=4 boards/*/pours=4 boards/*/tracks=5 boards/*/vias=23 designs=1 library/components=3 library/footprints=4 library/symbols=3 presets=1 rails=1
   notes import_dropped=6 import_ignored=3 import_rounded=1 import_symbol_differs=1
-  board-check errors 9 warnings 5
+  board-check errors 7 warnings 3
 project osm-l-bmc-som
   written blocks/*=34 blocks/*/components=372 blocks/*/instances=19 blocks/*/nets=1040 boards/*=2 boards/*/drawings=252 boards/*/keepouts=9 boards/*/placements=384 boards/*/pours=83 boards/*/tracks=7658 boards/*/vias=1744 classes=6 designs=1 library/components=64 library/footprints=219 library/symbols=64 presets=1 rails=11
   notes import_dropped=191 import_ignored=23 import_part_moved=34 import_rounded=1 import_rule_dropped=34 import_symbol_differs=186
