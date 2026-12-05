@@ -26,7 +26,7 @@
 
 use crate::boolean::build::Kept;
 use crate::boolean::classify::inner_point;
-use crate::boolean::table::{Boundary, GeId, Member, Scope, Table, build_in};
+use crate::boolean::table::{Boundary, GeId, Member, Scope, Table};
 use crate::boolean::{FaceRef, Fail, assemble, past_cap};
 use crate::check::{Fault, check_intersections_in};
 use crate::geom::Point2;
@@ -161,6 +161,7 @@ pub(crate) fn resolve(
         body,
         pairs,
         &crate::intersect::Seams::new(),
+        None,
         select,
         alone,
         m,
@@ -168,22 +169,22 @@ pub(crate) fn resolve(
 }
 
 /// [`resolve`], the pairs in `seams` known to meet along them (the
-/// re-trim's kept faces tangent along an input edge, #652).
+/// re-trim's kept faces tangent along an input edge, #652). `pair` caps
+/// each face pair it meets (the re-trim's `Scope::Meet`, plan 25.D).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_seamed(
     key: OpKey,
     body: &Body,
     pairs: &BTreeSet<(FaceId, FaceId)>,
     seams: &crate::intersect::Seams,
+    pair: Option<crate::work::Scope>,
     select: &Select<'_>,
     alone: &(dyn Fn(FaceId) -> bool + Sync),
     m: &Meter,
 ) -> Result<Option<(Body, Journal)>, Fail> {
     let ops = [body.clone()];
-    let table = if seams.is_empty() {
-        build_in(&ops, Scope::Pairs(pairs), m)?
-    } else {
-        crate::boolean::table::build_seamed(&ops, Scope::Pairs(pairs), seams, m)?
-    };
+    let seams = (!seams.is_empty()).then_some(seams);
+    let table = crate::boolean::table::build_capped(&ops, Scope::Pairs(pairs), pair, seams, m)?;
     let pieces = split_all(&ops, &table, m)?;
     let groups = groups(body, &table, &pieces, alone);
     let kept = select(&ops, &table, &pieces, &groups, m)?;

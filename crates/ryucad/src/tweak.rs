@@ -55,22 +55,29 @@ pub const TYPES: [&str; 6] = [
 /// on cox-worker-5, 2026-11-11), when no edit of a real file built; `1 <<
 /// 27` since #1251 (v0.10.0-pre.2's e2e, 2026-11-30), when ryukei 24.D's
 /// delete of CTC 02 with PMI #295's three blends refused under `1 << 24`
-/// (halted at 20,534,653 units; built, it spends 30,297,917). Units are
-/// the same on every machine.
-pub const DEFAULT_EDIT_BUDGET: u64 = 1 << 27;
+/// (halted at 20,534,653 units; built, it spends 30,297,917); `1 << 26`
+/// since ryukei 25.D (#1261), when CTC 02's delete fell to under a million
+/// units (25.B) and NIST FTC 08 AP242's became the largest (25.C's retry).
+/// Units are the same on every machine.
+pub const DEFAULT_EDIT_BUDGET: u64 = 1 << 26;
 
 /// The most work units a direct edit that builds was measured spending:
-/// since #1251, `delete_blend --below 2mm` on the pinned NIST CTC 02 with
-/// PMI (`AP203 with PMI/nist_ctc_02_asme1_ap203.stp`, solid #295, 487
-/// faces to 484, as part `ctc02`: #1255), 30,297,917 units, which ryucad's `corpus` test
+/// since ryukei 25.D (#1261, `nist_blend_deletes_under_a_budget` on
+/// cox-worker-2, 2026-12-05), `delete_blend --below 2mm` on the pinned NIST
+/// FTC 08 AP242 (`nist_ftc_08_asme1_ap242-e2.stp`, 247 faces to 211),
+/// 13,479,782 units, grown again by 25.C's retry; then STC 08 AP242's
+/// 7,347,388. From #1251 to 25.D, `delete_blend --below 2mm` on the
+/// pinned NIST CTC 02 with PMI (`AP203 with PMI/nist_ctc_02_asme1_ap203.stp`,
+/// solid #295, 487 faces to 484, as part `ctc02`: #1255), 30,297,917 units;
+/// since ryukei 25.B it spends 564,241, and ryucad's `corpus` test
 /// (`ctc_02_with_pmis_blends_delete_under_the_default_budget`) holds it
-/// to. Before it (plans 22.A, Task 20, and 22.B, Task 23), ryukei's
+/// under this figure. Before it (plans 22.A, Task 20, and 22.B, Task 23), ryukei's
 /// `edit_props` seed 70, a replace on 10 faces, 3,249,017 units. ryucad's
 /// own largest is 38,149 (`direct_edits`' groove run through, 29,957 in
 /// 22.A, before ryukei 16.A); its largest blend edit 9,705
 /// (`a_bosss_foot_and_a_pockets_rim_are_defeatured`); the goldens' 12,478
 /// (`topology_tweaks`' slide).
-pub const LARGEST_EDIT: u64 = 30_297_917;
+pub const LARGEST_EDIT: u64 = 13_479_782;
 
 const _: () = {
     assert!(DEFAULT_EDIT_BUDGET.is_power_of_two());
@@ -2599,7 +2606,7 @@ mod tests {
     fn the_default_budget_keeps_its_rule() {
         let rule = (4 * LARGEST_EDIT).max(1 << 20).next_power_of_two();
         assert_eq!(DEFAULT_EDIT_BUDGET, rule);
-        assert_eq!(DEFAULT_EDIT_BUDGET, 1 << 27);
+        assert_eq!(DEFAULT_EDIT_BUDGET, 1 << 26);
     }
 
     #[test]

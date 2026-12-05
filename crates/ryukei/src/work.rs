@@ -150,11 +150,14 @@ pub(crate) enum Scope {
     /// One deleted set's whole re-trim ladder (design 919, plan 23.B):
     /// every rung and build of it, their own caps nested inside.
     Gap,
+    /// One face pair a re-trim's table meets (design 1170, plan 25.D):
+    /// `face_face`, its traces and searches, and a held pair's seams.
+    Meet,
 }
 
 impl Scope {
     #[cfg_attr(not(feature = "work-stats"), allow(dead_code))]
-    pub(crate) const ALL: [Scope; 7] = [
+    pub(crate) const ALL: [Scope; 8] = [
         Scope::Trace,
         Scope::Search,
         Scope::Fit,
@@ -162,6 +165,7 @@ impl Scope {
         Scope::Union,
         Scope::Rung,
         Scope::Gap,
+        Scope::Meet,
     ];
 
     pub(crate) fn limit(self) -> u64 {
@@ -173,6 +177,7 @@ impl Scope {
             Scope::Union => UNION,
             Scope::Rung => RUNG,
             Scope::Gap => GAP,
+            Scope::Meet => MEET,
         }
     }
 
@@ -186,6 +191,7 @@ impl Scope {
             Scope::Union => "union",
             Scope::Rung => "rung",
             Scope::Gap => "gap",
+            Scope::Meet => "meet",
         }
     }
 }
@@ -222,19 +228,32 @@ const UNION: u64 = 1 << 24;
 /// `work`, `fuzz_regressions`, `tweak_props` and ryustep's `defeature`
 /// with its pinned bodies). Every rung past it refused: FTC 07's spent
 /// 95,573,843. Under design 669's ordered sum it bounds the rung's
-/// parallel pairs together, not each alone.
+/// parallel pairs together, not each alone. Measured again in plan 25.D
+/// (census XV, cox-worker-2, 2026-12-05): largest 1,002,740, a pinned
+/// body's rung 0; unchanged.
 const RUNG: u64 = 1 << 24;
-/// One deleted set's ladder (design 919, plan 23.B): four times the
+/// One deleted set's ladder (design 919, plan 23.B): 3.88 times the
 /// largest ladder that builds across ryukei's suites, `edit_props`,
-/// ryustep's committed and pinned corpora and ryucad's `direct_edits`,
-/// rounded up to a power of two (census VIII on cox-worker-2, 2026-11-18,
-/// main `ede45371`: largest 9,871,261 units, the bent rod's rim of plan
-/// 19.A, whose rung-0 first build spends 9,606,924 refusing `Uncertain`
-/// before its narrowed retry builds). Every refused set spent less: up to
-/// 27,459,995 (linkrods #11), so today the gap refuses nothing sooner:
-/// the owner chose the rule's figure (2026-11-18) over a margin under
-/// four. A work bound, not a tolerance.
-const GAP: u64 = 1 << 26;
+/// ryustep's committed and pinned corpora and ryucad's `direct_edits`
+/// (census XV on cox-worker-2, 2026-12-05, plan 25.D: 8,652,949 units, the
+/// bent rod's rim of plan 19.A, whose first build's pair stops at
+/// `Scope::Meet`). The rule's four times would round to `1 << 26`; the
+/// owner chose this power (question 1662 of plan 25.D), so NIST FTC 07 rd
+/// #7830 refuses inside the defeature test's deadline (33.6 M units, about
+/// 91 s, where its ladder ran 57.2 M). Plan 23.B set `1 << 26` by the rule
+/// over census VIII's 9,871,261. A work bound, not a tolerance.
+const GAP: u64 = 1 << 25;
+/// One face pair of a re-trim's table (design 1170, plan 25.D): 16 times
+/// the largest pair met in a build that builds, rounded up to a power of
+/// two (census XV on cox-worker-2, 2026-12-04, main `c842d1dab`: largest
+/// 264,071 units, a plane/extrusion pair in ryukei's `retrim` suite; the
+/// largest certified pair of any build of a ladder that builds is
+/// 304,032; the committed corpus's 14,617, the pinned corpus's 70,537,
+/// ryucad's `direct_edits`' 14,617). Past it the pair answers
+/// `Uncertain`, as at any cap: linkrods' held NURBS/plane pair spent
+/// 11,861,125 and the bent rod's rim's first build 9,606,922 (its
+/// narrowed build builds). A work bound, not a tolerance.
+const MEET: u64 = 1 << 23;
 
 static FREE: Work<'static> = Work::unlimited();
 
@@ -683,6 +702,17 @@ pub mod stats {
 
 #[cfg(test)]
 mod tests {
+    /// A face pair of a re-trim's table is capped by its own scope (plan
+    /// 25.D): 16 times the largest pair of a build that builds, inside a
+    /// rung's cap.
+    #[test]
+    fn a_meets_cap_is_its_scopes() {
+        assert_eq!(Scope::Meet.limit(), 1 << 23);
+        assert_eq!(Scope::Meet.name(), "meet");
+        assert!(Scope::ALL.contains(&Scope::Meet));
+        assert!(Scope::Meet.limit() < Scope::Rung.limit());
+    }
+
     use super::*;
 
     fn pool(threads: usize) -> rayon::ThreadPool {
@@ -1043,7 +1073,9 @@ mod tests {
         assert!(Scope::ALL.contains(&Scope::Gap));
         assert_eq!(Scope::Gap.name(), "gap");
         assert_eq!(Scope::Gap.limit(), GAP);
-        assert!(GAP.is_power_of_two() && GAP >= 4 * 9_871_261, "{GAP}");
+        // 3.88 times the largest ladder that builds (plan 25.D, the
+        // owner's margin, question 1662): the bent rod's 8,652,949.
+        assert!(GAP.is_power_of_two() && GAP >= 3 * 8_652_949, "{GAP}");
         let w = Work::unlimited();
         let m = Meter::new(&w);
         // A gap of 10 units: two rungs of 6 each get 10 between them.

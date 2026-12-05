@@ -975,4 +975,12 @@ fn a_stopped_delete_is_bounded() {
         delete_blends_with(OpKey(9), &rod, &spec, w)
     });
     eprintln!("delete (stopped): {spent} units");
+    // Its first build's held torus/cylinder pair spent 9,606,922 units
+    // refusing `Uncertain` (census VIII); under `Scope::Meet` it stops at
+    // `1 << 23`, and the narrowed build builds as before (plan 25.D):
+    // 8,652,978 in all, 9,871,290 before.
+    assert!(
+        spent < 9_000_000,
+        "the bent rod's first build's pair past Scope::Meet: {spent} units"
+    );
 }
