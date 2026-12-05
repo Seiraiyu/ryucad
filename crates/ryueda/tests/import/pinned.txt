@@ -1,0 +1,20 @@
+# ryueda's design-import corpus (design 1145, ryueda 11.B): open KiCad
+# projects, each pinned to a commit and the SHA-256 of its KiCad files,
+# fetched by scripts/fetch-import-corpus.sh and never committed.
+# tests/import_corpus.rs checks them against manifest.txt.
+#
+#   cli <version>        the `kicad-cli version` every export is made with
+#   kicad <name> <repo> <commit> <project> <licence> <sha256>
+#       <repo> a GitHub owner/name; <project> the .kicad_pro's path in the
+#       repo at <commit> (no spaces); <licence> an SPDX id from the repo's
+#       LICENSE; <sha256> of `sha256sum`'s lines for the project folder's
+#       *.kicad_pro, *.kicad_sch, *.kicad_pcb and *.kicad_dru, sorted by
+#       name (LC_ALL=C), as the script computes it.
+#
+# The boards are ryudfm's pinned ones (crates/ryudfm/tests/corpus/pinned.txt),
+# with their schematics.
+cli 9.0.8
+kicad gb-cart256k-a Gekkio/gb-hardware b5ade559bd988fd6c4f5941615d4d6d79dec9098 GB-CART256K-A/GB-CART256K-A.kicad_pro CC-BY-4.0 6af6affdeda0e80cd2ff31e43b4fb2604d8f8e40171630d58dfd7dcf970ddbca
+kicad vna-se-probe antmicro/vna-se-probe 96d6af354c2ff3c1c5f82fabbc4676161fc8804b vna-se-probe.kicad_pro Apache-2.0 5dec7c31f39b5b99d9448f054da414bb8ced50d6f283eaecea8baa6a1b4fbe09
+kicad osm-l-bmc-som antmicro/osm-l-bmc-som 241e7d299ee2facb4149a8df5f21f0102b09e6a9 bmc-reference-osm.kicad_pro Apache-2.0 c1936f2896e183e1beb9a4e3a00d24f476d9d50d5a1d806b62d59baf795b5c5b
+kicad lpddr4-test-board antmicro/lpddr4-test-board 5c8b5d3c27d6f3e802dc2d9022a1b1e87b725e5b lpddr4-test-board.kicad_pro Apache-2.0 6ce55d52fa9ea9786ddaea5516ee32ed7ddebe1fb3f7d170f5e9aab3d17e3a76

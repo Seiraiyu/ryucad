@@ -2348,6 +2348,70 @@ fn the_rp2040_board_is_bit_exact() {
     golden.finish();
 }
 
+/// The buck's board as a part (plan 14.D): its content, its design's
+/// content, the design's readiness problems (a dry run, PDM initialised),
+/// the BOM and the board's and the design's results, alike on one thread
+/// and eight. In a test of its own, as the board merge's.
+#[test]
+fn the_bucks_board_pdm_is_bit_exact() {
+    use ryupdm::product::Product;
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-pdm.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let built = dir.path().join("built");
+    make_buck(&built, 1);
+    let mut first: Option<Vec<(String, Value)>> = None;
+    for threads in [1, 8] {
+        let at = dir.path().join(format!("p{threads}")).join("board");
+        copy_dir(&built, &at);
+        git(&at, &["init", "-q"]);
+        ryueda(&at, threads, &["pdm", "init"]);
+        let files = ryueda::session::current(&at).unwrap();
+        let b = ryueda::id::Id::parse(buck_board::BOARD, "part").unwrap();
+        let d = ryueda::id::Id::parse("supply", "part").unwrap();
+        let pins = ryueda::pin::Pins::default();
+        let mut dry = ryueda(&at, threads, &["release", "propose", "supply", "--dry-run"]);
+        if let Some(o) = dry.as_object_mut() {
+            o.remove("supply");
+        }
+        let got = vec![
+            (
+                "pdm.buck.board.content".to_owned(),
+                Value::String(<ryueda::Eda as Product>::content(&files, &b).unwrap()),
+            ),
+            (
+                "pdm.buck.board.design_content".to_owned(),
+                Value::String(<ryueda::Eda as Product>::content(&files, &d).unwrap()),
+            ),
+            (
+                "pdm.buck.board.readiness".to_owned(),
+                dry["parts"][0]["problems"].clone(),
+            ),
+            (
+                "pdm.buck.board.bom".to_owned(),
+                ryueda(&at, threads, &["bom"]),
+            ),
+            (
+                "pdm.buck.board.results".to_owned(),
+                serde_json::json!({
+                    "board": ryueda::pdm::release::results(&at, &files, &b, &pins).unwrap(),
+                    "design": ryueda::pdm::release::results(&at, &files, &d, &pins).unwrap(),
+                }),
+            ),
+        ];
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(&got, f, "one thread and eight"),
+        }
+    }
+    for (name, v) in first.unwrap() {
+        golden.json(&name, &v);
+    }
+    golden.finish();
+}
+
 /// The buck's board merge (plan 14.C) in a test of its own, so it has a
 /// process and nextest's time of its own: in `netlists_and_erc_are_bit_exact`
 /// it took that test past its 300 s.
@@ -2643,13 +2707,23 @@ fn netlists_and_erc_are_bit_exact() {
     let one = kicad_lint(1);
     assert_eq!(kicad_lint(8), one);
     golden.json("symbols.lint", &one);
+    golden.finish();
+}
+
+/// The boards' goldens (ryueda 5 to 8): the breakout's and the four-layer
+/// board's, rules, placement, pours, routes, impedance, pairs and lengths,
+/// footprints and the notch. In a test of their own (#1301): in
+/// `netlists_and_erc_are_bit_exact` they took that test to 264-281 s,
+/// past nextest's 300 s on macOS and Windows' 45-minute shard.
+#[test]
+fn the_boards_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/boards.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
-    buck_board(&mut golden, &dir.path().join("buck"));
-    buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
-    buck_mcad(&mut golden, &dir.path().join("buck"));
-    buck_envelope(&mut golden, &dir.path().join("buck"));
-    enclosure_board(&mut golden, &dir.path().join("enclosure"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
@@ -2658,6 +2732,48 @@ fn netlists_and_erc_are_bit_exact() {
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
     footprint_section(&mut golden, &dir.path().join("footprints"));
+    golden.finish();
+}
+
+/// The enclosure round's board (ryueda 9.D), in a test of its own
+/// (#1301's split): it writes ryucad's `tests/data/pcba/enclosure/`.
+#[test]
+fn the_enclosure_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/enclosure.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    enclosure_board(&mut golden, &dir.path().join("enclosure"));
+    golden.finish();
+}
+
+/// The buck's board (ryueda 7.G), its PCBA (9.B) and its envelope (9.C),
+/// in a test of their own (#1301): `buck_mcad` and `buck_envelope` read
+/// the board `buck_board` built.
+#[test]
+fn the_buck_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_board(&mut golden, &dir.path().join("buck"));
+    buck_mcad(&mut golden, &dir.path().join("buck"));
+    buck_envelope(&mut golden, &dir.path().join("buck"));
+    golden.finish();
+}
+
+/// The buck's board diffed and compared (ryueda 14.B), in a test of its
+/// own (#1301).
+#[test]
+fn the_bucks_board_diff_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-diff.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
     golden.finish();
 }
 

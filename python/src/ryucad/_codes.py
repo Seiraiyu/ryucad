@@ -194,6 +194,7 @@ class Code(str, Enum):
     IMPORT_IMPLICIT_POWER = "import_implicit_power"
     IMPORT_RENAMED = "import_renamed"
     IMPORT_STACKUP_GUESSED = "import_stackup_guessed"
+    IMPORT_NETLIST_DIFFERS = "import_netlist_differs"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -384,6 +385,8 @@ class Code(str, Enum):
     MERGE_FAULTS = "merge_faults"
     BOARD_CLASH = "board_clash"
     BOARD_UNCHECKED = "board_unchecked"
+    BOARD_NOT_RELEASED = "board_not_released"
+    BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
     COMPONENT_OBSOLETE = "component_obsolete"
     COMPONENT_OUTDATED = "component_outdated"
@@ -718,6 +721,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_IMPLICIT_POWER: 1,
     Code.IMPORT_RENAMED: 1,
     Code.IMPORT_STACKUP_GUESSED: 1,
+    Code.IMPORT_NETLIST_DIFFERS: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,
@@ -908,6 +912,8 @@ EXIT: dict[Code, int] = {
     Code.MERGE_FAULTS: 1,
     Code.BOARD_CLASH: 1,
     Code.BOARD_UNCHECKED: 1,
+    Code.BOARD_NOT_RELEASED: 1,
+    Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
     Code.COMPONENT_OBSOLETE: 1,
     Code.COMPONENT_OUTDATED: 1,

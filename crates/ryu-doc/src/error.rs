@@ -508,6 +508,9 @@ pub enum Code {
     /// Import: a board with inner layers and no stackup, given an even
     /// one (a warning).
     ImportStackupGuessed,
+    /// Import: `import check` found pins on another net than the source
+    /// puts them on.
+    ImportNetlistDiffers,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1131,6 +1134,13 @@ pub enum Code {
     /// read, or its design doesn't flatten) though each side's could;
     /// `merge status`'s kind, blocking as a record does.
     BoardUnchecked,
+    /// ryueda: a design's board has no official release whose content is
+    /// its current content (design 1035); a problem of
+    /// `release_not_ready`, never a `check` fault.
+    BoardNotReleased,
+    /// ryueda: a board's DRC error not waived, as a release's problem
+    /// (design 1035): the finding in `details.finding`.
+    BoardDrcError,
     /// ryueda: a design places another project's library component at
     /// `working`, which a release can't pin (design 629); `ryueda lib pin`
     /// gives it a label. A problem of `release_not_ready`, never a `check`
@@ -1414,7 +1424,10 @@ pub enum Code {
     /// the source and in the catalogue since the last import, to different
     /// values. `details` has `item`, `key`, `row`, `field`, `base`,
     /// `catalogue` and `source`; the field is left alone until
-    /// `--prefer source|catalogue` or an edit settles it.
+    /// `--prefer source|catalogue` or an edit settles it. ryueda's design
+    /// import update gives it for a project file changed on both sides
+    /// (`path`, `base`, `ours`, `source`, `taken`), the project's kept
+    /// unless `--take source`.
     ImportConflict,
     /// ryuplm import finding (a warning): an item or a BOM line an import
     /// made before is no longer in its source. Nothing is deleted.
@@ -1752,6 +1765,7 @@ impl Code {
         Code::ImportImplicitPower,
         Code::ImportRenamed,
         Code::ImportStackupGuessed,
+        Code::ImportNetlistDiffers,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -1942,6 +1956,8 @@ impl Code {
         Code::MergeFaults,
         Code::BoardClash,
         Code::BoardUnchecked,
+        Code::BoardNotReleased,
+        Code::BoardDrcError,
         Code::ComponentNotReleased,
         Code::ComponentObsolete,
         Code::ComponentOutdated,
@@ -2996,6 +3012,19 @@ mod tests {
     }
 
     #[test]
+    fn eda_board_pdm_codes() {
+        for (c, s) in [
+            (Code::BoardNotReleased, "board_not_released"),
+            (Code::BoardDrcError, "board_drc_error"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
     fn eda_merge_codes() {
         for (c, s) in [
             (Code::RefdesClash, "refdes_clash"),
@@ -3054,6 +3083,7 @@ mod tests {
             (Code::ImportImplicitPower, "import_implicit_power"),
             (Code::ImportRenamed, "import_renamed"),
             (Code::ImportStackupGuessed, "import_stackup_guessed"),
+            (Code::ImportNetlistDiffers, "import_netlist_differs"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

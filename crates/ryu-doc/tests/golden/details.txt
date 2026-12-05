@@ -373,6 +373,11 @@ import_stackup_guessed exit 1 "Import stackup guessed"
   source str The source file, as the import names it.
   copper num Its copper layers.
 
+import_netlist_differs exit 1 "Import netlist differs"
+  pins arr The pins (`<designator>.<pin>`) on another net than the source's.
+  source arr The source's net they were on: its pins.
+  now arr The project's net the first of them is on now: its pins; null when it is on none.
+
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
   got str The project ID found there.
@@ -397,6 +402,14 @@ board_clash exit 1 "Board clash"
 board_unchecked exit 1 "Board unchecked"
   board str The board, by ID.
   error obj Why the merged board can't be checked.
+
+board_not_released exit 1 "Board not released"
+  board str The board, by ID.
+  status str The board's release status now: in_work, modified, obsolete or unknown.
+
+board_drc_error exit 1 "Board DRC error"
+  board str The board, by ID.
+  finding obj The DRC finding, as `board drc` lists it.
 
 board_reference_not_found exit 1 "Board reference not found"
   board str The board's ID.
@@ -758,9 +771,11 @@ import_conflict exit 1 "Import conflict"
   key str The item's key in the source.
   row num The source's row.
   field str The field that changed.
-  base any The value the last import wrote.
+  base any The value the last import wrote (ryueda: the file's BLAKE3 the record held).
   catalogue any The value in the catalogue.
-  source any The value in the source.
+  source any The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file).
+  ours any ryueda: the BLAKE3 of the project's file now; null when it was deleted.
+  taken bool ryueda: whether `--take source` took the source's version.
 
 import_missing exit 1 "Import missing"
   item str The item the source no longer has, or whose line it lost.

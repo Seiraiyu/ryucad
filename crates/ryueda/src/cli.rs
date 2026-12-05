@@ -782,6 +782,35 @@ enum ImportCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Read a design import's source again. Files untouched here take the
+    /// source's changes; files edited here keep their edits; files changed
+    /// on both sides are conflicts, kept as ours unless --take source names
+    /// them (every one when no FILE is named). One logged change.
+    Update {
+        name: String,
+        /// `source`: take the source's version of the conflicting FILEs.
+        #[arg(long, value_parser = ["source"])]
+        take: Option<String>,
+        /// Project files (as the conflicts name them) --take source covers.
+        #[arg(value_name = "FILE", requires = "take")]
+        files: Vec<String>,
+        /// Read, plan and check everything, write nothing, and say what
+        /// would change.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        long: LongArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Compare the project with its source as ryueda reads it: the same
+    /// pins on the same nets, and no copper open or joined that the source
+    /// has whole. Fails when they differ.
+    Check {
+        name: String,
+        #[command(flatten)]
+        long: LongArgs,
+    },
     /// The project's design imports, each with whether its source has
     /// moved since it was imported.
     List,
@@ -3744,6 +3773,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             dry_run: *dry_run,
             expected_revision: expect.expect.clone(),
         },
+        Command::Import(ImportCmd::Update {
+            name,
+            take,
+            files,
+            dry_run,
+            expect,
+            ..
+        }) => Request::ImportUpdate {
+            name: name.clone(),
+            take_all: take.is_some() && files.is_empty(),
+            take_source: if take.is_some() { files.clone() } else { Vec::new() },
+            dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::Check { name, .. }) => Request::ImportCheck { name: name.clone() },
         Command::Import(ImportCmd::List) => Request::ImportList {},
         Command::Import(ImportCmd::Show { name, check }) => Request::ImportShow {
             name: name.clone(),
@@ -6034,7 +6078,11 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             | PartsCmd::Search { long, .. }
             | PartsCmd::Show { long, .. },
         ) => long,
-        Command::Import(ImportCmd::Design { long, .. }) => long,
+        Command::Import(
+            ImportCmd::Design { long, .. }
+            | ImportCmd::Update { long, .. }
+            | ImportCmd::Check { long, .. },
+        ) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {

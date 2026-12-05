@@ -45,6 +45,10 @@ pub struct Notes {
     pub unmapped: BTreeSet<String>,
     /// The file's format version, past what KiCad 9 writes.
     pub newer: Option<u64>,
+    /// `Some` in a project's embedded symbols: pins of one number, unit and
+    /// place merged into one (KiCad's stacked pins), each `<symbol>
+    /// <number>`. `None` (libraries, stage 0): such pins are refused.
+    pub stacked: Option<BTreeSet<String>>,
 }
 
 impl Notes {
@@ -131,6 +135,19 @@ impl Notes {
                     ),
                 )
                 .with("layers", &self.unmapped),
+            );
+        }
+        if let Some(st) = self.stacked.as_ref().filter(|s| !s.is_empty()) {
+            out.push(
+                Fault::warning(
+                    Code::ImportDropped,
+                    format!(
+                        "{path}: stacked pins merged, one pin per number: {}",
+                        st.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                )
+                .with("reason", "stacked_pin")
+                .with("pins", st),
             );
         }
         out.into_iter().map(|f| f.with("path", path)).collect()

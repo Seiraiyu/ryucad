@@ -57,8 +57,25 @@ pub struct Record {
     pub options: Options,
     /// The ryueda version that wrote it.
     pub ryueda: String,
-    /// Each file the import wrote: its path and the BLAKE3 of its bytes.
+    /// Each file the import owns: its path and the BLAKE3 of the source's
+    /// version of it as last read (what was written, or, where an update
+    /// kept the project's own, what would have been: ryueda 11.B).
     pub written: BTreeMap<String, String>,
+}
+
+impl Record {
+    /// The file an update reads again: the recorded project file, else
+    /// its first schematic, else its first board (sorted paths).
+    pub fn entry(&self) -> Option<&str> {
+        ["kicad_pro", "kicad_sch", "kicad_pcb"]
+            .iter()
+            .find_map(|ext| {
+                self.files
+                    .keys()
+                    .find(|p| p.ends_with(&format!(".{ext}")))
+                    .map(String::as_str)
+            })
+    }
 }
 
 /// An import's record's path.
@@ -170,5 +187,23 @@ mod tests {
         );
         assert!(crate::git::project_file("imports/demo.json"));
         assert!(crate::session::tracks("imports/demo.json"));
+    }
+
+    #[test]
+    fn the_entry_is_the_project_file_else_the_schematic_else_the_board() {
+        let mut r = record();
+        r.files = [
+            ("../src/a.kicad_sch".to_owned(), String::new()),
+            ("../src/demo.kicad_pcb".to_owned(), String::new()),
+            ("../src/demo.kicad_pro".to_owned(), String::new()),
+        ]
+        .into();
+        assert_eq!(r.entry(), Some("../src/demo.kicad_pro"));
+        r.files.remove("../src/demo.kicad_pro");
+        assert_eq!(r.entry(), Some("../src/a.kicad_sch"));
+        r.files.remove("../src/a.kicad_sch");
+        assert_eq!(r.entry(), Some("../src/demo.kicad_pcb"));
+        r.files.clear();
+        assert_eq!(r.entry(), None);
     }
 }

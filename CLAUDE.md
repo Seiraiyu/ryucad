@@ -87,11 +87,13 @@ ryucad export <part> --out <file.stl|file.3mf> [--chord 0.01mm] [--angle 15deg] 
 ryucad export <part> --out <file.usda> [--no-brep|--no-mesh] [--pipe-tolerance 0.0001mm]  # as USD: omniSolid BrepArrays and meshes, instanced
 cargo test -p ryukei-bench --features occt,formats --release --test formats -- --nocapture   # STL read by OCCT, 3MF by lib3mf; devcontainer only
 cargo test -p ryukei-bench --features usd --release --test usd -- --nocapture   # USD opened by OpenUSD, validated and imported into SMLib by usd-brep; devcontainer only
-cd fuzz && cargo +nightly fuzz run predicates               # needs nightly + cargo-fuzz (targets also: interval, euler, nurbs, mesh, feature, sweep, intersect, general, boolean, blend, expr, sketch, mate, merge, pdm, step, heal, tolerant, self_union, codec, eda, eda_pdm, footprint, ipc2581, kicad, odb, shapes, hole_spec, batch, copper, plm; run offset with ASAN_OPTIONS=quarantine_size_mb=64, #746)
+cd fuzz && cargo +nightly fuzz run predicates               # needs nightly + cargo-fuzz (targets also: interval, euler, nurbs, mesh, feature, sweep, intersect, general, boolean, blend, expr, sketch, mate, merge, pdm, step, heal, tolerant, self_union, codec, eda, eda_pdm, footprint, ipc2581, kicad, kicad_project, import_write, odb, shapes, hole_spec, batch, copper, plm; run offset with ASAN_OPTIONS=quarantine_size_mb=64, #746)
 sh scripts/test-install.sh target/release/ryucad          # install.sh against a fake release
 sh scripts/smoke.sh target/release/ryucad target/release/ryucad-app   # an agent session, then the app's offscreen frame
 cargo run -p ryueda -- <command>                          # the ryueda CLI (`ryueda --help`); run in a ryueda project folder, or with -C <dir>
 cargo run -p ryueda -- import design <project.kicad_pro>   # a KiCad project imported: library, design, drawing and board, recorded in imports/<name>.json
+sh scripts/fetch-import-corpus.sh [--no-kicad]            # ryueda's pinned KiCad projects into target/import-corpus, checked by SHA-256, with kicad-cli's exports (devcontainer)
+cargo test -p ryueda --release --test import_corpus -- --ignored   # the pinned projects imported, checked and updated, to their manifest (UPDATE_MANIFEST=1 after a deliberate change)
 RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture   # the import fixture read by kicad-cli, its nets and pads against ryueda's; devcontainer only
 UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism   # after a deliberate change to ryueda's netlists, ERC or imports
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --nocapture   # design 157's bars: 10,000 occurrences loaded, flattened and checked, and a warm daemon's write (ten times looser without RYUEDA_BARS)

@@ -1138,6 +1138,29 @@ fn dispatch(
                 job,
             )
         }
+        Request::ImportUpdate {
+            name,
+            take_all,
+            take_source,
+            dry_run,
+            expected_revision,
+        } => crate::import::request::update(
+            session,
+            &crate::import::request::UpdateAsk {
+                name,
+                take: if take_all {
+                    crate::import::update::Take::All
+                } else if take_source.is_empty() {
+                    crate::import::update::Take::None
+                } else {
+                    crate::import::update::Take::Paths(take_source.into_iter().collect())
+                },
+                dry_run,
+            },
+            expected_revision.as_deref(),
+            job,
+        ),
+        Request::ImportCheck { name } => crate::import::request::check(session, &name, job),
         Request::ImportList {} => Ok(crate::import::request::list(session)),
         Request::ImportShow { name, check } => crate::import::request::show(session, &name, check),
         Request::ImportForget {

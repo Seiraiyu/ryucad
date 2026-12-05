@@ -601,8 +601,9 @@ fn defeature(
 /// 24.D deletes as one operation, delete under the default `edit.budget`
 /// (as the issue's repro names them: part `ctc02`, feature `flat`),
 /// 487 faces to 484, spending no more than `tweak::LARGEST_EDIT` (it set
-/// it: 30,297,917 units; under the `1 << 24` default of before it halted
-/// at 20,534,653). Under the part's default ID it refuses (#1255). Skipped
+/// it at 30,297,917 units until ryukei 25.D; under the `1 << 24` default of
+/// before it halted at 20,534,653; since 25.B it spends 564,241). Under
+/// either part ID it builds since 25.C (#1255). Skipped
 /// (with a note) when the pinned corpus hasn't been fetched, unless
 /// `RYUCAD_REQUIRE_CORPUS` is set.
 #[test]

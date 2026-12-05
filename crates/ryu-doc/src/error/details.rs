@@ -536,9 +536,11 @@ details! {
         key("key", Str, "The item's key in the source."),
         key("row", Num, "The source's row."),
         key("field", Str, "The field that changed."),
-        key("base", Any, "The value the last import wrote."),
+        key("base", Any, "The value the last import wrote (ryueda: the file's BLAKE3 the record held)."),
         key("catalogue", Any, "The value in the catalogue."),
-        key("source", Any, "The value in the source."),
+        key("source", Any, "The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file)."),
+        key("ours", Any, "ryueda: the BLAKE3 of the project's file now; null when it was deleted."),
+        key("taken", Bool, "ryueda: whether `--take source` took the source's version."),
     ],
     ImportMissing => [
         key("item", Str, "The item the source no longer has, or whose line it lost."),
@@ -768,6 +770,14 @@ details! {
     BoardUnchecked => [
         key("board", Str, "The board, by ID."),
         key("error", Obj, "Why the merged board can't be checked."),
+    ],
+    BoardNotReleased => [
+        key("board", Str, "The board, by ID."),
+        key("status", Str, "The board's release status now: in_work, modified, obsolete or unknown."),
+    ],
+    BoardDrcError => [
+        key("board", Str, "The board, by ID."),
+        key("finding", Obj, "The DRC finding, as `board drc` lists it."),
     ],
     PairCrossed => [
         key("nets", Arr, "The pair's two nets."),
@@ -1147,6 +1157,11 @@ details! {
     ImportStackupGuessed => [
         key("source", Str, "The source file, as the import names it."),
         key("copper", Num, "Its copper layers."),
+    ],
+    ImportNetlistDiffers => [
+        key("pins", Arr, "The pins (`<designator>.<pin>`) on another net than the source's."),
+        key("source", Arr, "The source's net they were on: its pins."),
+        key("now", Arr, "The project's net the first of them is on now: its pins; null when it is on none."),
     ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),
