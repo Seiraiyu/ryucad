@@ -644,6 +644,19 @@ fn working(
                 theme: theme.unwrap_or_default(),
             },
         ),
+        Request::ReleasePackage {
+            part,
+            label,
+            formats,
+            with_children,
+        } => crate::pdm::package::package(
+            session,
+            &part,
+            label.as_deref(),
+            formats.as_deref(),
+            with_children,
+            job,
+        ),
         req => dispatch(session, live, me, req, job).map(Answer::json),
     }
 }
@@ -1315,6 +1328,13 @@ fn dispatch(
         }
         Request::ReleaseList { part } => crate::pdm::release::list(session, part.as_deref()),
         Request::ReleaseCheck { results } => crate::pdm::release::check(session, results),
+        Request::ReleasePackage { .. } => Err(Error::new(
+            Code::Internal,
+            "release.package answers with bytes",
+        )),
+        Request::ReleasePackageVerify { file, rebuild } => {
+            crate::pdm::package::verify(session, &file, rebuild, job)
+        }
         Request::ReleaseSync {} => crate::pdm::release::sync(session),
         Request::PdmInit {} => crate::pdm::cmd::init(session),
         Request::PdmNewId { expected_revision } => {

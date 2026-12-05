@@ -1367,6 +1367,62 @@ enum ReleaseCmd {
     /// release that has none, and move those that point elsewhere.
     /// Nothing is pushed or deleted.
     Sync,
+    /// Build a board's or a design's official release's package (design
+    /// 1035) from its official commit alone: a board's fab files and
+    /// renders, a design's BOM, assembly files and schematic, with the
+    /// record and a manifest of every file's hash, as one deterministic
+    /// zip. `release package verify` checks one someone was sent.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Package {
+        #[command(subcommand)]
+        cmd: Option<PackageCmd>,
+        #[command(flatten)]
+        args: PackageArgs,
+    },
+}
+
+#[derive(clap::Args)]
+struct PackageArgs {
+    /// The board or design.
+    #[arg(required = true)]
+    part: Option<String>,
+    /// The release; the part's latest official one if left out.
+    #[arg(long)]
+    label: Option<String>,
+    /// The zip to write, or a folder (one that exists, or a path ending
+    /// in /) to write the package's files into, outside the project;
+    /// <number>-<label>.zip here if left out.
+    #[arg(long, value_name = "FILE.zip|DIR/", conflicts_with = "into")]
+    out: Option<std::path::PathBuf>,
+    /// A folder to write the zip into, under its own name.
+    #[arg(long, value_name = "DIR")]
+    into: Option<std::path::PathBuf>,
+    /// The formats, comma-separated (bom, render, fab, assembly,
+    /// schematic), instead of the project's packages.formats.
+    #[arg(long, value_delimiter = ',')]
+    formats: Option<Vec<String>>,
+    /// Build each of a design's boards' packages too, for their hashes.
+    #[arg(long)]
+    with_children: bool,
+    #[command(flatten)]
+    long: LongArgs,
+}
+
+#[derive(Subcommand)]
+enum PackageCmd {
+    /// Check a package someone was sent against this clone, offline:
+    /// every file against the manifest, the manifest against the
+    /// release, and the package tag ryupdm/<part>/<label>.package when
+    /// fetched. Fails (exit 1) when it doesn't verify.
+    Verify {
+        file: std::path::PathBuf,
+        /// Also build it again and compare the bytes (needs the ryueda
+        /// that built it).
+        #[arg(long)]
+        rebuild: bool,
+        #[command(flatten)]
+        long: LongArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4136,6 +4192,22 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             Request::ReleaseCheck { results: *results }
         }
         Command::Release(ReleaseCmd::Sync) => Request::ReleaseSync {},
+        Command::Release(ReleaseCmd::Package {
+            cmd: Some(PackageCmd::Verify { file, rebuild, .. }),
+            ..
+        }) => Request::ReleasePackageVerify {
+            file: here.join(file).to_string_lossy().into_owned(),
+            rebuild: *rebuild,
+        },
+        Command::Release(ReleaseCmd::Package {
+            cmd: None,
+            args,
+        }) => Request::ReleasePackage {
+            part: args.part.clone().unwrap_or_default(),
+            label: args.label.clone(),
+            formats: args.formats.clone(),
+            with_children: args.with_children,
+        },
         Command::Bom { cmd: None, show } => Request::BomGet {
             design: show.design.clone(),
             rev: show.rev.clone(),
@@ -6035,6 +6107,14 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             | PartsCmd::Show { long, .. },
         ) => long,
         Command::Import(ImportCmd::Design { long, .. }) => long,
+        Command::Release(ReleaseCmd::Package {
+            cmd: Some(PackageCmd::Verify { long, .. }),
+            ..
+        }) => long,
+        Command::Release(ReleaseCmd::Package {
+            cmd: None,
+            args: PackageArgs { long, .. },
+        }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {
@@ -6115,6 +6195,48 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         result["out"] = json!(out);
         return Ok(result);
     }
+    if let Command::Release(ReleaseCmd::Package {
+        cmd: None,
+        args: PackageArgs { out, into, .. },
+    }) = cmd
+    {
+        let mut result = a.result;
+        let zip = a
+            .binary
+            .ok_or_else(|| Error::new(Code::Internal, "release.package answered with no zip"))?;
+        let name = result["file_name"]
+            .as_str()
+            .unwrap_or("package.zip")
+            .to_owned();
+        let folder = out.as_ref().is_some_and(|o| {
+            let t = o.to_string_lossy();
+            t.ends_with('/') || t.ends_with('\\') || here.join(o).is_dir()
+        });
+        let target = match (out, into) {
+            (Some(o), _) => here.join(o),
+            (None, Some(i)) => here.join(i).join(&name),
+            (None, None) => here.join(&name),
+        };
+        if folder {
+            refuse_inside(&target, &find_root(here)?)?;
+            let files = ryupdm::package::zip::read(&zip, u64::MAX, &[])
+                .map_err(|u| Error::new(Code::Internal, format!("the package {}", u.text())))?;
+            for (p, d) in &files {
+                let at = target.join(p);
+                if let Some(parent) = at.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
+                }
+                ryueda::source::write_atomic(&at, d)?;
+            }
+        } else {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
+            }
+            ryueda::source::write_atomic(&target, &zip)?;
+        }
+        result["out"] = json!(target);
+        return Ok(result);
+    }
     let Some(bytes) = a.binary else {
         return Ok(a.result);
     };
@@ -6139,6 +6261,49 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     let mut result = a.result;
     result["out"] = json!(out);
     Ok(result)
+}
+
+/// Refuses a package folder in the project: its files would be left
+/// there untracked, beside the project's own (ryucad's rule).
+fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
+    // Folded to ASCII lower case: Windows and macOS find `<project>` and
+    // `<PROJECT>` the same folder.
+    let fold = |p: &std::path::Path| {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let canon = |p: &std::path::Path| {
+        // The folder may not exist yet: its nearest existing ancestor.
+        let mut base = p.to_path_buf();
+        let mut rest = Vec::new();
+        while !base.exists() {
+            match (base.file_name().map(ToOwned::to_owned), base.parent()) {
+                (Some(n), Some(parent)) => {
+                    rest.push(n);
+                    base = parent.to_path_buf();
+                }
+                _ => break,
+            }
+        }
+        let mut c = base.canonicalize().unwrap_or(base);
+        for n in rest.into_iter().rev() {
+            c.push(n);
+        }
+        c
+    };
+    if fold(&canon(dir)).starts_with(&fold(&canon(root))) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "out {} is inside the project: a package folder is written outside it (or ask for a zip)",
+                dir.display()
+            ),
+        )
+        .with("param", "out")
+        .with("path", dir.to_string_lossy()));
+    }
+    Ok(())
 }
 
 /// `board mcad`'s answer into `dir` (ryueda 9.B): the document as its

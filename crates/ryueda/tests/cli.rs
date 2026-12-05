@@ -1005,6 +1005,8 @@ fn every_protocol_method_has_a_command() {
         ("release.list", &["release", "list"]),
         ("release.check", &["release", "check"]),
         ("release.sync", &["release", "sync"]),
+        ("release.package", &["release", "package"]),
+        ("release.package.verify", &["release", "package", "verify"]),
         ("bom.get", &["bom"]),
         ("bom.diff", &["bom", "diff"]),
         ("bom.where_used", &["where-used"]),

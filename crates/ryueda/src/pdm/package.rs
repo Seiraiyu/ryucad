@@ -286,6 +286,203 @@ pub fn build(
     Ok(Built { manifest, files })
 }
 
+/// The version of `release.package`'s and its verify's answers.
+pub const SCHEMA: u64 = 1;
+
+/// The answer describing `b`.
+pub fn described(b: &Built) -> Value {
+    let m = &b.manifest;
+    let mut v = json!({
+        "schema": SCHEMA,
+        "part": m.part,
+        "label": m.label,
+        "number": m.number,
+        "commit": m.commit,
+        "key": m.key(),
+        "hash": m.hash(),
+        "built_with": m.built_with.to_json(),
+        "file_name": m.file_name(),
+        "files": m.files.iter().map(|f| json!({"path": f.path, "blake3": f.blake3, "size": f.size, "media_type": f.media_type})).collect::<Vec<_>>(),
+        "children": m.children.iter().map(|c| json!({"part": c.part, "label": c.label, "project": c.project, "package": c.package})).collect::<Vec<_>>(),
+    });
+    if !m.warnings.is_empty() {
+        v["warnings"] = json!(m.warnings);
+    }
+    v
+}
+
+/// `release.package`: `part`'s package built (its release `label`, else
+/// its latest official one) and answered as the zip's bytes, its
+/// manifest described. The CLI writes the zip, or unpacks it into a
+/// folder; the daemon writes nothing of the user's.
+pub fn package(
+    session: &mut Session,
+    part: &str,
+    label: Option<&str>,
+    formats: Option<&[String]>,
+    with_children: bool,
+    job: &ryu_session::job::Job,
+) -> Result<crate::proto::Answer> {
+    package_stamped(
+        session,
+        part,
+        label,
+        formats,
+        with_children,
+        job,
+        &this_build(),
+    )
+}
+
+/// [`package`] naming `built` as the ryueda that built it: the goldens
+/// pin a package's bytes the same in every build.
+pub fn package_stamped(
+    session: &mut Session,
+    part: &str,
+    label: Option<&str>,
+    formats: Option<&[String]>,
+    with_children: bool,
+    job: &ryu_session::job::Job,
+    built: &BuiltWith,
+) -> Result<crate::proto::Answer> {
+    let part = Id::parse(part, "part")?;
+    let formats = formats
+        .map(|f| ryupdm::package::formats_from(&json!(f), "/formats"))
+        .transpose()?;
+    job.phase(ryu_session::job::Phase::Package);
+    job.check()?;
+    let b = build(
+        session,
+        &part,
+        label,
+        formats.as_deref(),
+        built,
+        with_children,
+    )?;
+    job.check()?;
+    let zip = b.zip()?;
+    Ok(crate::proto::Answer::bytes(
+        described(&b),
+        "application/zip",
+        zip,
+    ))
+}
+
+/// `package_invalid`, with the clause that failed.
+fn invalid(c: &ryupdm::package::verify::Clause) -> Error {
+    Error::new(
+        Code::PackageInvalid,
+        format!("the package doesn't verify: {}", c.text()),
+    )
+    .with("clause", c.name())
+}
+
+/// `release.package.verify`: the package at `file` (an absolute path)
+/// judged against this clone: its files, its release, its package tag,
+/// and with `rebuild` its bytes built again.
+pub fn verify(
+    session: &mut Session,
+    file: &str,
+    rebuild: bool,
+    job: &ryu_session::job::Job,
+) -> Result<Value> {
+    use ryupdm::package::{self as pkg, attest, verify::Clause};
+    let path = Path::new(file);
+    if !path.is_absolute() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("{file} isn't an absolute path; the daemon has no folder of yours"),
+        )
+        .with("param", "file"));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| Error::io(path, &e))?;
+    if meta.len() > 4 << 30 {
+        return Err(invalid(&Clause::Unreadable(
+            "is larger than a package".into(),
+        )));
+    }
+    let bytes = std::fs::read(path).map_err(|e| Error::io(path, &e))?;
+    let (m, _) = pkg::verify::files(&bytes).map_err(|c| invalid(&c))?;
+    let (repo, releases) = super::history(session)?;
+    pkg::verify::release(repo.gix(), &releases, &m).map_err(|c| invalid(&c))?;
+    let hash = m.hash();
+    let release = format!("releases/{}/{}.json", m.part, m.label);
+    let tag = attest::of_release(repo.gix(), &releases, repo.prefix(), &release, Some(&hash));
+    let tag_name = releases.name(&attest::tag_key(&m.part, &m.label));
+    let mut warnings = Vec::new();
+    let mut v = json!({
+        "schema": SCHEMA,
+        "part": m.part,
+        "label": m.label,
+        "commit": m.commit,
+        "hash": hash,
+        "key": m.key(),
+        "built_with": m.built_with.to_json(),
+        "files": m.files.len(),
+        "tag": {"name": tag_name, "status": tag.status()},
+    });
+    let verdict = match &tag {
+        attest::Verdict::Attested { attestation, key } => {
+            v["tag"]["key"] = json!(key);
+            v["tag"]["signed_at"] = json!(attestation.signed_at);
+            "verified"
+        }
+        attest::Verdict::Invalid(c) => return Err(invalid(&Clause::Tag(c.clone()))),
+        attest::Verdict::Revoked { key, revoked } => {
+            v["tag"]["key"] = json!(key);
+            v["tag"]["revoked"] = json!(revoked);
+            warnings.push(
+                json!({"code": "package_attestation_revoked", "message": format!(
+                "{tag_name} is signed by key {key}, revoked on {revoked}: it proves nothing")}),
+            );
+            "unattested"
+        }
+        attest::Verdict::Missing => {
+            warnings.push(json!({"code": "package_unattested", "message": format!(
+                "{tag_name} isn't here: fetch it with {}", ryupdm::check::FETCH_TAGS)}));
+            "unattested"
+        }
+    };
+    if rebuild {
+        let this = this_build();
+        if m.built_with != this {
+            warnings.push(
+                json!({"code": "package_built_with_other", "message": format!(
+                "built with {} {} ({}), not this ryueda: rebuild with that release",
+                m.built_with.product, m.built_with.version, m.built_with.commit)}),
+            );
+            v["rebuilt"] = json!(false);
+        } else {
+            job.phase(ryu_session::job::Phase::Package);
+            job.check()?;
+            let children = m.children.iter().any(|c| c.package.is_some());
+            let again = build(
+                session,
+                &m.part,
+                Some(&m.label),
+                Some(&m.formats),
+                &m.built_with,
+                children,
+            )?;
+            if again.zip()? != bytes {
+                let differs = again
+                    .manifest
+                    .files
+                    .iter()
+                    .find(|f| !m.files.contains(f))
+                    .map_or_else(|| pkg::MANIFEST.to_owned(), |f| f.path.clone());
+                return Err(invalid(&Clause::RebuildDiffers(differs)));
+            }
+            v["rebuilt"] = json!(true);
+        }
+    }
+    v["verdict"] = json!(verdict);
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
+    Ok(v)
+}
+
 /// A board's files (design 1035): `fab/` (what `board export` writes,
 /// refused whole on a DRC error) and `render/top.png`, `render/bottom.png`.
 fn board_files(

@@ -1519,3 +1519,56 @@ fn a_designs_package_holds_its_bom_assembly_schematic_and_board() {
         Some(board_pkg.manifest.hash().as_str())
     );
 }
+
+/// `release package` writes a zip, or unpacks one into a folder, in
+/// process and through the daemon (plan 14.E).
+#[test]
+fn release_package_writes_a_zip_and_a_folder() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (top, board) = buck_board_project(dir.path());
+        let run = dir.path().join("run");
+        release_buck_board(&top, &board, &run);
+        let b = buck_board::BOARD;
+        let out = dir.path().join("pcb.zip");
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &["release", "package", b, "--out", out.to_str().unwrap()],
+        );
+        assert_eq!(v["label"], "A", "{v}");
+        assert_eq!(v["built_with"]["ryueda"], env!("CARGO_PKG_VERSION"), "{v}");
+        assert!(out.exists());
+        let folder = dir.path().join("pcb");
+        ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "release",
+                "package",
+                b,
+                "--out",
+                &format!("{}/", folder.display()),
+            ],
+        );
+        assert!(folder.join("fab/manifest.json").exists());
+        assert!(folder.join("package.json").exists());
+        // A folder inside the project is refused.
+        let inside = board.join("pkg/");
+        let out = format!("{}/", inside.display());
+        let (code, e) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["release", "package", b, "--out", &out],
+        );
+        assert_ne!(code, 0, "{e}");
+        assert_eq!(e["error"]["code"], "invalid_param", "{e}");
+        assert!(!inside.exists());
+        if daemon {
+            ok(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
