@@ -60,6 +60,13 @@ The design is document 667 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Excellon.** KiCad's dialect: `M48`, X2 comments, `FMAT,2`, `METRIC`, tools by diameter then function, holes by drill, `T0`, `M30`; mm with as few decimals as are exact. Slots `G85` or routed (`SlotForm`), the caller's choice.
 - **Testing.** Unit tests per module; `tests/read_back.rs` (hand-made layers, 400 seeded symbols at every quarter turn, drills in both forms, refusals); the golden `tests/golden/ryu-gerber.txt` (`UPDATE_GOLDEN=1 cargo test -p ryu-gerber --test determinism`), in the CPU-levels job.
 
+## ryu-cfb (decided in ryueda 11.C)
+
+- **What.** Microsoft compound files (MS-CFB, an open specification) read, written from the specification alone: product-neutral (Altium's libraries and projects, OrCAD's native files, old Office files), depending on nothing (`tests/deps.rs`). Versions 3 (512-byte sectors) and 4 (4,096).
+- **Every chain checked before a byte is trusted.** The header judged first (signature, byte order, version and sector shift, mini sector shift, the 4,096-byte cutoff); the FAT from the header's 109 DIFAT slots and the DIFAT chain, exactly the declared count, every sector in the file; every chain walked with a bitset (a sector seen twice is a cycle), every sector number below the file's count, a stream's chain exactly as long as its size needs; a stated size no larger than the file before it is read (a version 3 size's high half ignored, MS-CFB §2.6.3). The directory's sibling trees walked in order with an explicit stack, each entry placed once. A fault is `CfbError` with a `Reason` (`NotCompound`, `Unsupported`, `Corrupt`, `NotFound`) and the file offset to blame.
+- **Names** compare as MS-CFB §2.6.4 says: per character, simple uppercase where it stays one character. `find`, `read`, `stream(path)`, `walk()`.
+- **`testing`** adds `Builder`, a writer of version 3 files (every node black, each storage's children a right-sibling chain in MS-CFB's order, small streams in the mini stream, the FAT in the header's DIFAT): ryu-cfb's own round trip and fault tests, ryueda's Altium fixtures and the `cfb` and `altium` fuzz targets.
+
 ## A shutdown that can't get the lock (decided in release 10.A, #1028)
 
 - **Why.** After answering `daemon.shutdown`, the daemon cancels every request and waits for the session's lock (a `Fifo` ticket lock, with no timed form). A request that never reached a cancel boundary held a v0.9.1 daemon on Windows for 4.5 h, with its pipe.
