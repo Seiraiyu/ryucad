@@ -271,6 +271,14 @@ pub fn build(
     for f in &formats {
         stage.step(|| f.as_str().to_owned())?;
         match f {
+            // ryueda's formats (design 1035): a shared ryupdm.json names
+            // them, ryucad builds none.
+            Format::Fab | Format::Assembly | Format::Schematic => {
+                warnings.push(json!({
+                    "code": "package_format_other",
+                    "message": format!("{} is ryueda's: not built here", f.as_str()),
+                }));
+            }
             Format::Step => {
                 let r = crate::export::export(
                     session,

@@ -39,15 +39,24 @@ pub enum Format {
     Pdf,
     Render,
     Step,
+    /// ryueda's (design 1035): a board's fabrication files.
+    Fab,
+    /// ryueda's: a design's boards' assembly files.
+    Assembly,
+    /// ryueda's: a design's schematic as PDF.
+    Schematic,
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [
+    pub const ALL: [Format; 8] = [
         Format::Bom,
         Format::Dxf,
         Format::Pdf,
         Format::Render,
         Format::Step,
+        Format::Fab,
+        Format::Assembly,
+        Format::Schematic,
     ];
     /// What a project that names none packages: every format but `dxf`.
     pub const DEFAULT: [Format; 4] = [Format::Bom, Format::Pdf, Format::Render, Format::Step];
@@ -59,7 +68,16 @@ impl Format {
             Format::Pdf => "pdf",
             Format::Render => "render",
             Format::Step => "step",
+            Format::Fab => "fab",
+            Format::Assembly => "assembly",
+            Format::Schematic => "schematic",
         }
+    }
+
+    /// Whether only ryueda builds it (design 1035): `ryupdm.json` names
+    /// it at format 9.
+    pub fn ryueda(self) -> bool {
+        matches!(self, Format::Fab | Format::Assembly | Format::Schematic)
     }
 
     pub fn parse(s: &str) -> Option<Format> {
@@ -79,7 +97,7 @@ pub fn formats_from(v: &Value, at: &str) -> Result<Vec<Format>> {
         let f = Format::parse(name).ok_or_else(|| {
             Error::new(
                 Code::PackagesFormatUnknown,
-                format!("{at}/{i}: {name:?} isn't a package format (bom, dxf, pdf, render, step)"),
+                format!("{at}/{i}: {name:?} isn't a package format (bom, dxf, pdf, render, step, fab, assembly, schematic)"),
             )
             .with("pointer", format!("{at}/{i}"))
             .with("format", name)
