@@ -1572,3 +1572,94 @@ fn release_package_writes_a_zip_and_a_folder() {
         }
     }
 }
+
+/// `release package verify` judges a package offline: unattested until
+/// the service signs it, rebuilt byte for byte with `--rebuild`, a
+/// changed file refused, and another build's package not rebuilt here
+/// (plan 14.E).
+#[test]
+fn release_package_verify_judges_a_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let b = buck_board::BOARD;
+    let zip = dir.path().join("pcb.zip");
+    let z = zip.to_str().unwrap();
+    ok(&board, &run, false, &["release", "package", b, "--out", z]);
+    let v = ok(&board, &run, false, &["release", "package", "verify", z]);
+    assert_eq!(v["tag"]["status"], "missing", "{v}");
+    assert_eq!(v["verdict"], "unattested", "{v}");
+    assert_eq!(v["warnings"][0]["code"], "package_unattested", "{v}");
+    assert!(v.get("rebuilt").is_none(), "{v}");
+    let v = ok(
+        &board,
+        &run,
+        false,
+        &["release", "package", "verify", z, "--rebuild"],
+    );
+    assert_eq!(v["rebuilt"], true, "{v}");
+
+    // One byte of fab/manifest.json changed: refused, naming the file.
+    let bytes = std::fs::read(&zip).unwrap();
+    let mut entries = ryupdm::package::zip::read(&bytes, u64::MAX, &[]).unwrap();
+    let fab = entries
+        .iter_mut()
+        .find(|(p, _)| p == "fab/manifest.json")
+        .expect("fab/manifest.json");
+    fab.1[0] ^= 1;
+    let refs: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(p, d)| (p.as_str(), d.as_slice()))
+        .collect();
+    let changed = dir.path().join("changed.zip");
+    std::fs::write(&changed, ryupdm::package::zip::write(&refs).unwrap()).unwrap();
+    let (code, e) = ryueda(
+        &board,
+        &run,
+        false,
+        &["release", "package", "verify", changed.to_str().unwrap()],
+    );
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(e["error"]["code"], "package_invalid", "{e}");
+    assert_eq!(e["error"]["details"]["clause"], "file_changed", "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("fab/manifest.json"),
+        "{e}"
+    );
+
+    // Built by another ryueda: verified, but not rebuilt here.
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let id = ryueda::id::Id::parse(b, "part").unwrap();
+    let other = ryupdm::package::BuiltWith {
+        version: "0.0.1".into(),
+        ..ryueda::pdm::package::this_build()
+    };
+    let built = ryueda::pdm::package::build(&mut s, &id, None, None, &other, false).unwrap();
+    let older = dir.path().join("older.zip");
+    std::fs::write(&older, built.zip().unwrap()).unwrap();
+    let v = ok(
+        &board,
+        &run,
+        false,
+        &[
+            "release",
+            "package",
+            "verify",
+            older.to_str().unwrap(),
+            "--rebuild",
+        ],
+    );
+    assert_eq!(v["rebuilt"], false, "{v}");
+    assert_eq!(v["built_with"]["ryueda"], "0.0.1", "{v}");
+    let codes: Vec<&str> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"package_built_with_other"), "{v}");
+}
