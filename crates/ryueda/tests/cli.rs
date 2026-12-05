@@ -958,6 +958,8 @@ fn every_protocol_method_has_a_command() {
         ("board.group.move", &["board", "group", "move"]),
         ("board.group.flip", &["board", "group", "flip"]),
         ("board.mcad", &["board", "mcad"]),
+        ("board.envelope.apply", &["board", "envelope", "apply"]),
+        ("board.envelope.detach", &["board", "envelope", "detach"]),
         ("board.export", &["board", "export"]),
         ("block.create", &["block", "create"]),
         ("block.edit", &["block", "edit"]),
@@ -10523,4 +10525,227 @@ fn importing_a_kicad_project_from_the_cli() {
         }
         assert_eq!(&fs::read(p.direct.join(path)).unwrap(), bytes, "{path}");
     }
+}
+
+/// Height keepouts (ryueda 9.C): a part taller than the keepout is
+/// drc_keepout_height, one whose footprint has no height
+/// keepout_height_unknown, alike direct and through the daemon.
+#[test]
+fn a_height_keepout_judges_parts_by_their_footprints_height() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let codes = |v: &Value, code: &str| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code)
+            .map(|f| f["details"]["occurrence"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let k = p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect=-100,-100,100,100",
+        "--layer",
+        "top",
+        "--max-height",
+        "0.5mm",
+        "--side",
+        "top",
+        "--id",
+        "lid",
+    ]);
+    assert_eq!(k["keepouts"][0]["keepout"]["max_height_nm"], 500_000, "{k}");
+    let drc = p.ok(&["board", "drc", id]);
+    let unknown = codes(&drc, "keepout_height_unknown");
+    assert!(
+        !unknown.is_empty(),
+        "every top part, none with a height: {drc}"
+    );
+    assert!(codes(&drc, "drc_keepout_height").is_empty());
+    // The 0402s 1 mm tall: over the keepout.
+    p.ok(&["footprint", "edit", "r_0402", "--height", "1mm"]);
+    // An error fails the check; its report holds the findings.
+    let drc = p.fails(&["board", "drc", id], "check_failed", 1)["details"]["report"].clone();
+    let over = codes(&drc, "drc_keepout_height");
+    assert!(!over.is_empty(), "{drc}");
+    for o in &over {
+        assert!(!codes(&drc, "keepout_height_unknown").contains(o));
+    }
+    // A taller keepout clears them.
+    p.ok(&["board", "keepout", "edit", id, "lid", "--max-height", "2mm"]);
+    let drc = p.ok(&["board", "drc", id]);
+    assert!(codes(&drc, "drc_keepout_height").is_empty(), "{drc}");
+    p.fails(
+        &["board", "keepout", "edit", id, "lid", "--max-height=-1mm"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// The plate's envelope (ryueda 9.C, written by ryucad's golden as
+/// `tests/data/envelope/plate.envelope.json`) applied to the buck: four
+/// NPTH holes, the notch and the rounded corner in its outline, the lid's
+/// keepout, the DRC delta of what that breaks, and the PCBA's frame.
+#[test]
+fn the_plate_envelope_fits_the_buck() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/envelope/plate.envelope.json");
+    let file = file.to_string_lossy().into_owned();
+    let v = p.ok(&["board", "envelope", "apply", id, &file]);
+    let mut added: Vec<&str> = v["written"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    added.sort();
+    assert_eq!(added.len(), 5, "four circles and the lid: {v}");
+    assert!(v["drc"]["added"].is_array(), "{v}");
+    let check = p.ok(&["board", "envelope", "apply", id, &file, "--check"]);
+    assert_eq!(check["applied"], true);
+    let m = p.ok(&["board", "mcad", id, "--out", "m"]);
+    let doc = fs::read(
+        p.direct
+            .join("board/m")
+            .join(m["file_name"].as_str().unwrap_or("buck.pcba.json")),
+    )
+    .or_else(|_| {
+        let dir = p.direct.join("board/m");
+        let f = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+            .unwrap();
+        fs::read(f)
+    })
+    .unwrap();
+    let d = ryu_mcad::read(&doc).unwrap();
+    let e = ryu_mcad::envelope::read(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(d.frame, Some(e.frame));
+    assert_eq!(
+        d.board
+            .holes
+            .iter()
+            .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
+            .count(),
+        4
+    );
+}
+
+/// Height keepouts' edges (ryueda 9.C): a height equal to the keepout's
+/// gives nothing; a bottom part isn't judged by a top keepout; a height
+/// of 0 keeps out every part, height or not; a waiver clears the error.
+#[test]
+fn a_height_keepout_at_its_edges() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let of = |v: &Value, code: &str| -> Vec<(String, String)> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code && f["waived"].is_null())
+            .map(|f| {
+                (
+                    f["details"]["occurrence"].as_str().unwrap().to_owned(),
+                    f["id"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let report = |p: &Pair| -> Value {
+        let (code, v) = p.both_in("board", &["board", "drc", id]);
+        if code == 0 {
+            v["result"].clone()
+        } else {
+            v["error"]["details"]["report"].clone()
+        }
+    };
+    let r = |s: &str| format!("{id}:{s}");
+    p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect=-100,-100,100,100",
+        "--layer",
+        "top",
+        "--max-height",
+        "1mm",
+        "--side",
+        "top",
+        "--id",
+        "lid",
+    ]);
+    // Equal to the keepout's height: nothing.
+    p.ok(&["footprint", "edit", "r_0402", "--height", "1mm"]);
+    let v = report(&p);
+    assert!(of(&v, "drc_keepout_height").is_empty(), "{v}");
+    // R1 on the bottom isn't judged by a top keepout; R2 on top is.
+    p.ok(&[
+        "board", "place", id, "R1", "--at", "9,8", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board",
+        "keepout",
+        "edit",
+        id,
+        "lid",
+        "--max-height",
+        "0.5mm",
+    ]);
+    let v = report(&p);
+    let over: Vec<String> = of(&v, "drc_keepout_height")
+        .into_iter()
+        .map(|(o, _)| o)
+        .collect();
+    assert!(over.contains(&r("R2")), "{v}");
+    assert!(!over.contains(&r("R1")), "a bottom part: {v}");
+    assert!(
+        !of(&v, "keepout_height_unknown")
+            .iter()
+            .any(|(o, _)| *o == r("R1")),
+        "{v}"
+    );
+    // A height of 0: every top part there, with a height or not.
+    p.ok(&["board", "keepout", "edit", id, "lid", "--max-height", "0"]);
+    let v = report(&p);
+    let over: Vec<String> = of(&v, "drc_keepout_height")
+        .into_iter()
+        .map(|(o, _)| o)
+        .collect();
+    assert!(over.contains(&r("R2")) && over.contains(&r("C1")), "{v}");
+    assert!(of(&v, "keepout_height_unknown").is_empty(), "{v}");
+    // A waiver clears R2's.
+    let fid = of(&v, "drc_keepout_height")
+        .into_iter()
+        .find(|(o, _)| *o == r("R2"))
+        .unwrap()
+        .1;
+    p.ok(&["board", "waive", id, &fid, "--reason", "the lid clears it"]);
+    let v = report(&p);
+    assert!(
+        !of(&v, "drc_keepout_height")
+            .iter()
+            .any(|(o, _)| *o == r("R2")),
+        "{v}"
+    );
 }

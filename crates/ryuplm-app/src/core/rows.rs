@@ -260,8 +260,25 @@ impl Rows {
     }
 }
 
+/// A count of items for the status bar: "1 item", "3 items" (#1325).
+pub fn items_text(n: usize) -> String {
+    if n == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{n} items")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// #1325: one row is "1 item".
+    #[test]
+    fn a_count_of_items_reads_as_english() {
+        assert_eq!(items_text(0), "0 items");
+        assert_eq!(items_text(1), "1 item");
+        assert_eq!(items_text(100_000), "100000 items");
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -2,8 +2,9 @@
 """The merge round's ryueda: runs the real one (ROUND_RYUEDA) and logs
 every call to ROUND_LOG as a JSON line. ROUND_ROLE `branch` may run
 anything; `merge` may only read and settle a merge (`merge`, `diff`,
-`render`, `describe`, `check`, `compare`, `daemon`, `--help`): any other
-call is refused with ryueda's envelope, code `round_role`, exit 2."""
+`render`, `describe`, `check`, `compare`, `daemon`, `--help`, and a
+board's `drc`, `render`, `show` and `scene`): any other call is refused
+with ryueda's envelope, code `round_role`, exit 2."""
 
 import json
 import os
@@ -12,6 +13,16 @@ import sys
 import time
 
 MERGE = {"merge", "diff", "render", "describe", "check", "compare", "daemon", "--help", "-h", "help"}
+# A board's reads (ryueda 14.C's board merge round).
+BOARD = {"drc", "render", "show", "scene"}
+
+
+def allowed(words):
+    if not words:
+        return True
+    if words[0] == "board":
+        return len(words) > 1 and words[1] in BOARD
+    return words[0] in MERGE
 
 
 def main():
@@ -19,10 +30,10 @@ def main():
     words = [a for a in args if not a.startswith("-")] or args[:1]
     role = os.environ.get("ROUND_ROLE", "branch")
     entry = {"t": time.time(), "args": args, "role": role}
-    if role == "merge" and words and words[0] not in MERGE:
+    if role == "merge" and not allowed(words):
         entry["refused"] = True
         out = {"ok": False, "warnings": [], "error": {"code": "round_role", "details": {},
-               "message": "this session settles the merge: merge status, merge resolve, diff, render, describe and check are yours"}}
+               "message": "this session settles the merge: merge status, merge resolve, diff, render, describe, check and board drc, render, show and scene are yours"}}
         print(json.dumps(out))
         with open(os.environ["ROUND_LOG"], "a") as f:
             f.write(json.dumps(entry) + "\n")

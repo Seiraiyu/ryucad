@@ -168,8 +168,9 @@ pub fn stop_all() -> Result<Value> {
 /// them absolute against its own folder before sending
 /// ([`absolute_params`]): the CLI's, or a script's (`ryucad session
 /// --stdio`).
-pub const PATH_PARAMS: [(&str, &[&str]); 6] = [
+pub const PATH_PARAMS: [(&str, &[&str]); 7] = [
     ("import", &["path", "search"]),
+    ("envelope", &["again", "check"]),
     ("export", &["out"]),
     ("drawing.export", &["out"]),
     ("release.package", &["out", "into"]),

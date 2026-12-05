@@ -21,7 +21,8 @@ pub const FORMAT: u64 = 2;
 /// (ryueda 9.B), else 1, so an older ryueda reads every footprint written
 /// without one.
 pub fn format_of(f: &Footprint) -> u64 {
-    if f.models.iter().any(|m| matches!(m.model, Model::Ryucad(_))) {
+    // A stated height is format 2 as well (ryueda 9.C, question 1656).
+    if f.height_nm.is_some() || f.models.iter().any(|m| matches!(m.model, Model::Ryucad(_))) {
         2
     } else {
         1
@@ -54,6 +55,10 @@ pub struct Footprint {
     pub fields: Fields,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<Placed>,
+    /// Its tallest point above the board placed on top (ryueda 9.C):
+    /// what height keepouts judge; ryucad's PCBA import measures it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_nm: Option<i64>,
 }
 
 /// How the footprint is mounted, as a placement file reads it.

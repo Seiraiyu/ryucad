@@ -15,8 +15,13 @@ pub(crate) struct Pieces(blake3::Hasher);
 
 impl Pieces {
     pub(crate) fn new() -> Pieces {
+        Pieces::with(TAG)
+    }
+
+    /// Pieces starting with `tag`.
+    pub(crate) fn with(tag: &str) -> Pieces {
         let mut p = Pieces(blake3::Hasher::new());
-        p.piece(TAG.as_bytes());
+        p.piece(tag.as_bytes());
         p
     }
 
@@ -126,6 +131,94 @@ pub fn hash(src: &dyn Source, part: &Id) -> Result<String> {
         ProjectKind::Design => design(&mut h, src, &m, part)?,
     }
     Ok(h.finish())
+}
+
+/// The tag every board content hash starts with (design 1035).
+pub const BOARD_TAG: &str = "ryueda.board-content.1";
+
+/// The content hash of the bare board `id` in the design project `src`
+/// holds (design 1035, plan 14.D): the default unit, its files by path,
+/// its resolved preset, its design's occurrences' references,
+/// designators, values and pad nets, and each footprint it places, in the
+/// order first placed: what its shapes and its fabrication read. A design
+/// that doesn't flatten gives that error.
+pub fn board_hash(src: &dyn Source, id: &Id) -> Result<String> {
+    let m = crate::pdm::manifest(src)?;
+    let mut h = Pieces::with(BOARD_TAG);
+    h.piece(
+        serde_json::to_string(&m.default_unit)
+            .expect("a unit")
+            .as_bytes(),
+    );
+    let dir = format!("{}/{id}", crate::board::BOARDS);
+    let mut paths = Vec::new();
+    if src.is_dir(&dir)? {
+        listed(src, &dir, &mut paths)?;
+    }
+    paths.sort();
+    if paths.is_empty() {
+        return Err(Error::new(Code::NotFound, format!("no board {id}")).with("part", id));
+    }
+    for p in &paths {
+        h.needed(src, p)?;
+    }
+    let p = crate::project::Project::load_from(
+        std::path::Path::new("."),
+        src,
+        &std::collections::BTreeMap::new(),
+        &crate::pin::Pins::default(),
+    )?;
+    let bid = Id::parse(id.as_str(), "board")?;
+    let b = p
+        .boards
+        .get(&bid)
+        .ok_or_else(|| Error::new(Code::NotFound, format!("no board {id}")).with("part", id))?;
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let preset = crate::board::preset::resolve(&p, &file.preset)
+        .unwrap_or_else(|| std::sync::Arc::new(crate::board::preset::DEFAULT.clone()));
+    h.piece(
+        crate::canonical::to_string(&serde_json::to_value(&*preset).expect("a preset")).as_bytes(),
+    );
+    let (_, occs) = crate::board::occ::occurrences(&p, &file.design)?;
+    let mut footprints: Vec<(&str, Option<&crate::footprint::Footprint>)> = Vec::new();
+    for o in &occs {
+        h.piece(o.reference.as_bytes());
+        h.piece(o.refdes.as_deref().unwrap_or("-").as_bytes());
+        h.piece(o.value.as_deref().unwrap_or("-").as_bytes());
+        for (pad, net) in &o.nets {
+            h.piece(pad.as_bytes());
+            h.piece(net.as_bytes());
+        }
+        if let Some(r) = o.footprint_ref.as_deref()
+            && !footprints.iter().any(|(x, _)| *x == r)
+        {
+            footprints.push((r, o.footprint));
+        }
+    }
+    for (r, f) in footprints {
+        h.piece(r.as_bytes());
+        match f {
+            Some(f) => h.piece(
+                crate::canonical::to_string(&serde_json::to_value(f).expect("a footprint"))
+                    .as_bytes(),
+            ),
+            None => h.piece(b"-"),
+        }
+    }
+    Ok(h.finish())
+}
+
+/// Every file under `dir`, by path.
+fn listed(src: &dyn Source, dir: &str, out: &mut Vec<String>) -> Result<()> {
+    for (name, kind) in src.list(dir)? {
+        let at = format!("{dir}/{name}");
+        match kind {
+            crate::source::Kind::Dir => listed(src, &at, out)?,
+            crate::source::Kind::File => out.push(at),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The blocks a design reaches from its root block through instances,
@@ -283,6 +376,36 @@ fn design(h: &mut Pieces, src: &dyn Source, m: &Manifest, part: &Id) -> Result<(
             h.piece(foreign_content(src, project, id, label)?.as_bytes());
         }
     }
+    // Each board whose design is this one, in board ID order (design
+    // 1035, plan 14.D): a design without boards keeps its hash.
+    if src.is_dir(crate::board::BOARDS)? {
+        let mut boards: Vec<Id> = Vec::new();
+        for (name, kind) in src.list(crate::board::BOARDS)? {
+            if kind != crate::source::Kind::Dir {
+                continue;
+            }
+            let at = format!(
+                "{}/{name}/{}",
+                crate::board::BOARDS,
+                crate::board::BOARD_FILE
+            );
+            let Some(bytes) = src.read(&at)? else {
+                continue;
+            };
+            let names_it = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .is_some_and(|v| v["design"].as_str() == Some(part.as_str()));
+            if names_it && let Ok(id) = Id::parse(&name, "part") {
+                boards.push(id);
+            }
+        }
+        boards.sort();
+        for b in boards {
+            h.piece(b"board");
+            h.piece(b.as_str().as_bytes());
+            h.piece(board_hash(src, &b)?.as_bytes());
+        }
+    }
     Ok(())
 }
 
@@ -315,9 +438,93 @@ fn foreign_content(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pdm::tests::{board, id};
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    /// The test design project with board `main` on design `d`, R1 placed
+    /// (plan 14.D).
+    pub(crate) fn breakout_with_board_source() -> BTreeMap<String, Vec<u8>> {
+        let mut f = board(ProjectKind::Design);
+        f.insert(
+            "boards/main/board.json".into(),
+            br#"{"design":"d","format":1,"kind":"ryueda.board","name":"Main","outline":{"edges":[{"to":[10000000,0],"type":"line"},{"to":[10000000,10000000],"type":"line"},{"to":[0,10000000],"type":"line"},{"to":[0,0],"type":"line"}],"start":[0,0]},"preset":"jlc-2l"}"#.to_vec(),
+        );
+        f.insert(
+            "boards/main/placements/r1.json".into(),
+            br#"{"at":[2000000,2000000],"format":1,"kind":"ryueda.placement","rotation_mdeg":0}"#
+                .to_vec(),
+        );
+        f
+    }
+
+    #[test]
+    fn a_designs_hash_covers_its_boards_only_when_it_has_them() {
+        let with = breakout_with_board_source();
+        let plain = board(ProjectKind::Design);
+        let d = id("d");
+        let first = hash(&with, &d).unwrap();
+        assert_ne!(first, hash(&plain, &d).unwrap(), "its board is a piece");
+        // A board edit modifies the design too.
+        let mut moved = with.clone();
+        let path = "boards/main/placements/r1.json";
+        let mut v: Value = serde_json::from_slice(&moved[path]).unwrap();
+        v["at"] = json!([1, 2]);
+        moved.insert(path.into(), crate::canonical::to_string(&v).into_bytes());
+        assert_ne!(hash(&moved, &d).unwrap(), first);
+        // A board of another design isn't.
+        let mut other = plain.clone();
+        let mut b: Value = serde_json::from_slice(&with["boards/main/board.json"]).unwrap();
+        b["design"] = json!("other");
+        other.insert(
+            "boards/main/board.json".into(),
+            crate::canonical::to_string(&b).into_bytes(),
+        );
+        assert_eq!(hash(&other, &d).unwrap(), hash(&plain, &d).unwrap());
+    }
+
+    #[test]
+    fn a_boards_hash_covers_its_files_preset_and_occurrences_only() {
+        let base = breakout_with_board_source();
+        let h = |f: &BTreeMap<String, Vec<u8>>| board_hash(f, &id("main")).unwrap();
+        let first = h(&base);
+        assert_eq!(h(&base), first, "deterministic");
+        let edited = |path: &str, edit: &dyn Fn(&mut Value)| {
+            let mut f = base.clone();
+            let mut v: Value = serde_json::from_slice(&f[path]).unwrap();
+            edit(&mut v);
+            f.insert(path.into(), crate::canonical::to_string(&v).into_bytes());
+            h(&f)
+        };
+        // A placement moved, a value on silk, a pin's net: revised.
+        assert_ne!(
+            edited("boards/main/placements/r1.json", &|v| v["at"] =
+                json!([1, 2])),
+            first
+        );
+        assert_ne!(
+            edited("blocks/top/components/r1.json", &|v| v["value"] =
+                json!("22k")),
+            first
+        );
+        assert_ne!(
+            edited("blocks/top/components/r1.json", &|v| v["pins"]["1"] =
+                json!("nc")),
+            first
+        );
+        // The component's MPN and a style: not.
+        assert_eq!(
+            edited("library/components/r_100k.json", &|v| v["mpn"] =
+                json!("OTHER")),
+            first
+        );
+        let mut styled = base.clone();
+        styled.insert("style.json".into(), b"{}".to_vec());
+        assert_eq!(h(&styled), first);
+        assert!(board_hash(&base, &id("nope")).is_err());
+    }
 
     #[test]
     fn a_pin_is_a_piece_and_an_unpinned_component_has_no_hash() {

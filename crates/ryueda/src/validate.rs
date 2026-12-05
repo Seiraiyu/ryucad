@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every kind `merge.status` reports. The strings are stable.
-pub const KINDS: [&str; 14] = [
+pub const KINDS: [&str; 16] = [
     "value",
     "delete_edit",
     "order",
@@ -38,6 +38,8 @@ pub const KINDS: [&str; 14] = [
     "name_clash",
     "merge_faults",
     "pdm_broke",
+    "board_clash",
+    "board_unchecked",
 ];
 
 /// What the merge broke in PDM (`ryupdm::merge::validate_for`): each
@@ -156,10 +158,24 @@ pub fn concerns(path: &str, pointer: &str) -> Value {
     v
 }
 
-/// What `--expect` guards for a conflict ID: its block (`blocks/<b>/…`,
-/// `<b>#…`, `name:<b>/…`), else the project (`refdes:…`, `name:/…`,
-/// `faults:erc:…`, and every file outside `blocks/`).
+/// What `--expect` guards for a conflict ID: its board (`board:<b>…`,
+/// `faults:board:<b>…` and files under `boards/<b>/`, as `board:<b>`;
+/// plan 14.C), its block (`blocks/<b>/…`, `<b>#…`, `name:<b>/…`), else
+/// the project (`refdes:…`, `name:/…`, `faults:erc:…`, and every other
+/// file).
 pub fn scope(conflict: &str) -> String {
+    let board_of = |rest: &str| {
+        format!(
+            "board:{}",
+            rest.split(['/', '#']).next().unwrap_or_default()
+        )
+    };
+    if let Some(rest) = conflict
+        .strip_prefix("board:")
+        .or_else(|| conflict.strip_prefix("faults:board:"))
+    {
+        return board_of(rest);
+    }
     if let Some(rest) = conflict.strip_prefix("name:") {
         let block = rest.split('/').next().unwrap_or_default();
         return if block.is_empty() {
@@ -172,6 +188,9 @@ pub fn scope(conflict: &str) -> String {
         return "project".to_owned();
     }
     let conflict = conflict.strip_prefix("faults:").unwrap_or(conflict);
+    if let Some(rest) = conflict.strip_prefix("boards/") {
+        return board_of(rest);
+    }
     let path = conflict.split('#').next().unwrap_or_default();
     match path.strip_prefix("blocks/") {
         Some(rest) => rest.split('/').next().unwrap_or_default().to_owned(),
@@ -348,9 +367,9 @@ fn unmerged(working: &Files, paths: &BTreeMap<String, Unmerged>) -> (Vec<Value>,
     (conflicts, unstaged)
 }
 
-/// Each side's files, from the merge's commits; the base's are empty
-/// when the sides share no ancestor.
-pub(crate) struct Sides {
+/// The merge's three sides' files, from its commits; the base's are
+/// empty when the sides share no ancestor.
+pub struct Sides {
     pub base: Files,
     pub ours: Files,
     pub theirs: Files,
@@ -461,6 +480,9 @@ pub(crate) struct Merging<'a> {
     pub root: &'a Path,
     pub state: &'a MergeState,
     pub project: Option<&'a Project>,
+    /// Each board's unwaived error IDs before the batch: a board repair
+    /// may not add one (plan 14.C).
+    pub board_errors: BTreeMap<Id, BTreeSet<String>>,
 }
 
 /// The blocks whose layout file holds a pending entry (the driver's).
@@ -695,6 +717,15 @@ pub fn status(session: &mut Session) -> Result<Value> {
     }
     let root = session.root().to_path_buf();
     let (repo, state) = merging(&root)?;
+    // Each merged board's check, as the session keeps it (plan 14.C).
+    let ids: Vec<Id> = session.project().boards.keys().cloned().collect();
+    let boards: crate::board::clash::Checks = ids
+        .into_iter()
+        .map(|id| {
+            let c = session.board_check(&id);
+            (id, c)
+        })
+        .collect();
     let full = session.snapshot();
     let working = own(&full);
     let v = findings(
@@ -704,6 +735,7 @@ pub fn status(session: &mut Session) -> Result<Value> {
         &working,
         &full,
         Some(session.project()),
+        &boards,
     )?;
     if let Some(k) = key {
         session.merge_status = Some((k, v.clone()));
@@ -722,6 +754,7 @@ fn findings(
     working: &Files,
     full: &Files,
     project: Option<&Project>,
+    boards: &crate::board::clash::Checks,
 ) -> Result<Value> {
     let paths = repo.unmerged()?;
     let mut unstaged = repo.unstaged(working)?;
@@ -737,7 +770,7 @@ fn findings(
     // once every file merged and the project loads.
     let mut found = crate::clash::Found::default();
     if let (false, Some(p)) = (blocked, project) {
-        found = crate::clash::find(root, state, p, full)?;
+        found = crate::clash::find(root, state, p, full, boards)?;
     }
     let held = blocked || !found.clashes.is_empty();
     conflicts.extend(std::mem::take(&mut found.clashes));
@@ -847,6 +880,8 @@ fn settle(
     let mut stale: Vec<(String, String)> = Vec::new();
     // Semantic items' repairs, applied in order once every one is found.
     let mut semantic: Vec<(Value, String)> = Vec::new();
+    // Board repairs (plan 14.C), applied after the semantic ones.
+    let mut boards: Vec<(Value, String)> = Vec::new();
     for r in resolutions {
         let found = find(now, &r.conflict)?;
         let kind = found["kind"].as_str().unwrap_or_default();
@@ -929,6 +964,9 @@ fn settle(
             ("refdes_clash" | "name_clash" | "delete_edit" | "id_collision", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
+            ("board_clash", "repair") => {
+                boards.push((found.clone(), r.repair.clone().unwrap_or_default()));
+            }
             ("pdm_broke", "repair") if r.repair.as_deref() == Some("withdraw") => {
                 let Some(withdrawn) = found["repairs"][0]["files"][0].as_str() else {
                     return Err(Error::new(
@@ -998,6 +1036,26 @@ fn settle(
             let added = crate::write::added_errors(&p.faults(), &after.faults());
             if !added.is_empty() {
                 return Err(crate::write::refused("the repairs", &added));
+            }
+        }
+    }
+    if !boards.is_empty() {
+        let sides = sides(at.root, at.state)?;
+        for (x, id) in &boards {
+            crate::clash::repair(at.root, files, x, id, &sides)?;
+        }
+        // A batch may not add a board error the merge didn't have.
+        let p = project_over(at.root, files)?;
+        let touched: BTreeSet<&str> = boards
+            .iter()
+            .filter_map(|(x, _)| x["concerns"]["board"].as_str())
+            .collect();
+        for b in touched {
+            let id = Id::parse(b, "board")?;
+            if let Some(bf) = p.boards.get(&id) {
+                let found = crate::board::drc::check(&p, bf)?.findings;
+                let before = at.board_errors.get(&id).cloned().unwrap_or_default();
+                crate::board::clash::refuse_added(b, &found, &before)?;
             }
         }
     }
@@ -1110,6 +1168,16 @@ fn revision_of(p: &Project, scope: &str) -> Result<String> {
     if scope == "project" {
         return Ok(p.revision.clone());
     }
+    if let Some(b) = scope.strip_prefix("board:") {
+        let id = crate::id::Id::parse(b, "board")?;
+        return p
+            .boards
+            .get(&id)
+            .map(|x| x.revision.clone())
+            .ok_or_else(|| {
+                Error::new(Code::BoardNotFound, format!("no board {b}")).with("board", b)
+            });
+    }
     let id = crate::id::Id::parse(scope, "block")?;
     p.conn
         .blocks
@@ -1134,17 +1202,52 @@ pub fn resolve(
     let root = session.root().to_path_buf();
     let now = status(session)?;
     let (repo, state) = merging(&root)?;
+    // The boards the batch's items concern, and each board's findings
+    // before it (plan 14.C).
+    let mut befores: BTreeMap<Id, Option<Vec<crate::board::drc::Finding>>> = BTreeMap::new();
+    let mut board_errors = BTreeMap::new();
+    for r in resolutions {
+        let Some(b) = find(&now, &r.conflict)
+            .ok()
+            .and_then(|x| x["concerns"]["board"].as_str())
+        else {
+            continue;
+        };
+        let id = Id::parse(b, "board")?;
+        if befores.contains_key(&id) {
+            continue;
+        }
+        let found = crate::board::drc::now(session, &id);
+        let errors: BTreeSet<String> = found
+            .iter()
+            .flatten()
+            .filter(|f| f.is_error())
+            .map(|f| f.id.clone())
+            .collect();
+        board_errors.insert(id.clone(), errors);
+        befores.insert(id, found);
+    }
     let before = session.snapshot();
     let mut files = before.clone();
     let at = Merging {
         root: &root,
         state: &state,
         project: Some(session.project()),
+        board_errors,
     };
     let resolved = settle(&repo, &now, &mut files, resolutions, &at)?;
     let changes = write(&root, &before, &files)?;
     session.reload()?;
-    Ok(json!({"resolved": resolved, "changes": changes, "status": status(session)?}))
+    let mut deltas = serde_json::Map::new();
+    for (id, found) in befores {
+        deltas.insert(
+            id.to_string(),
+            crate::board::drc::delta(session, &id, found),
+        );
+    }
+    Ok(json!({
+        "resolved": resolved, "changes": changes, "boards": deltas, "status": status(session)?,
+    }))
 }
 
 /// `merge.status` or `merge.resolve` for a project that doesn't open (its
@@ -1170,7 +1273,15 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
     }
     let (repo, state) = merging(root)?;
     let working = own(&crate::session::current(root)?);
-    let now = findings(root, &repo, &state, &working, &working, None)?;
+    let now = findings(
+        root,
+        &repo,
+        &state,
+        &working,
+        &working,
+        None,
+        &Default::default(),
+    )?;
     let crate::proto::Request::MergeResolve { resolutions, .. } = req else {
         return Ok(now);
     };
@@ -1179,11 +1290,20 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         root,
         state: &state,
         project: None,
+        board_errors: BTreeMap::new(),
     };
     let resolved = settle(&repo, &now, &mut files, &resolutions, &at)?;
     let changes = write(root, &working, &files)?;
     let after_files = own(&crate::session::current(root)?);
-    let after = findings(root, &repo, &state, &after_files, &after_files, None)?;
+    let after = findings(
+        root,
+        &repo,
+        &state,
+        &after_files,
+        &after_files,
+        None,
+        &Default::default(),
+    )?;
     Ok(json!({"resolved": resolved, "changes": changes, "status": after, "unloaded": true}))
 }
 
@@ -1220,6 +1340,16 @@ pub(crate) mod tests {
         assert_eq!(scope("faults:blocks/b/nets/n.json#/class"), "b");
         assert_eq!(scope("faults:erc:0123456789abcdef"), "project");
         assert_eq!(scope("faults:rails/gnd.json#/name"), "project");
+        // Plan 14.C: a board's items and files are its board's.
+        for (id, want) in [
+            ("board:main/71fe55cf69247988", "board:main"),
+            ("board:main#unchecked", "board:main"),
+            ("faults:board:main/71fe55cf69247988", "board:main"),
+            ("boards/main/tracks/tspare.json#/net", "board:main"),
+            ("faults:boards/main/tracks/t.json#/net", "board:main"),
+        ] {
+            assert_eq!(scope(id), want, "{id}");
+        }
         for k in [
             "refdes_clash",
             "annotate_conflict",

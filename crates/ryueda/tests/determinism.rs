@@ -572,6 +572,238 @@ fn four_layers(golden: &mut Golden, at: &Path) {
     }
 }
 
+/// The buck laid out in `board` (a new folder): `init`, its footprints,
+/// and the supply's, parts' and board's scripts replayed on `threads`.
+fn make_buck(board: &Path, threads: usize) {
+    std::fs::create_dir_all(board).unwrap();
+    ryueda(board, 1, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(board, threads, &args);
+    }
+}
+
+/// `from`'s files copied into `to`, folders and all.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_dir(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
+/// The buck's board on two branches (plan 14.C, `buck_board::sides`),
+/// merged: the status (commits stripped) and the files after every item
+/// is settled by its first repair, alike on one thread and eight. The buck
+/// is built once and copied into each run's repository (its bytes are
+/// one thread's and eight's alike: `buck_board`'s goldens hold that).
+fn buck_merged(golden: &mut Golden, at: &Path) {
+    let built = at.join("built");
+    make_buck(&built, 1);
+    let run = |threads: usize| {
+        let repo = at.join(format!("m{threads}"));
+        let board = repo.join("board");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        copy_dir(&built, &board);
+        // ryueda's merge driver, as `init` inside the repository installs it.
+        ryueda(&board, threads, &["git", "install"]);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "buck"]);
+        let (ours, theirs) = buck_board::sides();
+        let side = |cmds: &[Vec<String>]| {
+            for args in cmds {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&board, threads, &args);
+            }
+        };
+        git(&repo, &["checkout", "-q", "-b", "theirs"]);
+        side(&theirs);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "theirs"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        side(&ours);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "ours"]);
+        let _ = git_try(&repo, &["merge", "--no-commit", "-q", "theirs"]);
+        let mut status = ryueda(&board, threads, &["merge", "status"]);
+        for side in ["ours", "theirs", "base"] {
+            status[side]["commit"] = Value::Null;
+        }
+        for _ in 0..8 {
+            let now = ryueda(&board, threads, &["merge", "status"]);
+            let Some(c) = now["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["repairs"].as_array().is_some_and(|r| !r.is_empty()))
+                .cloned()
+            else {
+                break;
+            };
+            let repair = c["repairs"][0]["id"].as_str().unwrap().to_owned();
+            ryueda(
+                &board,
+                threads,
+                &[
+                    "merge",
+                    "resolve",
+                    c["id"].as_str().unwrap(),
+                    "--repair",
+                    &repair,
+                ],
+            );
+        }
+        let mut h = blake3::Hasher::new();
+        for (path, bytes) in files_of(&board) {
+            h.update(path.as_bytes());
+            h.update(&bytes);
+        }
+        git(&repo, &["reset", "-q", "--hard"]);
+        (status, h.finalize().to_hex()[..32].to_owned())
+    };
+    let one = run(1);
+    if std::env::var_os("SHOW_14C").is_some() {
+        for k in ["conflicts", "already_failing", "warnings"] {
+            for c in one.0[k].as_array().unwrap() {
+                println!(
+                    "14C {k}: {} {} {} {} {} {}",
+                    c["kind"], c["id"], c["code"], c["refs"], c["finding"], c["touched"]
+                );
+            }
+        }
+    }
+    assert_eq!(run(8), one, "one thread and eight");
+    assert!(
+        one.0["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "board_clash")
+            .count()
+            >= 2,
+        "the tracks and TP3 over the via: {}",
+        one.0["conflicts"]
+    );
+    golden.json("merge.buck.boards", &one.0);
+    golden
+        .got
+        .insert("merge.buck.boards.files".to_owned(), one.1);
+}
+
+/// The buck's board committed, edited (`buck_board::edits` and the pour
+/// whose net changed), diffed (counts, by object, and with DRC) and
+/// compared (its scene, whole and on copper.top, and its renders), as
+/// plan 14.B makes them; one thread and eight alike.
+fn buck_diffed(golden: &mut Golden, at: &Path) {
+    let strip = |mut v: Value| {
+        v["from"]["commit"] = Value::Null;
+        v
+    };
+    let mut first: Option<Vec<(String, String)>> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("d{threads}")).join("board");
+        make_buck(&board, threads);
+        git(&board, &["init", "-q"]);
+        git(&board, &["add", "-A"]);
+        git(&board, &["commit", "-q", "-m", "buck"]);
+        for args in buck_board::edits() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        buck_board::pour_net_edit(&board);
+        let mut got = Vec::new();
+        for (name, args) in [
+            ("diff.buck.boards", vec!["diff"]),
+            ("diff.buck.boards.list", vec!["diff", "--boards"]),
+            ("diff.buck.boards.drc", vec!["diff", "--boards", "--drc"]),
+        ] {
+            let v = strip(ryueda(&board, threads, &args));
+            if std::env::var_os("SHOW_14B").is_some() {
+                println!(
+                    "{name}: {}",
+                    serde_json::to_string_pretty(&v["boards"]).unwrap()
+                );
+            }
+            got.push((name.to_owned(), ryueda::canonical::to_string(&v)));
+        }
+        // The compare (plan 14.B): the scene, whole and on copper.top (where
+        // the changed pour's old fill is a ghost), and the renders.
+        let scene_strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                for k in ["revision", "schema", "commit", "token"] {
+                    o.remove(k);
+                }
+            }
+            v["against"]["commit"] = Value::Null;
+            v
+        };
+        let id = buck_board::BOARD;
+        for (name, extra) in [
+            ("board.buck.compare.scene", &[][..]),
+            (
+                "board.buck.compare.scene.copper",
+                &["--layer", "copper.top"][..],
+            ),
+        ] {
+            let mut args = vec!["board", "scene", id, "--compare", "HEAD"];
+            args.extend_from_slice(extra);
+            let v = scene_strip(ryueda(&board, threads, &args));
+            if std::env::var_os("SHOW_14B").is_some() {
+                let ghosts: Vec<&Value> = v["ghosts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| &g["ref"])
+                    .collect();
+                println!(
+                    "{name}: marks {} ghosts {ghosts:?} leaders {} counts {}",
+                    v["marks"], v["leaders"], v["counts"]
+                );
+            }
+            got.push((name.to_owned(), ryueda::canonical::to_string(&v)));
+        }
+        for (name, out) in [
+            ("board.buck.compare.top.svg", "compare.svg"),
+            ("board.buck.compare.top.png", "compare.png"),
+        ] {
+            ryueda(
+                &board,
+                threads,
+                &["board", "render", id, "--compare", "HEAD", "--out", out],
+            );
+            let hash =
+                blake3::hash(&std::fs::read(board.join(out)).unwrap()).to_hex()[..32].to_owned();
+            got.push((name.to_owned(), format!("bytes:{hash}")));
+        }
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    for (name, text) in first.unwrap() {
+        match text.strip_prefix("bytes:") {
+            Some(hash) => {
+                golden.got.insert(name, hash.to_owned());
+            }
+            None => golden.json(&name, &serde_json::from_str(&text).unwrap()),
+        }
+    }
+}
+
 /// The buck on four layers (ryueda 7.G), as agent round 7.G laid it out
 /// (`support/buck_board.rs`): its pads, pours as filled, rules as
 /// resolved, renders (top, bottom, the `in1` plane), its scene (whole and
@@ -595,21 +827,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     let mut first: Option<Got> = None;
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
-        std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
-        for (path, text) in buck_parts::footprints() {
-            let at = board.join(path);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, text).unwrap();
-        }
-        for args in buck::script()
-            .into_iter()
-            .chain(buck_parts::script())
-            .chain(buck_board::script())
-        {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            ryueda(&board, threads, &args);
-        }
+        make_buck(&board, threads);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
                 o.remove("revision");
@@ -722,6 +940,57 @@ fn buck_board(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.scene", &scene);
     golden.json("board.buck.scene.copper", &scene_copper);
     golden.json("board.buck.scene.token", &token);
+}
+
+/// The plate's envelope (`tests/data/envelope/plate.envelope.json`,
+/// which ryucad's `envelope` golden writes) applied to the buck (ryueda
+/// 9.C): the board as shown with its pads, and its DRC, alike on one
+/// thread and eight, as `board.buck.envelope`.
+fn buck_envelope(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/envelope/plate.envelope.json");
+    let file = file.to_string_lossy().into_owned();
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("envelope{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in buck_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, 1, &args);
+        }
+        ryueda(&board, threads, &["board", "envelope", "apply", id, &file]);
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+                o.remove("schema");
+            }
+            v
+        };
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        let drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        let drc = strip(if drc["ok"] == true {
+            drc["result"].clone()
+        } else {
+            drc["error"]["details"]["report"].clone()
+        });
+        let got = serde_json::json!({"show": show, "drc": drc});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    golden.json("board.buck.envelope", &first.unwrap());
 }
 
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
@@ -1916,6 +2185,84 @@ fn the_rp2040_board_is_bit_exact() {
     golden.finish();
 }
 
+/// The buck's board as a part (plan 14.D): its content, its design's
+/// content, the design's readiness problems (a dry run, PDM initialised),
+/// the BOM and the board's and the design's results, alike on one thread
+/// and eight. In a test of its own, as the board merge's.
+#[test]
+fn the_bucks_board_pdm_is_bit_exact() {
+    use ryupdm::product::Product;
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-pdm.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let built = dir.path().join("built");
+    make_buck(&built, 1);
+    let mut first: Option<Vec<(String, Value)>> = None;
+    for threads in [1, 8] {
+        let at = dir.path().join(format!("p{threads}")).join("board");
+        copy_dir(&built, &at);
+        git(&at, &["init", "-q"]);
+        ryueda(&at, threads, &["pdm", "init"]);
+        let files = ryueda::session::current(&at).unwrap();
+        let b = ryueda::id::Id::parse(buck_board::BOARD, "part").unwrap();
+        let d = ryueda::id::Id::parse("supply", "part").unwrap();
+        let pins = ryueda::pin::Pins::default();
+        let mut dry = ryueda(&at, threads, &["release", "propose", "supply", "--dry-run"]);
+        if let Some(o) = dry.as_object_mut() {
+            o.remove("supply");
+        }
+        let got = vec![
+            (
+                "pdm.buck.board.content".to_owned(),
+                Value::String(<ryueda::Eda as Product>::content(&files, &b).unwrap()),
+            ),
+            (
+                "pdm.buck.board.design_content".to_owned(),
+                Value::String(<ryueda::Eda as Product>::content(&files, &d).unwrap()),
+            ),
+            (
+                "pdm.buck.board.readiness".to_owned(),
+                dry["parts"][0]["problems"].clone(),
+            ),
+            (
+                "pdm.buck.board.bom".to_owned(),
+                ryueda(&at, threads, &["bom"]),
+            ),
+            (
+                "pdm.buck.board.results".to_owned(),
+                serde_json::json!({
+                    "board": ryueda::pdm::release::results(&at, &files, &b, &pins).unwrap(),
+                    "design": ryueda::pdm::release::results(&at, &files, &d, &pins).unwrap(),
+                }),
+            ),
+        ];
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(&got, f, "one thread and eight"),
+        }
+    }
+    for (name, v) in first.unwrap() {
+        golden.json(&name, &v);
+    }
+    golden.finish();
+}
+
+/// The buck's board merge (plan 14.C) in a test of its own, so it has a
+/// process and nextest's time of its own: in `netlists_and_erc_are_bit_exact`
+/// it took that test past its 300 s.
+#[test]
+fn the_bucks_board_merge_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-merge.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_merged(&mut golden, &dir.path().join("buck-merged"));
+    golden.finish();
+}
+
 #[test]
 fn netlists_and_erc_are_bit_exact() {
     let mut golden = Golden::new(concat!(
@@ -2197,10 +2544,23 @@ fn netlists_and_erc_are_bit_exact() {
     let one = kicad_lint(1);
     assert_eq!(kicad_lint(8), one);
     golden.json("symbols.lint", &one);
+    golden.finish();
+}
+
+/// The boards' goldens (ryueda 5 to 8): the breakout's and the four-layer
+/// board's, rules, placement, pours, routes, impedance, pairs and lengths,
+/// footprints and the notch. In a test of their own (#1301): in
+/// `netlists_and_erc_are_bit_exact` they took that test to 264-281 s,
+/// past nextest's 300 s on macOS and Windows' 45-minute shard.
+#[test]
+fn the_boards_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/boards.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
     boards(&mut golden, &dir.path().join("boards"));
     four_layers(&mut golden, &dir.path().join("four"));
-    buck_board(&mut golden, &dir.path().join("buck"));
-    buck_mcad(&mut golden, &dir.path().join("buck"));
     notch_board(&mut golden, &dir.path().join("notch"));
     rules(&mut golden, &dir.path().join("rules"));
     placed(&mut golden, &dir.path().join("place"));
@@ -2209,6 +2569,35 @@ fn netlists_and_erc_are_bit_exact() {
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
     footprint_section(&mut golden, &dir.path().join("footprints"));
+    golden.finish();
+}
+
+/// The buck's board (ryueda 7.G), its PCBA (9.B) and its envelope (9.C),
+/// in a test of their own (#1301): `buck_mcad` and `buck_envelope` read
+/// the board `buck_board` built.
+#[test]
+fn the_buck_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_board(&mut golden, &dir.path().join("buck"));
+    buck_mcad(&mut golden, &dir.path().join("buck"));
+    buck_envelope(&mut golden, &dir.path().join("buck"));
+    golden.finish();
+}
+
+/// The buck's board diffed and compared (ryueda 14.B), in a test of its
+/// own (#1301).
+#[test]
+fn the_bucks_board_diff_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-diff.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
     golden.finish();
 }
 

@@ -9,6 +9,8 @@
 mod breakout;
 #[path = "support/buck.rs"]
 mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -2536,6 +2538,14 @@ fn round_projects() {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&board, 1, &args);
             }
+            // The board merge round (ryueda 14.C) starts from the buck
+            // laid out: `buck-board`, ryueda 7.G's fixture replayed.
+            let laid = out.join("buck-board");
+            copy_dir(&board, &laid);
+            for args in buck_board::script() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&laid, 1, &args);
+            }
         }
         // The RP2040's round routes a board (ryueda 8.D): footprints, the
         // USB pairs and the qspi class, after the baseline.
@@ -3491,4 +3501,71 @@ fn a_net_drawn_only_through_a_bus_has_an_owner() {
         }
     }
     assert!(found, "mitayi/qspi_sd1 is owned on some sheet");
+}
+
+/// The buck laid out (ryueda 7.G's fixture) and merged on two branches
+/// (plan 14.C, `buck_board::sides`): each side's track clears the
+/// other's too little, and ours moves TP3 onto theirs' track. Settled by
+/// first repairs, the merged board has no DRC error, as neither side had.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test schematic_corpus corpus_board"
+)]
+fn corpus_board_branches_merge_by_their_first_repairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    gitrepo::git(&top, &["init", "-q"]);
+    // `circuit` runs `init` inside the repository: the driver and the
+    // hook go into this clone.
+    let board = circuit(&top, "buck");
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck_parts::script().into_iter().chain(buck_board::script()) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&board, 1, &args);
+    }
+    let commit = |m: &str| {
+        gitrepo::git(&top, &["add", "-A"]);
+        gitrepo::git(&top, &["commit", "-q", "-m", m]);
+    };
+    commit("buck laid out");
+    let (ours, theirs) = buck_board::sides();
+    let run = |cmds: &[Vec<String>]| {
+        for args in cmds {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, 1, &args);
+        }
+    };
+    gitrepo::git(&top, &["checkout", "-q", "-b", "theirs"]);
+    run(&theirs);
+    commit("theirs");
+    gitrepo::git(&top, &["checkout", "-q", "main"]);
+    run(&ours);
+    commit("ours");
+    let _ = gitrepo::git_try(&top, &[], &["merge", "--no-commit", "-q", "theirs"]);
+    let met = settle_by_first_repairs(&board);
+    assert!(
+        met.iter().filter(|k| *k == "board_clash").count() >= 2,
+        "{met:?}"
+    );
+    // `board drc` fails (and `ryueda` with it) on any error not waived.
+    let report = ryueda(&board, 1, &["board", "drc", buck_board::BOARD]);
+    let errors: Vec<&Value> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error" && f["waived"].is_null())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the buck was DRC clean on each side: {errors:?}"
+    );
+    gitrepo::git(&top, &["add", "-A"]);
+    let (committed, said) = gitrepo::git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
+    assert!(committed, "{said}");
 }

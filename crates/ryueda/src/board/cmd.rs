@@ -109,11 +109,13 @@ pub fn create(
     design: &str,
     rect: Option<&[String; 2]>,
     outline: Option<&Value>,
+    envelope: Option<&str>,
     layers: Option<u32>,
     preset: Option<&str>,
     id: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
+    let envelope = envelope.map(super::envelope::read).transpose()?;
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
     let preset_name = preset.unwrap_or(&super::preset::DEFAULT.name).to_owned();
@@ -146,15 +148,17 @@ pub fn create(
         )
         .with("board", asked));
     }
-    let outline = match (rect, outline) {
-        (Some([w, h]), None) => {
+    let outline = match (rect, outline, &envelope) {
+        (Some([w, h]), None, None) => {
             Contour::rect(coord::nm(&json!(w), unit)?, coord::nm(&json!(h), unit)?)
         }
-        (None, Some(o)) => contour_from(o, unit)?,
+        (None, Some(o), None) => contour_from(o, unit)?,
+        // A stand-in: the envelope's plan below writes its outline.
+        (None, None, Some(_)) => Contour::rect(1, 1),
         _ => {
             return Err(Error::new(
                 Code::InvalidParam,
-                "give the outline as --rect W,H or --outline OPS, one of them",
+                "give the outline as --rect W,H, --outline OPS or --envelope FILE, one of them",
             ));
         }
     };
@@ -166,6 +170,7 @@ pub fn create(
         Id::parse(s, "board").is_ok_and(|i| p.boards.contains_key(&i))
     })?;
     let board = Board {
+        mcad: None,
         name: name.to_owned(),
         design,
         preset: preset_name,
@@ -173,8 +178,16 @@ pub fn create(
         cutouts: Vec::new(),
         stackup,
     };
-    let mut w = Writes::default();
-    w.put(board_path(&id), &board, BOARD_KIND);
+    let w = match &envelope {
+        // One change: the board as the envelope shapes it, its holes and
+        // keepouts (ryueda 9.C).
+        Some((d, file, b3)) => super::envelope::plan(p, &id, &board, d, file, b3)?.writes,
+        None => {
+            let mut w = Writes::default();
+            w.put(board_path(&id), &board, BOARD_KIND);
+            w
+        }
+    };
     commit(session, &format!("board {name}"), w)?;
     let mut v = answer(session.project(), &id);
     v["drc"] = super::drc::delta(session, &id, Some(Vec::new()));
@@ -206,6 +219,15 @@ pub fn edit(
             );
         }
         file.name = n.to_owned();
+    }
+    // An envelope's outline and cutouts are MCAD's until detached.
+    if file.mcad.is_some() {
+        if outline.is_some() {
+            return Err(super::envelope::owned(&id, &file, "outline"));
+        }
+        if cutouts.is_some() {
+            return Err(super::envelope::owned(&id, &file, "cutouts"));
+        }
     }
     if let Some(o) = outline {
         file.outline = contour_from(o, unit)?;
@@ -1121,6 +1143,8 @@ pub struct RenderAsk<'a> {
     pub size: Option<u32>,
     pub format: &'a str,
     pub marks: Marks,
+    /// The working board marked against this Git revision (plan 14.B).
+    pub compare: Option<&'a str>,
 }
 
 /// `board render`: the board's shapes (kept by the session) drawn.
@@ -1136,13 +1160,46 @@ pub fn render(
     } else {
         None
     };
-    render_of(
+    let Some(rev) = ask.compare else {
+        return render_of(
+            session.project(),
+            &session.project().boards[&id],
+            &shapes,
+            check.as_deref(),
+            ask,
+            None,
+        );
+    };
+    if ask.net.is_some() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--compare colours what changed; a highlighted --net would hide it: ask one or the other",
+        )
+        .with("param", "compare"));
+    }
+    let owners = session.board_scene_owners(&id)?;
+    let against = super::scene::compared(session, &id, rev, &owners, !ask.layers.is_empty())?;
+    let drawn = super::render::Compared {
+        now: &owners,
+        then: &against.then,
+        compare: &against.compare,
+        diff: against.diff,
+    };
+    let mut a = render_of(
         session.project(),
         &session.project().boards[&id],
         &shapes,
         check.as_deref(),
         ask,
-    )
+        Some(&drawn),
+    )?;
+    let mut c =
+        json!({"rev": against.rev, "commit": against.commit, "counts": against.compare.counts});
+    if let Some(e) = &against.invalid {
+        c["invalid"] = json!(e);
+    }
+    a.result["compare"] = c;
+    Ok(a)
 }
 
 /// `board render`'s picture of `b`, a board of `p` (the working files or
@@ -1153,6 +1210,7 @@ pub fn render_of(
     shapes: &super::shapes::BoardShapes,
     check: Option<&super::drc::BoardCheck>,
     ask: &RenderAsk,
+    compare: Option<&super::render::Compared>,
 ) -> Result<ryu_session::rpc::Answer> {
     let unit = p.manifest.default_unit;
     let id = &b.id;
@@ -1213,6 +1271,7 @@ pub fn render_of(
         svg,
         ratsnest: &lines,
         findings: &points,
+        compare,
     };
     let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;
     v["notices"] = fault::list(&shapes.notices);

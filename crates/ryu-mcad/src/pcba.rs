@@ -188,7 +188,7 @@ impl std::fmt::Display for Fault {
     }
 }
 
-fn invalid(pointer: &str, why: &str) -> Fault {
+pub(crate) fn invalid(pointer: &str, why: &str) -> Fault {
     Fault::Invalid {
         pointer: pointer.to_owned(),
         why: why.to_owned(),
@@ -196,7 +196,7 @@ fn invalid(pointer: &str, why: &str) -> Fault {
 }
 
 /// A key as a JSON pointer's token (`~` and `/` escaped).
-fn token(s: &str) -> String {
+pub(crate) fn token(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
 }
 
@@ -228,19 +228,25 @@ pub fn read(bytes: &[u8]) -> Result<Pcba, Fault> {
     Ok(d)
 }
 
+/// A frame's quaternion is a unit one, within its rounding.
+pub(crate) fn unit(f: &Frame) -> Result<(), Fault> {
+    let n: i128 = f
+        .rotation_q30
+        .iter()
+        .map(|&q| i128::from(q) * i128::from(q))
+        .sum();
+    if (n - (1i128 << 60)).abs() > 1i128 << 31 {
+        return Err(invalid("/frame/rotation_q30", "not a unit quaternion"));
+    }
+    Ok(())
+}
+
 /// What serde can't say: positive sizes, closed contours, model files
 /// beside the document, a unit quaternion.
 pub fn judge(d: &Pcba) -> Result<(), Fault> {
     bounded(d)?;
     if let Some(f) = &d.frame {
-        let n: i128 = f
-            .rotation_q30
-            .iter()
-            .map(|&q| i128::from(q) * i128::from(q))
-            .sum();
-        if (n - (1i128 << 60)).abs() > 1i128 << 31 {
-            return Err(invalid("/frame/rotation_q30", "not a unit quaternion"));
-        }
+        unit(f)?;
     }
     if d.board.thickness_nm <= 0 {
         return Err(invalid("/board/thickness_nm", "not positive"));
@@ -294,14 +300,14 @@ fn within(v: i64, limit: i64, pointer: &str) -> Result<(), Fault> {
     Ok(())
 }
 
-fn point(p: &[i64], pointer: &str) -> Result<(), Fault> {
+pub(crate) fn point(p: &[i64], pointer: &str) -> Result<(), Fault> {
     for (i, v) in p.iter().enumerate() {
         within(*v, BOX_NM, &format!("{pointer}/{i}"))?;
     }
     Ok(())
 }
 
-fn contour(c: &Contour, pointer: &str) -> Result<(), Fault> {
+pub(crate) fn contour(c: &Contour, pointer: &str) -> Result<(), Fault> {
     point(&c.start, &format!("{pointer}/start"))?;
     for (i, e) in c.edges.iter().enumerate() {
         match e {
@@ -345,7 +351,7 @@ fn bounded(d: &Pcba) -> Result<(), Fault> {
     Ok(())
 }
 
-fn closed(c: &Contour, pointer: &str) -> Result<(), Fault> {
+pub(crate) fn closed(c: &Contour, pointer: &str) -> Result<(), Fault> {
     let last = c.edges.last().map(|e| match e {
         Edge::Line { to } | Edge::Arc { to, .. } => *to,
     });

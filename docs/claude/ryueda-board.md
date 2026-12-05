@@ -5,7 +5,7 @@ The design is document 732 in the Coxswain planning project `ryucad-ryukei`; the
 - **Files.** `boards/<board>/board.json` (kind `ryueda.board`, format 1: `name`, `design`, `preset` `jlc-2l`, `outline`, `cutouts`) and `boards/<board>/placements/<occurrence>.json` (kind `ryueda.placement`: `at`, `rotation_mdeg`), canonical JSON, unknown fields refused. A contour is `{start, edges: [{type: line, to} | {type: arc, mid, to}]}`, closed when the last `to` is `start`. On the command line its coordinates are `coord`'s lengths: a JSON integer is nanometres, a string a quantity (`"2 mm"`, or `"2"` in the project's unit). A placement's file is its occurrence with `/` as `.` (`s1.u1.json`); IDs hold no `.`.
 - **Judging.** `board_outline_invalid`: not closed, an edge of no length, an arc through three points in a line, a contour that crosses or touches itself, a cutout outside the outline or meeting another. Straight contours are judged by exact integer tests; a contour with arcs on its ring flattened at 10 nm (the explicit tolerance rule: within 10 nm of crossing is refused). `board_out_of_range` past ±2^40 nm; `board_design_not_found`; an unknown preset is `invalid_document`. Files under `boards/` that aren't a board's are `unknown_file` warnings.
 - **Revisions.** Each board's is BLAKE3 over its folder's files (`board/<id>` in `project.changed`); the project's revision doesn't take boards. `board create` guards the project; every other board write guards its board.
-- **Session and Git.** Boards are tracked files (undo restores `board.json` before placements), in `.gitattributes` (`boards/**/*.json merge=ryueda diff=ryueda`), read at a revision (`git::FOLDERS`, `project_file`), merged by value per key (a placement's `at` is one value: two moves of one part conflict), flattened by key in textconv, and known to doctor through the tracked files. Boards never move a schematic (`validate::affects`) and are outside PDM (question 1086).
+- **Session and Git.** Boards are tracked files (undo restores `board.json` before placements), in `.gitattributes` (`boards/**/*.json merge=ryueda diff=ryueda`), read at a revision (`git::FOLDERS`, `project_file`), merged by value per key (a placement's `at` is one value: two moves of one part conflict), read by reference in textconv (since ryueda 14.B, `ryueda-git.md`'s "Board diff and compare"), and known to doctor through the tracked files. Boards never move a schematic (`validate::affects`) and are outside PDM (question 1086).
 - **Occurrences.** `board::occ`: the design flattened (a design that doesn't flatten refuses with its faults), each occurrence by its reference without the design's prefix (`s1/u1`), its footprint as the netlist chose it, each pad number's net (`sda`, `s1/<net>`, `rail:gnd`). `REF` is an occurrence reference, with or without the prefix, else a designator; one two occurrences share is `board_ref_ambiguous`.
 - **Shapes.** `board::shapes::build`, one parallel task per placement, the same bits on any thread count. Pads by `ryu-board`'s symbols (ODB++ corner numbers for chamfers), custom pads as their anchor and primitives (closed primitives filled, as KiCad draws them); drills as `ryu_copper::layout::HoleShape`, plated for through pads. Mask is the pad grown by its margin, else its footprint's, else the preset's; paste by its margin plus its ratio of the smaller side; standard shapes exactly, custom ones through `ryu_copper::poly` at 10 nm. Graphics by `board::graphic` (Béziers as 16 segments, marked approximate). Text in `ryu-board`'s built-in stroke font (`ryu-stroke`, printable ASCII on an 8 × 12 grid, drawn by us), centred on the field's place as KiCad places it, `${REFERENCE}` and `${VALUE}` filled in. An `edge` graphic that doesn't close (ryueda 9.A: closed ones cut the board) or a pad on `copper.inner` is `board_footprint_unsupported` and the placement is left out; a missing glyph is `board_text_missing_glyph`; both in `notices`. The session keeps the last four boards' shapes by the board's, the project's, the libraries' and the blocks' revisions.
 - **Pads.** `<board>:<refdes>/<number>`, `<number>@<pad id>` when the number repeats, `@<pad id>` for none.
@@ -482,3 +482,43 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - Codes: `mcad_stale`, `model_project_missing`, and ryucad's `pcba_*`.
 - **Goldens.** `board.buck.mcad` hashes the buck's document with models on a copy of its footprints (`tests/support/buck_models.rs`), with its versions, revisions and project ID taken out. No `board.buck.*` line moved. The same section writes ryucad's fixture `crates/ryucad/tests/data/pcba/buck.pcba.json` under `UPDATE_GOLDEN=1` and holds it otherwise: ryucad's tests can't run ryueda's CLI, which lives in its binary.
 - **Bar.** `the_scale_boards_pcba` (ignored, a quiet machine): `board mcad` of the 5,000-part board through a warm daemon, the worst of five recorded over 250 ms. Run it with `RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_scale_boards_pcba --nocapture`. The scale board has no models and no through-holes (its vias go in only with `--vias`), so the bar times the document over its 5,000 parts. It was recorded on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, load 1.4) at a worst of 61.4 ms and a median of 52.0 ms (rounds 61.43, 51.93, 51.96, 52.39 and 40.53 ms). Loose on cox-worker-4 at a load of about 7 it took 251 to 287 ms.
+
+## Envelopes and height keepouts (decided in ryueda 9.C)
+
+The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; these are its phases 6 and 7, plan 9.C (doc 1188).
+
+- **The envelope** (`ryu_mcad::envelope`, `ryu.envelope` format 1) is what `ryucad envelope` writes (see `ryucad-formats.md`). It holds:
+  - the outline, cutouts, circles (`at`, `diameter_nm`) and keepouts (`side` top, bottom or both, an optional `max_height_nm`), each with a stable `id`, in nanometres in the board frame;
+  - the `frame` (the board frame's pose in the MCAD part);
+  - `source`, its recipe.
+  Reading one maps faults to `envelope_unreadable` (with `pointer`) and `envelope_format_too_new` (question 1654).
+- **`board envelope apply B FILE [--check] [--expect REV]`** (`board.envelope.apply`) is one logged, undoable write:
+  - **The board:** `board.json` takes the outline and cutouts, and `mcad: {envelope, blake3, frame, cutouts}`. `cutouts` names each cutout's item in order, since a cutout has no file to mark.
+  - **Circles:** a circle up to the preset's `drill_max_nm` becomes an NPTH `holes/<id>.json`; a larger one is routed as a cutout of two half arcs.
+  - **Keepouts:** each becomes `keepouts/<id>.json`, on `top`, `bottom` or both. With no height it keeps `placements` out; with one it keeps nothing else.
+  - **Marks:** every hole and keepout written carries `mcad: {item}`. The answer is the write's DRC delta and `written: {added, changed, removed}` by item.
+- **Applying again** matches the board's marked holes and keepouts by item. Matched ones are rewritten only when they differ, new ones are added and vanished ones are deleted; nothing unmarked is read. The same file writes nothing.
+- **`--check`** is `envelope_unapplied`, with `differs` naming the items, while applying would change anything.
+- **`board create --envelope FILE`** makes the board, its holes and keepouts as one change.
+- **Owned by MCAD.** While `board.json` has `mcad`:
+  - `board edit --outline` and `--cutouts` are `mcad_owned` (`board`, `envelope`, `item`);
+  - so is deleting a marked hole or keepout, or editing a marked keepout.
+  - `board envelope detach B` takes every mark off and keeps the shapes.
+- **Formats.** All are written only when needed:
+  - `board.json` 3 with `mcad` (`BOARD_NEWEST`);
+  - holes 2 with `mcad`, keepouts 2 with `mcad`, `max_height_nm` or `side` (`NEWEST_ITEM`);
+  - footprints 2 with `height_nm` (question 1656).
+  Each mark merges as one value.
+- **The PCBA's frame.** `board mcad` writes the board's `mcad.frame` as the document's `frame`, so ryucad places the imported PCBA where the blank was.
+- **Height keepouts and footprint heights.**
+  - **Keepouts:** `board keepout add|edit --max-height LEN [--side top|bottom]`. A height keepout needs no `--keep`.
+  - **Footprints:** `footprint create|edit --height LEN` (`none` takes it off) sets a footprint's tallest point above the board.
+  - **DRC's 22nd rule** (`keepout::check_heights`) judges the whole board, since a height lives on the footprint. For each part on the keepout's side whose courtyard meets it:
+    - taller than the keepout, or the keepout's height is 0: `drc_keepout_height`, an error (waivable);
+    - no height on its footprint: `keepout_height_unknown`, a warning.
+  ryucad's interference in the enclosure is the exact check.
+- **The plate fixture.** `tests/data/envelope/plate.envelope.json` is written by ryucad's `envelope` golden section, never by hand (its README). It is 9.B's buck fixture in the other direction.
+  - `the_plate_envelope_fits_the_buck` (tests/cli.rs) applies it to the buck, direct and through the daemon: four NPTH holes, the notch and rounded corner, the lid's keepout, the DRC delta, and the PCBA's frame.
+  - The golden `board.buck.envelope` (the board shown with pads, and its DRC) was the one line UPDATE_GOLDEN added.
+- **Fuzzing.** The `envelope` target applies envelopes from bytes, or the bytes as the file, as dry runs through the server in process. It must give `Ok` or a typed refusal with declared details. Its seeded twin is `tests/envelope_props.rs`, which also checks the plate applies as written. The ASan run goes through `fuzz.yml`.
+- **Bar.** `the_bucks_envelope_apply` (ignored, a quiet machine) applies the plate and a variant to the buck alternately through a warm daemon, recorded over 50 ms: `RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_bucks_envelope_apply --nocapture`. Recorded on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, 30 GiB, load 0.80 at start and end) at f8d99862: worst 33.24 ms, median 6.25 ms (rounds 33.24, 6.77, 6.58, 6.16, 6.25, 5.37, 5.61, 6.77, 6.16, 6.10 ms). Loose on cox-worker-4 (load about 10): median 31 ms, worst 149 ms (the first round).

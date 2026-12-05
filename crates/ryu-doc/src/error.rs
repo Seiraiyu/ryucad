@@ -1126,6 +1126,21 @@ pub enum Code {
     /// ryueda: an error the merged project holds that neither side did
     /// and no other item explains, blamed on a side; `merge status`'s kind.
     MergeFaults,
+    /// ryueda: a board finding new in a merge whose objects both sides
+    /// changed since the base (design 1035); `merge status`'s kind, with
+    /// the repairs `keep_ours`, `keep_theirs` and `unplace`.
+    BoardClash,
+    /// ryueda: a merged board that can't be checked (its file doesn't
+    /// read, or its design doesn't flatten) though each side's could;
+    /// `merge status`'s kind, blocking as a record does.
+    BoardUnchecked,
+    /// ryueda: a design's board has no official release whose content is
+    /// its current content (design 1035); a problem of
+    /// `release_not_ready`, never a `check` fault.
+    BoardNotReleased,
+    /// ryueda: a board's DRC error not waived, as a release's problem
+    /// (design 1035): the finding in `details.finding`.
+    BoardDrcError,
     /// ryueda: a design places another project's library component at
     /// `working`, which a release can't pin (design 629); `ryueda lib pin`
     /// gives it a label. A problem of `release_not_ready`, never a `check`
@@ -1185,6 +1200,28 @@ pub enum Code {
     PcbaModelScaled,
     /// A PCBA's ryucad model names a part the project or its locked dependency hasn't (ryueda 9.B).
     PcbaPartNotFound,
+    /// An envelope's face isn't a plane (ryueda 9.C).
+    EnvelopeFaceNotPlanar,
+    /// An envelope's keepout sketch isn't parallel to its face (ryueda 9.C).
+    EnvelopeSketchNotParallel,
+    /// A loop of an envelope's face doesn't close (ryueda 9.C).
+    EnvelopeLoopOpen,
+    /// A keepout sketch has no closed profile, so it keeps nothing out (a warning; ryueda 9.C).
+    EnvelopeKeepoutOpen,
+    /// An envelope isn't what `ryucad envelope` would write now (`--check`, ryueda 9.C): `differs` names the keys that differ.
+    EnvelopeStale,
+    /// An envelope that doesn't read: not JSON, not `ryu.envelope`, or a rule refuses it, at its `pointer` (ryueda 9.C).
+    EnvelopeUnreadable,
+    /// An envelope newer than this build reads (ryueda 9.C).
+    EnvelopeFormatTooNew,
+    /// An edit of a board's outline, cutouts, or a hole or keepout an envelope wrote: MCAD owns them until `board envelope detach` (ryueda 9.C).
+    McadOwned,
+    /// A board isn't what applying an envelope would make it (`board envelope apply --check`, ryueda 9.C): `differs` names the items.
+    EnvelopeUnapplied,
+    /// ryueda DRC finding (an error): a part taller than a height keepout it meets, on the keepout's side (ryueda 9.C).
+    DrcKeepoutHeight,
+    /// ryueda DRC finding (a warning): a part with no footprint height meets a height keepout (ryueda 9.C).
+    KeepoutHeightUnknown,
     /// A character the board's stroke font doesn't draw, left as a gap.
     BoardTextMissingGlyph,
     /// A board's track or via names a net its design doesn't have.
@@ -1915,6 +1952,10 @@ impl Code {
         Code::RefdesClash,
         Code::NameClash,
         Code::MergeFaults,
+        Code::BoardClash,
+        Code::BoardUnchecked,
+        Code::BoardNotReleased,
+        Code::BoardDrcError,
         Code::ComponentNotReleased,
         Code::ComponentObsolete,
         Code::ComponentOutdated,
@@ -1937,6 +1978,17 @@ impl Code {
         Code::PcbaModelChanged,
         Code::PcbaModelScaled,
         Code::PcbaPartNotFound,
+        Code::EnvelopeFaceNotPlanar,
+        Code::EnvelopeSketchNotParallel,
+        Code::EnvelopeLoopOpen,
+        Code::EnvelopeKeepoutOpen,
+        Code::EnvelopeStale,
+        Code::EnvelopeUnreadable,
+        Code::EnvelopeFormatTooNew,
+        Code::McadOwned,
+        Code::EnvelopeUnapplied,
+        Code::DrcKeepoutHeight,
+        Code::KeepoutHeightUnknown,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
         Code::BoardUnplaced,
@@ -2162,6 +2214,20 @@ mod tests {
             (Code::PcbaModelChanged, "pcba_model_changed"),
             (Code::PcbaModelScaled, "pcba_model_scaled"),
             (Code::PcbaPartNotFound, "pcba_part_not_found"),
+            (Code::EnvelopeFaceNotPlanar, "envelope_face_not_planar"),
+            (
+                Code::EnvelopeSketchNotParallel,
+                "envelope_sketch_not_parallel",
+            ),
+            (Code::EnvelopeLoopOpen, "envelope_loop_open"),
+            (Code::EnvelopeKeepoutOpen, "envelope_keepout_open"),
+            (Code::EnvelopeStale, "envelope_stale"),
+            (Code::EnvelopeUnreadable, "envelope_unreadable"),
+            (Code::EnvelopeFormatTooNew, "envelope_format_too_new"),
+            (Code::McadOwned, "mcad_owned"),
+            (Code::EnvelopeUnapplied, "envelope_unapplied"),
+            (Code::DrcKeepoutHeight, "drc_keepout_height"),
+            (Code::KeepoutHeightUnknown, "keepout_height_unknown"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -2942,11 +3008,26 @@ mod tests {
     }
 
     #[test]
+    fn eda_board_pdm_codes() {
+        for (c, s) in [
+            (Code::BoardNotReleased, "board_not_released"),
+            (Code::BoardDrcError, "board_drc_error"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
     fn eda_merge_codes() {
         for (c, s) in [
             (Code::RefdesClash, "refdes_clash"),
             (Code::NameClash, "name_clash"),
             (Code::MergeFaults, "merge_faults"),
+            (Code::BoardClash, "board_clash"),
+            (Code::BoardUnchecked, "board_unchecked"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

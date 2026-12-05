@@ -36,7 +36,8 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     if let Some(p) = w.peek.clone() {
         side_bar(ui, w, &p);
     } else if let Some(rev) = w.blink.of.clone() {
-        compare_bar(ui, w, &rev);
+        let bar = sheet_bar(w, &rev);
+        compare_bar(ui, w, &rev, bar);
     }
     let size = ui.available_size();
     let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -379,15 +380,38 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     }
 }
 
-/// The compare bar over the sheet (design 688): what it is against, the
-/// counts in their colours, the sides, Stop, and why the revision's block
-/// doesn't lay out when it doesn't.
-fn compare_bar(ui: &mut egui::Ui, w: &mut Window, rev: &str) {
-    use crate::core::compare::Side;
+/// What a compare bar says: the counts in their colours, and why the
+/// revision doesn't draw, when it doesn't (plan 14.B: the sheet's or the
+/// board's).
+#[derive(Default)]
+pub struct Bar {
+    pub counts: Option<crate::core::scene::Counts>,
+    pub diff: Option<crate::core::scene::DiffColours>,
+    pub invalid: Option<String>,
+}
+
+/// The sheet's [`Bar`], from its compare scene.
+fn sheet_bar(w: &Window, rev: &str) -> Bar {
     let sc = w.scene.as_ref();
-    let diff = sc.and_then(|s| s.paper.diff);
-    let against = sc.and_then(|s| s.against.clone());
-    let counts = sc.and_then(|s| s.counts);
+    Bar {
+        counts: sc.and_then(|s| s.counts),
+        diff: sc.and_then(|s| s.paper.diff),
+        invalid: sc
+            .and_then(|s| s.against.as_ref())
+            .and_then(|a| a.invalid.as_ref())
+            .map(|e| {
+                format!(
+                    "{rev} doesn't lay out: {}",
+                    e["message"].as_str().unwrap_or_default()
+                )
+            }),
+    }
+}
+
+/// The compare bar (design 688): what it is against, `bar`'s counts in
+/// their colours, the sides, Stop, and why the revision doesn't draw.
+pub fn compare_bar(ui: &mut egui::Ui, w: &mut Window, rev: &str, bar: Bar) {
+    use crate::core::compare::Side;
     ui.horizontal(|ui| {
         let short: String = w
             .blink
@@ -398,20 +422,14 @@ fn compare_bar(ui: &mut egui::Ui, w: &mut Window, rev: &str) {
             .take(7)
             .collect();
         ui.label(format!("Against {rev} ({short})"));
-        if let (Some(c), Some(d)) = (counts, diff) {
+        if let (Some(c), Some(d)) = (bar.counts, bar.diff) {
             ui.colored_label(d.added, format!("{} added", c.added));
             ui.colored_label(d.changed, format!("{} changed", c.changed));
             ui.colored_label(d.changed, format!("{} moved", c.moved));
             ui.colored_label(d.removed, format!("{} removed", c.removed));
         }
-        if let Some(e) = against.as_ref().and_then(|a| a.invalid.as_ref()) {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!(
-                    "{rev} doesn't lay out: {}",
-                    e["message"].as_str().unwrap_or_default()
-                ),
-            );
+        if let Some(e) = &bar.invalid {
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         for (side, label) in [
             (Side::Both, "Both".to_owned()),

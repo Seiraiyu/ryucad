@@ -340,6 +340,7 @@ pub fn map(
                     board.holes.insert(
                         Key::new("hole", format!("{}:{id}", ob.uuid)),
                         Hole {
+                            mcad: None,
                             at: [at.x, at.y],
                             drill_nm: d,
                         },
@@ -993,6 +994,9 @@ fn zone(
         board.keepouts.insert(
             Key::new("keepout", z.uuid.clone()),
             Keepout {
+                max_height_nm: None,
+                mcad: None,
+                side: None,
                 contour,
                 layers: if all {
                     vec!["all".into()]

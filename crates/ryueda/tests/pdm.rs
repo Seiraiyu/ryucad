@@ -4,6 +4,12 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/buck.rs"]
+mod buck;
+#[path = "support/buck_board.rs"]
+mod buck_board;
+#[path = "support/buck_parts.rs"]
+mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
 #[path = "support/gitrepo.rs"]
@@ -1002,4 +1008,367 @@ fn a_library_in_another_repository_is_fetched_pinned_updated_and_refused_when_re
             ok(&board, &run, true, &["daemon", "stop"]);
         }
     }
+}
+
+/// The buck with its board laid out (ryueda 7.G's fixture), committed in
+/// a repository of its own under `dir`: its top and project folders
+/// (plan 14.D).
+fn buck_board_project(dir: &Path) -> (PathBuf, PathBuf) {
+    let top = dir.join("repo");
+    let run = dir.join("run");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q"]);
+    let board = top.join("buck");
+    std::fs::create_dir_all(&board).unwrap();
+    ok(&board, &run, false, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "buck"]);
+    (top, board)
+}
+
+/// A board is a part of its own, with its kind and the notice of a
+/// random-looking ID (plan 14.D).
+#[test]
+fn a_board_is_a_part_with_properties_and_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let v = ok(&board, &run, false, &["props", "show", buck_board::BOARD]);
+    assert_eq!(v["kind"], "board", "{v}");
+    assert!(
+        v["notices"]
+            .as_array()
+            .is_some_and(|n| n.iter().any(|n| n["code"] == "board_id_random")),
+        "{v}"
+    );
+    assert_eq!(v["state"]["state"], "in_work", "{v}");
+    let (code, v) = ryueda(&board, &run, false, &["props", "show", "nope"]);
+    assert_ne!(code, 0);
+    assert_eq!(v["error"]["code"], "not_found");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("design or board"),
+        "{v}"
+    );
+}
+
+/// A board's readiness is its DRC and its properties (plan 14.D): the
+/// buck's clean board lacks only its number; TP3 moved onto an SS track
+/// gives a `board_drc_error` with the finding.
+#[test]
+fn a_boards_readiness_is_its_drc_and_its_properties() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    let problems = |board: &Path| -> Vec<Value> {
+        let v = ok(board, &run, false, &["release", "propose", b, "--dry-run"]);
+        v["parts"][0]["problems"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let clean = problems(&board);
+    assert!(
+        !clean.is_empty() && clean.iter().all(|p| p["code"] == "property_invalid"),
+        "{clean:?}"
+    );
+    let (_ours, theirs) = buck_board::sides();
+    for args in theirs {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    ok(
+        &board,
+        &run,
+        false,
+        &["board", "place", b, "TP3", "--at", "4.5,2.5"],
+    );
+    let found = problems(&board);
+    let drc = found
+        .iter()
+        .find(|p| p["code"] == "board_drc_error")
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(drc["details"]["board"], b);
+    assert_eq!(drc["details"]["finding"]["code"], "net_claim_mismatch");
+}
+
+/// A board's proposal records its own content and its results, `drc` and
+/// `islands` (plan 14.D).
+#[test]
+fn a_boards_proposal_records_its_drc_and_islands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    ok(&board, &run, false, &["props", "set", b, "number=PCB-0001"]);
+    ok(&board, &run, false, &["release", "propose", b]);
+    let rec: Value =
+        serde_json::from_slice(&std::fs::read(board.join(format!("releases/{b}/A.json"))).unwrap())
+            .unwrap();
+    let keys: Vec<&String> = rec["results"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["drc", "islands"], "{rec}");
+    let files = ryueda::session::current(&board).unwrap();
+    let id = ryueda::id::Id::parse(b, "part").unwrap();
+    use ryupdm::product::Product;
+    assert_eq!(
+        rec["content"],
+        <ryueda::Eda as Product>::content(&files, &id).unwrap()
+    );
+}
+
+/// Where-used of a board is the design that assembles it (plan 14.D).
+#[test]
+fn a_boards_where_used_is_its_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let v = ok(&board, &run, false, &["where-used", buck_board::BOARD]);
+    assert_eq!(v["part"], buck_board::BOARD);
+    assert_eq!(
+        v["working"],
+        json!([{"design": "supply", "quantity": 1}]),
+        "{v}"
+    );
+    assert_eq!(v["released"], json!([]));
+}
+
+/// The buck's board numbered, released at A, committed so the release is
+/// official (plan 14.D).
+fn release_buck_board(top: &Path, board: &Path, run: &Path) {
+    let b = buck_board::BOARD;
+    ok(board, run, false, &["pdm", "init"]);
+    ok(board, run, false, &["props", "set", b, "number=PCB-0001"]);
+    ok(board, run, false, &["release", "propose", b]);
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-q", "-m", "board A"]);
+}
+
+/// A board releases before its design, becomes official and is tagged
+/// as any part (plan 14.D).
+#[test]
+fn a_board_releases_before_its_design_and_is_tagged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    release_buck_board(&top, &board, &run);
+    let v = ok(&board, &run, false, &["release", "list", b]);
+    assert_eq!(v["parts"][0]["state"], "released", "{v}");
+    let v = ok(&board, &run, false, &["release", "sync"]);
+    assert_eq!(v["created"].as_array().unwrap().len(), 1, "{v}");
+    let tags = git_out(&top, &["tag", "-l"]);
+    assert!(tags.contains(&format!("ryupdm/buck/{b}/A")), "{tags}");
+    // The design that assembles it is still in work.
+    let v = ok(&board, &run, false, &["release", "list", "supply"]);
+    assert_eq!(v["parts"][0]["state"], "in_work", "{v}");
+}
+
+/// A design waits for its board to be released as it is (plan 14.D).
+#[test]
+fn a_design_waits_for_its_board_to_be_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    let problems = || -> Vec<Value> {
+        let v = ok(
+            &board,
+            &run,
+            false,
+            &["release", "propose", "supply", "--dry-run"],
+        );
+        v["parts"][0]["problems"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let found = problems();
+    let p = found
+        .iter()
+        .find(|p| p["code"] == "board_not_released")
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(p["details"]["board"], b);
+    assert_eq!(p["details"]["status"], "in_work");
+    release_buck_board(&top, &board, &run);
+    assert!(
+        problems().iter().all(|p| p["code"] != "board_not_released"),
+        "released as it is"
+    );
+}
+
+/// A design's results cover its boards, by flat names (plan 14.D): a
+/// record's result names are IDs.
+#[test]
+fn a_designs_results_cover_its_boards() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let files = ryueda::session::current(&board).unwrap();
+    let d = ryueda::id::Id::parse("supply", "part").unwrap();
+    let r =
+        ryueda::pdm::release::results(&board, &files, &d, &ryueda::pin::Pins::default()).unwrap();
+    let b = buck_board::BOARD;
+    let keys: Vec<&str> = r.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            format!("drc_{b}").as_str(),
+            "erc",
+            format!("islands_{b}").as_str(),
+            "netlist"
+        ],
+        "{r:?}"
+    );
+    let bid = ryueda::id::Id::parse(b, "part").unwrap();
+    let own =
+        ryueda::pdm::release::results(&board, &files, &bid, &ryueda::pin::Pins::default()).unwrap();
+    assert_eq!(r[&format!("drc_{b}")], own["drc"], "the board's own");
+}
+
+/// The BOM's last line is the bare board, with its number, counted by
+/// the build (plan 14.D).
+#[test]
+fn the_boms_last_line_is_the_bare_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    ok(&board, &run, false, &["props", "set", b, "number=PCB-0001"]);
+    let last = |args: &[&str]| -> (Value, Value) {
+        let v = ok(&board, &run, false, args);
+        (v["lines"].as_array().unwrap().last().unwrap().clone(), v)
+    };
+    let (l, v) = last(&["bom"]);
+    assert_eq!(l["part"], format!("board/{b}"), "{l}");
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["part"] != format!("board/{b}")),
+        "a board has no maker part number: {v}"
+    );
+    assert_eq!(l["quantity"], 1);
+    assert_eq!(l["revision"], "working");
+    assert_eq!(l["properties"]["number"], "PCB-0001");
+    assert_eq!(l["properties"]["name"], "buck");
+    let (l, v) = last(&["bom", "--build"]);
+    assert_eq!(l["quantity"], v["build_quantity"], "{v}");
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "numbered"]);
+    ok(&board, &run, false, &["release", "propose", b]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "board A"]);
+    let (l, _) = last(&["bom"]);
+    assert_eq!(l["revision"], "A", "{l}");
+}
+
+/// The board and then its design released and official; a part moved on
+/// the board then modifies both, and `release check --results` works
+/// both releases' results out again as they were (plan 14.D).
+#[test]
+fn a_board_edit_revises_the_board_and_its_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    release_buck_board(&top, &board, &run);
+    ok(
+        &board,
+        &run,
+        false,
+        &["props", "set", "supply", "number=PCBA-0001"],
+    );
+    let list = ok(&board, &run, false, &["libcomp", "list"]);
+    for c in list["libcomps"].as_array().unwrap() {
+        if c["mpn"].as_str().unwrap_or_default().is_empty() {
+            let id = c["id"].as_str().unwrap();
+            let mpn = format!("TEST-{id}");
+            ok(
+                &board,
+                &run,
+                false,
+                &[
+                    "libcomp",
+                    "edit",
+                    id,
+                    "--manufacturer",
+                    "Yageo",
+                    "--mpn",
+                    &mpn,
+                ],
+            );
+        }
+    }
+    let dry = ok(
+        &board,
+        &run,
+        false,
+        &["release", "propose", "supply", "--dry-run"],
+    );
+    assert_eq!(dry["parts"][0]["ready"], true, "{dry}");
+    ok(&board, &run, false, &["release", "propose", "supply"]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "supply A"]);
+    let rec: Value =
+        serde_json::from_slice(&std::fs::read(board.join("releases/supply/A.json")).unwrap())
+            .unwrap();
+    assert!(rec["results"].get(format!("drc_{b}")).is_some(), "{rec}");
+    let v = ok(&board, &run, false, &["release", "check", "--results"]);
+    assert_eq!(v["passed"], true, "{v}");
+    let used = ok(&board, &run, false, &["where-used", b]);
+    assert_eq!(used["released"][0]["label"], "A", "{used}");
+    // The commit guard refuses a commit that changes the board's official
+    // record.
+    let rec_path = board.join(format!("releases/{b}/A.json"));
+    let official = std::fs::read(&rec_path).unwrap();
+    let mut changed: Value = serde_json::from_slice(&official).unwrap();
+    changed["note"] = json!("rewritten");
+    std::fs::write(&rec_path, ryueda::canonical::to_string(&changed)).unwrap();
+    git(&top, &["add", "-A"]);
+    let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "rewrite A"]);
+    assert!(!committed, "the guard refuses it: {said}");
+    std::fs::write(&rec_path, &official).unwrap();
+    git(&top, &["add", "-A"]);
+    // TP3 moved: the board and its design are both modified, by content.
+    ok(
+        &board,
+        &run,
+        false,
+        &["board", "place", b, "TP3", "--at", "3.5,2.5"],
+    );
+    for part in [b, "supply"] {
+        let v = ok(&board, &run, false, &["release", "list", part]);
+        assert_eq!(v["parts"][0]["state"], "modified", "{part}: {v}");
+        assert_eq!(v["parts"][0]["changes"], json!(["content"]), "{part}: {v}");
+    }
+    // The official commits' results don't depend on the working board.
+    let v = ok(&board, &run, false, &["release", "check", "--results"]);
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] != "release_result_changed"),
+        "{v}"
+    );
 }

@@ -383,6 +383,10 @@ class Code(str, Enum):
     REFDES_CLASH = "refdes_clash"
     NAME_CLASH = "name_clash"
     MERGE_FAULTS = "merge_faults"
+    BOARD_CLASH = "board_clash"
+    BOARD_UNCHECKED = "board_unchecked"
+    BOARD_NOT_RELEASED = "board_not_released"
+    BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
     COMPONENT_OBSOLETE = "component_obsolete"
     COMPONENT_OUTDATED = "component_outdated"
@@ -405,6 +409,17 @@ class Code(str, Enum):
     PCBA_MODEL_CHANGED = "pcba_model_changed"
     PCBA_MODEL_SCALED = "pcba_model_scaled"
     PCBA_PART_NOT_FOUND = "pcba_part_not_found"
+    ENVELOPE_FACE_NOT_PLANAR = "envelope_face_not_planar"
+    ENVELOPE_SKETCH_NOT_PARALLEL = "envelope_sketch_not_parallel"
+    ENVELOPE_LOOP_OPEN = "envelope_loop_open"
+    ENVELOPE_KEEPOUT_OPEN = "envelope_keepout_open"
+    ENVELOPE_STALE = "envelope_stale"
+    ENVELOPE_UNREADABLE = "envelope_unreadable"
+    ENVELOPE_FORMAT_TOO_NEW = "envelope_format_too_new"
+    MCAD_OWNED = "mcad_owned"
+    ENVELOPE_UNAPPLIED = "envelope_unapplied"
+    DRC_KEEPOUT_HEIGHT = "drc_keepout_height"
+    KEEPOUT_HEIGHT_UNKNOWN = "keepout_height_unknown"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
     BOARD_NET_NOT_FOUND = "board_net_not_found"
     BOARD_UNPLACED = "board_unplaced"
@@ -894,6 +909,10 @@ EXIT: dict[Code, int] = {
     Code.REFDES_CLASH: 1,
     Code.NAME_CLASH: 1,
     Code.MERGE_FAULTS: 1,
+    Code.BOARD_CLASH: 1,
+    Code.BOARD_UNCHECKED: 1,
+    Code.BOARD_NOT_RELEASED: 1,
+    Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
     Code.COMPONENT_OBSOLETE: 1,
     Code.COMPONENT_OUTDATED: 1,
@@ -916,6 +935,17 @@ EXIT: dict[Code, int] = {
     Code.PCBA_MODEL_CHANGED: 1,
     Code.PCBA_MODEL_SCALED: 1,
     Code.PCBA_PART_NOT_FOUND: 1,
+    Code.ENVELOPE_FACE_NOT_PLANAR: 1,
+    Code.ENVELOPE_SKETCH_NOT_PARALLEL: 1,
+    Code.ENVELOPE_LOOP_OPEN: 1,
+    Code.ENVELOPE_KEEPOUT_OPEN: 1,
+    Code.ENVELOPE_STALE: 1,
+    Code.ENVELOPE_UNREADABLE: 1,
+    Code.ENVELOPE_FORMAT_TOO_NEW: 1,
+    Code.MCAD_OWNED: 1,
+    Code.ENVELOPE_UNAPPLIED: 1,
+    Code.DRC_KEEPOUT_HEIGHT: 1,
+    Code.KEEPOUT_HEIGHT_UNKNOWN: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
     Code.BOARD_NET_NOT_FOUND: 1,
     Code.BOARD_UNPLACED: 1,

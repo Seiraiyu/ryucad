@@ -1738,3 +1738,48 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
         }
     }
 }
+
+/// `board::diff::objects` names exactly the object files an edit changed
+/// (plan 14.B): seeded edits of generated boards, every kind of edit.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test board_props"
+)]
+fn diff_matches_the_objects_changed() {
+    use std::collections::{BTreeMap, BTreeSet};
+    for seed in 0..30u64 {
+        let spec = board_gen::seeded(seed);
+        let dir = tempfile::tempdir().unwrap();
+        board_gen::write(dir.path(), &spec);
+        let before = board_gen::files(dir.path());
+        let mut after = before.clone();
+        let mut r = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        board_gen::edit(&mut after, &spec, seed % 10, &mut r);
+        let parsed = |m: &BTreeMap<String, Vec<u8>>, k: &str| {
+            m.get(k)
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+        };
+        let changed: BTreeSet<String> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|k| k.starts_with("boards/main/"))
+            .filter(|k| !k.ends_with("/board.json") && !k.ends_with("/rules.json"))
+            .filter(|k| parsed(&before, k) != parsed(&after, k))
+            .cloned()
+            .collect();
+        let to_files = |m: &BTreeMap<String, Vec<u8>>| -> ryu_session::fresh::Files {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.clone().into()))
+                .collect()
+        };
+        let objs =
+            ryueda::board::diff::objects(&to_files(&before), &to_files(&after), "main", false);
+        let named: BTreeSet<String> = objs.iter().map(|o| o.path.clone()).collect();
+        assert_eq!(named, changed, "seed {seed}, edit kind {}", seed % 10);
+        for o in &objs {
+            let e = ryueda::board::diff::entry("main", o, &Default::default());
+            assert!(e["ref"].as_str().unwrap().starts_with("main:"), "{e}");
+        }
+    }
+}

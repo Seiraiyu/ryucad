@@ -405,6 +405,30 @@ fn working(
             have,
             since,
             planes,
+            compare: Some(rev),
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::reply_compare(
+                session,
+                &id,
+                &crate::board::scene::Ask {
+                    layers,
+                    have,
+                    since,
+                    planes,
+                },
+                &rev,
+            )
+        }
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
             ..
         } => {
             let id = crate::board::cmd::find(session.project(), &board)?
@@ -431,6 +455,7 @@ fn working(
             format,
             ratsnest,
             findings,
+            compare,
             ..
         } => crate::board::cmd::render(
             session,
@@ -443,6 +468,7 @@ fn working(
                 size,
                 format: &format,
                 marks: crate::board::cmd::Marks { ratsnest, findings },
+                compare: compare.as_deref(),
             },
         ),
         Request::Render {
@@ -656,6 +682,12 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         | Request::Scene {
             compare: Some(_), ..
+        }
+        | Request::BoardScene {
+            compare: Some(_), ..
+        }
+        | Request::BoardRender {
+            compare: Some(_), ..
         } => Err(Error::new(
             Code::InvalidParam,
             "--compare draws the working files against a revision; leave out --rev",
@@ -776,7 +808,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                     size,
                     format: &format,
                     marks: crate::board::cmd::Marks { ratsnest, findings },
+                    compare: None,
                 },
+                None,
             )
         }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
@@ -1178,6 +1212,7 @@ fn dispatch(
             name,
             id,
             mount,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_create(
@@ -1185,6 +1220,7 @@ fn dispatch(
             &name,
             id.as_deref(),
             mount.as_deref(),
+            height.as_deref(),
             &ops,
             expected_revision.as_deref(),
         ),
@@ -1195,6 +1231,7 @@ fn dispatch(
             tags,
             mount,
             flags,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_edit(
@@ -1206,6 +1243,7 @@ fn dispatch(
                 tags,
                 mount,
                 flags,
+                height,
             },
             &ops,
             expected_revision.as_deref(),
@@ -1543,6 +1581,7 @@ fn dispatch(
             design,
             rect,
             outline,
+            envelope,
             layers,
             preset,
             id,
@@ -1553,11 +1592,30 @@ fn dispatch(
             &design,
             rect.as_ref(),
             outline.as_ref(),
+            envelope.as_deref(),
             layers,
             preset.as_deref(),
             id.as_deref(),
             expected_revision.as_deref(),
         ),
+        Request::BoardEnvelopeApply {
+            board,
+            file,
+            check,
+            expected_revision,
+            ..
+        } => crate::board::envelope::apply(
+            session,
+            &board,
+            &file,
+            check,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardEnvelopeDetach {
+            board,
+            expected_revision,
+            ..
+        } => crate::board::envelope::detach(session, &board, expected_revision.as_deref()),
         Request::BoardEdit {
             dry_run: _,
             brief: _,
@@ -1896,12 +1954,14 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             id,
             ops,
             expected_revision,
         } => {
-            let one =
-                json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep, "id": id});
+            let one = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                             "max_height": max_height, "side": side, "id": id});
             crate::board::keepcmd::add(
                 session,
                 &board,
@@ -1918,9 +1978,12 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             expected_revision,
         } => {
-            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep});
+            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                           "max_height": max_height, "side": side});
             crate::board::keepcmd::edit(session, &board, &keepout, &a, expected_revision.as_deref())
         }
         Request::BoardKeepoutDelete {
@@ -2287,6 +2350,9 @@ fn dispatch(
             layout,
             library,
             all,
+            boards,
+            board,
+            drc,
         } => crate::diff::between(
             session,
             from.as_deref().unwrap_or("HEAD"),
@@ -2299,6 +2365,9 @@ fn dispatch(
                 library,
                 all,
                 sheets: netlist,
+                boards,
+                board,
+                drc,
             },
         ),
         Request::Check { against, .. } => {
@@ -2309,11 +2378,20 @@ fn dispatch(
                     "working",
                     &crate::diff::Options {
                         netlist: true,
+                        drc: true,
                         ..crate::diff::Options::default()
                     },
                 )?),
                 None => None,
             };
+            // Each board's DRC change alone (plan 14.B): a project without
+            // boards has no `boards` and answers as before.
+            let diff = diff.map(|mut d| {
+                if let Some(b) = d.get("boards").cloned() {
+                    d["boards"] = crate::board::diff::brief_section(&b);
+                }
+                d
+            });
             let cats = session.catalogues()?;
             // A revision's release findings need its history: `release
             // check` is the command for them; the working files' are here.
@@ -2970,6 +3048,12 @@ fn info(p: &Project) -> Value {
         "blocks": p
             .conn
             .blocks
+            .iter()
+            .map(|(id, b)| (id.to_string(), json!(b.revision)))
+            .collect::<Map<String, Value>>(),
+        // Each board's revision, which guards its writes (plan 14.C).
+        "boards": p
+            .boards
             .iter()
             .map(|(id, b)| (id.to_string(), json!(b.revision)))
             .collect::<Map<String, Value>>(),

@@ -138,3 +138,69 @@ pub fn script() -> Vec<Vec<String>> {
         .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
         .collect()
 }
+
+/// The buck edited after a commit (plan 14.B), for the diff and compare
+/// goldens and the window's compare tests: TP3 moved 2 mm right, the boot
+/// track widened, a ground via added and the enable via removed. Each is
+/// an agent's command; [`pour_net_edit`] is the one edit no command makes.
+pub fn edits() -> Vec<Vec<String>> {
+    let commands: &[&[&str]] = &[
+        &["board", "place", BOARD, "TP3", "--at", "4.5,2.5"],
+        &[
+            "board",
+            "track",
+            "edit",
+            BOARD,
+            "bjp6knfuuh",
+            "--width",
+            "0.3mm",
+        ],
+        &[
+            "board", "via", "add", BOARD, "--net", "rail:gnd", "--at", "3,14",
+        ],
+        &["board", "via", "delete", BOARD, "i3qp7lu3n5"],
+    ];
+    commands
+        .iter()
+        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
+}
+
+/// The `v3v3_top` pour's net changed to `rail:v5v`, written to its file
+/// as a hand edit would (no command edits a pour's net).
+pub fn pour_net_edit(project: &std::path::Path) {
+    let path = project.join(format!("boards/{BOARD}/pours/v3v3_top.json"));
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("the buck's v3v3_top pour"))
+            .expect("a pour's JSON");
+    v["net"] = serde_json::json!("rail:v5v");
+    std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+}
+
+/// Two branches' edits to the buck's board that clash once merged (plan
+/// 14.C), `(ours, theirs)`: theirs runs an SS track along the bottom
+/// edge and another SS track just right of TP3; ours runs a VSNS track
+/// 0.05 mm from theirs' first and moves TP3 2 mm right, onto the second.
+pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
+    let s = |x: &[&str]| x.iter().map(|y| (*y).to_owned()).collect::<Vec<_>>();
+    let ours = vec![
+        s(&[
+            "board",
+            "track",
+            "add",
+            BOARD,
+            "--ops",
+            r#"[{"net":"vsns","layer":"top","width":"0.25mm","path":[["10mm","1.3mm"],["16mm","1.3mm"]],"id":"tvs"}]"#,
+        ]),
+        s(&["board", "place", BOARD, "TP3", "--at", "4.5,2.5"]),
+    ];
+    let theirs = vec![s(&[
+        "board",
+        "track",
+        "add",
+        BOARD,
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.25mm","path":[["10mm","1mm"],["16mm","1mm"]],"id":"tss"},{"net":"ss","layer":"top","width":"0.25mm","path":[["4mm","3.35mm"],["8mm","3.35mm"]],"id":"tss2"}]"#,
+    ])];
+    (ours, theirs)
+}

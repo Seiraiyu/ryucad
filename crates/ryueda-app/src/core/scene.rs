@@ -110,7 +110,7 @@ impl Counts {
         self.added + self.changed + self.moved + self.removed
     }
 
-    fn read(v: &Value) -> Option<Counts> {
+    pub(crate) fn read(v: &Value) -> Option<Counts> {
         Some(Counts {
             added: v["added"].as_u64()?,
             changed: v["changed"].as_u64()?,

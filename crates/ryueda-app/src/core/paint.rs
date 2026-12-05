@@ -188,7 +188,8 @@ fn board_owners_of<'a>(board: &'a Board, r: &'a str) -> Vec<&'a str> {
 /// the same owner wins): others' highlights, others' selections in their
 /// colours, the hover, then this window's selection; [`marks`]' order,
 /// each colour held against the board's background as the sheet's are
-/// against paper. The board has no flashes and no edges yet.
+/// against paper. The board has no flashes and no edges yet; a compare's
+/// marks are [`board_tints`], under these.
 pub fn board_marks(
     board: &Board,
     me: &str,
@@ -229,6 +230,30 @@ pub fn board_marks(
         paint(r, c);
     }
     m
+}
+
+/// How opaque a compare's tint is over the board's layers (the daemon's
+/// render draws its marks at 160 too): a whole plane marked changed
+/// still shows what lies under it.
+pub const TINT_ALPHA: u8 = 160;
+
+/// A compare's marks on the board as `(owner, colour)` in the diff
+/// colours (added, else changed), drawn at [`TINT_ALPHA`] before
+/// [`board_marks`], which cover them (plan 14.B); none without a compare.
+pub fn board_tints(board: &Board) -> Vec<(String, Color32)> {
+    let Some(c) = &board.compare else {
+        return Vec::new();
+    };
+    c.marks
+        .iter()
+        .map(|(r, d)| {
+            let rgb = match d {
+                crate::core::scene::Diff::Added => c.added,
+                _ => c.changed,
+            };
+            (r.clone(), Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -552,5 +577,31 @@ mod tests {
             Instant::now(),
         );
         assert!(other.is_empty(), "{other:?}");
+    }
+
+    #[test]
+    fn board_compare_marks_are_tints_under_the_marks() {
+        let mut b = crate::core::board::tests::pad_in_pour_fixture();
+        assert!(board_tints(&b).is_empty());
+        b.compare = Some(crate::core::board::BoardCompare {
+            marks: [
+                ("b:R1/1".to_string(), crate::core::scene::Diff::Changed),
+                ("b:pour/p".to_string(), crate::core::scene::Diff::Added),
+            ]
+            .into(),
+            added: [0, 200, 0],
+            changed: [200, 150, 0],
+            ..Default::default()
+        });
+        assert_eq!(
+            board_tints(&b),
+            [
+                ("b:R1/1".to_string(), Color32::from_rgb(200, 150, 0)),
+                ("b:pour/p".to_string(), Color32::from_rgb(0, 200, 0)),
+            ]
+        );
+        // The marks don't repeat them.
+        let m = board_marks(&b, "me", &[], None, &Default::default(), Instant::now());
+        assert!(m.is_empty(), "{m:?}");
     }
 }

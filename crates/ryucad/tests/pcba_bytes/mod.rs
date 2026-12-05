@@ -12,7 +12,7 @@ use ryucad::proto::Request;
 use ryucad::server::handle;
 use ryucad::session::Session;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MODEL: &[u8] = include_bytes!("../../../ryueda/tests/data/models/box_1x2x3.step");
@@ -24,6 +24,34 @@ fn scratch(what: &str) -> PathBuf {
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+/// A new project, made once and copied for each run (ryueda 9.C). Made
+/// before it is stored, never inside `get_or_init`: nothing that can
+/// steal rayon work runs under the lock.
+fn template() -> &'static Path {
+    static T: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(t) = T.get() {
+        return t;
+    }
+    let root = scratch("template");
+    std::fs::create_dir_all(&root).unwrap();
+    ryucad::server::init(&root, None).unwrap();
+    let _ = T.set(root);
+    T.get().expect("set")
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
 }
 
 /// A coordinate from `x`: zero, small, far, or negative far.
@@ -61,7 +89,9 @@ pub fn document(data: &[u8]) -> (mcad::Pcba, bool) {
             3 => present = false,
             4 => u1.models[0].scale_ppm[usize::from(x) % 3] = i64::from(y) * 10_000,
             5 => {
-                let n = usize::from(x) * 16 + usize::from(y);
+                // At most 1,084: the blank of thousands more built under
+                // ASan made each run seconds long (9.B's 23 runs in 758 s).
+                let n = usize::from(x) * 4 + usize::from(y) % 64;
                 for i in 0..n {
                     d.board.holes.push(mcad::Hole {
                         key: format!("h/{i}"),
@@ -127,8 +157,7 @@ pub fn check(data: &[u8]) {
     let path = out.join("two.pcba.json");
     std::fs::write(&path, mcad::to_text(&d)).unwrap();
     let root = scratch("project");
-    std::fs::create_dir_all(&root).unwrap();
-    ryucad::server::init(&root, None).unwrap();
+    copy(template(), &root);
     let mut s = Session::open(&root).unwrap();
     let r = Request::from_rpc(
         "import",
