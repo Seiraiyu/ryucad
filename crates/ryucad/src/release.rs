@@ -623,8 +623,7 @@ fn package_of(repo: &crate::git::Repo, releases: &Releases, path: &str) -> Value
         V::Attested { attestation, key } => {
             out["hash"] = json!(attestation.hash);
             out["key"] = json!(key);
-            out["built_with"] = json!({"ryucad": attestation.built_with.ryucad,
-                                       "commit": attestation.built_with.commit});
+            out["built_with"] = attestation.built_with.to_json();
         }
         V::Invalid(c) => out["clause"] = json!(c.name()),
         V::Revoked { key, revoked } => {

@@ -8,7 +8,8 @@
 # exported, made four layers with a track on in1 and exported again, a
 # part turned over to the bottom and back, a ground plane poured and
 # deleted, a track deleted and undone through the ratsnest, a footprint
-# drawn by ops, rendered, linted and deleted, the daemon's
+# drawn by ops, rendered, linted and deleted, the board released and
+# packaged from its official commit and the package verified, the daemon's
 # status and stop, and a run in process.
 #
 #   scripts/smoke-ryueda.sh path/to/ryueda [path/to/kicad] [path/to/ryueda-app]
@@ -286,6 +287,24 @@ i=0
 while [ $i -lt 15 ]; do run undo; i=$((i + 1)); done
 run board status main
 has '"open":0' "undone, the board is as it was"
+# Release packages (ryueda 14.E, design 1035): the project committed, its
+# board numbered, released and committed, then packaged from the official
+# commit and verified, rebuilt byte for byte.
+gitc() { git -C "$work/project" -c user.name=smoke -c user.email=smoke@example.com -c commit.gpgsign=false "$@"; }
+gitc init -q -b main
+run pdm init
+run props set main number=PCB-0001
+gitc add -A
+gitc commit -q -m board
+run release propose main
+has '"label":"A"' "the board is proposed as A"
+gitc add -A
+gitc commit -q -m "board A"
+run release package main --out "$work/pcb.zip"
+has '"label":"A"' "the board's package is of A"
+[ -s "$work/pcb.zip" ] || { echo "FAIL release package wrote nothing" && exit 1; }
+run release package verify "$work/pcb.zip" --rebuild
+has '"rebuilt":true' "the package rebuilds byte for byte"
 if [ -n "$app" ]; then
     out=$("$app" --smoke "$work/project") || true
     case "$out" in
