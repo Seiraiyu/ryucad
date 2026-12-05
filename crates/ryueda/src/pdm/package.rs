@@ -338,21 +338,125 @@ fn board_files(
     }
 }
 
-/// A design's files (Task 6).
+/// A design's files (design 1035): `bom/flat.csv` and `bom/bom.json`,
+/// each of its boards' assembly files in `assembly/<board>/` (a board
+/// with DRC errors is a warning here: its own package holds its
+/// fabrication), `schematic/<design>.pdf`, and its boards as children,
+/// each with its package's hash when `with_children`.
 #[allow(clippy::too_many_arguments)]
 fn design_files(
-    _at: &mut At,
-    _session: &mut Session,
-    _part: &Id,
-    _formats: &[Format],
-    _built: &BuiltWith,
-    _with_children: bool,
-    _project: &crate::id::ProjectId,
-    _files: &mut Vec<(String, Vec<u8>)>,
-    _failures: &mut Vec<Value>,
-    _warnings: &mut Vec<Value>,
-    _children: &mut Vec<Child>,
+    at: &mut At,
+    session: &mut Session,
+    part: &Id,
+    formats: &[Format],
+    built: &BuiltWith,
+    with_children: bool,
+    project: &crate::id::ProjectId,
+    files: &mut Vec<(String, Vec<u8>)>,
+    failures: &mut Vec<Value>,
+    warnings: &mut Vec<Value>,
+    children: &mut Vec<Child>,
 ) -> Result<()> {
+    let boards: Vec<Id> = at
+        .session()
+        .project()
+        .boards
+        .iter()
+        .filter(|(_, b)| {
+            b.board
+                .item
+                .as_ref()
+                .is_ok_and(|f| f.design.as_str() == part.as_str())
+        })
+        .filter_map(|(id, _)| Id::parse(id.as_str(), "part").ok())
+        .collect();
+    if formats.contains(&Format::Bom) {
+        let ask = |format| super::bom::Ask {
+            design: Some(part.as_str()),
+            rev: None,
+            format,
+            build: false,
+            by_block: false,
+        };
+        match super::bom::get(at.session(), &ask(Some("csv"))) {
+            Ok(mut v) => {
+                let csv = v["csv"].as_str().unwrap_or_default().to_owned();
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("csv");
+                }
+                files.push(("bom/flat.csv".to_owned(), csv.into_bytes()));
+                files.push((
+                    "bom/bom.json".to_owned(),
+                    crate::canonical::to_string(&v).into_bytes(),
+                ));
+            }
+            Err(e) => failures.push(failure("bom/", &e)),
+        }
+    }
+    if formats.contains(&Format::Assembly) {
+        let gerber = ["gerber".to_owned()];
+        let ask = crate::board::export::Ask {
+            allow_errors: true,
+            formats: &gerber,
+            time_stamp: None,
+        };
+        for b in &boards {
+            match crate::board::export::package(at.session(), b.as_str(), &ask, &built.version) {
+                Ok(v) => {
+                    let errors = v["drc"]["errors"].as_u64().unwrap_or(0);
+                    if errors > 0 {
+                        warnings.push(json!({"code": "package_board_drc", "board": b, "errors": errors,
+                            "message": format!("board {b} has {errors} DRC error(s); its assembly files are packaged, its fabrication isn't this package's")}));
+                    }
+                    for f in v["files"].as_array().into_iter().flatten() {
+                        let function = f["function"].as_str().unwrap_or_default();
+                        if function.starts_with("bom") || function.starts_with("pick-and-place") {
+                            let name = f["name"].as_str().unwrap_or_default();
+                            let text = f["text"].as_str().unwrap_or_default();
+                            files.push((format!("assembly/{b}/{name}"), text.as_bytes().to_vec()));
+                        }
+                    }
+                }
+                Err(e) => failures.push(failure(&format!("assembly/{b}/"), &e)),
+            }
+        }
+    }
+    if formats.contains(&Format::Schematic) {
+        let file = format!("schematic/{part}.pdf");
+        match crate::output::output(
+            at.session().project(),
+            Some(part.as_str()),
+            crate::output::Layers::default(),
+        ) {
+            Ok((_, pdf)) => files.push((file, pdf)),
+            Err(e) => failures.push(failure(&file, &e)),
+        }
+    }
+    // The boards it assembles, each at the label it is released at in the
+    // official commit (design 1035).
+    let snap = at.session().snapshot();
+    let releases = super::releases_or_none(session);
+    for b in boards {
+        let label = match ryupdm::state::derive_for::<crate::Eda>(&snap, &b, &releases).status {
+            ryupdm::state::Status::Released(l) => Some(l),
+            _ => None,
+        };
+        let package = if with_children && label.is_some() {
+            Some(
+                build(session, &b, label.as_deref(), None, built, false)?
+                    .manifest
+                    .hash(),
+            )
+        } else {
+            None
+        };
+        children.push(Child {
+            part: b,
+            label,
+            project: project.clone(),
+            package,
+        });
+    }
     Ok(())
 }
 

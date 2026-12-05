@@ -1436,3 +1436,86 @@ fn a_boards_package_holds_its_fab_and_renders() {
     assert_eq!(built.manifest.built_with.product, "ryueda");
     assert!(built.zip().is_ok());
 }
+
+/// The buck's design numbered, its parts given maker part numbers, and
+/// released at A and committed (its board released first, plan 14.E).
+fn release_buck_design(top: &Path, board: &Path, run: &Path) {
+    ok(
+        board,
+        run,
+        false,
+        &["props", "set", "supply", "number=PCBA-0001"],
+    );
+    let list = ok(board, run, false, &["libcomp", "list"]);
+    for c in list["libcomps"].as_array().unwrap() {
+        if c["mpn"].as_str().unwrap_or_default().is_empty() {
+            let id = c["id"].as_str().unwrap();
+            let mpn = format!("TEST-{id}");
+            ok(
+                board,
+                run,
+                false,
+                &[
+                    "libcomp",
+                    "edit",
+                    id,
+                    "--manufacturer",
+                    "Yageo",
+                    "--mpn",
+                    &mpn,
+                ],
+            );
+        }
+    }
+    ok(board, run, false, &["release", "propose", "supply"]);
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-q", "-m", "supply A"]);
+}
+
+/// A design's package holds its BOM, its boards' assembly files, its
+/// schematic and its boards as children (plan 14.E).
+#[test]
+fn a_designs_package_holds_its_bom_assembly_schematic_and_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    release_buck_design(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let d = ryueda::id::Id::parse("supply", "part").unwrap();
+    let this = ryueda::pdm::package::this_build();
+    let built = ryueda::pdm::package::build(&mut s, &d, None, None, &this, false).unwrap();
+    let paths: Vec<&str> = built.files.iter().map(|(p, _)| p.as_str()).collect();
+    for want in ["bom/flat.csv", "bom/bom.json", "schematic/supply.pdf"] {
+        assert!(paths.contains(&want), "{want}: {paths:?}");
+    }
+    let b = buck_board::BOARD;
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with(&format!("assembly/{b}/")) && p.ends_with("-pos.csv")),
+        "{paths:?}"
+    );
+    assert!(
+        !paths
+            .iter()
+            .any(|p| p.starts_with("fab/") || p.contains(".gtl")),
+        "the board's package holds its fab: {paths:?}"
+    );
+    let child = &built.manifest.children[0];
+    assert_eq!(
+        (
+            child.part.as_str(),
+            child.label.as_deref(),
+            child.package.as_ref()
+        ),
+        (b, Some("A"), None)
+    );
+    let with = ryueda::pdm::package::build(&mut s, &d, None, None, &this, true).unwrap();
+    let bid = ryueda::id::Id::parse(b, "part").unwrap();
+    let board_pkg = ryueda::pdm::package::build(&mut s, &bid, None, None, &this, false).unwrap();
+    assert_eq!(
+        with.manifest.children[0].package.as_deref(),
+        Some(board_pkg.manifest.hash().as_str())
+    );
+}
