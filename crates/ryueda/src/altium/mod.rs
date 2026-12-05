@@ -17,6 +17,7 @@
 //! No GPL or LGPL importer (KiCad's included) was read.
 
 pub mod records;
+pub mod schlib;
 pub mod units;
 
 /// Where a fault in an Altium file is: the compound file's stream and the
