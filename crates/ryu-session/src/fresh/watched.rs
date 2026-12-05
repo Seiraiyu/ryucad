@@ -229,11 +229,31 @@ pub struct Fresh {
 
 /// Whether a narrowed check may trust events to name every change made
 /// before the request: not on macOS, where FSEvents can hand over another
-/// process's write after the request's marker (#1373), so every check
-/// there checks every file too (a stat each; only files whose stamp moved
-/// are read), and what events missed is counted. The watch still runs:
-/// its counts show how often they would have misled.
+/// process's write after the request's marker (#1373). There a check for
+/// a request that writes ([`next_check_writes`]) checks every file too (a
+/// stat each; only files whose stamp moved are read), and what events
+/// missed is counted. Reads stay narrowed: at 100,000 files the sweep
+/// cost about 0.55 s a request on macOS, past ryuplm's bars, so a read
+/// may still answer once from a write events haven't named yet (the
+/// read-side half, left to a real FSEvents barrier). The watch still
+/// runs: its counts show how often events would have misled.
 pub const EVENTS_IN_ORDER: bool = !cfg!(target_os = "macos");
+
+thread_local! {
+    /// Whether the next [`Fresh::check`] on this thread is for a request
+    /// that writes: a server asks and checks on the one thread.
+    static WRITES_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Says the next [`Fresh::check`] on this thread is for a request that
+/// writes: where events can come late ([`EVENTS_IN_ORDER`] false), that
+/// check checks every file, so the write starts from the disk as it is.
+/// A daemon's server calls it before bringing its session up to date for
+/// a request that mutates; the next check takes it, whichever session's.
+/// A stray one only costs a full stat sweep.
+pub fn next_check_writes() {
+    WRITES_NEXT.with(|w| w.set(true));
+}
 
 /// A daemon's watch of its folder, or why it has none, and its counts.
 struct Watching {
@@ -353,6 +373,7 @@ impl Fresh {
     /// reads files outside its folder, which the watch can't see). Any
     /// other session checks every file. Returns what changed, sorted.
     pub fn check<T: Tracked>(&mut self, outside: bool) -> Result<Vec<(String, &'static str)>> {
+        let writes = WRITES_NEXT.with(|w| w.replace(false));
         let root = self.root.clone();
         let Some(Watching {
             watch: Ok(watch),
@@ -389,11 +410,11 @@ impl Fresh {
         }
         let mut changes = self.stamps.scan_under(&root, files, &under)?;
         let due = last_full.elapsed() >= *every;
-        if due || !*trust {
+        if due || (writes && !*trust) {
             // The safety net: what events missed, which a platform whose
             // events lie would show here, not as stale answers. Where
-            // events can come late (macOS, #1373) it is every check's, and
-            // not counted as a full check.
+            // events can come late (macOS, #1373) it is every writing
+            // request's check's, and not counted as a full check.
             if due {
                 *last_full = Instant::now();
                 stats.full += 1;
@@ -717,24 +738,32 @@ mod tests {
     }
 
     /// #1373: where events may come after the request's marker (macOS),
-    /// a narrowed check checks every file too, and counts what events
-    /// missed; it isn't counted as a full check.
+    /// a check for a request that writes checks every file too, and
+    /// counts what events missed; it isn't counted as a full check. A
+    /// read's check stays narrowed.
     #[test]
-    fn where_events_come_late_every_check_checks_every_file() {
+    fn where_events_come_late_a_writing_check_checks_every_file() {
         let (_d, root, marks) = project();
         let mut f = Fresh::open::<Blind>(&root).unwrap();
         f.watch::<Blind>(&marks, std::time::Duration::from_secs(3600));
         f.trust_events(false);
         assert!(f.check::<Blind>(false).unwrap().is_empty());
         fs::write(root.join("a/x.json"), "xx").unwrap();
+        // A read: narrowed, so the write events dropped isn't seen yet.
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
+        // A write: every file.
+        super::next_check_writes();
         assert_eq!(
             f.check::<Blind>(false).unwrap(),
             [("a/x.json".to_owned(), "modified")]
         );
+        // Taken: the next check is a read's again.
+        fs::write(root.join("a/x.json"), "xxx").unwrap();
+        assert!(f.check::<Blind>(false).unwrap().is_empty());
         let s = f.status().unwrap();
         assert_eq!(s["watching"], json!(true), "{s}");
         assert_eq!(s["full_checks"], json!(1), "{s}");
-        assert_eq!(s["narrowed_checks"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(3), "{s}");
         assert_eq!(s["missed"], json!(1), "{s}");
         assert_eq!(s["last_full"], json!("the watch started"), "{s}");
         assert_eq!(super::EVENTS_IN_ORDER, !cfg!(target_os = "macos"));
