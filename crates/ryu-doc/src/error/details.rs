@@ -676,6 +676,10 @@ details! {
         key("project", Str, "The ryucad project the model names."),
         key("part", Str, "The part it names."),
     ],
+    PcbaModelEmpty => [
+        key("blake3", Str, "The model file's BLAKE3, as the document names it."),
+        key("occurrences", Arr, "The parts whose model it is."),
+    ],
     BoardReferenceNotFound => [
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
@@ -1588,6 +1592,7 @@ mod tests {
             Code::PcbaModelChanged,
             Code::PcbaModelScaled,
             Code::PcbaPartNotFound,
+            Code::PcbaModelEmpty,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,

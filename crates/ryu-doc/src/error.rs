@@ -1182,6 +1182,8 @@ pub enum Code {
     PcbaModelScaled,
     /// A PCBA's ryucad model names a part the project or its locked dependency hasn't (ryueda 9.B).
     PcbaPartNotFound,
+    /// A model file beside a PCBA document holds no body to import: no part is made of it and its placements get no instance (a warning; ryueda 9.D).
+    PcbaModelEmpty,
     /// A character the board's stroke font doesn't draw, left as a gap.
     BoardTextMissingGlyph,
     /// A board's track or via names a net its design doesn't have.
@@ -1930,6 +1932,7 @@ impl Code {
         Code::PcbaModelChanged,
         Code::PcbaModelScaled,
         Code::PcbaPartNotFound,
+        Code::PcbaModelEmpty,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
         Code::BoardUnplaced,
@@ -2155,6 +2158,7 @@ mod tests {
             (Code::PcbaModelChanged, "pcba_model_changed"),
             (Code::PcbaModelScaled, "pcba_model_scaled"),
             (Code::PcbaPartNotFound, "pcba_part_not_found"),
+            (Code::PcbaModelEmpty, "pcba_model_empty"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

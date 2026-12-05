@@ -165,10 +165,19 @@ pub(crate) fn models_of(
     Ok(models)
 }
 
-/// The new model parts' plans: each file's bodies flattened, solid.
-pub(crate) fn plan_models(models: &BTreeMap<String, ModelPart>, pdm: bool) -> Result<Vec<Planned>> {
+/// The new model parts' plans: each file's bodies flattened, solid. A
+/// file with no body to import (`import_body_missing`) makes no part: it
+/// leaves `models`, so its placements get no instance, and warns
+/// `pcba_model_empty` with the occurrences it would have placed (ryueda
+/// 9.D: the smoke library's KiCad stub). The board and the rest import.
+pub(crate) fn plan_models(
+    doc: &mcad::Pcba,
+    models: &mut BTreeMap<String, ModelPart>,
+    pdm: bool,
+) -> Result<(Vec<Planned>, Vec<Value>)> {
     let mut planned = Vec::new();
-    for m in models.values().filter(|m| m.made) {
+    let mut empty = Vec::new();
+    for (b3, m) in models.iter().filter(|(_, m)| m.made) {
         let opened =
             crate::import::opened(&m.file).map_err(|e| crate::import::unreadable(&m.stored, &e))?;
         let fref = FileRef {
@@ -180,21 +189,40 @@ pub(crate) fn plan_models(models: &BTreeMap<String, ModelPart>, pdm: bool) -> Re
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let none = |_: &str| false;
-        planned.push(
-            plan::Flat {
-                opened: &opened,
-                file: &fref,
-                stem: &stem,
-                part: Some(m.part.clone()),
-                taken: &none,
-                pdm,
-                mode: None,
-                cross: None,
-            }
-            .plan()?,
-        );
+        let planned_one = plan::Flat {
+            opened: &opened,
+            file: &fref,
+            stem: &stem,
+            part: Some(m.part.clone()),
+            taken: &none,
+            pdm,
+            mode: None,
+            cross: None,
+        }
+        .plan();
+        match planned_one {
+            Ok(p) => planned.push(p),
+            Err(e) if e.code == Code::ImportBodyMissing => empty.push(b3.clone()),
+            Err(e) => return Err(e),
+        }
     }
-    Ok(planned)
+    let mut warnings = Vec::new();
+    for b3 in empty {
+        models.remove(&b3);
+        let occurrences: Vec<&String> = doc
+            .parts
+            .iter()
+            .filter(|(_, p)| {
+                p.models.iter().any(
+                    |m| matches!(&m.model, mcad::ModelRef::Step { blake3, .. } if *blake3 == b3),
+                )
+            })
+            .map(|(occ, _)| occ)
+            .collect();
+        warnings
+            .push(json!({"code": "pcba_model_empty", "blake3": b3, "occurrences": occurrences}));
+    }
+    Ok((planned, warnings))
 }
 
 /// A model's rigid pose as an instance's.
@@ -231,7 +259,7 @@ pub fn import(
     crate::config::check_project_revision(&root, ask.expected.as_deref())?;
     let project = session.project();
     let dir = source.parent().unwrap_or(Path::new("."));
-    let models = models_of(project, &root, &doc, dir, &ask.path, &BTreeMap::new())?;
+    let mut models = models_of(project, &root, &doc, dir, &ask.path, &BTreeMap::new())?;
     let taken_part = |s: &str| Id::parse(s, "part").is_ok_and(|id| project.parts.contains_key(&id));
     // The document's own stored name.
     let stem = source
@@ -273,7 +301,7 @@ pub fn import(
     );
     let pdm = root.join(PDM_CONFIG).is_file();
     // The model parts: each file's bodies flattened, solid.
-    let mut planned = plan_models(&models, pdm)?;
+    let (mut planned, empty) = plan_models(&doc, &mut models, pdm)?;
     // The board.
     let blank = Id::parse("blank", "feature").expect("an ID");
     planned.push(Planned {
@@ -295,7 +323,8 @@ pub fn import(
         props_of: None,
     });
     // The assembly.
-    let (features, dnp, warnings) = instances(&doc, &stored, &board, &models);
+    let (features, dnp, scaled) = instances(&doc, &stored, &board, &models);
+    let warnings: Vec<Value> = empty.into_iter().chain(scaled).collect();
     planned.push(Planned {
         part: asm.clone(),
         new: true,
