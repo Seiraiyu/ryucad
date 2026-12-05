@@ -9158,6 +9158,84 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
     shown(&mut h, "Clear above fails its range");
 }
 
+/// #1366: in View the Measure window's Save and the Measures tile's
+/// Delete, Set range and Add to drawing are disabled, as every write
+/// control is; in Annotate the saved measurement's own controls are
+/// enabled (they annotate), and Add to drawing suggests.
+#[test]
+fn saved_measurements_are_gated_by_the_windows_mode() {
+    use egui_kittest::kittest::NodeT;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&[
+        "measures",
+        "save",
+        "p/base",
+        "@15,5,30",
+        "--name",
+        "Clear above",
+    ]);
+    let mut h = viewing(&p);
+    frames(&mut h, loaded);
+    assert_eq!(h.state().opened().ws.session.mode, Mode::View);
+    // The Measure window's Save, with a reading to save.
+    if let ryucad_app::ui::app::Screen::Opened(o) = &mut h.state_mut().screen {
+        o.view.nav.camera = ryucad::view::frame(
+            [-0.004, -0.004, 0.0],
+            [0.021, 0.011, 0.013],
+            ryucad::view::StandardView::Top,
+            ryucad::view::DEFAULT_PROJECTION,
+        );
+    }
+    h.run_steps(2);
+    menu(&mut h, "Tools", "Measure");
+    frames(&mut h, |a| a.opened().ws.view.measure.on);
+    for at in [[0.015, 0.005, 0.005], [0.0, 0.0, 0.013]] {
+        let at = on_screen(&h, at);
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        click(&h, at);
+        h.step();
+    }
+    frames(&mut h, |a| a.opened().ws.view.measure.reading.is_some());
+    h.run_steps(2);
+    assert!(h.get_by_label("Save").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| !a.opened().ws.view.measure.on);
+    // The tile's controls.
+    show_tab(&mut h, "measures");
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .view
+            .measures
+            .rows
+            .iter()
+            .any(|r| r.name == "Clear above")
+    });
+    shown(&mut h, "Clear above");
+    h.get_by_label("Range and drawing").click();
+    h.run_steps(2);
+    let disabled = |h: &Harness<'static, App>, label: &str| {
+        h.get_by_label(label).accesskit_node().is_disabled()
+    };
+    assert!(disabled(&h, "Delete"));
+    assert!(disabled(&h, "Set range"));
+    assert!(disabled(&h, "Add to drawing"));
+    h.state_mut().opened_mut().ws.set_mode(Mode::Annotate);
+    frames(&mut h, |a| a.opened().ws.session.mode == Mode::Annotate);
+    h.run_steps(2);
+    assert!(!disabled(&h, "Delete"));
+    assert!(!disabled(&h, "Set range"));
+    // Add to drawing's own rule: a drawing and a view named first.
+    assert!(disabled(&h, "Add to drawing"));
+}
+
 /// 35.F: Show chooses a mark and frames its feature's body; in Annotate
 /// the window claims it and confirms it with the words typed.
 #[test]
