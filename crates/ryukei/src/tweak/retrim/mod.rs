@@ -872,8 +872,16 @@ fn attempt_capped(
         .into_iter()
         .filter(|(k, _)| pairs.contains(k))
         .collect();
-    let resolved =
-        crate::repair::resolve_seamed(key, &w.body, &pairs, &seams, &select, &|_| false, m);
+    let resolved = crate::repair::resolve_seamed(
+        key,
+        &w.body,
+        &pairs,
+        &seams,
+        Some(crate::work::Scope::Meet),
+        &select,
+        &|_| false,
+        m,
+    );
     let name_of = |f: FaceId| w.body.faces[f].name;
     let (out, journal) = match (resolved, walked.lock().expect("unpoisoned").take()) {
         // A halt answers at once (`work::run` reports it); every other
