@@ -1149,3 +1149,34 @@ fn a_boards_where_used_is_its_design() {
     );
     assert_eq!(v["released"], json!([]));
 }
+
+/// The buck's board numbered, released at A, committed so the release is
+/// official (plan 14.D).
+fn release_buck_board(top: &Path, board: &Path, run: &Path) {
+    let b = buck_board::BOARD;
+    ok(board, run, false, &["pdm", "init"]);
+    ok(board, run, false, &["props", "set", b, "number=PCB-0001"]);
+    ok(board, run, false, &["release", "propose", b]);
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-q", "-m", "board A"]);
+}
+
+/// A board releases before its design, becomes official and is tagged
+/// as any part (plan 14.D).
+#[test]
+fn a_board_releases_before_its_design_and_is_tagged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    release_buck_board(&top, &board, &run);
+    let v = ok(&board, &run, false, &["release", "list", b]);
+    assert_eq!(v["parts"][0]["state"], "released", "{v}");
+    let v = ok(&board, &run, false, &["release", "sync"]);
+    assert_eq!(v["created"].as_array().unwrap().len(), 1, "{v}");
+    let tags = git_out(&top, &["tag", "-l"]);
+    assert!(tags.contains(&format!("ryupdm/buck/{b}/A")), "{tags}");
+    // The design that assembles it is still in work.
+    let v = ok(&board, &run, false, &["release", "list", "supply"]);
+    assert_eq!(v["parts"][0]["state"], "in_work", "{v}");
+}
