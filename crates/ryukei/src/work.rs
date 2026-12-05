@@ -228,7 +228,9 @@ const UNION: u64 = 1 << 24;
 /// `work`, `fuzz_regressions`, `tweak_props` and ryustep's `defeature`
 /// with its pinned bodies). Every rung past it refused: FTC 07's spent
 /// 95,573,843. Under design 669's ordered sum it bounds the rung's
-/// parallel pairs together, not each alone.
+/// parallel pairs together, not each alone. Measured again in plan 25.D
+/// (census XV, cox-worker-2, 2026-12-05): largest 1,002,740, a pinned
+/// body's rung 0; unchanged.
 const RUNG: u64 = 1 << 24;
 /// One deleted set's ladder (design 919, plan 23.B): 3.88 times the
 /// largest ladder that builds across ryukei's suites, `edit_props`,
