@@ -159,13 +159,27 @@ pub fn answer(
     let writes = req.mutates();
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
     let files_before = match (&live, req.mutates() && !logs_itself) {
-        (Some(_), true) => Some(session.files()),
+        (Some(_), true) => {
+            // What the disk holds as the request writes, kept (#1373).
+            ryu_session::activity::keep_found_under(session.root());
+            Some(session.files())
+        }
         _ => None,
     };
     let result = dispatch(session, live.as_deref_mut(), me, req);
+    let found = files_before
+        .as_ref()
+        .map(|_| ryu_session::activity::take_found(session.root()));
     if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, result.is_ok())
     {
-        let files = ryu_session::activity::diff(&files_before, &session.files());
+        let after = session.files();
+        let files_before = ryu_session::activity::as_found(
+            files_before,
+            &after,
+            session.root(),
+            found.unwrap_or_default(),
+        );
+        let files = ryu_session::activity::diff(&files_before, &after);
         if !files.is_empty() {
             let who = l.caller(me);
             ryu_session::activity::record(l, EntryKind::Change, &who, &method, params, None, files);

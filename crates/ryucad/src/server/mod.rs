@@ -138,7 +138,11 @@ pub fn answer_live(
     let refused = mode_refusal(live.as_deref(), me, &req);
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
     let files_before = match (&live, mutates && !logs_itself && refused.is_none()) {
-        (Some(_), true) => Some(session.files()),
+        (Some(_), true) => {
+            // What the disk holds as the request writes, kept (#1373).
+            activity::keep_found_under(session.root());
+            Some(session.files())
+        }
         _ => None,
     };
     let mut refused = refused;
@@ -629,8 +633,18 @@ pub fn answer_live(
     // batch wrote nothing, so logs nothing.
     // So is an ensure, which is one batch.
     let logged = result.is_ok() || method == "batch" || method == "part.ensure";
+    let found = files_before
+        .as_ref()
+        .map(|_| activity::take_found(session.root()));
     if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, logged) {
-        let files = activity::diff(&files_before, &session.files());
+        let after = session.files();
+        let before = activity::as_found(
+            files_before,
+            &after,
+            session.root(),
+            found.unwrap_or_default(),
+        );
+        let files = activity::diff(&before, &after);
         let who = l.caller(me);
         if !files.is_empty() {
             activity::record(l, EntryKind::Change, &who, &method, params, None, files);
