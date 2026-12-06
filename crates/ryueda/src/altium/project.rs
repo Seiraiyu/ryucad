@@ -476,6 +476,15 @@ pub(crate) mod tests {
             "Vias6/Data",
             &via(1, [500_000, 500_000], 240_000, 120_000, [1, 32]),
         );
+        let square = "|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1=500mil|VY1=0mil|KIND2=0|VX2=500mil|VY2=500mil|KIND3=0|VX3=0mil|VY3=500mil";
+        b.stream(
+            "Polygons6/Data",
+            &props_data(&[
+                &format!("|LAYER=TOP|NET=1|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=1|REMOVEDEAD=FALSE|MINPRIMLENGTH=3mil|UNIQUEID=PA{square}"),
+                &format!("|LAYER=TOP|NET=0|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=0|UNIQUEID=PB{square}"),
+                &format!("|LAYER=TOPSOLDER|NET=1|POLYGONTYPE=Polygon|UNIQUEID=PC{square}"),
+            ]),
+        );
         std::fs::create_dir_all(dir.join("PCB")).unwrap();
         std::fs::write(dir.join("PCB/b.PcbDoc"), b.build()).unwrap();
         let mut t = std::fs::read_to_string(&p).unwrap();
@@ -520,6 +529,20 @@ pub(crate) mod tests {
             .map(|n| &n.0.error.details["reason"])
             .collect();
         assert_eq!(reasons, ["duplicate", "no_net"]);
+        // Pours: POURINDEX 0 pours first (higher), the mask's left out.
+        let pa = &b.pours[&Key::new("pour", "PA")];
+        let pb = &b.pours[&Key::new("pour", "PB")];
+        assert_eq!(pa.0, NetRef::Rail("GND".into()));
+        assert!(pb.1.priority > pa.1.priority);
+        assert_eq!(pa.1.islands, crate::board::pour::Islands::Keep);
+        assert_eq!(pa.1.min_width_nm, Some(76_200));
+        assert_eq!(pa.1.contour.as_ref().unwrap().edges.len(), 4);
+        assert_eq!(b.pours.len(), 2);
+        assert!(
+            m.notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "mask_polygon")
+        );
         let dir = tempfile::tempdir().unwrap();
         let p = with_board(dir.path(), "R1", "\\NOPE");
         let (m, _) = read(&p, &Job::default()).unwrap();

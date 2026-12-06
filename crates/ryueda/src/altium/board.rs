@@ -1173,6 +1173,9 @@ impl Left {
                 "no_pad" => "on a net no placed pad or rail is on",
                 "duplicate" => "the same as another",
                 "layer" => "on a copper layer the board's stack lacks",
+                "mask_polygon" => "on a layer that isn't copper (a mask's)",
+                "polygon_type" => "of a polygon type ryueda doesn't pour",
+                "degenerate" => "with fewer than three points",
                 _ => reason,
             };
             notes.push(
@@ -1413,6 +1416,191 @@ fn free_copper(
     vias.notes(source, "vias", notes);
 }
 
+/// A layer named in text (`TOP`, `MID3`, `BOTTOM`, `PLANE2`) as its u8 id.
+pub fn layer_named(name: &str) -> Option<u8> {
+    let n = name.trim().to_ascii_uppercase();
+    match n.as_str() {
+        "TOP" => Some(1),
+        "BOTTOM" => Some(32),
+        _ => {
+            if let Some(k) = n.strip_prefix("MID") {
+                k.parse::<u8>()
+                    .ok()
+                    .filter(|k| (1..=30).contains(k))
+                    .map(|k| k + 1)
+            } else if let Some(k) = n.strip_prefix("PLANE") {
+                k.parse::<u8>()
+                    .ok()
+                    .filter(|k| (1..=16).contains(k))
+                    .map(|k| k + 38)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// The board's pours: `Polygons6`' solid polygons on copper (their poured
+/// regions dropped: ryueda pours again), each plane with a net a pour of
+/// the whole board, and split planes pours of their nets above it.
+/// Relief and clearance are the rules' (`rules`).
+fn pours(
+    doc: &PcbDoc,
+    layers: &Layers,
+    refs: &BTreeMap<u16, crate::import::model::NetRef>,
+    b: &mut crate::import::model::Board,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    use crate::board::pour::{Connect, Islands, Pour};
+    let mut left = Left::default();
+    let mut hatched = 0;
+    let count = doc.polygons.len() as i64;
+    let mut split_layers: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
+    for (i, p) in doc.polygons.iter().enumerate() {
+        let kind = p
+            .get("POLYGONTYPE")
+            .unwrap_or("Polygon")
+            .trim()
+            .to_ascii_lowercase();
+        let Some(id) = p.get("LAYER").and_then(layer_named) else {
+            left.add("mask_polygon");
+            continue;
+        };
+        let Some(l) = layers.copper.get(&id) else {
+            left.add("layer");
+            continue;
+        };
+        let split = match kind.as_str() {
+            "polygon" => false,
+            "split plane" => true,
+            _ => {
+                left.add("polygon_type");
+                continue;
+            }
+        };
+        let Some(n) = p.get("NET").and_then(|v| v.trim().parse::<u16>().ok()) else {
+            left.add("no_net");
+            continue;
+        };
+        let Some(nr) = refs.get(&n) else {
+            left.add("no_pad");
+            continue;
+        };
+        let Some(contour) = contour_of(&outline_edges(p), r) else {
+            left.add("degenerate");
+            continue;
+        };
+        if !split
+            && p.get("HATCHSTYLE")
+                .is_some_and(|h| !h.trim().eq_ignore_ascii_case("Solid"))
+        {
+            hatched += 1;
+        }
+        if split {
+            split_layers.insert(id);
+        }
+        let key = p
+            .get("UNIQUEID")
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{i}"));
+        let priority = if split {
+            1
+        } else {
+            count - p.int("POURINDEX").clamp(0, count)
+        };
+        b.pours.insert(
+            Key::new("pour", key),
+            (
+                nr.clone(),
+                Pour {
+                    net: String::new(),
+                    layer: *l,
+                    contour: Some(contour),
+                    cutouts: Vec::new(),
+                    whole: false,
+                    priority,
+                    clearance_nm: None,
+                    min_width_nm: p
+                        .get("MINPRIMLENGTH")
+                        .and_then(pcb::length)
+                        .map(|v| units::nm(v, r))
+                        .filter(|v| *v > 0),
+                    connect: Connect::Thermal,
+                    thermal: None,
+                    islands: if p
+                        .get("REMOVEDEAD")
+                        .is_none_or(|v| v.eq_ignore_ascii_case("TRUE"))
+                    {
+                        Islands::Remove
+                    } else {
+                        Islands::Keep
+                    },
+                },
+            ),
+        );
+    }
+    // Planes: a whole pour of the plane's net under its split planes.
+    for (id, (net, pullback)) in &layers.planes {
+        let l = layers.copper[id];
+        let Some(net) = net else { continue };
+        let found = doc.nets.iter().position(|x| {
+            x.get("NAME")
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(net.trim()))
+        });
+        let nr = found
+            .and_then(|i| u16::try_from(i).ok())
+            .and_then(|i| refs.get(&i));
+        let Some(nr) = nr else {
+            if !split_layers.contains(id) {
+                notes.push(
+                    Note::warning(
+                        Code::ImportDropped,
+                        source,
+                        &format!("plane {}", id - 38),
+                        &format!("a plane of {net}, a net no placed pad or rail is on"),
+                    )
+                    .with("reason", "plane_nets"),
+                );
+            }
+            continue;
+        };
+        let mut pour = Pour::whole("", l);
+        pour.priority = 0;
+        b.pours.insert(
+            Key::new("pour", format!("plane:{}", id - 38)),
+            (nr.clone(), pour),
+        );
+        if *pullback > 0 {
+            notes.push(
+                Note::warning(
+                    Code::ImportIgnored,
+                    source,
+                    &format!("plane {}", id - 38),
+                    "a plane's pullback from the board's edge: ryueda's edge clearance rule holds it",
+                )
+                .with("field", "plane.pullback")
+                .with("pullback_nm", *pullback),
+            );
+        }
+    }
+    if hatched > 0 {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                "pours",
+                &format!("{hatched} hatched pours: ryueda pours solid"),
+            )
+            .with("reason", "hatched")
+            .with("count", hatched),
+        );
+    }
+    left.notes(source, "pours", notes);
+}
+
 /// A board mapped: the model's board, its footprints in library form
 /// (with their bodies), and each placed component's footprint by its
 /// component key.
@@ -1466,6 +1654,7 @@ pub fn map(
     };
     let refs = net_refs(doc, &occ, &design.rails);
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
+    pours(doc, &layers, &refs, &mut b, source, notes, r);
     let mut footprint_of = BTreeMap::new();
     for (ci, path) in &occ {
         let mut pl = placement(&doc.components[*ci], r);
@@ -1723,6 +1912,91 @@ mod tests {
             .angle(120.0),
             270.0
         );
+    }
+
+    #[test]
+    fn layers_are_named_as_altium_names_them() {
+        assert_eq!(layer_named("TOP"), Some(1));
+        assert_eq!(layer_named("MID4"), Some(5));
+        assert_eq!(layer_named("BOTTOM"), Some(32));
+        assert_eq!(layer_named("PLANE2"), Some(40));
+        assert_eq!(layer_named("TOPSOLDER"), None);
+    }
+
+    #[test]
+    fn planes_pour_their_nets_over_the_whole_board() {
+        use crate::import::model::NetRef;
+        let p = props(&[
+            ("LAYER1NEXT", "39"),
+            ("LAYER39NEXT", "32"),
+            ("PLANE1NETNAME", "GND"),
+            ("LAYER1DIELHEIGHT", "5mil"),
+            ("LAYER39DIELHEIGHT", "5mil"),
+        ]);
+        let layers = layers(&p, "b", &mut Vec::new(), &mut Rounding::default()).unwrap();
+        let doc = PcbDoc {
+            board: p,
+            nets: vec![props(&[("NAME", "GND")]), props(&[("NAME", "VCC")])],
+            polygons: vec![props(&[
+                ("LAYER", "PLANE1"),
+                ("NET", "1"),
+                ("POLYGONTYPE", "Split Plane"),
+                ("KIND0", "0"),
+                ("VX0", "0mil"),
+                ("VY0", "0mil"),
+                ("KIND1", "0"),
+                ("VX1", "100mil"),
+                ("VY1", "0mil"),
+                ("KIND2", "0"),
+                ("VX2", "100mil"),
+                ("VY2", "100mil"),
+            ])],
+            ..PcbDoc::default()
+        };
+        let refs: BTreeMap<u16, NetRef> = [
+            (0, NetRef::Rail("GND".into())),
+            (1, NetRef::Rail("VCC".into())),
+        ]
+        .into();
+        let mut b = empty_board();
+        pours(
+            &doc,
+            &layers,
+            &refs,
+            &mut b,
+            "b",
+            &mut Vec::new(),
+            &mut Rounding::default(),
+        );
+        let plane = &b.pours[&Key::new("pour", "plane:1")];
+        assert!(plane.1.whole);
+        assert_eq!(plane.1.layer, CopperLayer::Inner(1));
+        assert_eq!(plane.0, NetRef::Rail("GND".into()));
+        let split = b.pours.values().find(|p| !p.1.whole).unwrap();
+        assert_eq!(split.0, NetRef::Rail("VCC".into()));
+        assert!(split.1.priority > plane.1.priority);
+    }
+
+    fn empty_board() -> crate::import::model::Board {
+        crate::import::model::Board {
+            name: "b".into(),
+            outline: crate::board::file::Contour {
+                start: [0, 0],
+                edges: Vec::new(),
+            },
+            cutouts: Vec::new(),
+            stackup: None,
+            preset: crate::board::preset::base_for(2),
+            rules: Default::default(),
+            class_rules: BTreeMap::new(),
+            placements: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            vias: BTreeMap::new(),
+            holes: BTreeMap::new(),
+            pours: BTreeMap::new(),
+            keepouts: BTreeMap::new(),
+            drawings: BTreeMap::new(),
+        }
     }
 
     #[test]
