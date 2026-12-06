@@ -2100,6 +2100,7 @@ pub fn map(
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
+    super::rules::apply(doc, design, &mut b, source, notes, r);
     let mut footprint_of = BTreeMap::new();
     for (ci, path) in &occ {
         let mut pl = placement(&doc.components[*ci], r);
