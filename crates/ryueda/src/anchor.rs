@@ -3,6 +3,10 @@
 //! as the hosted review service pins a comment thread, and whether it
 //! stands in a project: the sheet and box that draw it, or what took it
 //! away. Read-only.
+//!
+//! A board anchor (design 1220) is `board/<board>:<owner>`, the owner as
+//! `board scene` names it after the board's ID (`U1`, `U1/3`,
+//! `track/<id>`, `outline`): it stands when the board draws it.
 
 use crate::error::{Code, Error, Result};
 use crate::project::Project;
@@ -20,6 +24,91 @@ pub fn split(anchor: &str) -> Result<(&str, &str)> {
         .with("param", "ref")
         .with("ref", anchor)),
     }
+}
+
+/// A board anchor's board and owner, `None` for any other anchor, or
+/// `invalid_param` (`param: "ref"`) for one that starts `board/` and
+/// isn't `board/<board>:<owner>` (a net, `net:<name>`, is no owner).
+pub fn board_split(anchor: &str) -> Result<Option<(&str, &str)>> {
+    let Some(rest) = anchor.strip_prefix("board/") else {
+        return Ok(None);
+    };
+    match rest.split_once(':') {
+        Some((b, o))
+            if !b.is_empty() && !b.contains('/') && !o.is_empty() && !o.starts_with("net:") =>
+        {
+            Ok(Some((b, o)))
+        }
+        _ => Err(Error::new(
+            Code::InvalidParam,
+            format!("{anchor} isn't a board anchor: board/<board>:<owner>"),
+        )
+        .with("param", "ref")
+        .with("ref", anchor)),
+    }
+}
+
+/// Each board's scene owners as one `resolve` call builds them: `None`
+/// for a board the project hasn't.
+type Boards = std::collections::BTreeMap<String, Option<Vec<crate::board::scene::Owner>>>;
+
+/// Where a board anchor stands in `p`: `{ref, stands: true, kind, board,
+/// side, layers, box}` (the box over what its owner, or the owners under
+/// it, draw, in the board's frame, as `board scene` boxes them),
+/// `{ref, stands: false, removed_in: "board"}` when `p` has no such
+/// board, else `{ref, stands: false, gone: true}`. A board that doesn't
+/// build (its design doesn't flatten) is the call's error.
+fn stand_board(
+    p: &Project,
+    anchor: &str,
+    board: &str,
+    owner: &str,
+    seen: &mut Boards,
+) -> Result<Value> {
+    if !seen.contains_key(board) {
+        let found = crate::id::Id::parse(board, "board")
+            .ok()
+            .and_then(|id| p.boards.get(&id));
+        let owners = match found {
+            None => None,
+            Some(b) => {
+                let shapes = crate::board::shapes::build(p, b)?;
+                Some(crate::board::scene::owners(&shapes, &mut Default::default()))
+            }
+        };
+        seen.insert(board.to_owned(), owners);
+    }
+    let Some(owners) = &seen[board] else {
+        return Ok(json!({"ref": anchor, "stands": false, "removed_in": "board"}));
+    };
+    let reference = format!("{board}:{owner}");
+    let Some(at) = crate::board::scene::locate(owners, &reference) else {
+        return Ok(json!({"ref": anchor, "stands": false, "gone": true}));
+    };
+    // The layers of what `locate` boxed: the owner itself, else those
+    // under it.
+    let under = format!("{reference}/");
+    let exact = owners.iter().any(|o| o.reference == reference);
+    let layers: std::collections::BTreeSet<&str> = owners
+        .iter()
+        .filter(|o| {
+            if exact {
+                o.reference == reference
+            } else {
+                o.reference.starts_with(&under)
+            }
+        })
+        .flat_map(|o| o.layers.keys().map(String::as_str))
+        .collect();
+    Ok(json!({
+        "ref": anchor,
+        "stands": true,
+        "kind": crate::board::scene::kind_of(&reference),
+        "board": board,
+        "side": at.side,
+        "layers": layers,
+        "box": [[at.bbox[0], at.bbox[1]], [at.bbox[2], at.bbox[3]]],
+    }))
 }
 
 /// Where `anchor` stands in `p`: `{ref, stands: true, kind, block,
@@ -83,9 +172,18 @@ pub fn stand(p: &Project, anchor: &str) -> Result<Value> {
 /// the first malformed one refuses the whole call.
 pub fn stand_all(p: &Project, anchors: &[String]) -> Result<Value> {
     for a in anchors {
-        split(a)?;
+        if board_split(a)?.is_none() {
+            split(a)?;
+        }
     }
-    let refs: Vec<Value> = anchors.iter().map(|a| stand(p, a)).collect::<Result<_>>()?;
+    let mut seen = Boards::new();
+    let refs: Vec<Value> = anchors
+        .iter()
+        .map(|a| match board_split(a)? {
+            Some((board, owner)) => stand_board(p, a, board, owner, &mut seen),
+            None => stand(p, a),
+        })
+        .collect::<Result<_>>()?;
     Ok(json!({"refs": refs}))
 }
 
@@ -106,6 +204,56 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn board_anchors_split_into_board_and_owner() {
+        assert_eq!(board_split("d:top/r1").unwrap(), None);
+        assert_eq!(board_split("board/b:R1/1").unwrap(), Some(("b", "R1/1")));
+        assert_eq!(board_split("board/b:outline").unwrap(), Some(("b", "outline")));
+        for bad in ["board/b", "board/:R1", "board/b:", "board/b:net:gnd"] {
+            let e = board_split(bad).unwrap_err();
+            assert_eq!(
+                (e.code, &e.details["param"]),
+                (Code::InvalidParam, &json!("ref")),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn board_anchors_stand_by_their_owners() {
+        let (_dir, p, id) = crate::board::shapes::tests::placed();
+        let shapes = crate::board::shapes::build(&p, &p.boards[&id]).unwrap();
+        let owners = crate::board::scene::owners(&shapes, &mut Default::default());
+        let pad = owners.iter().find(|o| o.kind == "pad").expect("a pad");
+        let anchor = format!("board/{}", pad.reference);
+        let v = stand_all(
+            &p,
+            &[
+                anchor.clone(),
+                format!("board/{id}:track/nope"),
+                "board/nope:R1".to_owned(),
+            ],
+        )
+        .unwrap();
+        let r = v["refs"].as_array().unwrap();
+        assert_eq!(
+            (&r[0]["ref"], &r[0]["stands"], &r[0]["kind"], &r[0]["board"]),
+            (&json!(anchor), &json!(true), &json!("pad"), &json!(id.to_string())),
+            "{}",
+            r[0]
+        );
+        assert_eq!(
+            r[0]["box"],
+            json!([[pad.bbox[0], pad.bbox[1]], [pad.bbox[2], pad.bbox[3]]]),
+            "the picker's box"
+        );
+        let layers: Vec<&str> = pad.layers.keys().map(String::as_str).collect();
+        assert_eq!(r[0]["layers"], json!(layers));
+        assert!(r[0]["side"] == "top" || r[0]["side"] == "bottom", "{}", r[0]);
+        assert_eq!(r[1], json!({"ref": format!("board/{id}:track/nope"), "stands": false, "gone": true}));
+        assert_eq!(r[2], json!({"ref": "board/nope:R1", "stands": false, "removed_in": "board"}));
     }
 
     #[test]

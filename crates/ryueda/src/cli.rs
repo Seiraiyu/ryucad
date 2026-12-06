@@ -522,6 +522,10 @@ enum Command {
     /// (a component, net, pin, port or instance as scene names it) or
     /// `<design>:<block>/sheet:<id>`, with the sheet and box that draw it,
     /// or what took it away (removed_in: design or block; gone).
+    ///
+    /// A board anchor is board/<board>:<owner>, the owner as board scene
+    /// names it (U1, U1/3, track/<id>, via/<id>, pour/<id>, outline): its
+    /// side, layers and box on the board, or removed_in: board, or gone.
     Resolve {
         #[arg(required = true, value_name = "REF")]
         refs: Vec<String>,

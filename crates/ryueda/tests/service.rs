@@ -661,3 +661,49 @@ fn diff_names_the_layers_a_board_change_shows_on() {
         }
     }
 }
+
+/// `resolve` answers board anchors beside design anchors, at the working
+/// files and at a revision (ryupdm 9.A).
+#[test]
+fn resolve_stands_board_anchors() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &["resolve", "board/main:R1", "board/main:R1/1", "board/main:via/none", "board/other:R1"],
+        );
+        assert_eq!(v["schema"], 1);
+        let r = v["refs"].as_array().unwrap();
+        assert_eq!((&r[0]["stands"], &r[0]["kind"]), (&json!(true), &json!("part")), "{}", r[0]);
+        assert_eq!((&r[1]["stands"], &r[1]["kind"]), (&json!(true), &json!("pad")), "{}", r[1]);
+        assert_eq!(r[1]["board"], "main");
+        assert!(r[1]["box"][1][0].as_i64() > r[1]["box"][0][0].as_i64(), "{}", r[1]);
+        assert_eq!(r[2]["gone"], true, "{}", r[2]);
+        assert_eq!(r[3]["removed_in"], "board", "{}", r[3]);
+        // Before the board was committed there was none.
+        let then = ok(&board, &run, daemon, &["resolve", "board/main:R1", "--rev", "HEAD~1"]);
+        assert_eq!(then["refs"][0]["removed_in"], "board", "{then}");
+        // The scene's box is the anchor's.
+        let scene = ok(&board, &run, daemon, &["board", "scene", "main", "--planes", "none"]);
+        let pad = scene["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["ref"] == "main:R1/1")
+            .unwrap();
+        let b = &pad["bbox"];
+        assert_eq!(r[1]["box"], json!([[b[0], b[1]], [b[2], b[3]]]));
+        let (code, bad) = ryueda(&board, &run, daemon, &["resolve", "board/main"]);
+        assert_ne!(code, 0, "{bad}");
+        assert_eq!(bad["error"]["details"]["param"], "ref", "{bad}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
