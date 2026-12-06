@@ -127,6 +127,25 @@ pub fn join(
         }
         m
     };
+    // Each child's harness ports' group texts, by port name: a harness
+    // sheet entry takes its port's (`NAME{A B}`), so its members meet.
+    let groups: BTreeMap<String, BTreeMap<String, String>> = translated
+        .iter()
+        .map(|(k, t)| {
+            let m = t
+                .sheet
+                .labels
+                .iter()
+                .filter(|l| l.kind != LabelKind::Local)
+                .filter_map(|l| {
+                    let (base, rest) = l.text.split_once('{')?;
+                    rest.ends_with('}')
+                        .then(|| (base.to_owned(), l.text.clone()))
+                })
+                .collect();
+            (k.clone(), m)
+        })
+        .collect();
     let mut aside_k = 0i64;
     for (key, t) in &mut translated {
         let mut out: Vec<SheetSym> = Vec::new();
@@ -167,6 +186,14 @@ pub fn join(
                     .with("reason", "document_missing"));
                 }
             };
+            let mut sym = sym;
+            if let Some(g) = groups.get(&child) {
+                for p in &mut sym.pins {
+                    if let Some(text) = g.get(&p.name) {
+                        p.name = text.clone();
+                    }
+                }
+            }
             match repeat(&sym.name) {
                 Some((base_name, first, last)) => {
                     if last - first + 1 > 1_000 {
@@ -200,9 +227,8 @@ pub fn join(
                     }
                 }
                 None => {
-                    let mut s = sym;
-                    s.file = child;
-                    out.push(s);
+                    sym.file = child;
+                    out.push(sym);
                 }
             }
         }
@@ -621,6 +647,121 @@ pub(crate) mod tests {
             ["R1_CH1", "R1_CH2", "R1_CH3"].map(str::to_owned).into(),
             "channel designators"
         );
+    }
+
+    /// The root's net an instance's port meets, by the port's name.
+    fn carried(j: &Joined, inst: &str, port: &str) -> To {
+        let root = &j.built.design.blocks[&Key::new("block", "/")];
+        let i = root
+            .instances
+            .iter()
+            .find(|(k, _)| k.key.ends_with(inst))
+            .map(|(_, i)| i)
+            .unwrap_or_else(|| panic!("{inst}: {:?}", root.instances.keys()));
+        i.ports
+            .iter()
+            .find(|(k, _)| k.key.ends_with(port))
+            .map(|(_, t)| t.clone())
+            .unwrap_or_else(|| panic!("{port}: {:?}", i.ports.keys()))
+    }
+
+    #[test]
+    fn a_bus_port_carries_its_members_to_the_parents_labels() {
+        // Child: R1.1's tip at (0,0) on a wire labelled D0; a port D[0..1]
+        // on a bus. Parent: entry D[0..1] on a bus labelled D[0..1]; R5.1
+        // on a wire labelled D0.
+        let mut child = vec!["|RECORD=31".to_owned()];
+        child.extend(resistor(1, "R1", 0, "D0"));
+        child.push("|RECORD=26|LocationCount=2|X1=-100|Y1=-30|X2=-100|Y2=100".into());
+        child.push("|RECORD=18|Location.X=-150|Location.Y=100|Width=50|Name=D[0..1]".into());
+        let mut top = vec![
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=500|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=child.SchDoc".into(),
+            "|RECORD=16|OwnerIndex=1|Name=D[0..1]|DistanceFromTop=1".into(),
+            "|RECORD=26|LocationCount=2|X1=500|Y1=490|X2=400|Y2=490".into(),
+            "|RECORD=25|Location.X=450|Location.Y=490|Text=D[0..1]".into(),
+        ];
+        top.extend(resistor(top.len(), "R5", 100, "D0"));
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("child.SchDoc", &r(&child)),
+        ];
+        let j = join("p", &project(2), &sheets, &mut Vec::new()).unwrap();
+        let inner = net_of(&j, "child.SchDoc", "R1", "1");
+        let outer = net_of(&j, "/", "R5", "1");
+        let To::Port(pk) = &inner else {
+            panic!("the child's D0 is a port: {inner:?}")
+        };
+        assert_eq!(carried(&j, "S1", pk.key.rsplit(':').next().unwrap()), outer);
+    }
+
+    #[test]
+    fn harnesses_join_their_entries_of_one_name_across_sheets() {
+        // Each child: a harness port EXP (0,100)–(50,100), a signal
+        // harness to a connector's bundle point (80,100), its entry SCL at
+        // (120,130) wired to R's pin 1 tip at (120,0).
+        let child = |des: &str| {
+            let mut v = vec![
+                "|RECORD=31".to_owned(),
+                "|RECORD=18|Location.X=0|Location.Y=100|Width=50|Name=EXP|HarnessType=X".into(),
+                "|RECORD=27|LocationCount=2|X1=120|Y1=130|X2=120|Y2=0".into(),
+            ];
+            v.extend(resistor(v.len(), des, 120, "UNUSED"));
+            v
+        };
+        let additional = [
+            "|RECORD=218|LocationCount=2|X1=50|Y1=100|X2=80|Y2=100",
+            "|RECORD=215|Location.X=80|Location.Y=150|XSize=40|YSize=100|PrimaryConnectionPosition=50",
+            "|RECORD=216|OwnerIndex=1|OwnerIndexAdditionalList=T|Name=SCL|Side=1|DistanceFromTop=2",
+        ];
+        let with_extra = |recs: &[String]| {
+            let refs = r(recs);
+            let doc = read(&schdoc(&refs, Some(&additional))).unwrap();
+            let parts = parts(&doc);
+            (doc, parts)
+        };
+        let (da, pa) = with_extra(&child("R1"));
+        let (db, pb) = with_extra(&child("R2"));
+        let top = [
+            "|RECORD=31",
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=SA",
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc",
+            "|RECORD=16|OwnerIndex=1|Name=EXP|Side=1|DistanceFromTop=1|HarnessType=X",
+            "|RECORD=15|Location.X=200|Location.Y=500|XSize=50|YSize=50|UniqueID=SB",
+            "|RECORD=33|OwnerIndex=4|Text=b.SchDoc",
+            "|RECORD=16|OwnerIndex=4|Name=EXP|DistanceFromTop=1|HarnessType=X",
+        ];
+        let topdoc = read(&schdoc(
+            &top,
+            Some(&["|RECORD=218|LocationCount=2|X1=50|Y1=490|X2=200|Y2=490"]),
+        ))
+        .unwrap();
+        let sheets = vec![
+            SheetFile {
+                key: "top.SchDoc".into(),
+                parts: parts(&topdoc),
+                doc: topdoc,
+            },
+            SheetFile {
+                key: "a.SchDoc".into(),
+                doc: da,
+                parts: pa,
+            },
+            SheetFile {
+                key: "b.SchDoc".into(),
+                doc: db,
+                parts: pb,
+            },
+        ];
+        let j = join("p", &project(2), &sheets, &mut Vec::new()).unwrap();
+        let a = net_of(&j, "a.SchDoc", "R1", "1");
+        let b = net_of(&j, "b.SchDoc", "R2", "1");
+        let (To::Port(ka), To::Port(kb)) = (&a, &b) else {
+            panic!("harness members are ports: {a:?} {b:?}")
+        };
+        let name = |k: &Key| k.key.rsplit(':').next().unwrap().to_owned();
+        assert_eq!(carried(&j, "SA", &name(ka)), carried(&j, "SB", &name(kb)));
     }
 
     #[test]

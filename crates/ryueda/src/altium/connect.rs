@@ -275,6 +275,9 @@ pub fn sheet(
         uids.push(uid);
     }
     items.insert(POWER.to_owned(), power_item());
+    let harness = harnesses(source, doc, join)?;
+    s.buses.extend(harness.lines.iter().cloned());
+    s.labels.extend(harness.labels.iter().cloned());
     for (i, r) in doc.recs.iter().enumerate() {
         let p = &r.props;
         match r.kind {
@@ -356,6 +359,7 @@ pub fn sheet(
                 if text.is_empty() {
                     continue;
                 }
+                let text = harness.ports.get(&i).cloned().unwrap_or(text);
                 let a = sch::raw_point(p, "Location");
                 let w = p.int("Width").max(0) * 100_000;
                 let b = if p.int("Style") >= 4 {
@@ -426,6 +430,305 @@ pub fn sheet(
         stacked,
         uids,
     })
+}
+
+/// What a sheet's harnesses add: signal harnesses as buses, a bus label
+/// per bundle of its members (`NAME{A B}`, KiCad's bus group), each
+/// connector entry a label `NAME.A`, and each harness port's text as
+/// its bundle's group.
+#[derive(Default)]
+struct Harnesses {
+    lines: Vec<Line>,
+    labels: Vec<Label>,
+    /// Harness ports' texts, by record.
+    ports: BTreeMap<usize, String>,
+}
+
+/// A harness bundle's things: its connectors, harness ports' names,
+/// harness entries' names, net labels' texts and harness ports' records.
+type Bundle = (
+    Vec<usize>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<usize>,
+);
+
+/// A point on a segment, ends included (exact integers).
+fn on_segment(p: Point, a: Point, b: Point) -> bool {
+    let cross = (b[0] - a[0]) as i128 * (p[1] - a[1]) as i128
+        - (b[1] - a[1]) as i128 * (p[0] - a[0]) as i128;
+    cross == 0
+        && p[0] >= a[0].min(b[0])
+        && p[0] <= a[0].max(b[0])
+        && p[1] >= a[1].min(b[1])
+        && p[1] <= a[1].max(b[1])
+}
+
+/// A sheet's harnesses (`Additional`: connectors 215, entries 216, type
+/// labels 217, signal harnesses 218; AltiumSharp `SchDocReader.cs`
+/// 573–668, `HarnessResolver.cs` 22–60; observed on titan): connector
+/// bundle points, harness ports and harness sheet entries joined by
+/// signal harnesses are a bundle, named by its harness port, else its
+/// harness sheet entry, else a net label on it, else a connector's type
+/// label; its connectors' entries of one name are one net.
+fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error> {
+    let mut h = Harnesses::default();
+    let a = &doc.additional;
+    if a.is_empty() {
+        return Ok(h);
+    }
+    let snap_pt = |p: [i64; 2], i: usize| snap_point(p, source, &format!("additional {i}"));
+    // Segments of the signal harnesses.
+    let mut segs: Vec<(Point, Point)> = Vec::new();
+    for (i, r) in a.iter().enumerate() {
+        if r.kind != 218 {
+            continue;
+        }
+        let n = r.props.int("LocationCount").clamp(0, 100_000);
+        let pts = (1..=n)
+            .map(|n| {
+                snap_pt(
+                    [
+                        sch::raw(&r.props, &format!("X{n}")),
+                        sch::raw(&r.props, &format!("Y{n}")),
+                    ],
+                    i,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for w in pts.windows(2) {
+            if w[0] != w[1] {
+                segs.push((w[0], w[1]));
+            }
+        }
+    }
+    // Things on the harnesses: (point, what).
+    enum On {
+        Connector(usize),
+        Port(usize, String),
+        Entry(String),
+        Label(String),
+    }
+    let mut on: Vec<(Point, On)> = Vec::new();
+    for (i, r) in a.iter().enumerate() {
+        if r.kind != 215 {
+            continue;
+        }
+        let p = &r.props;
+        let at = sch::raw_point(p, "Location");
+        let w = sch::raw(p, "XSize");
+        let y = at[1] - sch::raw(p, "PrimaryConnectionPosition");
+        let x = if p.int("HarnessConnectorSide") == 1 {
+            at[0] + w
+        } else {
+            at[0]
+        };
+        on.push((snap_pt([x, y], i)?, On::Connector(i)));
+    }
+    for (i, r) in doc.recs.iter().enumerate() {
+        let p = &r.props;
+        let harness = p.get("HarnessType").is_some_and(|t| !t.trim().is_empty());
+        match r.kind {
+            18 if harness => {
+                let name = p.get("Name").unwrap_or("").trim().to_owned();
+                let a0 = sch::raw_point(p, "Location");
+                let w = p.int("Width").max(0) * 100_000;
+                let b = if p.int("Style") >= 4 {
+                    [a0[0], a0[1] + w]
+                } else {
+                    [a0[0] + w, a0[1]]
+                };
+                for pt in [a0, b] {
+                    on.push((
+                        snap_point(pt, source, &format!("record {i}"))?,
+                        On::Port(i, name.clone()),
+                    ));
+                }
+            }
+            16 if harness => {
+                if let Some(o) = r.owner {
+                    let at = entry_point(&doc.recs[o].props, p);
+                    on.push((
+                        snap_point(at, source, &format!("record {i}"))?,
+                        On::Entry(p.get("Name").unwrap_or("").trim().to_owned()),
+                    ));
+                }
+            }
+            25 => {
+                on.push((
+                    snap_point(
+                        sch::raw_point(p, "Location"),
+                        source,
+                        &format!("record {i}"),
+                    )?,
+                    On::Label(p.get("Text").unwrap_or("").trim().to_owned()),
+                ));
+            }
+            _ => {}
+        }
+    }
+    // Union-find over segments and things.
+    let n = segs.len() + on.len();
+    let mut up: Vec<usize> = (0..n).collect();
+    fn find(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let unite = |up: &mut Vec<usize>, a: usize, b: usize| {
+        let (a, b) = (find(up, a), find(up, b));
+        if a != b {
+            up[a.max(b)] = a.min(b);
+        }
+    };
+    for i in 0..segs.len() {
+        for j in i + 1..segs.len() {
+            let (a, b) = (segs[i], segs[j]);
+            if on_segment(b.0, a.0, a.1)
+                || on_segment(b.1, a.0, a.1)
+                || on_segment(a.0, b.0, b.1)
+                || on_segment(a.1, b.0, b.1)
+            {
+                unite(&mut up, i, j);
+            }
+        }
+    }
+    let mut touches = vec![false; on.len()];
+    for (k, (pt, _)) in on.iter().enumerate() {
+        for (i, (a, b)) in segs.iter().enumerate() {
+            if on_segment(*pt, *a, *b) {
+                unite(&mut up, i, segs.len() + k);
+                touches[k] = true;
+            }
+        }
+    }
+    // A port's two ends are one thing.
+    for k1 in 0..on.len() {
+        for k2 in k1 + 1..on.len() {
+            if let (On::Port(a, _), On::Port(b, _)) = (&on[k1].1, &on[k2].1)
+                && a == b
+            {
+                unite(&mut up, segs.len() + k1, segs.len() + k2);
+            }
+        }
+    }
+    for (k1, (p1, w1)) in on.iter().enumerate() {
+        for (k2, (p2, w2)) in on.iter().enumerate().skip(k1 + 1) {
+            // A connector's bundle point on a port's end joins with no
+            // harness between.
+            if p1 == p2 && !matches!((w1, w2), (On::Label(_), _) | (_, On::Label(_))) {
+                unite(&mut up, segs.len() + k1, segs.len() + k2);
+                touches[k1] = true;
+                touches[k2] = true;
+            }
+        }
+    }
+    // Bundles: by group, their connectors and names.
+    let mut bundles: BTreeMap<usize, Bundle> = BTreeMap::new();
+    for (k, (_, w)) in on.iter().enumerate() {
+        let g = find(&mut up, segs.len() + k);
+        let b = bundles.entry(g).or_default();
+        match w {
+            On::Connector(i) => b.0.push(*i),
+            On::Port(i, name) => {
+                b.1.push(name.clone());
+                b.4.push(*i);
+            }
+            On::Entry(name) => b.2.push(name.clone()),
+            On::Label(name) if touches[k] => b.3.push(name.clone()),
+            On::Label(_) => {}
+        }
+    }
+    let kind = match join {
+        Join::Hierarchical => LabelKind::Local,
+        Join::Global => LabelKind::Global,
+    };
+    let mut synthetic = 0;
+    for (g, (conns, ports, entries, labels, port_recs)) in bundles {
+        if conns.is_empty() && ports.is_empty() && entries.is_empty() {
+            continue;
+        }
+        let type_label = conns.iter().find_map(|&c| {
+            a[c].children
+                .iter()
+                .map(|&x| &a[x])
+                .find(|x| x.kind == 217)
+                .and_then(|x| x.props.get("Text"))
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && *t != "*")
+                .map(str::to_owned)
+        });
+        let name = ports
+            .first()
+            .or(entries.first())
+            .or(labels.first())
+            .cloned()
+            .or(type_label)
+            .unwrap_or_else(|| {
+                synthetic += 1;
+                format!("HARNESS{synthetic}")
+            });
+        let mut members: Vec<String> = Vec::new();
+        for &c in &conns {
+            let at = sch::raw_point(&a[c].props, "Location");
+            let w = sch::raw(&a[c].props, "XSize");
+            for &e in &a[c].children {
+                let ep = &a[e].props;
+                if a[e].kind != 216 {
+                    continue;
+                }
+                let m = ep.get("Name").unwrap_or("").trim().to_owned();
+                if m.is_empty() {
+                    continue;
+                }
+                let d = ep.int("DistanceFromTop") * 1_000_000 + ep.int("DistanceFromTop_Frac1");
+                let x = if ep.int("Side") == 1 {
+                    at[0] + w
+                } else {
+                    at[0]
+                };
+                let pt = snap_pt([x, at[1] - d], e)?;
+                h.labels.push(Label {
+                    kind,
+                    text: format!("{name}.{m}"),
+                    at: pt,
+                    shape: None,
+                    uuid: format!("harness:{e}"),
+                });
+                if !members.contains(&m) {
+                    members.push(m);
+                }
+            }
+        }
+        let group = format!("{name}{{{}}}", members.join(" "));
+        // The bundle's own bus label, where its first thing touches it.
+        if let Some((pt, _)) = on
+            .iter()
+            .enumerate()
+            .find(|(k, _)| find(&mut up, segs.len() + k) == g)
+            .map(|(_, x)| x)
+            && !members.is_empty()
+        {
+            h.labels.push(Label {
+                kind: LabelKind::Local,
+                text: group.clone(),
+                at: *pt,
+                shape: None,
+                uuid: format!("bundle:{g}"),
+            });
+        }
+        for i in port_recs {
+            h.ports.insert(i, group.clone());
+        }
+    }
+    h.lines = segs
+        .into_iter()
+        .map(|(a, b)| Line { pts: [a, b] })
+        .collect();
+    Ok(h)
 }
 
 /// A sheet's paper: its `SheetStyle` by KiCad's name, or its custom size
