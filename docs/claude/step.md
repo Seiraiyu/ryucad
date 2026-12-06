@@ -166,3 +166,6 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
 
 - With `Scope::Meet`, honest NURBS bound charges and `GAP` at `1 << 25` (`kernel-work.md`), the pinned corpus defeatures the same 19 bodies with every refusal typed. Linkrods #11 refuses `ExtensionUnsupported` in 132.6 s (722.8 s before) and FTC 07 rd #7830 `Uncertain` in 91.9 s (185.7 s), one thread with the deadline lifted. With the 120 s deadline, 8 refuse and 1 (linkrods) runs past it. The rest are in `kernel-direct-editing.md`'s "Fast refusals".
 
+## The pinned corpus's refusals inside a minute (decided in ryukei phase 26.A)
+
+- With smooth seams withheld no longer traced whole and `GAP` at `1 << 22` (`kernel-work.md`, `kernel-direct-editing.md`), the pinned corpus defeatures the same 19 bodies and refuses 9, none past `defeature.rs`' deadline: linkrods #11 refuses `Uncertain` in 24.5 s, the slowest. With `RYUKEI_BARS=1` the pinned run takes 170 s where it took 637 s (cox-worker-2, 2026-12-06). STC 10 AP242 and FTC 10 AP242 now refuse `HealAmbiguous`, not `GapNotHealed`.

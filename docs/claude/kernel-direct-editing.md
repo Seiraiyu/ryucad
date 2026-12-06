@@ -965,3 +965,36 @@ Design 1170, plan 25.D (#1261). The rules are in `kernel-work.md`'s "Fast refusa
 - **STC 08 AP242 #1781** deletes in 2.84 s on main and on the branch. That is 25.C's +26% (2.34 s before 25.C: its sets grow in slot order, question 1648), recorded here as a finding; 25.D neither adds to it nor removes it.
 - **Testing.** See `kernel-work.md`. Fuzzing: 30 minutes a target on cox-worker-2 under `fuzz.yml`'s flags, from the committed corpora, with no crash, timeout or out-of-memory (`edit` 15,849 runs, `tweak` 13,309, `heal` 11,780, `step` 460,689, `boolean` 1,707, `intersect` 9,084), and `fuzz.yml` run 47503431438 (the same six targets, 10 minutes each), green.
 - **Limits.** The re-trim still rebuilds narrowed faces from the start after each ask, meeting pairs it met before. A later stage takes this.
+
+## The gap by its rule (decided in ryukei phase 26.A)
+
+Design 1213, plan 26.A (#1261). The caps are in `kernel-work.md` under the same heading.
+
+- **Smooth seams withheld are not traced whole.** A held pair is traced under `SEAM_TRACE_FIRST`, then met along its seams (`known_seam`), then traced whole (plan 18.C). Where every seam of the pair is tangent all along (`classify::tangent` is `Ok(true)` for its edge) and the meeting along them is withheld, the pair answers `Uncertain` at once. The faces then cross through a curve of tangency, which a trace can't certify, and the first step has already run that trace.
+  - `held::held_class` answers `Some(true)` all along, `Some(false)` in places or at an unsettled bend, `None` for an edge that isn't held; `Held::smooth` and `intersect::known::Seam::smooth` carry it, and `boolean::table::build_capped` reads it. `held_tangent` is the tests' only.
+  - A pair with any seam tangent only in places or unsettled keeps its whole trace under `Scope::Meet`: FTC 07 AP242's three cylinder/NURBS pairs certify there.
+  - The pair answered `Uncertain` before, at `Scope::Meet` or the rung's cap, so `settle` builds the rung narrowed as it did, and no body that builds changes. Census XVI found no such pair certifying at the third step in any build (181 pairs, 117.9 M units).
+- **The refusals before and after** (cox-worker-2, AMD Ryzen 7 9700X, 2026-12-06, release, `RYUKEI_BARS=1`, one thread a delete, main `72c353c79` and the branch alternated, one-minute load 0.43 to 1.46):
+
+| Body | Main | Branch |
+|---|---|---|
+| FTC 07 rd #7830 | 92.9 s, `Uncertain` | 10.32 s, `Uncertain` |
+| FTC 10 rb #6468 | 27.0 s, `HealAmbiguous` | 7.41 s, `HealAmbiguous` |
+| STC 10 AP242 #3044 | 64.1 s, `GapNotHealed` | 8.51 s, `HealAmbiguous` |
+| FTC 07 AP242 #13541 | 26.5 s, `Uncertain` | 4.53 s, `Uncertain` at another face |
+| FTC 10 AP242 #17967 | 100.2 s, `GapNotHealed` | 14.52 s, `HealAmbiguous` |
+| STC 07 AP242 e3 #11020 | 98.9 s, `Uncertain` | 4.73 s, `Uncertain` |
+| FTC 09 AP242 #6016 | 20.7 s, `GapNotHealed` | 13.51 s, `GapNotHealed` |
+| linkrods #11 | past the 120 s deadline | 24.51 s, `Uncertain` |
+| FTC 11 AP242 #466 | 2.0 s, `Uncertain` | 2.0 s, `Uncertain` |
+
+- **The bars.**
+  - Every corpus refusal inside 60 s: met.
+  - The four one-operation refusals inside 10 s: met for FTC 10 rb, STC 10 #3044 and FTC 07 AP242 #13541; **unmet for FTC 07 rd, 10.32 s** (the same on a second run in the other order; 10.7 s from ryucad). Its ladder stops at the gap; its narrowed build's working faces and held pairs cost more than a microsecond a unit. Plan 26.B charges them honestly (question 1678).
+  - Nothing that builds refuses: the 7 committed and 19 pinned bodies defeature with every line as main's, and `edit_props` and its partial seeds are main's line for line. No body that builds is more than 5% from main's time.
+  - No golden moved. Of `tests/work.rs`' figures only the bent rod's delete moved, 8,652,978 to 437,572 units.
+  - `RYUKEI_BARS=1` defeature: committed 54 s (157 s on main) and pinned 170 s (637 s on main), none past the deadline.
+- **Refusals may name another cause.** A ladder past its gap answers its last finished rung's cause (plan 23.B), so with a smaller gap STC 10 AP242 and FTC 10 AP242 now refuse `HealAmbiguous` where they refused `GapNotHealed`, and FTC 07 AP242 names another face. `PINNED_REFUSED` and `KNOWN_REFUSED` ask only for a typed refusal.
+- **Testing.** `held`'s `a_held_edges_class_says_whether_it_is_smooth` (the bent rod's edges against `classify::tangent`) and `stc_07s_uncertain_bend_is_held` (held, not smooth); `body`'s `kept_faces_tangent_along_a_round_record_their_seams` (a seam carries its edge's class); `retrim::tests`' `ftc_07s_smooth_seam_withheld_is_not_traced_whole` (FTC 07's committed torus/cylinder cut: under `1 << 18` units smooth, past `1 << 20` marked not smooth or with a second seam that isn't; release only); `BENT_ROD_DELETED_HASH` unmoved.
+- **Mutations**, seven, all caught: `held_class` calling a partly smooth edge smooth (`stc_07s_uncertain_bend_is_held`); `held` never smooth, or `WorkBody::seams` not carrying it (`kept_faces_tangent_along_a_round_record_their_seams`, `a_stopped_delete_is_bounded`); no held pair traced whole, and `any` seam smooth for `all` (`ftc_07s_smooth_seam_withheld_is_not_traced_whole`, whose pair of one smooth and one not-smooth seam was added when the first run found nothing catching the second); `GAP` at `1 << 25` or `1 << 20` (`a_gap_is_a_scope_its_rungs_share`).
+- **Limits.** Unheld pairs that never certify (FTC 10's cylinder/torus pairs, FTC 07 AP242's cylinder/NURBS pairs) and a refused set's second ladder (plan 25.C) are bounded by the gap, not removed. A build's working faces still cost 8 to 20 µs a unit (census XV).
