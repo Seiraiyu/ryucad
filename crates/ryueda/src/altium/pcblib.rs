@@ -535,7 +535,7 @@ pub type Mechanical = BTreeMap<u8, String>;
 
 /// Where a primitive on Altium layer `n` goes: a ryueda layer, the
 /// keep-out (`None` with `true`), or nowhere (`None`).
-fn layer_of(n: u8, top: bool, mech: &Mechanical) -> (Option<String>, bool) {
+pub(crate) fn layer_of(n: u8, top: bool, mech: &Mechanical) -> (Option<String>, bool) {
     let side = |t: &str, b: &str| Some(if top { t } else { b }.to_owned());
     let l = match n {
         1 => Some("copper.top".to_owned()),
@@ -1124,7 +1124,7 @@ pub fn to_footprint(
 }
 
 /// A track's outline: the rectangle `width` wide along `a`–`b`.
-fn band(a: [i64; 2], b: [i64; 2], width: i64) -> Vec<[i64; 2]> {
+pub(crate) fn band(a: [i64; 2], b: [i64; 2], width: i64) -> Vec<[i64; 2]> {
     let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
     let len = (dx * dx + dy * dy).sqrt();
     let h = width as f64 / 2.0;

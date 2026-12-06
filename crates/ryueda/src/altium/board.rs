@@ -1176,6 +1176,9 @@ impl Left {
                 "mask_polygon" => "on a layer that isn't copper (a mask's)",
                 "polygon_type" => "of a polygon type ryueda doesn't pour",
                 "degenerate" => "with fewer than three points",
+                "free_copper" => "of copper drawn on no net",
+                "open_keepout" => "keep-out lines that don't close",
+                "region_kind" => "regions of a kind ryueda doesn't read",
                 _ => reason,
             };
             notes.push(
@@ -1601,6 +1604,447 @@ fn pours(
     left.notes(source, "pours", notes);
 }
 
+/// A line or an arc (through its middle), nm.
+type Piece = ([i64; 2], [i64; 2], Option<[i64; 2]>);
+
+/// A fill's corners, turned about its middle, raw.
+fn fill_corners(a: [i32; 2], b: [i32; 2], rotation: f64) -> Vec<[i64; 2]> {
+    let c = [
+        (f64::from(a[0]) + f64::from(b[0])) / 2.0,
+        (f64::from(a[1]) + f64::from(b[1])) / 2.0,
+    ];
+    let h = [
+        (f64::from(b[0]) - f64::from(a[0])) / 2.0,
+        (f64::from(b[1]) - f64::from(a[1])) / 2.0,
+    ];
+    let t = rotation.to_radians();
+    let (s, k) = (ryu_math::sin(t), ryu_math::cos(t));
+    [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+        .iter()
+        .map(|m| {
+            let (x, y) = (m[0] * h[0], m[1] * h[1]);
+            [
+                (c[0] + x * k - y * s).round_ties_even() as i64,
+                (c[1] + x * s + y * k).round_ties_even() as i64,
+            ]
+        })
+        .collect()
+}
+
+/// A polygon of raw points as a contour of lines, nm.
+fn poly_contour(pts: &[[i64; 2]], r: &mut Rounding) -> Option<crate::board::file::Contour> {
+    let edges: Vec<Edge> = pts.iter().map(|p| Edge { at: *p, arc: None }).collect();
+    contour_of(&edges, r)
+}
+
+/// A region's outline: its exact twin's (`ShapeBasedRegions6`, by its
+/// place among `Regions6`) when the counts agree, else its vertices.
+fn region_contour(
+    doc: &PcbDoc,
+    index: usize,
+    outline: &[[f64; 2]],
+    r: &mut Rounding,
+) -> Option<crate::board::file::Contour> {
+    let regions = doc.prims.iter().filter(|(s, ..)| *s == "Regions6").count();
+    match doc.shape_regions.get(index) {
+        Some(sr) if regions == doc.shape_regions.len() => contour_of(&region_edges(sr), r),
+        _ => {
+            let pts: Vec<[i64; 2]> = outline
+                .iter()
+                .map(|v| [v[0].round_ties_even() as i64, v[1].round_ties_even() as i64])
+                .collect();
+            poly_contour(&pts, r)
+        }
+    }
+}
+
+/// The board's free shapes: copper fills and regions with a net as
+/// pours of it (above every polygon, islands kept, noted
+/// `import_shape_as_pour`), keep-outs (copper flagged 0x200 on its layer;
+/// anything on the keep-out layer, 56, on every layer, its lines chained
+/// into closed outlines), polygon cutouts as keepouts of pours, and
+/// drawings on silk, mask and mechanical layers.
+#[allow(clippy::too_many_arguments)]
+fn shapes(
+    doc: &PcbDoc,
+    layers: &Layers,
+    refs: &BTreeMap<u16, crate::import::model::NetRef>,
+    mech: &super::pcblib::Mechanical,
+    b: &mut crate::import::model::Board,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    use super::pcblib::Prim;
+    use crate::board::file::{Contour, Op};
+    use crate::board::keepout::Keepout;
+    use crate::footprint::{Graphic, Keep, Shape};
+    let mut left = Left::default();
+    let top = b.pours.values().map(|p| p.1.priority).max().unwrap_or(0) + 1;
+    let nm = |v: i32, r: &mut Rounding| units::nm(i64::from(v), r);
+    let short = |id: u8| layers.copper.get(&id).map(|l| l.short());
+    let keepout = |b: &mut crate::import::model::Board,
+                   key: String,
+                   contour: Contour,
+                   layer: String,
+                   keeps: Vec<Keep>| {
+        b.keepouts.insert(
+            Key::new("keepout", key),
+            Keepout {
+                contour,
+                layers: vec![layer],
+                keeps,
+                max_height_nm: None,
+                side: None,
+                mcad: None,
+            },
+        );
+    };
+    // Lines on the keep-out layer, chained into outlines (nm, mid).
+    let mut ko_lines: Vec<Piece> = Vec::new();
+    let mut region_i = 0usize;
+    for (storage, i, pre, p) in &doc.prims {
+        let this_region = if *storage == "Regions6" {
+            region_i += 1;
+            region_i - 1
+        } else {
+            0
+        };
+        if pre.component.is_some() || pre.polygon.is_some() {
+            continue;
+        }
+        let keepout_flag = pre.flags & 0x200 != 0;
+        match p {
+            Prim::Fill {
+                layer,
+                a,
+                b: e,
+                rotation,
+            } => {
+                let Some(c) = poly_contour(&fill_corners(*a, *e, *rotation), r) else {
+                    continue;
+                };
+                if *layer == 56 || keepout_flag {
+                    let l = if *layer == 56 {
+                        Some("all".to_owned())
+                    } else {
+                        short(*layer)
+                    };
+                    if let Some(l) = l {
+                        keepout(b, format!("fill:{i}"), c, l, vec![Keep::Copper]);
+                    }
+                    continue;
+                }
+                let Some(l) = layers.copper.get(layer) else {
+                    continue;
+                };
+                let Some(nr) = pre.net.and_then(|n| refs.get(&n)) else {
+                    left.add("free_copper");
+                    continue;
+                };
+                b.pours.insert(
+                    Key::new(
+                        "pour",
+                        format!("fill:{}:{},{}:{},{}", layer, a[0], a[1], e[0], e[1]),
+                    ),
+                    (nr.clone(), free_pour(c, *l, top)),
+                );
+                notes.push(shape_note(source, &format!("Fills6 {i}"), doc, pre.net, l));
+            }
+            Prim::Region {
+                layer,
+                params,
+                outline,
+                ..
+            } => {
+                if params.yes("ISBOARDCUTOUT") {
+                    continue;
+                }
+                let Some(c) = region_contour(doc, this_region, outline, r) else {
+                    continue;
+                };
+                let kind = params.int("KIND");
+                if *layer == 56 || keepout_flag {
+                    let l = if *layer == 56 {
+                        Some("all".to_owned())
+                    } else {
+                        short(*layer)
+                    };
+                    if let Some(l) = l {
+                        keepout(b, format!("region:{i}"), c, l, vec![Keep::Copper]);
+                    }
+                    continue;
+                }
+                let Some(l) = layers.copper.get(layer) else {
+                    continue;
+                };
+                if kind == 1 {
+                    // A polygon cutout: no pour there.
+                    keepout(b, format!("cutout:{i}"), c, l.short(), vec![Keep::Pours]);
+                    continue;
+                }
+                if kind != 0 {
+                    left.add("region_kind");
+                    continue;
+                }
+                let Some(nr) = pre.net.and_then(|n| refs.get(&n)) else {
+                    left.add("free_copper");
+                    continue;
+                };
+                b.pours.insert(
+                    Key::new("pour", format!("region:{i}")),
+                    (nr.clone(), free_pour(c, *l, top)),
+                );
+                notes.push(shape_note(
+                    source,
+                    &format!("Regions6 {i}"),
+                    doc,
+                    pre.net,
+                    l,
+                ));
+            }
+            Prim::Track {
+                layer,
+                a,
+                b: e,
+                width,
+            } => {
+                let pa = [nm(a[0], r), nm(a[1], r)];
+                let pb = [nm(e[0], r), nm(e[1], r)];
+                if *layer == 56 {
+                    ko_lines.push((pa, pb, None));
+                } else if keepout_flag {
+                    if let Some(l) = short(*layer) {
+                        let raw = |v: [i32; 2]| [i64::from(v[0]), i64::from(v[1])];
+                        let band = super::pcblib::band(raw(*a), raw(*e), i64::from(*width));
+                        if let Some(c) = poly_contour(&band, r) {
+                            keepout(b, format!("track:{i}"), c, l, vec![Keep::Copper]);
+                        }
+                    }
+                } else if !layers.copper.contains_key(layer)
+                    && let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
+                    && crate::board::drawing::layer_ok(&l)
+                {
+                    b.drawings.insert(
+                        Key::new(
+                            "drawing",
+                            format!("track:{layer}:{},{}:{},{}", a[0], a[1], e[0], e[1]),
+                        ),
+                        Graphic {
+                            layer: l,
+                            shape: Shape::Line {
+                                start: pa,
+                                end: pb,
+                                width_nm: nm(*width, r),
+                            },
+                        },
+                    );
+                }
+            }
+            Prim::Arc {
+                layer,
+                c,
+                radius,
+                start,
+                end,
+                width,
+            } => {
+                let cc = [i64::from(c[0]), i64::from(c[1])];
+                let rad = i64::from(*radius);
+                let span = (end - start).rem_euclid(360.0);
+                let span = if span == 0.0 { 360.0 } else { span };
+                let at = |d: f64, r: &mut Rounding| {
+                    let p = on_circle(cc, rad, d);
+                    [units::nm(p[0], r), units::nm(p[1], r)]
+                };
+                if *layer == 56 {
+                    ko_lines.push((
+                        at(*start, r),
+                        at(start + span, r),
+                        Some(at(start + span / 2.0, r)),
+                    ));
+                } else if !keepout_flag
+                    && !layers.copper.contains_key(layer)
+                    && let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
+                    && crate::board::drawing::layer_ok(&l)
+                {
+                    let shape = if span >= 360.0 {
+                        Shape::Circle {
+                            center: [nm(c[0], r), nm(c[1], r)],
+                            radius_nm: nm(*radius, r),
+                            width_nm: nm(*width, r),
+                            fill: false,
+                        }
+                    } else {
+                        Shape::Arc {
+                            start: at(*start, r),
+                            mid: at(start + span / 2.0, r),
+                            end: at(start + span, r),
+                            width_nm: nm(*width, r),
+                        }
+                    };
+                    b.drawings.insert(
+                        Key::new(
+                            "drawing",
+                            format!("arc:{layer}:{},{}:{radius}:{start}:{end}", c[0], c[1]),
+                        ),
+                        Graphic { layer: l, shape },
+                    );
+                }
+            }
+            Prim::Text {
+                layer,
+                at,
+                height,
+                rotation,
+                stroke,
+                text,
+                wide,
+                ..
+            } => {
+                let t = u32::try_from(*wide)
+                    .ok()
+                    .and_then(|w| doc.wide.get(&w))
+                    .cloned()
+                    .unwrap_or_else(|| text.clone());
+                if t.trim().is_empty() || layers.copper.contains_key(layer) {
+                    continue;
+                }
+                if let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
+                    && crate::board::drawing::layer_ok(&l)
+                {
+                    let h = nm(*height, r);
+                    b.drawings.insert(
+                        Key::new("drawing", format!("text:{layer}:{},{}:{t}", at[0], at[1])),
+                        Graphic {
+                            layer: l,
+                            shape: Shape::Text {
+                                text: t,
+                                at: [nm(at[0], r), nm(at[1], r)],
+                                rotation_mdeg: units::mdeg(*rotation, r),
+                                size_nm: [h, h],
+                                thickness_nm: nm(*stroke, r),
+                                hidden: false,
+                            },
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    // The keep-out layer's lines into closed outlines (ends within 1 µm
+    // join, as 11.A's outlines do).
+    let near =
+        |p: [i64; 2], q: [i64; 2]| (p[0] - q[0]).abs() <= 1_000 && (p[1] - q[1]).abs() <= 1_000;
+    let mut open = ko_lines;
+    let mut k = 0;
+    while let Some((a, e, mid)) = open.pop() {
+        let start = a;
+        let mut end = e;
+        let mut edges = vec![match mid {
+            Some(m) => Op::Arc { mid: m, to: e },
+            None => Op::Line { to: e },
+        }];
+        let mut closed = near(end, start);
+        while !closed {
+            let Some(j) = open
+                .iter()
+                .position(|(p, q, _)| near(*p, end) || near(*q, end))
+            else {
+                break;
+            };
+            let (p, q, m) = open.remove(j);
+            let to = if near(p, end) { q } else { p };
+            edges.push(match m {
+                Some(m) => Op::Arc { mid: m, to },
+                None => Op::Line { to },
+            });
+            end = to;
+            closed = near(end, start);
+        }
+        if closed && edges.len() >= 2 {
+            if let Some(last) = edges.last_mut() {
+                match last {
+                    Op::Line { to } | Op::Arc { to, .. } => *to = start,
+                }
+            }
+            k += 1;
+            keepout(
+                b,
+                format!("keepout:{k}"),
+                Contour { start, edges },
+                "all".into(),
+                vec![Keep::Copper],
+            );
+        } else {
+            left.add("open_keepout");
+        }
+    }
+    if !doc.dimensions.is_empty() {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                "dimensions",
+                &format!(
+                    "{} dimensions: ryueda's boards don't hold them",
+                    doc.dimensions.len()
+                ),
+            )
+            .with("reason", "dimension")
+            .with("count", doc.dimensions.len()),
+        );
+    }
+    left.notes(source, "shapes", notes);
+}
+
+/// A pour of free copper: its shape, above every polygon, islands kept,
+/// pads joined solid.
+fn free_pour(
+    contour: crate::board::file::Contour,
+    layer: CopperLayer,
+    priority: i64,
+) -> crate::board::pour::Pour {
+    use crate::board::pour::{Connect, Islands, Pour};
+    Pour {
+        net: String::new(),
+        layer,
+        contour: Some(contour),
+        cutouts: Vec::new(),
+        whole: false,
+        priority,
+        clearance_nm: None,
+        min_width_nm: None,
+        connect: Connect::Solid,
+        thermal: None,
+        islands: Islands::Keep,
+    }
+}
+
+/// `import_shape_as_pour` for one shape.
+fn shape_note(
+    source: &str,
+    item: &str,
+    doc: &PcbDoc,
+    net: Option<u16>,
+    layer: &CopperLayer,
+) -> Note {
+    let net = net
+        .and_then(|n| doc.nets.get(usize::from(n)))
+        .and_then(|p| p.get("NAME"))
+        .unwrap_or("")
+        .to_owned();
+    Note::warning(
+        Code::ImportShapeAsPour,
+        source,
+        item,
+        &format!("copper of {net} drawn as a shape: a pour of its net"),
+    )
+    .with("net", &net)
+    .with("layer", layer.short())
+}
+
 /// A board mapped: the model's board, its footprints in library form
 /// (with their bodies), and each placed component's footprint by its
 /// component key.
@@ -1655,6 +2099,7 @@ pub fn map(
     let refs = net_refs(doc, &occ, &design.rails);
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
+    shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
     let mut footprint_of = BTreeMap::new();
     for (ci, path) in &occ {
         let mut pl = placement(&doc.components[*ci], r);
@@ -1975,6 +2420,167 @@ mod tests {
         let split = b.pours.values().find(|p| !p.1.whole).unwrap();
         assert_eq!(split.0, NetRef::Rail("VCC".into()));
         assert!(split.1.priority > plane.1.priority);
+    }
+
+    #[test]
+    fn free_copper_pours_and_keepouts_keep_out() {
+        use crate::altium::pcblib::{Prefix, Prim};
+        use crate::footprint::Keep;
+        use crate::import::model::NetRef;
+        let pre = |layer: u8, net: Option<u16>, flags: u16| Prefix {
+            layer,
+            flags,
+            net,
+            polygon: None,
+            component: None,
+        };
+        let sq = |x: i32| -> Vec<[f64; 2]> {
+            vec![
+                [0.0, 0.0],
+                [f64::from(x), 0.0],
+                [f64::from(x), f64::from(x)],
+                [0.0, f64::from(x)],
+            ]
+        };
+        let t = |a: [i32; 2], b: [i32; 2]| Prim::Track {
+            layer: 56,
+            a,
+            b,
+            width: 100,
+        };
+        let doc = PcbDoc {
+            nets: vec![props(&[("NAME", "GND")])],
+            prims: vec![
+                (
+                    "Fills6",
+                    0,
+                    pre(1, Some(0), 0x0C),
+                    Prim::Fill {
+                        layer: 1,
+                        a: [0, 0],
+                        b: [100_000, 50_000],
+                        rotation: 0.0,
+                    },
+                ),
+                (
+                    "Fills6",
+                    1,
+                    pre(1, None, 0x0C),
+                    Prim::Fill {
+                        layer: 1,
+                        a: [0, 0],
+                        b: [100_000, 50_000],
+                        rotation: 0.0,
+                    },
+                ),
+                (
+                    "Regions6",
+                    0,
+                    pre(32, None, 0x20C),
+                    Prim::Region {
+                        layer: 32,
+                        params: props(&[("KIND", "0")]),
+                        outline: sq(100_000),
+                        holes: 0,
+                    },
+                ),
+                (
+                    "Regions6",
+                    1,
+                    pre(1, None, 0x0C),
+                    Prim::Region {
+                        layer: 1,
+                        params: props(&[("KIND", "1")]),
+                        outline: sq(50_000),
+                        holes: 0,
+                    },
+                ),
+                ("Tracks6", 0, pre(56, None, 0x0C), t([0, 0], [100_000, 0])),
+                (
+                    "Tracks6",
+                    1,
+                    pre(56, None, 0x0C),
+                    t([100_000, 100_000], [100_000, 0]),
+                ),
+                (
+                    "Tracks6",
+                    2,
+                    pre(56, None, 0x0C),
+                    t([100_000, 100_000], [0, 100_000]),
+                ),
+                ("Tracks6", 3, pre(56, None, 0x0C), t([0, 100_000], [0, 0])),
+                (
+                    "Tracks6",
+                    4,
+                    pre(33, None, 0x0C),
+                    Prim::Track {
+                        layer: 33,
+                        a: [0, 0],
+                        b: [1, 0],
+                        width: 100,
+                    },
+                ),
+            ],
+            ..PcbDoc::default()
+        };
+        let layers = Layers {
+            copper: [(1, CopperLayer::Top), (32, CopperLayer::Bottom)].into(),
+            ..Layers::default()
+        };
+        let refs: BTreeMap<u16, NetRef> = [(0, NetRef::Rail("GND".into()))].into();
+        let mut b = empty_board();
+        let mut notes = Vec::new();
+        shapes(
+            &doc,
+            &layers,
+            &refs,
+            &BTreeMap::new(),
+            &mut b,
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.pours.len(), 1);
+        assert_eq!(
+            b.pours
+                .values()
+                .next()
+                .unwrap()
+                .1
+                .contour
+                .as_ref()
+                .unwrap()
+                .edges
+                .len(),
+            4
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.code == Code::ImportShapeAsPour)
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "free_copper")
+        );
+        let kos: Vec<(&Vec<String>, &Vec<Keep>)> =
+            b.keepouts.values().map(|k| (&k.layers, &k.keeps)).collect();
+        assert!(
+            kos.contains(&(&vec!["bottom".to_owned()], &vec![Keep::Copper])),
+            "{kos:?}"
+        );
+        assert!(
+            kos.contains(&(&vec!["top".to_owned()], &vec![Keep::Pours])),
+            "{kos:?}"
+        );
+        assert!(
+            kos.contains(&(&vec!["all".to_owned()], &vec![Keep::Copper])),
+            "{kos:?}"
+        );
+        assert_eq!(b.keepouts.len(), 3);
+        assert_eq!(b.drawings.len(), 1);
+        assert_eq!(b.drawings.values().next().unwrap().layer, "silk.top");
     }
 
     fn empty_board() -> crate::import::model::Board {
