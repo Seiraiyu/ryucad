@@ -410,3 +410,51 @@ fn resolve_says_what_stands() {
         }
     }
 }
+
+/// A board in the breakout's project, R1 placed, committed: what the
+/// board tests of ryupdm 9.A start from.
+fn board_in_git(top: &Path, run: &Path, daemon: bool) -> std::path::PathBuf {
+    let board = breakout_in_git(top, run);
+    ok(
+        &board,
+        run,
+        daemon,
+        &[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ],
+    );
+    ok(&board, run, daemon, &["board", "place", "main", "R1", "--at", "10,10"]);
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-qm", "board"]);
+    board
+}
+
+/// The board answers the service reads say their schema (ryupdm 9.A):
+/// `board list` and `board render`, at the working files, at a revision
+/// and compared; `board scene` already did.
+#[test]
+fn board_answers_say_their_schema() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        for args in [
+            vec!["board", "list"],
+            vec!["board", "list", "--rev", "HEAD"],
+            vec!["board", "render", "main", "--out", "x.svg"],
+            vec!["board", "render", "main", "--out", "x.png"],
+            vec!["board", "render", "main", "--rev", "HEAD", "--out", "x.svg"],
+            vec!["board", "render", "main", "--compare", "HEAD", "--out", "x.svg"],
+            vec!["board", "scene", "main"],
+        ] {
+            let v = ok(&board, &run, daemon, &args);
+            assert_eq!(v["schema"], 1, "{args:?}: {}", v["schema"]);
+        }
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+

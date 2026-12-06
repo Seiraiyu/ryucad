@@ -71,9 +71,10 @@ pub fn handle_safely(
 }
 
 /// Whether `req`'s answer is one the hosted review service reads
-/// (design 667): it says its schema, [`crate::OUTPUT_SCHEMA`]. `check`'s
-/// report and `scene`'s head say it where they are built; `bom`, `bom
-/// diff`, `where-used` and `release check` give ryupdm's.
+/// (designs 667 and 1220): it says its schema, [`crate::OUTPUT_SCHEMA`].
+/// `check`'s report and both scenes' heads say it where they are built;
+/// `bom`, `bom diff`, `where-used`, `release check` and `release
+/// package` give ryupdm's.
 fn versioned(req: &Request) -> bool {
     matches!(
         req,
@@ -84,6 +85,8 @@ fn versioned(req: &Request) -> bool {
             | Request::LibUpdate { .. }
             | Request::Render { .. }
             | Request::Resolve { .. }
+            | Request::BoardRender { .. }
+            | Request::BoardList { .. }
     )
 }
 
