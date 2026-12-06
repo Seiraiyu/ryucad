@@ -7827,6 +7827,81 @@ fn routed_ids_are_numbered_without_gaps() {
     assert_eq!(vias, want, "{v}");
 }
 
+/// A via step onto an inner layer on a preset that makes only through
+/// vias places a through via, and the route goes on on that layer
+/// (#1264: round rp2040-2 was refused "would be blind or buried" and
+/// added each via and leg by hand).
+#[test]
+fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let pads = p.ok(&["board", "show", id, "--pads"]);
+    let centre = |pad: &str| {
+        let at = pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{id}:{pad}"))
+            .map(|x| x["at"].clone())
+            .unwrap_or_else(|| panic!("{pad}: {pads}"));
+        let mm = |v: &Value| v.as_i64().unwrap() as f64 / 1e6;
+        format!("{},{}", mm(&at[0]), mm(&at[1]))
+    };
+    let (down, up) = (centre("R8/2"), centre("R7/1"));
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "R7/1",
+        "--layer",
+        "top",
+        "--via",
+        &down,
+        "--to-layer",
+        "in2",
+        "--via",
+        &up,
+        "--to-layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rin",
+    ]);
+    let vias = v["vias"].as_array().unwrap();
+    assert_eq!(vias.len(), 2, "{v}");
+    for x in vias {
+        // A through via's file names no span.
+        assert!(x["via"].get("from").is_none(), "{v}");
+        assert!(x["via"].get("to").is_none(), "{v}");
+    }
+    let layers: Vec<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["track"]["layer"].as_str().unwrap())
+        .collect();
+    assert!(layers.contains(&"in2"), "the route goes on on in2: {v}");
+    assert!(
+        !v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_span"),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_pair_is_routed_coupled_with_its_fan_outs() {
     let p = Pair::buck_paired();

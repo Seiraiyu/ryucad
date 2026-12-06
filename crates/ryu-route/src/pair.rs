@@ -198,10 +198,13 @@ pub fn route_pair<K: Clone + Ord>(
                 posture.unwrap_or(ask.posture),
             ),
             Step::Via { at, near: true, .. } => return Err(Refusal::Unsettled { at: *at }),
-            Step::Via { at, layer, .. } => {
+            Step::Via {
+                at, layer, span, ..
+            } => {
                 let cur = stretches.last_mut().expect("a stretch");
                 add(cur, *at, ask.posture);
-                via_at.push((*at, cur.layer.min(*layer), cur.layer.max(*layer)));
+                let (lo, hi) = span.unwrap_or((cur.layer.min(*layer), cur.layer.max(*layer)));
+                via_at.push((*at, lo, hi));
                 stretches.push(Stretch {
                     layer: *layer,
                     pts: vec![*at],
@@ -595,6 +598,7 @@ mod tests {
                     at: P::new(5_000_000, 0),
                     near: false,
                     layer: 1,
+                    span: None,
                 }],
                 Corners::Deg45,
             ),

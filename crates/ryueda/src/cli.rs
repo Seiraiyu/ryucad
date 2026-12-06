@@ -2192,7 +2192,9 @@ enum BoardCmd {
         /// A via: X,Y or near:REF; repeat, each with its --to-layer.
         #[arg(long, value_name = "AT")]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// A length; the rules' width when left out.
@@ -2262,7 +2264,9 @@ enum BoardCmd {
         /// A via pair at X,Y on the centreline; repeat, each with its --to-layer.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// 45 (the default), 90 or arc.

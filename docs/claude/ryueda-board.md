@@ -557,3 +557,9 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
     - `pour_thermal_starved` doesn't say what blocked its spokes;
     - silk over an NPTH hole raises no finding;
     - nor does a body past the outline.
+
+## The v0.3.0 cut (decided in ryueda-release 3.A)
+
+The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; this is its plan 3.A, what ryueda-v0.3.0 fixed before its cut.
+
+- **A via step onto an inner layer on a through-only preset (#1264).** `steps_of` gives `Step::Via` a `span` (new in `ryu_route`; `None` keeps the change of layer). On a preset without `blind_vias` it is the whole board, so `board route` and `board pair` place a through via and go on on the asked layer; the via legaliser and the shove judge every layer of it. Nothing is refused for its span any more; `drc_via_span` still judges vias made by hand.
