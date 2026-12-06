@@ -23,6 +23,10 @@ pub(crate) struct Held {
     pub(crate) edge: EdgeId,
     pub(crate) faces: [FaceId; 2],
     pub(crate) kind: SeamKind,
+    /// Whether its faces are tangent all along it (`classify::tangent`
+    /// is `Ok(true)`), not only in places or at an unsettled bend
+    /// (design 1213, plan 26.A).
+    pub(crate) smooth: bool,
 }
 
 /// Whether the faces of edge `e` may meet along it alone: tangent all
@@ -31,24 +35,34 @@ pub(crate) struct Held {
 /// 917): neither certificate assumes tangency, each proves the faces
 /// meet only along the seam. A transversal edge (`Ok(false)`) is met by
 /// a trace (design 642, Decision 1).
+#[cfg(test)]
 pub(crate) fn held_tangent(body: &Body, e: EdgeId) -> bool {
-    matches!(
-        crate::tweak::classify::tangent(body, e),
-        Ok(true)
-            | Err(Error::InvalidTweak(
-                TweakError::Unsupported {
-                    case: TweakCase::PartlySmooth,
-                    ..
-                } | TweakError::Uncertain { .. }
-            ))
-    )
+    held_class(body, e).is_some()
+}
+
+/// [`held_tangent`], and whether the faces are tangent all along the
+/// edge: `Some(true)` all along, `Some(false)` in places or at a bend
+/// `classify::tangent` can't settle, `None` for an edge that isn't held
+/// (design 1213, plan 26.A).
+pub(crate) fn held_class(body: &Body, e: EdgeId) -> Option<bool> {
+    match crate::tweak::classify::tangent(body, e) {
+        Ok(true) => Some(true),
+        Err(Error::InvalidTweak(
+            TweakError::Unsupported {
+                case: TweakCase::PartlySmooth,
+                ..
+            }
+            | TweakError::Uncertain { .. },
+        )) => Some(false),
+        _ => None,
+    }
 }
 
 /// The held seams of a re-trim of `body` over `region`, in edge order:
 /// every edge with two fins, both with pcurves, on two faces that both
 /// stay (outside the region, or `still`: in it and left as they are),
 /// at least one a region face (a working face), tangent along it all
-/// along or in places, or an uncertain bend ([`held_tangent`]). Each is
+/// along or in places, or an uncertain bend ([`held_class`]). Each is
 /// `Frontier` where one face is outside, `Fixed` where every face round
 /// both its ends stays, else `Running`.
 pub(crate) fn held(body: &Body, region: &Region, still: &dyn Fn(FaceId) -> bool) -> Vec<Held> {
@@ -69,9 +83,9 @@ pub(crate) fn held(body: &Body, region: &Region, still: &dyn Fn(FaceId) -> bool)
         if !wa && !wb {
             continue;
         }
-        if !held_tangent(body, e) {
+        let Some(smooth) = held_class(body, e) else {
             continue;
-        }
+        };
         let kind = if !(wa && wb) {
             SeamKind::Frontier
         } else if ends_stay(body, e, &stays) {
@@ -83,6 +97,7 @@ pub(crate) fn held(body: &Body, region: &Region, still: &dyn Fn(FaceId) -> bool)
             edge: e,
             faces: [a, b],
             kind,
+            smooth,
         });
     }
     out
@@ -782,6 +797,7 @@ mod tests {
             edge: e,
             faces: [face(fins[0]), face(fins[1])],
             kind: SeamKind::Fixed,
+            smooth: false,
         };
         (s, h)
     }
@@ -926,6 +942,16 @@ mod tests {
             .find(|&e| input.edge_fins(e).count() == 2)
             .unwrap();
         assert!(held_tangent(&input, e));
+        // Tangent only in places, so held but not smooth (plan 26.A): its
+        // pair keeps the whole trace.
+        assert!(matches!(
+            crate::tweak::classify::tangent(&input, e),
+            Err(Error::InvalidTweak(TweakError::Unsupported {
+                case: TweakCase::PartlySmooth,
+                ..
+            }))
+        ));
+        assert_eq!(held_class(&input, e), Some(false));
     }
 
     /// STC 07's plane/NURBS pair at a frontier (census III, plan 19.B):
@@ -951,6 +977,26 @@ mod tests {
             ))
         ));
         assert!(held_tangent(&input, e));
+        // Held, but not smooth (plan 26.A).
+        assert_eq!(held_class(&input, e), Some(false));
+    }
+
+    /// Plan 26.A: an edge tangent all along is smooth; a sharp edge isn't
+    /// held; and the class agrees with `held_tangent` and
+    /// `classify::tangent` on every edge of the bent rod.
+    #[test]
+    fn a_held_edges_class_says_whether_it_is_smooth() {
+        let (b, _) = crate::testing::bent_rod();
+        let classes: Vec<Option<bool>> = b.edges().map(|e| held_class(&b, e)).collect();
+        assert!(classes.contains(&Some(true)), "the rod's tangent circles");
+        assert!(classes.contains(&None), "its sharp rims");
+        for e in b.edges() {
+            assert_eq!(held_tangent(&b, e), held_class(&b, e).is_some());
+            assert_eq!(
+                held_class(&b, e) == Some(true),
+                matches!(crate::tweak::classify::tangent(&b, e), Ok(true))
+            );
+        }
     }
 
     /// A straddling quarter's seam side, stored a period up at 2π, is the
@@ -974,6 +1020,7 @@ mod tests {
             edge: b.fins[side].edge,
             faces: [f, f],
             kind: SeamKind::Frontier,
+            smooth: false,
         };
         let s = b.surfaces[b.faces[f].surface].clone();
         let [a, z] = super::super::working::own_hull(&b, f, 0, TAU).unwrap();

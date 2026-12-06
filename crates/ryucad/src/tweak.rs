@@ -66,7 +66,8 @@ pub const DEFAULT_EDIT_BUDGET: u64 = 1 << 26;
 /// cox-worker-2, 2026-12-05), `delete_blend --below 2mm` on the pinned NIST
 /// FTC 08 AP242 (`nist_ftc_08_asme1_ap242-e2.stp`, 247 faces to 211),
 /// 13,479,782 units, grown again by 25.C's retry; then STC 08 AP242's
-/// 7,347,388. From #1251 to 25.D, `delete_blend --below 2mm` on the
+/// 7,347,388. Measured again in ryukei 26.A (2026-12-06, the kernel's
+/// gap at `1 << 22`): unchanged, each of its sets within its gap. From #1251 to 25.D, `delete_blend --below 2mm` on the
 /// pinned NIST CTC 02 with PMI (`AP203 with PMI/nist_ctc_02_asme1_ap203.stp`,
 /// solid #295, 487 faces to 484, as part `ctc02`: #1255), 30,297,917 units;
 /// since ryukei 25.B it spends 564,241, and ryucad's `corpus` test

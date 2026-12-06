@@ -370,6 +370,7 @@ fn ftc_07s_seam_pair_is_met_once_its_run_stops() {
         edge: e,
         faces: [ia, ib],
         kind: SeamKind::Frontier,
+        smooth: false,
     };
     let wr = working(run);
     let surface = work.surfaces[work.faces[wr].surface].clone();
@@ -962,6 +963,7 @@ fn the_held_seams_past_the_cap_are_named_by_the_result() {
             edge: e,
             faces: [fs[0], fs[1]],
             kind: SeamKind::Fixed,
+            smooth: false,
         }
     };
     let (e0, e1, e2) = (edges[0], edges[1], edges[2]);
@@ -2770,6 +2772,7 @@ fn the_held_seams_of_named_pairs_are_named() {
             edge: e,
             faces: [fs[0], fs[1]],
             kind: SeamKind::Fixed,
+            smooth: false,
         }
     };
     let held = vec![held_of(edges[0]), held_of(edges[1])];
@@ -2818,4 +2821,86 @@ fn a_retrim_under_two_keys_is_one_body_after_renaming() {
         y.sort();
         assert_eq!(x, y, "{to:?}");
     }
+}
+
+/// Plan 26.A: FTC 07's torus/cylinder pair, tangent all along its seam
+/// and withheld (the guard above), is not traced whole: the table
+/// answers `Uncertain` having spent little more than the first trace's
+/// cap. Marked not smooth, or with a second seam that isn't, the same
+/// pair is traced on, as before.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn ftc_07s_smooth_seam_withheld_is_not_traced_whole() {
+    use crate::boolean::table::{Scope, build_capped};
+    use crate::codec::decode_body;
+    let input = decode_body(include_bytes!(
+        "../../../tests/data/nist_ftc_07_seam_input.body"
+    ))
+    .unwrap();
+    let work = decode_body(include_bytes!(
+        "../../../tests/data/nist_ftc_07_seam_work.body"
+    ))
+    .unwrap();
+    let e = input
+        .edges()
+        .find(|&e| input.edge_fins(e).count() == 2)
+        .expect("the seam edge");
+    assert_eq!(super::held::held_class(&input, e), Some(true));
+    let fins: Vec<_> = input.edge_fins(e).collect();
+    let face = |fin| input.loops[input.fins[fin].loop_].face;
+    let working = |f: FaceId| match work.by_name(input.faces[f].name) {
+        Some(EntityId::Face(w)) => w,
+        _ => panic!("no working face for {f:?}"),
+    };
+    let (wa, wb) = (working(face(fins[0])), working(face(fins[1])));
+    let spent = |smooth: &[bool]| {
+        let mut seam = super::body::seam_for(
+            &input,
+            e,
+            (&work, wa),
+            (&work, wb),
+            crate::intersect::SeamKind::Running,
+        )
+        .expect("with pcurves");
+        let key = if wa < wb {
+            (wa, wb)
+        } else {
+            seam.pcurves.swap(0, 1);
+            (wb, wa)
+        };
+        let pairs: std::collections::BTreeSet<(FaceId, FaceId)> = [key].into();
+        // The seam once for each flag.
+        let list = smooth
+            .iter()
+            .map(|&smooth| crate::intersect::Seam {
+                smooth,
+                ..seam.clone()
+            })
+            .collect();
+        let seams: crate::intersect::Seams = [(key, list)].into();
+        let w = crate::work::Work::unlimited();
+        let m = crate::work::Meter::new(&w);
+        let ops = [work.clone()];
+        // Under a cap of its own, so the whole trace stops soon.
+        let r = m.capped_by(1 << 20, || {
+            build_capped(
+                &ops,
+                Scope::Pairs(&pairs),
+                Some(crate::work::Scope::Meet),
+                Some(&seams),
+                &m,
+            )
+        });
+        assert!(r.is_err(), "the pair never certifies");
+        m.spent()
+    };
+    let (smooth, traced) = (spent(&[true]), spent(&[false]));
+    assert!(smooth < 1 << 18, "{smooth}");
+    assert!(traced > 1 << 20, "{traced}");
+    // One seam of two not smooth: every seam must be, so it is traced.
+    let mixed = spent(&[true, false]);
+    assert!(mixed > 1 << 20, "{mixed}");
 }
