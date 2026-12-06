@@ -195,69 +195,10 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     job.check()?;
     let mut notes: Vec<Note> = Vec::new();
     let joined = design::join(&stem, &project, &sheets, &mut notes)?;
-    // The library.
-    let ins: Vec<SheetIn> = sheets
-        .iter()
-        .map(|s| SheetIn {
-            name: &s.key,
-            doc: &s.doc,
-            parts: &s.parts,
-        })
-        .collect();
-    let mut rounding: BTreeMap<String, Rounding> = BTreeMap::new();
-    let mut r = Rounding::default();
-    let (symbols, devices) = parts::devices(&ins, &mut notes, &mut r)?;
-    if r.count > 0 {
-        rounding.insert(sheets[0].key.clone(), r);
-    }
-    let footprints = library_footprints(&folder, &project, &mut list, &mut notes)?;
-    let footprint_of = |d: &Device| -> Option<String> {
-        d.drawn.footprints.iter().find_map(|(name, _)| {
-            footprints
-                .keys()
-                .find(|k| k.rsplit_once(' ').is_some_and(|(_, n)| n == name))
-                .cloned()
-        })
-    };
-    let (components, per) = parts::components(&devices, footprint_of);
-    for d in &devices {
-        if d.drawn.dropped.sim > 0 {
-            notes.push(
-                Note::warning(
-                    Code::ImportSimModelDropped,
-                    "library",
-                    &d.symbol,
-                    "a simulation model: ryueda holds no simulation data yet",
-                )
-                .with("field", "SIM")
-                .with("reason", "no_binding"),
-            );
-        }
-        if footprint_of(d).is_none()
-            && let Some((name, _)) = d.drawn.footprints.first()
-        {
-            notes.push(
-                Note::warning(
-                    Code::ImportFootprintMissing,
-                    "library",
-                    &d.symbol,
-                    "its footprint isn't in the project: no board or library holds it",
-                )
-                .with("footprint", name),
-            );
-        }
-    }
-    // Each design component's library component, from its device.
-    let mut device_of: BTreeMap<Key, usize> = BTreeMap::new();
-    for (di, d) in devices.iter().enumerate() {
-        for &(s, p) in &d.members {
-            let key = &sheets[s].key;
-            let uid = &joined.translated[key].uids[p];
-            device_of.insert(Key::new("component", format!("{key}:{uid}")), di);
-        }
-    }
-    let mut design = joined.built.design;
+    let mut design = joined.built.design.clone();
     // The board.
+    let mut board_fps: BTreeMap<String, LibFootprint> = BTreeMap::new();
+    let mut board_fp_of: BTreeMap<Key, String> = BTreeMap::new();
     let board = match project.boards.as_slice() {
         [] => None,
         [one] => Some(one.clone()),
@@ -313,10 +254,111 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         };
         let mut r = Rounding::default();
         let mut bnotes = Vec::new();
-        let b = super::board::map(&pcb, &source, &sch, &mut design, &mut bnotes, &mut r)?;
+        let mapped = super::board::map(
+            &pcb,
+            &source,
+            &sch,
+            &mut design,
+            &BTreeMap::new(),
+            &mut bnotes,
+            &mut r,
+        )?;
         notes.extend(bnotes);
         notes.extend(file_notes(&source, r, pcb.text.assumed));
-        m.boards.insert(Key::new("board", &source), b);
+        for (k, (f, _bodies)) in mapped.footprints {
+            board_fps.insert(
+                k,
+                LibFootprint {
+                    footprint: f,
+                    models: Vec::new(),
+                },
+            );
+        }
+        board_fp_of = mapped.footprint_of;
+        m.boards.insert(Key::new("board", &source), mapped.board);
+    }
+
+    // The library.
+    let ins: Vec<SheetIn> = sheets
+        .iter()
+        .map(|s| SheetIn {
+            name: &s.key,
+            doc: &s.doc,
+            parts: &s.parts,
+        })
+        .collect();
+    let mut rounding: BTreeMap<String, Rounding> = BTreeMap::new();
+    let mut r = Rounding::default();
+    let (symbols, devices) = parts::devices(&ins, &mut notes, &mut r)?;
+    if r.count > 0 {
+        rounding.insert(sheets[0].key.clone(), r);
+    }
+    let mut footprints = library_footprints(&folder, &project, &mut list, &mut notes)?;
+    // Each device's component, for the footprint its part has on the
+    // board.
+    let mut ck_of_device: BTreeMap<usize, Vec<Key>> = BTreeMap::new();
+    for (di, d) in devices.iter().enumerate() {
+        for &(s, p) in &d.members {
+            let key = &sheets[s].key;
+            let uid = &joined.translated[key].uids[p];
+            ck_of_device
+                .entry(di)
+                .or_default()
+                .push(Key::new("component", format!("{key}:{uid}")));
+        }
+    }
+    let footprint_of = |d: &Device| -> Option<String> {
+        let di = devices.iter().position(|x| std::ptr::eq(x, d))?;
+        ck_of_device
+            .get(&di)
+            .into_iter()
+            .flatten()
+            .find_map(|ck| board_fp_of.get(ck).cloned())
+            .or_else(|| {
+                d.drawn.footprints.iter().find_map(|(name, _)| {
+                    footprints
+                        .keys()
+                        .find(|k| k.rsplit_once(' ').is_some_and(|(_, n)| n == name))
+                        .cloned()
+                })
+            })
+    };
+    let (components, per) = parts::components(&devices, footprint_of);
+    for d in &devices {
+        if d.drawn.dropped.sim > 0 {
+            notes.push(
+                Note::warning(
+                    Code::ImportSimModelDropped,
+                    "library",
+                    &d.symbol,
+                    "a simulation model: ryueda holds no simulation data yet",
+                )
+                .with("field", "SIM")
+                .with("reason", "no_binding"),
+            );
+        }
+        if footprint_of(d).is_none()
+            && let Some((name, _)) = d.drawn.footprints.first()
+        {
+            notes.push(
+                Note::warning(
+                    Code::ImportFootprintMissing,
+                    "library",
+                    &d.symbol,
+                    "its footprint isn't in the project: no board or library holds it",
+                )
+                .with("footprint", name),
+            );
+        }
+    }
+    // Each design component's library component, from its device.
+    let mut device_of: BTreeMap<Key, usize> = BTreeMap::new();
+    for (di, d) in devices.iter().enumerate() {
+        for &(s, p) in &d.members {
+            let key = &sheets[s].key;
+            let uid = &joined.translated[key].uids[p];
+            device_of.insert(Key::new("component", format!("{key}:{uid}")), di);
+        }
     }
     for b in design.blocks.values_mut() {
         for (ck, c) in b.components.iter_mut() {
@@ -338,6 +380,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     }
     m.library.symbols = symbols;
     m.library.components = components;
+    footprints.append(&mut board_fps);
     m.library.footprints = footprints;
     for s in &sheets {
         m.notes.extend(file_notes(

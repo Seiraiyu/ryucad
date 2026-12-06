@@ -605,6 +605,56 @@ pub struct Noted {
     pub holes: usize,
 }
 
+impl Noted {
+    /// What the mapping of `source`'s footprints noted, as warnings.
+    pub fn faults(&self, source: &str) -> Vec<crate::fault::Fault> {
+        use crate::fault::Fault;
+        let mut out = Vec::new();
+        if self.holes > 0 {
+            out.push(
+                Fault::warning(
+                    Code::ImportDropped,
+                    format!(
+                        "{source}: {} holes in footprint regions left out",
+                        self.holes
+                    ),
+                )
+                .with("source", source)
+                .with("item", "footprints")
+                .with("reason", "region_hole"),
+            );
+        }
+        if !self.ignored.is_empty() {
+            let list: Vec<&str> = self.ignored.iter().map(String::as_str).collect();
+            out.push(
+                Fault::warning(
+                    Code::ImportIgnored,
+                    format!("{source}: ryueda has no place for {}", list.join(", ")),
+                )
+                .with("source", source)
+                .with("item", "footprints")
+                .with("fields", &list),
+            );
+        }
+        if !self.unmapped.is_empty() {
+            let list: Vec<String> = self.unmapped.keys().map(u8::to_string).collect();
+            out.push(
+                Fault::warning(
+                    Code::ImportLayerUnmapped,
+                    format!(
+                        "{source}: Altium layers {} have no ryueda equivalent; what is on them is left out",
+                        list.join(", ")
+                    ),
+                )
+                .with("source", source)
+                .with("item", "footprints")
+                .with("layers", &list),
+            );
+        }
+        out
+    }
+}
+
 /// A refusal of one footprint: `import_unsupported` with its reason.
 fn unsupported(name: &str, reason: &str, what: String) -> Error {
     Error::new(Code::ImportUnsupported, format!("{name}: {what}"))

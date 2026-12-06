@@ -701,6 +701,471 @@ pub fn placement(c: &Props, r: &mut Rounding) -> crate::board::file::Placement {
     }
 }
 
+/// A placed component's frame: its origin (raw), turn (degrees) and side.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub at: [i64; 2],
+    pub rot: f64,
+    pub bottom: bool,
+}
+
+impl Frame {
+    pub fn of(c: &Props) -> Frame {
+        Frame {
+            at: [raw(c, "X").unwrap_or(0), raw(c, "Y").unwrap_or(0)],
+            rot: c.get("ROTATION").and_then(pcb::real).unwrap_or(0.0),
+            bottom: c
+                .get("LAYER")
+                .is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM")),
+        }
+    }
+
+    /// A board point in the footprint's frame: `diag(1, −1)·R(−rot)·(p − at)`
+    /// on the bottom (observed: 11 of 12 asymmetric footprints agree
+    /// with their unflipped twins), `R(−rot)·(p − at)` on top. Quarter
+    /// turns are exact; others through `ryu_math`.
+    pub fn local(&self, p: [f64; 2]) -> [f64; 2] {
+        let d = [p[0] - self.at[0] as f64, p[1] - self.at[1] as f64];
+        let q = (self.rot / 90.0).round_ties_even();
+        let r = if (self.rot - q * 90.0).abs() < 1e-9 {
+            let mut v = d;
+            for _ in 0..((-(q as i64)).rem_euclid(4)) {
+                v = [-v[1], v[0]];
+            }
+            v
+        } else {
+            let t = (-self.rot).to_radians();
+            let (s, c) = (ryu_math::sin(t), ryu_math::cos(t));
+            [d[0] * c - d[1] * s, d[0] * s + d[1] * c]
+        };
+        if self.bottom { [r[0], -r[1]] } else { r }
+    }
+
+    fn local_i(&self, p: [i32; 2]) -> [i32; 2] {
+        let l = self.local([f64::from(p[0]), f64::from(p[1])]);
+        [l[0].round_ties_even() as i32, l[1].round_ties_even() as i32]
+    }
+
+    /// A board angle (degrees) in the footprint's frame.
+    pub fn angle(&self, a: f64) -> f64 {
+        let l = if self.bottom {
+            self.rot - a
+        } else {
+            a - self.rot
+        };
+        l.rem_euclid(360.0)
+    }
+
+    /// A counterclockwise arc span [s, e] in the footprint's frame (a
+    /// mirror swaps its ends).
+    fn span(&self, s: f64, e: f64) -> (f64, f64) {
+        if self.bottom {
+            (self.angle(e), self.angle(s))
+        } else {
+            (self.angle(s), self.angle(e))
+        }
+    }
+
+    /// A layer in the footprint's frame: the bottom's sides swapped.
+    fn layer(&self, l: u8) -> u8 {
+        if !self.bottom {
+            return l;
+        }
+        match l {
+            1 => 32,
+            32 => 1,
+            33 => 34,
+            34 => 33,
+            35 => 36,
+            36 => 35,
+            37 => 38,
+            38 => 37,
+            other => other,
+        }
+    }
+}
+
+/// The board's mechanical layer pairs (`MECHPAIR<n>L1`, `L2` naming
+/// `MECHANICAL<k>`, u8 56 + k): a bottom part's drawing on one is its
+/// footprint's on the other (observed on LimeSDR's board).
+pub fn mech_pairs(board: &Props) -> BTreeMap<u8, u8> {
+    let mut out = BTreeMap::new();
+    let id = |v: &str| -> Option<u8> {
+        let k: u8 = v
+            .trim()
+            .to_ascii_uppercase()
+            .strip_prefix("MECHANICAL")?
+            .parse()
+            .ok()?;
+        (1..=16).contains(&k).then_some(56 + k)
+    };
+    for n in 0..64 {
+        let (Some(a), Some(b)) = (
+            board.get(&format!("MECHPAIR{n}L1")).and_then(id),
+            board.get(&format!("MECHPAIR{n}L2")).and_then(id),
+        ) else {
+            continue;
+        };
+        out.insert(a, b);
+        out.insert(b, a);
+    }
+    out
+}
+
+/// A primitive's place in one order, coordinates to 0.1 mil: a board's
+/// few raw units of noise don't reorder a footprint.
+fn order_key(p: &super::pcblib::Prim) -> String {
+    use super::pcblib::Prim;
+    let q = |v: i32| (v + 500).div_euclid(1000);
+    let pt = |p: [i32; 2]| format!("{},{}", q(p[0]), q(p[1]));
+    match p {
+        Prim::Arc {
+            layer,
+            c,
+            radius,
+            start,
+            ..
+        } => {
+            format!(
+                "1 {layer} {} {} {}",
+                pt(*c),
+                q(*radius),
+                start.round() as i64
+            )
+        }
+        Prim::Pad(pd) => format!("2 {} {} {}", pd.name, pd.layer, pt(pd.at)),
+        Prim::Via { c, .. } => format!("3 {}", pt(*c)),
+        Prim::Track { layer, a, b, .. } => format!("4 {layer} {} {}", pt(*a), pt(*b)),
+        Prim::Text {
+            layer, at, text, ..
+        } => format!("5 {layer} {text} {}", pt(*at)),
+        Prim::Fill { layer, a, b, .. } => format!("6 {layer} {} {}", pt(*a), pt(*b)),
+        Prim::Region { layer, outline, .. } => format!(
+            "7 {layer} {}",
+            outline
+                .first()
+                .map(|v| pt([v[0].round() as i32, v[1].round() as i32]))
+                .unwrap_or_default()
+        ),
+        Prim::Body { layer, params } => {
+            format!("8 {layer} {}", params.get("MODELID").unwrap_or(""))
+        }
+    }
+}
+
+/// A placed primitive taken back to its footprint's frame.
+pub fn local_prim(
+    p: &super::pcblib::Prim,
+    f: &Frame,
+    wide: &BTreeMap<u32, String>,
+    pairs: &BTreeMap<u8, u8>,
+) -> super::pcblib::Prim {
+    use super::pcblib::Prim;
+    let mut p = p.clone();
+    let swap = |l: u8| {
+        let l = f.layer(l);
+        if f.bottom {
+            pairs.get(&l).copied().unwrap_or(l)
+        } else {
+            l
+        }
+    };
+    match &mut p {
+        Prim::Arc {
+            layer,
+            c,
+            start,
+            end,
+            ..
+        } => {
+            *layer = swap(*layer);
+            *c = f.local_i(*c);
+            (*start, *end) = f.span(*start, *end);
+        }
+        Prim::Pad(pd) => {
+            pd.layer = swap(pd.layer);
+            pd.at = f.local_i(pd.at);
+            pd.rotation = f.angle(pd.rotation);
+            if f.bottom
+                && let Some(sr) = &mut pd.sr6
+            {
+                sr.offset[1] = -sr.offset[1];
+            }
+        }
+        Prim::Via { c, .. } => *c = f.local_i(*c),
+        Prim::Track { layer, a, b, .. } => {
+            *layer = swap(*layer);
+            *a = f.local_i(*a);
+            *b = f.local_i(*b);
+        }
+        Prim::Text {
+            layer,
+            at,
+            rotation,
+            mirrored,
+            text,
+            wide: w,
+            comment,
+            designator,
+            ..
+        } => {
+            *layer = swap(*layer);
+            *at = f.local_i(*at);
+            *rotation = f.angle(*rotation);
+            if f.bottom {
+                *mirrored = !*mirrored;
+            }
+            if let Some(t) = u32::try_from(*w).ok().and_then(|i| wide.get(&i)) {
+                *text = t.clone();
+            }
+            *w = -1;
+            // The board's resolved texts are the footprint's fields.
+            if *designator {
+                *text = ".Designator".into();
+            } else if *comment {
+                *text = ".Comment".into();
+            }
+        }
+        Prim::Fill {
+            layer,
+            a,
+            b,
+            rotation,
+        } => {
+            *layer = swap(*layer);
+            let c = [
+                (f64::from(a[0]) + f64::from(b[0])) / 2.0,
+                (f64::from(a[1]) + f64::from(b[1])) / 2.0,
+            ];
+            let h = [
+                (f64::from(b[0]) - f64::from(a[0])) / 2.0,
+                (f64::from(b[1]) - f64::from(a[1])) / 2.0,
+            ];
+            let lc = f.local(c);
+            *rotation = f.angle(*rotation);
+            *a = [
+                (lc[0] - h[0]).round_ties_even() as i32,
+                (lc[1] - h[1]).round_ties_even() as i32,
+            ];
+            *b = [
+                (lc[0] + h[0]).round_ties_even() as i32,
+                (lc[1] + h[1]).round_ties_even() as i32,
+            ];
+        }
+        Prim::Region { layer, outline, .. } => {
+            *layer = swap(*layer);
+            for v in outline.iter_mut() {
+                *v = f.local(*v);
+            }
+        }
+        Prim::Body { params, .. } => {
+            let pt = |k: &str| params.get(k).and_then(pcb::length).unwrap_or(0) as f64;
+            let l = f.local([pt("MODEL.2D.X"), pt("MODEL.2D.Y")]);
+            for (k, v) in [("MODEL.2D.X", l[0]), ("MODEL.2D.Y", l[1])] {
+                params
+                    .0
+                    .insert(k.into(), format!("{}", v.round_ties_even() as i64));
+            }
+            let rz = params
+                .get("MODEL.3D.ROTZ")
+                .and_then(pcb::real)
+                .unwrap_or(0.0);
+            let lz = if f.bottom { rz + f.rot } else { rz - f.rot };
+            params
+                .0
+                .insert("MODEL.3D.ROTZ".into(), format!("{}", lz.rem_euclid(360.0)));
+        }
+    }
+    p
+}
+
+/// A board's footprints in library form with their bodies, by key; each
+/// component's footprint key and its own field places, by index.
+pub type Footprints = (
+    BTreeMap<String, (crate::footprint::Footprint, Vec<super::pcblib::BodyRef>)>,
+    BTreeMap<usize, (String, crate::board::file::PartFields)>,
+);
+
+/// Two footprints alike to within 100 nm (and 100 millidegrees): a part
+/// turned other than by quarter turns comes back from the board up to
+/// about 50 nm off its twins (odrive's board, observed), while two
+/// revisions of a footprint differ by 0.5 µm and more.
+fn close(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
+            (Some(x), Some(y)) => (x - y).abs() <= 100,
+            _ => x == y,
+        },
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| close(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| close(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// A footprint field's place, for a placement.
+fn field_place(
+    f: &Option<crate::footprint::Field>,
+    hidden: bool,
+) -> Option<crate::board::file::FieldPlace> {
+    f.as_ref().map(|f| crate::board::file::FieldPlace {
+        at: Some(f.at),
+        rotation_mdeg: Some(f.rotation_mdeg),
+        hidden: Some(f.hidden || hidden),
+        size_nm: Some(f.size_nm),
+    })
+}
+
+/// The board's footprints in library form, by `<board> <pattern>` (a
+/// pattern placed in different forms `<board> <pattern>~2`, …, noted),
+/// each component's footprint key by its index, and each footprint's
+/// bodies.
+pub fn footprints(
+    doc: &PcbDoc,
+    board: &str,
+    mech: &super::pcblib::Mechanical,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) -> Result<Footprints, Error> {
+    let pairs = mech_pairs(&doc.board);
+    let mut by_comp: BTreeMap<usize, Vec<super::pcblib::Prim>> = BTreeMap::new();
+    let mut off_copper: BTreeMap<String, usize> = BTreeMap::new();
+    for (storage, _, pre, p) in &doc.prims {
+        let Some(ci) = pre.component else { continue };
+        if *storage == "Regions6" && pre.polygon.is_some() {
+            continue;
+        }
+        let ci = usize::from(ci);
+        // A pad on a mechanical layer is a drawing's, not copper: left
+        // out, counted.
+        if let super::pcblib::Prim::Pad(pd) = p
+            && !matches!(pd.layer, 1 | 32 | 74)
+        {
+            let pattern = doc.components[ci].get("PATTERN").unwrap_or("").to_owned();
+            *off_copper.entry(pattern).or_default() += 1;
+            continue;
+        }
+        let f = Frame::of(&doc.components[ci]);
+        by_comp
+            .entry(ci)
+            .or_default()
+            .push(local_prim(p, &f, &doc.wide, &pairs));
+    }
+    let mut out: BTreeMap<String, (crate::footprint::Footprint, Vec<super::pcblib::BodyRef>)> =
+        BTreeMap::new();
+    let mut keys = BTreeMap::new();
+    let mut noted = super::pcblib::Noted::default();
+    for (ci, c) in doc.components.iter().enumerate() {
+        let pattern = c.get("PATTERN").unwrap_or("").trim().to_owned();
+        let mut params = Props::default();
+        if let Some(h) = c.get("HEIGHT") {
+            params.0.insert("HEIGHT".into(), h.to_owned());
+        }
+        if let Some(d) = c
+            .get("FOOTPRINTDESCRIPTION")
+            .or_else(|| c.get("DESCRIPTION"))
+        {
+            params.0.insert("DESCRIPTION".into(), d.to_owned());
+        }
+        // Each placement stores its primitives in its own order and a
+        // line's ends either way: one order, ends sorted, so one
+        // footprint is one.
+        let mut prims = by_comp.remove(&ci).unwrap_or_default();
+        for p in &mut prims {
+            let q = |v: [i32; 2]| [(v[0] + 500).div_euclid(1000), (v[1] + 500).div_euclid(1000)];
+            if let super::pcblib::Prim::Track { a, b, .. } = p
+                && q(*b) < q(*a)
+            {
+                std::mem::swap(a, b);
+            }
+        }
+        prims.sort_by_cached_key(order_key);
+        let raw = super::pcblib::Raw {
+            name: pattern.clone(),
+            params,
+            wide: Vec::new(),
+            prims,
+        };
+        let (mut fp, bodies) = super::pcblib::to_footprint(&raw, mech, r, &mut noted)
+            .map_err(|e| e.with("source", board).with("item", &pattern))?;
+        // The designator's and comment's places are the placement's: one
+        // footprint however a designer moved them.
+        let fields = crate::board::file::PartFields {
+            reference: field_place(&fp.fields.reference, !c.yes("NAMEON")),
+            value: field_place(&fp.fields.value, !c.yes("COMMENTON")),
+        };
+        let own = std::mem::take(&mut fp.fields);
+        let base = format!("{board} {pattern}");
+        let mut k = base.clone();
+        let mut n = 1;
+        loop {
+            match out.get(&k) {
+                None => {
+                    if n > 1 {
+                        notes.push(
+                            Note::warning(
+                                Code::ImportSymbolDiffers,
+                                board,
+                                &pattern,
+                                &format!("placed in another form than its first: imported as {k}"),
+                            )
+                            .with("kind", "footprint"),
+                        );
+                    }
+                    let mut fp = fp;
+                    fp.fields = own.clone();
+                    out.insert(k.clone(), (fp, bodies));
+                    break;
+                }
+                Some((held, _))
+                    if close(
+                        &serde_json::to_value(crate::footprint::Footprint {
+                            fields: Default::default(),
+                            ..held.clone()
+                        })
+                        .unwrap_or_default(),
+                        &serde_json::to_value(&fp).unwrap_or_default(),
+                    ) =>
+                {
+                    break;
+                }
+                Some(_) => {
+                    n += 1;
+                    k = format!("{base}~{n}");
+                }
+            }
+        }
+        keys.insert(ci, (k, fields));
+    }
+    notes.extend(noted.faults(board).into_iter().map(Note));
+    for (pattern, n) in off_copper {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                board,
+                &pattern,
+                "pads on a mechanical layer: a drawing's, not copper",
+            )
+            .with("reason", "pad_layer")
+            .with("count", n),
+        );
+    }
+    Ok((out, keys))
+}
+
+/// A board mapped: the model's board, its footprints in library form
+/// (with their bodies), and each placed component's footprint by its
+/// component key.
+pub struct Mapped {
+    pub board: crate::import::model::Board,
+    pub footprints: BTreeMap<String, (crate::footprint::Footprint, Vec<super::pcblib::BodyRef>)>,
+    pub footprint_of: BTreeMap<Key, String>,
+}
+
 /// The board mapped onto the model, its components joined to the design
 /// (a part of the board's own for each the schematic lacks).
 pub fn map(
@@ -708,23 +1173,27 @@ pub fn map(
     source: &str,
     sch: &Sch,
     design: &mut crate::import::model::Design,
+    mech: &super::pcblib::Mechanical,
     notes: &mut Vec<Note>,
     r: &mut Rounding,
-) -> Result<crate::import::model::Board, Error> {
+) -> Result<Mapped, Error> {
     let layers = layers(&doc.board, source, notes, r)?;
     let (outline, cutouts) = outline(doc, source, r)?;
     let (occ, _unlinked) = placements(doc, sch, design, source, notes)?;
+    let name = source
+        .rsplit('/')
+        .next()
+        .unwrap_or(source)
+        .rsplit_once('.')
+        .map_or(source, |(s, _)| s)
+        .to_owned();
+    let (footprints, keys) = footprints(doc, &name, mech, notes, r)?;
     let copper = layers
         .stackup
         .as_ref()
         .map_or(layers.copper.len(), Stackup::copper);
     let mut b = crate::import::model::Board {
-        name: source
-            .rsplit('/')
-            .next()
-            .unwrap_or(source)
-            .trim_end_matches(".PcbDoc")
-            .to_owned(),
+        name,
         outline,
         cutouts,
         stackup: layers.stackup.clone(),
@@ -739,11 +1208,22 @@ pub fn map(
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
     };
+    let mut footprint_of = BTreeMap::new();
     for (ci, path) in &occ {
-        b.placements
-            .insert(path.clone(), placement(&doc.components[*ci], r));
+        let mut pl = placement(&doc.components[*ci], r);
+        if let Some((k, fields)) = keys.get(ci) {
+            pl.fields = fields.clone();
+            footprint_of
+                .entry(path.last().expect("a component").clone())
+                .or_insert_with(|| k.clone());
+        }
+        b.placements.insert(path.clone(), pl);
     }
-    Ok(b)
+    Ok(Mapped {
+        board: b,
+        footprints,
+        footprint_of,
+    })
 }
 
 #[cfg(test)]
@@ -883,6 +1363,107 @@ mod tests {
         assert!(
             (mid[0] - m).abs() <= 1 && (mid[1] - m).abs() <= 1,
             "{mid:?}"
+        );
+    }
+
+    /// A placement's forward map: `at + R(rot)·M·local`.
+    fn place(f: &Frame, l: [f64; 2]) -> [i32; 2] {
+        let m = if f.bottom { [l[0], -l[1]] } else { l };
+        let t = f.rot.to_radians();
+        let (s, c) = (ryu_math::sin(t), ryu_math::cos(t));
+        [
+            (f.at[0] as f64 + m[0] * c - m[1] * s).round() as i32,
+            (f.at[1] as f64 + m[0] * s + m[1] * c).round() as i32,
+        ]
+    }
+
+    #[test]
+    fn placed_primitives_come_back_to_one_footprint() {
+        use crate::altium::pcblib::Prim;
+        // An L of two overlay tracks, asymmetric.
+        let local = [
+            ([0.0, 0.0], [100_000.0, 0.0]),
+            ([0.0, 0.0], [0.0, 50_000.0]),
+        ];
+        let frames = [
+            Frame {
+                at: [1_000_000, 2_000_000],
+                rot: 0.0,
+                bottom: false,
+            },
+            Frame {
+                at: [3_000_000, 2_000_000],
+                rot: 90.0,
+                bottom: false,
+            },
+            Frame {
+                at: [5_000_000, 2_000_000],
+                rot: 30.0,
+                bottom: true,
+            },
+        ];
+        let mut got = Vec::new();
+        for f in &frames {
+            let layer = if f.bottom { 34 } else { 33 };
+            let mut out = Vec::new();
+            for (a, b) in local {
+                let p = Prim::Track {
+                    layer,
+                    a: place(f, a),
+                    b: place(f, b),
+                    width: 1_000,
+                };
+                out.push(local_prim(&p, f, &BTreeMap::new(), &BTreeMap::new()));
+            }
+            got.push(out);
+        }
+        for g in &got[1..] {
+            for (a, b) in g.iter().zip(&got[0]) {
+                let (
+                    Prim::Track {
+                        a: a1,
+                        b: b1,
+                        layer: l1,
+                        ..
+                    },
+                    Prim::Track {
+                        a: a2,
+                        b: b2,
+                        layer: l2,
+                        ..
+                    },
+                ) = (a, b)
+                else {
+                    panic!()
+                };
+                assert_eq!(l1, l2, "the bottom's overlay is the footprint's top");
+                for (p, q) in [(a1, a2), (b1, b2)] {
+                    assert!(
+                        (p[0] - q[0]).abs() <= 1 && (p[1] - q[1]).abs() <= 1,
+                        "{p:?} {q:?}"
+                    );
+                }
+            }
+        }
+        // Angles: a pad at 120° on a part turned 30° is at 90° top, at
+        // −90° (270°) bottom.
+        assert_eq!(
+            Frame {
+                at: [0, 0],
+                rot: 30.0,
+                bottom: false
+            }
+            .angle(120.0),
+            90.0
+        );
+        assert_eq!(
+            Frame {
+                at: [0, 0],
+                rot: 30.0,
+                bottom: true
+            }
+            .angle(120.0),
+            270.0
         );
     }
 
