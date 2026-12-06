@@ -570,9 +570,10 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
   - It is a netless layout item (`Key::Graphic`, reference `<board>:<refdes>#graphic/<id>`): DRC holds its island clear of every other net, the edge and holes, and it joins whatever copper it touches. Pours keep clear of it as of another net's copper.
   - `copper.inner` and `copper.all` graphics stay drawn only.
   - Net ties aren't modelled: a graphic bridging two nets' pads is a `net_short`. Declaring a tie needs its own design (a footprint field, import, DRC and pour rules).
+  - Two pieces of one part's graphics (a logo's letters) aren't held apart: that is the footprint's drawing, not a board's gap (found on lpddr4-test-board's OSHW logo). Two parts' graphics are.
   - Keepouts don't judge graphics yet.
 - **Copper reaching no pad (#1388).** `drc::padless` judges an island that no netlist point landed on, that holds no pad, and that claims one net whose pads lie elsewhere.
   - With a pour piece it is that net's `net_open` (an untied pour); its `islands` gain `{pads: [], copper, at}`.
   - Otherwise it is `copper_dangling` (an error, waivable, question 1698) with `net`, `at` (a via's centre, else a track's first point), `layers` and the `connections` from it.
-  - Not judged: islands with an uncertain contact, a piece of a pour tied elsewhere (an island its fill kept with `islands: keep`: isolated copper, as KiCad calls it, not an open; the KiCad demo's in1 GND corner is one), nets with no point on copper, `incomplete` boards. KiCad's `unconnected_items` is the reference.
+  - Not judged: islands with an uncertain contact, a piece of a pour tied elsewhere (pour copper alone, an island its fill kept with `islands: keep`: isolated copper, as KiCad calls it, not an open; the KiCad demo's in1 GND corner is one; with a via or track in it, it is an open), nets with no point on copper, `incomplete` boards. KiCad's `unconnected_items` is the reference.
   - `copper_dangling` is in `NOT_LEGALITY`, as `net_open` is, and in `NETLIST_CODES`.

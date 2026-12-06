@@ -447,8 +447,8 @@ fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// and this one's); tracks and vias alone are `copper_dangling`. Each
 /// names its items, where it lies (`at`), its layers and the connections
 /// that would join it. Not judged: an island the bounds leave in doubt
-/// (its `copper_contact_uncertain` says so), a piece of a pour tied
-/// elsewhere (an island its fill kept: isolated, not open), a net with no
+/// (its `copper_contact_uncertain` says so), pour copper alone of a pour
+/// tied elsewhere (an island its fill kept: isolated, not open), a net with no
 /// point on copper, and a board missing a placement's pads, whose tracks
 /// would all read as dangling.
 fn padless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
@@ -478,8 +478,8 @@ fn padless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
         .collect();
     let islands = c.copper.islands();
     // Pours with a piece on copper a point landed on: tied. Another piece
-    // of such a pour on its own is an island its fill kept (`islands:
-    // keep`), isolated copper as KiCad calls it, not an open.
+    // of such a pour holding nothing else is an island its fill kept
+    // (`islands: keep`), isolated copper as KiCad calls it, not an open.
     let tied: BTreeSet<&str> = islands
         .iter()
         .filter(|i| pointed.contains(&i.id))
@@ -504,11 +504,12 @@ fn padless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
             continue;
         }
         let poured = island.items.iter().any(|k| matches!(k, Key::Pour { .. }));
-        if poured
-            && island
-                .items
-                .iter()
-                .any(|k| matches!(k, Key::Pour { id, .. } if tied.contains(id.as_str())))
+        // Pour copper alone, of a pour tied elsewhere: an island its fill
+        // kept, isolated. With a via or track in it, it is an open.
+        if island
+            .items
+            .iter()
+            .all(|k| matches!(k, Key::Pour { id, .. } if tied.contains(id.as_str())))
         {
             continue;
         }
@@ -666,6 +667,13 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
         for g in gaps {
             scope.judging();
             if one_net(&g.islands.0, &g.islands.1) {
+                continue;
+            }
+            // Two pieces of one part's copper graphics (a logo's letters):
+            // the footprint's own drawing, not a board's gap (#1381).
+            if let (Key::Graphic { occ: a, .. }, Key::Graphic { occ: b, .. }) = (&g.a.0, &g.b.0)
+                && a == b
+            {
                 continue;
             }
             // The pair's own clearance: the engine was asked the widest.
@@ -2918,6 +2926,12 @@ mod tests {
         ));
         s.pours[0].places.push((0, 0, 1));
         assert!(copper(&connect::connect("b", &s), false).is_empty());
+        // A via in that piece, reaching nothing else: an open again (KiCad's
+        // unconnected zone on lpddr4-test-board's In4).
+        s.via("v2", "gnd", (18 * MM, 8 * MM), 300 * UM, 600 * UM);
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetOpen], "{f:?}");
+        assert_eq!(f[0].refs, ["b:pour/p1", "b:via/v2"]);
     }
 
     const P: &Preset = &preset::JLC_2L;
@@ -3028,6 +3042,27 @@ mod tests {
         let f = edges(&connect::connect("b", &s), &s, &Rules::plain(P), Scope::All);
         assert_eq!(codes(&f), [Code::DrcEdgeClearance], "{f:?}");
         assert_eq!(f[0].refs, ["b:u1#graphic/g1"]);
+    }
+
+    /// A logo's letters, one part's graphics a hair apart, are its own
+    /// drawing; two parts' graphics as close are a clearance finding
+    /// (#1381, lpddr4-test-board's OSHW logo).
+    #[test]
+    fn one_parts_copper_graphics_are_not_held_apart() {
+        let pair = |other: &str| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.copper_graphic("u1", "g1", 0, (5 * MM, 5 * MM), (200 * UM, 200 * UM))
+                .copper_graphic(
+                    other,
+                    "g2",
+                    0,
+                    (5 * MM + 250 * UM, 5 * MM),
+                    (200 * UM, 200 * UM),
+                );
+            clearance(&connect::connect("b", &s), &Rules::plain(P), Scope::All)
+        };
+        assert!(pair("u1").is_empty());
+        assert_eq!(codes(&pair("u2")), [Code::DrcClearance]);
     }
 
     #[test]
