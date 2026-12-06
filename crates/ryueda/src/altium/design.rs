@@ -299,12 +299,104 @@ pub fn join(
             stack(&mut built, key, uid, number, extra);
         }
     }
+    let order: Vec<String> = sheets.iter().map(|s| s.key.clone()).collect();
+    names(&mut built, project, &order, &files.root, &translated, notes);
     Ok(Joined {
         files,
         built,
         join,
         translated,
     })
+}
+
+/// Net names as Altium gives them (observed on the pinned projects'
+/// boards): upper-cased; a net no label names is `Net<designator>_<pin>`
+/// of its first pin (designators by prefix and number, then pins);
+/// with `AppendSheetNumberToLocalNets`, a net a local label names takes
+/// `_<n>`, its sheet's place in the project's documents; rails upper-cased
+/// alike. Then 11.A's rules for names ryueda takes.
+fn names(
+    built: &mut Built,
+    project: &Project,
+    order: &[String],
+    root: &str,
+    translated: &BTreeMap<String, Translated>,
+    notes: &mut Vec<Note>,
+) {
+    let upper = |n: &str| n.to_uppercase();
+    // Rails.
+    let rails: BTreeMap<String, String> = built
+        .design
+        .rails
+        .iter()
+        .map(|r| (r.clone(), upper(r)))
+        .collect();
+    built.design.rails = rails.values().cloned().collect();
+    for (bk, b) in &mut built.design.blocks {
+        let file = if bk.key == "/" {
+            root.to_owned()
+        } else {
+            bk.key.clone()
+        };
+        let locals: BTreeSet<&str> = translated
+            .get(&file)
+            .map(|t| {
+                t.sheet
+                    .labels
+                    .iter()
+                    .filter(|l| l.kind == LabelKind::Local)
+                    .map(|l| l.text.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sheet_no = order.iter().position(|k| *k == file).map(|i| i + 1);
+        // Each net's first pin.
+        let mut first: BTreeMap<Key, (String, String)> = BTreeMap::new();
+        for c in b.components.values() {
+            for (pin, t) in &c.pins {
+                if let To::Net(k) = t {
+                    let cand = (c.refdes.clone(), pin.clone());
+                    let e = first.entry(k.clone()).or_insert_with(|| cand.clone());
+                    if crate::kicad::names::by_designator(&cand, e) == std::cmp::Ordering::Less {
+                        *e = cand;
+                    }
+                }
+            }
+        }
+        for (k, n) in &mut b.nets {
+            let auto = first
+                .get(k)
+                .is_some_and(|(r, p)| n.name == format!("N_{r}_{p}"));
+            if auto {
+                let (r, p) = &first[k];
+                n.name = upper(&format!("Net{r}_{p}"));
+                continue;
+            }
+            let local = locals.contains(n.name.as_str());
+            n.name = upper(&n.name);
+            if local
+                && project.sheet_numbers
+                && let Some(no) = sheet_no
+            {
+                n.name = format!("{}_{no}", n.name);
+            }
+        }
+        for c in b.components.values_mut() {
+            for t in c.pins.values_mut() {
+                if let To::Rail(r) = t {
+                    *r = upper(r);
+                }
+            }
+        }
+        for i in b.instances.values_mut() {
+            for t in i.ports.values_mut() {
+                if let To::Rail(r) = t {
+                    *r = upper(r);
+                }
+            }
+        }
+        crate::kicad::names::unique(&file, b, notes);
+    }
 }
 
 /// A designator in a channel, by the project's
@@ -762,6 +854,43 @@ pub(crate) mod tests {
         };
         let name = |k: &Key| k.key.rsplit(':').next().unwrap().to_owned();
         assert_eq!(carried(&j, "SA", &name(ka)), carried(&j, "SB", &name(kb)));
+    }
+
+    #[test]
+    fn nets_are_named_as_altium_names_them() {
+        // R10.2 and R9.1 joined by a wire with no label; R1.1 on a label
+        // `clk`; R3.2 on a power port `Vcc`.
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R1", 0, "clk"));
+        let mut more = vec![
+            "|RECORD=1|LibReference=R|UniqueID=X10|PartCount=2|CurrentPartId=1".to_owned(),
+            "|RECORD=2|OwnerIndex=7|Location.X=310|Location.Y=0|PinLength=10|PinConglomerate=2|Designator=2".into(),
+            "|RECORD=34|OwnerIndex=7|Text=R10".into(),
+            "|RECORD=1|LibReference=R|UniqueID=X9|PartCount=2|CurrentPartId=1".into(),
+            "|RECORD=2|OwnerIndex=10|Location.X=390|Location.Y=0|PinLength=10|PinConglomerate=0|Designator=1".into(),
+            "|RECORD=34|OwnerIndex=10|Text=R9".into(),
+            "|RECORD=27|LocationCount=2|X1=300|Y1=0|X2=400|Y2=0".into(),
+            "|RECORD=17|Location.X=20|Location.Y=0|Text=Vcc".into(),
+        ];
+        a.append(&mut more);
+        let sheets = vec![
+            sheet_file("x.SchDoc", &r(&a)),
+            sheet_file("a.SchDoc", &r(&a)),
+        ];
+        let j = join("p", &project(3), &sheets[1..], &mut Vec::new()).unwrap();
+        let b = &j.built.design.blocks[&Key::new("block", "/")];
+        let names: BTreeSet<&str> = b.nets.values().map(|n| n.name.as_str()).collect();
+        assert!(names.contains("CLK"), "{names:?}");
+        assert!(names.contains("NETR9_1"), "{names:?}");
+        assert!(j.built.design.rails.contains("VCC"));
+        assert_eq!(net_of(&j, "/", "R1", "2"), To::Rail("VCC".into()));
+        let mut p = project(2);
+        p.sheet_numbers = true;
+        // Two top sheets, labels local: the second sheet's net is `_2`.
+        let j = join("p", &p, &sheets, &mut Vec::new()).unwrap();
+        let b = &j.built.design.blocks[&Key::new("block", "a.SchDoc")];
+        let names: BTreeSet<&str> = b.nets.values().map(|n| n.name.as_str()).collect();
+        assert!(names.contains("CLK_2"), "{names:?}");
     }
 
     #[test]
