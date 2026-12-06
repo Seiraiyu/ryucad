@@ -299,6 +299,30 @@ pub fn join(
             stack(&mut built, key, uid, number, extra);
         }
     }
+    for s in sheets {
+        let unannotated: Vec<&str> = s
+            .parts
+            .iter()
+            .filter(|p| p.designator.contains('?') || p.designator.trim().is_empty())
+            .map(|p| p.designator.as_str())
+            .collect();
+        if !unannotated.is_empty() {
+            notes.push(
+                Note::warning(
+                    Code::ImportIgnored,
+                    &s.key,
+                    "designators",
+                    &format!(
+                        "{} parts aren't annotated (`{}`): ryueda annotates them",
+                        unannotated.len(),
+                        unannotated[0]
+                    ),
+                )
+                .with("field", "designator.unannotated")
+                .with("count", unannotated.len()),
+            );
+        }
+    }
     let order: Vec<String> = sheets.iter().map(|s| s.key.clone()).collect();
     names(&mut built, project, &order, &files.root, &translated, notes);
     Ok(Joined {
@@ -891,6 +915,26 @@ pub(crate) mod tests {
         let b = &j.built.design.blocks[&Key::new("block", "a.SchDoc")];
         let names: BTreeSet<&str> = b.nets.values().map(|n| n.name.as_str()).collect();
         assert!(names.contains("CLK_2"), "{names:?}");
+    }
+
+    #[test]
+    fn an_unannotated_part_is_noted() {
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R?", 0, "A"));
+        let mut notes = Vec::new();
+        join(
+            "p",
+            &project(3),
+            &[sheet_file("a.SchDoc", &r(&a))],
+            &mut notes,
+        )
+        .unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["field"] == "designator.unannotated"),
+            "{notes:?}"
+        );
     }
 
     #[test]
