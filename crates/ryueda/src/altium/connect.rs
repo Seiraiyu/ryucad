@@ -874,8 +874,13 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                     shape: None,
                     uuid: format!("harness:{e}"),
                 });
-                if !members.contains(&m) {
-                    members.push(m);
+                // A bus entry's members, so the group is KiCad's.
+                let expanded = crate::kicad::hier::bus_members(&m, &BTreeMap::new())
+                    .unwrap_or_else(|| vec![m.clone()]);
+                for m in expanded {
+                    if !members.contains(&m) {
+                        members.push(m);
+                    }
                 }
             }
         }

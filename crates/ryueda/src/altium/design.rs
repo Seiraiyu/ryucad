@@ -292,6 +292,12 @@ pub fn join(
     };
     channels(&mut files, project);
     let mut built = hier::build(&files)?;
+    // The directive markers are ours, not the source's.
+    built.notes.retain(|n| {
+        !n.0.error.details["item"]
+            .as_str()
+            .is_some_and(|i| i.starts_with("#DIR"))
+    });
     notes.append(&mut built.notes);
     // Pins repeated on a part are one pin: their nets one.
     for (key, t) in &translated {
