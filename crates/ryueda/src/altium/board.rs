@@ -283,8 +283,14 @@ pub fn contour_of(edges: &[Edge], r: &mut Rounding) -> Option<crate::board::file
     let nm = |p: [i64; 2], r: &mut Rounding| [units::nm(p[0], r), units::nm(p[1], r)];
     let start = nm(v[0].at, r);
     let mut ops = Vec::new();
+    let mut here = start;
     for i in 0..v.len() {
         let to = nm(v[(i + 1) % v.len()].at, r);
+        // A vertex repeated (an edge of no length) is one vertex.
+        if to == here && v[i].arc.is_none_or(|_| v.len() > 1) {
+            continue;
+        }
+        here = to;
         match v[i].arc {
             Some((c, radius, s, e)) => {
                 let span = (e - s).rem_euclid(360.0);
@@ -314,6 +320,47 @@ pub fn contour_of(edges: &[Edge], r: &mut Rounding) -> Option<crate::board::file
         return None;
     }
     Some(Contour { start, edges: ops })
+}
+
+/// Whether ryueda's boards take `c` as a closed outline: its edges of
+/// length, not crossing or touching itself (`board::outline`'s judge).
+pub fn contour_ok(c: &crate::board::file::Contour) -> bool {
+    match crate::board::outline::contour(c) {
+        Ok(k) => {
+            let r = crate::board::outline::ring(&k);
+            r.len() >= 3 && crate::board::outline::simple(&r)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether every point of `inner`'s ring lies inside `outer`'s (even-odd).
+fn ring_inside(outer: &crate::board::file::Contour, inner: &crate::board::file::Contour) -> bool {
+    let (Ok(o), Ok(i)) = (
+        crate::board::outline::contour(outer),
+        crate::board::outline::contour(inner),
+    ) else {
+        return false;
+    };
+    let (o, i) = (
+        crate::board::outline::ring(&o),
+        crate::board::outline::ring(&i),
+    );
+    let inside = |p: ryu_board::geom::Point| {
+        let mut c = false;
+        for k in 0..o.len() {
+            let (a, b) = (o[k], o[(k + 1) % o.len()]);
+            if (a.y > p.y) != (b.y > p.y) {
+                let x = i128::from(a.x)
+                    + i128::from(b.x - a.x) * i128::from(p.y - a.y) / i128::from(b.y - a.y);
+                if i128::from(p.x) < x {
+                    c = !c;
+                }
+            }
+        }
+        c
+    };
+    i.iter().all(|p| inside(*p))
 }
 
 /// Board6's outline: `KIND<i>` (0 line, 1 arc), `VX<i>`, `VY<i>`,
@@ -638,24 +685,30 @@ pub fn placements(
             unlinked.push(ci);
             continue;
         };
-        if let Some(other) = seen.insert(path.clone(), ci) {
+        if let Some(other) = seen.get(&path) {
+            // Two board parts of one schematic part (titan's R20 and R29):
+            // the second a part of the board's own, said.
             let name = |i: usize| {
                 des.get(&i)
                     .cloned()
                     .unwrap_or_else(|| format!("component {i}"))
             };
-            return Err(Error::new(
-                Code::ImportConnectionAmbiguous,
-                format!(
-                    "{source}: {} and {} both place one schematic part ({uid})",
-                    name(other),
-                    name(ci)
-                ),
-            )
-            .with("source", source)
-            .with("item", name(ci))
-            .with("reason", "placed_twice"));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    source,
+                    &name(ci),
+                    &format!(
+                        "places the schematic part {} places too: a part of the board's own",
+                        name(*other)
+                    ),
+                )
+                .with("reason", "placed_twice"),
+            );
+            unlinked.push(ci);
+            continue;
         }
+        seen.insert(path.clone(), ci);
         // The board's designator over the design's.
         if let Some(d) = des.get(&ci).filter(|d| crate::conn::refdes_ok(d)) {
             let root = design.root.clone();
@@ -1301,6 +1354,8 @@ impl Left {
                 "degenerate" if what == "tracks" => "of no length",
                 "degenerate" => "with fewer than three points",
                 "free_copper" => "of copper drawn on no net",
+                "contour" => "whose outline crosses or touches itself",
+                "cutout" => "board cutouts crossing themselves or the outline",
                 "open_keepout" => "keep-out lines that don't close",
                 "region_kind" => "regions of a kind ryueda doesn't read",
                 _ => reason,
@@ -1402,7 +1457,8 @@ fn free_copper(
                     tracks.add("no_pad");
                     continue;
                 };
-                if a == e {
+                let (pa, pb) = ([nm(a[0], r), nm(a[1], r)], [nm(e[0], r), nm(e[1], r)]);
+                if pa == pb {
                     tracks.add("degenerate");
                     continue;
                 }
@@ -1417,12 +1473,7 @@ fn free_copper(
                         e[1]
                     ),
                 );
-                let t = Track::straight(
-                    String::new(),
-                    *l,
-                    nm(*width, r),
-                    vec![[nm(a[0], r), nm(a[1], r)], [nm(e[0], r), nm(e[1], r)]],
-                );
+                let t = Track::straight(String::new(), *l, nm(*width, r), vec![pa, pb]);
                 if b.tracks.insert(key, (nr.clone(), t)).is_some() {
                     tracks.add("duplicate");
                 }
@@ -2436,6 +2487,32 @@ pub fn map(
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
     super::rules::apply(doc, design, &mut b, source, notes, r);
+    // Shapes ryueda's boards refuse (Altium draws pours that touch
+    // themselves, cutouts past the outline): left out, counted.
+    let mut left = Left::default();
+    b.pours.retain(|_, (_, p)| {
+        let ok = p.contour.as_ref().is_none_or(contour_ok);
+        if !ok {
+            left.add("contour");
+        }
+        ok
+    });
+    b.keepouts.retain(|_, k| {
+        let ok = contour_ok(&k.contour);
+        if !ok {
+            left.add("contour");
+        }
+        ok
+    });
+    let outline = b.outline.clone();
+    b.cutouts.retain(|c| {
+        let ok = contour_ok(c) && ring_inside(&outline, c);
+        if !ok {
+            left.add("cutout");
+        }
+        ok
+    });
+    left.notes(source, "shapes", notes);
     let mut footprint_of = BTreeMap::new();
     for (ci, path) in &occ {
         let mut pl = placement(&doc.components[*ci], r);
