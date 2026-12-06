@@ -1157,6 +1157,262 @@ pub fn footprints(
     Ok((out, keys))
 }
 
+/// Counts of copper left out, by reason, for one note each.
+#[derive(Default)]
+struct Left(BTreeMap<&'static str, usize>);
+
+impl Left {
+    fn add(&mut self, reason: &'static str) {
+        *self.0.entry(reason).or_default() += 1;
+    }
+
+    fn notes(self, source: &str, what: &str, notes: &mut Vec<Note>) {
+        for (reason, n) in self.0 {
+            let why = match reason {
+                "no_net" => "on no net",
+                "no_pad" => "on a net no placed pad or rail is on",
+                "duplicate" => "the same as another",
+                "layer" => "on a copper layer the board's stack lacks",
+                _ => reason,
+            };
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    source,
+                    what,
+                    &format!("{n} {what} {why}: left out"),
+                )
+                .with("reason", reason)
+                .with("count", n),
+            );
+        }
+    }
+}
+
+/// Each net's reference: a placed pad on it (its occurrence and number,
+/// the first by occurrence), else the rail of its name.
+fn net_refs(
+    doc: &PcbDoc,
+    occ: &BTreeMap<usize, Vec<Key>>,
+    rails: &std::collections::BTreeSet<String>,
+) -> BTreeMap<u16, crate::import::model::NetRef> {
+    use crate::import::model::NetRef;
+    let mut out: BTreeMap<u16, NetRef> = BTreeMap::new();
+    for (_, _, pre, p) in &doc.prims {
+        let (super::pcblib::Prim::Pad(pd), Some(n), Some(ci)) = (p, pre.net, pre.component) else {
+            continue;
+        };
+        let Some(path) = occ.get(&usize::from(ci)) else {
+            continue;
+        };
+        let cand = NetRef::Pad(path.clone(), pd.name.clone());
+        match out.get(&n) {
+            Some(held) if *held <= cand => {}
+            _ => {
+                out.insert(n, cand);
+            }
+        }
+    }
+    for (i, net) in doc.nets.iter().enumerate() {
+        let Ok(n) = u16::try_from(i) else { break };
+        let name = net.get("NAME").unwrap_or("").to_uppercase();
+        if !out.contains_key(&n) && rails.contains(&name) {
+            out.insert(n, NetRef::Rail(name));
+        }
+    }
+    out
+}
+
+/// The board's free tracks, arcs and vias, each on its net by a pad it
+/// reaches or a rail, keyed by its contents (Altium's tracks have no
+/// identity: an untouched one keeps its key through an update). Copper
+/// owned by a component is its footprint's; a pour's tracks and a
+/// plane's edges (polygon `0xFFFE`) are the pours'.
+fn free_copper(
+    doc: &PcbDoc,
+    layers: &Layers,
+    refs: &BTreeMap<u16, crate::import::model::NetRef>,
+    b: &mut crate::import::model::Board,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    use super::pcblib::Prim;
+    use crate::board::file::{Contour, Op, Track, Via};
+    let (mut tracks, mut vias) = (Left::default(), Left::default());
+    let net_name = |n: u16| {
+        doc.nets
+            .get(usize::from(n))
+            .and_then(|p| p.get("NAME"))
+            .unwrap_or("")
+    };
+    let nm = |v: i32, r: &mut Rounding| units::nm(i64::from(v), r);
+    for (_, _, pre, p) in &doc.prims {
+        if pre.component.is_some() || pre.polygon.is_some() {
+            continue;
+        }
+        match p {
+            Prim::Track {
+                layer,
+                a,
+                b: e,
+                width,
+            } => {
+                if *layer == 56 || pre.flags & 0x200 != 0 {
+                    continue;
+                }
+                let Some(l) = layers.copper.get(layer) else {
+                    continue;
+                };
+                let Some(n) = pre.net else {
+                    tracks.add("no_net");
+                    continue;
+                };
+                let Some(nr) = refs.get(&n) else {
+                    tracks.add("no_pad");
+                    continue;
+                };
+                let key = Key::new(
+                    "track",
+                    format!(
+                        "{layer}:{}:{},{}:{},{}:{width}",
+                        net_name(n),
+                        a[0],
+                        a[1],
+                        e[0],
+                        e[1]
+                    ),
+                );
+                let t = Track::straight(
+                    String::new(),
+                    *l,
+                    nm(*width, r),
+                    vec![[nm(a[0], r), nm(a[1], r)], [nm(e[0], r), nm(e[1], r)]],
+                );
+                if b.tracks.insert(key, (nr.clone(), t)).is_some() {
+                    tracks.add("duplicate");
+                }
+            }
+            Prim::Arc {
+                layer,
+                c,
+                radius,
+                start,
+                end,
+                width,
+            } => {
+                if *layer == 56 || pre.flags & 0x200 != 0 {
+                    continue;
+                }
+                let Some(l) = layers.copper.get(layer) else {
+                    continue;
+                };
+                let Some(n) = pre.net else {
+                    tracks.add("no_net");
+                    continue;
+                };
+                let Some(nr) = refs.get(&n) else {
+                    tracks.add("no_pad");
+                    continue;
+                };
+                let cc = [i64::from(c[0]), i64::from(c[1])];
+                let rad = i64::from(*radius);
+                let span = (end - start).rem_euclid(360.0);
+                let span = if span == 0.0 { 360.0 } else { span };
+                let at = |deg: f64, r: &mut Rounding| {
+                    let p = on_circle(cc, rad, deg);
+                    [units::nm(p[0], r), units::nm(p[1], r)]
+                };
+                let s0 = at(*start, r);
+                let edges = if span >= 360.0 {
+                    vec![
+                        Op::Arc {
+                            mid: at(start + 90.0, r),
+                            to: at(start + 180.0, r),
+                        },
+                        Op::Arc {
+                            mid: at(start + 270.0, r),
+                            to: s0,
+                        },
+                    ]
+                } else {
+                    vec![Op::Arc {
+                        mid: at(start + span / 2.0, r),
+                        to: at(start + span, r),
+                    }]
+                };
+                let key = Key::new(
+                    "track",
+                    format!(
+                        "{layer}:{}:arc:{},{}:{radius}:{start}:{end}:{width}",
+                        net_name(n),
+                        c[0],
+                        c[1]
+                    ),
+                );
+                let t = Track {
+                    net: String::new(),
+                    layer: *l,
+                    width_nm: nm(*width, r),
+                    points: Vec::new(),
+                    path: Some(Contour { start: s0, edges }),
+                    locked: false,
+                };
+                if b.tracks.insert(key, (nr.clone(), t)).is_some() {
+                    tracks.add("duplicate");
+                }
+            }
+            Prim::Via {
+                c,
+                diameter,
+                hole,
+                span,
+            } => {
+                let Some(n) = pre.net else {
+                    vias.add("no_net");
+                    continue;
+                };
+                let Some(nr) = refs.get(&n) else {
+                    vias.add("no_pad");
+                    continue;
+                };
+                let (from, to) = (layers.copper.get(&span[0]), layers.copper.get(&span[1]));
+                let (Some(from), Some(to)) = (from, to) else {
+                    vias.add("layer");
+                    continue;
+                };
+                let through = matches!(from, CopperLayer::Top) && matches!(to, CopperLayer::Bottom);
+                let key = Key::new(
+                    "via",
+                    format!(
+                        "{}:{},{}:{hole}:{diameter}:{}-{}",
+                        net_name(n),
+                        c[0],
+                        c[1],
+                        span[0],
+                        span[1]
+                    ),
+                );
+                let v = Via {
+                    net: String::new(),
+                    at: [nm(c[0], r), nm(c[1], r)],
+                    drill_nm: nm(*hole, r),
+                    diameter_nm: nm(*diameter, r),
+                    from: (!through).then_some(*from),
+                    to: (!through).then_some(*to),
+                    locked: false,
+                };
+                if b.vias.insert(key, (nr.clone(), v)).is_some() {
+                    vias.add("duplicate");
+                }
+            }
+            _ => {}
+        }
+    }
+    tracks.notes(source, "tracks", notes);
+    vias.notes(source, "vias", notes);
+}
+
 /// A board mapped: the model's board, its footprints in library form
 /// (with their bodies), and each placed component's footprint by its
 /// component key.
@@ -1208,6 +1464,8 @@ pub fn map(
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
     };
+    let refs = net_refs(doc, &occ, &design.rails);
+    free_copper(doc, &layers, &refs, &mut b, source, notes, r);
     let mut footprint_of = BTreeMap::new();
     for (ci, path) in &occ {
         let mut pl = placement(&doc.components[*ci], r);

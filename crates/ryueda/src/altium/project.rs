@@ -456,7 +456,7 @@ pub(crate) mod tests {
     /// `small`'s project with a board placing R1 at (1000, 500) mil,
     /// turned 90°, on the bottom, its designator text `des`.
     pub fn with_board(dir: &Path, des: &str, uid: &str) -> PathBuf {
-        use crate::altium::pcb::tests::{board6, props_data, text};
+        use crate::altium::pcb::tests::{board6, props_data, text, track, via};
         let p = small(dir);
         let mut b = ryu_cfb::testing::Builder::default();
         b.stream("Board6/Data", &props_data(&[&board6(2000, 1000)]));
@@ -468,6 +468,14 @@ pub(crate) mod tests {
             )]),
         );
         b.stream("Texts6/Data", &text(34, 0, [0, 0], des, true));
+        let mut tracks = track(1, 0, [0, 0], [1_000_000, 0], 100_000);
+        tracks.extend(track(1, 0xFFFF, [0, 0], [0, 1_000_000], 100_000));
+        tracks.extend(track(1, 0, [0, 0], [1_000_000, 0], 100_000));
+        b.stream("Tracks6/Data", &tracks);
+        b.stream(
+            "Vias6/Data",
+            &via(1, [500_000, 500_000], 240_000, 120_000, [1, 32]),
+        );
         std::fs::create_dir_all(dir.join("PCB")).unwrap();
         std::fs::write(dir.join("PCB/b.PcbDoc"), b.build()).unwrap();
         let mut t = std::fs::read_to_string(&p).unwrap();
@@ -492,6 +500,26 @@ pub(crate) mod tests {
         let d = m.design.as_ref().unwrap();
         let c = &d.blocks[&d.root].components[&occ[0]];
         assert_eq!(c.refdes, "R7", "the board's designator");
+        // Tracks on the rails' nets, by their contents; one of no net and
+        // a twin left out, each said.
+        use crate::import::model::NetRef;
+        assert_eq!(b.tracks.len(), 1);
+        let (nr, t) = b.tracks.values().next().unwrap();
+        assert_eq!(*nr, NetRef::Rail("+5V".into()));
+        assert_eq!(t.points, [[0, 0], [2_540_000, 0]]);
+        let (vr, v) = b.vias.values().next().unwrap();
+        assert_eq!(*vr, NetRef::Rail("GND".into()));
+        assert_eq!(
+            (v.drill_nm, v.diameter_nm, v.from),
+            (304_800, 609_600, None)
+        );
+        let reasons: Vec<&serde_json::Value> = m
+            .notes
+            .iter()
+            .filter(|n| n.0.error.details["item"] == "tracks")
+            .map(|n| &n.0.error.details["reason"])
+            .collect();
+        assert_eq!(reasons, ["duplicate", "no_net"]);
         let dir = tempfile::tempdir().unwrap();
         let p = with_board(dir.path(), "R1", "\\NOPE");
         let (m, _) = read(&p, &Job::default()).unwrap();
