@@ -592,12 +592,19 @@ impl<L: ryu_git::Layout> Session<L> {
                     let (Some(url), Some(side)) = (r["url"].as_str(), r["side"].as_str()) else {
                         continue;
                     };
-                    // A part (ryucad's rows), or a block's sheet (ryueda's).
-                    let name = match (r["part"].as_str(), r["block"].as_str(), r["sheet"].as_str())
-                    {
+                    // A part (ryucad's rows), a block's sheet (ryueda's), or
+                    // a board's view (ryueda's, design 1220).
+                    let name = match (
+                        r["part"].as_str(),
+                        r["block"].as_str(),
+                        r["sheet"].as_str(),
+                        r["board"].as_str(),
+                        r["view"].as_str(),
+                    ) {
                         (Some(part), ..) => part.to_owned(),
-                        (None, Some(block), Some(sheet)) => format!("{block}-{sheet}"),
-                        (None, None, Some(sheet)) => sheet.to_owned(),
+                        (None, Some(block), Some(sheet), ..) => format!("{block}-{sheet}"),
+                        (None, None, Some(sheet), ..) => sheet.to_owned(),
+                        (None, None, None, Some(board), Some(view)) => format!("{board}-{view}"),
                         _ => continue,
                     };
                     let project = match r["project"].as_str().unwrap_or("") {

@@ -3688,7 +3688,7 @@ enum ReviewCmd {
     /// Merge the base into the pull request's head with ryueda's driver
     /// (Merge in), when GitHub's line merge conflicts and ryueda's doesn't.
     Update { pr: Option<u64> },
-    /// Download the sheets before and after into a folder.
+    /// Download the sheets and boards before and after into a folder.
     Renders {
         pr: Option<u64>,
         #[arg(long, value_name = "DIR")]

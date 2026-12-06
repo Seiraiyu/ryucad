@@ -62,7 +62,11 @@ fn review_against_a_fake_service() {
                     {"project": "board", "block": "breakout", "sheet": "s1", "side": "before",
                      "url": "/api/v1/artifacts/b"},
                     {"project": "board", "block": "breakout", "sheet": "s1", "side": "after",
-                     "url": "/api/v1/artifacts/a"}]}),
+                     "url": "/api/v1/artifacts/a"},
+                    {"project": "board", "board": "main", "view": "top", "side": "after",
+                     "format": "svg", "url": "/api/v1/artifacts/m"},
+                    {"project": "board", "board": "main", "view": "copper.in1", "side": "before",
+                     "url": "/api/v1/artifacts/n"}]}),
         ),
         (
             "GET",
@@ -77,6 +81,20 @@ fn review_against_a_fake_service() {
             200,
             "image/png",
             vec![2],
+        ),
+        (
+            "GET",
+            "/api/v1/artifacts/m".to_owned(),
+            200,
+            "image/svg+xml",
+            vec![3],
+        ),
+        (
+            "GET",
+            "/api/v1/artifacts/n".to_owned(),
+            200,
+            "image/png",
+            vec![4],
         ),
         json(
             "GET",
@@ -119,6 +137,16 @@ fn review_against_a_fake_service() {
         std::fs::read(board.join("shots/board-breakout-s1-after.png")).unwrap(),
         vec![2]
     );
+    assert_eq!(
+        std::fs::read(board.join("shots/board-main-top-after.svg")).unwrap(),
+        vec![3],
+        "a board's view"
+    );
+    assert_eq!(
+        std::fs::read(board.join("shots/board-main-copper.in1-before.png")).unwrap(),
+        vec![4]
+    );
+    assert_eq!(v["result"]["files"].as_array().unwrap().len(), 4, "{v}");
     let (code, v) = review(&board, &run, &fake.url, &["update"]);
     assert_eq!(
         (code, &v["error"]["code"]),
