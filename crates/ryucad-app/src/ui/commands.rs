@@ -520,6 +520,10 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             crate::ui::shell::open(&mut o.tiles, "assumptions");
             o.layout_dirty = true;
         }
+        "measures.show" => {
+            crate::ui::shell::open(&mut o.tiles, "measures");
+            o.layout_dirty = true;
+        }
         "view.assumptions" => toggle(o, "display.assumptions", o.view.assumptions),
         // Walk the open marks, oldest first, each shown in turn.
         "assumption.next" | "assumption.previous" => {

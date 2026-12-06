@@ -504,6 +504,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("annotations.show", "Annotations", Tools).icon("chat-circle-text"),
     cmd("view.annotations", "Annotations' pins", View).toggle(),
     cmd("annotations.assumptions", "Assumptions", Tools).icon("question"),
+    // #1370: the saved measurements' tile, besides View > Panels.
+    cmd("measures.show", "Measures", Tools),
     cmd("view.assumptions", "Uncertainty marks", View).toggle(),
     cmd("assumption.next", "Next uncertainty mark", Tools),
     cmd("assumption.previous", "Previous uncertainty mark", Tools),
@@ -974,6 +976,7 @@ mod tests {
     #[test]
     fn uncertainty_marks_have_their_commands() {
         assert!(menu(Category::Tools).any(|c| c.id == "annotations.assumptions"));
+        assert!(menu(Category::Tools).any(|c| c.id == "measures.show"));
         assert!(menu(Category::View).any(|c| c.id == "view.assumptions"));
         let s = State {
             assumptions: true,
