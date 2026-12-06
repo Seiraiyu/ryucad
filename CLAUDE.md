@@ -92,8 +92,10 @@ sh scripts/smoke.sh target/release/ryucad target/release/ryucad-app   # an agent
 cargo run -p ryueda -- <command>                          # the ryueda CLI (`ryueda --help`); run in a ryueda project folder, or with -C <dir>
 cargo run -p ryueda -- import design <project.kicad_pro>   # a KiCad project imported: library, design, drawing and board, recorded in imports/<name>.json
 cargo run -p ryueda -- import altium <files.SchLib|.PcbLib|.IntLib…> [--into ALIAS] [--mechanical N=courtyard|fab|edge]   # Altium libraries into the library, with their embedded STEP models
+cargo run -p ryueda -- import design <project.PrjPcb>      # an Altium project imported: library, design, drawing and board, recorded in imports/<name>.json
 sh scripts/fetch-import-corpus.sh [--no-kicad]            # ryueda's pinned KiCad projects into target/import-corpus, checked by SHA-256, with kicad-cli's exports (devcontainer)
 cargo test -p ryueda --release --test import_corpus -- --ignored   # the pinned projects imported, checked and updated, to their manifest (UPDATE_MANIFEST=1 after a deliberate change)
+RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_altium   # the pinned Altium libraries and projects, after the fetch, against their manifests and their own boards' netlists
 RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture   # the import fixture read by kicad-cli, its nets and pads against ryueda's; devcontainer only
 UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism   # after a deliberate change to ryueda's netlists, ERC or imports
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --nocapture   # design 157's bars: 10,000 occurrences loaded, flattened and checked, and a warm daemon's write (ten times looser without RYUEDA_BARS)
