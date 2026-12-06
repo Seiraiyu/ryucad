@@ -664,7 +664,9 @@ pub(crate) mod tests {
         let (occ, pl) = b.placements.iter().next().unwrap();
         assert_eq!(occ.len(), 1);
         assert_eq!(pl.at, [25_400_000, 12_700_000]);
-        assert_eq!(pl.rotation_mdeg, 90_000);
+        // Altium's 90° on the bottom: ryueda's mirror is about the other
+        // axis, so 270° (`board::placement`).
+        assert_eq!(pl.rotation_mdeg, 270_000);
         assert_eq!(pl.side, crate::board::file::PlacementSide::Bottom);
         let d = m.design.as_ref().unwrap();
         let c = &d.blocks[&d.root].components[&occ[0]];

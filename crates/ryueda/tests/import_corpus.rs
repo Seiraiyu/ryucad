@@ -1284,9 +1284,12 @@ fn pinned_altium_projects_against_their_outputs() {
                         Some(p) => {
                             let ours = [p["at"][0].as_i64().unwrap(), p["at"][1].as_i64().unwrap()];
                             let want = [r.at[0] + origin[0], r.at[1] + origin[1]];
-                            let rot = p["rotation_mdeg"].as_i64().unwrap_or(0) as f64 / 1000.0;
-                            let turn = (rot - r.rotation).rem_euclid(360.0);
                             let bottom = p["side"].as_str() == Some("bottom");
+                            // A bottom part turns Altium's angle plus 180°
+                            // in ryueda (`altium::board::placement`).
+                            let rot = p["rotation_mdeg"].as_i64().unwrap_or(0) as f64 / 1000.0
+                                - if bottom { 180.0 } else { 0.0 };
+                            let turn = (rot - r.rotation).rem_euclid(360.0);
                             if (ours[0] - want[0]).abs() > 1_000
                                 || (ours[1] - want[1]).abs() > 1_000
                             {

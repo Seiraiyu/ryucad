@@ -764,19 +764,28 @@ pub fn placements(
     Ok((occ, unlinked))
 }
 
-/// A board component's placement.
+/// A board component's placement. Altium mirrors a bottom part's footprint
+/// about its x axis (y negated) before turning it, as KiCad does; ryueda's
+/// placement mirrors about the y axis (`ryu_board::geom::Place`), so a
+/// bottom part turns Altium's angle plus 180° (KiCad's import does the same:
+/// `kicad::embedded::library_form`).
 pub fn placement(c: &Props, r: &mut Rounding) -> crate::board::file::Placement {
     use crate::board::file::{Placement, PlacementSide};
+    let bottom = c
+        .get("LAYER")
+        .is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"));
+    let turn = units::mdeg(c.get("ROTATION").and_then(pcb::real).unwrap_or(0.0), r);
     Placement {
         at: [
             units::nm(raw(c, "X").unwrap_or(0), r),
             units::nm(raw(c, "Y").unwrap_or(0), r),
         ],
-        rotation_mdeg: units::mdeg(c.get("ROTATION").and_then(pcb::real).unwrap_or(0.0), r),
-        side: if c
-            .get("LAYER")
-            .is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"))
-        {
+        rotation_mdeg: if bottom {
+            (turn + 180_000).rem_euclid(360_000)
+        } else {
+            turn
+        },
+        side: if bottom {
             PlacementSide::Bottom
         } else {
             PlacementSide::Top
@@ -2565,6 +2574,47 @@ mod tests {
                 .map(|(k, v)| (k.to_ascii_uppercase(), (*v).to_owned()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_placed_footprint_lands_where_altium_placed_it_on_either_side() {
+        // The owner's minimal-clean: R2 on the bottom at (2200.7874,
+        // 1826.7717) mil turned 180°, its pad 1 at 2220.4724 mil, pad 2 at
+        // 2181.1024. Taken back to the footprint's frame and placed again
+        // as ryueda places (`Place`), each pad is where Altium put it, on
+        // either side and at any quarter turn.
+        for (layer, turn) in [
+            ("BOTTOM", "180"),
+            ("BOTTOM", "90"),
+            ("BOTTOM", "0"),
+            ("TOP", "180"),
+            ("TOP", "270"),
+        ] {
+            let c = props(&[
+                ("X", "2200.7874mil"),
+                ("Y", "1826.7717mil"),
+                ("ROTATION", turn),
+                ("LAYER", layer),
+            ]);
+            let frame = Frame::of(&c);
+            let mut r = Rounding::default();
+            let pl = placement(&c, &mut r);
+            let place = ryu_board::geom::Place {
+                at: ryu_board::geom::Point::new(0, 0),
+                rot: ryu_board::geom::Mdeg::new(pl.rotation_mdeg),
+                mirror: pl.side == crate::board::file::PlacementSide::Bottom,
+                scale: None,
+            };
+            for pad in [[22_204_724_i64, 18_267_717_i64], [21_811_024, 18_300_000]] {
+                let local = frame.local([pad[0] as f64, pad[1] as f64]);
+                let back = place.point(ryu_board::geom::Point::new(
+                    local[0].round() as i64,
+                    local[1].round() as i64,
+                ));
+                let want = [pad[0] - frame.at[0], pad[1] - frame.at[1]];
+                assert_eq!([back.x, back.y], want, "{layer} {turn}°");
+            }
+        }
     }
 
     #[test]
