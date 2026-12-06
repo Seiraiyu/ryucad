@@ -19,6 +19,7 @@
 //! No GPL or LGPL importer (KiCad's included) was read.
 
 pub mod connect;
+pub mod design;
 pub mod import;
 pub mod intlib;
 pub mod parts;
