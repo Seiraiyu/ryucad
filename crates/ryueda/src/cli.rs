@@ -2132,8 +2132,9 @@ enum BoardCmd {
         /// and `removed` (never with --have).
         #[arg(long)]
         since: Option<String>,
-        /// json (the default) or binary: the polygons as
-        /// `ryueda.board-planes.1` bytes, written to --out.
+        /// json (the default), binary (the polygons as
+        /// `ryueda.board-planes.1` bytes, written to --out) or none (each
+        /// owner's layers named, no polygons).
         #[arg(long)]
         planes: Option<String>,
         /// Where binary planes go.
@@ -5581,10 +5582,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             let planes = match planes.as_deref() {
                 None | Some("json") => ryueda::board::scene::Planes::Json,
                 Some("binary") => ryueda::board::scene::Planes::Binary,
+                Some("none") => ryueda::board::scene::Planes::None,
                 Some(p) => {
                     return Err(Error::new(
                         Code::Usage,
-                        format!("{p:?} isn't a form of planes: json or binary"),
+                        format!("{p:?} isn't a form of planes: json, binary or none"),
                     ));
                 }
             };

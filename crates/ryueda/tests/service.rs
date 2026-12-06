@@ -555,3 +555,45 @@ fn the_board_hooks_probe_answers_outside_a_project() {
     assert_ne!(code, 0, "{v}");
     assert_eq!(v["error"]["code"], "project_not_found", "{v}");
 }
+
+/// `board scene --planes none` is the scene without its polygons (ryupdm
+/// 9.A): what the service's picker reads.
+#[test]
+fn a_scene_without_planes_names_owners_and_boxes() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        for args in [
+            vec!["board", "scene", "main", "--planes", "none"],
+            vec!["board", "scene", "main", "--planes", "none", "--rev", "HEAD"],
+        ] {
+            let v = ok(&board, &run, daemon, &args);
+            assert_eq!(v["schema"], 1, "{args:?}");
+            let owners = v["owners"].as_array().unwrap();
+            assert!(owners.iter().any(|o| o["ref"] == "main:R1/1"), "{owners:?}");
+            for o in owners {
+                assert!(o["bbox"].as_array().is_some_and(|b| b.len() == 4), "{o}");
+                assert!(
+                    o["layers"]
+                        .as_array()
+                        .is_some_and(|l| l.iter().all(Value::is_string)),
+                    "{o}"
+                );
+            }
+        }
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--planes", "some"],
+        );
+        assert_ne!(code, 0, "{v}");
+        assert_eq!(v["error"]["code"], "usage", "{v}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
