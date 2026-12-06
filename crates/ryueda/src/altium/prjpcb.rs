@@ -209,23 +209,24 @@ pub fn resolve(folder: &Path, doc: &str) -> Result<PathBuf, Error> {
             }
             _ => {}
         }
-        let direct = at.join(part);
-        if direct.exists() {
-            at = direct;
-            continue;
-        }
-        let found: Vec<PathBuf> = std::fs::read_dir(&at)
+        // The entry's name as the folder holds it, on every OS (a
+        // case-free file system would take the project's spelling, and
+        // the paths recorded would differ by OS): an exact match, else
+        // the one case-free match.
+        let names: Vec<String> = std::fs::read_dir(&at)
             .map_err(|_| missing(doc))?
             .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(part))
-            })
-            .map(|e| e.path())
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
             .collect();
+        let found: Vec<&String> = match names.iter().find(|n| n.as_str() == part) {
+            Some(n) => vec![n],
+            None => names
+                .iter()
+                .filter(|n| n.eq_ignore_ascii_case(part))
+                .collect(),
+        };
         match found.as_slice() {
-            [one] => at = one.clone(),
+            [one] => at = at.join(one.as_str()),
             _ => return Err(missing(doc)),
         }
     }
@@ -295,11 +296,11 @@ mod tests {
         std::fs::write(dir.path().join("lib/Parts.SchLib"), "").unwrap();
         assert_eq!(
             resolve(&proj, "sch\\TOP.schdoc").unwrap(),
-            proj.join("sch/Top.SchDoc")
+            proj.join("sch").join("Top.SchDoc")
         );
         assert_eq!(
             resolve(&proj, "..\\lib\\Parts.SchLib. ").unwrap(),
-            dir.path().join("lib/Parts.SchLib")
+            dir.path().join("lib").join("Parts.SchLib")
         );
         let e = resolve(&proj, "sch\\Gone.SchDoc").unwrap_err();
         assert_eq!(e.code, Code::ImportUnreadable);
