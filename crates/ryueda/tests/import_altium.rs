@@ -82,6 +82,8 @@ fn the_altium_generator_writes_what_the_reader_reads() {
         parts: 3,
         scope: 2,
         board: true,
+        value: "1k",
+        track_mil: 10,
     };
     let (p, want) = altium_project::write(dir.path(), &spec);
     let (m, files) = ryueda::altium::project::read(&p, &ryu_session::job::Job::default()).unwrap();
@@ -122,6 +124,8 @@ pub const FIXTURE: Spec = Spec {
     parts: 3,
     scope: 2,
     board: true,
+    value: "1k",
+    track_mil: 10,
 };
 
 /// Writes `tests/data/altium/project` from the generator (run by hand

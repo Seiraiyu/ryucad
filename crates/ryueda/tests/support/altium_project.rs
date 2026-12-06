@@ -20,6 +20,10 @@ pub struct Spec {
     /// `HierarchyMode`: 0, 2 or 3.
     pub scope: u8,
     pub board: bool,
+    /// Every resistor's value (`1k` in the fixture).
+    pub value: &'static str,
+    /// The board's tracks' width, mil (10 in the fixture).
+    pub track_mil: i64,
 }
 
 /// A text record framed: its payload and a NUL.
@@ -50,7 +54,7 @@ pub fn des(j: u32, k: u32) -> String {
 }
 
 /// The child sheet: `IN` port, `parts` resistors in series, `OUT` port.
-fn chan(parts: u32) -> Vec<u8> {
+fn chan(parts: u32, value: &str) -> Vec<u8> {
     let mut r: Vec<String> = vec!["|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into()];
     let last = 200 + (i64::from(parts) - 1) * 100 + 40;
     r.push("|RECORD=18|Location.X=100|Location.Y=500|Width=50|Name=IN|IOType=2".into());
@@ -68,7 +72,7 @@ fn chan(parts: u32) -> Vec<u8> {
         r.push(format!(
             "|RECORD=34|OwnerIndex={i}|Text=R{j}|Name=Designator"
         ));
-        r.push(format!("|RECORD=41|OwnerIndex={i}|Name=Value|Text=1k"));
+        r.push(format!("|RECORD=41|OwnerIndex={i}|Name=Value|Text={value}"));
         let list = r.len();
         r.push(format!("|RECORD=44|OwnerIndex={i}"));
         r.push(format!(
@@ -337,7 +341,7 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
                     0xFFFF,
                     [mil(x + 20), mil(y)],
                     [mil(x + 180), mil(y)],
-                    mil(10),
+                    mil(spec.track_mil),
                 ));
             }
             ci += 1;
@@ -389,7 +393,7 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
 pub fn write(dir: &Path, spec: &Spec) -> (PathBuf, BTreeSet<BTreeSet<String>>) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join("top.SchDoc"), top(spec.channels)).unwrap();
-    std::fs::write(dir.join("chan.SchDoc"), chan(spec.parts)).unwrap();
+    std::fs::write(dir.join("chan.SchDoc"), chan(spec.parts, spec.value)).unwrap();
     let mut prj = format!(
         "[Design]\r\nVersion=1.0\r\nHierarchyMode={}\r\nChannelDesignatorFormatString=$Component_$RoomName\r\nChannelRoomLevelSeperator=_\r\n\r\n[Document1]\r\nDocumentPath=top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=chan.SchDoc\r\n",
         spec.scope
