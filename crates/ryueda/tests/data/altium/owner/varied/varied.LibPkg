@@ -1,0 +1,8 @@
+[Design]
+Version=1.0
+
+[Document1]
+DocumentPath=varied.SchLib
+
+[Document2]
+DocumentPath=varied.PcbLib

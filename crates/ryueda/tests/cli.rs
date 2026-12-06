@@ -16,10 +16,14 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/enclosure_board.rs"]
+mod enclosure_board;
 #[path = "support/notch_board.rs"]
 mod notch_board;
 #[path = "support/rp2040.rs"]
@@ -1012,6 +1016,8 @@ fn every_protocol_method_has_a_command() {
         ("release.list", &["release", "list"]),
         ("release.check", &["release", "check"]),
         ("release.sync", &["release", "sync"]),
+        ("release.package", &["release", "package"]),
+        ("release.package.verify", &["release", "package", "verify"]),
         ("bom.get", &["bom"]),
         ("bom.diff", &["bom", "diff"]),
         ("bom.where_used", &["where-used"]),
@@ -2302,6 +2308,28 @@ impl Pair {
             p.write(&format!("board/{path}"), &text);
         }
         for args in buck::script().into_iter().chain(buck_parts::script()) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The buck with its parts' bodies (`support/buck_bodies.rs`, ryueda
+    /// 9.D): footprints with heights and models, the models' files, and
+    /// 7.G's board replayed.
+    fn buck_bodies() -> Pair {
+        let p = Pair::buck();
+        for (path, text) in buck_bodies::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for (path, bytes) in buck_bodies::models() {
+            for top in [&p.direct, &p.daemon] {
+                let at = top.join("board").join(&path);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, &bytes).unwrap();
+            }
+        }
+        for args in buck_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             p.ok(&args);
         }
@@ -10964,6 +10992,75 @@ fn the_plate_envelope_fits_the_buck() {
             .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
             .count(),
         4
+    );
+}
+
+/// The buck with its bodies (ryueda 9.D): still DRC clean (bodies change
+/// no copper), every footprint but the test point's modelled, and the
+/// PCBA's parts each with a model but TP3.
+#[test]
+fn the_bucks_bodies_keep_it_clean_and_model_it() {
+    let p = Pair::buck_bodies();
+    let id = buck_board::BOARD;
+    let drc = p.ok(&["board", "drc", id]);
+    assert_eq!(drc["findings"], json!([]), "{drc}");
+    let m = p.ok(&["board", "mcad", id, "--out", "m"]);
+    assert_eq!(m["counts"]["parts"], 20, "{m}");
+    let dir = p.direct.join("board/m");
+    let doc = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+        .unwrap();
+    let d = ryu_mcad::read(&fs::read(doc).unwrap()).unwrap();
+    for (occ, part) in &d.parts {
+        let want = usize::from(part.designator != "TP3");
+        assert_eq!(part.models.len(), want, "{occ}: {}", part.designator);
+    }
+    assert_eq!(fs::read_dir(dir.join("models")).unwrap().count(), 8);
+}
+
+/// The enclosure round's board (ryueda 9.D, `support/enclosure_board.rs`)
+/// on the round's own envelope: DRC clean with no waiver, the envelope
+/// applied and current, and the PCBA framed as the envelope is, with a
+/// hole per circle.
+#[test]
+fn the_buck_fits_its_enclosure() {
+    let p = Pair::buck_bodies();
+    let envelope = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/enclosure.envelope.json")
+        .to_string_lossy()
+        .into_owned();
+    for args in enclosure_board::script() {
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|a| a.replace("{envelope}", &envelope))
+            .collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = enclosure_board::BOARD;
+    let drc = p.ok(&["board", "drc", id]);
+    assert_eq!(drc["findings"], json!([]), "{drc}");
+    let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
+    assert_eq!(check["applied"], true, "{check}");
+    p.ok(&["board", "mcad", id, "--out", "m"]);
+    let dir = p.direct.join("board/m");
+    let doc = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+        .unwrap();
+    let d = ryu_mcad::read(&fs::read(doc).unwrap()).unwrap();
+    let e = ryu_mcad::envelope::read(&fs::read(&envelope).unwrap()).unwrap();
+    assert_eq!(d.frame, Some(e.frame));
+    assert_eq!(
+        d.board
+            .holes
+            .iter()
+            .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
+            .count(),
+        e.circles.len()
     );
 }
 

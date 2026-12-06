@@ -1372,3 +1372,379 @@ fn a_board_edit_revises_the_board_and_its_design() {
         "{v}"
     );
 }
+
+/// The release a package is of (plan 14.E): the latest official one, or
+/// the label asked; none for a part in work.
+#[test]
+fn a_package_is_of_an_official_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let b = ryueda::id::Id::parse(buck_board::BOARD, "part").unwrap();
+    let (label, commit, bytes) = ryueda::pdm::package::official(&mut s, &b, None).unwrap();
+    assert_eq!(label, "A");
+    assert_eq!(commit.len(), 40);
+    assert!(!bytes.is_empty());
+    let e = ryueda::pdm::package::official(&mut s, &b, Some("Z")).unwrap_err();
+    assert_eq!(e.code, ryueda::error::Code::LabelNotFound);
+    let d = ryueda::id::Id::parse("supply", "part").unwrap();
+    let e = ryueda::pdm::package::official(&mut s, &d, None).unwrap_err();
+    assert_eq!(e.code, ryueda::error::Code::LabelNotFound);
+    assert_eq!(
+        ryueda::pdm::package::formats(&ryueda::session::current(&board).unwrap()).unwrap(),
+        ryueda::pdm::package::DEFAULT.to_vec()
+    );
+}
+
+/// A board's package holds its fabrication files and its renders (plan
+/// 14.E).
+#[test]
+fn a_boards_package_holds_its_fab_and_renders() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let b = ryueda::id::Id::parse(buck_board::BOARD, "part").unwrap();
+    let this = ryueda::pdm::package::this_build();
+    let built = ryueda::pdm::package::build(&mut s, &b, None, None, &this, false).unwrap();
+    let paths: Vec<&str> = built.files.iter().map(|(p, _)| p.as_str()).collect();
+    assert!(paths.contains(&"record.json"));
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with("fab/") && p.contains("-copper-top.")),
+        "{paths:?}"
+    );
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with("fab/") && p.ends_with(".drl")),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&"fab/manifest.json"), "{paths:?}");
+    assert!(paths.contains(&"render/top.png") && paths.contains(&"render/bottom.png"));
+    assert!(
+        !paths.iter().any(|p| p.starts_with("bom/")),
+        "a board has no BOM"
+    );
+    assert_eq!(built.manifest.part, b);
+    assert_eq!(built.manifest.label, "A");
+    assert_eq!(built.manifest.number, "PCB-0001");
+    assert_eq!(built.manifest.built_with.product, "ryueda");
+    assert!(built.zip().is_ok());
+}
+
+/// The buck's design numbered, its parts given maker part numbers, and
+/// released at A and committed (its board released first, plan 14.E).
+fn release_buck_design(top: &Path, board: &Path, run: &Path) {
+    ok(
+        board,
+        run,
+        false,
+        &["props", "set", "supply", "number=PCBA-0001"],
+    );
+    let list = ok(board, run, false, &["libcomp", "list"]);
+    for c in list["libcomps"].as_array().unwrap() {
+        if c["mpn"].as_str().unwrap_or_default().is_empty() {
+            let id = c["id"].as_str().unwrap();
+            let mpn = format!("TEST-{id}");
+            ok(
+                board,
+                run,
+                false,
+                &[
+                    "libcomp",
+                    "edit",
+                    id,
+                    "--manufacturer",
+                    "Yageo",
+                    "--mpn",
+                    &mpn,
+                ],
+            );
+        }
+    }
+    ok(board, run, false, &["release", "propose", "supply"]);
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-q", "-m", "supply A"]);
+}
+
+/// A design's package holds its BOM, its boards' assembly files, its
+/// schematic and its boards as children (plan 14.E).
+#[test]
+fn a_designs_package_holds_its_bom_assembly_schematic_and_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    release_buck_design(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let d = ryueda::id::Id::parse("supply", "part").unwrap();
+    let this = ryueda::pdm::package::this_build();
+    let built = ryueda::pdm::package::build(&mut s, &d, None, None, &this, false).unwrap();
+    let paths: Vec<&str> = built.files.iter().map(|(p, _)| p.as_str()).collect();
+    for want in ["bom/flat.csv", "bom/bom.json", "schematic/supply.pdf"] {
+        assert!(paths.contains(&want), "{want}: {paths:?}");
+    }
+    let b = buck_board::BOARD;
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with(&format!("assembly/{b}/")) && p.ends_with("-pos.csv")),
+        "{paths:?}"
+    );
+    assert!(
+        !paths
+            .iter()
+            .any(|p| p.starts_with("fab/") || p.contains(".gtl")),
+        "the board's package holds its fab: {paths:?}"
+    );
+    let child = &built.manifest.children[0];
+    assert_eq!(
+        (
+            child.part.as_str(),
+            child.label.as_deref(),
+            child.package.as_ref()
+        ),
+        (b, Some("A"), None)
+    );
+    let with = ryueda::pdm::package::build(&mut s, &d, None, None, &this, true).unwrap();
+    let bid = ryueda::id::Id::parse(b, "part").unwrap();
+    let board_pkg = ryueda::pdm::package::build(&mut s, &bid, None, None, &this, false).unwrap();
+    assert_eq!(
+        with.manifest.children[0].package.as_deref(),
+        Some(board_pkg.manifest.hash().as_str())
+    );
+}
+
+/// `release package` writes a zip, or unpacks one into a folder, in
+/// process and through the daemon (plan 14.E).
+#[test]
+fn release_package_writes_a_zip_and_a_folder() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (top, board) = buck_board_project(dir.path());
+        let run = dir.path().join("run");
+        release_buck_board(&top, &board, &run);
+        let b = buck_board::BOARD;
+        let out = dir.path().join("pcb.zip");
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &["release", "package", b, "--out", out.to_str().unwrap()],
+        );
+        assert_eq!(v["label"], "A", "{v}");
+        assert_eq!(v["built_with"]["ryueda"], env!("CARGO_PKG_VERSION"), "{v}");
+        assert!(out.exists());
+        let folder = dir.path().join("pcb");
+        ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "release",
+                "package",
+                b,
+                "--out",
+                &format!("{}/", folder.display()),
+            ],
+        );
+        assert!(folder.join("fab/manifest.json").exists());
+        assert!(folder.join("package.json").exists());
+        // A folder inside the project is refused.
+        let inside = board.join("pkg/");
+        let out = format!("{}/", inside.display());
+        let (code, e) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["release", "package", b, "--out", &out],
+        );
+        assert_ne!(code, 0, "{e}");
+        assert_eq!(e["error"]["code"], "invalid_param", "{e}");
+        assert!(!inside.exists());
+        if daemon {
+            ok(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// `release package verify` judges a package offline: unattested until
+/// the service signs it, rebuilt byte for byte with `--rebuild`, a
+/// changed file refused, and another build's package not rebuilt here
+/// (plan 14.E).
+#[test]
+fn release_package_verify_judges_a_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let b = buck_board::BOARD;
+    let zip = dir.path().join("pcb.zip");
+    let z = zip.to_str().unwrap();
+    ok(&board, &run, false, &["release", "package", b, "--out", z]);
+    let v = ok(&board, &run, false, &["release", "package", "verify", z]);
+    assert_eq!(v["tag"]["status"], "missing", "{v}");
+    assert_eq!(v["verdict"], "unattested", "{v}");
+    assert_eq!(v["warnings"][0]["code"], "package_unattested", "{v}");
+    assert!(v.get("rebuilt").is_none(), "{v}");
+    let v = ok(
+        &board,
+        &run,
+        false,
+        &["release", "package", "verify", z, "--rebuild"],
+    );
+    assert_eq!(v["rebuilt"], true, "{v}");
+
+    // One byte of fab/manifest.json changed: refused, naming the file.
+    let bytes = std::fs::read(&zip).unwrap();
+    let mut entries = ryupdm::package::zip::read(&bytes, u64::MAX, &[]).unwrap();
+    let fab = entries
+        .iter_mut()
+        .find(|(p, _)| p == "fab/manifest.json")
+        .expect("fab/manifest.json");
+    fab.1[0] ^= 1;
+    let refs: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(p, d)| (p.as_str(), d.as_slice()))
+        .collect();
+    let changed = dir.path().join("changed.zip");
+    std::fs::write(&changed, ryupdm::package::zip::write(&refs).unwrap()).unwrap();
+    let (code, e) = ryueda(
+        &board,
+        &run,
+        false,
+        &["release", "package", "verify", changed.to_str().unwrap()],
+    );
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(e["error"]["code"], "package_invalid", "{e}");
+    assert_eq!(e["error"]["details"]["clause"], "file_changed", "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("fab/manifest.json"),
+        "{e}"
+    );
+
+    // Built by another ryueda: verified, but not rebuilt here.
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let id = ryueda::id::Id::parse(b, "part").unwrap();
+    let other = ryupdm::package::BuiltWith {
+        version: "0.0.1".into(),
+        ..ryueda::pdm::package::this_build()
+    };
+    let built = ryueda::pdm::package::build(&mut s, &id, None, None, &other, false).unwrap();
+    let older = dir.path().join("older.zip");
+    std::fs::write(&older, built.zip().unwrap()).unwrap();
+    let v = ok(
+        &board,
+        &run,
+        false,
+        &[
+            "release",
+            "package",
+            "verify",
+            older.to_str().unwrap(),
+            "--rebuild",
+        ],
+    );
+    assert_eq!(v["rebuilt"], false, "{v}");
+    assert_eq!(v["built_with"]["ryueda"], "0.0.1", "{v}");
+    let codes: Vec<&str> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"package_built_with_other"), "{v}");
+}
+
+/// `release list` says an official board release's package tag:
+/// `missing` until the service signs one (plan 14.E).
+#[test]
+fn release_list_says_each_official_packages_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    let v = ok(&board, &run, false, &["release", "list", buck_board::BOARD]);
+    let records = v["records"].as_array().unwrap();
+    let official = records
+        .iter()
+        .find(|r| r["label"] == "A")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(official["package"]["tag"], "missing", "{v}");
+}
+
+/// The board's and the design's packages, each built twice in process
+/// and twice through the daemon, are the same bytes; a working edit
+/// after the release leaves them as they were, since they are built from
+/// the official commit; and each rebuilds (plan 14.E).
+#[test]
+fn packages_built_twice_alike_from_the_official_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    release_buck_board(&top, &board, &run);
+    release_buck_design(&top, &board, &run);
+    let b = buck_board::BOARD;
+    let mut n = 0;
+    let mut build = |part: &str, daemon: bool| -> (PathBuf, Vec<u8>) {
+        n += 1;
+        let out = dir.path().join(format!("p{n}.zip"));
+        ok(
+            &board,
+            &run,
+            daemon,
+            &["release", "package", part, "--out", out.to_str().unwrap()],
+        );
+        let bytes = std::fs::read(&out).unwrap();
+        (out, bytes)
+    };
+    let mut zips = Vec::new();
+    for part in [b, "supply"] {
+        let all: Vec<(PathBuf, Vec<u8>)> = [false, false, true, true]
+            .into_iter()
+            .map(|daemon| build(part, daemon))
+            .collect();
+        for (_, z) in &all[1..] {
+            assert!(*z == all[0].1, "{part}'s packages differ");
+        }
+        zips.push((part, all[0].clone()));
+    }
+    // TP3 moved in the working board: the packages don't move.
+    ok(
+        &board,
+        &run,
+        false,
+        &["board", "place", b, "TP3", "--at", "3.5,2.5"],
+    );
+    for (part, (_, z)) in &zips {
+        for daemon in [false, true] {
+            let (_, again) = build(part, daemon);
+            assert!(again == *z, "{part}'s package followed the working files");
+        }
+    }
+    for (part, (out, _)) in &zips {
+        let v = ok(
+            &board,
+            &run,
+            false,
+            &[
+                "release",
+                "package",
+                "verify",
+                out.to_str().unwrap(),
+                "--rebuild",
+            ],
+        );
+        assert_eq!(v["rebuilt"], true, "{part}: {v}");
+    }
+    ok(&board, &run, true, &["daemon", "stop"]);
+    let _ = top;
+}

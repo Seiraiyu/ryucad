@@ -21,10 +21,7 @@ pub const SCHEMA: u64 = 1;
 
 /// This build, as a package names it.
 pub fn this_build() -> BuiltWith {
-    BuiltWith {
-        ryucad: env!("CARGO_PKG_VERSION").to_owned(),
-        commit: env!("RYUCAD_COMMIT").to_owned(),
-    }
+    BuiltWith::ryucad(env!("CARGO_PKG_VERSION"), env!("RYUCAD_COMMIT"))
 }
 
 /// What `release.package` was asked for.
@@ -271,6 +268,14 @@ pub fn build(
     for f in &formats {
         stage.step(|| f.as_str().to_owned())?;
         match f {
+            // ryueda's formats (design 1035): a shared ryupdm.json names
+            // them, ryucad builds none.
+            Format::Fab | Format::Assembly | Format::Schematic => {
+                warnings.push(json!({
+                    "code": "package_format_other",
+                    "message": format!("{} is ryueda's: not built here", f.as_str()),
+                }));
+            }
             Format::Step => {
                 let r = crate::export::export(
                     session,
@@ -431,7 +436,7 @@ fn described(b: &Built) -> Value {
         "commit": m.commit,
         "key": m.key(),
         "hash": m.hash(),
-        "built_with": {"ryucad": m.built_with.ryucad, "commit": m.built_with.commit},
+        "built_with": m.built_with.to_json(),
         "file_name": m.file_name(),
         "files": m.files.iter().map(|f| json!({"path": f.path, "blake3": f.blake3, "size": f.size, "media_type": f.media_type})).collect::<Vec<_>>(),
         "children": m.children.iter().map(|c| json!({"part": c.part, "label": c.label, "project": c.project, "package": c.package})).collect::<Vec<_>>(),
@@ -590,7 +595,7 @@ pub fn verify(session: &mut Session, file: &str, rebuild: bool) -> Result<Value>
         "commit": m.commit,
         "hash": hash,
         "key": m.key(),
-        "built_with": {"ryucad": m.built_with.ryucad, "commit": m.built_with.commit},
+        "built_with": m.built_with.to_json(),
         "files": m.files.len(),
         "tag": {"name": releases.name(&package::attest::tag_key(&m.part, &m.label)), "status": tag.status()},
     });
@@ -625,7 +630,7 @@ pub fn verify(session: &mut Session, file: &str, rebuild: bool) -> Result<Value>
             warnings.push(
                 json!({"code": "package_built_with_other", "message": format!(
                 "built with ryucad {} ({}), not this one: rebuild with that release",
-                m.built_with.ryucad, m.built_with.commit)}),
+                m.built_with.version, m.built_with.commit)}),
             );
             v["rebuilt"] = json!(false);
         } else {
@@ -665,10 +670,7 @@ pub(crate) mod tests {
 
     /// A fixed ryucad, so the tests' packages don't follow the build.
     pub(crate) fn stamp() -> BuiltWith {
-        BuiltWith {
-            ryucad: "0.10.0".into(),
-            commit: "0123456789ab".into(),
-        }
+        BuiltWith::ryucad("0.10.0", "0123456789ab")
     }
 
     fn head(root: &std::path::Path) -> String {

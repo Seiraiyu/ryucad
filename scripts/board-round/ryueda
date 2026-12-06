@@ -1,8 +1,10 @@
 #!/usr/bin/env -S python3 -I
-"""The board round's ryueda: runs the real one (ROUND_RYUEDA) and logs
-every call to ROUND_LOG as a JSON line (its arguments, exit, error code,
-time, and the envelope it printed), so fixture.py can pin the IDs a write
-was answered with."""
+"""The board round's ryueda, or its ryucad (the same file copied as
+`bin/ryucad`, ryueda 9.D): runs the real one (ROUND_RYUEDA or
+ROUND_RYUCAD) and logs every call to ROUND_LOG (ryueda's) or
+ROUND_RYUCAD_LOG as a JSON line (its arguments, exit, error code, time,
+and the envelope it printed), so fixture.py can pin the IDs a write was
+answered with."""
 
 import json
 import os
@@ -24,8 +26,9 @@ def envelope(out):
 
 
 def main():
-    real = os.environ["ROUND_RYUEDA"]
-    log = os.environ["ROUND_LOG"]
+    name = os.path.basename(sys.argv[0])
+    real = os.environ["ROUND_" + name.upper()]
+    log = os.environ["ROUND_LOG" if name == "ryueda" else "ROUND_" + name.upper() + "_LOG"]
     args = sys.argv[1:]
     start = time.time()
     p = subprocess.run([real] + args, capture_output=True)

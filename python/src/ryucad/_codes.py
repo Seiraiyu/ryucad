@@ -413,6 +413,7 @@ class Code(str, Enum):
     PCBA_MODEL_CHANGED = "pcba_model_changed"
     PCBA_MODEL_SCALED = "pcba_model_scaled"
     PCBA_PART_NOT_FOUND = "pcba_part_not_found"
+    PCBA_MODEL_EMPTY = "pcba_model_empty"
     ENVELOPE_FACE_NOT_PLANAR = "envelope_face_not_planar"
     ENVELOPE_SKETCH_NOT_PARALLEL = "envelope_sketch_not_parallel"
     ENVELOPE_LOOP_OPEN = "envelope_loop_open"
@@ -943,6 +944,7 @@ EXIT: dict[Code, int] = {
     Code.PCBA_MODEL_CHANGED: 1,
     Code.PCBA_MODEL_SCALED: 1,
     Code.PCBA_PART_NOT_FOUND: 1,
+    Code.PCBA_MODEL_EMPTY: 1,
     Code.ENVELOPE_FACE_NOT_PLANAR: 1,
     Code.ENVELOPE_SKETCH_NOT_PARALLEL: 1,
     Code.ENVELOPE_LOOP_OPEN: 1,
