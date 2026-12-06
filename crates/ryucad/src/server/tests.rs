@@ -1422,6 +1422,57 @@ fn a_deleted_part_is_gone_without_file_events() {
     assert_eq!(w["watching"], true, "{w}");
 }
 
+/// #1373: another process's write just before a request, which the
+/// watch never names (as FSEvents may hand it over after the request's
+/// marker), is what undo puts back: the write records the disk's bytes as
+/// it found them, not the session's stale ones.
+#[test]
+fn undo_puts_back_an_outside_write_the_watch_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path(), None).unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let marks = tempfile::tempdir().unwrap();
+    // Every event dropped: only this process's own writes are named.
+    let watch = ryu_session::fresh::Watch::start(&root, &marks.path().join("m"), |_| false);
+    let mut s = Session::open(&root).unwrap().watched(watch);
+    let mut live = Live::new();
+    let radius = |s: &mut Session| {
+        call(s, "feature.show", json!({"part": "p", "id": "s"}))
+            .map(|v| v["params"]["radius"]["value"].clone())
+            .unwrap()
+    };
+    call_live(&mut s, &mut live, None, "part.create", json!({"part": "p"})).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.add",
+        json!({"part": "p", "type": "sphere", "id": "s", "params": {"radius": 1}}),
+    )
+    .unwrap();
+    assert_eq!(radius(&mut s), "1 mm");
+    // Another process sets the radius to 5 mm (a plain write: no note of
+    // this process's), and no event names it.
+    let path = root.join("parts/p/features/s.json");
+    let text = fs::read_to_string(&path).unwrap();
+    let outside = text.replace("\"1 mm\"", "\"5 mm\"");
+    assert_ne!(outside, text);
+    fs::write(&path, &outside).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.edit",
+        json!({"part": "p", "id": "s", "params": {"radius": 2}}),
+    )
+    .unwrap();
+    assert_eq!(radius(&mut s), "2 mm");
+    // Undone: the 5 mm the disk held, not the 1 mm the session last saw.
+    call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+    assert_eq!(radius(&mut s), "5 mm");
+}
+
 #[test]
 fn assemblies_are_parts_of_their_own_kind() {
     let (dir, mut s) = fresh();

@@ -130,6 +130,44 @@ impl Entry {
     }
 }
 
+pub use ryu_doc::source::{keep_found_under, take_found};
+
+/// `before` (a request's files as its stamps had them) corrected by
+/// `found` (what the disk held as the request first wrote or removed
+/// each file, [`ryu_doc::source::take_found`]): a file another process
+/// changed just before the request, which the stamps missed, is recorded
+/// as the disk had it, so undo puts that back, not the stale bytes
+/// (#1373). Only files in `before` or `after` (the session's own) are
+/// corrected. Each correction is said on stderr.
+pub fn as_found(
+    mut before: Arc<Files>,
+    after: &Files,
+    root: &Path,
+    found: ryu_doc::source::Found,
+) -> Arc<Files> {
+    for (path, bytes) in found {
+        let rel = ryu_doc::source::relative(root, &path);
+        // Only the session's own files: a cache or temporary under the
+        // folder is no part of the record.
+        if before.get(&rel) == bytes.as_ref()
+            || !(before.contains_key(&rel) || after.contains_key(&rel))
+        {
+            continue;
+        }
+        eprintln!(
+            "{rel}: changed on disk before this write, unseen by the session's check; \
+             recorded as found (#1373)"
+        );
+        // Copied only when something differs: the snapshot is shared.
+        let before = Arc::make_mut(&mut before);
+        match bytes {
+            Some(b) => before.insert(rel, b),
+            None => before.remove(&rel),
+        };
+    }
+    before
+}
+
 /// The files that differ between two snapshots.
 pub fn diff(before: &Files, after: &Files) -> Vec<FileChange> {
     // Both maps are sorted by path: walk them together. A file the
@@ -541,6 +579,49 @@ pub fn undo<P: Product>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1373: what the disk held as a request first wrote or removed each
+    /// file corrects the stamps' stale "before"; files the session doesn't
+    /// track are left out, and nothing outside the kept folder is read.
+    #[test]
+    fn a_write_records_what_the_disk_held() {
+        use ryu_doc::source::{remove_file, write_atomic};
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let other = d.path().join("q.json");
+        let b = |s: &str| -> Bytes { Arc::from(s.as_bytes()) };
+        for (f, text) in [("a.json", "outside"), ("gone.json", "outside too")] {
+            std::fs::write(root.join(f), text).unwrap();
+        }
+        // The stamps' view: stale for a.json and gone.json, no new.json.
+        let before: Files = [("a.json", "stale"), ("gone.json", "stale too")]
+            .into_iter()
+            .map(|(p, t)| (p.to_owned(), b(t)))
+            .collect();
+        keep_found_under(&root);
+        write_atomic(&root.join("a.json"), "mine").unwrap();
+        write_atomic(&root.join("a.json"), "mine again").unwrap();
+        write_atomic(&root.join("new.json"), "new").unwrap();
+        write_atomic(&root.join("cache.bin"), "untracked").unwrap();
+        write_atomic(&other, "elsewhere").unwrap();
+        remove_file(&root.join("gone.json")).unwrap();
+        let found = take_found(&root);
+        assert_eq!(found.len(), 4, "{found:?}");
+        let after: Files = [("a.json", "mine again"), ("new.json", "new")]
+            .into_iter()
+            .map(|(p, t)| (p.to_owned(), b(t)))
+            .collect();
+        let got = as_found(Arc::new(before), &after, &root, found);
+        let want: Files = [("a.json", "outside"), ("gone.json", "outside too")]
+            .into_iter()
+            .map(|(p, t)| (p.to_owned(), b(t)))
+            .collect();
+        assert_eq!(*got, want);
+        // Kept no more: a later write reads nothing.
+        write_atomic(&root.join("a.json"), "later").unwrap();
+        assert!(take_found(&root).is_empty());
+    }
     /// Undo's view of a project nothing is written to: a switch never
     /// reaches it.
     struct Nowhere;

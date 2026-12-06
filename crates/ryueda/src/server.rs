@@ -232,6 +232,10 @@ pub fn answer(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
+    // A write starts from the disk as it is, events late or not (#1373).
+    if live.is_some() && req.mutates() {
+        ryu_session::fresh::next_check_writes();
+    }
     let refreshing = std::time::Instant::now();
     let external = {
         let _s = crate::profile::stage("refresh");
@@ -274,6 +278,8 @@ pub fn answer(
     let files_before = match (&live, writes && !logs_itself) {
         (Some(_), true) => {
             let _s = crate::profile::stage("files_before");
+            // What the disk holds as the request writes, kept (#1373).
+            ryu_session::activity::keep_found_under(session.root());
             Some(session.files())
         }
         _ => None,
@@ -325,14 +331,24 @@ pub fn answer(
             l.timings.request(name, std::time::Duration::ZERO, took);
         }
     }
+    let found = files_before
+        .as_ref()
+        .map(|_| ryu_session::activity::take_found(session.root()));
     if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, result.is_ok())
     {
         let _s = crate::profile::stage("record");
+        let after = session.files();
+        let files_before = ryu_session::activity::as_found(
+            files_before,
+            &after,
+            session.root(),
+            found.unwrap_or_default(),
+        );
         // Only this project's own files: an alias's library project comes
         // into view when it is named, and undoing that must never delete
         // it. Only an import into a library project writes another
         // project's files, and its entry keeps those.
-        let files: Vec<_> = ryu_session::activity::diff(&files_before, &session.files())
+        let files: Vec<_> = ryu_session::activity::diff(&files_before, &after)
             .into_iter()
             .filter(|f| {
                 !f.path.starts_with("../") || into.as_deref().is_some_and(|i| f.path.starts_with(i))
