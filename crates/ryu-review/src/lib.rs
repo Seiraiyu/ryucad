@@ -21,6 +21,8 @@ pub const DEFAULT_URL: &str = "https://review.seiraiyu.com";
 pub const URL_PREF: &str = "review.url";
 /// The largest artifact downloaded (renders are well under it).
 const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+/// The largest package downloaded: a large assembly's is tens of MB.
+pub const MAX_PACKAGE: u64 = 4 << 30;
 
 /// A product as the client names it: its binary, version, variables and
 /// where its preferences keep `review.url`.
@@ -523,6 +525,59 @@ impl<L: ryu_git::Layout> Session<L> {
             }
         }
         v
+    }
+
+    /// The service's path of a release's package.
+    fn package_path(&self, part: &str, label: &str) -> String {
+        format!(
+            "/repos/{}/releases/{}/{}/package",
+            self.slug,
+            escape(part),
+            escape(label)
+        )
+    }
+
+    /// A release's package (design 436) downloaded to `out`; the caller
+    /// verifies it against the clone. `review_not_found` with the
+    /// package's `state` when it isn't built.
+    pub fn package_get(&self, part: &str, label: &str, out: &std::path::Path) -> Result<Value> {
+        let row = self.client.get(&self.package_path(part, label))?;
+        let url = row["url"].as_str().ok_or_else(|| {
+            Error::new(
+                Code::ReviewNotFound,
+                format!(
+                    "{part} {label}'s package isn't built: it is {}",
+                    row["state"].as_str().unwrap_or("unknown")
+                ),
+            )
+            .with("state", &row["state"])
+        })?;
+        let bytes = self.client.download_up_to(url, MAX_PACKAGE)?;
+        ryu_doc::source::write_atomic(out, &bytes)?;
+        Ok(json!({"repo": self.slug, "part": part, "label": label, "out": out,
+                  "bytes": bytes.len(), "service": row}))
+    }
+
+    /// Has the service build (or retry) a release's package.
+    pub fn package_build(&self, part: &str, label: &str) -> Result<Value> {
+        Ok(self.with(
+            self.client.post(&self.package_path(part, label), &json!({}))?,
+            None,
+        ))
+    }
+
+    /// An expiring link to a release's package for someone without
+    /// access, for `days` (the service's default when `None`).
+    pub fn package_share(&self, part: &str, label: &str, days: Option<u64>) -> Result<Value> {
+        let mut body = json!({});
+        if let Some(d) = days {
+            body["days"] = json!(d);
+        }
+        Ok(self.with(
+            self.client
+                .post(&format!("{}/share", self.package_path(part, label)), &body)?,
+            None,
+        ))
     }
 
     /// Runs `action`.
