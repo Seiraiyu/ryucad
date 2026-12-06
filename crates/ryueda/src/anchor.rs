@@ -73,7 +73,10 @@ fn stand_board(
             None => None,
             Some(b) => {
                 let shapes = crate::board::shapes::build(p, b)?;
-                Some(crate::board::scene::owners(&shapes, &mut Default::default()))
+                Some(crate::board::scene::owners(
+                    &shapes,
+                    &mut Default::default(),
+                ))
             }
         };
         seen.insert(board.to_owned(), owners);
@@ -210,7 +213,10 @@ mod tests {
     fn board_anchors_split_into_board_and_owner() {
         assert_eq!(board_split("d:top/r1").unwrap(), None);
         assert_eq!(board_split("board/b:R1/1").unwrap(), Some(("b", "R1/1")));
-        assert_eq!(board_split("board/b:outline").unwrap(), Some(("b", "outline")));
+        assert_eq!(
+            board_split("board/b:outline").unwrap(),
+            Some(("b", "outline"))
+        );
         for bad in ["board/b", "board/:R1", "board/b:", "board/b:net:gnd"] {
             let e = board_split(bad).unwrap_err();
             assert_eq!(
@@ -240,7 +246,12 @@ mod tests {
         let r = v["refs"].as_array().unwrap();
         assert_eq!(
             (&r[0]["ref"], &r[0]["stands"], &r[0]["kind"], &r[0]["board"]),
-            (&json!(anchor), &json!(true), &json!("pad"), &json!(id.to_string())),
+            (
+                &json!(anchor),
+                &json!(true),
+                &json!("pad"),
+                &json!(id.to_string())
+            ),
             "{}",
             r[0]
         );
@@ -251,9 +262,19 @@ mod tests {
         );
         let layers: Vec<&str> = pad.layers.keys().map(String::as_str).collect();
         assert_eq!(r[0]["layers"], json!(layers));
-        assert!(r[0]["side"] == "top" || r[0]["side"] == "bottom", "{}", r[0]);
-        assert_eq!(r[1], json!({"ref": format!("board/{id}:track/nope"), "stands": false, "gone": true}));
-        assert_eq!(r[2], json!({"ref": "board/nope:R1", "stands": false, "removed_in": "board"}));
+        assert!(
+            r[0]["side"] == "top" || r[0]["side"] == "bottom",
+            "{}",
+            r[0]
+        );
+        assert_eq!(
+            r[1],
+            json!({"ref": format!("board/{id}:track/nope"), "stands": false, "gone": true})
+        );
+        assert_eq!(
+            r[2],
+            json!({"ref": "board/nope:R1", "stands": false, "removed_in": "board"})
+        );
     }
 
     #[test]

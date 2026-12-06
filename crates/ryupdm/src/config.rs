@@ -919,7 +919,10 @@ mod tests {
     fn package_formats_default_by_product() {
         use crate::package::Format;
         let none = Config::default();
-        assert_eq!(none.package_formats_for("ryucad"), Some(none.package_formats()));
+        assert_eq!(
+            none.package_formats_for("ryucad"),
+            Some(none.package_formats())
+        );
         assert_eq!(
             none.package_formats_for("ryueda"),
             Some(Format::DEFAULT_EDA.to_vec())

@@ -423,7 +423,12 @@ fn board_in_git(top: &Path, run: &Path, daemon: bool) -> std::path::PathBuf {
             "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
         ],
     );
-    ok(&board, run, daemon, &["board", "place", "main", "R1", "--at", "10,10"]);
+    ok(
+        &board,
+        run,
+        daemon,
+        &["board", "place", "main", "R1", "--at", "10,10"],
+    );
     git(top, &["add", "-A"]);
     git(top, &["commit", "-qm", "board"]);
     board
@@ -446,7 +451,15 @@ fn board_answers_say_their_schema() {
             vec!["board", "render", "main", "--out", "x.svg"],
             vec!["board", "render", "main", "--out", "x.png"],
             vec!["board", "render", "main", "--rev", "HEAD", "--out", "x.svg"],
-            vec!["board", "render", "main", "--compare", "HEAD", "--out", "x.svg"],
+            vec![
+                "board",
+                "render",
+                "main",
+                "--compare",
+                "HEAD",
+                "--out",
+                "x.svg",
+            ],
             vec!["board", "scene", "main"],
         ] {
             let v = ok(&board, &run, daemon, &args);
@@ -473,7 +486,10 @@ fn board_renders_frame_together() {
         let file = board.join("boards/main/board.json");
         let was = std::fs::read_to_string(&file).unwrap();
         let wider = was.replace("30000000", "40000000");
-        assert_ne!(was, wider, "the outline's 30 mm isn't written as 30000000: {was}");
+        assert_ne!(
+            was, wider,
+            "the outline's 30 mm isn't written as 30000000: {was}"
+        );
         std::fs::write(&file, wider).unwrap();
         let window = |args: &[&str]| -> Vec<i64> {
             let v = ok(&board, &run, daemon, args);
@@ -501,7 +517,14 @@ fn board_renders_frame_together() {
             );
             assert_eq!(
                 window(&[
-                    "board", "render", "main", "--compare", "HEAD", "--frame", "HEAD", "--out",
+                    "board",
+                    "render",
+                    "main",
+                    "--compare",
+                    "HEAD",
+                    "--frame",
+                    "HEAD",
+                    "--out",
                     &h
                 ]),
                 union
@@ -516,7 +539,9 @@ fn board_renders_frame_together() {
         // A revision without the board adds nothing; --window and --frame
         // aren't asked together.
         assert_eq!(
-            window(&["board", "render", "main", "--frame", "HEAD~1", "--out", "h.svg"]),
+            window(&[
+                "board", "render", "main", "--frame", "HEAD~1", "--out", "h.svg"
+            ]),
             head
         );
         let (code, v) = ryueda(
@@ -524,7 +549,14 @@ fn board_renders_frame_together() {
             &run,
             daemon,
             &[
-                "board", "render", "main", "--frame", "HEAD", "--window", "0,0,10,10", "--out",
+                "board",
+                "render",
+                "main",
+                "--frame",
+                "HEAD",
+                "--window",
+                "0,0,10,10",
+                "--out",
                 "h.svg",
             ],
         );
@@ -568,7 +600,9 @@ fn a_scene_without_planes_names_owners_and_boxes() {
         let board = board_in_git(&top, &run, daemon);
         for args in [
             vec!["board", "scene", "main", "--planes", "none"],
-            vec!["board", "scene", "main", "--planes", "none", "--rev", "HEAD"],
+            vec![
+                "board", "scene", "main", "--planes", "none", "--rev", "HEAD",
+            ],
         ] {
             let v = ok(&board, &run, daemon, &args);
             assert_eq!(v["schema"], 1, "{args:?}");
@@ -609,7 +643,12 @@ fn diff_names_the_layers_a_board_change_shows_on() {
         let top = dir.path().join("repo");
         std::fs::create_dir_all(&top).unwrap();
         let board = board_in_git(&top, &run, daemon);
-        ok(&board, &run, daemon, &["board", "place", "main", "R1", "--at", "12,10"]);
+        ok(
+            &board,
+            &run,
+            daemon,
+            &["board", "place", "main", "R1", "--at", "12,10"],
+        );
         let v = ok(&board, &run, daemon, &["diff", "--boards", "--drc"]);
         let b = &v["boards"][0];
         assert_eq!(b["board"], "main", "{b}");
@@ -620,13 +659,21 @@ fn diff_names_the_layers_a_board_change_shows_on() {
             .map(|l| l.as_str().unwrap())
             .collect();
         assert!(layers.contains(&"copper.top"), "{layers:?}");
-        assert!(!layers.contains(&"outline"), "the outline didn't move: {layers:?}");
+        assert!(
+            !layers.contains(&"outline"),
+            "the outline didn't move: {layers:?}"
+        );
         let mut sorted = layers.clone();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(layers, sorted, "sorted by name, each once");
         // Every layer named is one the compare scene marks or ghosts.
-        let scene = ok(&board, &run, daemon, &["board", "scene", "main", "--compare", "HEAD"]);
+        let scene = ok(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--compare", "HEAD"],
+        );
         let mut seen = std::collections::BTreeSet::new();
         for o in scene["owners"].as_array().unwrap() {
             if scene["marks"].get(o["ref"].as_str().unwrap()).is_some() {
@@ -653,8 +700,19 @@ fn diff_names_the_layers_a_board_change_shows_on() {
             daemon,
             &["diff", "--boards", "--from", "HEAD~1", "--to", "HEAD"],
         );
-        assert!(plain["boards"][0].get("layers").is_none(), "{}", plain["boards"]);
-        let against = ok(&board, &run, daemon, &["diff", "--boards", "--drc", "--from", "HEAD~1", "--to", "HEAD"]);
+        assert!(
+            plain["boards"][0].get("layers").is_none(),
+            "{}",
+            plain["boards"]
+        );
+        let against = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "diff", "--boards", "--drc", "--from", "HEAD~1", "--to", "HEAD",
+            ],
+        );
         assert_eq!(against["boards"][0]["layers"], json!(layers));
         if daemon {
             ryueda(&board, &run, true, &["daemon", "stop"]);
@@ -676,21 +734,51 @@ fn resolve_stands_board_anchors() {
             &board,
             &run,
             daemon,
-            &["resolve", "board/main:R1", "board/main:R1/1", "board/main:via/none", "board/other:R1"],
+            &[
+                "resolve",
+                "board/main:R1",
+                "board/main:R1/1",
+                "board/main:via/none",
+                "board/other:R1",
+            ],
         );
         assert_eq!(v["schema"], 1);
         let r = v["refs"].as_array().unwrap();
-        assert_eq!((&r[0]["stands"], &r[0]["kind"]), (&json!(true), &json!("part")), "{}", r[0]);
-        assert_eq!((&r[1]["stands"], &r[1]["kind"]), (&json!(true), &json!("pad")), "{}", r[1]);
+        assert_eq!(
+            (&r[0]["stands"], &r[0]["kind"]),
+            (&json!(true), &json!("part")),
+            "{}",
+            r[0]
+        );
+        assert_eq!(
+            (&r[1]["stands"], &r[1]["kind"]),
+            (&json!(true), &json!("pad")),
+            "{}",
+            r[1]
+        );
         assert_eq!(r[1]["board"], "main");
-        assert!(r[1]["box"][1][0].as_i64() > r[1]["box"][0][0].as_i64(), "{}", r[1]);
+        assert!(
+            r[1]["box"][1][0].as_i64() > r[1]["box"][0][0].as_i64(),
+            "{}",
+            r[1]
+        );
         assert_eq!(r[2]["gone"], true, "{}", r[2]);
         assert_eq!(r[3]["removed_in"], "board", "{}", r[3]);
         // Before the board was committed there was none.
-        let then = ok(&board, &run, daemon, &["resolve", "board/main:R1", "--rev", "HEAD~1"]);
+        let then = ok(
+            &board,
+            &run,
+            daemon,
+            &["resolve", "board/main:R1", "--rev", "HEAD~1"],
+        );
         assert_eq!(then["refs"][0]["removed_in"], "board", "{then}");
         // The scene's box is the anchor's.
-        let scene = ok(&board, &run, daemon, &["board", "scene", "main", "--planes", "none"]);
+        let scene = ok(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--planes", "none"],
+        );
         let pad = scene["owners"]
             .as_array()
             .unwrap()

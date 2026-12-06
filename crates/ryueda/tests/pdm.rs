@@ -1097,7 +1097,11 @@ fn release_list_names_each_parts_kind() {
     let v = ok(&lib, &lib_run, false, &["release", "list"]);
     let parts = v["parts"].as_array().unwrap();
     assert!(!parts.is_empty(), "{v}");
-    assert!(parts.iter().all(|p| p["kind"] == "component"), "{}", v["parts"]);
+    assert!(
+        parts.iter().all(|p| p["kind"] == "component"),
+        "{}",
+        v["parts"]
+    );
 }
 
 /// A board's readiness is its DRC and its properties (plan 14.D): the

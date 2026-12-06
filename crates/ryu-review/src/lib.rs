@@ -554,14 +554,17 @@ impl<L: ryu_git::Layout> Session<L> {
         })?;
         let bytes = self.client.download_up_to(url, MAX_PACKAGE)?;
         ryu_doc::source::write_atomic(out, &bytes)?;
-        Ok(json!({"repo": self.slug, "part": part, "label": label, "out": out,
-                  "bytes": bytes.len(), "service": row}))
+        Ok(
+            json!({"repo": self.slug, "part": part, "label": label, "out": out,
+                  "bytes": bytes.len(), "service": row}),
+        )
     }
 
     /// Has the service build (or retry) a release's package.
     pub fn package_build(&self, part: &str, label: &str) -> Result<Value> {
         Ok(self.with(
-            self.client.post(&self.package_path(part, label), &json!({}))?,
+            self.client
+                .post(&self.package_path(part, label), &json!({}))?,
             None,
         ))
     }

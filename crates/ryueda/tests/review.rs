@@ -274,7 +274,11 @@ fn packages_asked_of_the_service() {
         &fake.url,
         &["package", "share", "main", "A", "--days", "3"],
     );
-    assert_eq!((code, &v["result"]["url"]), (0, &j!("https://review.example/s/1")), "{v}");
+    assert_eq!(
+        (code, &v["result"]["url"]),
+        (0, &j!("https://review.example/s/1")),
+        "{v}"
+    );
     let seen = fake.seen.lock().unwrap();
     let shared = seen
         .iter()
