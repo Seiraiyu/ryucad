@@ -199,6 +199,176 @@ pub fn read(bytes: &[u8]) -> Result<SchDoc, Bad> {
     })
 }
 
+/// A raw schematic coordinate: `<key>` in DXP (10 mil) and `<key>_Frac`
+/// in 1/100,000 of one, as internal units (1/10,000 mil).
+pub fn raw(p: &Props, key: &str) -> i64 {
+    p.int(key)
+        .clamp(-1_000_000_000, 1_000_000_000)
+        .saturating_mul(100_000)
+        + p.int(&format!("{key}_Frac")).clamp(-10_000_000, 10_000_000)
+}
+
+/// A raw point (`<key>.X`, `<key>.Y`).
+pub fn raw_point(p: &Props, key: &str) -> [i64; 2] {
+    [raw(p, &format!("{key}.X")), raw(p, &format!("{key}.Y"))]
+}
+
+/// A placed part: one `RECORD=1` and the children placed with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub index: usize,
+    pub unique_id: String,
+    pub lib_ref: String,
+    /// `SourceLibraryName`, else `LibraryIdentifier`.
+    pub library: Option<String>,
+    /// The designator record's text (child `RECORD=34`).
+    pub designator: String,
+    /// `CurrentPartId`, 1-based; `parts` = `PartCount − 1`.
+    pub part: u32,
+    pub parts: u32,
+    pub display_mode: i64,
+    /// `Orientation` (×90° counterclockwise) and `IsMirrored`.
+    pub orientation: u8,
+    pub mirrored: bool,
+    /// `Location`, raw units, y up.
+    pub at: [i64; 2],
+    /// Children placed with this part (its own part's, or every part's,
+    /// in its display mode), in record order.
+    pub children: Vec<usize>,
+    pub pins: Vec<Pin>,
+}
+
+/// A placed pin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    /// Its record.
+    pub index: usize,
+    pub number: String,
+    pub name: String,
+    /// Where wires meet it: its body end plus its length along its placed
+    /// orientation, raw units, y up.
+    pub tip: [i64; 2],
+    pub electrical: u8,
+    pub hidden: bool,
+    /// A hidden pin's `HiddenNetName`: a global net.
+    pub hidden_net: Option<String>,
+}
+
+/// The unit vector of a pin's orientation (`PinConglomerate & 3`).
+pub fn dir(conglomerate: i64) -> [i64; 2] {
+    match conglomerate & 3 {
+        0 => [1, 0],
+        1 => [0, 1],
+        2 => [-1, 0],
+        _ => [0, -1],
+    }
+}
+
+/// A placed pin from its record, `None` for a record that isn't one.
+fn pin_of(doc: &SchDoc, i: usize) -> Option<Pin> {
+    let r = &doc.recs[i];
+    if r.kind != 2 {
+        return None;
+    }
+    if let Some(b) = &r.pin {
+        let d = dir(i64::from(b.conglomerate));
+        let len = i64::from(b.length) * 100_000;
+        let at = [i64::from(b.x) * 100_000, i64::from(b.y) * 100_000];
+        return Some(Pin {
+            index: i,
+            number: b.designator.clone(),
+            name: b.name.clone(),
+            tip: [at[0] + d[0] * len, at[1] + d[1] * len],
+            electrical: b.electrical,
+            hidden: b.conglomerate & 0x04 != 0,
+            hidden_net: None,
+        });
+    }
+    let p = &r.props;
+    let cong = p.int("PinConglomerate");
+    let d = dir(cong);
+    let len = raw(p, "PinLength");
+    let at = raw_point(p, "Location");
+    let hidden = p.yes("IsHidden") || cong & 0x04 != 0;
+    Some(Pin {
+        index: i,
+        number: p.get("Designator").unwrap_or("").to_owned(),
+        name: p.get("Name").unwrap_or("").to_owned(),
+        tip: [at[0] + d[0] * len, at[1] + d[1] * len],
+        electrical: u8::try_from(p.int("Electrical")).unwrap_or(0),
+        hidden,
+        hidden_net: p
+            .get("HiddenNetName")
+            .filter(|n| hidden && !n.trim().is_empty())
+            .map(|n| n.trim().to_owned()),
+    })
+}
+
+/// Whether child `c` of a part is placed with it: of its part (or of
+/// every part: 0 or less) and of its display mode.
+fn placed_with(c: &Rec, part: i64, mode: i64) -> bool {
+    let (owner_part, owner_mode) = match &c.pin {
+        Some(b) => (i64::from(b.owner_part), i64::from(b.display_mode)),
+        None => (
+            c.props.int("OwnerPartId"),
+            c.props.int("OwnerPartDisplayMode"),
+        ),
+    };
+    (owner_part <= 0 || owner_part == part) && owner_mode == mode
+}
+
+/// Every part placed on the sheet, in record order.
+pub fn parts(doc: &SchDoc) -> Vec<Part> {
+    let mut out = Vec::new();
+    for (i, r) in doc.recs.iter().enumerate() {
+        if r.kind != 1 {
+            continue;
+        }
+        let p = &r.props;
+        let part = p.int("CurrentPartId").max(1);
+        let mode = p.int("DisplayMode");
+        let children: Vec<usize> = r
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| placed_with(&doc.recs[c], part, mode))
+            .collect();
+        let designator = r
+            .children
+            .iter()
+            .map(|&c| &doc.recs[c])
+            .find(|c| c.kind == 34)
+            .and_then(|c| c.props.get("Text"))
+            .unwrap_or("")
+            .to_owned();
+        let pins = children.iter().filter_map(|&c| pin_of(doc, c)).collect();
+        out.push(Part {
+            index: i,
+            unique_id: p.get("UniqueID").unwrap_or("").to_owned(),
+            lib_ref: p
+                .get("LibReference")
+                .or_else(|| p.get("DesignItemId"))
+                .unwrap_or("")
+                .to_owned(),
+            library: p
+                .get("SourceLibraryName")
+                .or_else(|| p.get("LibraryIdentifier"))
+                .filter(|l| !l.trim().is_empty() && *l != "*")
+                .map(str::to_owned),
+            designator,
+            part: u32::try_from(part).unwrap_or(1),
+            parts: u32::try_from(p.int("PartCount") - 1).unwrap_or(1).max(1),
+            display_mode: mode,
+            orientation: u8::try_from(p.int("Orientation").rem_euclid(4)).unwrap_or(0),
+            mirrored: p.yes("IsMirrored"),
+            at: raw_point(p, "Location"),
+            children,
+            pins,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -257,6 +427,37 @@ pub(crate) mod tests {
         assert_eq!(d.additional[0].children, [1]);
         assert_eq!(d.additional[0].owner, None);
         assert_eq!(d.fonts[&1], 10);
+    }
+
+    #[test]
+    fn a_part_takes_its_own_parts_pins_and_their_tips() {
+        let d = read(&schdoc(
+            &[
+                SHEET,
+                "|RECORD=1|LibReference=U|PartCount=3|CurrentPartId=2|UniqueID=BBBB|Location.X=50|Location.Y=60",
+                "|RECORD=2|OwnerIndex=1|OwnerPartId=1|Location.X=0|Location.Y=0|PinLength=10|Designator=1",
+                "|RECORD=2|OwnerIndex=1|OwnerPartId=1|Location.X=0|Location.Y=10|PinLength=10|Designator=2",
+                "|RECORD=2|OwnerIndex=1|OwnerPartId=2|Location.X=100|Location.Y=200|PinLength=30|PinConglomerate=34|Designator=3",
+                "|RECORD=2|OwnerIndex=1|OwnerPartId=2|Location.X=100|Location.X_Frac=50000|Location.Y=210|PinLength=30|PinConglomerate=1|Designator=4",
+                "|RECORD=6|OwnerIndex=1|OwnerPartId=0|LocationCount=2|X1=0|Y1=0|X2=1|Y2=1",
+                "|RECORD=2|OwnerIndex=1|OwnerPartId=2|OwnerPartDisplayMode=1|Location.X=0|Location.Y=0|Designator=5",
+                "|RECORD=34|OwnerIndex=1|Text=U3",
+                "|RECORD=2|OwnerIndex=1|OwnerPartId=2|IsHidden=T|HiddenNetName=VCC|Location.X=9|Location.Y=9|Designator=6",
+            ],
+            None,
+        ))
+        .unwrap();
+        let p = &parts(&d)[0];
+        assert_eq!((p.part, p.parts), (2, 2));
+        assert_eq!(p.designator, "U3");
+        assert_eq!(p.at, [5_000_000, 6_000_000]);
+        let nums: Vec<&str> = p.pins.iter().map(|p| p.number.as_str()).collect();
+        assert_eq!(nums, ["3", "4", "6"]);
+        assert_eq!(p.pins[0].tip, [70 * 100_000, 200 * 100_000]);
+        assert_eq!(p.pins[1].tip, [100 * 100_000 + 50_000, 240 * 100_000]);
+        assert_eq!(p.pins[2].hidden_net.as_deref(), Some("VCC"));
+        assert!(p.children.contains(&6), "the graphic of every part");
+        assert!(!p.children.contains(&7), "another display mode");
     }
 
     #[test]
