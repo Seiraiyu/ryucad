@@ -1081,8 +1081,10 @@ mod tests {
         assert_eq!(Scope::Gap.limit(), GAP);
         // Four times the largest ladder that builds (plan 26.A): a
         // pinned body's 1,002,740.
-        assert!(GAP.is_power_of_two() && GAP >= 4 * 1_002_740, "{GAP}");
-        assert!(GAP < 8 * 1_002_740, "{GAP}");
+        assert!(
+            GAP.is_power_of_two() && (4 * 1_002_740..8 * 1_002_740).contains(&GAP),
+            "{GAP}"
+        );
         let w = Work::unlimited();
         let m = Meter::new(&w);
         // A gap of 10 units: two rungs of 6 each get 10 between them.
