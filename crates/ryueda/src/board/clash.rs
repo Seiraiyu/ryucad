@@ -179,6 +179,7 @@ pub fn objects(
 pub const NETLIST_CODES: &[Code] = &[
     Code::NetOpen,
     Code::NetShort,
+    Code::CopperDangling,
     Code::NetClaimMismatch,
     Code::BoardUnplaced,
     Code::BoardPlacementOrphan,

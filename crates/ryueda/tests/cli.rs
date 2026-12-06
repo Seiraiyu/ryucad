@@ -7526,10 +7526,17 @@ fn a_route_that_shorts_two_nets_is_refused() {
     let (_, v) = p.both_in("board", &args);
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
-    let s = p.ok(&["board", "drc", id]);
+    // The stub itself is copper reaching none of ss's pads (#1388): the
+    // board's one error, and nothing the refused route wrote.
+    let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
     }
+    assert_eq!(
+        s["error"]["details"]["report"]["by_code"],
+        json!({"copper_dangling": 1}),
+        "{s}"
+    );
 }
 
 /// `keepout add --ops` refuses a key it doesn't know rather than drop it

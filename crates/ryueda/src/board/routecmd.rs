@@ -637,8 +637,9 @@ pub fn route(
 /// Findings a route, pair, tune, drag or via move doesn't settle by
 /// itself (design 1036: "pairs and length rules aren't legality"): they
 /// show in the answer's delta, and the agent tunes.
-pub(crate) const NOT_LEGALITY: [Code; 7] = [
+pub(crate) const NOT_LEGALITY: [Code; 8] = [
     Code::NetOpen,
+    Code::CopperDangling,
     Code::DrcLength,
     Code::DrcPairSkew,
     Code::DrcPairUncoupled,

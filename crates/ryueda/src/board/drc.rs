@@ -307,6 +307,7 @@ pub fn copper(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
     }
     out.extend(netless(c, incomplete));
     out.extend(pad_free_shorts(c, incomplete));
+    out.extend(padless(c, incomplete));
     out
 }
 
@@ -436,6 +437,181 @@ fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
         ));
     }
     out
+}
+
+/// Copper of a net that reaches none of its pads (#1388): an island no
+/// netlist point landed on, holding no pad, whose items all claim one net
+/// whose points landed elsewhere. The compare, judging pads, never sees
+/// it; KiCad's DRC counts it unconnected. With a pour's fill it is the
+/// net's open (`net_open`: an untied pour, its `islands` the net's pads'
+/// and this one's); tracks and vias alone are `copper_dangling`. Each
+/// names its items, where it lies (`at`), its layers and the connections
+/// that would join it. Not judged: an island the bounds leave in doubt
+/// (its `copper_contact_uncertain` says so), a piece of a pour tied
+/// elsewhere (an island its fill kept: isolated, not open), a net with no
+/// point on copper, and a board missing a placement's pads, whose tracks
+/// would all read as dangling.
+fn padless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
+    if incomplete {
+        return Vec::new();
+    }
+    let board = c.built.board.as_str();
+    let pointed = pointed(c);
+    // Each net's islands its points landed on, with those points.
+    let mut homes: BTreeMap<&str, BTreeMap<IslandId<Key>, Vec<Key>>> = BTreeMap::new();
+    for (p, at) in c.built.layout.points.iter().zip(&c.placed) {
+        if let Placement::On(id) = at {
+            homes
+                .entry(p.net.as_str())
+                .or_default()
+                .entry(id.clone())
+                .or_default()
+                .push(p.key.clone());
+        }
+    }
+    let doubtful: BTreeSet<IslandId<Key>> = c
+        .copper
+        .uncertain()
+        .iter()
+        .flat_map(|u| [c.copper.island_of(&u.a), c.copper.island_of(&u.b)])
+        .flatten()
+        .collect();
+    let islands = c.copper.islands();
+    // Pours with a piece on copper a point landed on: tied. Another piece
+    // of such a pour on its own is an island its fill kept (`islands:
+    // keep`), isolated copper as KiCad calls it, not an open.
+    let tied: BTreeSet<&str> = islands
+        .iter()
+        .filter(|i| pointed.contains(&i.id))
+        .flat_map(|i| &i.items)
+        .filter_map(|k| match k {
+            Key::Pour { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for island in &islands {
+        let [net] = island.claims.as_slice() else {
+            continue;
+        };
+        let Some(home) = homes.get(net.as_str()) else {
+            continue;
+        };
+        if pointed.contains(&island.id)
+            || doubtful.contains(&island.id)
+            || island.items.iter().any(|k| matches!(k, Key::Pad { .. }))
+        {
+            continue;
+        }
+        let poured = island.items.iter().any(|k| matches!(k, Key::Pour { .. }));
+        if poured
+            && island
+                .items
+                .iter()
+                .any(|k| matches!(k, Key::Pour { id, .. } if tied.contains(id.as_str())))
+        {
+            continue;
+        }
+        let refs = carriers(c, &island.id);
+        let at = copper_at(c, &island.items, poured).map(|p| json!([p.x, p.y]));
+        let layers: Vec<&str> = island
+            .layers
+            .iter()
+            .map(|l| c.built.layer_name(*l))
+            .collect();
+        // This island first: Prim's grows from it, so the first
+        // connection is its own.
+        let mut on: Vec<(IslandId<Key>, Vec<Key>)> = vec![(island.id.clone(), Vec::new())];
+        on.extend(home.iter().map(|(id, ks)| (id.clone(), ks.clone())));
+        let open = ryu_copper::netlist::Open {
+            net: net.clone(),
+            islands: on,
+        };
+        let next: Vec<Value> = connect::connections(c, &open)
+            .iter()
+            .map(|x| connect::connection_json(c, x))
+            .collect();
+        let verb = if refs.len() == 1 { "reaches" } else { "reach" };
+        if poured {
+            let mut parts: Vec<Value> = home
+                .values()
+                .map(|ks| json!({"pads": point_refs(c, ks)}))
+                .collect();
+            parts.push(json!({"pads": [], "copper": refs, "at": at}));
+            out.push(finding(
+                Code::NetOpen,
+                Severity::Error,
+                board,
+                refs.clone(),
+                format!(
+                    "net {net} is open: {} {verb} none of its pads (an untied pour)",
+                    refs.join(", ")
+                ),
+                json!({
+                    "net": net,
+                    "islands": parts,
+                    "connections": next,
+                    "at": at,
+                    "layers": layers,
+                    "incomplete": false,
+                }),
+            ));
+        } else {
+            out.push(finding(
+                Code::CopperDangling,
+                Severity::Error,
+                board,
+                refs.clone(),
+                format!(
+                    "{} of net {net} {verb} none of its pads: route it to the net or delete it",
+                    refs.join(", ")
+                ),
+                json!({"net": net, "at": at, "layers": layers, "connections": next}),
+            ));
+        }
+    }
+    out
+}
+
+/// Where copper with no pad lies: with `pour_first` a pour's first
+/// vertex; else a via's centre, else a track's first point; else any
+/// item's first point.
+fn copper_at(c: &Connectivity, items: &[Key], pour_first: bool) -> Option<ryu_board::geom::Point> {
+    let first = |k: &Key| -> Option<ryu_board::geom::Point> {
+        let part = c.copper.item(k)?.shape.parts.first()?;
+        match &part.piece {
+            Piece::Region(r) => r.outer.edges().first().map(Edge::start),
+            Piece::Stroke(s) => s.path.first().map(Edge::start),
+            Piece::Swept { path, .. } => Some(path.start()),
+        }
+    };
+    let pour = || {
+        items
+            .iter()
+            .filter(|k| matches!(k, Key::Pour { .. }))
+            .find_map(first)
+    };
+    let via = || {
+        items.iter().find_map(|k| match k {
+            Key::Via(id, _) => match c.built.layout.holes.get(&Key::ViaDrill(id.clone()))?.shape {
+                HoleShape::Round { at, .. } => Some(at),
+                HoleShape::Slot { a, .. } => Some(a),
+            },
+            _ => None,
+        })
+    };
+    let track = || {
+        items
+            .iter()
+            .filter(|k| matches!(k, Key::Track(_)))
+            .find_map(first)
+    };
+    if pour_first {
+        pour().or_else(via).or_else(track)
+    } else {
+        via().or_else(track).or_else(pour)
+    }
+    .or_else(|| items.iter().find_map(first))
 }
 
 /// Each island's nets: its pads' and what its items claim.
@@ -2567,6 +2743,183 @@ mod tests {
         assert_eq!(f[0].refs, ["b:track/t1"]);
     }
 
+    /// #1388: a via its track doesn't reach, and a track alone, of a net
+    /// whose pads lie elsewhere, are copper_dangling where they lie; the
+    /// via reached, a net with no pad, and a board missing pads, none.
+    #[test]
+    fn copper_reaching_none_of_its_nets_pads_is_dangling() {
+        let base = || {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+                .smd(
+                    "r2",
+                    "1",
+                    (10 * MM, 5 * MM),
+                    (600 * UM, 600 * UM),
+                    Some("a"),
+                )
+                .track(
+                    "t1",
+                    "a",
+                    CopperLayer::Top,
+                    250 * UM,
+                    &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+                )
+                .via("v1", "a", (15 * MM, 5 * MM), 300 * UM, 600 * UM);
+            s
+        };
+        let mut s = base();
+        s.track(
+            "t2",
+            "a",
+            CopperLayer::Top,
+            250 * UM,
+            &[(10 * MM, 5 * MM), (14 * MM, 5 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::CopperDangling], "{f:?}");
+        assert_eq!(f[0].severity, Severity::Error);
+        assert_eq!(f[0].refs, ["b:via/v1"]);
+        assert_eq!(f[0].details["net"], "a");
+        assert_eq!(f[0].details["at"], json!([15 * MM, 5 * MM]));
+        assert_eq!(
+            f[0].details["layers"],
+            json!(["copper.top", "copper.bottom"])
+        );
+        let next = &f[0].details["connections"][0];
+        assert!(next["a"] == "b:via/v1" || next["b"] == "b:via/v1", "{next}");
+        // Missing a placement's pads, nothing is judged.
+        assert!(copper(&connect::connect("b", &s), true).is_empty());
+        // The track reaching it: no finding.
+        let mut s = base();
+        s.track(
+            "t2",
+            "a",
+            CopperLayer::Top,
+            250 * UM,
+            &[(10 * MM, 5 * MM), (15 * MM, 5 * MM)],
+        );
+        assert!(copper(&connect::connect("b", &s), false).is_empty());
+        // A track off the via: one finding for both, at the via.
+        let mut s = base();
+        s.track(
+            "t3",
+            "a",
+            CopperLayer::Bottom,
+            250 * UM,
+            &[(15 * MM, 5 * MM), (18 * MM, 5 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::CopperDangling], "{f:?}");
+        assert_eq!(f[0].refs, ["b:track/t3", "b:via/v1"]);
+        assert_eq!(f[0].details["at"], json!([15 * MM, 5 * MM]));
+        // A track alone: at its first point.
+        let mut s = base();
+        s.vias.clear();
+        s.holes.clear();
+        s.track(
+            "t4",
+            "a",
+            CopperLayer::Bottom,
+            250 * UM,
+            &[(16 * MM, 2 * MM), (18 * MM, 2 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::CopperDangling], "{f:?}");
+        assert_eq!(f[0].refs, ["b:track/t4"]);
+        assert_eq!(f[0].details["at"], json!([16 * MM, 2 * MM]));
+        assert_eq!(f[0].details["layers"], json!(["copper.bottom"]));
+        // A net with no pad on the board: no finding.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v9", "z", (15 * MM, 5 * MM), 300 * UM, 600 * UM);
+        assert!(copper(&connect::connect("b", &s), false).is_empty());
+    }
+
+    /// #1388: a GND pour on in1 touching no GND pad, alone or with a
+    /// stitching via nothing else reaches, is GND's open (an untied pour)
+    /// at the pour; the via routed to a pad ties it.
+    #[test]
+    fn an_untied_pour_is_its_nets_open() {
+        use crate::board::pour::{Pour, PourInfo};
+        let pour = || PourInfo {
+            id: crate::id::Id::parse("p1", "pour").unwrap(),
+            net: "gnd".into(),
+            layer: 1,
+            rules: Rules::plain(P).pour(&Pour::whole("gnd", CopperLayer::Inner(1))),
+            polygons: Default::default(),
+            regions: vec![crate::board::testing::rect(
+                ryu_board::geom::Point::new(15 * MM, 5 * MM),
+                4 * MM,
+                4 * MM,
+            )],
+            places: vec![(0, 0, 0)],
+            islands_removed: 0,
+            uncertain: vec![],
+            thermals: vec![],
+            tiled: Default::default(),
+            grown: Default::default(),
+        };
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .smd(
+                "r1",
+                "1",
+                (2 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .smd(
+                "r2",
+                "1",
+                (10 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .track(
+                "t1",
+                "gnd",
+                CopperLayer::Top,
+                250 * UM,
+                &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            );
+        s.pours.push(pour());
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetOpen], "{f:?}");
+        assert_eq!(f[0].refs, ["b:pour/p1"]);
+        assert_eq!(f[0].details["net"], "gnd");
+        // rect() starts at its bottom left corner.
+        assert_eq!(f[0].details["at"], json!([13 * MM, 3 * MM]));
+        assert_eq!(
+            f[0].details["islands"][0]["pads"],
+            json!(["b:r1/1", "b:r2/1"])
+        );
+        assert_eq!(f[0].details["islands"][1]["copper"], json!(["b:pour/p1"]));
+        // A stitching via in it that nothing else reaches: still the open, both named.
+        s.via("v1", "gnd", (15 * MM, 5 * MM), 300 * UM, 600 * UM);
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetOpen], "{f:?}");
+        assert_eq!(f[0].refs, ["b:pour/p1", "b:via/v1"]);
+        assert_eq!(f[0].details["at"], json!([13 * MM, 3 * MM]));
+        // The via routed to r2: tied, no finding.
+        s.track(
+            "t2",
+            "gnd",
+            CopperLayer::Top,
+            250 * UM,
+            &[(10 * MM, 5 * MM), (15 * MM, 5 * MM)],
+        );
+        assert!(copper(&connect::connect("b", &s), false).is_empty());
+        // A second piece of the now tied pour on its own: an island its fill
+        // kept (`islands: keep`), isolated copper, not an open.
+        s.pours[0].regions.push(crate::board::testing::rect(
+            ryu_board::geom::Point::new(18 * MM, 8 * MM),
+            MM,
+            MM,
+        ));
+        s.pours[0].places.push((0, 0, 1));
+        assert!(copper(&connect::connect("b", &s), false).is_empty());
+    }
+
     const P: &Preset = &preset::JLC_2L;
 
     /// Pads of nets a and b `gap` apart, edge to edge.
@@ -2633,12 +2986,15 @@ mod tests {
             s.smd("r1", "1", (5 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
                 .copper_graphic("u1", "g1", 0, (6 * MM, 5 * MM), (1600 * UM, 200 * UM));
             let y = 5 * MM + 100 * UM + 50 * UM + 125 * UM;
+            // Net a's track starts on r1 (so it isn't copper on no pad,
+            // #1388); net b's starts clear of it.
+            let from = if net == "a" { 5 * MM } else { 6 * MM };
             s.track(
                 "t1",
                 net,
                 CopperLayer::Top,
                 250 * UM,
-                &[(6 * MM, y), (9 * MM, y)],
+                &[(from, y), (9 * MM, y)],
             );
             let c = connect::connect("b", &s);
             (
