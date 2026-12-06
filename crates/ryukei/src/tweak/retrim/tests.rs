@@ -2822,3 +2822,74 @@ fn a_retrim_under_two_keys_is_one_body_after_renaming() {
         assert_eq!(x, y, "{to:?}");
     }
 }
+
+/// Plan 26.A: FTC 07's torus/cylinder pair, tangent all along its seam
+/// and withheld (the guard above), is not traced whole: the table
+/// answers `Uncertain` having spent little more than the first trace's
+/// cap. Marked not smooth, the same pair is traced on, as before.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn ftc_07s_smooth_seam_withheld_is_not_traced_whole() {
+    use crate::boolean::table::{Scope, build_capped};
+    use crate::codec::decode_body;
+    let input = decode_body(include_bytes!(
+        "../../../tests/data/nist_ftc_07_seam_input.body"
+    ))
+    .unwrap();
+    let work = decode_body(include_bytes!(
+        "../../../tests/data/nist_ftc_07_seam_work.body"
+    ))
+    .unwrap();
+    let e = input
+        .edges()
+        .find(|&e| input.edge_fins(e).count() == 2)
+        .expect("the seam edge");
+    assert_eq!(super::held::held_class(&input, e), Some(true));
+    let fins: Vec<_> = input.edge_fins(e).collect();
+    let face = |fin| input.loops[input.fins[fin].loop_].face;
+    let working = |f: FaceId| match work.by_name(input.faces[f].name) {
+        Some(EntityId::Face(w)) => w,
+        _ => panic!("no working face for {f:?}"),
+    };
+    let (wa, wb) = (working(face(fins[0])), working(face(fins[1])));
+    let spent = |smooth: bool| {
+        let mut seam = super::body::seam_for(
+            &input,
+            e,
+            (&work, wa),
+            (&work, wb),
+            crate::intersect::SeamKind::Running,
+        )
+        .expect("with pcurves");
+        seam.smooth = smooth;
+        let key = if wa < wb {
+            (wa, wb)
+        } else {
+            seam.pcurves.swap(0, 1);
+            (wb, wa)
+        };
+        let pairs: std::collections::BTreeSet<(FaceId, FaceId)> = [key].into();
+        let seams: crate::intersect::Seams = [(key, vec![seam])].into();
+        let w = crate::work::Work::unlimited();
+        let m = crate::work::Meter::new(&w);
+        let ops = [work.clone()];
+        // Under a cap of its own, so the whole trace stops soon.
+        let r = m.capped_by(1 << 20, || {
+            build_capped(
+                &ops,
+                Scope::Pairs(&pairs),
+                Some(crate::work::Scope::Meet),
+                Some(&seams),
+                &m,
+            )
+        });
+        assert!(r.is_err(), "the pair never certifies");
+        m.spent()
+    };
+    let (smooth, traced) = (spent(true), spent(false));
+    assert!(smooth < 1 << 18, "{smooth}");
+    assert!(traced > 1 << 20, "{traced}");
+}
