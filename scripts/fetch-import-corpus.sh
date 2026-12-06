@@ -143,7 +143,7 @@ grep -E '^altium-(project|ref) ' "$list" | while read -r kind set repo commit pa
         fi
         mv "$file.part" "$file"
     fi
-    if [ "$kind" = altium-ref ] && [ "$rest" = gerber-zip ] && [ -z "$(ls -A "$file.d" 2>/dev/null)" ]; then
+    if [ "$kind" = altium-ref ] && [ "$rest" = gerber-zip ] && [ -z "$(find "$file.d" -mindepth 1 -print 2>/dev/null | head -n 1)" ]; then
         # unzip, else Python's zipfile (which keeps members inside the
         # folder: it drops `..` and leading slashes).
         if command -v unzip >/dev/null 2>&1; then

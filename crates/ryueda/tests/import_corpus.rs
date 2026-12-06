@@ -1470,15 +1470,15 @@ fn altium_gerbers(
         let area = if v["whole"] == json!(true) {
             None
         } else {
-            let mut poly = vec![[
-                v["area"]["start"][0].as_i64().unwrap_or(0),
-                v["area"]["start"][1].as_i64().unwrap_or(0),
-            ]];
-            for e in v["area"]["edges"].as_array().into_iter().flatten() {
-                if let (Some(x), Some(y)) = (e["to"][0].as_i64(), e["to"][1].as_i64()) {
-                    poly.push([x, y]);
-                }
+            // Its contour's corners, an arc's middle among them.
+            let c = &v["contour"];
+            let pt = |p: &Value| Some([p[0].as_i64()?, p[1].as_i64()?]);
+            let mut poly: Vec<[i64; 2]> = pt(&c["start"]).into_iter().collect();
+            for e in c["edges"].as_array().into_iter().flatten() {
+                poly.extend(pt(&e["mid"]));
+                poly.extend(pt(&e["to"]));
             }
+            assert!(poly.len() >= 3, "{set}: a pour with no contour: {v}");
             Some(poly)
         };
         pours.entry(layer).or_default().push(area);
