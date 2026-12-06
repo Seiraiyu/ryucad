@@ -2603,6 +2603,78 @@ mod tests {
     }
 
     #[test]
+    fn a_copper_graphic_is_held_clear_of_another_nets_track() {
+        // A netless 0.6 mm square; a 0.25 mm track of net b `gap` above it.
+        let at = |gap: i64| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.copper_graphic("u1", "g1", 0, (5 * MM, 5 * MM), (600 * UM, 600 * UM));
+            let y = 5 * MM + 300 * UM + gap + 125 * UM;
+            s.track(
+                "t1",
+                "b",
+                CopperLayer::Top,
+                250 * UM,
+                &[(2 * MM, y), (8 * MM, y)],
+            );
+            clearance(&connect::connect("b", &s), &Rules::plain(P), Scope::All)
+        };
+        assert!(at(P.clearance_nm).is_empty());
+        let f = at(P.clearance_nm - 1);
+        assert_eq!(codes(&f), [Code::DrcClearance], "{f:?}");
+        assert_eq!(f[0].refs, ["b:track/t1", "b:u1#graphic/g1"]);
+        assert_eq!(f[0].details["layer"], "copper.top");
+    }
+
+    #[test]
+    fn a_copper_graphic_touching_a_pad_takes_its_net() {
+        // The graphic overlaps r1/1 (net a); a track 50 µm above it.
+        let near = |net: &str| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd("r1", "1", (5 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+                .copper_graphic("u1", "g1", 0, (6 * MM, 5 * MM), (1600 * UM, 200 * UM));
+            let y = 5 * MM + 100 * UM + 50 * UM + 125 * UM;
+            s.track(
+                "t1",
+                net,
+                CopperLayer::Top,
+                250 * UM,
+                &[(6 * MM, y), (9 * MM, y)],
+            );
+            let c = connect::connect("b", &s);
+            (
+                copper(&c, false),
+                clearance(&c, &Rules::plain(P), Scope::All),
+            )
+        };
+        let (cu, cl) = near("a");
+        assert!(cu.is_empty() && cl.is_empty(), "{cu:?} {cl:?}");
+        let (_, cl) = near("b");
+        assert_eq!(codes(&cl), [Code::DrcClearance], "{cl:?}");
+        assert_eq!(cl[0].refs, ["b:track/t1", "b:u1#graphic/g1"]);
+    }
+
+    /// Net ties aren't modelled (#1381): copper joining two nets' pads is
+    /// a short, a graphic's as any other's.
+    #[test]
+    fn a_copper_graphic_between_two_nets_pads_is_a_short() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .smd("r2", "1", (4 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"))
+            .copper_graphic("u1", "g1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+    }
+
+    #[test]
+    fn a_copper_graphic_near_the_edge_is_an_edge_finding() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.copper_graphic("u1", "g1", 0, (250 * UM, 5 * MM), (200 * UM, 200 * UM));
+        let f = edges(&connect::connect("b", &s), &s, &Rules::plain(P), Scope::All);
+        assert_eq!(codes(&f), [Code::DrcEdgeClearance], "{f:?}");
+        assert_eq!(f[0].refs, ["b:u1#graphic/g1"]);
+    }
+
+    #[test]
     fn mask_clearance_fires_a_nanometre_under_its_rule() {
         let g = P.clearance_nm + MM;
         let y = 5 * MM + 300 * UM + g + 125 * UM;
