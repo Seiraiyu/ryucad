@@ -685,6 +685,17 @@ impl Config {
             .unwrap_or_else(|| crate::package::Format::DEFAULT.to_vec())
     }
 
+    /// The formats a release's package holds when `product` builds it:
+    /// the project's, else that product's defaults
+    /// ([`crate::package::Format::defaults`]); `None` when the project
+    /// names none and the product builds no packages.
+    pub fn package_formats_for(&self, product: &str) -> Option<Vec<crate::package::Format>> {
+        match &self.packages {
+            Some(f) => Some(f.clone()),
+            None => crate::package::Format::defaults(product).map(<[_]>::to_vec),
+        }
+    }
+
     pub fn from_json(v: &Value) -> Result<Config> {
         Config::from_json_in(v, crate::NAMED)
     }
@@ -903,6 +914,30 @@ pub fn branch_name(b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_formats_default_by_product() {
+        use crate::package::Format;
+        let none = Config::default();
+        assert_eq!(none.package_formats_for("ryucad"), Some(none.package_formats()));
+        assert_eq!(
+            none.package_formats_for("ryueda"),
+            Some(Format::DEFAULT_EDA.to_vec())
+        );
+        assert_eq!(none.package_formats_for("ryuplm"), None);
+        let named = Config {
+            packages: Some(vec![Format::Bom, Format::Fab]),
+            ..Config::default()
+        };
+        assert_eq!(
+            named.package_formats_for("ryueda"),
+            Some(vec![Format::Bom, Format::Fab])
+        );
+        assert_eq!(
+            named.package_formats_for("ryuplm"),
+            Some(vec![Format::Bom, Format::Fab])
+        );
+    }
 
     fn full() -> Value {
         json!({
