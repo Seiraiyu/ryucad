@@ -128,7 +128,7 @@ The design is document 924 in the Coxswain planning project `ryucad-ryukei`; the
   - `--group` sets the group and `--ungroup` clears it;
   - `--ref-at`, `--ref-rotation`, `--ref-hide` and `--ref-show` edit the designator.
 
-  Without `--at` and without a constraint a placed part stays where it is, so `board place B R1 --ref-at 0,1.5` moves only the designator. The answer's entry adds `constraints`, `group` and `legalised` (`searched_nm`, `tried`) only when set; `board show` prints a placement the same way, so stage 5's answers don't move.
+  Without `--at` and without a constraint a placed part stays where it is, so `board place B R1 --ref-at 0,1.5` moves only the designator. With a near or edge constraint and no `--at`, a placed part still stays where it is when every constraint given holds there (judged by `place::judge_one`, as DRC judges it, at the part's current rotation and side); otherwise the legaliser moves it, its entry adds `moved_from`, and the answer adds `moved: [{occurrence, refdes, from, to, message}]` (#1263), which `--brief` keeps. The answer's entry adds `constraints`, `group` and `legalised` (`searched_nm`, `tried`) only when set; `board show` prints a placement the same way, so stage 5's answers don't move.
 - **Groups** (`board::group`): `board group list` (each group with its members, sorted), `board group move B G --by DX,DY | --rotate A [--about X,Y]`, `board group flip B G`.
   - The centre is the members' places' box midpoint, rounding down.
   - A turn goes through `Place::point` (exact for quarter turns, `ryu_math` otherwise) and adds A to each rotation.

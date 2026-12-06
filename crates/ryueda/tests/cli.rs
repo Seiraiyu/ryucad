@@ -9184,6 +9184,64 @@ fn parts_placed_by_constraint_from_the_cli() {
     assert!(placement_of(&p, "main", "R1").get("side").is_none());
 }
 
+/// A placed part given a constraint it already meets stays where it is;
+/// one that must move says from where, in the brief answer too (#1263:
+/// round rp2040-2's R2 moved 3 mm onto a lane without a word).
+#[test]
+fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let first = p.ok(&[
+        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm",
+    ]);
+    let at = first["placed"][0]["at"].clone();
+    assert!(first["placed"][0].get("legalised").is_some(), "{first}");
+    assert!(
+        first["placed"][0].get("moved_from").is_none(),
+        "a first place moves nothing: {first}"
+    );
+    // The same constraint again, no --at: it holds where R2 is, so R2 stays.
+    let ops =
+        json!([{"ref": "R2", "constraints": [{"near": "R1/2", "within": "1mm"}]}]).to_string();
+    let again = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert!(
+        again["placed"][0].get("legalised").is_none(),
+        "a placed part whose constraint holds stays: {again}"
+    );
+    assert!(again["placed"][0].get("moved_from").is_none(), "{again}");
+    assert!(again.get("moved").is_none(), "{again}");
+    assert_eq!(again["placed"][0]["at"], at, "{again}");
+    assert_eq!(placement_of(&p, "main", "R2")["at"], at);
+    // Moved 5 mm off by hand, then asked again: it must move, and the
+    // answer, brief too, says from where.
+    let off = json!([at[0].as_i64().unwrap() + 5_000_000, at[1].clone()]);
+    let hand = json!([{"ref": "R2", "at": off.clone()}]).to_string();
+    p.ok(&["board", "place", "main", "--ops", &hand]);
+    let m = p.ok(&["board", "place", "main", "--ops", &ops, "--brief"]);
+    assert!(m["drc"]["by_code"].is_object(), "a brief answer: {m}");
+    let e = &m["placed"][0];
+    assert!(e.get("legalised").is_some(), "{m}");
+    assert_eq!(e["moved_from"], off, "{m}");
+    assert_eq!(e["at"], at, "back where the legaliser puts it: {m}");
+    let mv = &m["moved"][0];
+    assert_eq!(mv["refdes"], "R2", "{m}");
+    assert_eq!(mv["from"], off, "{m}");
+    assert_eq!(mv["to"], at, "{m}");
+    let msg = mv["message"].as_str().unwrap();
+    assert!(msg.starts_with("moved R2 from ("), "{msg}");
+    assert!(msg.ends_with("to meet near R1/2"), "{msg}");
+}
+
+/// `board place --help` says a part a constraint moves says so (#1263).
+#[test]
+fn board_place_help_says_a_moved_part_says_so() {
+    let place = board_help(&["place"]);
+    assert!(place.contains("moved_from"), "{place}");
+}
+
 /// #1095: two parts' designators on one another are a warning naming both,
 /// with `--ref-at` as its fix; moving one clears it.
 #[test]

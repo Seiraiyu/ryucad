@@ -1981,9 +1981,11 @@ enum BoardCmd {
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
         /// request changes them; --at puts it on the top unless --side says
-        /// bottom; without --at or a constraint a placed part stays where it
-        /// is, on its side. Parts placed by one request don't see each
-        /// other's new places: place them in turn.
+        /// bottom; without --at a placed part stays where it is, on its
+        /// side, unless a constraint given doesn't hold there: then the
+        /// legaliser moves it, its entry says moved_from and the answer's
+        /// moved says from where to where. Parts placed by one request don't
+        /// see each other's new places: place them in turn.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         /// Degrees counterclockwise.
