@@ -1155,7 +1155,26 @@ const KNOWN_ALTIUM_PNP: &[(&str, &str, &str)] = &[];
 
 /// Copper layers of the Altium projects whose Gerber differs from ours
 /// where it may not: (set, our layer, why).
-const KNOWN_ALTIUM_GERBER: &[(&str, &str, &str)] = &[];
+const KNOWN_ALTIUM_GERBER: &[(&str, &str, &str)] = &[
+    ("limesdr-usb", "in1", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in2", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in3", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in4", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in5", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in6", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in7", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in8", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in9", UNUSED_INNER_PADS),
+    ("limesdr-usb", "in10", UNUSED_INNER_PADS),
+];
+
+/// LimeSDR's Gerbers leave out inner pads that connect to nothing (about
+/// 900 flashes an inner layer against 4,000 on the outer ones, where its
+/// board has 2,041 vias), as Altium's per-layer via and pad sizes say;
+/// ryueda's vias and through pads have one size on every layer they span
+/// (per-layer via diameters wait: ryueda-import.md).
+const UNUSED_INNER_PADS: &str =
+    "Altium left out unconnected inner pads; ryueda's vias have one size on every layer";
 
 /// The pinned Altium projects against the outputs their repositories
 /// publish (ryueda 11.D): each pick-and-place row (gbpp's and LimeSDR's
