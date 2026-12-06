@@ -1101,12 +1101,16 @@ fn a_boards_readiness_is_its_drc_and_its_properties() {
         &["board", "place", b, "TP3", "--at", "4.5,2.5"],
     );
     let found = problems(&board);
+    // TP3's: the theirs side's stub track is a board_drc_error of its own
+    // (copper_dangling, #1388), so the finding is picked by its code.
     let drc = found
         .iter()
-        .find(|p| p["code"] == "board_drc_error")
+        .find(|p| {
+            p["code"] == "board_drc_error"
+                && p["details"]["finding"]["code"] == "net_claim_mismatch"
+        })
         .unwrap_or_else(|| panic!("{found:?}"));
     assert_eq!(drc["details"]["board"], b);
-    assert_eq!(drc["details"]["finding"]["code"], "net_claim_mismatch");
 }
 
 /// A board's proposal records its own content and its results, `drc` and
