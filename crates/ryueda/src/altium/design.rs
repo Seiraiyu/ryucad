@@ -590,6 +590,18 @@ fn names(
                 }
             }
         }
+        // A net named as a rail (a port's or entry's name, as Altium
+        // keeps it apart) is renamed: ryueda's names are one namespace.
+        for n in b.nets.values_mut() {
+            if built.design.rails.contains(&n.name) {
+                let to = format!("{}_NET", n.name);
+                notes.push(
+                    Note::warning(Code::ImportRenamed, &file, &n.name, "a net named as a rail")
+                        .with("to", &to),
+                );
+                n.name = to;
+            }
+        }
         // A port named as a rail is renamed: ryueda's names are one
         // namespace.
         for p in b.ports.values_mut() {

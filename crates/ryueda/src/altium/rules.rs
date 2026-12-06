@@ -422,6 +422,28 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
     for (_, t) in b.tracks.values() {
         p.track_width_min_nm = p.track_width_min_nm.min(t.width_nm);
     }
+    for (_, pour) in b.pours.values() {
+        if let Some(w) = pour.min_width_nm {
+            p.track_width_min_nm = p.track_width_min_nm.min(w);
+        }
+        if let Some(c) = pour.clearance_nm {
+            p.clearance_nm = p.clearance_nm.min(c);
+        }
+        if let Some(t) = &pour.thermal {
+            p.clearance_nm = p.clearance_nm.min(t.gap_nm);
+            p.track_width_min_nm = p.track_width_min_nm.min(t.spoke_nm);
+        }
+    }
+    for s in &sets {
+        if let Some(pr) = &s.pour {
+            if let Some(g) = pr.thermal_gap_nm {
+                p.clearance_nm = p.clearance_nm.min(g);
+            }
+            if let Some(w) = pr.thermal_spoke_nm {
+                p.track_width_min_nm = p.track_width_min_nm.min(w);
+            }
+        }
+    }
     for (_, v) in b.vias.values() {
         p.drill_min_nm = p.drill_min_nm.min(v.drill_nm);
         p.drill_max_nm = p.drill_max_nm.max(v.drill_nm);

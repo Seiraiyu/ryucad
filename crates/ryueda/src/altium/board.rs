@@ -543,6 +543,50 @@ impl Sch<'_> {
     }
 }
 
+/// An occurrence that names a split part through one of its units' sheets
+/// taken to the part's home: the block holding the component, by its one
+/// occurrence (11.A keeps a split part in its lowest unit's sheet).
+fn home(design: &crate::import::model::Design, path: Vec<Key>) -> Option<Vec<Key>> {
+    let ck = path.last()?.clone();
+    let mut block = design.root.clone();
+    for ik in &path[..path.len() - 1] {
+        block = design.blocks.get(&block)?.instances.get(ik)?.of.clone();
+    }
+    if design.blocks.get(&block)?.components.contains_key(&ck) {
+        return Some(path);
+    }
+    let target = design
+        .blocks
+        .iter()
+        .find(|(_, b)| b.components.contains_key(&ck))
+        .map(|(k, _)| k.clone())?;
+    let mut found: Vec<Vec<Key>> = Vec::new();
+    let mut stack: Vec<(Key, Vec<Key>)> = vec![(design.root.clone(), Vec::new())];
+    while let Some((b, p)) = stack.pop() {
+        if p.len() > 64 {
+            continue;
+        }
+        if b == target {
+            found.push(p.clone());
+        }
+        if let Some(bl) = design.blocks.get(&b) {
+            for (ik, i) in &bl.instances {
+                let mut q = p.clone();
+                q.push(ik.clone());
+                stack.push((i.of.clone(), q));
+            }
+        }
+    }
+    match found.as_slice() {
+        [one] => {
+            let mut p = one.clone();
+            p.push(ck);
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
 /// Each component's designator on the board: its designator text's
 /// (a `WideStrings6` text when it names one), by component index.
 pub fn designators(doc: &PcbDoc) -> BTreeMap<usize, String> {
@@ -587,7 +631,9 @@ pub fn placements(
     let mut renamed = 0usize;
     for (ci, c) in doc.components.iter().enumerate() {
         let uid = c.get("SOURCEUNIQUEID").unwrap_or("");
-        let Some(path) = sch.occurrence(&index, uid, c.get("SOURCEHIERARCHICALPATH").unwrap_or(""))
+        let Some(path) = sch
+            .occurrence(&index, uid, c.get("SOURCEHIERARCHICALPATH").unwrap_or(""))
+            .and_then(|p| home(design, p))
         else {
             unlinked.push(ci);
             continue;
@@ -971,6 +1017,81 @@ pub type Footprints = (
     BTreeMap<usize, (String, crate::board::file::PartFields)>,
 );
 
+/// A footprint mended where Altium holds what ryueda's footprints don't
+/// (observed on the pinned boards): a pad of no size with a drill is a
+/// hole (`npth`, the drill's size), one with none goes; a pad smaller than
+/// its drill grows to hold it; a keepout or drawing ryueda refuses goes.
+/// How many things were mended.
+pub fn mend(fp: &mut crate::footprint::Footprint) -> usize {
+    use crate::footprint::{Drill, PadKind};
+    let mut n = 0;
+    for _ in 0..3 {
+        let faults: Vec<(String, String)> = fp
+            .check()
+            .into_iter()
+            .filter(|f| f.is_error())
+            .filter_map(|f| {
+                Some((
+                    f.error.details["pointer"].as_str()?.to_owned(),
+                    f.error.message.clone(),
+                ))
+            })
+            .collect();
+        if faults.is_empty() {
+            break;
+        }
+        for (ptr, msg) in faults {
+            let mut parts = ptr.trim_start_matches('/').splitn(3, '/');
+            let (Some(kind), Some(id)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let Ok(id) = crate::id::Id::parse(id, "footprint object") else {
+                continue;
+            };
+            match kind {
+                "pads" => {
+                    let Some(p) = fp.pads.get_mut(&id) else {
+                        continue;
+                    };
+                    let drill = p.drill.as_ref().map(|d| match d {
+                        Drill::Round {
+                            diameter_nm,
+                            offset,
+                        } => ([*diameter_nm, *diameter_nm], *offset),
+                        Drill::Slot { size, offset } => (*size, *offset),
+                    });
+                    if msg.contains("size isn't positive") && !msg.contains("drill") {
+                        match drill {
+                            Some((d, _)) if d[0] > 0 && d[1] > 0 => {
+                                p.kind = PadKind::Npth;
+                                p.size = d;
+                                p.layers = vec!["copper.all".into()];
+                                p.number = None;
+                            }
+                            _ => {
+                                fp.pads.remove(&id);
+                            }
+                        }
+                        n += 1;
+                    } else if msg.contains("drill reaches outside")
+                        && let Some((d, off)) = drill
+                    {
+                        p.size = [
+                            p.size[0].max(2 * off[0].abs() + d[0]),
+                            p.size[1].max(2 * off[1].abs() + d[1]),
+                        ];
+                        n += 1;
+                    }
+                }
+                "keepouts" if fp.keepouts.remove(&id).is_some() => n += 1,
+                "graphics" if fp.graphics.remove(&id).is_some() => n += 1,
+                _ => {}
+            }
+        }
+    }
+    n
+}
+
 /// Two footprints alike to within 100 nm (and 100 millidegrees): a part
 /// turned other than by quarter turns comes back from the board up to
 /// about 50 nm off its twins (odrive's board, observed), while two
@@ -1017,6 +1138,7 @@ pub fn footprints(
     r: &mut Rounding,
 ) -> Result<Footprints, Error> {
     let pairs = mech_pairs(&doc.board);
+    let mut mends: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_comp: BTreeMap<usize, Vec<super::pcblib::Prim>> = BTreeMap::new();
     let mut off_copper: BTreeMap<String, usize> = BTreeMap::new();
     for (storage, _, pre, p) in &doc.prims {
@@ -1077,6 +1199,10 @@ pub fn footprints(
         };
         let (mut fp, bodies) = super::pcblib::to_footprint(&raw, mech, r, &mut noted)
             .map_err(|e| e.with("source", board).with("item", &pattern))?;
+        let mended = mend(&mut fp);
+        if mended > 0 {
+            *mends.entry(pattern.clone()).or_default() = mended;
+        }
         // The designator's and comment's places are the placement's: one
         // footprint however a designer moved them.
         let fields = crate::board::file::PartFields {
@@ -1127,6 +1253,18 @@ pub fn footprints(
         keys.insert(ci, (k, fields));
     }
     notes.extend(noted.faults(board).into_iter().map(Note));
+    for (pattern, n) in mends {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                board,
+                &pattern,
+                "pads or drawings ryueda's footprints can't hold, made ones they can (a pad of no size a hole, a pad smaller than its drill grown to it) or left out",
+            )
+            .with("reason", "footprint_fault")
+            .with("count", n),
+        );
+    }
     for (pattern, n) in off_copper {
         notes.push(
             Note::warning(
@@ -1160,6 +1298,7 @@ impl Left {
                 "layer" => "on a copper layer the board's stack lacks",
                 "mask_polygon" => "on a layer that isn't copper (a mask's)",
                 "polygon_type" => "of a polygon type ryueda doesn't pour",
+                "degenerate" if what == "tracks" => "of no length",
                 "degenerate" => "with fewer than three points",
                 "free_copper" => "of copper drawn on no net",
                 "open_keepout" => "keep-out lines that don't close",
@@ -1263,6 +1402,10 @@ fn free_copper(
                     tracks.add("no_pad");
                     continue;
                 };
+                if a == e {
+                    tracks.add("degenerate");
+                    continue;
+                }
                 let key = Key::new(
                     "track",
                     format!(

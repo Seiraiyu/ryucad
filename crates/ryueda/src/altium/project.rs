@@ -146,7 +146,26 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     let mut list = vec![path.to_path_buf()];
     let project = match ext.as_str() {
         "prjpcb" => prjpcb::read(path, &read_bytes(path)?)?,
-        "schdoc" => lone(&path.file_name().unwrap_or_default().to_string_lossy()),
+        "schdoc" => {
+            // A sheet alone, and the sheets its sheet symbols place, found
+            // beside it.
+            let mut p = lone(&path.file_name().unwrap_or_default().to_string_lossy());
+            let mut i = 0;
+            while i < p.sheets.len() && i < 1_000 {
+                let doc = prjpcb::resolve(&folder, &p.sheets[i])?;
+                let d = super::sch::read(&read_bytes(&doc)?).map_err(|b| b.error(&doc))?;
+                for r in d.recs.iter().filter(|r| r.kind == 33) {
+                    if let Some(f) = r.props.get("Text").map(str::trim).filter(|f| !f.is_empty())
+                        && !p.sheets.iter().any(|x| x.eq_ignore_ascii_case(f))
+                        && prjpcb::resolve(&folder, f).is_ok()
+                    {
+                        p.sheets.push(f.to_owned());
+                    }
+                }
+                i += 1;
+            }
+            p
+        }
         _ => {
             // A board alone (design 1145's board-only import).
             let mut p = lone("");
@@ -169,11 +188,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     // Sheets, read in parallel, taken in the project's order.
     let read_sheet = |doc: &String| -> Result<(PathBuf, SheetFile)> {
         stage.step(|| doc.clone())?;
-        let p = if ext == "schdoc" {
-            path.to_path_buf()
-        } else {
-            prjpcb::resolve(&folder, doc)?
-        };
+        let p = prjpcb::resolve(&folder, doc)?;
         let bytes = read_bytes(&p)?;
         let d = super::sch::read(&bytes).map_err(|b| b.error(&p))?;
         let parts = super::sch::parts(&d);
@@ -365,7 +380,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         .collect();
     let mut rounding: BTreeMap<String, Rounding> = BTreeMap::new();
     let mut r = Rounding::default();
-    let (symbols, devices) = parts::devices(&ins, &mut notes, &mut r)?;
+    let (mut symbols, mut devices) = parts::devices(&ins, &mut notes, &mut r)?;
     if r.count > 0 {
         rounding.insert(sheets[0].key.clone(), r);
     }
@@ -383,21 +398,88 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
                 .push(Key::new("component", format!("{key}:{uid}")));
         }
     }
+    // Each device's footprint: its part's on the board, else a project
+    // library's of the name its implementation gives.
+    let fk_of: Vec<Option<String>> = devices
+        .iter()
+        .enumerate()
+        .map(|(di, d)| {
+            ck_of_device
+                .get(&di)
+                .into_iter()
+                .flatten()
+                .find_map(|ck| board_fp_of.get(ck).cloned())
+                .or_else(|| {
+                    d.drawn.footprints.iter().find_map(|(name, _)| {
+                        footprints
+                            .keys()
+                            .find(|k| k.rsplit_once(' ').is_some_and(|(_, n)| n == name))
+                            .cloned()
+                    })
+                })
+        })
+        .collect();
+    // A device whose footprint lacks a pad for one of its pins (a pad the
+    // designer deleted on the board: Altium leaves the pin unconnected)
+    // takes a variant of its symbol with those pins not connected.
+    let pads_of = |k: &str| -> Option<std::collections::BTreeSet<String>> {
+        let f = board_fps.get(k).or_else(|| footprints.get(k))?;
+        Some(
+            f.footprint
+                .pads
+                .values()
+                .filter_map(|p| p.number.clone())
+                .collect(),
+        )
+    };
+    let mut variants: Vec<(usize, String, crate::symbol::Symbol, Vec<String>)> = Vec::new();
+    for (di, d) in devices.iter().enumerate() {
+        let (Some(fk), Some(sym)) = (fk_of[di].clone(), symbols.get(&d.symbol)) else {
+            continue;
+        };
+        let Some(pads) = pads_of(&fk) else { continue };
+        let missing: Vec<String> = sym
+            .pins
+            .iter()
+            .filter(|(n, p)| !pads.contains(*n) && p.ty != crate::symbol::PinType::NoConnect)
+            .map(|(n, _)| n.clone())
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let mut v = sym.clone();
+        for n in &missing {
+            if let Some(p) = v.pins.get_mut(n) {
+                p.ty = crate::symbol::PinType::NoConnect;
+            }
+        }
+        variants.push((
+            di,
+            format!("{} nc {}", d.symbol, missing.join(" ")),
+            v,
+            missing,
+        ));
+    }
+    for (di, key, v, missing) in variants {
+        notes.push(
+            Note::warning(
+                Code::ImportSymbolDiffers,
+                "library",
+                &devices[di].designator,
+                &format!(
+                    "pins {} have no pad on the board's footprint: a symbol with them not connected",
+                    missing.join(", ")
+                ),
+            )
+            .with("kind", "symbol")
+            .with("symbol", &key),
+        );
+        symbols.entry(key.clone()).or_insert(v);
+        devices[di].symbol = key;
+    }
     let footprint_of = |d: &Device| -> Option<String> {
         let di = devices.iter().position(|x| std::ptr::eq(x, d))?;
-        ck_of_device
-            .get(&di)
-            .into_iter()
-            .flatten()
-            .find_map(|ck| board_fp_of.get(ck).cloned())
-            .or_else(|| {
-                d.drawn.footprints.iter().find_map(|(name, _)| {
-                    footprints
-                        .keys()
-                        .find(|k| k.rsplit_once(' ').is_some_and(|(_, n)| n == name))
-                        .cloned()
-                })
-            })
+        fk_of[di].clone()
     };
     let (components, per) = parts::components(&devices, footprint_of);
     for d in &devices {
