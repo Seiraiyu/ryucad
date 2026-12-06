@@ -3101,7 +3101,10 @@ mod tests {
             (Code::ImportNetlistDiffers, "import_netlist_differs"),
             (Code::ImportUnreadable, "import_unreadable"),
             (Code::ImportCodepageAssumed, "import_codepage_assumed"),
-            (Code::ImportConnectionAmbiguous, "import_connection_ambiguous"),
+            (
+                Code::ImportConnectionAmbiguous,
+                "import_connection_ambiguous",
+            ),
             (Code::ImportShapeAsPour, "import_shape_as_pour"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
