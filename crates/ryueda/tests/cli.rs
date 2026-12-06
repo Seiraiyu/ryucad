@@ -8093,6 +8093,51 @@ fn board_length_answers_routed_lengths_and_their_rules() {
     assert!(c.get("longest_nm").is_some(), "{c}");
 }
 
+/// #1364: a pad a track passes through mid-path (the buck's vsns runs
+/// U1/5, R9/2, R8/1) is a node of its path, so the net has a length.
+#[test]
+fn a_pad_met_mid_track_counts_in_board_length() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let check = |p: &Pair| {
+        let v = p.ok(&["board", "length", id, "--net", "vsns"]);
+        let n = &v["nets"][0];
+        let len = n["length_nm"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("vsns has no length: {v}"));
+        // One track from U1/5 to R8/1: the longest path is all of it.
+        let top = n["per_layer_nm"]["top"].as_i64().unwrap();
+        assert!((len - top).abs() <= 1, "{len} against {top}: {v}");
+        let pairs = n["pairs"].as_array().unwrap();
+        assert!(pairs.iter().all(|x| x["length_nm"].is_i64()), "{v}");
+        assert!(
+            pairs
+                .iter()
+                .any(|x| x["a"].as_str().unwrap().ends_with("R9/2")
+                    || x["b"].as_str().unwrap().ends_with("R9/2")),
+            "{v}"
+        );
+    };
+    check(&p);
+    // As the merge round had it: straight through R9/2.
+    p.ok(&[
+        "board",
+        "track",
+        "edit",
+        id,
+        "oi325vewri",
+        "--path",
+        "U1/5",
+        "R9/2",
+        "R8/1",
+    ]);
+    check(&p);
+}
+
 #[test]
 fn a_net_is_tuned_to_its_target_and_refused_when_it_cant_be() {
     let p = Pair::buck();
