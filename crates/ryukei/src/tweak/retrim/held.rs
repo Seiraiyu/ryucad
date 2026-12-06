@@ -942,6 +942,16 @@ mod tests {
             .find(|&e| input.edge_fins(e).count() == 2)
             .unwrap();
         assert!(held_tangent(&input, e));
+        // Tangent only in places, so held but not smooth (plan 26.A): its
+        // pair keeps the whole trace.
+        assert!(matches!(
+            crate::tweak::classify::tangent(&input, e),
+            Err(Error::InvalidTweak(TweakError::Unsupported {
+                case: TweakCase::PartlySmooth,
+                ..
+            }))
+        ));
+        assert_eq!(held_class(&input, e), Some(false));
     }
 
     /// STC 07's plane/NURBS pair at a frontier (census III, plan 19.B):
