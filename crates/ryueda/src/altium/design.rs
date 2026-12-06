@@ -330,6 +330,7 @@ pub fn join(
             );
         }
     }
+    drawings(&mut built, &files, &translated, sheets);
     let order: Vec<String> = sheets.iter().map(|s| s.key.clone()).collect();
     names(&mut built, project, &order, &files.root, &translated, notes);
     Ok(Joined {
@@ -338,6 +339,77 @@ pub fn join(
         join,
         translated,
     })
+}
+
+/// Each block's drawing: its sheet on ryueda's paper nearest the
+/// source's, each part where Altium draws it (its `Location`, y up from
+/// the sheet's lower left as Altium's is) turned and mirrored as placed
+/// (`M·R(o)`: KiCad's `matrix(90·o, Mirror::Y)`), each sheet symbol at
+/// its corner; wires, labels and text never (question 1577).
+fn drawings(
+    built: &mut Built,
+    files: &Files,
+    translated: &BTreeMap<String, Translated>,
+    sheets: &[SheetFile],
+) {
+    for s in sheets {
+        let bk = if s.key == files.root {
+            Key::new("block", "/")
+        } else {
+            Key::new("block", &s.key)
+        };
+        let Some(block) = built.design.blocks.get_mut(&bk) else {
+            continue;
+        };
+        let t = &translated[&s.key];
+        let (size, _) = hier::paper_of(t.sheet.paper.as_ref());
+        let mut d = crate::import::model::Drawing {
+            sheets: vec![(block.name.clone(), size.to_owned())],
+            parts: BTreeMap::new(),
+        };
+        let mut r = super::units::Rounding::default();
+        let ksheet = &files.sheets[&s.key];
+        for (ck, unit, i) in built.placed.get(&s.key).into_iter().flatten() {
+            if !block.components.contains_key(ck) {
+                continue;
+            }
+            let uuid = &ksheet.symbols[*i].uuid;
+            let Some(pi) = t.uids.iter().position(|u| u == uuid) else {
+                continue;
+            };
+            let part = &s.parts[pi];
+            let mirror = if part.mirrored {
+                crate::kicad::sch::Mirror::Y
+            } else {
+                crate::kicad::sch::Mirror::None
+            };
+            d.parts.insert(
+                (ck.clone(), *unit),
+                crate::import::model::Drawn {
+                    sheet: 0,
+                    at: [
+                        super::units::nm(part.at[0], &mut r),
+                        super::units::nm(part.at[1], &mut r),
+                    ],
+                    matrix: crate::kicad::place::matrix(u16::from(part.orientation) * 90, mirror),
+                },
+            );
+        }
+        for sym in &ksheet.sheets {
+            let ik = Key::new("instance", format!("{}:{}", s.key, sym.uuid));
+            if block.instances.contains_key(&ik) {
+                d.parts.insert(
+                    (ik, None),
+                    crate::import::model::Drawn {
+                        sheet: 0,
+                        at: sym.at,
+                        matrix: [[1, 0], [0, 1]],
+                    },
+                );
+            }
+        }
+        block.drawing = Some(d);
+    }
 }
 
 /// Directives taken from their markers: `ClassName` puts the net in that
@@ -1079,6 +1151,32 @@ pub(crate) mod tests {
                 .filter(|n| n.0.error.code == Code::ImportRuleDropped)
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn a_sheets_parts_are_drawn_where_altium_draws_them() {
+        let a = [
+            "|RECORD=31|SheetStyle=1",
+            "|RECORD=1|LibReference=R|UniqueID=RU|PartCount=2|CurrentPartId=1|Location.X=100|Location.Y=200|Orientation=1|IsMirrored=T",
+            "|RECORD=2|OwnerIndex=1|Location.X=100|Location.Y=210|PinLength=10|PinConglomerate=1|Designator=1",
+            "|RECORD=34|OwnerIndex=1|Text=R1",
+        ];
+        let j = join(
+            "p",
+            &project(3),
+            &[sheet_file("a.SchDoc", &a)],
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let b = &j.built.design.blocks[&Key::new("block", "/")];
+        let d = b.drawing.as_ref().unwrap();
+        assert_eq!(d.sheets[0].1, "a3");
+        let (_, drawn) = d.parts.iter().next().unwrap();
+        assert_eq!(drawn.at, [25_400_000, 50_800_000]);
+        assert_eq!(
+            drawn.matrix,
+            crate::kicad::place::matrix(90, crate::kicad::sch::Mirror::Y)
         );
     }
 
