@@ -1067,6 +1067,39 @@ fn a_board_is_a_part_with_properties_and_a_notice() {
     );
 }
 
+/// `release list` names each part's kind (ryupdm 9.A): the buck's design
+/// and its bare board, and a library's components.
+#[test]
+fn release_list_names_each_parts_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    for daemon in [false, true] {
+        let v = ok(&board, &run, daemon, &["release", "list"]);
+        let kind = |part: &str| {
+            v["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["part"] == part)
+                .unwrap_or_else(|| panic!("no part {part}: {}", v["parts"]))["kind"]
+                .clone()
+        };
+        assert_eq!(kind(buck_board::BOARD), "board");
+        assert_eq!(kind("supply"), "design");
+    }
+    ryueda(&board, &run, true, &["daemon", "stop"]);
+    let lib_dir = tempfile::tempdir().unwrap();
+    let top = lib_dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let lib_run = lib_dir.path().join("run");
+    let (lib, _) = library(&top, &lib_run, false);
+    let v = ok(&lib, &lib_run, false, &["release", "list"]);
+    let parts = v["parts"].as_array().unwrap();
+    assert!(!parts.is_empty(), "{v}");
+    assert!(parts.iter().all(|p| p["kind"] == "component"), "{}", v["parts"]);
+}
+
 /// A board's readiness is its DRC and its properties (plan 14.D): the
 /// buck's clean board lacks only its number; TP3 moved onto an SS track
 /// gives a `board_drc_error` with the finding.
