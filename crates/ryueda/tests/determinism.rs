@@ -3118,9 +3118,18 @@ fn altium_project(threads: usize) -> Value {
             if path.is_dir() {
                 stack.push(path);
             } else {
-                let hash = blake3::hash(&std::fs::read(&path).unwrap())
-                    .to_hex()
-                    .to_string();
+                // The import's record names the ryueda that wrote it, which
+                // a release stamps: hashed as the unstamped 0.0.0 wrote it
+                // (as `kicad_project`'s, #1395).
+                let mut bytes = std::fs::read(&path).unwrap();
+                if rel.starts_with("imports/") {
+                    let v = env!("CARGO_PKG_VERSION");
+                    bytes = String::from_utf8(bytes)
+                        .unwrap()
+                        .replace(&format!("\"ryueda\": \"{v}\""), "\"ryueda\": \"0.0.0\"")
+                        .into_bytes();
+                }
+                let hash = blake3::hash(&bytes).to_hex().to_string();
                 files.insert(rel, Value::from(hash));
             }
         }
