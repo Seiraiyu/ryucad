@@ -8,7 +8,7 @@
 //! documentation, and from the pinned projects' boards, which corrected
 //! AltiumSharp where they disagree (copper ids below).
 
-use super::pcb;
+use super::pcb::{self, PcbDoc};
 use super::records::Props;
 use super::units::{self, Rounding};
 use crate::board::file::CopperLayer;
@@ -247,6 +247,179 @@ pub fn layers(
     Ok(out)
 }
 
+/// A vertex of an outline: a point, and when the edge from it to the
+/// next is an arc, the arc's centre, radius and counterclockwise span
+/// (degrees), in raw units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub at: [i64; 2],
+    pub arc: Option<([i64; 2], i64, f64, f64)>,
+}
+
+/// The point on a circle at `deg` degrees, through `ryu_math` (the same
+/// bits everywhere), raw units.
+fn on_circle(c: [i64; 2], r: i64, deg: f64) -> [i64; 2] {
+    let t = deg.to_radians();
+    [
+        c[0] + (r as f64 * ryu_math::cos(t)).round_ties_even() as i64,
+        c[1] + (r as f64 * ryu_math::sin(t)).round_ties_even() as i64,
+    ]
+}
+
+/// A closed vertex list (the last vertex the first again, or not) as a
+/// contour in nm. An arc's middle is the middle of its span
+/// [`start`, `end`] counterclockwise, whichever way the outline runs it
+/// (AltiumSharp `PcbBoardOutline.cs` 223–257: the end a vertex sits at
+/// gives the direction; the middle is the same either way).
+pub fn contour_of(edges: &[Edge], r: &mut Rounding) -> Option<crate::board::file::Contour> {
+    use crate::board::file::{Contour, Op};
+    let mut v: Vec<Edge> = edges.to_vec();
+    if v.len() > 1 && v.last().map(|e| e.at) == v.first().map(|e| e.at) {
+        v.pop();
+    }
+    if v.is_empty() {
+        return None;
+    }
+    let nm = |p: [i64; 2], r: &mut Rounding| [units::nm(p[0], r), units::nm(p[1], r)];
+    let start = nm(v[0].at, r);
+    let mut ops = Vec::new();
+    for i in 0..v.len() {
+        let to = nm(v[(i + 1) % v.len()].at, r);
+        match v[i].arc {
+            Some((c, radius, s, e)) => {
+                let span = (e - s).rem_euclid(360.0);
+                let span = if span == 0.0 { 360.0 } else { span };
+                if span >= 360.0 && v.len() == 1 {
+                    // A whole circle from one vertex: two halves.
+                    let half = on_circle(c, radius, s + 180.0);
+                    ops.push(Op::Arc {
+                        mid: nm(on_circle(c, radius, s + 90.0), r),
+                        to: nm(half, r),
+                    });
+                    ops.push(Op::Arc {
+                        mid: nm(on_circle(c, radius, s + 270.0), r),
+                        to,
+                    });
+                    continue;
+                }
+                ops.push(Op::Arc {
+                    mid: nm(on_circle(c, radius, s + span / 2.0), r),
+                    to,
+                });
+            }
+            None => ops.push(Op::Line { to }),
+        }
+    }
+    if ops.len() < 2 {
+        return None;
+    }
+    Some(Contour { start, edges: ops })
+}
+
+/// Board6's outline: `KIND<i>` (0 line, 1 arc), `VX<i>`, `VY<i>`,
+/// `CX<i>`, `CY<i>`, `R<i>`, `SA<i>`, `EA<i>`.
+pub fn outline_edges(board: &Props) -> Vec<Edge> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while board.get(&format!("KIND{i}")).is_some() && i < 100_000 {
+        let l = |k: &str| raw(board, &format!("{k}{i}")).unwrap_or(0);
+        let at = [l("VX"), l("VY")];
+        let arc = (board.int(&format!("KIND{i}")) == 1).then(|| {
+            (
+                [l("CX"), l("CY")],
+                l("R"),
+                board
+                    .get(&format!("SA{i}"))
+                    .and_then(pcb::real)
+                    .unwrap_or(0.0),
+                board
+                    .get(&format!("EA{i}"))
+                    .and_then(pcb::real)
+                    .unwrap_or(0.0),
+            )
+        });
+        out.push(Edge { at, arc });
+        i += 1;
+    }
+    out
+}
+
+/// A shape-based region's outline as edges.
+pub fn region_edges(s: &pcb::ShapeRegion) -> Vec<Edge> {
+    s.outline
+        .iter()
+        .map(|v| Edge {
+            at: [i64::from(v.at[0]), i64::from(v.at[1])],
+            arc: v.arc.then_some((
+                [i64::from(v.centre[0]), i64::from(v.centre[1])],
+                i64::from(v.radius),
+                v.start,
+                v.end,
+            )),
+        })
+        .collect()
+}
+
+/// The board's outline and its cutouts (`Regions6` marked
+/// `ISBOARDCUTOUT`, from their exact `ShapeBasedRegions6` twins; the
+/// `BoardRegions` storage is the rigid board's outline again).
+pub fn outline(
+    doc: &PcbDoc,
+    source: &str,
+    r: &mut Rounding,
+) -> Result<
+    (
+        crate::board::file::Contour,
+        Vec<crate::board::file::Contour>,
+    ),
+    Error,
+> {
+    let o = contour_of(&outline_edges(&doc.board), r).ok_or_else(|| {
+        Error::new(
+            Code::BoardOutlineInvalid,
+            format!("{source}: the board has no outline (Board6's KIND, VX, VY keys)"),
+        )
+        .with("path", source)
+    })?;
+    let regions: Vec<&super::pcblib::Prim> = doc
+        .prims
+        .iter()
+        .filter(|(s, ..)| *s == "Regions6")
+        .map(|(.., p)| p)
+        .collect();
+    let mut cutouts = Vec::new();
+    for (i, p) in regions.iter().enumerate() {
+        let super::pcblib::Prim::Region {
+            params, outline, ..
+        } = p
+        else {
+            continue;
+        };
+        if !params.yes("ISBOARDCUTOUT") {
+            continue;
+        }
+        let edges = match doc.shape_regions.get(i) {
+            Some(s) if regions.len() == doc.shape_regions.len() => region_edges(s),
+            _ => outline
+                .iter()
+                .filter_map(|v| {
+                    Some(Edge {
+                        at: [
+                            v[0].is_finite().then_some(v[0].round_ties_even() as i64)?,
+                            v[1].is_finite().then_some(v[1].round_ties_even() as i64)?,
+                        ],
+                        arc: None,
+                    })
+                })
+                .collect(),
+        };
+        if let Some(c) = contour_of(&edges, r) {
+            cutouts.push(c);
+        }
+    }
+    Ok((o, cutouts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +514,50 @@ mod tests {
         assert_eq!(l.planes[&39].0.as_deref(), Some("VCC"));
         assert!(l.stackup.is_some());
         assert_eq!(notes[0].0.error.details["reason"], "legacy_dielectrics");
+    }
+
+    #[test]
+    fn an_outline_of_lines_and_arcs_bulges_outward_whichever_way_its_arcs_run() {
+        use crate::board::file::Op;
+        // A 1000 × 1000 mil square with its lower-left corner rounded
+        // (r 100 mil), run clockwise: vertex 1 sits at the arc's EA end.
+        let p = props(&[
+            ("KIND0", "0"),
+            ("VX0", "0mil"),
+            ("VY0", "100mil"),
+            ("KIND1", "0"),
+            ("VX1", "0mil"),
+            ("VY1", "1000mil"),
+            ("KIND2", "0"),
+            ("VX2", "1000mil"),
+            ("VY2", "1000mil"),
+            ("KIND3", "0"),
+            ("VX3", "1000mil"),
+            ("VY3", "0mil"),
+            ("KIND4", "1"),
+            ("VX4", "100mil"),
+            ("VY4", "0mil"),
+            ("CX4", "100mil"),
+            ("CY4", "100mil"),
+            ("R4", "100mil"),
+            ("SA4", " 1.80000000000000E+0002"),
+            ("EA4", " 2.70000000000000E+0002"),
+            ("KIND5", "0"),
+            ("VX5", "0mil"),
+            ("VY5", "100mil"),
+        ]);
+        let c = contour_of(&outline_edges(&p), &mut Rounding::default()).unwrap();
+        assert_eq!(c.edges.len(), 5);
+        let Op::Arc { mid, to } = &c.edges[4] else {
+            panic!("{c:?}")
+        };
+        assert_eq!(*to, [0, 2_540_000]);
+        // The middle of 180°–270° about (100, 100) mil: toward the corner.
+        let m = 2_540_000 - (2_540_000f64 / 2f64.sqrt()).round() as i64;
+        assert!(
+            (mid[0] - m).abs() <= 1 && (mid[1] - m).abs() <= 1,
+            "{mid:?}"
+        );
     }
 
     #[test]
