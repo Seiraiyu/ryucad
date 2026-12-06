@@ -211,10 +211,10 @@ jobs:
           pre=""
           case "${GITHUB_REF_NAME#ryueda-v}" in *-*) pre="--prerelease" ;; esac  # the version only: the prefix has a - (#1214)
           # Notes since the ryueda release before this one, not since
-          # whatever release of ryucad's came last.
+          # whatever release of ryucad's came last; a final release's since
+          # the final one before it, not its own pre-releases (#1302).
           since=""
-          prev=$(git -c versionsort.suffix=- tag --list 'ryueda-v*' --sort=-v:refname |
-            grep -vx "$GITHUB_REF_NAME" | head -n 1 || true)
+          prev=$(git tag --list 'ryueda-v*' | sh scripts/notes-start-tag.sh ryueda-v "$GITHUB_REF_NAME")
           [ -n "$prev" ] && since="--notes-start-tag $prev"
           # Never "latest": that is ryucad's, which install.sh and
           # install.ps1 (releases/latest) fetch.

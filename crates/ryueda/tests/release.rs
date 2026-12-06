@@ -440,6 +440,33 @@ fn a_final_releases_notes_start_at_the_final_before_it() {
     assert_eq!(notes_start("x-v", "x-v0.10.0", ""), "");
 }
 
+/// #1302: ryueda's publish job asks `scripts/notes-start-tag.sh` where its
+/// notes start, and full.yml shellchecks the script.
+#[test]
+fn ryuedas_release_asks_where_its_notes_start() {
+    let publish = job(&workflow("ryueda-release.yml"), "publish");
+    let want =
+        "git tag --list 'ryueda-v*' | sh scripts/notes-start-tag.sh ryueda-v \"$GITHUB_REF_NAME\"";
+    assert!(
+        publish.contains(want),
+        "ryueda-release.yml's publish job lacks: {want}"
+    );
+    assert!(
+        publish.contains("[ -n \"$prev\" ] && since=\"--notes-start-tag $prev\""),
+        "ryueda-release.yml doesn't pass the start tag on"
+    );
+    assert!(
+        !publish.contains("grep -vx"),
+        "ryueda-release.yml still takes the newest other tag"
+    );
+    assert!(
+        workflow("full.yml")
+            .lines()
+            .any(|l| l.contains("shellcheck") && l.contains("scripts/notes-start-tag.sh")),
+        "full.yml doesn't shellcheck scripts/notes-start-tag.sh"
+    );
+}
+
 /// One job of a workflow: its `  <name>:` line and every line up to the
 /// next job's (the next line indented exactly two spaces that isn't a
 /// comment).
