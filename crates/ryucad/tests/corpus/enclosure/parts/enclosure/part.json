@@ -1,0 +1,15 @@
+{
+  "features": [
+    "base",
+    "board",
+    "lid"
+  ],
+  "format": 3,
+  "items": {
+    "base": 1,
+    "blank": 2,
+    "lid": 3
+  },
+  "kind": "ryucad.part",
+  "part_kind": "assembly"
+}

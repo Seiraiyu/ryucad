@@ -16,10 +16,14 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/enclosure_board.rs"]
+mod enclosure_board;
 #[path = "support/notch_board.rs"]
 mod notch_board;
 
@@ -168,6 +172,42 @@ fn the_bucks_ipc2581_validates() {
             .collect(),
     );
     validate(&root, buck_board::BOARD, false);
+}
+
+/// The buck fitted to its enclosure (ryueda 9.D): the enclosure's
+/// outline, notch and holes, the lid keepout, the round's moves.
+#[test]
+#[ignore = "needs xmllint and the fetched schema: the devcontainer, full.yml"]
+fn the_enclosure_boards_ipc2581_validates() {
+    if !ready() {
+        return;
+    }
+    let (_d, root) = root();
+    let envelope = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/enclosure.envelope.json")
+        .to_string_lossy()
+        .into_owned();
+    for (path, bytes) in buck_bodies::models() {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    replay(
+        &root,
+        buck_bodies::footprints(),
+        buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+            .chain(enclosure_board::script())
+            .map(|a| {
+                a.into_iter()
+                    .map(|s| s.replace("{envelope}", &envelope))
+                    .collect()
+            })
+            .collect(),
+    );
+    validate(&root, enclosure_board::BOARD, false);
 }
 
 /// The notch board: an outline a part's edge cut notched.

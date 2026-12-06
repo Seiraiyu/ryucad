@@ -16,12 +16,16 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_models.rs"]
 mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/enclosure_board.rs"]
+mod enclosure_board;
 #[path = "support/ethernet.rs"]
 mod ethernet;
 #[path = "support/footprints.rs"]
@@ -1028,6 +1032,145 @@ fn fixture(text: &[u8]) {
             path.display()
         );
     }
+}
+
+/// The enclosure round's board (ryueda 9.D): `buck_bodies` and 7.G's
+/// board, then `enclosure_board::script()` on the round's envelope. Its
+/// show and DRC (clean), its IPC-2581's bytes and its PCBA document
+/// (versions, project ID and revisions taken out), alike on one thread
+/// and eight. On one thread it writes ryucad's fixture folder,
+/// `crates/ryucad/tests/data/pcba/enclosure/`, under `UPDATE_GOLDEN=1`,
+/// and holds it otherwise (`pcba_folder`).
+fn enclosure_board(golden: &mut Golden, at: &Path) {
+    let id = enclosure_board::BOARD;
+    let envelope = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/enclosure.envelope.json")
+        .to_string_lossy()
+        .into_owned();
+    let strip = |mut v: Value| {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("revision");
+            o.remove("schema");
+        }
+        v
+    };
+    let mut first: Option<(Value, Value, String, String)> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("enc{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in buck_bodies::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for (path, bytes) in buck_bodies::models() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+            .chain(enclosure_board::script())
+        {
+            let args: Vec<String> = args
+                .into_iter()
+                .map(|a| a.replace("{envelope}", &envelope))
+                .collect();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        // Hashed as every exported file is: a release stamps its version in.
+        let ipc = ipc2581_hash(&board, threads, id);
+        ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
+        let doc = std::fs::read_dir(board.join("mcad"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+            .unwrap();
+        let text = std::fs::read(&doc).unwrap();
+        if threads == 1 {
+            pcba_folder(&doc, &text);
+        }
+        let mut v: Value = serde_json::from_slice(&text).unwrap();
+        let source = v["source"].as_object_mut().unwrap();
+        for k in ["ryueda", "project", "board_revision", "project_revision"] {
+            source.remove(k);
+        }
+        let mcad =
+            blake3::hash(ryueda::canonical::to_string(&v).as_bytes()).to_hex()[..32].to_owned();
+        let got = (show, drc, ipc, mcad);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (show, drc, ipc, mcad) = first.unwrap();
+    assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+    golden.json("board.enclosure.show", &show);
+    golden.json("board.enclosure.drc", &drc);
+    golden.got.insert("board.enclosure.ipc2581".to_owned(), ipc);
+    golden.got.insert("board.enclosure.mcad".to_owned(), mcad);
+}
+
+/// ryucad's enclosure PCBA folder, `crates/ryucad/tests/data/pcba/
+/// enclosure/`: `<stem>.pcba.json` with its version, project ID and
+/// revisions fixed (as `fixture` fixes the buck's), and the models
+/// `board mcad` wrote beside it. Written with `UPDATE_GOLDEN=1`,
+/// otherwise held file for file.
+fn pcba_folder(doc: &Path, text: &[u8]) {
+    let mut d = ryu_mcad::read(text).unwrap();
+    d.source.ryueda = "0.0.0".into();
+    d.source.project = "0".repeat(32);
+    d.source.board_revision = "fixture".into();
+    d.source.project_revision = "fixture".into();
+    let mut want: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    want.insert(
+        doc.file_name().unwrap().to_string_lossy().into_owned(),
+        ryu_mcad::to_text(&d).into_bytes(),
+    );
+    for e in std::fs::read_dir(doc.parent().unwrap().join("models")).unwrap() {
+        let p = e.unwrap().path();
+        want.insert(
+            format!("models/{}", p.file_name().unwrap().to_string_lossy()),
+            std::fs::read(&p).unwrap(),
+        );
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryucad/tests/data/pcba/enclosure");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, bytes) in &want {
+            let at = dir.join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        return;
+    }
+    let mut have: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for top in [dir.clone(), dir.join("models")] {
+        for e in std::fs::read_dir(&top).into_iter().flatten().flatten() {
+            if e.file_type().unwrap().is_file() {
+                let rel = e
+                    .path()
+                    .strip_prefix(&dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                have.insert(rel, std::fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    assert!(
+        have == want,
+        "{} is stale: regenerate with UPDATE_GOLDEN=1 (written {:?}, committed {:?})",
+        dir.display(),
+        want.keys().collect::<Vec<_>>(),
+        have.keys().collect::<Vec<_>>()
+    );
 }
 
 /// The buck with models on its inductor, regulator and capacitors
@@ -2690,6 +2833,19 @@ fn the_boards_are_bit_exact() {
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
     footprint_section(&mut golden, &dir.path().join("footprints"));
+    golden.finish();
+}
+
+/// The enclosure round's board (ryueda 9.D), in a test of its own
+/// (#1301's split): it writes ryucad's `tests/data/pcba/enclosure/`.
+#[test]
+fn the_enclosure_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/enclosure.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    enclosure_board(&mut golden, &dir.path().join("enclosure"));
     golden.finish();
 }
 

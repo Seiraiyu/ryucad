@@ -1,0 +1,18 @@
+{
+  "depth": "through_all",
+  "diameter": "3.2 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "points": [
+    "p1",
+    "p2",
+    "p3",
+    "p4"
+  ],
+  "sketch": "holes",
+  "targets": [
+    "b"
+  ],
+  "type": "hole"
+}

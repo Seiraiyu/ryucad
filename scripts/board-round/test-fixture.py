@@ -358,5 +358,74 @@ class OpsFiles(unittest.TestCase):
         self.assertEqual(applied[0][1][0], "board")
 
 
+class Enclosure(unittest.TestCase):
+    def test_envelope_apply_is_a_write_and_its_check_is_not(self):
+        self.assertEqual(fx.command(["board", "envelope", "apply", "b", "/tmp/x/e.json"]),
+                         ("board", "envelope", "apply"))
+        self.assertEqual(fx.command(["board", "envelope", "detach", "b"]),
+                         ("board", "envelope", "detach"))
+        self.assertIsNone(fx.command(["board", "envelope", "apply", "b", "e.json", "--check"]))
+        self.assertIsNone(fx.command(["board", "mcad", "b", "--out", "pcba"]))
+
+    def test_the_envelopes_path_is_a_placeholder(self):
+        line = json.dumps({"args": ["board", "envelope", "apply", "buck", "/tmp/r/e.json"],
+                           "exit": 0, "answer": {"ok": True, "result": {}}})
+        applied, _ = fx.fixture([line])
+        self.assertEqual(applied[0][1], ["board", "envelope", "apply", "buck", "{envelope}"])
+
+    def test_the_enclosure_header_takes_the_bucks_board(self):
+        applied = [(("board", "place"), ["board", "place", "buck", "TP3", "--at", "6,2"])]
+        text = fx.render(applied, "enclosure-1", "enclosure")
+        self.assertIn("pub use super::buck_board::BOARD;", text)
+        self.assertIn("agent round `enclosure-1`", text)
+        self.assertIn("{envelope}", text)
+
+
+class Ryucad(unittest.TestCase):
+    def entry(self, args, result, exit=0):
+        return json.dumps({"args": args, "exit": exit,
+                           "answer": {"ok": exit == 0, "result": result}})
+
+    def test_writes_and_reads(self):
+        for args in (["import", "/tmp/r/pcba/buck.pcba.json", "--solid"],
+                     ["feature", "add", "enclosure", "instance", "--of", "buck"],
+                     ["feature", "edit", "enclosure", "board", "--of", "buck"],
+                     ["feature", "delete", "enclosure", "board"],
+                     ["part", "create", "x"], ["assembly", "move", "enclosure", "lid"],
+                     ["sketch", "edit", "blank", "lid", "[]"], ["undo"], ["redo"]):
+            self.assertIsNotNone(fx.ryucad_command(args), args)
+        for args in (["interference", "enclosure"], ["inspect", "blank"],
+                     ["envelope", "blank", "--face", "blank/b/f1", "--out", "e.json"],
+                     ["import", "x.pcba.json", "--dry-run"], ["feature", "add", "--help"]):
+            self.assertIsNone(fx.ryucad_command(args), args)
+
+    def test_a_feature_add_takes_its_answered_id(self):
+        lines = [self.entry(["feature", "add", "enclosure", "instance", "--of", "buck",
+                             "--origin", "4,4,6"], {"feature": {"id": "pcba"}})]
+        applied, envelope = fx.ryucad_fixture(lines)
+        self.assertEqual(applied[0][-2:], ["--id", "pcba"])
+        self.assertIsNone(envelope)
+
+    def test_the_pcbas_folder_is_a_placeholder_and_the_envelope_is_kept(self):
+        lines = [
+            self.entry(["envelope", "blank", "--face", "blank/b/f7", "--keepout", "lid:top@2mm",
+                        "--out", "/tmp/r/e.json"], {"document": "{}"}),
+            self.entry(["import", "/tmp/r/pcba/buck.pcba.json", "--solid"], {"pcba": {}}),
+            self.entry(["feature", "delete", "enclosure", "board"], {}),
+            self.entry(["undo"], {}),
+        ]
+        applied, envelope = fx.ryucad_fixture(lines)
+        self.assertEqual(applied, [["import", "{pcba}/buck.pcba.json", "--solid"]])
+        self.assertEqual(envelope, ["envelope", "blank", "--face", "blank/b/f7",
+                                    "--keepout", "lid:top@2mm"])
+
+    def test_its_rust(self):
+        text = fx.render_ryucad([["import", "{pcba}/buck.pcba.json"]],
+                                ["envelope", "blank", "--face", "blank/b/f7"], "enclosure-1")
+        self.assertIn("pub const ENVELOPE: &[&str] = &[\"envelope\", \"blank\"", text)
+        self.assertIn("agent round `enclosure-1`", text)
+        self.assertIn("\"{pcba}/buck.pcba.json\"", text)
+
+
 if __name__ == "__main__":
     unittest.main()

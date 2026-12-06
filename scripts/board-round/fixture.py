@@ -2,7 +2,14 @@
 """Turns a board round's call log into the committed fixture:
 
     python3 -I scripts/board-round/fixture.py <calls.jsonl> <round> \
-        [breakout|buck|rp2040] > crates/ryueda/tests/support/<circuit>_board.rs
+        [breakout|buck|rp2040|enclosure] > crates/ryueda/tests/support/<circuit>_board.rs
+    python3 -I scripts/board-round/fixture.py --ryucad <calls-ryucad.jsonl> \
+        <round> > crates/ryucad/tests/common/enclosure_round.rs
+
+The enclosure round (ryueda 9.D) writes `board envelope apply` too, its
+file named `{envelope}`; `--ryucad` takes ryucad's writes from the same
+round's ryucad log (imports, parts, features, sketches, moves), the PCBA
+document named `{pcba}/<file>`, and its last `envelope` call.
 
 Keeps every call that succeeded and wrote the board (`board create`,
 `edit`, `delete`, `place`, `unplace`, `track|via|hole add|edit|delete`,
@@ -39,6 +46,8 @@ VALUED = {
     "--connection", "--through", "--via", "--to-layer", "--corners",
     "--radius", "--posture", "--mode", "--track", "--segment", "--target",
     "--amplitude", "--spacing", "--exit",
+    # Stage 9 (design 1037).
+    "--keepout", "--face", "--x-axis", "--check", "--again",
 }
 # Flags left out of the fixture: how many values each takes.
 DROPPED = {"-C": 1, "--as": 1, "--expect": 1, "--pretty": 0, "--no-daemon": 0,
@@ -60,7 +69,13 @@ WRITES = [
     # Stage 8 (design 1036).
     ("board", "route"), ("board", "pair"), ("board", "tune"),
     ("board", "track", "drag"), ("board", "via", "move"), ("board", "via", "edit"),
+    # Stage 9 (design 1037).
+    ("board", "envelope", "apply"), ("board", "envelope", "detach"),
 ]
+# What stands for the envelope's path in an `envelope apply` (ryueda 9.D):
+# the replay names the committed copy,
+# `tests/data/envelope/enclosure.envelope.json`.
+ENVELOPE = "{envelope}"
 # What an add's answer lists its made objects under, where it isn't the
 # noun's plural.
 MADE = {"text": "drawings"}
@@ -76,6 +91,22 @@ HEADERS = {
 //! exports. Change it by running a round again, not by hand.
 
 #![allow(dead_code)]
+
+""",
+    "enclosure": """//! The buck fitted to its enclosure (design 1037, plan 9.D): the board
+//! writes agent round `{round}` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes left out, every ID the round was answered pinned with `--id`).
+//! Replayed after `buck::script()`, `buck_parts::script()`,
+//! `buck_bodies::footprints()` and `buck_board::script()`, with `{{envelope}}`
+//! naming `tests/data/envelope/enclosure.envelope.json`, the board has
+//! the enclosure's outline, holes and lid keepout, DRC clean with no
+//! waiver. Change it by running a round again, not by hand.
+
+#![allow(dead_code)]
+
+/// The buck's board, which the round fitted.
+pub use super::buck_board::BOARD;
 
 """,
     "breakout": """//! The sensor breakout's board (design 732, plan 5.D): the board writes
@@ -132,9 +163,12 @@ def positionals(args):
 
 def command(args):
     """The board write `args` makes, `("undo",)`, `("redo",)`, or None.
-    A call for help (`--help`, `-h`, `help`) writes nothing."""
+    A call for help (`--help`, `-h`, `help`) writes nothing, nor does a
+    `--check`."""
     words = positionals(args)
     if "--help" in args or "-h" in args or "help" in words[:4]:
+        return None
+    if any(split(a)[0] == "--check" for a in args):
         return None
     for w in WRITES:
         if tuple(words[: len(w)]) == w:
@@ -374,6 +408,9 @@ def fixture(lines, base=None):
                 kept.append(undone.pop())
         else:
             args = inlined(cmd, stripped(e["args"]), e, base)
+            if cmd == ("board", "envelope", "apply"):
+                pos = positionals(args)
+                args = [ENVELOPE if a == pos[-1] else a for a in args]
             kept.append((cmd, args, e.get("answer")))
             undone.clear()
     # Pinned and renamed in the order that stays applied, so an undone
@@ -408,11 +445,12 @@ def rust_str(s):
 def render(applied, round_name, circuit="breakout"):
     """The fixture's Rust source."""
     boards = [value(a, "--id") for c, a in applied if c == ("board", "create")]
-    if not boards:
-        raise SystemExit("the round created no board")
     out = [HEADERS[circuit].format(round=round_name)]
-    out.append("/// The board's ID.\n")
-    out.append(f"pub const BOARD: &str = {rust_str(boards[-1])};\n\n")
+    if circuit != "enclosure":
+        if not boards:
+            raise SystemExit("the round created no board")
+        out.append("/// The board's ID.\n")
+        out.append(f"pub const BOARD: &str = {rust_str(boards[-1])};\n\n")
     out.append("/// The board's commands, in the order the round gave them.\n")
     out.append("pub fn script() -> Vec<Vec<String>> {\n")
     out.append("    let commands: &[&[&str]] = &[\n")
@@ -425,9 +463,152 @@ def render(applied, round_name, circuit="breakout"):
     return "".join(out)
 
 
+# ryucad's writes (the enclosure round, ryueda 9.D): the first words of each.
+RYUCAD_WRITES = [
+    ("import",), ("part", "create"), ("part", "delete"), ("part", "rename"),
+    ("feature", "add"), ("feature", "edit"), ("feature", "delete"),
+    ("sketch", "edit"), ("assembly", "move"), ("param", "set"), ("param", "delete"),
+    ("undo",), ("redo",),
+]
+RYUCAD_VALUED = {
+    "-C", "--of", "--origin", "--z", "--x", "--param", "--id", "--face", "--x-axis",
+    "--keepout", "--out", "--expect", "--rev", "--instance", "--update", "--into",
+    "--product", "--search", "--sketch", "--point", "--diameter", "--depth",
+    "--radius", "--edge", "--operation", "--again", "--check", "--a", "--b",
+    "--distance", "--angle", "--unit", "--schema", "--size", "--view",
+}
+RYUCAD_DROPPED = {"-C": 1, "--expect": 1, "--pretty": 0, "--progress": 0}
+
+
+def ryucad_positionals(args):
+    """The words of ryucad's `args` that are neither flags nor values."""
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        flag, inline = split(a)
+        if flag.startswith("-"):
+            skip = flag in RYUCAD_VALUED and inline is None
+            continue
+        out.append(a)
+    return out
+
+
+def ryucad_command(args):
+    """The ryucad write `args` is (its first words), or None for a read, a
+    dry run, a check or a help."""
+    if any(split(a)[0] in ("--help", "-h", "--dry-run", "--check") for a in args):
+        return None
+    pos = ryucad_positionals(args)
+    for w in RYUCAD_WRITES:
+        if tuple(pos[: len(w)]) == w:
+            return w
+    return None
+
+
+def ryucad_stripped(args):
+    """ryucad's `args` without the flags RYUCAD_DROPPED names."""
+    out, skip = [], 0
+    for a in args:
+        if skip:
+            skip -= 1
+            continue
+        flag, inline = split(a)
+        if flag in RYUCAD_DROPPED:
+            skip = 0 if inline is not None else RYUCAD_DROPPED[flag]
+            continue
+        out.append(a)
+    return out
+
+
+def ryucad_fixture(lines):
+    """The ryucad writes a log's lines leave applied (undo and redo
+    replayed), a `feature add`'s answered ID pinned with `--id`, an
+    import's document named `{pcba}/<its file name>`; and the last
+    `envelope` call that succeeded, less its `--out`."""
+    kept, undone, envelope = [], [], None
+    for line in lines:
+        if not line.strip():
+            continue
+        e = json.loads(line)
+        if e.get("exit") != 0:
+            continue
+        args = ryucad_stripped(e["args"])
+        pos = ryucad_positionals(args)
+        if pos[:1] == ["envelope"]:
+            if not any(split(a)[0] in ("--check", "--again", "--help", "-h") for a in args):
+                envelope, skip = [], False
+                for a in args:
+                    if skip:
+                        skip = False
+                    elif a == "--out":
+                        skip = True
+                    elif not a.startswith("--out="):
+                        envelope.append(a)
+            continue
+        cmd = ryucad_command(args)
+        if cmd is None:
+            continue
+        if cmd == ("undo",):
+            if kept:
+                undone.append(kept.pop())
+            continue
+        if cmd == ("redo",):
+            if undone:
+                kept.append(undone.pop())
+            continue
+        if cmd == ("import",):
+            docs = [a for a in ryucad_positionals(args)[1:] if a.endswith(".pcba.json")]
+            args = [("{pcba}/" + os.path.basename(a)) if a in docs else a for a in args]
+        if cmd == ("feature", "add") and value(args, "--id") is None:
+            fid = (((e.get("answer") or {}).get("result") or {}).get("feature") or {}).get("id")
+            if fid:
+                args = args + ["--id", fid]
+        kept.append(args)
+        undone.clear()
+    return kept, envelope
+
+
+def render_ryucad(applied, envelope, round_name):
+    """ryucad's fixture's Rust source."""
+    out = [f"""//! The enclosure round's ryucad writes (design 1037, plan 9.D): what
+//! agent round `{round_name}` gave ryucad's CLI, in order, as
+//! `scripts/board-round/fixture.py --ryucad` took them from its call log
+//! (undone writes left out, every feature's ID pinned). `{{pcba}}` names
+//! the PCBA folder (`tests/data/pcba/enclosure`, which ryueda's golden
+//! writes). Replayed on the corpus's `enclosure` by `common/enclosure.rs`.
+//! Change it by running a round again, not by hand.
+
+#![allow(dead_code)]
+
+"""]
+    out.append("/// The round's `ryucad envelope` call, less its `--out`.\n")
+    out.append("pub const ENVELOPE: &[&str] = &["
+               + ", ".join(rust_str(a) for a in envelope or []) + "];\n\n")
+    out.append("/// The round's ryucad writes, in order.\n")
+    out.append("pub fn script() -> Vec<Vec<String>> {\n")
+    out.append("    let commands: &[&[&str]] = &[\n")
+    for args in applied:
+        out.append("        &[" + ", ".join(rust_str(a) for a in args) + "],\n")
+    out.append("    ];\n")
+    out.append("    commands\n        .iter()\n")
+    out.append("        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())\n")
+    out.append("        .collect()\n}\n")
+    return "".join(out)
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--ryucad":
+        with open(sys.argv[2], encoding="utf-8") as f:
+            applied, envelope = ryucad_fixture(f)
+        if envelope is None:
+            sys.exit("the round wrote no envelope")
+        sys.stdout.write(render_ryucad(applied, envelope, sys.argv[3]))
+        return
     if len(sys.argv) not in (3, 4, 5):
-        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040] [<project folder>]")
+        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040|enclosure] [<project folder>]\n"
+                 "       fixture.py --ryucad <calls-ryucad.jsonl> <round name>")
     circuit = sys.argv[3] if len(sys.argv) >= 4 else "breakout"
     base = sys.argv[4] if len(sys.argv) == 5 else None
     with open(sys.argv[1], encoding="utf-8") as f:
