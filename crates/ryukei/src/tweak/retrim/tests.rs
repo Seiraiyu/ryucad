@@ -370,6 +370,7 @@ fn ftc_07s_seam_pair_is_met_once_its_run_stops() {
         edge: e,
         faces: [ia, ib],
         kind: SeamKind::Frontier,
+        smooth: false,
     };
     let wr = working(run);
     let surface = work.surfaces[work.faces[wr].surface].clone();
@@ -962,6 +963,7 @@ fn the_held_seams_past_the_cap_are_named_by_the_result() {
             edge: e,
             faces: [fs[0], fs[1]],
             kind: SeamKind::Fixed,
+            smooth: false,
         }
     };
     let (e0, e1, e2) = (edges[0], edges[1], edges[2]);
@@ -2770,6 +2772,7 @@ fn the_held_seams_of_named_pairs_are_named() {
             edge: e,
             faces: [fs[0], fs[1]],
             kind: SeamKind::Fixed,
+            smooth: false,
         }
     };
     let held = vec![held_of(edges[0]), held_of(edges[1])];
