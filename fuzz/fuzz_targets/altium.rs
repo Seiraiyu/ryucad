@@ -4,14 +4,122 @@
 //! IntLib entry) inside a valid file built by ryu-cfb's writer, so the
 //! record readers are reached. Each read gives a value or a typed fault,
 //! and every component and footprint read is mapped. Any panic is a bug.
-//! 11.D extends it to projects.
+//!
+//! Projects (ryueda 11.D): the bytes as a whole SchDoc or PcbDoc, as one
+//! stream of the fixture project's (`FileHeader`, `Additional`,
+//! `Board6/Data`, `Pads6/Data`, `Rules6/Data`, `Polygons6/Data`,
+//! `WideStrings6/Data`, `Models/0`), or as its PrjPcb's text: read alone,
+//! then swapped into the fixture project (`tests/data/altium/project`, the
+//! generator's) and the project read whole.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use ryu_cfb::testing::Builder;
 use ryueda::altium::units::Rounding;
-use ryueda::altium::{intlib, pcblib, schlib};
+use ryueda::altium::{intlib, pcb, pcblib, prjpcb, project, sch, schlib};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const FIXTURE: [(&str, &[u8]); 4] = [
+    (
+        "gen.PrjPcb",
+        include_bytes!("../../crates/ryueda/tests/data/altium/project/gen.PrjPcb"),
+    ),
+    (
+        "top.SchDoc",
+        include_bytes!("../../crates/ryueda/tests/data/altium/project/top.SchDoc"),
+    ),
+    (
+        "chan.SchDoc",
+        include_bytes!("../../crates/ryueda/tests/data/altium/project/chan.SchDoc"),
+    ),
+    (
+        "gen.PcbDoc",
+        include_bytes!("../../crates/ryueda/tests/data/altium/project/gen.PcbDoc"),
+    ),
+];
+
+/// The fixture project written once, in a folder of this process's.
+fn project_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("ryueda-fuzz-altium-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for (name, bytes) in FIXTURE {
+            std::fs::write(d.join(name), bytes).unwrap();
+        }
+        d
+    })
+}
+
+/// The fixture project read with `name` holding `bytes`, then put back.
+fn project_with(name: &str, bytes: &[u8]) {
+    let dir = project_dir();
+    std::fs::write(dir.join(name), bytes).unwrap();
+    let _ = project::read(&dir.join("gen.PrjPcb"), &ryu_session::job::Job::default());
+    let original = FIXTURE.iter().find(|f| f.0 == name).unwrap().1;
+    std::fs::write(dir.join(name), original).unwrap();
+}
+
+/// A fixture file with its stream `path` replaced by `bytes` (or added).
+fn with_stream(file: &[u8], path: &str, bytes: &[u8]) -> Vec<u8> {
+    let c = ryu_cfb::Cfb::parse(file).unwrap();
+    let mut b = Builder::default();
+    let mut done = false;
+    for (p, _) in c.walk() {
+        if p == path {
+            b.stream(path, bytes);
+            done = true;
+        } else if let Ok(s) = c.stream(&p) {
+            b.stream(&p, &s);
+        }
+    }
+    if !done {
+        b.stream(path, bytes);
+    }
+    b.build()
+}
+
+fn exercise_project(which: u8, rest: &[u8]) {
+    const SCH: [&str; 2] = ["FileHeader", "Additional"];
+    const PCB: [&str; 6] = [
+        "Board6/Data",
+        "Pads6/Data",
+        "Rules6/Data",
+        "Polygons6/Data",
+        "WideStrings6/Data",
+        "Models/0",
+    ];
+    match which % 11 {
+        0 => {
+            if let Ok(d) = sch::read(rest) {
+                let _ = sch::parts(&d);
+            }
+            project_with("chan.SchDoc", rest);
+        }
+        1 => {
+            let _ = pcb::read(rest);
+            project_with("gen.PcbDoc", rest);
+        }
+        k @ 2..=3 => {
+            let f = with_stream(FIXTURE[2].1, SCH[usize::from(k - 2)], rest);
+            if let Ok(d) = sch::read(&f) {
+                let _ = sch::parts(&d);
+            }
+            project_with("chan.SchDoc", &f);
+        }
+        k @ 4..=9 => {
+            let f = with_stream(FIXTURE[3].1, PCB[usize::from(k - 4)], rest);
+            let _ = pcb::read(&f);
+            project_with("gen.PcbDoc", &f);
+        }
+        _ => {
+            let _ = prjpcb::read(Path::new("gen.PrjPcb"), rest);
+            project_with("gen.PrjPcb", rest);
+        }
+    }
+}
 
 fn text(b: &[u8]) -> Vec<u8> {
     let mut out = ((b.len() + 1) as u32).to_le_bytes().to_vec();
@@ -120,6 +228,11 @@ fuzz_target!(|data: &[u8]| {
     let Some((&which, rest)) = data.split_first() else {
         return;
     };
+    // Libraries below 128, projects from 128.
+    if which >= 128 {
+        exercise_project(which - 128, rest);
+        return;
+    }
     match which % 7 {
         0 => exercise_sch(rest),
         1 => exercise_pcb(rest),
