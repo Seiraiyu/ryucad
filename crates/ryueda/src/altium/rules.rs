@@ -261,7 +261,14 @@ pub fn apply(
                     });
                 }
             }
-            "HoleToHoleClearance" => set.hole_clearance_nm = len(p, "GAP", r),
+            // Hole to hole: the preset's spacing (ryueda's rule sets'
+            // `hole_clearance_nm` is copper to a hole).
+            "HoleToHoleClearance" if all => {
+                if let Some(v) = len(p, "GAP", r) {
+                    b.preset.hole_spacing_nm = b.preset.hole_spacing_nm.min(v);
+                    b.preset.via_hole_spacing_nm = b.preset.via_hole_spacing_nm.min(v);
+                }
+            }
             "BoardOutlineClearance" if all => set.edge_clearance_nm = len(p, "GAP", r),
             "ComponentClearance" if all => set.courtyard_clearance_nm = len(p, "GAP", r),
             "PolygonConnect" => {

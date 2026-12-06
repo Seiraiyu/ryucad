@@ -1535,13 +1535,35 @@ fn free_copper(
                         c[1]
                     ),
                 );
-                let t = Track {
-                    net: String::new(),
-                    layer: *l,
-                    width_nm: nm(*width, r),
-                    points: Vec::new(),
-                    path: Some(Contour { start: s0, edges }),
-                    locked: false,
+                // An arc too short to bend at nm (its three points in a
+                // line) is a straight track; one of no length goes.
+                let flat = edges.len() == 1
+                    && match edges[0] {
+                        Op::Arc { mid, to } => {
+                            (i128::from(mid[0] - s0[0]) * i128::from(to[1] - s0[1])
+                                - i128::from(mid[1] - s0[1]) * i128::from(to[0] - s0[0]))
+                                == 0
+                        }
+                        Op::Line { .. } => false,
+                    };
+                let t = if flat {
+                    let Op::Arc { to, .. } = edges[0] else {
+                        unreachable!()
+                    };
+                    if to == s0 {
+                        tracks.add("degenerate");
+                        continue;
+                    }
+                    Track::straight(String::new(), *l, nm(*width, r), vec![s0, to])
+                } else {
+                    Track {
+                        net: String::new(),
+                        layer: *l,
+                        width_nm: nm(*width, r),
+                        points: Vec::new(),
+                        path: Some(Contour { start: s0, edges }),
+                        locked: false,
+                    }
                 };
                 if b.tracks.insert(key, (nr.clone(), t)).is_some() {
                     tracks.add("duplicate");
