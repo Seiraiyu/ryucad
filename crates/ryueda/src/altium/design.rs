@@ -105,11 +105,23 @@ pub fn join(
             }
         }
     }
+    let renamed = reused(sheets, notes);
     let mut translated = BTreeMap::new();
     for s in sheets {
+        let parts: Vec<Part> = s
+            .parts
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                if let Some(d) = renamed.get(&(s.key.clone(), p.index)) {
+                    p.designator = d.clone();
+                }
+                p
+            })
+            .collect();
         translated.insert(
             s.key.clone(),
-            connect::sheet(&s.key, &s.doc, &s.parts, join, &power)?,
+            connect::sheet(&s.key, &s.doc, &parts, join, &power)?,
         );
     }
     // Sheet symbols name their child by file name; the project's sheets
@@ -622,6 +634,82 @@ fn names(
         }
         crate::kicad::names::unique(&file, b, notes);
     }
+}
+
+/// Designators two different parts share (titan's U1, an FPGA's units on
+/// three sheets and a regulator on a fourth): Altium keeps them apart by
+/// their unique IDs, where the join takes one designator as one part. The
+/// units of one part are those of one library reference and part count,
+/// each unit once; the first such part (sheets in order, then records)
+/// keeps the designator and each other takes its prefix's next free number,
+/// said (a board's designators then go over them). By (sheet, part record).
+fn reused(sheets: &[SheetFile], notes: &mut Vec<Note>) -> BTreeMap<(String, usize), String> {
+    let split = |t: &str| {
+        let d = t.trim_end_matches(|c: char| c.is_ascii_digit());
+        (d.to_owned(), t[d.len()..].parse::<u64>().ok())
+    };
+    // A part's units: (sheet, record, library reference, part count, unit).
+    type Unit<'a> = (&'a str, usize, &'a str, u32, u32);
+    let mut by: BTreeMap<&str, Vec<Unit>> = BTreeMap::new();
+    let mut next: BTreeMap<String, u64> = BTreeMap::new();
+    for s in sheets {
+        for p in &s.parts {
+            if !crate::conn::refdes_ok(&p.designator) {
+                continue;
+            }
+            let (pre, n) = split(&p.designator);
+            let n = n.unwrap_or(0);
+            let e = next.entry(pre).or_insert(0);
+            *e = (*e).max(n);
+            by.entry(p.designator.as_str()).or_default().push((
+                s.key.as_str(),
+                p.index,
+                p.lib_ref.as_str(),
+                p.parts,
+                p.part,
+            ));
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (des, units) in by {
+        if units.len() < 2 {
+            continue;
+        }
+        // Each unit into the first part that can take it.
+        let mut parts: Vec<Vec<Unit>> = Vec::new();
+        for u in units {
+            let fits = |g: &Vec<Unit>| {
+                g[0].2 == u.2 && g[0].3 == u.3 && u.3 > 1 && g.iter().all(|x| x.4 != u.4)
+            };
+            match parts.iter_mut().find(|g| fits(g)) {
+                Some(g) => g.push(u),
+                None => parts.push(vec![u]),
+            }
+        }
+        for g in &parts[1..] {
+            let (pre, _) = split(des);
+            let n = next.entry(pre.clone()).or_insert(0);
+            *n += 1;
+            let to = format!("{pre}{n}");
+            notes.push(
+                Note::warning(
+                    Code::ImportRenamed,
+                    g[0].0,
+                    des,
+                    &format!(
+                        "names a different part too (on {}): this one is {to}",
+                        parts[0][0].0
+                    ),
+                )
+                .with("reason", "designator_reused")
+                .with("to", &to),
+            );
+            for u in g {
+                out.insert((u.0.to_owned(), u.1), to.clone());
+            }
+        }
+    }
+    out
 }
 
 /// A designator in a channel, by the project's
@@ -1209,6 +1297,123 @@ pub(crate) mod tests {
             drawn.matrix,
             crate::kicad::place::matrix(90, crate::kicad::sch::Mirror::Y)
         );
+    }
+
+    #[test]
+    fn a_designator_two_parts_share_is_two_parts() {
+        // Titan: U1 an FPGA's units on several sheets and a regulator on
+        // another; here R1 twice, each its unit 1, so two parts.
+        let top = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+            "|RECORD=15|Location.X=200|Location.Y=500|XSize=50|YSize=50|UniqueID=S2".into(),
+            "|RECORD=33|OwnerIndex=3|Text=b.SchDoc".into(),
+        ];
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R1", 0, "A"));
+        let mut b = vec!["|RECORD=31".to_owned()];
+        b.extend(resistor(1, "R1", 0, "B"));
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("sch/a.SchDoc", &r(&a)),
+            sheet_file("sch/b.SchDoc", &r(&b)),
+        ];
+        let mut notes = Vec::new();
+        let j = join("p", &project(2), &sheets, &mut notes).unwrap();
+        assert!(matches!(net_of(&j, "sch/a.SchDoc", "R1", "1"), To::Net(_)));
+        assert!(matches!(net_of(&j, "sch/b.SchDoc", "R2", "1"), To::Net(_)));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "designator_reused"),
+            "{notes:?}"
+        );
+    }
+
+    /// A child whose port V_IN+ sits on its power net VSRC, placed by a
+    /// parent whose wire from the entry meets R5 (and `extra`).
+    fn rail_through_a_port(extra: &[&str], notes: &mut Vec<Note>) -> Joined {
+        let child = [
+            "|RECORD=31",
+            "|RECORD=1|LibReference=R|UniqueID=RU|PartCount=2|CurrentPartId=1",
+            "|RECORD=2|OwnerIndex=1|Location.X=10|Location.Y=0|PinLength=10|PinConglomerate=2|Designator=1",
+            "|RECORD=34|OwnerIndex=1|Text=R1",
+            "|RECORD=17|Location.X=0|Location.Y=0|Text=VSRC",
+            "|RECORD=18|Location.X=-50|Location.Y=0|Width=50|Name=V_IN+",
+        ];
+        let mut top = vec![
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=500|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=child.SchDoc".into(),
+            "|RECORD=16|OwnerIndex=1|Name=V_IN+|DistanceFromTop=1".into(),
+            "|RECORD=27|LocationCount=2|X1=500|Y1=490|X2=100|Y2=490".into(),
+        ];
+        top.extend(
+            resistor(top.len(), "R5", 100, "UNUSED")
+                .into_iter()
+                .map(|r| {
+                    r.replace("Location.Y=0", "Location.Y=490")
+                        .replace("Y1=0|X2=100|Y2=-30", "Y1=490|X2=100|Y2=460")
+                }),
+        );
+        top.extend(extra.iter().map(|x| (*x).to_owned()));
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("child.SchDoc", &child),
+        ];
+        join("p", &project(2), &sheets, notes).unwrap()
+    }
+
+    #[test]
+    fn a_port_on_a_power_net_carries_the_rail_up() {
+        // MiroCard: the child's port V_IN+ sits on its VSRC power net; the
+        // parent's net through the sheet entry is VSRC too.
+        let j = rail_through_a_port(&[], &mut Vec::new());
+        assert_eq!(
+            net_of(&j, "child.SchDoc", "R1", "1"),
+            To::Rail("VSRC".into())
+        );
+        assert_eq!(net_of(&j, "/", "R5", "1"), To::Rail("VSRC".into()));
+    }
+
+    #[test]
+    fn a_rail_carried_up_to_another_rail_is_that_rail() {
+        // Titan: the regulator's VOUT through its sheet entry on 3.3V,
+        // which its board holds as one net.
+        let mut notes = Vec::new();
+        let j = rail_through_a_port(
+            &["|RECORD=17|Location.X=300|Location.Y=490|Text=3V3"],
+            &mut notes,
+        );
+        assert_eq!(
+            net_of(&j, "child.SchDoc", "R1", "1"),
+            To::Rail("3V3".into())
+        );
+        assert_eq!(net_of(&j, "/", "R5", "1"), To::Rail("3V3".into()));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "rails_joined"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn net_labels_join_whatever_their_case() {
+        // odrive's Top: `nRST` on one wire, `NRST` on another (Altium's
+        // names are case-free: its board joins them).
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R1", 0, "nRST"));
+        a.extend(resistor(7, "R2", 100, "NRST"));
+        let j = join(
+            "p",
+            &project(2),
+            &[sheet_file("a.SchDoc", &r(&a))],
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(net_of(&j, "/", "R1", "1"), net_of(&j, "/", "R2", "1"));
     }
 
     #[test]

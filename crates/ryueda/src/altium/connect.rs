@@ -410,7 +410,11 @@ pub fn sheet(
             }
             pins.insert(num, p);
             if pin.hidden {
-                let net = pin.hidden_net.clone().unwrap_or_else(|| pin.name.clone());
+                let net = pin
+                    .hidden_net
+                    .clone()
+                    .unwrap_or_else(|| pin.name.clone())
+                    .to_uppercase();
                 if !net.is_empty() {
                     power_at(&mut s, &net, at, format!("{uid}:hidden:{}", pin.index));
                 }
@@ -489,7 +493,7 @@ pub fn sheet(
                 }
             }
             25 => {
-                let text = p.get("Text").unwrap_or("").trim().to_owned();
+                let text = p.get("Text").unwrap_or("").trim().to_uppercase();
                 if text.is_empty() {
                     continue;
                 }
@@ -510,7 +514,7 @@ pub fn sheet(
                 }
             }
             17 => {
-                let text = p.get("Text").unwrap_or("").trim().to_owned();
+                let text = p.get("Text").unwrap_or("").trim().to_uppercase();
                 if text.is_empty() {
                     continue;
                 }
@@ -528,7 +532,7 @@ pub fn sheet(
                 }
             }
             18 => {
-                let text = p.get("Name").unwrap_or("").trim().to_owned();
+                let text = p.get("Name").unwrap_or("").trim().to_uppercase();
                 if text.is_empty() {
                     continue;
                 }
@@ -575,7 +579,7 @@ pub fn sheet(
                         continue;
                     }
                     pins.push(SheetPin {
-                        name: e.props.get("Name").unwrap_or("").trim().to_owned(),
+                        name: e.props.get("Name").unwrap_or("").trim().to_uppercase(),
                         shape: shape(e.props.int("IOType")),
                         at: snap_pt(entry_point(p, &e.props), c)?,
                     });
@@ -707,7 +711,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
         let harness = p.get("HarnessType").is_some_and(|t| !t.trim().is_empty());
         match r.kind {
             18 if harness => {
-                let name = p.get("Name").unwrap_or("").trim().to_owned();
+                let name = p.get("Name").unwrap_or("").trim().to_uppercase();
                 let a0 = sch::raw_point(p, "Location");
                 let w = p.int("Width").max(0) * 100_000;
                 let b = if p.int("Style") >= 4 {
@@ -727,7 +731,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                     let at = entry_point(&doc.recs[o].props, p);
                     on.push((
                         snap_point(at, source, &format!("record {i}"))?,
-                        On::Entry(p.get("Name").unwrap_or("").trim().to_owned()),
+                        On::Entry(p.get("Name").unwrap_or("").trim().to_uppercase()),
                     ));
                 }
             }
@@ -738,7 +742,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                         source,
                         &format!("record {i}"),
                     )?,
-                    On::Label(p.get("Text").unwrap_or("").trim().to_owned()),
+                    On::Label(p.get("Text").unwrap_or("").trim().to_uppercase()),
                 ));
             }
             _ => {}
@@ -835,7 +839,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                 .and_then(|x| x.props.get("Text"))
                 .map(str::trim)
                 .filter(|t| !t.is_empty() && *t != "*")
-                .map(str::to_owned)
+                .map(str::to_uppercase)
         });
         let name = ports
             .first()
@@ -856,7 +860,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                 if a[e].kind != 216 {
                     continue;
                 }
-                let m = ep.get("Name").unwrap_or("").trim().to_owned();
+                let m = ep.get("Name").unwrap_or("").trim().to_uppercase();
                 if m.is_empty() {
                     continue;
                 }

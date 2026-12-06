@@ -1,0 +1,37 @@
+# ryueda's Altium project corpus (tests/import_corpus.rs,
+# pinned_altium_projects_import_check_and_update_clean): a block per
+# set, written by `UPDATE_MANIFEST=1`: the files the import wrote by
+# kind, its notes by code, and its board's DRC counts.
+
+altium gbpp
+  written blocks/*=2 blocks/*/components=26 blocks/*/nets=9 boards/*=2 boards/*/drawings=31 boards/*/placements=26 boards/*/pours=103 boards/*/tracks=96 boards/*/vias=46 designs=1 library/components=16 library/footprints=13 library/symbols=13 presets=1 rails=7
+  notes import_dropped=2 import_ignored=1 import_model_skipped=1 import_part_moved=5 import_renamed=1 import_rounded=1 import_rule_dropped=31 import_shape_as_pour=97 import_sim_model_dropped=6 import_symbol_differs=3
+  board-check errors 13 warnings 29
+altium limesdr-usb
+  written blocks/*=32 blocks/*/components=862 blocks/*/instances=15 blocks/*/nets=652 boards/*=2 boards/*/drawings=6721 boards/*/keepouts=339 boards/*/placements=858 boards/*/pours=289 boards/*/tracks=10995 boards/*/vias=2041 classes=62 designs=1 library/components=158 library/footprints=72 library/models=35 library/symbols=64 presets=1 rails=30
+  notes import_dropped=16 import_ignored=78 import_model_skipped=1 import_part_moved=176 import_rounded=2 import_rule_dropped=38 import_shape_as_pour=251 import_symbol_differs=20
+  board-check errors 7067 warnings 704
+altium mems-instrumentation
+  written blocks/*=8 blocks/*/components=80 blocks/*/instances=18 blocks/*/nets=57 boards/*=2 boards/*/drawings=75 boards/*/keepouts=3 boards/*/placements=115 boards/*/pours=18 boards/*/tracks=791 boards/*/vias=54 designs=1 library/components=25 library/footprints=10 library/symbols=19 presets=1 rails=12
+  notes import_dropped=5 import_footprint_missing=6 import_ignored=5 import_part_moved=21 import_renamed=19 import_rounded=1 import_rule_dropped=38 import_stackup_guessed=1 import_symbol_differs=1
+  board-check errors 2849 warnings 76
+altium mirocard
+  written blocks/*=10 blocks/*/components=115 blocks/*/instances=4 blocks/*/nets=67 boards/*=2 boards/*/drawings=28 boards/*/keepouts=1 boards/*/placements=115 boards/*/pours=16 boards/*/tracks=1292 boards/*/vias=747 classes=2 designs=1 library/components=57 library/footprints=33 library/models=20 library/symbols=35 presets=1 rails=8
+  notes import_codepage_assumed=1 import_dropped=2 import_ignored=10 import_model_skipped=1 import_part_moved=12 import_renamed=4 import_rounded=1 import_rule_dropped=27 import_shape_as_pour=7 import_symbol_differs=3
+  board-check errors 124 warnings 67
+altium odrive-v3
+  written blocks/*=8 blocks/*/components=217 blocks/*/instances=3 blocks/*/nets=144 boards/*=2 boards/*/drawings=73 boards/*/placements=217 boards/*/pours=28 boards/*/tracks=2715 boards/*/vias=351 designs=1 library/components=50 library/footprints=34 library/models=7 library/symbols=46 presets=1 rails=8
+  notes import_codepage_assumed=1 import_dropped=12 import_ignored=1 import_model_skipped=1 import_part_moved=48 import_rounded=2 import_rule_dropped=26 import_sim_model_dropped=3 import_symbol_differs=2
+  board-check errors 1943 warnings 44
+altium sniffy-bug
+  written blocks/*=2 blocks/*/components=24 blocks/*/nets=21 boards/*=2 boards/*/drawings=1 boards/*/placements=24 boards/*/tracks=256 boards/*/vias=9 designs=1 library/components=20 library/footprints=14 library/models=2 library/symbols=12 presets=1 rails=2
+  notes import_codepage_assumed=1 import_dropped=2 import_ignored=1 import_model_skipped=1 import_part_moved=13 import_rounded=1 import_rule_dropped=23 import_sim_model_dropped=9 import_symbol_differs=1
+  board-check errors 48 warnings 9
+altium titan
+  written blocks/*=16 blocks/*/components=215 blocks/*/instances=8 blocks/*/nets=476 boards/*=2 boards/*/drawings=5004 boards/*/keepouts=69 boards/*/placements=215 boards/*/pours=69 boards/*/tracks=6050 boards/*/vias=798 classes=1 designs=1 library/components=45 library/footprints=34 library/models=5 library/symbols=23 presets=1 rails=13
+  notes import_dropped=5 import_footprint_missing=1 import_ignored=1 import_model_skipped=1 import_part_moved=93 import_renamed=28 import_rounded=1 import_rule_dropped=152 import_shape_as_pour=6 import_symbol_differs=10
+  board-check errors 346 warnings 13
+altium us-plus-cpm
+  written blocks/*=20 blocks/*/components=279 blocks/*/instances=9 blocks/*/nets=397 boards/*=2 boards/*/drawings=3854 boards/*/keepouts=20 boards/*/placements=274 boards/*/pours=21 boards/*/tracks=7944 boards/*/vias=902 classes=2 designs=1 library/components=97 library/footprints=53 library/models=28 library/symbols=53 presets=1 rails=18
+  notes import_codepage_assumed=1 import_dropped=11 import_ignored=4 import_layer_unmapped=1 import_model_skipped=1 import_part_moved=56 import_rounded=2 import_rule_dropped=25 import_shape_as_pour=1 import_stackup_guessed=1 import_symbol_differs=18
+  board-check errors 5222 warnings 82

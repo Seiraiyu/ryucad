@@ -183,6 +183,222 @@ fn pinned_projects_import_check_and_update_clean() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Altium projects whose schematic netlist differs from their own
+/// board's pads, each with how many pins may differ and why.
+const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
+    (
+        "mems-instrumentation",
+        16,
+        "the board's H1 and H2 swapped in channels C2 to C5 against C1, one sheet's channels",
+    ),
+    (
+        "titan",
+        64,
+        "Automatic scope with ports and no sheet entries is Altium's Flat, and its harness ports' \
+         members are in .Harness files the import doesn't read (Q1680)",
+    ),
+];
+
+/// A netlist's pins related: each pin (`designator.pin`) to the set it
+/// shares a net with.
+fn partition(nets: &[BTreeSet<String>]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    for n in nets {
+        for p in n {
+            out.insert(p.clone(), n.clone());
+        }
+    }
+    out
+}
+
+/// The netlist Altium wrote onto the board's pads: each net's pads as
+/// `designator.number` (the designator its text gives).
+fn board_netlist(pcbdoc: &Path) -> Vec<BTreeSet<String>> {
+    let d = ryueda::altium::pcb::read(&std::fs::read(pcbdoc).unwrap()).unwrap();
+    let des = ryueda::altium::board::designators(&d);
+    let mut by: BTreeMap<u16, BTreeSet<String>> = BTreeMap::new();
+    for (_, _, pre, p) in &d.prims {
+        if let (ryueda::altium::pcblib::Prim::Pad(pd), Some(n), Some(c)) =
+            (p, pre.net, pre.component)
+            && let Some(r) = des.get(&usize::from(c))
+            && !pd.name.is_empty()
+        {
+            by.entry(n).or_default().insert(format!("{r}.{}", pd.name));
+        }
+    }
+    by.into_values().collect()
+}
+
+/// The design's netlist: each net's pins as `designator.number`.
+fn design_netlist(nl: &Value) -> Vec<BTreeSet<String>> {
+    nl["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            n["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap_or("?"),
+                        m["number"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The pins on both sides whose nets differ: a pin whose fellow pins
+/// (those on both sides) aren't the same.
+fn netlist_differs(sch: &[BTreeSet<String>], board: &[BTreeSet<String>]) -> BTreeSet<String> {
+    let (a, b) = (partition(sch), partition(board));
+    let both: BTreeSet<&String> = a.keys().filter(|k| b.contains_key(*k)).collect();
+    let mut out = BTreeSet::new();
+    for p in &both {
+        let fa: BTreeSet<&String> = a[*p].iter().filter(|x| both.contains(x)).collect();
+        let fb: BTreeSet<&String> = b[*p].iter().filter(|x| both.contains(x)).collect();
+        if fa != fb {
+            out.insert((*p).clone());
+        }
+    }
+    out
+}
+
+/// Each pinned Altium project (ryueda 11.D) imported into a new project,
+/// its counts in its block of `tests/import/altium-projects.txt`,
+/// `import check` passing and `import update` of the unchanged source
+/// writing nothing; and the design's netlist against the one Altium
+/// wrote onto the project's own board's pads (the corpus' strongest
+/// check: two independent reads of one design), pins compared as nets of
+/// the pins on both sides, so names don't count.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_altium_projects_import_check_and_update_clean() {
+    let dir = corpus().join("altium-projects");
+    let lines = altium_project_lines();
+    let sets: BTreeSet<String> = lines.iter().map(|l| l.0.clone()).collect();
+    let mut got = String::new();
+    let mut failed = Vec::new();
+    let only = std::env::var("RYUEDA_ALTIUM_SET").ok();
+    for set in &sets {
+        if only.as_ref().is_some_and(|o| o != set) {
+            continue;
+        }
+        let file = |ext: &str| {
+            lines
+                .iter()
+                .find(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(ext))
+                .map(|l| dir.join(set).join(&l.1))
+        };
+        let prj = file(".prjpcb").expect("a project");
+        if !prj.is_file() {
+            if std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_some() {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", prj.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let t = std::time::Instant::now();
+        let a = ok(&root, &["import", "design", prj.to_str().unwrap()]);
+        println!("{set}: imported in {:?}", t.elapsed());
+        let iname = a["name"].as_str().unwrap().to_owned();
+        let board = a["boards"].as_array().unwrap().first().cloned();
+        let check = board
+            .as_ref()
+            .map_or((0, 0), |b| drc_counts(&root, b.as_str().unwrap()));
+        got.push_str(&block_of(&format!("altium {set}"), &a, check).replacen("project ", "", 1));
+        let (code, c) = ryueda(&root, &["import", "check", &iname]);
+        if code != 0 {
+            failed.push(format!("{set}: import check: {c}"));
+        }
+        let u = ok(&root, &["import", "update", &iname]);
+        if u["revision"] != a["revision"] {
+            failed.push(format!(
+                "{set}: an update of the unchanged source wrote: {u}"
+            ));
+        }
+        // Schematic against board.
+        if board.is_some() {
+            let design = a["design"].as_str().unwrap();
+            let nl = ok(&root, &["netlist", design]);
+            let prj_text = String::from_utf8_lossy(&std::fs::read(&prj).unwrap()).into_owned();
+            // The board the import took: the one named as the project, or
+            // the only one.
+            let stem = prj
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            let boards: Vec<&(String, String, String)> = lines
+                .iter()
+                .filter(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(".pcbdoc"))
+                .collect();
+            let pick = if boards.len() == 1 {
+                boards[0]
+            } else {
+                boards
+                    .iter()
+                    .find(|l| {
+                        Path::new(&l.1)
+                            .file_stem()
+                            .is_some_and(|s| s.to_string_lossy().to_ascii_lowercase() == stem)
+                    })
+                    .copied()
+                    .unwrap_or(boards[0])
+            };
+            let _ = prj_text;
+            let (sn, bn) = (
+                design_netlist(&nl),
+                board_netlist(&dir.join(set).join(&pick.1)),
+            );
+            let differs = netlist_differs(&sn, &bn);
+            if std::env::var_os("RYUEDA_DETAIL").is_some() {
+                let (a, b) = (partition(&sn), partition(&bn));
+                for p in differs.iter().take(8) {
+                    println!("  {p}: ours {:?}\n      board {:?}", a.get(p), b.get(p));
+                }
+            }
+            let allowed = KNOWN_ALTIUM.iter().find(|k| k.0 == set);
+            println!("{set}: {} pins differ from the board's", differs.len());
+            match allowed {
+                Some((_, n, why)) if differs.len() <= *n => {
+                    println!("{set}: known ({why})");
+                }
+                _ if differs.is_empty() => {}
+                _ => failed.push(format!(
+                    "{set}: {} pins on another net than the board's: {:?}",
+                    differs.len(),
+                    differs.iter().take(12).collect::<Vec<_>>()
+                )),
+            }
+        }
+    }
+    let path = here().join("tests/import/altium-projects.txt");
+    let head = "# ryueda's Altium project corpus (tests/import_corpus.rs,\n\
+                # pinned_altium_projects_import_check_and_update_clean): a block per\n\
+                # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
+                # kind, its notes by code, and its board's DRC counts.\n\n";
+    if std::env::var_os("UPDATE_MANIFEST").is_some() {
+        std::fs::write(&path, format!("{head}{got}")).unwrap();
+    } else {
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        let want = want.strip_prefix(head).unwrap_or(&want);
+        assert_eq!(
+            got, want,
+            "tests/import/altium-projects.txt is out of step: UPDATE_MANIFEST=1 and review"
+        );
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Every `altium` line's set, in order, each once.
 fn altium_sets() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
