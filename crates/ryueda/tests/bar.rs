@@ -1308,7 +1308,9 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
             &format!("x{i}"),
         ]);
         let took = t.elapsed();
-        assert_eq!(v["drc"]["errors"], 0, "{v}");
+        // Each timed track reaches no pad: copper_dangling (#1388), one a
+        // round, and nothing else.
+        assert_eq!(v["drc"]["errors"], i + 1, "{v}");
         worst = worst.max(took);
         each.push(took);
     }

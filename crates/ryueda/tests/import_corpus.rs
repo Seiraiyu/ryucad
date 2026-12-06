@@ -337,11 +337,10 @@ const KNOWN_DRC: &[(&str, &str, &str)] = &[
         "/Application Processor/JTAG_{IN}.TDO",
         "#1384",
     ),
-    // KiCad's own opens of copper without a pad (an In4 GND zone not tied
-    // to In3's; a TMS_JTAG via at the edge its track doesn't reach):
-    // ryueda's net_open judges a net's pads and counts neither (#1388).
-    ("lpddr4-test-board", "GND", "#1388"),
-    ("lpddr4-test-board", "TMS_JTAG", "#1388"),
+    // KiCad's saved fill leaves an In4 GND zone untied; ryueda's refill of
+    // it doesn't read as an open (#1399). The TMS_JTAG vias KiCad counts
+    // are ryueda's copper_dangling since #1388.
+    ("lpddr4-test-board", "GND", "#1399"),
 ];
 
 /// A DRC item's net, as KiCad brackets it (`Pad 2 [GND] of U1 on F.Cu`).
@@ -391,8 +390,8 @@ const KNOWN_GERBER: &[(&str, &str, &str)] = &[
     ("osm-l-bmc-som", "In4.Cu", "#1382"),
     ("osm-l-bmc-som", "In5.Cu", "#1382"),
     ("osm-l-bmc-som", "In7.Cu", "#1382"),
-    // The footprints' copper logos, and the plated mounting holes' rings.
-    ("lpddr4-test-board", "F.Cu", "#1381 #1383"),
+    // The plated mounting holes' rings.
+    ("lpddr4-test-board", "F.Cu", "#1383"),
     ("lpddr4-test-board", "B.Cu", "#1383"),
     ("lpddr4-test-board", "In2.Cu", "#1383"),
 ];
@@ -617,6 +616,13 @@ fn pinned_projects_against_kicad() {
                         .find_map(|i| kicad_net(&i["pads"]))
                     {
                         r_opens.insert(n);
+                    }
+                }
+                // Copper reaching none of its net's pads: KiCad's unconnected
+                // item on that net (#1388).
+                Some("copper_dangling") => {
+                    if let Some(n) = f["details"]["net"].as_str().and_then(|n| kicad_of.get(n)) {
+                        r_opens.insert(n.clone());
                     }
                 }
                 Some("net_short") => {
