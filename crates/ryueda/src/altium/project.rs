@@ -257,6 +257,67 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         }
     }
     let mut design = joined.built.design;
+    // The board.
+    let board = match project.boards.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        many => {
+            // Several boards (a board and its panel): the one named as
+            // the project is, the others said.
+            let named: Vec<&String> = many
+                .iter()
+                .filter(|d| {
+                    let f = d.rsplit(['\\', '/']).next().unwrap_or(d);
+                    f.rsplit_once('.')
+                        .is_some_and(|(s, _)| s.eq_ignore_ascii_case(&stem))
+                })
+                .collect();
+            let [one] = named.as_slice() else {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{} names {} boards ({}) and none is named as the project: ryueda imports one",
+                        path.display(),
+                        many.len(),
+                        many.join(", ")
+                    ),
+                )
+                .with("param", "path"));
+            };
+            for d in many.iter().filter(|d| d != one) {
+                notes.push(
+                    Note::warning(
+                        Code::ImportIgnored,
+                        &key_of(d),
+                        "board",
+                        &format!(
+                            "a second board of the project: {} is the one imported",
+                            key_of(one)
+                        ),
+                    )
+                    .with("field", "board.other"),
+                );
+            }
+            Some((*one).clone())
+        }
+    };
+    if let Some(doc) = board {
+        stage.step(|| doc.clone())?;
+        let bp = prjpcb::resolve(&folder, &doc)?;
+        let source = key_of(&doc);
+        let pcb = super::pcb::read(&read_bytes(&bp)?).map_err(|b| b.error(&bp))?;
+        list.push(bp);
+        let sch = super::board::Sch {
+            files: &joined.files,
+            placed: &joined.built.placed,
+        };
+        let mut r = Rounding::default();
+        let mut bnotes = Vec::new();
+        let b = super::board::map(&pcb, &source, &sch, &mut design, &mut bnotes, &mut r)?;
+        notes.extend(bnotes);
+        notes.extend(file_notes(&source, r, pcb.text.assumed));
+        m.boards.insert(Key::new("board", &source), b);
+    }
     for b in design.blocks.values_mut() {
         for (ck, c) in b.components.iter_mut() {
             let Some(&di) = device_of.get(ck) else {
@@ -347,6 +408,56 @@ pub(crate) mod tests {
         assert_eq!(c.value.as_deref(), Some("10k"));
         assert_eq!(m.library.symbols.keys().collect::<Vec<_>>(), ["Passives R"]);
         assert!(m.library.components.contains_key("Passives R 10k"));
+    }
+
+    /// `small`'s project with a board placing R1 at (1000, 500) mil,
+    /// turned 90°, on the bottom, its designator text `des`.
+    pub fn with_board(dir: &Path, des: &str, uid: &str) -> PathBuf {
+        use crate::altium::pcb::tests::{board6, props_data, text};
+        let p = small(dir);
+        let mut b = ryu_cfb::testing::Builder::default();
+        b.stream("Board6/Data", &props_data(&[&board6(2000, 1000)]));
+        b.stream("Nets6/Data", &props_data(&["|NAME=+5V", "|NAME=GND"]));
+        b.stream(
+            "Components6/Data",
+            &props_data(&[&format!(
+                "|PATTERN=R0402|SOURCEDESIGNATOR=R1|SOURCEUNIQUEID={uid}|X=1000mil|Y=500mil|ROTATION= 9.00000000000000E+0001|LAYER=BOTTOM"
+            )]),
+        );
+        b.stream("Texts6/Data", &text(34, 0, [0, 0], des, true));
+        std::fs::create_dir_all(dir.join("PCB")).unwrap();
+        std::fs::write(dir.join("PCB/b.PcbDoc"), b.build()).unwrap();
+        let mut t = std::fs::read_to_string(&p).unwrap();
+        t.push_str("\r\n[Document2]\r\nDocumentPath=PCB\\b.PcbDoc\r\n");
+        std::fs::write(&p, t).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_board_places_its_components_by_their_schematic_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = with_board(dir.path(), "R7", "\\RU");
+        let (m, files) = read(&p, &Job::default()).unwrap();
+        assert_eq!(files.len(), 3);
+        let b = &m.boards[&Key::new("board", "PCB/b.PcbDoc")];
+        assert_eq!(b.outline.edges.len(), 4);
+        let (occ, pl) = b.placements.iter().next().unwrap();
+        assert_eq!(occ.len(), 1);
+        assert_eq!(pl.at, [25_400_000, 12_700_000]);
+        assert_eq!(pl.rotation_mdeg, 90_000);
+        assert_eq!(pl.side, crate::board::file::PlacementSide::Bottom);
+        let d = m.design.as_ref().unwrap();
+        let c = &d.blocks[&d.root].components[&occ[0]];
+        assert_eq!(c.refdes, "R7", "the board's designator");
+        let dir = tempfile::tempdir().unwrap();
+        let p = with_board(dir.path(), "R1", "\\NOPE");
+        let (m, _) = read(&p, &Job::default()).unwrap();
+        assert!(m.boards.values().next().unwrap().placements.is_empty());
+        assert!(
+            m.notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "unlinked_component")
+        );
     }
 
     #[test]

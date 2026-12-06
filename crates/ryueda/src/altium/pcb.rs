@@ -368,6 +368,33 @@ pub(crate) mod tests {
         out
     }
 
+    /// A text primitive (object 5) of component `comp`: a designator
+    /// (or a comment) at `at` saying `text`.
+    pub fn text(layer: u8, comp: u16, at: [i32; 2], text: &str, designator: bool) -> Vec<u8> {
+        let mut blk = prefixed(layer, 0xFFFF, 0xFFFF, comp, 252);
+        blk[13..17].copy_from_slice(&at[0].to_le_bytes());
+        blk[17..21].copy_from_slice(&at[1].to_le_bytes());
+        blk[21..25].copy_from_slice(&600_000i32.to_le_bytes());
+        blk[if designator { 41 } else { 40 }] = 1;
+        blk[115..119].copy_from_slice(&(-1i32).to_le_bytes());
+        let mut out = vec![5u8];
+        out.extend_from_slice(&(blk.len() as u32).to_le_bytes());
+        out.extend(blk);
+        let mut sb = vec![text.len() as u8];
+        sb.extend_from_slice(text.as_bytes());
+        out.extend_from_slice(&(sb.len() as u32).to_le_bytes());
+        out.extend(sb);
+        out
+    }
+
+    /// A Board6 record: a `w` × `h` mil rectangle from the origin, two
+    /// copper layers.
+    pub fn board6(w: i64, h: i64) -> String {
+        format!(
+            "|LAYER1NEXT=32|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1={w}mil|VY1=0mil|KIND2=0|VX2={w}mil|VY2={h}mil|KIND3=0|VX3=0mil|VY3={h}mil|KIND4=0|VX4=0mil|VY4=0mil"
+        )
+    }
+
     /// `WideStrings6`' `Data`.
     pub fn wide_data(texts: &[(u32, &str)]) -> Vec<u8> {
         let mut out = Vec::new();

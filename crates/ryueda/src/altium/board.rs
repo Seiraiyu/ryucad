@@ -14,7 +14,7 @@ use super::units::{self, Rounding};
 use crate::board::file::CopperLayer;
 use crate::board::stackup::{StackLayer, Stackup};
 use crate::error::{Code, Error};
-use crate::import::model::Note;
+use crate::import::model::{Key, Note};
 use std::collections::BTreeMap;
 
 /// The board's copper, top to bottom, by the u8 id primitives use.
@@ -418,6 +418,332 @@ pub fn outline(
         }
     }
     Ok((o, cutouts))
+}
+
+/// Each sheet file's parts: their component, unit and symbol index.
+pub type Placed = BTreeMap<String, Vec<(Key, Option<u32>, usize)>>;
+
+/// Each board component's occurrence by its index, and the indices of
+/// those no schematic part is.
+pub type Joins = (BTreeMap<usize, Vec<Key>>, Vec<usize>);
+
+/// What the schematic gives the board: the KiCad-form sheets the design
+/// was built from and each file's parts by their symbol.
+pub struct Sch<'a> {
+    pub files: &'a crate::kicad::hier::Files,
+    pub placed: &'a Placed,
+}
+
+impl Sch<'_> {
+    /// Each part's component, by its file and any of its units' uid.
+    pub fn components(&self) -> BTreeMap<(String, String), Key> {
+        let mut out = BTreeMap::new();
+        for (file, list) in self.placed {
+            let Some(s) = self.files.sheets.get(file) else {
+                continue;
+            };
+            for (ck, _, i) in list {
+                if let Some(si) = s.symbols.get(*i) {
+                    out.insert((file.clone(), si.uuid.clone()), ck.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// A placement's occurrence from its `SOURCEUNIQUEID`
+    /// (`\<sheet-symbol uid>…\<part uid>`, observed): the instances from
+    /// the root, then the component. A flat project's top sheets hang
+    /// under the root's own sheet symbols, which the board doesn't name.
+    pub fn occurrence(
+        &self,
+        index: &BTreeMap<(String, String), Key>,
+        source_uid: &str,
+        hier_path: &str,
+    ) -> Option<Vec<Key>> {
+        let segs: Vec<&str> = source_uid.split('\\').filter(|s| !s.is_empty()).collect();
+        let (comp, syms) = segs.split_last()?;
+        let rooms: Vec<&str> = hier_path.split('\\').collect();
+        let walk = |start: &str, mut path: Vec<Key>| -> Option<Vec<Key>> {
+            let mut file = start.to_owned();
+            for (d, s) in syms.iter().enumerate() {
+                let sheet = self.files.sheets.get(&file)?;
+                let cands: Vec<&crate::kicad::sch::SheetSym> = sheet
+                    .sheets
+                    .iter()
+                    .filter(|x| x.uuid == *s || x.uuid.starts_with(&format!("{s}:")))
+                    .collect();
+                let sym = match cands.as_slice() {
+                    [one] => *one,
+                    [] => return None,
+                    many => {
+                        // A `Repeat`'s channels: the one the path names.
+                        let room = rooms.get(d + 1).copied().unwrap_or("");
+                        many.iter()
+                            .find(|x| x.name == room)
+                            .copied()
+                            .unwrap_or(many[0])
+                    }
+                };
+                path.push(Key::new("instance", format!("{file}:{}", sym.uuid)));
+                file = sym.file.clone();
+            }
+            let ck = index.get(&(file, (*comp).to_owned()))?;
+            path.push(ck.clone());
+            Some(path)
+        };
+        let root = &self.files.root;
+        walk(root, Vec::new()).or_else(|| {
+            // A path from below the top (a flat project's sheets, or a
+            // board drawn before the design gained a level above): from
+            // the one sheet holding its first sheet symbol (or part),
+            // where that sheet occurs once.
+            let first = syms.first().copied().unwrap_or(comp);
+            let holders: Vec<&String> = self
+                .files
+                .sheets
+                .iter()
+                .filter(|(_, s)| {
+                    s.sheets
+                        .iter()
+                        .any(|x| x.uuid == first || x.uuid.starts_with(&format!("{first}:")))
+                        || s.symbols.iter().any(|x| x.uuid == first)
+                })
+                .map(|(f, _)| f)
+                .collect();
+            let [file] = holders.as_slice() else {
+                return None;
+            };
+            let paths = self.paths();
+            match paths.get(*file).map(Vec::as_slice) {
+                Some([one]) => walk(file, one.clone()),
+                _ => None,
+            }
+        })
+    }
+
+    /// Every occurrence of every sheet: its instances from the root.
+    fn paths(&self) -> BTreeMap<String, Vec<Vec<Key>>> {
+        let mut out: BTreeMap<String, Vec<Vec<Key>>> = BTreeMap::new();
+        let mut stack = vec![(self.files.root.clone(), Vec::new())];
+        while let Some((file, path)) = stack.pop() {
+            if path.len() > 64 {
+                continue;
+            }
+            if let Some(s) = self.files.sheets.get(&file) {
+                for sh in &s.sheets {
+                    let mut p = path.clone();
+                    p.push(Key::new("instance", format!("{file}:{}", sh.uuid)));
+                    stack.push((sh.file.clone(), p));
+                }
+            }
+            out.entry(file).or_default().push(path);
+        }
+        out
+    }
+}
+
+/// Each component's designator on the board: its designator text's
+/// (a `WideStrings6` text when it names one), by component index.
+pub fn designators(doc: &PcbDoc) -> BTreeMap<usize, String> {
+    let mut out = BTreeMap::new();
+    for (_, _, pre, p) in &doc.prims {
+        let super::pcblib::Prim::Text {
+            text,
+            wide,
+            designator: true,
+            ..
+        } = p
+        else {
+            continue;
+        };
+        let Some(ci) = pre.component else { continue };
+        let t = u32::try_from(*wide)
+            .ok()
+            .and_then(|w| doc.wide.get(&w))
+            .cloned()
+            .unwrap_or_else(|| text.clone());
+        out.entry(usize::from(ci)).or_insert(t);
+    }
+    out
+}
+
+/// Each board component's occurrence, the designators
+/// the board gives laid over the design's (refdes overrides where they
+/// differ, counted once), and the components no schematic part is
+/// (their indices, for a board-only part of their own).
+pub fn placements(
+    doc: &PcbDoc,
+    sch: &Sch,
+    design: &mut crate::import::model::Design,
+    source: &str,
+    notes: &mut Vec<Note>,
+) -> Result<Joins, Error> {
+    let index = sch.components();
+    let des = designators(doc);
+    let mut occ: BTreeMap<usize, Vec<Key>> = BTreeMap::new();
+    let mut seen: BTreeMap<Vec<Key>, usize> = BTreeMap::new();
+    let mut unlinked = Vec::new();
+    let mut renamed = 0usize;
+    for (ci, c) in doc.components.iter().enumerate() {
+        let uid = c.get("SOURCEUNIQUEID").unwrap_or("");
+        let Some(path) = sch.occurrence(&index, uid, c.get("SOURCEHIERARCHICALPATH").unwrap_or(""))
+        else {
+            unlinked.push(ci);
+            continue;
+        };
+        if let Some(other) = seen.insert(path.clone(), ci) {
+            let name = |i: usize| {
+                des.get(&i)
+                    .cloned()
+                    .unwrap_or_else(|| format!("component {i}"))
+            };
+            return Err(Error::new(
+                Code::ImportConnectionAmbiguous,
+                format!(
+                    "{source}: {} and {} both place one schematic part ({uid})",
+                    name(other),
+                    name(ci)
+                ),
+            )
+            .with("source", source)
+            .with("item", name(ci))
+            .with("reason", "placed_twice"));
+        }
+        // The board's designator over the design's.
+        if let Some(d) = des.get(&ci).filter(|d| crate::conn::refdes_ok(d)) {
+            let root = design.root.clone();
+            let ck = path.last().expect("a component").clone();
+            if path.len() == 1 {
+                if let Some(comp) = design
+                    .blocks
+                    .get_mut(&root)
+                    .and_then(|b| b.components.get_mut(&ck))
+                    && comp.refdes != *d
+                {
+                    comp.refdes = d.clone();
+                    renamed += 1;
+                }
+            } else {
+                let own = design
+                    .blocks
+                    .values()
+                    .find_map(|b| b.components.get(&ck))
+                    .map(|c| c.refdes.clone())
+                    .unwrap_or_default();
+                if let Some(i) = design
+                    .blocks
+                    .get_mut(&root)
+                    .and_then(|b| b.instances.get_mut(&path[0]))
+                {
+                    let key = path[1..].to_vec();
+                    let now = i.overrides.get(&key).cloned().unwrap_or(own.clone());
+                    if now != *d {
+                        renamed += 1;
+                        if *d == own {
+                            i.overrides.remove(&key);
+                        } else {
+                            i.overrides.insert(key, d.clone());
+                        }
+                    }
+                }
+            }
+        }
+        occ.insert(ci, path);
+    }
+    if renamed > 0 {
+        notes.push(
+            Note::warning(
+                Code::ImportRenamed,
+                source,
+                "designators",
+                "designators the board gives over the schematic's (its annotation, its channels)",
+            )
+            .with("count", renamed),
+        );
+    }
+    for &ci in &unlinked {
+        let c = &doc.components[ci];
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                &des.get(&ci)
+                    .cloned()
+                    .unwrap_or_else(|| format!("component {ci}")),
+                "a board component no schematic part is: a part of the board's own",
+            )
+            .with("reason", "unlinked_component")
+            .with("pattern", c.get("PATTERN").unwrap_or("")),
+        );
+    }
+    Ok((occ, unlinked))
+}
+
+/// A board component's placement.
+pub fn placement(c: &Props, r: &mut Rounding) -> crate::board::file::Placement {
+    use crate::board::file::{Placement, PlacementSide};
+    Placement {
+        at: [
+            units::nm(raw(c, "X").unwrap_or(0), r),
+            units::nm(raw(c, "Y").unwrap_or(0), r),
+        ],
+        rotation_mdeg: units::mdeg(c.get("ROTATION").and_then(pcb::real).unwrap_or(0.0), r),
+        side: if c
+            .get("LAYER")
+            .is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"))
+        {
+            PlacementSide::Bottom
+        } else {
+            PlacementSide::Top
+        },
+        ..Placement::default()
+    }
+}
+
+/// The board mapped onto the model, its components joined to the design
+/// (a part of the board's own for each the schematic lacks).
+pub fn map(
+    doc: &PcbDoc,
+    source: &str,
+    sch: &Sch,
+    design: &mut crate::import::model::Design,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) -> Result<crate::import::model::Board, Error> {
+    let layers = layers(&doc.board, source, notes, r)?;
+    let (outline, cutouts) = outline(doc, source, r)?;
+    let (occ, _unlinked) = placements(doc, sch, design, source, notes)?;
+    let copper = layers
+        .stackup
+        .as_ref()
+        .map_or(layers.copper.len(), Stackup::copper);
+    let mut b = crate::import::model::Board {
+        name: source
+            .rsplit('/')
+            .next()
+            .unwrap_or(source)
+            .trim_end_matches(".PcbDoc")
+            .to_owned(),
+        outline,
+        cutouts,
+        stackup: layers.stackup.clone(),
+        preset: crate::board::preset::base_for(copper),
+        rules: Default::default(),
+        class_rules: BTreeMap::new(),
+        placements: BTreeMap::new(),
+        tracks: BTreeMap::new(),
+        vias: BTreeMap::new(),
+        holes: BTreeMap::new(),
+        pours: BTreeMap::new(),
+        keepouts: BTreeMap::new(),
+        drawings: BTreeMap::new(),
+    };
+    for (ci, path) in &occ {
+        b.placements
+            .insert(path.clone(), placement(&doc.components[*ci], r));
+    }
+    Ok(b)
 }
 
 #[cfg(test)]
