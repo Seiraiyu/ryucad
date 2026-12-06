@@ -148,12 +148,16 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         "prjpcb" => prjpcb::read(path, &read_bytes(path)?)?,
         "schdoc" => lone(&path.file_name().unwrap_or_default().to_string_lossy()),
         _ => {
-            return Err(Error::new(
-                Code::ImportUnsupported,
-                format!("{}: a board alone isn't read yet", path.display()),
-            )
-            .with("path", path)
-            .with("reason", "board_only"));
+            // A board alone (design 1145's board-only import).
+            let mut p = lone("");
+            p.sheets.clear();
+            p.boards = vec![
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            p
         }
     };
     let mut m = Import::new(SourceKind::Altium);
@@ -194,11 +198,46 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     }
     job.check()?;
     let mut notes: Vec<Note> = Vec::new();
-    let joined = design::join(&stem, &project, &sheets, &mut notes)?;
+    let joined = if sheets.is_empty() {
+        // No schematic: a design of the board's own, its root empty.
+        let root = Key::new("block", "/");
+        design::Joined {
+            files: crate::kicad::hier::Files {
+                name: stem.clone(),
+                root: String::new(),
+                sheets: BTreeMap::new(),
+                symbols: BTreeMap::new(),
+            },
+            built: crate::kicad::hier::Built {
+                design: crate::import::model::Design {
+                    name: stem.clone(),
+                    root: root.clone(),
+                    blocks: [(
+                        root,
+                        crate::import::model::Block {
+                            name: stem.clone(),
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                    rails: Default::default(),
+                    classes: Default::default(),
+                },
+                comps: BTreeMap::new(),
+                notes: Vec::new(),
+                placed: BTreeMap::new(),
+            },
+            join: super::connect::Join::Global,
+            translated: BTreeMap::new(),
+        }
+    } else {
+        design::join(&stem, &project, &sheets, &mut notes)?
+    };
     let mut design = joined.built.design.clone();
     // The board.
     let mut board_fps: BTreeMap<String, LibFootprint> = BTreeMap::new();
     let mut board_fp_of: BTreeMap<Key, String> = BTreeMap::new();
+    let mut generated = crate::import::model::Library::default();
     let board = match project.boards.as_slice() {
         [] => None,
         [one] => Some(one.clone()),
@@ -311,6 +350,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
             );
         }
         board_fp_of = mapped.footprint_of;
+        generated = mapped.generated;
         m.boards.insert(Key::new("board", &source), mapped.board);
     }
 
@@ -416,6 +456,8 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     }
     m.library.symbols = symbols;
     m.library.components = components;
+    m.library.symbols.append(&mut generated.symbols);
+    m.library.components.append(&mut generated.components);
     footprints.append(&mut board_fps);
     m.library.footprints = footprints;
     for s in &sheets {
@@ -582,11 +624,15 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = with_board(dir.path(), "R1", "\\NOPE");
         let (m, _) = read(&p, &Job::default()).unwrap();
-        assert!(m.boards.values().next().unwrap().placements.is_empty());
+        assert_eq!(
+            m.boards.values().next().unwrap().placements.len(),
+            1,
+            "a part of its own"
+        );
         assert!(
             m.notes
                 .iter()
-                .any(|n| n.0.error.details["reason"] == "unlinked_component")
+                .any(|n| n.0.error.details["reason"] == "generated_symbol")
         );
     }
 
@@ -641,6 +687,80 @@ pub(crate) mod tests {
         let e = read(&p, &Job::default()).unwrap_err();
         assert_eq!(e.code, Code::ImportUnreadable);
         assert_eq!(e.details["reason"], "model_checksum");
+    }
+
+    /// A pad of component `comp` on `net`, numbered `name`.
+    fn pad_on(name: &str, at: [i32; 2], comp: u16, net: u16) -> Vec<u8> {
+        let mut p =
+            crate::altium::pcblib::tests::pad(name, 1, at, [100_000, 100_000], 0, 2, false, None);
+        // The main block: after the id, three string blocks and a block.
+        let m = 1 + (5 + name.len()) + 5 + 9 + 5 + 4;
+        p[m + 3..m + 5].copy_from_slice(&net.to_le_bytes());
+        p[m + 7..m + 9].copy_from_slice(&comp.to_le_bytes());
+        p
+    }
+
+    #[test]
+    fn a_board_alone_is_a_design_of_its_own() {
+        use crate::altium::pcb::tests::{board6, props_data, text};
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = ryu_cfb::testing::Builder::default();
+        b.stream("Board6/Data", &props_data(&[&board6(2000, 1000)]));
+        b.stream("Nets6/Data", &props_data(&["|NAME=SIG", "|NAME=GND"]));
+        b.stream(
+            "Components6/Data",
+            &props_data(&[
+                "|PATTERN=R0402|UNIQUEID=AA|X=100mil|Y=100mil|LAYER=TOP",
+                "|PATTERN=R0402|UNIQUEID=BB|X=500mil|Y=100mil|LAYER=TOP",
+            ]),
+        );
+        let mut texts = text(34, 0, [0, 0], "R1", true);
+        texts.extend(text(34, 1, [0, 0], "R2", true));
+        b.stream("Texts6/Data", &texts);
+        let mut pads = pad_on("1", [960_000, 1_000_000], 0, 0);
+        pads.extend(pad_on("2", [1_040_000, 1_000_000], 0, 1));
+        pads.extend(pad_on("1", [4_960_000, 1_000_000], 1, 0));
+        pads.extend(pad_on("2", [5_040_000, 1_000_000], 1, 1));
+        b.stream("Pads6/Data", &pads);
+        let p = dir.path().join("alone.PcbDoc");
+        std::fs::write(&p, b.build()).unwrap();
+        let (m, files) = read(&p, &Job::default()).unwrap();
+        assert_eq!(files.len(), 1);
+        let d = m.design.as_ref().unwrap();
+        let root = &d.blocks[&d.root];
+        assert_eq!(root.components.len(), 2);
+        let by = |r: &str| root.components.values().find(|c| c.refdes == r).unwrap();
+        assert_eq!(by("R1").pins["1"], by("R2").pins["1"]);
+        assert_ne!(by("R1").pins["1"], by("R1").pins["2"]);
+        assert_eq!(
+            m.library.symbols.len(),
+            1,
+            "one generated symbol per footprint"
+        );
+        assert_eq!(m.boards.values().next().unwrap().placements.len(), 2);
+        // Through import design into a project.
+        let root_dir = dir.path().join("p");
+        crate::project::tests::manifest(&root_dir, crate::project::ProjectKind::Design, &[]);
+        let mut s = crate::session::Session::open(&root_dir).unwrap();
+        let a = crate::import::request::design(
+            &mut s,
+            &crate::import::request::Ask {
+                path: p,
+                ..Default::default()
+            },
+            None,
+            &Job::default(),
+        )
+        .unwrap();
+        assert!(
+            a["faults"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["severity"] != "error"),
+            "{a}"
+        );
+        assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
     }
 
     #[test]

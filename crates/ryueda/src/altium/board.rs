@@ -662,21 +662,6 @@ pub fn placements(
             .with("count", renamed),
         );
     }
-    for &ci in &unlinked {
-        let c = &doc.components[ci];
-        notes.push(
-            Note::warning(
-                Code::ImportDropped,
-                source,
-                &des.get(&ci)
-                    .cloned()
-                    .unwrap_or_else(|| format!("component {ci}")),
-                "a board component no schematic part is: a part of the board's own",
-            )
-            .with("reason", "unlinked_component")
-            .with("pattern", c.get("PATTERN").unwrap_or("")),
-        );
-    }
     Ok((occ, unlinked))
 }
 
@@ -2094,6 +2079,151 @@ pub fn model_of(doc: &PcbDoc, id: &str, source: &str) -> Option<Result<(Vec<u8>,
     })())
 }
 
+/// The board's components no schematic part is, made parts of the
+/// design's root (design 1145's board-only imports): each a component of
+/// a generated symbol (a box, a pin per pad number, as 11.A's), its
+/// library component of its footprint, its pins on the board's nets
+/// (a rail's when the design has one of the name, else the root's net
+/// of the name, made when missing). Their occurrences by index.
+#[allow(clippy::too_many_arguments)]
+fn board_only(
+    doc: &PcbDoc,
+    unlinked: &[usize],
+    keys: &BTreeMap<usize, (String, crate::board::file::PartFields)>,
+    footprints: &BTreeMap<String, (crate::footprint::Footprint, Vec<super::pcblib::BodyRef>)>,
+    design: &mut crate::import::model::Design,
+    generated: &mut crate::import::model::Library,
+    source: &str,
+    notes: &mut Vec<Note>,
+) -> BTreeMap<usize, Vec<Key>> {
+    use crate::import::model::{Component, LibCompSpec, Net, To};
+    let des = designators(doc);
+    let root = design.root.clone();
+    let rails: std::collections::BTreeSet<String> = design.rails.clone();
+    let mut out = BTreeMap::new();
+    for &ci in unlinked {
+        let c = &doc.components[ci];
+        let Some((fk, _)) = keys.get(&ci) else {
+            continue;
+        };
+        let Some((fp, _)) = footprints.get(fk) else {
+            continue;
+        };
+        let numbers: Vec<String> = fp
+            .pads
+            .values()
+            .filter_map(|p| p.number.clone())
+            .filter(|n| !n.is_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let sk = fk.clone();
+        generated
+            .symbols
+            .entry(sk.clone())
+            .or_insert_with(|| crate::kicad::board::generated_symbol(&fp.name, &numbers));
+        let refdes = des.get(&ci).cloned().unwrap_or_default();
+        let props = vec![
+            ("Reference".to_owned(), refdes.clone()),
+            (
+                "Value".to_owned(),
+                c.get("COMMENT").unwrap_or("").to_owned(),
+            ),
+        ];
+        let placeholder = crate::id::Id::parse("x", "placeholder").expect("an ID");
+        let fields = crate::kicad::import::component(
+            &props,
+            crate::libcomp::LibRef::local(placeholder),
+            Vec::new(),
+        );
+        generated
+            .components
+            .entry(sk.clone())
+            .or_insert(LibCompSpec {
+                symbol: sk.clone(),
+                footprints: vec![fk.clone()],
+                fields,
+            });
+        // Pads' nets, by number.
+        let mut pins = BTreeMap::new();
+        let block = design.blocks.get_mut(&root).expect("the root");
+        for (_, _, pre, p) in &doc.prims {
+            let (super::pcblib::Prim::Pad(pd), Some(n)) = (p, pre.net) else {
+                continue;
+            };
+            if pre.component != Some(u16::try_from(ci).unwrap_or(u16::MAX)) || pd.name.is_empty() {
+                continue;
+            }
+            let Some(name) = doc.nets.get(usize::from(n)).and_then(|x| x.get("NAME")) else {
+                continue;
+            };
+            let up = name.to_uppercase();
+            let to = if rails.contains(&up) {
+                To::Rail(up)
+            } else if let Some((k, _)) = block
+                .nets
+                .iter()
+                .find(|(_, x)| x.name.eq_ignore_ascii_case(name))
+            {
+                To::Net(k.clone())
+            } else {
+                let k = Key::new("net", format!("/:board:{up}"));
+                block.nets.entry(k.clone()).or_insert(Net {
+                    name: crate::kicad::names::sanitize(&up),
+                    ..Default::default()
+                });
+                To::Net(k)
+            };
+            pins.insert(pd.name.clone(), to);
+        }
+        let refdes = if crate::conn::refdes_ok(&refdes) {
+            refdes
+        } else {
+            "U?".into()
+        };
+        let uid = c
+            .get("UNIQUEID")
+            .filter(|u| !u.is_empty())
+            .map_or_else(|| format!("c{ci}"), str::to_owned);
+        let ck = Key::new("component", format!("board:{uid}"));
+        block.components.insert(
+            ck.clone(),
+            Component {
+                of: sk.clone(),
+                refdes,
+                footprint: Some(fk.clone()),
+                value: c
+                    .get("COMMENT")
+                    .map(str::to_owned)
+                    .filter(|v| !v.is_empty()),
+                parameters: BTreeMap::new(),
+                tags: Default::default(),
+                pins,
+            },
+        );
+        out.insert(ci, vec![ck]);
+    }
+    if !out.is_empty() {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                "board-only parts",
+                &format!(
+                    "{} board parts with no schematic part: parts of the root with generated symbols",
+                    out.len()
+                ),
+            )
+            .with("reason", "generated_symbol")
+            .with("count", out.len()),
+        );
+        if let Some(b) = design.blocks.get_mut(&root) {
+            crate::kicad::names::unique(source, b, notes);
+        }
+    }
+    out
+}
+
 /// A board mapped: the model's board, its footprints in library form
 /// (with their bodies), and each placed component's footprint by its
 /// component key.
@@ -2101,6 +2231,8 @@ pub struct Mapped {
     pub board: crate::import::model::Board,
     pub footprints: BTreeMap<String, (crate::footprint::Footprint, Vec<super::pcblib::BodyRef>)>,
     pub footprint_of: BTreeMap<Key, String>,
+    /// Board-only parts' generated symbols and library components.
+    pub generated: crate::import::model::Library,
 }
 
 /// The board mapped onto the model, its components joined to the design
@@ -2116,7 +2248,7 @@ pub fn map(
 ) -> Result<Mapped, Error> {
     let layers = layers(&doc.board, source, notes, r)?;
     let (outline, cutouts) = outline(doc, source, r)?;
-    let (occ, _unlinked) = placements(doc, sch, design, source, notes)?;
+    let (mut occ, unlinked) = placements(doc, sch, design, source, notes)?;
     let name = source
         .rsplit('/')
         .next()
@@ -2125,6 +2257,17 @@ pub fn map(
         .map_or(source, |(s, _)| s)
         .to_owned();
     let (footprints, keys) = footprints(doc, &name, mech, notes, r)?;
+    let mut generated = crate::import::model::Library::default();
+    occ.extend(board_only(
+        doc,
+        &unlinked,
+        &keys,
+        &footprints,
+        design,
+        &mut generated,
+        source,
+        notes,
+    ));
     let copper = layers
         .stackup
         .as_ref()
@@ -2165,6 +2308,7 @@ pub fn map(
         board: b,
         footprints,
         footprint_of,
+        generated,
     })
 }
 
