@@ -525,6 +525,7 @@ fn board_files(
                     findings: false,
                 },
                 compare: None,
+                frame: None,
             };
             let file = format!("render/{side}.png");
             match crate::board::cmd::render(s, part.as_str(), &ask) {

@@ -2079,6 +2079,11 @@ enum BoardCmd {
         /// changed in the diff colours, gone and old places dashed.
         #[arg(long, value_name = "REV")]
         compare: Option<String>,
+        /// Fit the board at this revision too (repeatable; working for the
+        /// files on disk), so a before and an after line up. Not with
+        /// --window.
+        #[arg(long, value_name = "REV")]
+        frame: Vec<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -5332,10 +5337,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ratsnest,
             findings,
             compare,
+            frame,
             rev,
         }) => Request::BoardRender {
             rev: rev.rev.clone(),
             compare: compare.clone(),
+            frame: frame.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
             board: board.clone(),

@@ -458,3 +458,100 @@ fn board_answers_say_their_schema() {
     }
 }
 
+/// `board render --frame` fits the board at every revision named and the
+/// one drawn (ryupdm 9.A): a before and an after whose outline moved are
+/// drawn in one window, the union of the two they would have alone.
+#[test]
+fn board_renders_frame_together() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        // The outline grows from 30 mm to 40 mm wide in the working files.
+        let file = board.join("boards/main/board.json");
+        let was = std::fs::read_to_string(&file).unwrap();
+        let wider = was.replace("30000000", "40000000");
+        assert_ne!(was, wider, "the outline's 30 mm isn't written as 30000000: {was}");
+        std::fs::write(&file, wider).unwrap();
+        let window = |args: &[&str]| -> Vec<i64> {
+            let v = ok(&board, &run, daemon, args);
+            v["window"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_i64().unwrap())
+                .collect()
+        };
+        let head = window(&["board", "render", "main", "--out", "h.svg"]);
+        let base = window(&["board", "render", "main", "--rev", "HEAD", "--out", "b.svg"]);
+        assert_ne!(head, base, "the outline moved");
+        let union = vec![
+            head[0].min(base[0]),
+            head[1].min(base[1]),
+            head[2].max(base[2]),
+            head[3].max(base[3]),
+        ];
+        for format in ["svg", "png"] {
+            let (h, b) = (format!("h.{format}"), format!("b.{format}"));
+            assert_eq!(
+                window(&["board", "render", "main", "--frame", "HEAD", "--out", &h]),
+                union
+            );
+            assert_eq!(
+                window(&[
+                    "board", "render", "main", "--compare", "HEAD", "--frame", "HEAD", "--out",
+                    &h
+                ]),
+                union
+            );
+            assert_eq!(
+                window(&[
+                    "board", "render", "main", "--rev", "HEAD", "--frame", "working", "--out", &b
+                ]),
+                union
+            );
+        }
+        // A revision without the board adds nothing; --window and --frame
+        // aren't asked together.
+        assert_eq!(
+            window(&["board", "render", "main", "--frame", "HEAD~1", "--out", "h.svg"]),
+            head
+        );
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &[
+                "board", "render", "main", "--frame", "HEAD", "--window", "0,0,10,10", "--out",
+                "h.svg",
+            ],
+        );
+        assert_ne!(code, 0, "{v}");
+        assert_eq!(v["error"]["code"], "invalid_param", "{v}");
+        assert_eq!(v["error"]["details"]["param"], "frame", "{v}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// Outside any project, `board render --frame` is a project's command:
+/// the service's probe for the board hooks (a ryueda without them
+/// answers `usage`).
+#[test]
+fn the_board_hooks_probe_answers_outside_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let at = dir.path().join("p");
+    std::fs::create_dir_all(&at).unwrap();
+    let (code, v) = ryueda(
+        &at,
+        &run,
+        false,
+        &["board", "render", "x", "--frame", "HEAD", "--out", "x.svg"],
+    );
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "project_not_found", "{v}");
+}
