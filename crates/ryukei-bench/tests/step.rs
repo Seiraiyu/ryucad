@@ -401,7 +401,12 @@ fn occt_reads_ryucads_enclosure() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let exe = std::fs::canonicalize(exe).unwrap();
+    // A relative path is the workspace's (full.yml's `target/release/ryucad`):
+    // tests run in their crate's folder.
+    let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(exe);
+    let exe = std::fs::canonicalize(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
     let root = enclosure::replay(&exe, dir.path(), enclosure_round::script());
     let mut s = ryucad::session::Session::open(&root).unwrap();
     let asm = ryucad::doc::id::Id::parse("enclosure", "part").unwrap();

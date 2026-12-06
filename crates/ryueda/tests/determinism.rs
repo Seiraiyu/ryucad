@@ -1082,28 +1082,8 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
         }
         let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        ryueda(
-            &board,
-            threads,
-            &[
-                "board",
-                "export",
-                id,
-                "--out",
-                "ipc",
-                "--format",
-                "ipc2581",
-                "--time-stamp",
-                "2026-01-01T00:00:00Z",
-            ],
-        );
-        let xml = std::fs::read_dir(board.join("ipc"))
-            .unwrap()
-            .flatten()
-            .find(|e| e.file_name().to_string_lossy().ends_with(".ipc2581.xml"))
-            .unwrap()
-            .path();
-        let ipc = blake3::hash(&std::fs::read(xml).unwrap()).to_hex()[..32].to_owned();
+        // Hashed as every exported file is: a release stamps its version in.
+        let ipc = ipc2581_hash(&board, threads, id);
         ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
         let doc = std::fs::read_dir(board.join("mcad"))
             .unwrap()
