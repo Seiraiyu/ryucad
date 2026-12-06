@@ -73,6 +73,179 @@ pub struct Translated {
     pub stacked: Vec<(String, String, Vec<String>)>,
     /// Each placed part's symbol uid, by its index in `parts`.
     pub uids: Vec<String>,
+    /// Directives: a marker symbol's uid (one pin where the directive
+    /// meets a wire) and the directive's parameters.
+    pub directives: Vec<Directive>,
+}
+
+/// A directive: its marker's uid and its parameters.
+pub type Directive = (String, Vec<(String, String)>);
+
+/// The marker symbols' item: one passive pin at the origin.
+pub const MARKER: &str = "altium:directive";
+
+fn marker_item() -> Item {
+    let pin = crate::symbol::Pin {
+        name: "~".into(),
+        ty: PinType::Passive,
+        unit: None,
+        at: [0, 0],
+        side: Side::Down,
+        length_nm: 0,
+        shape: PinShape::Line,
+        alternates: Vec::new(),
+    };
+    Item {
+        extends: None,
+        power: false,
+        demorgan: false,
+        symbol: Some(Symbol {
+            name: "directive".into(),
+            units: 1,
+            class: None,
+            pins: [("1".to_owned(), pin)].into(),
+            graphics: BTreeMap::new(),
+        }),
+        properties: vec![("Reference".into(), "#DIR".into())],
+        hidden: BTreeSet::new(),
+    }
+}
+
+/// The sign of the turn a→b→c.
+fn turn(a: Point, b: Point, c: Point) -> i128 {
+    ((b[0] - a[0]) as i128 * (c[1] - a[1]) as i128 - (b[1] - a[1]) as i128 * (c[0] - a[0]) as i128)
+        .signum()
+}
+
+/// Whether segments a–b and c–d meet (touching counts).
+fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let (d1, d2, d3, d4) = (turn(c, d, a), turn(c, d, b), turn(a, b, c), turn(a, b, d));
+    (d1 * d2 < 0 && d3 * d4 < 0)
+        || on_segment(a, c, d)
+        || on_segment(b, c, d)
+        || on_segment(c, a, b)
+        || on_segment(d, a, b)
+}
+
+/// Whether `p` is inside the polygon `poly` (even-odd, edges counted).
+fn inside(p: Point, poly: &[Point]) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut c = false;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if on_segment(p, a, b) {
+            return true;
+        }
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] as i128
+                + (b[0] - a[0]) as i128 * (p[1] - a[1]) as i128 / (b[1] - a[1]) as i128;
+            if (p[0] as i128) < x {
+                c = !c;
+            }
+        }
+    }
+    c
+}
+
+/// A sheet's directives (parameter sets 43, blankets 225; AltiumSharp
+/// `DirectiveBinder.cs` 23–91; observed: a blanket's parameter set sits on
+/// its edge): each a marker where it meets a wire, and its parameters.
+fn directives(
+    source: &str,
+    doc: &SchDoc,
+    wires: &[Line],
+    s: &mut Sheet,
+    items: &mut BTreeMap<String, Item>,
+) -> Result<Vec<Directive>, Error> {
+    let mut out = Vec::new();
+    let params = |recs: &[super::sch::Rec], r: &super::sch::Rec| -> Vec<(String, String)> {
+        r.children
+            .iter()
+            .map(|&c| &recs[c])
+            .filter(|c| c.kind == 41)
+            .filter_map(|c| {
+                Some((
+                    c.props.get("Name")?.to_owned(),
+                    c.props.get("Text")?.to_owned(),
+                ))
+            })
+            .collect()
+    };
+    let mut sets: Vec<(Point, Vec<(String, String)>)> = Vec::new();
+    for (i, r) in doc.recs.iter().enumerate() {
+        if r.kind == 43 {
+            let at = snap_point(
+                sch::raw_point(&r.props, "Location"),
+                source,
+                &format!("record {i}"),
+            )?;
+            sets.push((at, params(&doc.recs, r)));
+        }
+    }
+    let mut marks: Vec<(Point, Vec<(String, String)>)> = Vec::new();
+    let mut used = vec![false; sets.len()];
+    for (i, r) in doc.additional.iter().enumerate() {
+        if r.kind != 225 {
+            continue;
+        }
+        let n = r.props.int("LocationCount").clamp(0, 10_000);
+        let poly = (1..=n)
+            .map(|n| {
+                snap_point(
+                    [
+                        sch::raw(&r.props, &format!("X{n}")),
+                        sch::raw(&r.props, &format!("Y{n}")),
+                    ],
+                    source,
+                    &format!("additional {i}"),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ps = params(&doc.additional, r);
+        let edge =
+            |p: Point| (0..poly.len()).any(|e| on_segment(p, poly[e], poly[(e + 1) % poly.len()]));
+        for (k, (at, p)) in sets.iter().enumerate() {
+            if edge(*at) {
+                ps.extend(p.iter().cloned());
+                used[k] = true;
+            }
+        }
+        if ps.is_empty() {
+            continue;
+        }
+        // Every wire inside the blanket or crossing it: a marker on it.
+        for w in wires {
+            let [a, b] = w.pts;
+            let crosses =
+                (0..poly.len()).any(|e| segments_meet(a, b, poly[e], poly[(e + 1) % poly.len()]));
+            if inside(a, &poly) || inside(b, &poly) || crosses {
+                marks.push((a, ps.clone()));
+            }
+        }
+    }
+    for (k, (at, p)) in sets.into_iter().enumerate() {
+        if !used[k] && !p.is_empty() {
+            marks.push((at, p));
+        }
+    }
+    if !marks.is_empty() {
+        items.insert(MARKER.to_owned(), marker_item());
+    }
+    for (k, (at, p)) in marks.into_iter().enumerate() {
+        let uid = format!("directive:{k}");
+        s.symbols.push(inst(
+            MARKER,
+            uid.clone(),
+            at,
+            1,
+            vec![("Reference".into(), format!("#DIR{k}"))],
+        ));
+        out.push((uid, p));
+    }
+    Ok(out)
 }
 
 fn side_of(d: [i64; 2]) -> Side {
@@ -424,11 +597,14 @@ pub fn sheet(
         }
     }
     s.paper = Some(paper(&doc.recs[0].props));
+    let wires = s.wires.clone();
+    let directives = directives(source, doc, &wires, &mut s, &mut items)?;
     Ok(Translated {
         sheet: s,
         items,
         stacked,
         uids,
+        directives,
     })
 }
 

@@ -299,6 +299,7 @@ pub fn join(
             stack(&mut built, key, uid, number, extra);
         }
     }
+    apply_directives(&mut built, &translated, notes);
     for s in sheets {
         let unannotated: Vec<&str> = s
             .parts
@@ -331,6 +332,102 @@ pub fn join(
         join,
         translated,
     })
+}
+
+/// Directives taken from their markers: `ClassName` puts the net in that
+/// class, `DifferentialPair` on two nets `<x>_P` and `<x>_N` pairs them,
+/// `Rule` is a rule ryueda's design can't hold (noted); the markers go.
+fn apply_directives(
+    built: &mut Built,
+    translated: &BTreeMap<String, Translated>,
+    notes: &mut Vec<Note>,
+) {
+    let mut paired: Vec<(Key, Key)> = Vec::new();
+    let mut ruled: BTreeSet<(String, String)> = BTreeSet::new();
+    for (file, t) in translated {
+        for (uid, params) in &t.directives {
+            let ck = Key::new("component", format!("{file}:{uid}"));
+            for (bk, b) in built.design.blocks.iter_mut() {
+                let Some(c) = b.components.remove(&ck) else {
+                    continue;
+                };
+                if let Some(d) = &mut b.drawing {
+                    d.parts.retain(|(k, _), _| *k != ck);
+                }
+                let Some(To::Net(k)) = c.pins.get("1").cloned() else {
+                    continue;
+                };
+                let used = b
+                    .components
+                    .values()
+                    .any(|c| c.pins.values().any(|t| *t == To::Net(k.clone())))
+                    || b.instances
+                        .values()
+                        .any(|i| i.ports.values().any(|t| *t == To::Net(k.clone())));
+                if !used {
+                    b.nets.remove(&k);
+                    continue;
+                }
+                for (name, value) in params {
+                    if name.eq_ignore_ascii_case("ClassName") && !value.trim().is_empty() {
+                        if let Some(n) = b.nets.get_mut(&k) {
+                            n.class = Some(value.trim().to_owned());
+                        }
+                        built
+                            .design
+                            .classes
+                            .entry(value.trim().to_owned())
+                            .or_default();
+                    } else if name.eq_ignore_ascii_case("DifferentialPair")
+                        && value.trim().eq_ignore_ascii_case("true")
+                    {
+                        paired.push((bk.clone(), k.clone()));
+                    } else if name.eq_ignore_ascii_case("Rule")
+                        && ruled.insert((file.clone(), value.clone()))
+                    {
+                        notes.push(
+                            Note::warning(
+                                Code::ImportRuleDropped,
+                                file,
+                                value,
+                                "a schematic rule directive: ryueda's rules are the board's",
+                            )
+                            .with("name", name)
+                            .with("kind", "directive"),
+                        );
+                    }
+                }
+            }
+            built.comps.remove(&ck);
+        }
+    }
+    // Pairs: `<x>_P` with `<x>_N` in one block.
+    for (bk, k) in &paired {
+        let Some(b) = built.design.blocks.get(bk) else {
+            continue;
+        };
+        let Some(name) = b.nets.get(k).map(|n| n.name.to_uppercase()) else {
+            continue;
+        };
+        let Some(base) = name.strip_suffix("_P") else {
+            continue;
+        };
+        let other = paired.iter().find(|(b2, k2)| {
+            b2 == bk
+                && b.nets
+                    .get(k2)
+                    .is_some_and(|n| n.name.to_uppercase() == format!("{base}_N"))
+        });
+        if let Some((_, nk)) = other.cloned() {
+            let b = built.design.blocks.get_mut(bk).expect("held");
+            if let Some(n) = b.nets.get_mut(k) {
+                n.pair = Some((nk.clone(), crate::conn::Polarity::P));
+            }
+            if let Some(n) = b.nets.get_mut(&nk) {
+                n.pair = Some((k.clone(), crate::conn::Polarity::N));
+            }
+        }
+    }
 }
 
 /// Net names as Altium gives them (observed on the pinned projects'
@@ -915,6 +1012,68 @@ pub(crate) mod tests {
         let b = &j.built.design.blocks[&Key::new("block", "a.SchDoc")];
         let names: BTreeSet<&str> = b.nets.values().map(|n| n.name.as_str()).collect();
         assert!(names.contains("CLK_2"), "{names:?}");
+    }
+
+    #[test]
+    fn directives_put_nets_in_classes_and_pairs() {
+        // Two resistors' pin-1 wires labelled USB_P and USB_N; a parameter
+        // set ClassName=50R on USB_P's wire; a blanket over both wires with
+        // a parameter set on its edge, DifferentialPair=True; a Rule.
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R1", 0, "USB_P"));
+        a.extend(resistor(7, "R2", 100, "USB_N"));
+        a.push("|RECORD=43|Location.X=0|Location.Y=-10".into());
+        a.push("|RECORD=41|OwnerIndex=13|Name=ClassName|Text=50R".into());
+        a.push("|RECORD=43|Location.X=-20|Location.Y=-5".into());
+        a.push("|RECORD=41|OwnerIndex=15|Name=DifferentialPair|Text=True".into());
+        a.push("|RECORD=41|OwnerIndex=15|Name=Rule|Text=Width{}MinWidth=10mil".into());
+        let refs = r(&a);
+        let doc = read(&schdoc(
+            &refs,
+            Some(&[
+                "|RECORD=225|LocationCount=4|X1=-20|Y1=-25|X2=150|Y2=-25|X3=150|Y3=-5|X4=-20|Y4=-5",
+            ]),
+        ))
+        .unwrap();
+        let ps = parts(&doc);
+        let mut notes = Vec::new();
+        let j = join(
+            "p",
+            &project(2),
+            &[SheetFile {
+                key: "a.SchDoc".into(),
+                doc,
+                parts: ps,
+            }],
+            &mut notes,
+        )
+        .unwrap();
+        let b = &j.built.design.blocks[&Key::new("block", "/")];
+        assert!(b.components.values().all(|c| !c.refdes.starts_with('#')));
+        let net = |n: &str| {
+            b.nets
+                .values()
+                .find(|x| x.name == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
+        assert_eq!(net("USB_P").class.as_deref(), Some("50R"));
+        assert_eq!(net("USB_N").class, None);
+        assert_eq!(
+            net("USB_P").pair.as_ref().map(|p| p.1),
+            Some(crate::conn::Polarity::P)
+        );
+        assert_eq!(
+            net("USB_N").pair.as_ref().map(|p| p.1),
+            Some(crate::conn::Polarity::N)
+        );
+        assert!(j.built.design.classes.contains_key("50R"));
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|n| n.0.error.code == Code::ImportRuleDropped)
+                .count(),
+            1
+        );
     }
 
     #[test]
