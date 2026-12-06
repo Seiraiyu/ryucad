@@ -300,6 +300,69 @@ fn pinned_altium_libraries_import() {
     }
 }
 
+/// Every `altium-project` line: its set, path (spaces as written) and
+/// licence.
+fn altium_project_lines() -> Vec<(String, String, String)> {
+    std::fs::read_to_string(here().join("tests/import/pinned.txt"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("altium-project "))
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f[0].to_owned(), f[3].replace("%20", " "), f[4].to_owned())
+        })
+        .collect()
+}
+
+/// Each pinned Altium project set has one `.PrjPcb`, and (once fetched)
+/// every sheet and board it names is pinned too (ryueda 11.D).
+#[test]
+fn altium_project_lines_are_whole() {
+    let lines = altium_project_lines();
+    let sets: BTreeSet<&String> = lines.iter().map(|l| &l.0).collect();
+    assert!(sets.len() >= 8, "{sets:?}");
+    for set in sets {
+        let prj: Vec<&String> = lines
+            .iter()
+            .filter(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(".prjpcb"))
+            .map(|l| &l.1)
+            .collect();
+        assert_eq!(prj.len(), 1, "{set}: {prj:?}");
+        let fetched = corpus().join("altium-projects").join(set).join(prj[0]);
+        let Ok(text) = std::fs::read(&fetched) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text);
+        let folder = Path::new(prj[0]).parent().unwrap_or(Path::new(""));
+        // `[Document<n>]` sections only (`[GeneratedDocument<n>]` are
+        // outputs).
+        let mut docs: Vec<&str> = Vec::new();
+        let mut in_doc = false;
+        for l in text.lines().map(|l| l.trim_end_matches('\r')) {
+            if let Some(sec) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                in_doc = sec
+                    .strip_prefix("Document")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            } else if in_doc && let Some(d) = l.strip_prefix("DocumentPath=") {
+                docs.push(d);
+            }
+        }
+        for doc in docs.into_iter().filter(|d| {
+            let d = d.to_ascii_lowercase();
+            d.ends_with(".schdoc") || d.ends_with(".pcbdoc")
+        }) {
+            let want = folder.join(doc.replace('\\', "/"));
+            let want = want.to_string_lossy().replace('\\', "/");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| &l.0 == set && l.1.eq_ignore_ascii_case(&want)),
+                "{set}: {want} isn't pinned"
+            );
+        }
+    }
+}
+
 #[test]
 fn kinds_are_folders_with_ids_starred() {
     assert_eq!(

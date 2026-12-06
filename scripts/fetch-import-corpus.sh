@@ -121,3 +121,32 @@ grep -E '^altium ' "$list" | while read -r _ set repo commit path licence hash; 
         mv "$file.part" "$file"
     fi
 done
+
+# Altium projects (ryueda 11.D): each file fetched at its commit into
+# <dir>/altium-projects/<set>/<path>, keeping its folders (a .PrjPcb names
+# its documents by path), checked by its SHA-256; reference outputs
+# (altium-ref) likewise, a zip unzipped beside itself.
+grep -E '^altium-(project|ref) ' "$list" | while read -r kind set repo commit path licence hash rest; do
+    rel=$(printf '%s' "$path" | sed 's/%20/ /g')
+    file=$dir/altium-projects/$set/$rel
+    mkdir -p "$(dirname "$file")"
+    if [ ! -f "$file" ] || [ "$(sha "$file" | cut -d' ' -f1)" != "$hash" ]; then
+        echo "fetching $set: $rel"
+        curl -fsSL -o "$file.part" "https://raw.githubusercontent.com/$repo/$commit/$path"
+        got=$(sha "$file.part" | cut -d' ' -f1)
+        if [ "$got" != "$hash" ]; then
+            echo "$set: $rel hashes $got, pinned $hash" >&2
+            rm -f "$file.part"
+            exit 1
+        fi
+        mv "$file.part" "$file"
+    fi
+    if [ "$kind" = altium-ref ] && [ "$rest" = gerber-zip ] && [ ! -d "$file.d" ]; then
+        if command -v unzip >/dev/null 2>&1; then
+            mkdir -p "$file.d"
+            unzip -oq "$file" -d "$file.d"
+        else
+            echo "$set: no unzip here; $rel stays zipped (the devcontainer has unzip)" >&2
+        fi
+    fi
+done
