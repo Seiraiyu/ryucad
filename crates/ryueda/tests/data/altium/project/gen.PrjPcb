@@ -1,0 +1,14 @@
+[Design]
+Version=1.0
+HierarchyMode=2
+ChannelDesignatorFormatString=$Component_$RoomName
+ChannelRoomLevelSeperator=_
+
+[Document1]
+DocumentPath=top.SchDoc
+
+[Document2]
+DocumentPath=chan.SchDoc
+
+[Document3]
+DocumentPath=gen.PcbDoc

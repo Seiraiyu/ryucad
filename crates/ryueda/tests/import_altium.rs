@@ -114,3 +114,36 @@ fn the_altium_generator_writes_what_the_reader_reads() {
         );
     }
 }
+
+/// The fixture project's spec: two channels of three resistors, the
+/// board (`tests/data/altium/project`, written by `write_the_fixture`).
+pub const FIXTURE: Spec = Spec {
+    channels: 2,
+    parts: 3,
+    scope: 2,
+    board: true,
+};
+
+/// Writes `tests/data/altium/project` from the generator (run by hand
+/// after a deliberate change to the generator, then review the diff):
+/// `cargo test -p ryueda --test import_altium write_the_fixture -- --ignored`.
+#[test]
+#[ignore]
+fn write_the_fixture() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    altium_project::write(&dir, &FIXTURE);
+}
+
+#[test]
+fn the_fixture_is_the_generators() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    let tmp = tempfile::tempdir().unwrap();
+    altium_project::write(tmp.path(), &FIXTURE);
+    for f in ["gen.PrjPcb", "top.SchDoc", "chan.SchDoc", "gen.PcbDoc"] {
+        assert_eq!(
+            std::fs::read(dir.join(f)).unwrap(),
+            std::fs::read(tmp.path().join(f)).unwrap(),
+            "{f}: run write_the_fixture and review the diff"
+        );
+    }
+}
