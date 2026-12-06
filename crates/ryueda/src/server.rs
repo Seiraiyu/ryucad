@@ -2481,6 +2481,7 @@ fn dispatch(
                 boards,
                 board,
                 drc,
+                layers: drc,
             },
         ),
         Request::Check { against, .. } => {

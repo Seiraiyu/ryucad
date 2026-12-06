@@ -597,3 +597,67 @@ fn a_scene_without_planes_names_owners_and_boxes() {
         }
     }
 }
+
+/// `diff --drc` names the layers a board's change shows on (ryupdm 9.A):
+/// the layers of what the compare marks and ghosts. Without `--drc` the
+/// boards aren't built, and it says nothing.
+#[test]
+fn diff_names_the_layers_a_board_change_shows_on() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        ok(&board, &run, daemon, &["board", "place", "main", "R1", "--at", "12,10"]);
+        let v = ok(&board, &run, daemon, &["diff", "--boards", "--drc"]);
+        let b = &v["boards"][0];
+        assert_eq!(b["board"], "main", "{b}");
+        let layers: Vec<&str> = b["layers"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no layers: {b}"))
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect();
+        assert!(layers.contains(&"copper.top"), "{layers:?}");
+        assert!(!layers.contains(&"outline"), "the outline didn't move: {layers:?}");
+        let mut sorted = layers.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(layers, sorted, "sorted by name, each once");
+        // Every layer named is one the compare scene marks or ghosts.
+        let scene = ok(&board, &run, daemon, &["board", "scene", "main", "--compare", "HEAD"]);
+        let mut seen = std::collections::BTreeSet::new();
+        for o in scene["owners"].as_array().unwrap() {
+            if scene["marks"].get(o["ref"].as_str().unwrap()).is_some() {
+                seen.extend(o["layers"].as_object().unwrap().keys().cloned());
+            }
+        }
+        for g in scene["ghosts"].as_array().unwrap() {
+            seen.extend(g["layers"].as_object().unwrap().keys().cloned());
+        }
+        assert_eq!(
+            layers,
+            seen.iter().map(String::as_str).collect::<Vec<_>>(),
+            "diff and the compare scene agree"
+        );
+        // A board that didn't change shows on no layer; without --drc
+        // nothing is said.
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "moved"]);
+        let same = ok(&board, &run, daemon, &["diff", "--boards", "--drc"]);
+        assert_eq!(same["boards"][0]["layers"], json!([]), "{}", same["boards"]);
+        let plain = ok(
+            &board,
+            &run,
+            daemon,
+            &["diff", "--boards", "--from", "HEAD~1", "--to", "HEAD"],
+        );
+        assert!(plain["boards"][0].get("layers").is_none(), "{}", plain["boards"]);
+        let against = ok(&board, &run, daemon, &["diff", "--boards", "--drc", "--from", "HEAD~1", "--to", "HEAD"]);
+        assert_eq!(against["boards"][0]["layers"], json!(layers));
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
