@@ -1163,7 +1163,7 @@ const KNOWN_ALTIUM_GERBER: &[(&str, &str, &str)] = &[];
 /// within 1 µm and 0.01° after the board's origin, on its side; and each
 /// copper layer's Gerber (`GTL`, `G1`… inner in order, `GBL`) against
 /// ryueda's own package, both rasterised by gerbv at about 0.05 mm: every
-/// pixel of ryueda's copper outside its pours (which are refilled) is
+/// pixel of ryueda's copper, its pours deleted (they are refilled), is
 /// copper in Altium's within one pixel. Without gerbv the Gerbers are
 /// skipped, saying so, unless `RYUEDA_REQUIRE_GERBV=1` (the devcontainer);
 /// without the fetch, the sets, unless `RYUEDA_REQUIRE_ALTIUM=1`.
@@ -1377,6 +1377,20 @@ fn altium_gerbers(
     failed: &mut Vec<String>,
 ) {
     use gerbv_support::gerbv_raster;
+    // Our copper without its pours (refilled by design, so compared with
+    // nothing): every pour deleted before the export.
+    let pours = ok(root, &["board", "show", board, "--pours"]);
+    let ids: Vec<String> = pours["pours"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["id"].as_str().map(str::to_owned))
+        .collect();
+    if !ids.is_empty() {
+        let mut args = vec!["board", "pour", "delete", board];
+        args.extend(ids.iter().map(String::as_str));
+        ok(root, &args);
+    }
     let fab = tmp.join("fab");
     ok(
         root,
@@ -1457,32 +1471,6 @@ fn altium_gerbers(
         min: ryu_board::geom::Point::new(minx - dx, miny - dy),
         max: ryu_board::geom::Point::new(maxx - dx, maxy - dy),
     };
-    // Our pours by layer: their outlines' corners, or the whole layer.
-    let pours_dir = root
-        .join(show["path"].as_str().unwrap_or(""))
-        .parent()
-        .map(|p| p.join("pours"))
-        .unwrap_or_default();
-    let mut pours: BTreeMap<String, Vec<Option<Vec<[i64; 2]>>>> = BTreeMap::new();
-    for f in files_under(&pours_dir) {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
-        let layer = v["layer"].as_str().unwrap_or("").to_owned();
-        let area = if v["whole"] == json!(true) {
-            None
-        } else {
-            // Its contour's corners, an arc's middle among them.
-            let c = &v["contour"];
-            let pt = |p: &Value| Some([p[0].as_i64()?, p[1].as_i64()?]);
-            let mut poly: Vec<[i64; 2]> = pt(&c["start"]).into_iter().collect();
-            for e in c["edges"].as_array().into_iter().flatten() {
-                poly.extend(pt(&e["mid"]));
-                poly.extend(pt(&e["to"]));
-            }
-            assert!(poly.len() >= 3, "{set}: a pour with no contour: {v}");
-            Some(poly)
-        };
-        pours.entry(layer).or_default().push(area);
-    }
     // Altium's Gerbers from its absolute origin or the board's: the one
     // the top layer agrees with.
     let mut offset: Option<[i64; 2]> = None;
@@ -1491,21 +1479,7 @@ fn altium_gerbers(
             failed.push(format!("{set}: no Gerber of ours for {layer}"));
             continue;
         };
-        let (mut ours, _) = gerbv_raster(&ours_file, dpi, Some((window(0, 0), w, h)), tmp);
-        let poured = pours.get(layer.as_str()).cloned().unwrap_or_default();
-        if poured.iter().any(Option::is_none) {
-            println!("{set}: {layer}: a whole-layer pour, nothing to compare");
-            continue;
-        }
-        for py in 0..ours.h {
-            for px in 0..ours.w {
-                let x = minx as f64 + (px as f64 + 0.5) * npp;
-                let y = maxy as f64 - (py as f64 + 0.5) * npp;
-                if poured.iter().flatten().any(|z| inside(z, x, y)) {
-                    ours.ink[py * ours.w + px] = false;
-                }
-            }
-        }
+        let (ours, _) = gerbv_raster(&ours_file, dpi, Some((window(0, 0), w, h)), tmp);
         // Ours inked where Altium's has no copper within one pixel.
         let missing = |theirs: &gerbv_support::Raster| {
             let mut n = 0usize;
@@ -1531,6 +1505,10 @@ fn altium_gerbers(
             (n, bbox)
         };
         let ink = ours.ink.iter().filter(|i| **i).count();
+        if ink == 0 {
+            failed.push(format!("{set}: {layer}: no copper of ours to compare"));
+            continue;
+        }
         let (n, bbox, off) = match offset {
             Some(o) => {
                 let (t, _) = gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
