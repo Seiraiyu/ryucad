@@ -1168,6 +1168,17 @@ details! {
     ImportCodepageAssumed => [
         key("count", Num, "How many values held bytes outside ASCII."),
     ],
+    ImportConnectionAmbiguous => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The record or object (`record 412`, `R7`)."),
+        key("reason", Str, "Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`)."),
+    ],
+    ImportShapeAsPour => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The shape (`Fills6 3`, `Regions6 12`)."),
+        key("net", Str, "The net the pour takes."),
+        key("layer", Str, "Its copper layer (`top`, `in2`)."),
+    ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),

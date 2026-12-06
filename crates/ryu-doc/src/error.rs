@@ -519,6 +519,13 @@ pub enum Code {
     /// Import: text outside ASCII read as Windows-1252, the file saying no
     /// code page (a warning).
     ImportCodepageAssumed,
+    /// Import: connectivity the source's own rules don't decide: a
+    /// connection point exactly between two grid places, or a placement
+    /// the source joins twice (details `source`, `item`, `reason`).
+    ImportConnectionAmbiguous,
+    /// Import: a copper shape taken as a pour of its net (a note; details
+    /// `source`, `item`, `net`, `layer`).
+    ImportShapeAsPour,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1774,6 +1781,8 @@ impl Code {
         Code::ImportNetlistDiffers,
         Code::ImportUnreadable,
         Code::ImportCodepageAssumed,
+        Code::ImportConnectionAmbiguous,
+        Code::ImportShapeAsPour,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -3092,6 +3101,8 @@ mod tests {
             (Code::ImportNetlistDiffers, "import_netlist_differs"),
             (Code::ImportUnreadable, "import_unreadable"),
             (Code::ImportCodepageAssumed, "import_codepage_assumed"),
+            (Code::ImportConnectionAmbiguous, "import_connection_ambiguous"),
+            (Code::ImportShapeAsPour, "import_shape_as_pour"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

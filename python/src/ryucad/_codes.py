@@ -197,6 +197,8 @@ class Code(str, Enum):
     IMPORT_NETLIST_DIFFERS = "import_netlist_differs"
     IMPORT_UNREADABLE = "import_unreadable"
     IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
+    IMPORT_CONNECTION_AMBIGUOUS = "import_connection_ambiguous"
+    IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -725,6 +727,8 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_NETLIST_DIFFERS: 1,
     Code.IMPORT_UNREADABLE: 1,
     Code.IMPORT_CODEPAGE_ASSUMED: 1,
+    Code.IMPORT_CONNECTION_AMBIGUOUS: 1,
+    Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,
