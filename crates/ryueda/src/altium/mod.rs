@@ -18,6 +18,7 @@
 //!
 //! No GPL or LGPL importer (KiCad's included) was read.
 
+pub mod board;
 pub mod connect;
 pub mod design;
 pub mod import;
