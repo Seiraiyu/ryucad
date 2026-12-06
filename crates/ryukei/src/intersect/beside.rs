@@ -104,6 +104,7 @@ pub(crate) fn beside_in(
             &|_| true,
             true,
             CELLS,
+            1,
             m,
         )? {
             [false, true] => Some(Sign::Positive),
@@ -177,6 +178,7 @@ pub(crate) fn face_beside(
         &keep,
         false,
         cells.min(CELLS),
+        1,
         m,
     )
 }
@@ -214,6 +216,7 @@ pub(crate) fn face_keeps_off(
         &keep,
         true,
         cells.min(CELLS),
+        1,
         m,
     )
 }
@@ -300,6 +303,7 @@ fn rails_in(
         &keep,
         false,
         cells.min(CELLS),
+        RAIL_COST,
         m,
     )
 }
@@ -407,6 +411,7 @@ pub(crate) fn face_off_ball(
         &keep,
         true,
         CELLS,
+        1,
         m,
     )?;
     Ok(!negative)
@@ -919,6 +924,8 @@ fn pieces_of(
 /// The signs `F` takes (`[negative, positive]`) over the parts of `cell`
 /// outside the strip round `rails` and `points` that `keep` doesn't rule
 /// out, every one signed; `stop` returns as soon as both are seen.
+/// `weight` multiplies each part's charge: 1, or [`RAIL_COST`] for a rails
+/// search (plan 26.B).
 #[allow(clippy::too_many_arguments)]
 fn run(
     surface: &Surface,
@@ -929,6 +936,7 @@ fn run(
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
+    weight: u64,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
     m.capped(Scope::Beside, || {
@@ -941,10 +949,23 @@ fn run(
             keep,
             stop,
             cells,
+            weight,
             m,
         )
     })
 }
+
+/// What a part of a rails search costs, in units of its sheet's cost
+/// (design 1213, plan 26.B): the five tests it makes, where a part was
+/// charged for one: its nearness to the rails' ends, its coverage along
+/// each parameter, its place in the face, and the other surface's field
+/// over it. Census XVII found a re-trim's held pairs spending 7.7 µs a
+/// unit here (NIST FTC 07 rd: 681,928 units in 5.23 s on cox-worker-2),
+/// against 0.2 to 5 for every other met pair. Only rails searches take
+/// it ([`face_beside_rails`], [`face_beside_rails_near`], which only
+/// `intersect::known` calls): `face_beside`, `beside` and the offsets'
+/// searches were calibrated on one unit a part and keep it.
+const RAIL_COST: u64 = 5;
 
 /// The most parts [`strip_bound`] halves a parameter box into.
 const STRIP_PARTS: usize = 256;
@@ -999,6 +1020,7 @@ fn signs(
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
+    weight: u64,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
     let imp = Implicit::of(other);
@@ -1051,8 +1073,9 @@ fn signs(
     while let Some((c, depth)) = queue.pop_front() {
         budget = budget.checked_sub(1).ok_or(Failure::Uncertain)?;
         // A part examined (and, where it is outside the face, its
-        // `point_in_face`), weighted by its enclosure's cost.
-        m.charge(sheet.cost())?;
+        // `point_in_face`), weighted by its enclosure's cost, and by what
+        // a rails search's part does besides (`weight`, plan 26.B).
+        m.charge(weight * sheet.cost())?;
         if within(c) || !keep(c) {
             continue;
         }
@@ -1568,6 +1591,29 @@ mod rails_tests {
         assert_eq!(r, Ok([false, true]));
         // No rail, no strip: refused.
         assert!(face_beside_rails(&b, f, &cyl, &[], strip, CELLS, &m).is_err());
+    }
+
+    /// Plan 26.B: a part of a rails search is charged for the five things
+    /// it does (`RAIL_COST`), at its sheet's cost. Given one part, the
+    /// search examines the whole face, which the rail crosses, and stops.
+    #[test]
+    fn a_rails_searchs_part_is_charged_its_five_tests() {
+        let (b, cyl) = plane_under(0.0);
+        let f = b.faces().next().unwrap();
+        let rail = rail();
+        let w = crate::work::Work::unlimited();
+        let m = Meter::new(&w);
+        let r = face_beside_rails(
+            &b,
+            f,
+            &cyl,
+            &[(&rail, [-2.0 * MM, 2.0 * MM])],
+            0.05 * MM,
+            1,
+            &m,
+        );
+        assert_eq!(r, Err(Failure::Uncertain));
+        assert_eq!(m.spent(), 5);
     }
 
     #[test]
