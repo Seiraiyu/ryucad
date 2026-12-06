@@ -255,7 +255,8 @@ impl WorkBody {
     /// parameters, so it holds the edge's curve and pcurve. In a stopped
     /// build (`stopped`), each marked so (plan 19.B). The seams of the
     /// held edges in `capped` are certified to the tolerance cap (plan
-    /// 24.D): none but in the cap's one retry.
+    /// 24.D): none but in the cap's one retry. Each carries whether its
+    /// edge is tangent all along (`Held::smooth`, plan 26.A).
     pub(crate) fn seams(
         &self,
         input: &Body,
@@ -276,6 +277,7 @@ impl WorkBody {
             };
             seam.stopped = stopped;
             seam.capped = capped.contains(&h.edge);
+            seam.smooth = h.smooth;
             let key = if wa < wb {
                 (wa, wb)
             } else {
@@ -328,6 +330,7 @@ pub(crate) fn seam_for(
         kind,
         stopped: false,
         capped: false,
+        smooth: false,
     })
 }
 
@@ -406,6 +409,20 @@ mod tests {
         let capped = w.seams(&b, &held, false, &BTreeSet::from([one]));
         let flags: Vec<bool> = capped.values().flatten().map(|s| s.capped).collect();
         assert_eq!(flags.iter().filter(|&&c| c).count(), 1, "{flags:?}");
+        // Plan 26.A: each seam carries its held edge's class: a fillet is
+        // tangent all along both its sides, and an edge held as not
+        // smooth gives a seam that isn't.
+        assert!(held.iter().all(|h| h.smooth));
+        assert!(seams.values().flatten().all(|s| s.smooth));
+        let rough: Vec<_> = held
+            .iter()
+            .map(|h| super::super::held::Held {
+                smooth: false,
+                ..*h
+            })
+            .collect();
+        let rough = w.seams(&b, &rough, false, &BTreeSet::new());
+        assert!(rough.values().flatten().all(|s| !s.smooth));
         // The top, changed, records none.
         let none = w.seams(
             &b,
