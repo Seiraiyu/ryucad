@@ -428,4 +428,47 @@ mod tests {
             assert!(pins.iter().all(|(r, _)| refs.contains(r.as_str())));
         }
     }
+
+    #[test]
+    fn a_footprints_copper_graphic_is_a_netless_set_on_its_layer() {
+        let (_dir, mut p, id) = crate::board::shapes::tests::placed();
+        crate::board::shapes::tests::with_graphic(
+            &mut p,
+            "copper.top",
+            serde_json::json!({"type": "rect", "start": [-100_000, -100_000], "end": [100_000, 100_000], "width_nm": 0, "fill": true}),
+        );
+        let b = &p.boards[&id];
+        let file = crate::board::cmd::board_of(b).unwrap();
+        let s = crate::board::shapes::build(&p, b).unwrap();
+        assert!(!s.copper_graphics.is_empty());
+        let (_, occs) = crate::board::occ::occurrences(&p, &file.design).unwrap();
+        let ipc = board(
+            id.as_str(),
+            &file.name,
+            file,
+            b,
+            &s,
+            &occs,
+            &[],
+            "2026-11-30T00:00:00Z",
+        )
+        .unwrap();
+        let text = ryu_ipc2581::write(&ipc, &crate::board::export::ipc_software("t")).unwrap();
+        let back = ryu_ipc2581::read::read(&text).unwrap();
+        for g in &s.copper_graphics {
+            let r = g.shape.bounds().unwrap();
+            let inside = |p: &[i64; 2]| {
+                r.min.x <= p[0] && p[0] <= r.max.x && r.min.y <= p[1] && p[1] <= r.max.y
+            };
+            assert!(
+                back.features["top"].iter().any(|(net, polys)| net.is_none()
+                    && !polys.is_empty()
+                    && polys
+                        .iter()
+                        .all(|pts| !pts.is_empty() && pts.iter().all(inside))),
+                "{} isn't a netless set on top",
+                g.reference
+            );
+        }
+    }
 }

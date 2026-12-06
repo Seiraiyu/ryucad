@@ -32,7 +32,7 @@ pub struct Layer {
 pub struct Item {
     pub shape: Shape,
     /// `.AperFunction`: `SMDPad,CuDef`, `ComponentPad`, `ViaPad`,
-    /// `Conductor`, `Profile`.
+    /// `Conductor`, `NonConductor`, `Profile`.
     pub function: Option<String>,
     /// `.N`: its net.
     pub net: Option<String>,
