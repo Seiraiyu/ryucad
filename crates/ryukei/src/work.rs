@@ -232,17 +232,17 @@ const UNION: u64 = 1 << 24;
 /// (census XV, cox-worker-2, 2026-12-05): largest 1,002,740, a pinned
 /// body's rung 0; unchanged.
 const RUNG: u64 = 1 << 24;
-/// One deleted set's ladder (design 919, plan 23.B): 3.88 times the
+/// One deleted set's ladder (design 919, plan 23.B): four times the
 /// largest ladder that builds across ryukei's suites, `edit_props`,
-/// ryustep's committed and pinned corpora and ryucad's `direct_edits`
-/// (census XV on cox-worker-2, 2026-12-05, plan 25.D: 8,652,949 units, the
-/// bent rod's rim of plan 19.A, whose first build's pair stops at
-/// `Scope::Meet`). The rule's four times would round to `1 << 26`; the
-/// owner chose this power (question 1662 of plan 25.D), so NIST FTC 07 rd
-/// #7830 refuses inside the defeature test's deadline (33.6 M units, about
-/// 91 s, where its ladder ran 57.2 M). Plan 23.B set `1 << 26` by the rule
-/// over census VIII's 9,871,261. A work bound, not a tolerance.
-const GAP: u64 = 1 << 25;
+/// ryustep's committed and pinned corpora and ryucad's `direct_edits`,
+/// rounded up to a power of two (census XVI on cox-worker-2, 2026-12-06,
+/// plan 26.A: 1,002,740 units, a pinned body's rung 0; the committed
+/// corpus's and `direct_edits`' 938,759; the bent rod's rim, the largest
+/// until then, 437,543 once its smooth seam withheld is no longer traced
+/// whole). Plan 23.B set `1 << 26` over census VIII's 9,871,261, and plan
+/// 25.D `1 << 25` (question 1662, under the rule's figure of its day). A
+/// work bound, not a tolerance.
+const GAP: u64 = 1 << 22;
 /// One face pair of a re-trim's table (design 1170, plan 25.D): 16 times
 /// the largest pair met in a build that builds, rounded up to a power of
 /// two (census XV on cox-worker-2, 2026-12-04, main `c842d1dab`: largest
@@ -1073,9 +1073,10 @@ mod tests {
         assert!(Scope::ALL.contains(&Scope::Gap));
         assert_eq!(Scope::Gap.name(), "gap");
         assert_eq!(Scope::Gap.limit(), GAP);
-        // 3.88 times the largest ladder that builds (plan 25.D, the
-        // owner's margin, question 1662): the bent rod's 8,652,949.
-        assert!(GAP.is_power_of_two() && GAP >= 3 * 8_652_949, "{GAP}");
+        // Four times the largest ladder that builds (plan 26.A): a
+        // pinned body's 1,002,740.
+        assert!(GAP.is_power_of_two() && GAP >= 4 * 1_002_740, "{GAP}");
+        assert!(GAP < 8 * 1_002_740, "{GAP}");
         let w = Work::unlimited();
         let m = Meter::new(&w);
         // A gap of 10 units: two rungs of 6 each get 10 between them.
