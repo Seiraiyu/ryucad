@@ -21,8 +21,10 @@
 pub mod import;
 pub mod intlib;
 pub mod pcblib;
+pub mod prjpcb;
 pub mod project;
 pub mod records;
+pub mod sch;
 pub mod schlib;
 pub mod units;
 
