@@ -63,6 +63,8 @@ pub struct PcbDoc {
     pub prims: Vec<(&'static str, usize, Prefix, Prim)>,
     pub shape_regions: Vec<ShapeRegion>,
     pub wide: BTreeMap<u32, String>,
+    /// The embedded models' zlib streams (`Models/<n>`), by index.
+    pub model_streams: BTreeMap<usize, Vec<u8>>,
     pub text: Text,
 }
 
@@ -262,6 +264,12 @@ pub fn read(bytes: &[u8]) -> Result<PcbDoc, Bad> {
     }
     d.shape_regions = shape_regions(&c, &mut text)?;
     d.wide = wide(&c)?;
+    for i in 0..d.models.len() {
+        let name = format!("Models/{i}");
+        if c.find(&name).is_some() {
+            d.model_streams.insert(i, super::stream(&c, &name)?);
+        }
+    }
     // Every index a primitive names must be there (0xFFFE, a plane's
     // edge, names no polygon).
     for (storage, i, p, _) in &d.prims {

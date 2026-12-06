@@ -2045,6 +2045,55 @@ fn shape_note(
     .with("layer", layer.short())
 }
 
+/// Altium's model checksum: Σ byte[i] × (i = 0 ? 1 : i) mod 2³² over the
+/// inflated STEP (AltiumSharp `PcbModel.cs` 76–87; checked on the pinned
+/// boards' models).
+pub fn model_checksum(bytes: &[u8]) -> u32 {
+    let mut sum: u32 = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let w = if i == 0 { 1 } else { i as u32 };
+        sum = sum.wrapping_add(u32::from(b).wrapping_mul(w));
+    }
+    sum
+}
+
+/// An embedded model by its `ID`: its STEP inflated (bounded as 11.C's
+/// are) and its name, its checksum checked; `None` when the board has no
+/// such model or doesn't embed it.
+pub fn model_of(doc: &PcbDoc, id: &str, source: &str) -> Option<Result<(Vec<u8>, String), Error>> {
+    let (i, m) = doc
+        .models
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.get("ID").is_some_and(|x| x.eq_ignore_ascii_case(id)))?;
+    if m.get("EMBED")
+        .is_some_and(|v| v.eq_ignore_ascii_case("FALSE"))
+    {
+        return None;
+    }
+    let z = doc.model_streams.get(&i)?;
+    let stream = format!("Models/{i}");
+    Some((|| {
+        let bytes = super::inflate(&stream, z, super::pcblib::MODEL_LIMIT)
+            .map_err(|b| b.error(std::path::Path::new(source)))?;
+        if let Some(want) = m.get("CHECKSUM").and_then(|v| v.trim().parse::<i64>().ok())
+            && model_checksum(&bytes) != want as u32
+        {
+            return Err(Error::new(
+                Code::ImportUnreadable,
+                format!(
+                    "{source}: model {} doesn't match its checksum",
+                    m.get("NAME").unwrap_or(id)
+                ),
+            )
+            .with("path", source)
+            .with("stream", &stream)
+            .with("reason", "model_checksum"));
+        }
+        Ok((bytes, m.get("NAME").unwrap_or("model").to_owned()))
+    })())
+}
+
 /// A board mapped: the model's board, its footprints in library form
 /// (with their bodies), and each placed component's footprint by its
 /// component key.

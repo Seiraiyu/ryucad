@@ -265,13 +265,49 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         )?;
         notes.extend(bnotes);
         notes.extend(file_notes(&source, r, pcb.text.assumed));
-        for (k, (f, _bodies)) in mapped.footprints {
+        let mut skipped: Vec<String> = Vec::new();
+        for (k, (mut f, bodies)) in mapped.footprints {
+            let mut models = Vec::new();
+            for b in bodies.iter().filter(|b| !b.model_id.is_empty()) {
+                match super::board::model_of(&pcb, &b.model_id, &source) {
+                    None => skipped.push(b.model_id.clone()),
+                    Some(r) => {
+                        let (bytes, name) = r?;
+                        f.models.push(crate::footprint::Placed {
+                            model: crate::footprint::Model::Step(crate::footprint::StepModel {
+                                path: String::new(),
+                                blake3: String::new(),
+                            }),
+                            offset_nm: b.offset_nm,
+                            rotation_mdeg: b.rotation_mdeg,
+                            scale_ppm: [1_000_000; 3],
+                        });
+                        models.push((std::sync::Arc::from(bytes), name));
+                    }
+                }
+            }
             board_fps.insert(
                 k,
                 LibFootprint {
                     footprint: f,
-                    models: Vec::new(),
+                    models,
                 },
+            );
+        }
+        if !skipped.is_empty() {
+            skipped.sort();
+            skipped.dedup();
+            notes.push(
+                Note::warning(
+                    Code::ImportModelSkipped,
+                    &source,
+                    "models",
+                    &format!(
+                        "{} bodies name models the board doesn't embed",
+                        skipped.len()
+                    ),
+                )
+                .with("count", skipped.len()),
             );
         }
         board_fp_of = mapped.footprint_of;
@@ -552,6 +588,59 @@ pub(crate) mod tests {
                 .iter()
                 .any(|n| n.0.error.details["reason"] == "unlinked_component")
         );
+    }
+
+    /// `with_board`'s board with an embedded model on R1's body, its
+    /// checksum as written or `bad`.
+    fn with_model(dir: &Path, bad: bool) -> PathBuf {
+        use crate::altium::pcb::tests::props_data;
+        let p = with_board(dir, "R1", "\\RU");
+        let bp = dir.join("PCB/b.PcbDoc");
+        let step: &[u8] = crate::library::tests::STEP;
+        let sum = crate::altium::board::model_checksum(step) as i32 + i32::from(bad);
+        // Rebuild the board with the model's storages added.
+        let c = ryu_cfb::Cfb::parse(&std::fs::read(&bp).unwrap()).unwrap();
+        let mut b = ryu_cfb::testing::Builder::default();
+        for (path, _) in c.walk() {
+            if let Ok(bytes) = c.stream(&path) {
+                b.stream(&path, &bytes);
+            }
+        }
+        b.stream(
+            "Models/Data",
+            &props_data(&[&format!(
+                "|ID={{M1}}|NAME=r0402.step|EMBED=TRUE|CHECKSUM={sum}"
+            )]),
+        );
+        b.stream(
+            "Models/0",
+            &miniz_oxide::deflate::compress_to_vec_zlib(step, 6),
+        );
+        let mut body = crate::altium::pcblib::tests::body(
+            57,
+            "|MODELID={M1}|MODEL.EMBED=TRUE|MODEL.2D.X=1000mil|MODEL.2D.Y=500mil",
+        );
+        body[12..14].copy_from_slice(&0u16.to_le_bytes());
+        b.stream("ComponentBodies6/Data", &body);
+        std::fs::write(&bp, b.build()).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_boards_embedded_model_goes_with_its_footprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = with_model(dir.path(), false);
+        let (m, _) = read(&p, &Job::default()).unwrap();
+        let lf = &m.library.footprints["b R0402"];
+        assert_eq!(lf.models.len(), 1);
+        assert_eq!(lf.footprint.models.len(), 1);
+        assert_eq!(&*lf.models[0].0, crate::library::tests::STEP);
+        assert_eq!(lf.models[0].1, "r0402.step");
+        let dir = tempfile::tempdir().unwrap();
+        let p = with_model(dir.path(), true);
+        let e = read(&p, &Job::default()).unwrap_err();
+        assert_eq!(e.code, Code::ImportUnreadable);
+        assert_eq!(e.details["reason"], "model_checksum");
     }
 
     #[test]
