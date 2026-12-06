@@ -39,7 +39,9 @@ sha() {
 # The SHA-256 of a project folder's KiCad files, as pinned.txt pins it.
 set_hash() {
     (
-        cd "$1" && ls | grep -E '\.kicad_(pro|sch|pcb|dru)$' | LC_ALL=C sort |
+        cd "$1" && find . -maxdepth 1 ! -name '.*' \( -type f -o -type l \) \
+            \( -name '*.kicad_pro' -o -name '*.kicad_sch' -o -name '*.kicad_pcb' -o -name '*.kicad_dru' \) |
+            sed 's|^\./||' | LC_ALL=C sort |
             while read -r f; do sha "$f"; done
     ) | sha | cut -d' ' -f1
 }
