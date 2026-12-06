@@ -564,3 +564,10 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
 
 - **A via step onto an inner layer on a through-only preset (#1264).** `steps_of` gives `Step::Via` a `span` (new in `ryu_route`; `None` keeps the change of layer). On a preset without `blind_vias` it is the whole board, so `board route` and `board pair` place a through via and go on on the asked layer; the via legaliser and the shove judge every layer of it. Nothing is refused for its span any more; `drc_via_span` still judges vias made by hand.
 - **A pad met mid-track (#1364).** `board length` joins a pad to a track vertex exactly on its anchor, as `--path … R9/2 …` makes, so the buck's vsns has a length. A straight segment across a pad with no vertex on its anchor still gives none: copper joins it, `board length` doesn't. That is a follow-up for ryueda's roadmap if an agent meets it.
+- **Footprints' copper graphics (#1381).**
+  - A footprint's graphic on `copper.top` or `copper.bottom` (a logo, an antenna, net-tie copper) is collected into `BoardShapes::copper_graphics`.
+  - It is written to its copper Gerber as `NonConductor` with its part's `.C` and no `.N`, as KiCad writes it, and so to IPC-2581 as a netless set.
+  - It is a netless layout item (`Key::Graphic`, reference `<board>:<refdes>#graphic/<id>`): DRC holds its island clear of every other net, the edge and holes, and it joins whatever copper it touches. Pours keep clear of it as of another net's copper.
+  - `copper.inner` and `copper.all` graphics stay drawn only.
+  - Net ties aren't modelled: a graphic bridging two nets' pads is a `net_short`. Declaring a tie needs its own design (a footprint field, import, DRC and pour rules).
+  - Keepouts don't judge graphics yet.
