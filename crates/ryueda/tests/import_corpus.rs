@@ -1172,9 +1172,9 @@ const KNOWN_ALTIUM_GERBER: &[(&str, &str, &str)] = &[
 /// 900 flashes an inner layer against 4,000 on the outer ones, where its
 /// board has 2,041 vias), as Altium's per-layer via and pad sizes say;
 /// ryueda's vias and through pads have one size on every layer they span
-/// (per-layer via diameters wait: ryueda-import.md).
+/// (per-layer via diameters wait: #1402).
 const UNUSED_INNER_PADS: &str =
-    "Altium left out unconnected inner pads; ryueda's vias have one size on every layer";
+    "Altium left out unconnected inner pads; ryueda's vias have one size on every layer (#1402)";
 
 /// The pinned Altium projects against the outputs their repositories
 /// publish (ryueda 11.D): each pick-and-place row (gbpp's and LimeSDR's
