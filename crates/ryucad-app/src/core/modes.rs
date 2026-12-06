@@ -51,7 +51,10 @@ pub fn gate(mode: Mode, req: &Request) -> Gate {
 /// controls that write (preferences, cameras, sections and selections
 /// write nothing a mode guards, and never ask).
 pub fn control(mode: Mode, method: &str) -> Gate {
-    let annotates = method.starts_with("annotation.") && method != "annotation.apply";
+    // As `Request::annotates`: annotation writes but `annotation.apply`,
+    // and saved measurements' (35.E).
+    let annotates = (method.starts_with("annotation.") && method != "annotation.apply")
+        || matches!(method, "measure.save" | "measure.edit" | "measure.delete");
     match mode {
         Mode::Edit => Gate::Send,
         Mode::Annotate if annotates => Gate::Send,
@@ -97,9 +100,19 @@ mod tests {
         );
         let unit = req("config.set", json!({"key": "default_unit", "value": "in"}));
         let release = req("release.propose", json!({"part": "p"}));
+        let save = req(
+            "measure.save",
+            json!({"spec": {"picks": ["p/base"]}, "name": "n"}),
+        );
+        let delete = req("measure.delete", json!({"id": "aaaaaaaaaa"}));
+        let range = req("measure.edit", json!({"id": "aaaaaaaaaa", "range": null}));
+        let to_drawing = req(
+            "drawing.edit",
+            json!({"part": "p", "drawing": "d", "ops": []}),
+        );
         // (request, View, Annotate); Direct edit always sends. `None` is
         // refused.
-        let table: [(&Request, Option<Gate>, Option<Gate>); 8] = [
+        let table: [(&Request, Option<Gate>, Option<Gate>); 12] = [
             (&edit, None, Some(Propose)),
             (&undo, None, None),
             (&reply, None, Some(Send)),
@@ -108,6 +121,10 @@ mod tests {
             (&pref, Some(Send), Some(Send)),
             (&unit, None, None),
             (&release, None, None),
+            (&save, None, Some(Send)),
+            (&delete, None, Some(Send)),
+            (&range, None, Some(Send)),
+            (&to_drawing, None, Some(Propose)),
         ];
         for (r, view, annotate) in table {
             let g = |m| match gate(m, r) {

@@ -1,0 +1,16 @@
+[package]
+name = "ryu-cfb"
+description = "Microsoft compound files (MS-CFB) read, every chain checked: product-neutral (design 1145)"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[features]
+# A writer of version 3 files, for tests and fuzz targets only.
+testing = []
+
+[dev-dependencies]
+ryu-cfb = { path = ".", features = ["testing"] }

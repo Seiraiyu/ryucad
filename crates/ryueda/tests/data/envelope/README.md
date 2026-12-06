@@ -11,3 +11,9 @@ ryucad writes it, not by hand: its `envelope` golden section
 project ID are fixed (`0.0.0`, zeros).
 
     UPDATE_GOLDEN=1 cargo test -p ryucad --test determinism section::envelope
+
+`enclosure.envelope.json` is the envelope the enclosure round (ryueda
+9.D) took from the blank of ryucad's corpus project `enclosure`, as the
+round wrote it. ryucad's corpus test `the_enclosures_envelope_is_current`
+holds it current against the committed project, and ryueda's
+`enclosure_board.rs` replays the round's board on it.

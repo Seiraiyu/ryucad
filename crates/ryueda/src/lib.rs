@@ -18,6 +18,7 @@ pub use ryu_doc::{canonical, error, expr, id, source, units};
 pub const OUTPUT_SCHEMA: u64 = 1;
 
 pub mod activity;
+pub mod altium;
 pub mod anchor;
 pub mod annotate;
 pub mod board;
@@ -47,6 +48,7 @@ pub mod kicad;
 pub mod libcmd;
 pub mod libcomp;
 pub mod libdeps;
+pub mod libimport;
 pub mod library;
 pub mod lint;
 pub mod merge;

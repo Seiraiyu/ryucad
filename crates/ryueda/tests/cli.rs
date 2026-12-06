@@ -4,6 +4,8 @@
 //! (`RYUEDA_NO_DAEMON=1`) and once through the project's daemon. Both must
 //! give the same JSON and the same exit code.
 
+#[path = "support/altium_gen.rs"]
+mod altium_gen;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -12,10 +14,14 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/enclosure_board.rs"]
+mod enclosure_board;
 #[path = "support/notch_board.rs"]
 mod notch_board;
 #[path = "support/rp2040.rs"]
@@ -884,6 +890,7 @@ fn every_protocol_method_has_a_command() {
         ("parts.show", &["parts", "show"]),
         ("parts.configure", &["parts", "configure"]),
         ("import.kicad", &["import", "kicad"]),
+        ("import.altium", &["import", "altium"]),
         ("import.design", &["import", "design"]),
         ("import.list", &["import", "list"]),
         ("import.show", &["import", "show"]),
@@ -1007,6 +1014,8 @@ fn every_protocol_method_has_a_command() {
         ("release.list", &["release", "list"]),
         ("release.check", &["release", "check"]),
         ("release.sync", &["release", "sync"]),
+        ("release.package", &["release", "package"]),
+        ("release.package.verify", &["release", "package", "verify"]),
         ("bom.get", &["bom"]),
         ("bom.diff", &["bom", "diff"]),
         ("bom.where_used", &["where-used"]),
@@ -2302,6 +2311,28 @@ impl Pair {
         }
         p
     }
+
+    /// The buck with its parts' bodies (`support/buck_bodies.rs`, ryueda
+    /// 9.D): footprints with heights and models, the models' files, and
+    /// 7.G's board replayed.
+    fn buck_bodies() -> Pair {
+        let p = Pair::buck();
+        for (path, text) in buck_bodies::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for (path, bytes) in buck_bodies::models() {
+            for top in [&p.direct, &p.daemon] {
+                let at = top.join("board").join(&path);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, &bytes).unwrap();
+            }
+        }
+        for args in buck_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
 }
 
 #[test]
@@ -2630,6 +2661,135 @@ fn kicad_import_from_the_cli() {
     let mut nowhere = args.to_vec();
     nowhere.extend(["--into", "nowhere"]);
     p.fails(&nowhere, "library_missing", 1);
+}
+
+/// Altium libraries (ryueda 11.C), written by our own writer: a dry run,
+/// into a library project guarded by its revision, one undoable entry
+/// through the daemon, into this project, again nothing, the IntLib
+/// finding the same objects, and --mechanical naming a layer.
+#[test]
+fn altium_import_from_the_cli() {
+    let p = Pair::projects();
+    for top in [&p.direct, &p.daemon] {
+        altium_gen::write(&top.join("altium"));
+    }
+    let args = [
+        "import",
+        "altium",
+        "../altium/Ryu_Test.SchLib",
+        "../altium/Ryu_Test.PcbLib",
+    ];
+    let mut dry = args.to_vec();
+    dry.push("--dry-run");
+    let r = p.ok(&dry);
+    assert_eq!(r["dry_run"], true);
+    assert_eq!(
+        r["footprints"]["added"],
+        json!([
+            "lib/self/footprint/ryu_test_npth",
+            "lib/self/footprint/ryu_test_r0402",
+            "lib/self/footprint/ryu_test_soic-14",
+            "lib/self/footprint/ryu_test_to-220"
+        ])
+    );
+    assert_eq!(r["refused"], json!([]));
+    let codes: Vec<&str> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "import_rounded",
+            "import_codepage_assumed",
+            "import_dropped",
+            "import_sim_model_dropped"
+        ]
+    );
+    assert!(!p.daemon.join("board/library").exists());
+
+    // Into the library project, guarded by its revision.
+    let rev = p.ok(&["lib", "list"])["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["alias"] == "passives")
+        .unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut into = args.to_vec();
+    into.extend(["--into", "passives", "--expect", "stale"]);
+    p.fails(&into, "conflict", 1);
+    let n = into.len();
+    into[n - 1] = &rev;
+    let r = p.ok(&into);
+    assert_eq!(r["library"], "passives");
+    assert_eq!(r["files"].as_array().unwrap().len(), 12, "{r}");
+    assert!(
+        r["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f.as_str().unwrap().starts_with("../passives/library/")),
+        "{r}"
+    );
+    p.ok(&["libcomp", "show", "lib/passives/libcomp/ryu_test_r_alt"]);
+    let c = p.ok(&["libcomp", "show", "lib/passives/libcomp/ryu_test_r"]);
+    assert_eq!(c["libcomp"]["value"], "10k", "{c}");
+    assert_eq!(c["libcomp"]["mpn"], "RC0402FR-0710KL", "{c}");
+
+    // Through the daemon: one entry with exactly the files it wrote,
+    // undone and redone whole.
+    let passives = p.daemon.join("passives");
+    let written = files_under(&passives);
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    let (_, h) = run(&["history"]);
+    let entry = h["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "import.altium")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["files"].as_array().unwrap().len(), 12, "{entry}");
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(files_under(&passives), [".gitattributes", "ryueda.json"]);
+    let (code, r) = run(&["redo"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(files_under(&passives), written);
+
+    // Into this project's own library; again, nothing.
+    let r = p.ok(&args);
+    assert_eq!(r["library"], "self");
+    assert_eq!(r["models"]["added"], json!(["box_1x2x3.step"]));
+    p.ok(&["check"]);
+    assert_eq!(p.ok(&args)["files"], json!([]));
+    // The IntLib holds the same libraries: the same objects, unchanged.
+    let r = p.ok(&["import", "altium", "../altium/Ryu_Test.IntLib"]);
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert_eq!(r["footprints"]["unchanged"], 4);
+    // A mechanical layer named moves what is on it.
+    let mut fab = args.to_vec();
+    fab.extend(["--mechanical", "13=fab"]);
+    let r = p.ok(&fab);
+    assert_eq!(
+        r["footprints"]["updated"],
+        json!(["lib/self/footprint/ryu_test_soic-14"])
+    );
+    let f = p.ok(&["footprint", "show", "lib/self/footprint/ryu_test_soic-14"]);
+    assert!(f.to_string().contains("fab.top"), "{f}");
+    let mut wrong = args.to_vec();
+    wrong.extend(["--mechanical", "20=fab"]);
+    p.fails(&wrong, "invalid_param", 1);
+    p.fails(
+        &["import", "altium", "../altium/missing.SchLib"],
+        "not_found",
+        1,
+    );
 }
 
 #[test]
@@ -10643,6 +10803,75 @@ fn the_plate_envelope_fits_the_buck() {
             .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
             .count(),
         4
+    );
+}
+
+/// The buck with its bodies (ryueda 9.D): still DRC clean (bodies change
+/// no copper), every footprint but the test point's modelled, and the
+/// PCBA's parts each with a model but TP3.
+#[test]
+fn the_bucks_bodies_keep_it_clean_and_model_it() {
+    let p = Pair::buck_bodies();
+    let id = buck_board::BOARD;
+    let drc = p.ok(&["board", "drc", id]);
+    assert_eq!(drc["findings"], json!([]), "{drc}");
+    let m = p.ok(&["board", "mcad", id, "--out", "m"]);
+    assert_eq!(m["counts"]["parts"], 20, "{m}");
+    let dir = p.direct.join("board/m");
+    let doc = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+        .unwrap();
+    let d = ryu_mcad::read(&fs::read(doc).unwrap()).unwrap();
+    for (occ, part) in &d.parts {
+        let want = usize::from(part.designator != "TP3");
+        assert_eq!(part.models.len(), want, "{occ}: {}", part.designator);
+    }
+    assert_eq!(fs::read_dir(dir.join("models")).unwrap().count(), 8);
+}
+
+/// The enclosure round's board (ryueda 9.D, `support/enclosure_board.rs`)
+/// on the round's own envelope: DRC clean with no waiver, the envelope
+/// applied and current, and the PCBA framed as the envelope is, with a
+/// hole per circle.
+#[test]
+fn the_buck_fits_its_enclosure() {
+    let p = Pair::buck_bodies();
+    let envelope = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/enclosure.envelope.json")
+        .to_string_lossy()
+        .into_owned();
+    for args in enclosure_board::script() {
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|a| a.replace("{envelope}", &envelope))
+            .collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = enclosure_board::BOARD;
+    let drc = p.ok(&["board", "drc", id]);
+    assert_eq!(drc["findings"], json!([]), "{drc}");
+    let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
+    assert_eq!(check["applied"], true, "{check}");
+    p.ok(&["board", "mcad", id, "--out", "m"]);
+    let dir = p.direct.join("board/m");
+    let doc = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+        .unwrap();
+    let d = ryu_mcad::read(&fs::read(doc).unwrap()).unwrap();
+    let e = ryu_mcad::envelope::read(&fs::read(&envelope).unwrap()).unwrap();
+    assert_eq!(d.frame, Some(e.frame));
+    assert_eq!(
+        d.board
+            .holes
+            .iter()
+            .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
+            .count(),
+        e.circles.len()
     );
 }
 

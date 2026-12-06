@@ -6393,10 +6393,7 @@ fn packages_section(golden: &mut Golden) {
     call(&mut session, "release.propose", json!({"part": "frame"}));
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "frame A"]);
-    let built = ryupdm::package::BuiltWith {
-        ryucad: "0.10.0".into(),
-        commit: "0123456789ab".into(),
-    };
+    let built = ryupdm::package::BuiltWith::ryucad("0.10.0", "0123456789ab");
     let mut runs = Vec::new();
     for threads in [1, 4] {
         let pool = rayon::ThreadPoolBuilder::new()

@@ -511,6 +511,14 @@ pub enum Code {
     /// Import: `import check` found pins on another net than the source
     /// puts them on.
     ImportNetlistDiffers,
+    /// Import: a source file ryueda can't read: not the container its
+    /// extension says, a broken chain, a record running past its stream,
+    /// or text that doesn't decode (details `path`, `stream`, `offset`,
+    /// `reason`).
+    ImportUnreadable,
+    /// Import: text outside ASCII read as Windows-1252, the file saying no
+    /// code page (a warning).
+    ImportCodepageAssumed,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1200,6 +1208,8 @@ pub enum Code {
     PcbaModelScaled,
     /// A PCBA's ryucad model names a part the project or its locked dependency hasn't (ryueda 9.B).
     PcbaPartNotFound,
+    /// A model file beside a PCBA document holds no body to import: no part is made of it and its placements get no instance (a warning; ryueda 9.D).
+    PcbaModelEmpty,
     /// An envelope's face isn't a plane (ryueda 9.C).
     EnvelopeFaceNotPlanar,
     /// An envelope's keepout sketch isn't parallel to its face (ryueda 9.C).
@@ -1764,6 +1774,8 @@ impl Code {
         Code::ImportRenamed,
         Code::ImportStackupGuessed,
         Code::ImportNetlistDiffers,
+        Code::ImportUnreadable,
+        Code::ImportCodepageAssumed,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -1978,6 +1990,7 @@ impl Code {
         Code::PcbaModelChanged,
         Code::PcbaModelScaled,
         Code::PcbaPartNotFound,
+        Code::PcbaModelEmpty,
         Code::EnvelopeFaceNotPlanar,
         Code::EnvelopeSketchNotParallel,
         Code::EnvelopeLoopOpen,
@@ -2214,6 +2227,7 @@ mod tests {
             (Code::PcbaModelChanged, "pcba_model_changed"),
             (Code::PcbaModelScaled, "pcba_model_scaled"),
             (Code::PcbaPartNotFound, "pcba_part_not_found"),
+            (Code::PcbaModelEmpty, "pcba_model_empty"),
             (Code::EnvelopeFaceNotPlanar, "envelope_face_not_planar"),
             (
                 Code::EnvelopeSketchNotParallel,
@@ -3080,6 +3094,8 @@ mod tests {
             (Code::ImportRenamed, "import_renamed"),
             (Code::ImportStackupGuessed, "import_stackup_guessed"),
             (Code::ImportNetlistDiffers, "import_netlist_differs"),
+            (Code::ImportUnreadable, "import_unreadable"),
+            (Code::ImportCodepageAssumed, "import_codepage_assumed"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

@@ -1,0 +1,3 @@
+# ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
+altium.answer bc183631dc08f7d7c088e09e225df8e7
+altium.library eb0c943766c36ae30b8b44401c24f244

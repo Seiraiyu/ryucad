@@ -15,6 +15,10 @@ clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
 rayon = "1"
 ryu-doc = { path = "../ryu-doc" }
+# Altium's libraries and projects are compound files (design 1145, 11.C).
+ryu-cfb = { path = "../ryu-cfb" }
+# Their compressed streams (zlib): Rust only, already in the workspace.
+miniz_oxide = "0.8"
 # Part data: the vocabulary, records, searches and their cache (design 347).
 ryueda-parts = { path = "../ryueda-parts" }
 # The exchange structure alone, to check that 3D models parse: no kernel.
@@ -52,8 +56,12 @@ ryu-session = { path = "../ryu-session" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# A release package opens its official commit in a folder of its own (plan 14.E).
+tempfile = "3"
 
 [dev-dependencies]
+# Altium fixtures written by our own writer (ryueda 11.C).
+ryu-cfb = { path = "../ryu-cfb", features = ["testing"] }
 # Its reader of its own output, for the export's tests.
 ryu-gerber = { path = "../ryu-gerber", features = ["testing"] }
 # gerbv's PNGs decoded (tests/gerbv.rs).

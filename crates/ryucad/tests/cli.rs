@@ -4580,6 +4580,45 @@ fn patterns_from_the_cli() {
     p.fails(&["feature", "delete", "p", "h"], "has_dependents", 1);
 }
 
+/// An instance's part changed in place (ryueda 9.D's enclosure round put
+/// a PCBA where a blank stood by deleting and adding the instance, as
+/// `feature edit --help` named no part): `feature edit --of` keeps its ID,
+/// pose and fixing, and the help says it can.
+#[test]
+fn an_instance_takes_another_part_in_place() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    for part in ["blank", "board"] {
+        p.ok(&["part", "create", part]);
+        p.ok(&[
+            "feature", "add", part, "box", "--param", "x=1", "--param", "y=1", "--param", "z=1",
+        ]);
+    }
+    p.ok(&["part", "create", "case", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "case", "instance", "--id", "b", "--of", "blank", "--origin", "4,4,6",
+        "--fixed",
+    ]);
+    let e = p.ok(&["feature", "edit", "case", "b", "--of", "board"]);
+    assert_eq!(e["feature"]["part"], "board", "{e}");
+    assert_eq!(
+        e["feature"]["pose"]["origin_m"],
+        json!([0.004, 0.004, 0.006]),
+        "{e}"
+    );
+    assert_eq!(e["feature"]["fixed"], true, "{e}");
+    let help = Command::cargo_bin("ryucad")
+        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .args(["feature", "edit", "--help"])
+        .output()
+        .unwrap();
+    // As one line: clap wraps the summary at the terminal's width.
+    let help = String::from_utf8(help.stdout).unwrap();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("an instance's part (--of)"), "{help}");
+}
+
 #[test]
 fn assemblies_from_the_cli() {
     let p = Pair::new();

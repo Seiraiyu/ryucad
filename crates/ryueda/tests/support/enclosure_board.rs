@@ -1,0 +1,99 @@
+//! The buck fitted to its enclosure (design 1037, plan 9.D): the board
+//! writes agent round `enclosure-1` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes left out, every ID the round was answered pinned with `--id`).
+//! Replayed after `buck::script()`, `buck_parts::script()`,
+//! `buck_bodies::footprints()` and `buck_board::script()`, with `{envelope}`
+//! naming `tests/data/envelope/enclosure.envelope.json`, the board has
+//! the enclosure's outline, holes and lid keepout, DRC clean with no
+//! waiver. Change it by running a round again, not by hand.
+
+#![allow(dead_code)]
+
+/// The buck's board, which the round fitted.
+pub use super::buck_board::BOARD;
+
+/// The board's commands, in the order the round gave them.
+pub fn script() -> Vec<Vec<String>> {
+    let commands: &[&[&str]] = &[
+        &["board", "envelope", "apply", "buck", "{envelope}"],
+        &[
+            "board",
+            "place",
+            "buck",
+            "--ops",
+            "[{\"ref\":\"TP3\",\"at\":[\"6.5mm\",\"2.5mm\"]},{\"ref\":\"J5\",\"at\":[\"2mm\",\"8.4mm\"],\"fields\":{\"reference\":{\"at\":[\"2mm\",\"-1.3mm\"]}}},{\"ref\":\"J4\",\"at\":[\"30.8mm\",\"7.5mm\"]},{\"ref\":\"D1\",\"at\":[\"15.5mm\",\"17.2mm\"],\"rotation\":\"180\"}]",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "buck",
+            "yimbvohl26",
+            "--path",
+            "10.05mm,8.2mm",
+            "9.1mm,7.25mm",
+            "3.4mm,7.25mm",
+            "J5/2",
+        ],
+        &[
+            "board",
+            "pour",
+            "edit",
+            "buck",
+            "ph_top",
+            "--contour",
+            "{\"start\":[\"14.3mm\",\"11.7mm\"],\"edges\":[{\"type\":\"line\",\"to\":[\"15.7mm\",\"11.7mm\"]},{\"type\":\"line\",\"to\":[\"15.7mm\",\"10.45mm\"]},{\"type\":\"line\",\"to\":[\"21.8mm\",\"10.45mm\"]},{\"type\":\"line\",\"to\":[\"21.8mm\",\"15.4mm\"]},{\"type\":\"line\",\"to\":[\"18.9mm\",\"15.4mm\"]},{\"type\":\"line\",\"to\":[\"18.9mm\",\"18.6mm\"]},{\"type\":\"line\",\"to\":[\"16.1mm\",\"18.6mm\"]},{\"type\":\"line\",\"to\":[\"16.1mm\",\"15.4mm\"]},{\"type\":\"line\",\"to\":[\"15mm\",\"15.4mm\"]},{\"type\":\"line\",\"to\":[\"15mm\",\"13.1mm\"]},{\"type\":\"line\",\"to\":[\"14.3mm\",\"13.1mm\"]},{\"type\":\"line\",\"to\":[\"14.3mm\",\"11.7mm\"]}]}",
+        ],
+        &[
+            "board",
+            "via",
+            "move",
+            "buck",
+            "2gpn6wvatz",
+            "--to",
+            "8.6mm,2.5mm",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "--ops",
+            "[{\"ref\":\"J5\",\"at\":[\"2mm\",\"7.5mm\"],\"rotation\":\"90\",\"fields\":{\"reference\":{\"at\":[\"1.5mm\",\"-1.27mm\"],\"rotation\":\"270\"}}},{\"ref\":\"TP3\",\"fields\":{\"reference\":{\"at\":[\"0mm\",\"-1.5mm\"]}}}]",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "buck",
+            "yimbvohl26",
+            "--path",
+            "10.05mm,8.2mm",
+            "9.35mm,7.5mm",
+            "J5/2",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "buck",
+            "yimbvohl26",
+            "--path",
+            "10.05mm,8.2mm",
+            "9.1mm,7.25mm",
+            "5.2mm,7.25mm",
+            "J5/2",
+        ],
+        &[
+            "board",
+            "place",
+            "buck",
+            "--ops",
+            "[{\"ref\":\"C8\",\"at\":[\"27.6mm\",\"11.5mm\"]},{\"ref\":\"C9\",\"at\":[\"30mm\",\"11.5mm\"]},{\"ref\":\"J4\",\"at\":[\"30.6mm\",\"7.75mm\"]}]",
+        ],
+    ];
+    commands
+        .iter()
+        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
+}

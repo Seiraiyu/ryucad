@@ -510,6 +510,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part: Option<String>,
     },
+    /// The package of a board's or a design's official release (design
+    /// 1035): built from its official commit, answered as a zip's bytes.
+    #[serde(rename = "release.package")]
+    ReleasePackage {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        formats: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        with_children: bool,
+    },
+    /// A package someone was sent, judged against this clone; `file` is
+    /// an absolute path.
+    #[serde(rename = "release.package.verify")]
+    ReleasePackageVerify {
+        file: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rebuild: bool,
+    },
     /// The release checks; with `results`, official releases' netlists
     /// and ERC are worked out again.
     #[serde(rename = "release.check")]
@@ -544,6 +564,23 @@ pub enum Request {
         /// What KiCad's model path variables stand for.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         models: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Altium Designer libraries (`.SchLib`, `.PcbLib`, `.IntLib`, by
+    /// absolute path; design 1145, ryueda 11.C) into this project's
+    /// library, or with `into` a library project's it names.
+    /// `mechanical` names Altium's mechanical layers (`"15": "courtyard"`;
+    /// question 1675): each else becomes `user.<n>`.
+    #[serde(rename = "import.altium")]
+    ImportAltium {
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        mechanical: std::collections::BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         into: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2582,6 +2619,7 @@ impl Request {
             Request::LibUpdate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
+            | Request::ImportAltium { .. }
             | Request::ImportDesign { .. }
             | Request::ImportUpdate { .. }
             | Request::LintConfigure { .. }
@@ -2623,6 +2661,7 @@ impl Request {
                 | Request::LibcompEdit { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
+                | Request::ImportAltium { dry_run: false, .. }
                 | Request::ImportForget { .. }
                 | Request::ImportDesign { dry_run: false, .. }
                 | Request::ImportUpdate { dry_run: false, .. }
@@ -2746,7 +2785,9 @@ mod tests {
                 "lib.update",
                 "import.design",
                 "import.update",
-                "import.check"
+                "import.check",
+                "release.package",
+                "release.package.verify"
             ]
         );
         let r = Request::from_rpc(
@@ -2878,6 +2919,16 @@ mod tests {
             },
             Request::ReleaseList { part: None },
             Request::ReleaseCheck { results: true },
+            Request::ReleasePackage {
+                part: "d".into(),
+                label: Some("A".into()),
+                formats: Some(vec!["fab".into()]),
+                with_children: true,
+            },
+            Request::ReleasePackageVerify {
+                file: "/tmp/p.zip".into(),
+                rebuild: true,
+            },
             Request::ReleaseSync {},
             Request::PropsSet {
                 part: "d".into(),

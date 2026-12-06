@@ -8,3 +8,8 @@ as AP214 in millimetres, by `crates/ryucad/tests/pcba_models.rs`
 (`UPDATE_MODELS=1 cargo test -p ryucad --test pcba_models`), which also
 checks them. Written for these tests (question 1401): Apache-2.0 like the
 rest of the repository. No KiCad model is committed.
+
+The `body_*.step` boxes (ryueda 9.D) are the buck's parts' bodies for the
+enclosure round: one per footprint, sized to the part and kept inside its
+courtyard, their corner at the origin (the footprint's model offset
+centres them). `crates/ryueda/tests/support/buck_bodies.rs` names them.

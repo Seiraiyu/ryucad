@@ -20,6 +20,13 @@ fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ryueda/tests/data/models")
 }
 
+/// A box `x × y × z` mm, its corner at the origin, under `OpKey(key)`.
+fn block(key: u128, x: f64, y: f64, z: f64) -> Body {
+    primitive::block(OpKey(key), x * MM, y * MM, z * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0
+}
+
 /// Each model: its file stem and its body.
 fn models() -> Vec<(&'static str, Body)> {
     let id = Rigid::IDENTITY;
@@ -43,6 +50,17 @@ fn models() -> Vec<(&'static str, Body)> {
                 .unwrap()
                 .0,
         ),
+        // The buck's bodies (ryueda 9.D): one box per footprint, x × y × z
+        // in mm, inside its courtyard, so a DRC-clean board's models never
+        // overlap. `buck_bodies.rs` centres each with the footprint's offset.
+        ("body_r0603", block(4, 1.6, 0.8, 0.5)),
+        ("body_c0603", block(5, 1.6, 0.8, 0.8)),
+        ("body_c0805", block(6, 2.0, 1.25, 1.25)),
+        ("body_c1206", block(7, 3.2, 1.6, 1.6)),
+        ("body_l6045", block(8, 6.0, 5.0, 4.5)),
+        ("body_sma", block(9, 4.3, 2.2, 2.3)),
+        ("body_hdr1x2", block(10, 2.2, 4.74, 8.5)),
+        ("body_hsop8", block(11, 3.9, 4.9, 1.7)),
     ]
 }
 

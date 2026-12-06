@@ -32,7 +32,7 @@ fn corpus() -> PathBuf {
 }
 
 /// The committed projects, by folder.
-const PROJECTS: [&str; 3] = ["radial-engine", "gearbox", "printer-frame"];
+const PROJECTS: [&str; 4] = ["radial-engine", "gearbox", "printer-frame", "enclosure"];
 
 fn call(s: &mut Session, method: &str, params: Value) -> ryucad::error::Result<Value> {
     handle(s, Request::from_rpc(method, Some(params))?)
@@ -686,4 +686,47 @@ fn nist_blend_deletes_under_a_budget() {
             println!("{} {solid}: {what}, {secs:.1} s", f.display());
         }
     }
+}
+
+/// The enclosure round's envelope (ryueda 9.D,
+/// `crates/ryueda/tests/data/envelope/enclosure.envelope.json`, the file
+/// the round wrote from a copy of the committed `enclosure`) is what the
+/// committed project writes now, by its own recipe. And the blank is the
+/// envelope golden's plate, so the two describe one shape: alike but for
+/// their sources and IDs (which hash the part's name, `blank` or `plate`).
+#[test]
+fn the_enclosures_envelope_is_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("enclosure");
+    copy(&corpus().join("enclosure"), &root);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryueda/tests/data/envelope");
+    let envelope = data.join("enclosure.envelope.json");
+    let mut s = Session::open(&root).unwrap();
+    let v = call(&mut s, "envelope", json!({"check": envelope})).unwrap();
+    assert_eq!(v["current"], true, "{v}");
+    fn shape(p: &Path) -> Value {
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(m) => {
+                    m.remove("id");
+                    m.values_mut().for_each(strip);
+                }
+                Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        let d = ryu_mcad::envelope::read(&std::fs::read(p).unwrap()).unwrap();
+        let mut v = serde_json::to_value(&d).unwrap();
+        v.as_object_mut().unwrap().remove("source");
+        strip(&mut v);
+        if let Some(c) = v.get_mut("circles").and_then(Value::as_array_mut) {
+            c.sort_by_key(|x| x.to_string());
+        }
+        v
+    }
+    assert_eq!(
+        shape(&envelope),
+        shape(&data.join("plate.envelope.json")),
+        "the blank isn't the plate"
+    );
 }

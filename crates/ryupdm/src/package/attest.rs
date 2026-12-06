@@ -59,7 +59,7 @@ pub struct Attestation {
 impl Attestation {
     pub fn to_json(&self) -> Value {
         json!({
-            "built_with": {"ryucad": self.built_with.ryucad, "commit": self.built_with.commit},
+            "built_with": self.built_with.to_json(),
             "commit": self.commit,
             "format": FORMAT,
             "kind": KIND,
@@ -87,15 +87,7 @@ impl Attestation {
         };
         let bv = o.take("built_with")?;
         let mut b = Obj::new(&bv, "/built_with")?;
-        let built_with = BuiltWith {
-            ryucad: t(&mut b, "ryucad", &|s| !s.is_empty(), "a version")?,
-            commit: t(
-                &mut b,
-                "commit",
-                &super::commit_ok,
-                "a commit's hex, or unknown",
-            )?,
-        };
+        let built_with = BuiltWith::read(&mut b, "/built_with")?;
         b.finish()?;
         let commit = t(&mut o, "commit", &|s| is_hex(s, 40), "40 hex")?;
         let hash = t(&mut o, "hash", &|s| is_hex(s, 64), "64 hex")?;
@@ -330,10 +322,7 @@ mod tests {
 
     fn attestation() -> Attestation {
         Attestation {
-            built_with: BuiltWith {
-                ryucad: "0.10.0".into(),
-                commit: "1".repeat(40),
-            },
+            built_with: BuiltWith::ryucad("0.10.0", "1".repeat(40)),
             commit: "a".repeat(40),
             hash: "b".repeat(64),
             label: "B".into(),

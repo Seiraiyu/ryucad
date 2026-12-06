@@ -205,7 +205,10 @@ enum Command {
     /// Import a STEP file: store it in the project (imports/) and make a part of each
     /// product's bodies and an assembly of each product's children, add one product's
     /// bodies to a part with --into, or replace a file imported before with --update.
-    /// `import convert` turns a reference into a healed solid, or back.
+    /// A ryueda PCBA document (<board>.pcba.json, from `ryueda board mcad`, its models/
+    /// beside it) makes the board as a part (<board>-board), a part per model, and an
+    /// assembly <board> placing them. `import convert` turns a reference into a healed
+    /// solid, or back.
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Import {
         #[command(subcommand)]
@@ -1699,8 +1702,8 @@ enum FeatureCmd {
     /// plane, what an extrude or revolve sweeps and how far, a fillet's or
     /// chamfer's sizes and edges, a hole's points, form, sizes and depth,
     /// a pattern's seeds, form, directions, counts and skips, an instance's
-    /// revision, pose and fixing, or a mate's form, connectors, offsets and
-    /// driven values.
+    /// part (--of), revision, pose and fixing (keeping its ID and mates), or
+    /// a mate's form, connectors, offsets and driven values.
     Edit {
         part: String,
         id: String,
@@ -3141,14 +3144,14 @@ struct Groups(Value);
 
 #[derive(Args)]
 struct ImportArgs {
-    /// The STEP file (.step or .stp).
+    /// The STEP file (.step or .stp), or a ryueda PCBA document (.pcba.json).
     #[arg(required = true)]
     file: Option<std::path::PathBuf>,
     /// The part or assembly to make of the file's one root.
     #[arg(long)]
     part: Option<String>,
-    /// Replace this imported file (imports/<name>.step) with the file's bytes, and
-    /// update what was made of it.
+    /// Replace this imported file (imports/<name>.step, or imports/<name>.pcba.json for a
+    /// PCBA) with the file's bytes, and update what was made of it.
     #[arg(long, value_name = "IMPORTED")]
     update: Option<String>,
     /// Add the bodies to this part instead of making parts.

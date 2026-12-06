@@ -6,6 +6,8 @@
 //! `UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism` and review
 //! the diff like any other change.
 
+#[path = "support/altium_gen.rs"]
+mod altium_gen;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -14,12 +16,16 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_models.rs"]
 mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/enclosure_board.rs"]
+mod enclosure_board;
 #[path = "support/ethernet.rs"]
 mod ethernet;
 #[path = "support/footprints.rs"]
@@ -1026,6 +1032,145 @@ fn fixture(text: &[u8]) {
             path.display()
         );
     }
+}
+
+/// The enclosure round's board (ryueda 9.D): `buck_bodies` and 7.G's
+/// board, then `enclosure_board::script()` on the round's envelope. Its
+/// show and DRC (clean), its IPC-2581's bytes and its PCBA document
+/// (versions, project ID and revisions taken out), alike on one thread
+/// and eight. On one thread it writes ryucad's fixture folder,
+/// `crates/ryucad/tests/data/pcba/enclosure/`, under `UPDATE_GOLDEN=1`,
+/// and holds it otherwise (`pcba_folder`).
+fn enclosure_board(golden: &mut Golden, at: &Path) {
+    let id = enclosure_board::BOARD;
+    let envelope = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/enclosure.envelope.json")
+        .to_string_lossy()
+        .into_owned();
+    let strip = |mut v: Value| {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("revision");
+            o.remove("schema");
+        }
+        v
+    };
+    let mut first: Option<(Value, Value, String, String)> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("enc{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in buck_bodies::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for (path, bytes) in buck_bodies::models() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+            .chain(enclosure_board::script())
+        {
+            let args: Vec<String> = args
+                .into_iter()
+                .map(|a| a.replace("{envelope}", &envelope))
+                .collect();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let show = strip(ryueda(&board, threads, &["board", "show", id, "--pads"]));
+        let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
+        // Hashed as every exported file is: a release stamps its version in.
+        let ipc = ipc2581_hash(&board, threads, id);
+        ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
+        let doc = std::fs::read_dir(board.join("mcad"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+            .unwrap();
+        let text = std::fs::read(&doc).unwrap();
+        if threads == 1 {
+            pcba_folder(&doc, &text);
+        }
+        let mut v: Value = serde_json::from_slice(&text).unwrap();
+        let source = v["source"].as_object_mut().unwrap();
+        for k in ["ryueda", "project", "board_revision", "project_revision"] {
+            source.remove(k);
+        }
+        let mcad =
+            blake3::hash(ryueda::canonical::to_string(&v).as_bytes()).to_hex()[..32].to_owned();
+        let got = (show, drc, ipc, mcad);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let (show, drc, ipc, mcad) = first.unwrap();
+    assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+    golden.json("board.enclosure.show", &show);
+    golden.json("board.enclosure.drc", &drc);
+    golden.got.insert("board.enclosure.ipc2581".to_owned(), ipc);
+    golden.got.insert("board.enclosure.mcad".to_owned(), mcad);
+}
+
+/// ryucad's enclosure PCBA folder, `crates/ryucad/tests/data/pcba/
+/// enclosure/`: `<stem>.pcba.json` with its version, project ID and
+/// revisions fixed (as `fixture` fixes the buck's), and the models
+/// `board mcad` wrote beside it. Written with `UPDATE_GOLDEN=1`,
+/// otherwise held file for file.
+fn pcba_folder(doc: &Path, text: &[u8]) {
+    let mut d = ryu_mcad::read(text).unwrap();
+    d.source.ryueda = "0.0.0".into();
+    d.source.project = "0".repeat(32);
+    d.source.board_revision = "fixture".into();
+    d.source.project_revision = "fixture".into();
+    let mut want: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    want.insert(
+        doc.file_name().unwrap().to_string_lossy().into_owned(),
+        ryu_mcad::to_text(&d).into_bytes(),
+    );
+    for e in std::fs::read_dir(doc.parent().unwrap().join("models")).unwrap() {
+        let p = e.unwrap().path();
+        want.insert(
+            format!("models/{}", p.file_name().unwrap().to_string_lossy()),
+            std::fs::read(&p).unwrap(),
+        );
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ryucad/tests/data/pcba/enclosure");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, bytes) in &want {
+            let at = dir.join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        return;
+    }
+    let mut have: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for top in [dir.clone(), dir.join("models")] {
+        for e in std::fs::read_dir(&top).into_iter().flatten().flatten() {
+            if e.file_type().unwrap().is_file() {
+                let rel = e
+                    .path()
+                    .strip_prefix(&dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                have.insert(rel, std::fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    assert!(
+        have == want,
+        "{} is stale: regenerate with UPDATE_GOLDEN=1 (written {:?}, committed {:?})",
+        dir.display(),
+        want.keys().collect::<Vec<_>>(),
+        have.keys().collect::<Vec<_>>()
+    );
 }
 
 /// The buck with models on its inductor, regulator and capacitors
@@ -2249,6 +2394,125 @@ fn the_bucks_board_pdm_is_bit_exact() {
     golden.finish();
 }
 
+/// A package file's bytes with what names this build or a commit taken
+/// out: ryueda's commit as `COMMIT`, every 40-hex commit as `-`, and the
+/// version as `export_hash` takes it (a record names the build that made
+/// it, so official commits differ between builds).
+fn package_hash(path: &str, bytes: &[u8]) -> String {
+    if path.ends_with(".png") || path.ends_with(".pdf") {
+        return blake3::hash(bytes).to_hex()[..32].to_owned();
+    }
+    let text = String::from_utf8_lossy(bytes).replace(env!("RYUEDA_COMMIT"), "COMMIT");
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_hexdigit() && c.is_ascii_lowercase() || c.is_ascii_digit() {
+            run.push(c);
+            continue;
+        }
+        out.push_str(if run.len() == 40 { "-" } else { &run });
+        run.clear();
+        out.push(c);
+    }
+    out.pop();
+    let name = path.rsplit('/').next().unwrap_or(path);
+    export_hash(name, out.as_bytes())
+}
+
+/// The buck's board and design packages (plan 14.E), released in a
+/// repository and packaged on one thread and eight: every file but the
+/// record hashed by [`package_hash`], and the manifest without its
+/// commits, record, build and the hashes of files that name them.
+#[test]
+fn the_bucks_packages_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/buck-package.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let built = dir.path().join("built");
+    make_buck(&built, 1);
+    let b = buck_board::BOARD;
+    let mut first: Option<Vec<(String, Value)>> = None;
+    for threads in [1, 8] {
+        let at = dir.path().join(format!("p{threads}")).join("board");
+        copy_dir(&built, &at);
+        git(&at, &["init", "-q"]);
+        ryueda(&at, threads, &["pdm", "init"]);
+        ryueda(&at, threads, &["props", "set", b, "number=PCB-0001"]);
+        ryueda(&at, threads, &["release", "propose", b]);
+        git(&at, &["add", "-A"]);
+        git(&at, &["commit", "-q", "-m", "board A"]);
+        ryueda(
+            &at,
+            threads,
+            &["props", "set", "supply", "number=PCBA-0001"],
+        );
+        let list = ryueda(&at, threads, &["libcomp", "list"]);
+        for c in list["libcomps"].as_array().unwrap() {
+            if c["mpn"].as_str().unwrap_or_default().is_empty() {
+                let id = c["id"].as_str().unwrap();
+                let mpn = format!("TEST-{id}");
+                ryueda(
+                    &at,
+                    threads,
+                    &[
+                        "libcomp",
+                        "edit",
+                        id,
+                        "--manufacturer",
+                        "Yageo",
+                        "--mpn",
+                        &mpn,
+                    ],
+                );
+            }
+        }
+        ryueda(&at, threads, &["release", "propose", "supply"]);
+        git(&at, &["add", "-A"]);
+        git(&at, &["commit", "-q", "-m", "supply A"]);
+        let mut got = Vec::new();
+        for (key, part) in [("board", b), ("design", "supply")] {
+            let out = at.join("..").join(format!("{key}.zip"));
+            ryueda(
+                &at,
+                threads,
+                &["release", "package", part, "--out", out.to_str().unwrap()],
+            );
+            let zip = std::fs::read(&out).unwrap();
+            let (m, files) = ryupdm::package::verify::files(&zip).unwrap();
+            let hashes: BTreeMap<String, String> = files
+                .iter()
+                .filter(|(p, _)| p != ryupdm::package::RECORD)
+                .map(|(p, d)| (p.clone(), package_hash(p, d)))
+                .collect();
+            let mut v = m.to_json();
+            for k in ["commit", "content", "record", "project", "built_with"] {
+                v[k] = Value::from("-");
+            }
+            for c in v["children"].as_array_mut().into_iter().flatten() {
+                c["project"] = Value::from("-");
+            }
+            for f in v["files"].as_array_mut().unwrap() {
+                f["blake3"] = Value::from("-");
+                f["size"] = Value::from("-");
+            }
+            got.push((
+                format!("pdm.buck.package.{key}"),
+                serde_json::json!({"manifest": v, "files": hashes}),
+            ));
+        }
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(&got, f, "one thread and eight"),
+        }
+    }
+    for (name, v) in first.unwrap() {
+        golden.json(&name, &v);
+    }
+    golden.finish();
+}
+
 /// The buck's board merge (plan 14.C) in a test of its own, so it has a
 /// process and nextest's time of its own: in `netlists_and_erc_are_bit_exact`
 /// it took that test past its 300 s.
@@ -2572,6 +2836,19 @@ fn the_boards_are_bit_exact() {
     golden.finish();
 }
 
+/// The enclosure round's board (ryueda 9.D), in a test of its own
+/// (#1301's split): it writes ryucad's `tests/data/pcba/enclosure/`.
+#[test]
+fn the_enclosure_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/enclosure.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    enclosure_board(&mut golden, &dir.path().join("enclosure"));
+    golden.finish();
+}
+
 /// The buck's board (ryueda 7.G), its PCBA (9.B) and its envelope (9.C),
 /// in a test of their own (#1301): `buck_mcad` and `buck_envelope` read
 /// the board `buck_board` built.
@@ -2598,6 +2875,104 @@ fn the_bucks_board_diff_is_bit_exact() {
     ));
     let dir = tempfile::tempdir().unwrap();
     buck_diffed(&mut golden, &dir.path().join("buck-diffed"));
+    golden.finish();
+}
+
+/// The Altium fixtures (ryueda 11.C, written by our own writer) imported
+/// on `threads` threads: the answer (its revision out, the source folder
+/// as `<src>`) and every library file written, by path, each its BLAKE3.
+fn altium_library(threads: usize) -> (Value, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let (sch, pcb, _) = altium_gen::write(&src);
+    let root = dir.path().join("a");
+    std::fs::create_dir_all(&root).unwrap();
+    ryueda(&root, threads, &["init"]);
+    let mut a = ryueda(
+        &root,
+        threads,
+        &[
+            "import",
+            "altium",
+            sch.to_str().unwrap(),
+            pcb.to_str().unwrap(),
+        ],
+    );
+    a.as_object_mut().unwrap().remove("revision");
+    let mut froms = vec![src.to_string_lossy().into_owned()];
+    // Windows' canonical form is verbatim (`\\?\C:\Users\runneradmin\…`)
+    // and the import may print it without the prefix, while `tempfile`
+    // gives the 8.3 form (`C:\Users\RUNNER~1\…`): every spelling goes.
+    if let Ok(c) = src.canonicalize() {
+        let c = c.to_string_lossy().into_owned();
+        if let Some(plain) = c.strip_prefix(r"\\?\UNC\") {
+            froms.push(format!(r"\\{plain}"));
+        } else if let Some(plain) = c.strip_prefix(r"\\?\") {
+            froms.push(plain.to_owned());
+        }
+        froms.push(c);
+    }
+    // The longest first, so a canonical form holding the other goes whole.
+    froms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    redact(&mut a, &froms);
+    let tmp = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(!a.to_string().contains(&tmp), "{a}");
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.join("library")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = ryueda::source::relative(&root, &path);
+                let hash = blake3::hash(&std::fs::read(&path).unwrap())
+                    .to_hex()
+                    .to_string();
+                files.insert(rel, Value::from(hash));
+            }
+        }
+    }
+    (a, serde_json::to_value(files).unwrap())
+}
+
+/// `v` with every string's mention of the source folder (any of `froms`)
+/// as `<src>`, and the path after it in `/`s, so the answer is the same
+/// on every platform and in every temporary folder.
+fn redact(v: &mut Value, froms: &[String]) {
+    match v {
+        Value::String(s) => {
+            let mut t = s.clone();
+            for f in froms {
+                t = t.replace(f.as_str(), "<src>");
+            }
+            if t != *s {
+                *s = t.replace('\\', "/");
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| redact(v, froms)),
+        Value::Object(o) => o.values_mut().for_each(|v| redact(v, froms)),
+        _ => {}
+    }
+}
+
+#[test]
+fn altium_libraries_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/altium.txt"
+    ));
+    let one = altium_library(1);
+    assert_eq!(altium_library(8), one, "8 threads as one");
+    assert_eq!(one.1.as_object().unwrap().len(), 12, "{}", one.1);
+    assert_eq!(one.0["refused"], serde_json::json!([]), "{}", one.0);
+    golden.json("altium.answer", &one.0);
+    golden.json("altium.library", &one.1);
     golden.finish();
 }
 
@@ -2929,9 +3304,18 @@ fn kicad_project(threads: usize) -> Value {
             if path.is_dir() {
                 stack.push(path);
             } else {
-                let hash = blake3::hash(&std::fs::read(&path).unwrap())
-                    .to_hex()
-                    .to_string();
+                // An import's record names the ryueda that wrote it, which a
+                // release stamps (dry run 47574087842): hashed as this
+                // workspace's unstamped 0.0.0 wrote it.
+                let mut bytes = std::fs::read(&path).unwrap();
+                if rel.starts_with("imports/") {
+                    let v = env!("CARGO_PKG_VERSION");
+                    bytes = String::from_utf8(bytes)
+                        .unwrap()
+                        .replace(&format!("\"ryueda\": \"{v}\""), "\"ryueda\": \"0.0.0\"")
+                        .into_bytes();
+                }
+                let hash = blake3::hash(&bytes).to_hex().to_string();
                 files.insert(rel, Value::from(hash));
             }
         }

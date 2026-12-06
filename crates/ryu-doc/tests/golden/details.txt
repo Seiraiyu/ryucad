@@ -324,6 +324,7 @@ import_unsupported exit 1 "Import unsupported"
   extension str The file's extension.
   item str The source item at fault, when one is.
   files arr The source files concerned.
+  reason str What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint).
 
 import_dropped exit 1 "Import dropped"
   source str The source file, as the import names it.
@@ -377,6 +378,14 @@ import_netlist_differs exit 1 "Import netlist differs"
   pins arr The pins (`<designator>.<pin>`) on another net than the source's.
   source arr The source's net they were on: its pins.
   now arr The project's net the first of them is on now: its pins; null when it is on none.
+
+import_unreadable exit 1 "Import unreadable"
+  stream str The stream inside a compound file (`Comp/Data`); empty for the file itself.
+  offset num Where in the stream, or the file, the fault is, in bytes.
+  reason str What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`.
+
+import_codepage_assumed exit 1 "Import codepage assumed"
+  count num How many values held bytes outside ASCII.
 
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
@@ -450,6 +459,10 @@ pcba_part_not_found exit 1 "Pcba part not found"
   occurrence str The part whose model it is.
   project str The ryucad project the model names.
   part str The part it names.
+
+pcba_model_empty exit 1 "Pcba model empty"
+  blake3 str The model file's BLAKE3, as the document names it.
+  occurrences arr The parts whose model it is.
 
 envelope_face_not_planar exit 1 "Envelope face not planar"
   face str The face's reference.

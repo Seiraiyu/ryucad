@@ -195,6 +195,8 @@ class Code(str, Enum):
     IMPORT_RENAMED = "import_renamed"
     IMPORT_STACKUP_GUESSED = "import_stackup_guessed"
     IMPORT_NETLIST_DIFFERS = "import_netlist_differs"
+    IMPORT_UNREADABLE = "import_unreadable"
+    IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -409,6 +411,7 @@ class Code(str, Enum):
     PCBA_MODEL_CHANGED = "pcba_model_changed"
     PCBA_MODEL_SCALED = "pcba_model_scaled"
     PCBA_PART_NOT_FOUND = "pcba_part_not_found"
+    PCBA_MODEL_EMPTY = "pcba_model_empty"
     ENVELOPE_FACE_NOT_PLANAR = "envelope_face_not_planar"
     ENVELOPE_SKETCH_NOT_PARALLEL = "envelope_sketch_not_parallel"
     ENVELOPE_LOOP_OPEN = "envelope_loop_open"
@@ -721,6 +724,8 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_RENAMED: 1,
     Code.IMPORT_STACKUP_GUESSED: 1,
     Code.IMPORT_NETLIST_DIFFERS: 1,
+    Code.IMPORT_UNREADABLE: 1,
+    Code.IMPORT_CODEPAGE_ASSUMED: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,
@@ -935,6 +940,7 @@ EXIT: dict[Code, int] = {
     Code.PCBA_MODEL_CHANGED: 1,
     Code.PCBA_MODEL_SCALED: 1,
     Code.PCBA_PART_NOT_FOUND: 1,
+    Code.PCBA_MODEL_EMPTY: 1,
     Code.ENVELOPE_FACE_NOT_PLANAR: 1,
     Code.ENVELOPE_SKETCH_NOT_PARALLEL: 1,
     Code.ENVELOPE_LOOP_OPEN: 1,
