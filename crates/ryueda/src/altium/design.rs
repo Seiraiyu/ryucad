@@ -101,7 +101,7 @@ pub fn join(
                 && !r.props.yes("IsCrossSheetConnector")
                 && let Some(t) = r.props.get("Text").map(str::trim).filter(|t| !t.is_empty())
             {
-                power.insert(t.to_owned());
+                power.insert(t.to_uppercase());
             }
         }
     }
@@ -300,11 +300,7 @@ pub fn join(
     });
     notes.append(&mut built.notes);
     // Pins repeated on a part are one pin: their nets one.
-    for (key, t) in &translated {
-        for (uid, number, extra) in &t.stacked {
-            stack(&mut built, key, uid, number, extra);
-        }
-    }
+    stack(&mut built);
     apply_directives(&mut built, &translated, notes);
     for s in sheets {
         let unannotated: Vec<&str> = s
@@ -594,6 +590,24 @@ fn names(
                 }
             }
         }
+        // A port named as a rail is renamed: ryueda's names are one
+        // namespace.
+        for p in b.ports.values_mut() {
+            let up = upper(&p.name);
+            if built.design.rails.contains(&up) {
+                let to = format!("{up}_PORT");
+                notes.push(
+                    Note::warning(
+                        Code::ImportRenamed,
+                        &file,
+                        &p.name,
+                        "a port named as a rail",
+                    )
+                    .with("to", &to),
+                );
+                p.name = to;
+            }
+        }
         crate::kicad::names::unique(&file, b, notes);
     }
 }
@@ -694,51 +708,56 @@ fn channels(files: &mut Files, project: &Project) {
     }
 }
 
-/// A part's pin `number` and its repeats (`extra`) joined into one: the
-/// repeats' nets replaced by the pin's in the block, the repeats gone.
-fn stack(built: &mut Built, file: &str, uid: &str, number: &str, extra: &[String]) {
-    let ck = Key::new("component", format!("{file}:{uid}"));
+/// A part's repeated pins (`<n>\u{1}<k>`, `connect`'s) joined to the
+/// pin they repeat: their nets replaced by its net in the block, the
+/// repeats gone.
+fn stack(built: &mut Built) {
     for b in built.design.blocks.values_mut() {
-        let Some(c) = b.components.get_mut(&ck) else {
-            continue;
-        };
-        let Some(keep) = c.pins.get(number).cloned() else {
-            continue;
-        };
-        let mut gone: Vec<To> = Vec::new();
-        for e in extra {
-            if let Some(t) = c.pins.remove(e)
-                && t != keep
-            {
-                gone.push(t);
-            }
-        }
-        // A rail wins over a net.
-        let (keep, gone) = match gone.iter().position(|t| matches!(t, To::Rail(_))) {
-            Some(i) if !matches!(keep, To::Rail(_)) => {
-                let mut g = gone.clone();
-                let r = g.remove(i);
-                g.push(keep);
-                (r, g)
-            }
-            _ => (keep, gone),
-        };
+        let mut merges: Vec<(To, To)> = Vec::new();
         for c in b.components.values_mut() {
-            for t in c.pins.values_mut() {
-                if gone.contains(t) {
-                    *t = keep.clone();
+            let extra: Vec<String> = c
+                .pins
+                .keys()
+                .filter(|k| k.contains('\u{1}'))
+                .cloned()
+                .collect();
+            for e in extra {
+                let t = c.pins.remove(&e).expect("listed");
+                let base = e.split('\u{1}').next().unwrap_or(&e).to_owned();
+                match c.pins.get(&base) {
+                    Some(keep) if *keep != t => merges.push((keep.clone(), t)),
+                    Some(_) => {}
+                    None => {
+                        c.pins.insert(base, t);
+                    }
                 }
             }
         }
-        for i in b.instances.values_mut() {
-            for t in i.ports.values_mut() {
-                if gone.contains(t) {
-                    *t = keep.clone();
+        for (keep, gone) in merges {
+            // A rail wins over a net.
+            let (keep, gone) = if matches!(gone, To::Rail(_)) && !matches!(keep, To::Rail(_)) {
+                (gone, keep)
+            } else {
+                (keep, gone)
+            };
+            if keep == gone {
+                continue;
+            }
+            for c in b.components.values_mut() {
+                for t in c.pins.values_mut() {
+                    if *t == gone {
+                        *t = keep.clone();
+                    }
                 }
             }
-        }
-        for t in gone {
-            if let To::Net(k) = t {
+            for i in b.instances.values_mut() {
+                for t in i.ports.values_mut() {
+                    if *t == gone {
+                        *t = keep.clone();
+                    }
+                }
+            }
+            if let To::Net(k) = gone {
                 b.nets.remove(&k);
             }
         }

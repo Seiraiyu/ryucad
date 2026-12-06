@@ -349,6 +349,37 @@ pub fn devices(
         let drawn = schlib::symbol_of(&comp, &sheets[members[0].0].doc.fonts, r)
             .map_err(|e| e.with("item", item(designator)))?;
         let base = format!("{lib} {lib_ref}");
+        let mut drawn = drawn;
+        // Graphics ryueda's symbols refuse (a rectangle with no width)
+        // leave the symbol, said; the pins are what connect.
+        let bad: Vec<String> = drawn
+            .symbol
+            .check()
+            .into_iter()
+            .filter(|f| f.error.code == Code::LibraryGraphicInvalid)
+            .filter_map(|f| {
+                f.error.details["pointer"]
+                    .as_str()
+                    .and_then(|p| p.strip_prefix("/graphics/"))
+                    .map(str::to_owned)
+            })
+            .collect();
+        if !bad.is_empty() {
+            drawn
+                .symbol
+                .graphics
+                .retain(|id, _| !bad.iter().any(|b| b == id.as_str()));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    sheets[members[0].0].name,
+                    &item(designator),
+                    "graphics ryueda's symbols can't hold (a rectangle with no width or height)",
+                )
+                .with("reason", "graphic")
+                .with("count", bad.len()),
+            );
+        }
         let mut sym = drawn.symbol.clone();
         sym.name = lib_ref.clone();
         let mut k = base.clone();

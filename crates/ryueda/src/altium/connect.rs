@@ -342,7 +342,7 @@ pub fn entry_point(
 }
 
 /// One sheet translated. `power` holds every power port's text in the
-/// project; `refs` each part's designator to write (by part index).
+/// project, upper-cased (Altium's names are case-free).
 pub fn sheet(
     source: &str,
     doc: &SchDoc,
@@ -494,7 +494,7 @@ pub fn sheet(
                     continue;
                 }
                 let at = snap_pt(sch::raw_point(p, "Location"), i)?;
-                if power.contains(&text) {
+                if power.contains(&text.to_uppercase()) {
                     power_at(&mut s, &text, at, format!("label:{i}"));
                 } else {
                     s.labels.push(Label {
