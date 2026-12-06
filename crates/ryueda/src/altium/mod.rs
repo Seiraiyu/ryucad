@@ -23,6 +23,7 @@ pub mod design;
 pub mod import;
 pub mod intlib;
 pub mod parts;
+pub mod pcb;
 pub mod pcblib;
 pub mod prjpcb;
 pub mod project;
