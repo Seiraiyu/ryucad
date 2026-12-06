@@ -356,12 +356,16 @@ pub fn drc_of(
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();
     let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    // #1363: `by_code` in every report, brief or not, failed or not; the
+    // same counts as `counts`.
+    let by_code = counts(&owned);
     let mut v = json!({
         "board": format!("board/{id}"),
         "revision": b.revision,
         "rules": c.preset.rules_json(),
         "findings": owned,
-        "counts": counts(&owned),
+        "counts": by_code.clone(),
+        "by_code": by_code,
         "errors": errors,
         "warnings": owned
             .iter()

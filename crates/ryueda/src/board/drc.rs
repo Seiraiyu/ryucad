@@ -1729,12 +1729,22 @@ pub fn delta(
         "errors": after.errors(),
         "warnings": after.warnings(),
     });
-    // ryueda 8.A (#1170): counts and the first five, when asked.
-    if session.brief { brief(&v) } else { v }
+    // ryueda 8.A (#1170): counts and the first five, when asked. By code,
+    // every finding the totals count, not only those this write added: a
+    // part still unplaced is an error the write didn't add (#1363).
+    if session.brief {
+        let mut b = brief(&v);
+        b["by_code"] = super::cmd::counts(&after.findings);
+        b
+    } else {
+        v
+    }
 }
 
 /// A delta or report cut to counts by code and its first five findings
-/// added and removed (ryueda 8.A, #1170). A delta's `error` passes as it is.
+/// added and removed (ryueda 8.A, #1170); `delta` replaces a delta's
+/// `by_code` with the board's counts after the write (#1363). A delta's
+/// `error` passes as it is.
 pub fn brief(full: &Value) -> Value {
     if full.get("error").is_some() {
         return full.clone();

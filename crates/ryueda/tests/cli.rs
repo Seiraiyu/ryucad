@@ -6421,6 +6421,40 @@ fn brief_answers_count_by_code_and_show_five() {
     assert_eq!(short["counts"], full["counts"]);
 }
 
+/// #1363: a brief write's `by_code` counts every finding its totals count,
+/// those it didn't add too (`board_unplaced` while parts wait), and a
+/// failed `board drc`'s report carries `by_code`, brief or not.
+#[test]
+fn brief_by_code_counts_what_the_totals_count() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    // R1 placed: its own board_unplaced goes, the other seven stay, and
+    // the write adds none of them.
+    let d = p.ok(&["board", "place", "main", "R1", "--at", "10,10", "--brief"])["drc"].clone();
+    let errors = d["errors"].as_u64().unwrap();
+    assert!(errors >= 7, "{d}");
+    assert_eq!(d["by_code"]["board_unplaced"], 7, "{d}");
+    let counted: u64 = d["by_code"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, errors + d["warnings"].as_u64().unwrap(), "{d}");
+    // A failed drc's report, full and brief.
+    for brief in [false, true] {
+        let mut args = vec!["board", "drc", "main"];
+        if brief {
+            args.push("--brief");
+        }
+        let r = p.fails(&args, "check_failed", 1)["details"]["report"].clone();
+        assert_eq!(r["by_code"]["board_unplaced"], 7, "{r}");
+        assert_eq!(r["by_code"], r["counts"], "{r}");
+    }
+}
+
 #[test]
 fn a_boards_drc_and_status_say_what_is_left() {
     let p = Pair::breakout();
