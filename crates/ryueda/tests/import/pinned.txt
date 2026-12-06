@@ -18,3 +18,24 @@ kicad gb-cart256k-a Gekkio/gb-hardware b5ade559bd988fd6c4f5941615d4d6d79dec9098 
 kicad vna-se-probe antmicro/vna-se-probe 96d6af354c2ff3c1c5f82fabbc4676161fc8804b vna-se-probe.kicad_pro Apache-2.0 5dec7c31f39b5b99d9448f054da414bb8ced50d6f283eaecea8baa6a1b4fbe09
 kicad osm-l-bmc-som antmicro/osm-l-bmc-som 241e7d299ee2facb4149a8df5f21f0102b09e6a9 bmc-reference-osm.kicad_pro Apache-2.0 c1936f2896e183e1beb9a4e3a00d24f476d9d50d5a1d806b62d59baf795b5c5b
 kicad lpddr4-test-board antmicro/lpddr4-test-board 5c8b5d3c27d6f3e802dc2d9022a1b1e87b725e5b lpddr4-test-board.kicad_pro Apache-2.0 6ce55d52fa9ea9786ddaea5516ee32ed7ddebe1fb3f7d170f5e9aab3d17e3a76
+#
+# Altium libraries (ryueda 11.C), one file a line, fetched from
+# raw.githubusercontent.com at the commit and checked by its SHA-256;
+# tests/import_corpus.rs imports each set's files together (footprints
+# resolve within a set) against tests/import/altium-manifest.txt:
+#
+#   altium <set> <repo> <commit> <path> <licence> <sha256>
+#       <path> the file's path in the repo, spaces as %20.
+altium francescosacco francescosacco/HardwareLibrary 31097d05fb3b5fdec9da9a591bcab2ef481f2d5a Abracon/ASV.SchLib CC0-1.0 7cd5355f812bf9b65ad4ce417a09c9d32498cc8c168cc03ae46a98ef7d8fc76e
+altium francescosacco francescosacco/HardwareLibrary 31097d05fb3b5fdec9da9a591bcab2ef481f2d5a TDK/SPM6530T.PcbLib CC0-1.0 c8b29080a2b12287205912377c96e8e144be291ee7b69d738ed28d299ca884c2
+altium francescosacco-intlib francescosacco/HardwareLibrary 31097d05fb3b5fdec9da9a591bcab2ef481f2d5a Chyao%20Shiunn%20Electronics.IntLib CC0-1.0 a1af853fe28d8135d44d20d0dd3f9d0fa4abdf4f734125b227c43952b8b1a2ff
+altium raphaelchang raphaelchang/altium-libraries 2431161a9e026f412cb6db0d4c569faae047662b ICs/ICs-LevelShifters.SchLib MIT c053ec2093d7bf44242ea62e00915119392a9b66c1ded6480e1f508e47a1165e
+altium raphaelchang raphaelchang/altium-libraries 2431161a9e026f412cb6db0d4c569faae047662b Inductors/Inductors.PcbLib MIT ed0f1306b3ce643af488baff910448dbb748698081d7099ded87ffe07ace6ef4
+altium raphaelchang-intlib raphaelchang/altium-libraries 2431161a9e026f412cb6db0d4c569faae047662b Inductors/Project%20Outputs%20for%20Inductors/Inductors.IntLib MIT 289403f95a67885e621c4b9b9b35ebc42686922f40a88c3809e5869f1ef6f06f
+altium krgouveia krgouveia/altium-library e803200d1ebd334b15475e56487a7070bccf59fa lib/Antenna.SchLib BSD-3-Clause 0e18019d25ea4b0609aea6417e52523e23f6c619c6eca74b7accd729689170d4
+altium krgouveia krgouveia/altium-library e803200d1ebd334b15475e56487a7070bccf59fa lib/Antenna.PcbLib BSD-3-Clause 19f022e283f8d3c55a0329528d01ff7404e53b40d3a35254a0f630e0bcb3e1f2
+altium celeron Celeron/altium-CeleronLib 22984b181c9d147ce31048de194639ef42d62c46 CeleronLib_Module.SchLib MIT d1a3950042201d65c1285682e3c71d6580ecb7686162c531921f73fb5a9ab64a
+altium celeron Celeron/altium-CeleronLib 22984b181c9d147ce31048de194639ef42d62c46 CeleronLib_Module.PcbLib MIT 881a3d4bcf6d24c8e959505edc258238be38e3c73f8ba48a2ccde0c44756292b
+altium blinkinlabs Blinkinlabs/BlinkinlabsAltiumLibrary df9fc27848bc623e45d8622ea5d962f9bdb04b39 libraries/dblib_cap_murata/capacitor_dblib.SchLib MIT f8e5ddb9791468385e2a996b7177b397f0e876002331c7097ae0c2e6549cce0a
+altium blinkinlabs Blinkinlabs/BlinkinlabsAltiumLibrary df9fc27848bc623e45d8622ea5d962f9bdb04b39 libraries/dblib_cap_murata/cap_footprints.PcbLib MIT 5d0ef2c7aa2407cd2f741a434f31a9f84d7cf926a3a323ae6ab20aac72271142
+altium qwave QWaveSystems/QWAVE_Raspberry-Pi-CM4-Altium-Library e77d0a0a6500644cf0d62da4505071a2aa2a33fb CM4.SchLib MIT 2bc2d72af5247400f4252d2a82a580ecbef707fd2bc1c159ae339b65300fb66c

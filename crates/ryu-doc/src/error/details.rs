@@ -1115,6 +1115,7 @@ details! {
         key("extension", Str, "The file's extension."),
         key("item", Str, "The source item at fault, when one is."),
         key("files", Arr, "The source files concerned."),
+        key("reason", Str, "What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint)."),
     ],
     ImportDropped => [
         key("source", Str, "The source file, as the import names it."),
@@ -1162,6 +1163,14 @@ details! {
         key("pins", Arr, "The pins (`<designator>.<pin>`) on another net than the source's."),
         key("source", Arr, "The source's net they were on: its pins."),
         key("now", Arr, "The project's net the first of them is on now: its pins; null when it is on none."),
+    ],
+    ImportUnreadable => [
+        key("stream", Str, "The stream inside a compound file (`Comp/Data`); empty for the file itself."),
+        key("offset", Num, "Where in the stream, or the file, the fault is, in bytes."),
+        key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`."),
+    ],
+    ImportCodepageAssumed => [
+        key("count", Num, "How many values held bytes outside ASCII."),
     ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),

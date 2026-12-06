@@ -6,6 +6,8 @@
 //! `UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism` and review
 //! the diff like any other change.
 
+#[path = "support/altium_gen.rs"]
+mod altium_gen;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -2757,6 +2759,104 @@ fn the_bucks_board_diff_is_bit_exact() {
     golden.finish();
 }
 
+/// The Altium fixtures (ryueda 11.C, written by our own writer) imported
+/// on `threads` threads: the answer (its revision out, the source folder
+/// as `<src>`) and every library file written, by path, each its BLAKE3.
+fn altium_library(threads: usize) -> (Value, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let (sch, pcb, _) = altium_gen::write(&src);
+    let root = dir.path().join("a");
+    std::fs::create_dir_all(&root).unwrap();
+    ryueda(&root, threads, &["init"]);
+    let mut a = ryueda(
+        &root,
+        threads,
+        &[
+            "import",
+            "altium",
+            sch.to_str().unwrap(),
+            pcb.to_str().unwrap(),
+        ],
+    );
+    a.as_object_mut().unwrap().remove("revision");
+    let mut froms = vec![src.to_string_lossy().into_owned()];
+    // Windows' canonical form is verbatim (`\\?\C:\Users\runneradmin\…`)
+    // and the import may print it without the prefix, while `tempfile`
+    // gives the 8.3 form (`C:\Users\RUNNER~1\…`): every spelling goes.
+    if let Ok(c) = src.canonicalize() {
+        let c = c.to_string_lossy().into_owned();
+        if let Some(plain) = c.strip_prefix(r"\\?\UNC\") {
+            froms.push(format!(r"\\{plain}"));
+        } else if let Some(plain) = c.strip_prefix(r"\\?\") {
+            froms.push(plain.to_owned());
+        }
+        froms.push(c);
+    }
+    // The longest first, so a canonical form holding the other goes whole.
+    froms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    redact(&mut a, &froms);
+    let tmp = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(!a.to_string().contains(&tmp), "{a}");
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.join("library")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = ryueda::source::relative(&root, &path);
+                let hash = blake3::hash(&std::fs::read(&path).unwrap())
+                    .to_hex()
+                    .to_string();
+                files.insert(rel, Value::from(hash));
+            }
+        }
+    }
+    (a, serde_json::to_value(files).unwrap())
+}
+
+/// `v` with every string's mention of the source folder (any of `froms`)
+/// as `<src>`, and the path after it in `/`s, so the answer is the same
+/// on every platform and in every temporary folder.
+fn redact(v: &mut Value, froms: &[String]) {
+    match v {
+        Value::String(s) => {
+            let mut t = s.clone();
+            for f in froms {
+                t = t.replace(f.as_str(), "<src>");
+            }
+            if t != *s {
+                *s = t.replace('\\', "/");
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| redact(v, froms)),
+        Value::Object(o) => o.values_mut().for_each(|v| redact(v, froms)),
+        _ => {}
+    }
+}
+
+#[test]
+fn altium_libraries_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/altium.txt"
+    ));
+    let one = altium_library(1);
+    assert_eq!(altium_library(8), one, "8 threads as one");
+    assert_eq!(one.1.as_object().unwrap().len(), 12, "{}", one.1);
+    assert_eq!(one.0["refused"], serde_json::json!([]), "{}", one.0);
+    golden.json("altium.answer", &one.0);
+    golden.json("altium.library", &one.1);
+    golden.finish();
+}
+
 /// A circuit's schematic under `name`: laid out on one thread and eight
 /// alike, then each block's layout file, its SVG and its description.
 fn schematic(golden: &mut Golden, dir: &Path, name: &str) {
@@ -3085,9 +3185,18 @@ fn kicad_project(threads: usize) -> Value {
             if path.is_dir() {
                 stack.push(path);
             } else {
-                let hash = blake3::hash(&std::fs::read(&path).unwrap())
-                    .to_hex()
-                    .to_string();
+                // An import's record names the ryueda that wrote it, which a
+                // release stamps (dry run 47574087842): hashed as this
+                // workspace's unstamped 0.0.0 wrote it.
+                let mut bytes = std::fs::read(&path).unwrap();
+                if rel.starts_with("imports/") {
+                    let v = env!("CARGO_PKG_VERSION");
+                    bytes = String::from_utf8(bytes)
+                        .unwrap()
+                        .replace(&format!("\"ryueda\": \"{v}\""), "\"ryueda\": \"0.0.0\"")
+                        .into_bytes();
+                }
+                let hash = blake3::hash(&bytes).to_hex().to_string();
                 files.insert(rel, Value::from(hash));
             }
         }

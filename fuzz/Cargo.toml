@@ -17,6 +17,8 @@ ryu-mcad = { path = "../crates/ryu-mcad", features = ["testing"] }
 # The `envelope` target answers requests in process; the design import's
 # targets (kicad_project, import_write) take its job handle.
 ryu-session = { path = "../crates/ryu-session" }
+# Compound files, and the writer the targets build them with (ryueda 11.C).
+ryu-cfb = { path = "../crates/ryu-cfb", features = ["testing"] }
 ryu-ipc2581 = { path = "../crates/ryu-ipc2581", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
 ryu-route = { path = "../crates/ryu-route" }
@@ -292,6 +294,20 @@ bench = false
 [[bin]]
 name = "kicad_project"
 path = "fuzz_targets/kicad_project.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "altium"
+path = "fuzz_targets/altium.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cfb"
+path = "fuzz_targets/cfb.rs"
 test = false
 doc = false
 bench = false

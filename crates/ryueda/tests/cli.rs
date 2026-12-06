@@ -4,6 +4,8 @@
 //! (`RYUEDA_NO_DAEMON=1`) and once through the project's daemon. Both must
 //! give the same JSON and the same exit code.
 
+#[path = "support/altium_gen.rs"]
+mod altium_gen;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -888,6 +890,7 @@ fn every_protocol_method_has_a_command() {
         ("parts.show", &["parts", "show"]),
         ("parts.configure", &["parts", "configure"]),
         ("import.kicad", &["import", "kicad"]),
+        ("import.altium", &["import", "altium"]),
         ("import.design", &["import", "design"]),
         ("import.list", &["import", "list"]),
         ("import.show", &["import", "show"]),
@@ -2656,6 +2659,135 @@ fn kicad_import_from_the_cli() {
     let mut nowhere = args.to_vec();
     nowhere.extend(["--into", "nowhere"]);
     p.fails(&nowhere, "library_missing", 1);
+}
+
+/// Altium libraries (ryueda 11.C), written by our own writer: a dry run,
+/// into a library project guarded by its revision, one undoable entry
+/// through the daemon, into this project, again nothing, the IntLib
+/// finding the same objects, and --mechanical naming a layer.
+#[test]
+fn altium_import_from_the_cli() {
+    let p = Pair::projects();
+    for top in [&p.direct, &p.daemon] {
+        altium_gen::write(&top.join("altium"));
+    }
+    let args = [
+        "import",
+        "altium",
+        "../altium/Ryu_Test.SchLib",
+        "../altium/Ryu_Test.PcbLib",
+    ];
+    let mut dry = args.to_vec();
+    dry.push("--dry-run");
+    let r = p.ok(&dry);
+    assert_eq!(r["dry_run"], true);
+    assert_eq!(
+        r["footprints"]["added"],
+        json!([
+            "lib/self/footprint/ryu_test_npth",
+            "lib/self/footprint/ryu_test_r0402",
+            "lib/self/footprint/ryu_test_soic-14",
+            "lib/self/footprint/ryu_test_to-220"
+        ])
+    );
+    assert_eq!(r["refused"], json!([]));
+    let codes: Vec<&str> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "import_rounded",
+            "import_codepage_assumed",
+            "import_dropped",
+            "import_sim_model_dropped"
+        ]
+    );
+    assert!(!p.daemon.join("board/library").exists());
+
+    // Into the library project, guarded by its revision.
+    let rev = p.ok(&["lib", "list"])["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["alias"] == "passives")
+        .unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut into = args.to_vec();
+    into.extend(["--into", "passives", "--expect", "stale"]);
+    p.fails(&into, "conflict", 1);
+    let n = into.len();
+    into[n - 1] = &rev;
+    let r = p.ok(&into);
+    assert_eq!(r["library"], "passives");
+    assert_eq!(r["files"].as_array().unwrap().len(), 12, "{r}");
+    assert!(
+        r["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f.as_str().unwrap().starts_with("../passives/library/")),
+        "{r}"
+    );
+    p.ok(&["libcomp", "show", "lib/passives/libcomp/ryu_test_r_alt"]);
+    let c = p.ok(&["libcomp", "show", "lib/passives/libcomp/ryu_test_r"]);
+    assert_eq!(c["libcomp"]["value"], "10k", "{c}");
+    assert_eq!(c["libcomp"]["mpn"], "RC0402FR-0710KL", "{c}");
+
+    // Through the daemon: one entry with exactly the files it wrote,
+    // undone and redone whole.
+    let passives = p.daemon.join("passives");
+    let written = files_under(&passives);
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    let (_, h) = run(&["history"]);
+    let entry = h["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "import.altium")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["files"].as_array().unwrap().len(), 12, "{entry}");
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(files_under(&passives), [".gitattributes", "ryueda.json"]);
+    let (code, r) = run(&["redo"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(files_under(&passives), written);
+
+    // Into this project's own library; again, nothing.
+    let r = p.ok(&args);
+    assert_eq!(r["library"], "self");
+    assert_eq!(r["models"]["added"], json!(["box_1x2x3.step"]));
+    p.ok(&["check"]);
+    assert_eq!(p.ok(&args)["files"], json!([]));
+    // The IntLib holds the same libraries: the same objects, unchanged.
+    let r = p.ok(&["import", "altium", "../altium/Ryu_Test.IntLib"]);
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert_eq!(r["footprints"]["unchanged"], 4);
+    // A mechanical layer named moves what is on it.
+    let mut fab = args.to_vec();
+    fab.extend(["--mechanical", "13=fab"]);
+    let r = p.ok(&fab);
+    assert_eq!(
+        r["footprints"]["updated"],
+        json!(["lib/self/footprint/ryu_test_soic-14"])
+    );
+    let f = p.ok(&["footprint", "show", "lib/self/footprint/ryu_test_soic-14"]);
+    assert!(f.to_string().contains("fab.top"), "{f}");
+    let mut wrong = args.to_vec();
+    wrong.extend(["--mechanical", "20=fab"]);
+    p.fails(&wrong, "invalid_param", 1);
+    p.fails(
+        &["import", "altium", "../altium/missing.SchLib"],
+        "not_found",
+        1,
+    );
 }
 
 #[test]
