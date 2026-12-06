@@ -230,7 +230,10 @@ const UNION: u64 = 1 << 24;
 /// 95,573,843. Under design 669's ordered sum it bounds the rung's
 /// parallel pairs together, not each alone. Measured again in plan 25.D
 /// (census XV, cox-worker-2, 2026-12-05): largest 1,002,740, a pinned
-/// body's rung 0; unchanged.
+/// body's rung 0; unchanged. And in plan 26.A (census XVI, 2026-12-06):
+/// 1,002,740 again; unchanged. Inside a delete's gap of `1 << 22` it no
+/// longer binds; moves, offsets, replaces and drafts have no gap and
+/// keep it.
 const RUNG: u64 = 1 << 24;
 /// One deleted set's ladder (design 919, plan 23.B): four times the
 /// largest ladder that builds across ryukei's suites, `edit_props`,
@@ -252,7 +255,10 @@ const GAP: u64 = 1 << 22;
 /// ryucad's `direct_edits`' 14,617). Past it the pair answers
 /// `Uncertain`, as at any cap: linkrods' held NURBS/plane pair spent
 /// 11,861,125 and the bent rod's rim's first build 9,606,922 (its
-/// narrowed build builds). A work bound, not a tolerance.
+/// narrowed build builds). Plan 26.A: a pair whose seams are all
+/// tangent all along, withheld, is no longer traced whole and never
+/// reaches it (the bent rod's rim's); no pair's work grew, so it is
+/// unchanged. A work bound, not a tolerance.
 const MEET: u64 = 1 << 23;
 
 static FREE: Work<'static> = Work::unlimited();
