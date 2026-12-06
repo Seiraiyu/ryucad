@@ -1020,3 +1020,9 @@ undo_released exit 1 "Undo released"
   official arr Each record's path and the commit it became official at.
 
 request_template_differs exit 1 "Request template differs"
+
+copper_dangling exit 1 "Copper dangling"
+  net str The net the copper claims.
+  at arr Where it lies, [x, y] nm: a via's centre, else a track's first point.
+  layers arr The copper layers it lies on.
+  connections arr The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`.
