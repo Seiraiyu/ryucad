@@ -2525,6 +2525,55 @@ fn diff_and_check_through_the_cli() {
 
 /// #672: a parameter nothing reads is a warning `check` passes with, and
 /// `diff` says a change to it reaches nothing, both ways.
+/// #1293: a cut started 3 µm inside the plate's top leaves a skin that
+/// `check` reports, naming the faces and the features that made them;
+/// `check.thin_wall` moves the line and 0 turns it off.
+#[test]
+fn a_skin_microns_thick_is_found_by_check() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    let repro =
+        serde_json::json!({"ops": [{"method": "part.ensure", "params": {"part": "p", "features": [
+            {"id": "base", "type": "box", "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}},
+            {"id": "sk", "type": "sketch",
+             "placement": {"origin": ["0 mm", "0 mm", "5.997 mm"], "x": [1, 0, 0], "z": [0, 0, 1]},
+             "ops": [{"op": "add", "type": "point", "id": "c", "at": ["10 mm", "10 mm"]},
+                     {"op": "add", "type": "circle", "id": "ci", "center": "c", "r": "3 mm"}]},
+            {"id": "cut", "type": "extrude", "sketch": "sk",
+             "extent": {"type": "blind", "length": "7 mm"}, "reverse": true, "operation": "cut"}
+        ]}}]})
+        .to_string();
+    for root in [&p.direct, &p.daemon] {
+        fs::write(root.join("repro.json"), &repro).unwrap();
+    }
+    p.ok(&["batch", "repro.json"]);
+    let close = |c: &Value| -> Vec<Value> {
+        c["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "faces_too_close")
+            .cloned()
+            .collect()
+    };
+    let c = p.ok(&["check"]);
+    assert_eq!(c["passed"], true, "{c}");
+    let found = close(&c);
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["kind"], "wall");
+    // A threshold under the skin's 3 µm finds nothing; 0 is off.
+    p.ok(&["config", "set", "check.thin_wall", "2 um"]);
+    assert!(close(&p.ok(&["check"])).is_empty());
+    p.ok(&["config", "set", "check.thin_wall", "0"]);
+    assert!(close(&p.ok(&["check"])).is_empty());
+    p.fails(
+        &["config", "set", "check.thin_wall", "3 deg"],
+        "invalid_setting",
+        1,
+    );
+}
+
 /// #816: a cut inside a bore changes nothing. It builds with a
 /// `feature_no_effect` warning, the join after it applies, `check`
 /// passes with the warning, and the volume is the control's.
