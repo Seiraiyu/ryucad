@@ -1205,6 +1205,62 @@ rust::Vec<double> xde_colours(rust::Str path) {
   return out;
 }
 
+// Every leaf solid of the free shapes at its place in the whole tree,
+// with the colour XDE gives that instance: its component colours as
+// `walk` composes them, then XDE's own instance colour where it holds
+// one (`XCAFDoc_ColorTool::GetInstanceColor`, which reads the styles of
+// specified higher usages: an override more than one usage deep).
+// Faces aren't recorded.
+static void walk_instances(rust::Vec<double>& out, const Handle(XCAFDoc_ShapeTool)& st,
+                           const Handle(XCAFDoc_ColorTool)& ct, const TDF_Label& l,
+                           const TopLoc_Location& loc, const Quantity_ColorRGBA* inherited) {
+  if (st->IsReference(l)) {
+    TDF_Label ref;
+    st->GetReferredShape(l, ref);
+    Quantity_ColorRGBA own;
+    const Quantity_ColorRGBA* c = colour_of(ct, l, own) ? &own : inherited;
+    walk_instances(out, st, ct, ref, loc * st->GetLocation(l), c);
+    return;
+  }
+  if (st->IsAssembly(l)) {
+    TDF_LabelSequence cs;
+    st->GetComponents(l, cs);
+    for (int i = 1; i <= cs.Length(); i++) walk_instances(out, st, ct, cs(i), loc, inherited);
+    return;
+  }
+  Quantity_ColorRGBA own;
+  const Quantity_ColorRGBA* body = inherited ? inherited : (colour_of(ct, l, own) ? &own : nullptr);
+  TopoDS_Shape s = st->GetShape(l);
+  for (TopExp_Explorer x(s, TopAbs_SOLID); x.More(); x.Next()) {
+    TopoDS_Shape placed = x.Current().Moved(loc);
+    Quantity_ColorRGBA instance;
+    bool has = ct->GetInstanceColor(placed, XCAFDoc_ColorSurf, instance);
+    record(out, 0., placed, has ? &instance : body);
+  }
+}
+
+rust::Vec<double> xde_instance_colours(rust::Str path) {
+  Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+  Handle(TDocStd_Document) doc;
+  app->NewDocument("MDTV-XCAF", doc);
+  STEPCAFControl_Reader r;
+  r.SetColorMode(Standard_True);
+  r.SetNameMode(Standard_True);
+  r.SetSHUOMode(Standard_True);
+  std::string p(path);
+  if (r.ReadFile(p.c_str()) != IFSelect_RetDone) throw std::runtime_error("STEP read failed");
+  if (!r.Transfer(doc)) throw std::runtime_error("XDE transfer failed");
+  Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+  Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+  TDF_LabelSequence roots;
+  st->GetFreeShapes(roots);
+  rust::Vec<double> out;
+  for (int i = 1; i <= roots.Length(); i++)
+    walk_instances(out, st, ct, roots(i), TopLoc_Location(), nullptr);
+  app->Close(doc);
+  return out;
+}
+
 static std::string ascii(const TCollection_ExtendedString& e) {
   return TCollection_AsciiString(e, '?').ToCString();
 }
