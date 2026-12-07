@@ -63,6 +63,11 @@ fn sized(p: &Project, height: f32) -> Harness<'static, App> {
 
 /// A window as it opens, in View.
 fn viewing_sized(p: &Project, height: f32) -> Harness<'static, App> {
+    viewing_at(p, egui::vec2(1600.0, height), 1.0)
+}
+
+/// A window `size` big at `ppp` pixels a point (2 is a Retina display, #1370).
+fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> {
     // Every window test shares the preferences: each window starts from
     // the default tiles, whatever the last one left. Set from a project
     // of its own: `p` may be damaged on purpose, and refuse the CLI.
@@ -76,7 +81,8 @@ fn viewing_sized(p: &Project, height: f32) -> Harness<'static, App> {
     ]);
     let root = p.root.clone();
     Harness::builder()
-        .with_size(egui::vec2(1600.0, height))
+        .with_size(size)
+        .with_pixels_per_point(ppp)
         .wgpu()
         .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
 }
@@ -5691,6 +5697,49 @@ fn tools_measures_opens_the_measures_tile() {
     assert!(!shell::is_open(&h.state().opened().tiles, "measures"));
     menu(&mut h, "Tools", "Measures");
     frames(&mut h, |a| shell::is_open(&a.opened().tiles, "measures"));
+}
+
+/// View > Panels runs down to the window's bottom before it scrolls, at 1
+/// and at 2 pixels a point (#1370: on a Retina Mac the list stopped 355 pt
+/// short of a 965-pt window, hiding Equations to Assumptions). A row its
+/// scroll area cuts off takes no click.
+#[test]
+fn view_panels_reaches_its_last_tile_unscrolled() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    use ryucad_app::ui::shell;
+    let p = Project::new().with_part();
+    for ppp in [1.0, 2.0] {
+        let mut h = viewing_at(&p, egui::vec2(1900.0, 965.0), ppp);
+        frames(&mut h, loaded);
+        assert!(!shell::is_open(&h.state().opened().tiles, "assumptions"));
+        menu(&mut h, "View", "Panels");
+        let last = |h: &Harness<'static, App>| {
+            h.query_all_by_role(egui::accesskit::Role::Menu)
+                .last()
+                .and_then(|m| m.query_by_label("Assumptions").map(|n| n.rect()))
+        };
+        for _ in 0..10 {
+            h.step();
+            if last(&h).is_some() {
+                break;
+            }
+        }
+        let row = last(&h).expect("View > Panels lists Assumptions");
+        h.get_all_by_role(egui::accesskit::Role::Menu)
+            .last()
+            .unwrap()
+            .get_by_label("Assumptions")
+            .click();
+        h.run_steps(3);
+        assert!(
+            shell::is_open(&h.state().opened().tiles, "assumptions"),
+            "at {ppp} pixels a point, View > Panels cut Assumptions off: its row {row:?}, the window {:?}",
+            h.ctx.content_rect()
+        );
+    }
 }
 
 /// Clicks `item` in the context menu a right-click just opened.
