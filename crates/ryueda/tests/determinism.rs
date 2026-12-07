@@ -3419,6 +3419,133 @@ fn altium_project(threads: usize) -> Value {
     })
 }
 
+/// A Cadence fixture (ryueda 11.E: our own, `tests/data/{ipc2581,edif}`)
+/// imported on `threads` threads with `args` after `import design`: the
+/// answer, every file written, the netlist, and the board's DRC and
+/// render when there is one, and the root sheet's render when it is a
+/// schematic.
+fn cadence_import(threads: usize, files: &[&str], args: &[&str], schematic: bool) -> Value {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for f in files {
+        let from = data.join(f);
+        std::fs::copy(&from, src.join(from.file_name().unwrap())).unwrap();
+    }
+    let root = dir.path().join("a");
+    std::fs::create_dir_all(&root).unwrap();
+    assert!(
+        ryu_git::git_env::isolated()
+            .args(["init", "-q"])
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    ryueda(&root, threads, &["init"]);
+    let mut all = vec!["import", "design"];
+    all.extend_from_slice(args);
+    let mut answer = ryueda(&root, threads, &all);
+    answer.as_object_mut().unwrap().remove("revision");
+    let name = answer["name"].as_str().unwrap().to_owned();
+    let design = answer["design"].as_str().unwrap().to_owned();
+    let netlist = ryueda(&root, threads, &["netlist", &design]);
+    let mut out = serde_json::json!({"answer": answer, "netlist": netlist});
+    if let Some(board) = answer["boards"][0].as_str() {
+        out["board.drc"] = ryueda_out(&root, threads, &["board", "drc", board], &[]);
+        ryueda(
+            &root,
+            threads,
+            &["board", "render", board, "--out", "../top.png"],
+        );
+        out["board.top.png"] = Value::from(
+            blake3::hash(&std::fs::read(dir.path().join("top.png")).unwrap())
+                .to_hex()
+                .to_string(),
+        );
+    }
+    if schematic {
+        let rb = ryueda::import::ident::derived(&name, "block", "/").to_string();
+        ryueda(
+            &root,
+            threads,
+            &["render", "--block", &rb, "--out", "../root.png"],
+        );
+        out["root.png"] = Value::from(
+            blake3::hash(&std::fs::read(dir.path().join("root.png")).unwrap())
+                .to_hex()
+                .to_string(),
+        );
+    }
+    let mut hashes = BTreeMap::new();
+    let mut stack = vec![root.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            let rel = ryueda::source::relative(&root, &path);
+            if rel.starts_with(".git") || rel == "ryueda.json" {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                // The record's ryueda version, as the unstamped 0.0.0
+                // wrote it (#1395).
+                let mut bytes = std::fs::read(&path).unwrap();
+                if rel.starts_with("imports/") {
+                    let v = env!("CARGO_PKG_VERSION");
+                    bytes = String::from_utf8(bytes)
+                        .unwrap()
+                        .replace(&format!("\"ryueda\": \"{v}\""), "\"ryueda\": \"0.0.0\"")
+                        .into_bytes();
+                }
+                hashes.insert(rel, Value::from(blake3::hash(&bytes).to_hex().to_string()));
+            }
+        }
+    }
+    out["files"] = serde_json::to_value(hashes).unwrap();
+    out
+}
+
+#[test]
+fn cadence_imports_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/cadence.txt"
+    ));
+    let runs: [(&str, &[&str], &[&str], bool); 2] = [
+        (
+            "ipc2581",
+            &["ipc2581/allegro-small.xml"],
+            &["../src/allegro-small.xml"],
+            false,
+        ),
+        (
+            "edif",
+            &["edif/capture-small.edf", "ipc2581/capture-small.xml"],
+            &[
+                "../src/capture-small.edf",
+                "--pcb",
+                "../src/capture-small.xml",
+            ],
+            true,
+        ),
+    ];
+    for (name, files, args, schematic) in runs {
+        let one = cadence_import(1, files, args, schematic);
+        assert_eq!(
+            cadence_import(8, files, args, schematic),
+            one,
+            "{name}: 8 threads as one"
+        );
+        for (k, v) in one.as_object().unwrap() {
+            golden.json(&format!("cadence.{name}.{k}"), v);
+        }
+    }
+    golden.finish();
+}
+
 /// The KiCad test library imported, then judged by `lib check` on
 /// `threads` threads (plan 2.D).
 fn kicad_lint(threads: usize) -> Value {

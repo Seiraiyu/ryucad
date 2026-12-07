@@ -10650,6 +10650,110 @@ fn an_edif_design_with_its_board() {
 }
 
 #[test]
+fn importing_an_ipc2581_board_from_the_cli() {
+    let p = with_ipc2581_fixture();
+    let dry = p.ok(&["import", "design", "../src/allegro-small.xml", "--dry-run"]);
+    assert_eq!(
+        (dry["dry_run"].as_bool(), dry["source"].as_str()),
+        (Some(true), Some("ipc2581"))
+    );
+    assert!(!p.direct.join("board/imports").exists());
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/allegro-small.xml",
+            "--format",
+            "kicad",
+        ],
+        "import_unsupported",
+        1,
+    );
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/allegro-small.xml",
+        "--format",
+        "ipc2581",
+    ]);
+    assert_eq!(a["written"], dry["written"]);
+    // Undo takes it all back, redo puts it again; a second import of the
+    // name is refused.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/allegro-small.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["import", "design", "../src/allegro-small.xml"],
+        "import_exists",
+        1,
+    );
+}
+
+#[test]
+fn an_ipc2581_import_updates_from_its_changed_source() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap();
+    // The source gives R2 another value.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("src/allegro-small.xml");
+        let t = fs::read_to_string(&f)
+            .unwrap()
+            .replace(r#"part="4K7""#, r#"part="5K6""#);
+        fs::write(&f, t).unwrap();
+    }
+    // A value isn't connectivity: the check still passes; the update
+    // takes it.
+    let u = p.ok(&["import", "update", name]);
+    assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let again = p.ok(&["import", "update", name]);
+    assert!(again["changed"].as_array().unwrap().is_empty(), "{again}");
+}
+
+#[test]
+fn an_edif_import_with_its_board_updates_both() {
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    for top in [&p.direct, &p.daemon] {
+        fs::copy(&board, top.join("src/capture-small.xml")).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let name = a["name"].as_str().unwrap();
+    // The board moves J1; the design gives R1 another value.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("src/capture-small.xml");
+        let t = fs::read_to_string(&f).unwrap().replace(
+            r#"part="CON2" mountType="THMT"><Location x="40" y="10"/>"#,
+            r#"part="CON2" mountType="THMT"><Location x="42" y="12"/>"#,
+        );
+        fs::write(&f, t).unwrap();
+        let f = top.join("src/capture-small.edf");
+        let t = fs::read_to_string(&f).unwrap().replacen(
+            "(stringDisplay \"10K\"\n                    (display PARTVALUE))",
+            "(stringDisplay \"12K\"\n                    (display PARTVALUE))",
+            1,
+        );
+        fs::write(&f, t).unwrap();
+    }
+    let u = p.ok(&["import", "update", name]);
+    let changed = u["changed"].to_string();
+    assert!(changed.contains("placements"), "the board's move: {u}");
+    assert!(changed.contains("components"), "the design's value: {u}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+#[test]
 fn importing_an_altium_project_from_the_cli() {
     let p = with_altium_fixture();
     let dry = p.ok(&["import", "design", "../src/gen.PrjPcb", "--dry-run"]);
