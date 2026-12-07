@@ -1,0 +1,382 @@
+//! Altium projects (ryueda 11.D): the generator's projects read back,
+//! the fixture project written (ignored, by hand), and the import model's
+//! netlist against the source's.
+
+#[path = "support/altium_project.rs"]
+mod altium_project;
+
+use altium_project::Spec;
+use ryueda::import::model::{Design, Import, Key, To};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The design's flattened netlist: each net's pins as `designator.pin`,
+/// by walking the instances from the root (a component's designator its
+/// outermost instance's override, else its own).
+pub fn netlist(m: &Import) -> BTreeSet<BTreeSet<String>> {
+    let d = m.design.as_ref().expect("a design");
+    let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    walk(d, &d.root, &mut Vec::new(), &mut nets);
+    nets.into_values().filter(|n| !n.is_empty()).collect()
+}
+
+fn resolve(d: &Design, path: &[(Key, Key)], to: &To) -> String {
+    match to {
+        To::Net(k) => format!(
+            "{:?}/{}",
+            path.iter().map(|p| &p.1.key).collect::<Vec<_>>(),
+            k.key
+        ),
+        To::Rail(r) => format!("rail:{r}"),
+        To::Nc => format!("nc:{}", path.len()),
+        To::Port(p) => match path.split_last() {
+            None => format!("root-port:{}", p.key),
+            Some(((parent_block, inst), rest)) => {
+                let i = &d.blocks[parent_block].instances[inst];
+                match i.ports.get(p) {
+                    Some(t) => resolve(d, rest, t),
+                    None => format!("open:{}:{}", inst.key, p.key),
+                }
+            }
+        },
+    }
+}
+
+fn walk(
+    d: &Design,
+    block: &Key,
+    path: &mut Vec<(Key, Key)>,
+    nets: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    let b = &d.blocks[block];
+    for (ck, c) in &b.components {
+        let des = match path.first() {
+            None => c.refdes.clone(),
+            Some((rb, inst)) => {
+                let mut key: Vec<Key> = path[1..].iter().map(|p| p.1.clone()).collect();
+                key.push(ck.clone());
+                d.blocks[rb].instances[inst]
+                    .overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| c.refdes.clone())
+            }
+        };
+        for (pin, to) in &c.pins {
+            nets.entry(resolve(d, path, to))
+                .or_default()
+                .insert(format!("{des}.{pin}"));
+        }
+    }
+    for (ik, i) in &b.instances {
+        path.push((block.clone(), ik.clone()));
+        walk(d, &i.of, path, nets);
+        path.pop();
+    }
+}
+
+#[test]
+fn the_altium_generator_writes_what_the_reader_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = Spec {
+        channels: 2,
+        parts: 3,
+        scope: 2,
+        board: true,
+        value: "1k",
+        track_mil: 10,
+    };
+    let (p, want) = altium_project::write(dir.path(), &spec);
+    let (m, files) = ryueda::altium::project::read(&p, &ryu_session::job::Job::default()).unwrap();
+    assert_eq!(files.len(), 4);
+    assert_eq!(netlist(&m), want);
+    let b = m.boards.values().next().unwrap();
+    assert_eq!(b.placements.len(), 6, "every part placed");
+    assert_eq!(b.vias.len(), 1);
+    assert!(b.pours.values().any(|p| p.1.whole), "the plane");
+    assert!(b.pours.values().any(|p| !p.1.whole), "the pour");
+    assert_eq!(b.rules.clearance_nm, Some(152_400));
+    let lf = m.library.footprints.values().next().unwrap();
+    assert_eq!(lf.models.len(), 1, "the embedded model");
+    let codes: BTreeSet<String> = m
+        .notes
+        .iter()
+        .map(|n| format!("{:?}", n.0.error.code))
+        .collect();
+    for bad in ["ImportDropped", "ImportRuleDropped", "ImportSymbolDiffers"] {
+        assert!(!codes.contains(bad), "{bad}: {:?}", m.notes);
+    }
+    // The same spec gives the same bytes.
+    let dir2 = tempfile::tempdir().unwrap();
+    altium_project::write(dir2.path(), &spec);
+    for f in ["gen.PrjPcb", "top.SchDoc", "chan.SchDoc", "gen.PcbDoc"] {
+        assert_eq!(
+            std::fs::read(dir.path().join(f)).unwrap(),
+            std::fs::read(dir2.path().join(f)).unwrap(),
+            "{f}"
+        );
+    }
+}
+
+/// The fixture project's spec: two channels of three resistors, the
+/// board (`tests/data/altium/project`, written by `write_the_fixture`).
+pub const FIXTURE: Spec = Spec {
+    channels: 2,
+    parts: 3,
+    scope: 2,
+    board: true,
+    value: "1k",
+    track_mil: 10,
+};
+
+/// Writes `tests/data/altium/project` from the generator (run by hand
+/// after a deliberate change to the generator, then review the diff):
+/// `cargo test -p ryueda --test import_altium write_the_fixture -- --ignored`.
+#[test]
+#[ignore]
+fn write_the_fixture() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    altium_project::write(&dir, &FIXTURE);
+}
+
+#[test]
+fn the_fixture_is_the_generators() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    let tmp = tempfile::tempdir().unwrap();
+    altium_project::write(tmp.path(), &FIXTURE);
+    for f in ["gen.PrjPcb", "top.SchDoc", "chan.SchDoc", "gen.PcbDoc"] {
+        assert_eq!(
+            std::fs::read(dir.join(f)).unwrap(),
+            std::fs::read(tmp.path().join(f)).unwrap(),
+            "{f}: run write_the_fixture and review the diff"
+        );
+    }
+}
+
+/// The owner's Altium files (`tests/data/altium/owner`, question 1575):
+/// made in Altium Designer for these tests, ours under the repository's
+/// licence (their README says what each is).
+fn owner() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/owner")
+}
+
+/// `ryueda` in `dir` in this process (no daemon), its envelope.
+fn ryueda(dir: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let out = assert_cmd::Command::cargo_bin("ryueda")
+        .unwrap()
+        .current_dir(dir)
+        .env("RYUEDA_NO_DAEMON", "1")
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .args(args)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// A new project's folder.
+fn project() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    assert_eq!(ryueda(&root, &["init"])["ok"], true);
+    (dir, root)
+}
+
+#[test]
+fn the_owners_altium_libraries_import() {
+    // (file, symbols, footprints, components, models)
+    for (file, s, f, c, m) in [
+        ("minimal-clean/minimal-clean.SchLib", 4, 0, 4, 0),
+        ("minimal-clean/minimal-clean.PcbLib", 0, 4, 0, 4),
+        ("minimal-clean/minimal-clean.IntLib", 4, 4, 4, 4),
+        ("varied/varied.SchLib", 3, 0, 3, 0),
+        ("varied/varied.PcbLib", 0, 3, 0, 3),
+        ("varied/varied.IntLib", 3, 3, 3, 3),
+    ] {
+        let (_dir, root) = project();
+        let path = owner().join(file);
+        let v = ryueda(&root, &["import", "altium", path.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{file}: {v}");
+        let r = &v["result"];
+        assert_eq!(r["refused"], serde_json::json!([]), "{file}");
+        let added = |k: &str| r[k]["added"].as_array().map_or(0, Vec::len);
+        assert_eq!(
+            (
+                added("symbols"),
+                added("footprints"),
+                added("components"),
+                added("models")
+            ),
+            (s, f, c, m),
+            "{file}: {r}"
+        );
+    }
+}
+
+/// A board's own netlist: each net's pads as `designator.pad`, by
+/// Altium's compiled pad nets.
+fn board_netlist(pcbdoc: &std::path::Path) -> BTreeSet<BTreeSet<String>> {
+    let d = ryueda::altium::pcb::read(&std::fs::read(pcbdoc).unwrap()).unwrap();
+    let des = ryueda::altium::board::designators(&d);
+    let mut by: BTreeMap<u16, BTreeSet<String>> = BTreeMap::new();
+    for (_, _, pre, p) in &d.prims {
+        if let (ryueda::altium::pcblib::Prim::Pad(pd), Some(n), Some(c)) =
+            (p, pre.net, pre.component)
+            && let Some(r) = des.get(&usize::from(c))
+            && !pd.name.is_empty()
+        {
+            by.entry(n).or_default().insert(format!("{r}.{}", pd.name));
+        }
+    }
+    by.into_values().collect()
+}
+
+#[test]
+fn the_owners_altium_projects_import() {
+    let dir = owner().join("minimal-clean");
+    // The schematic's netlist is the board's own.
+    let (m, files) = ryueda::altium::project::read(
+        &dir.join("minimal-clean.PrjPcb"),
+        &ryu_session::job::Job::default(),
+    )
+    .unwrap();
+    assert!(files.len() >= 3, "{files:?}");
+    let ours: BTreeSet<BTreeSet<String>> =
+        netlist(&m).into_iter().filter(|n| n.len() > 1).collect();
+    let board: BTreeSet<BTreeSet<String>> = board_netlist(&dir.join("minimal-clean.PcbDoc"))
+        .into_iter()
+        .filter(|n| n.len() > 1)
+        .collect();
+    assert_eq!(ours, board);
+    // Through the CLI: imported, checked clean against its source, and
+    // `ryueda check` without an error (every bottom part's pads where
+    // Altium put them).
+    let (_tmp, root) = project();
+    let a = ryueda(
+        &root,
+        &[
+            "import",
+            "design",
+            dir.join("minimal-clean.PrjPcb").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let r = &a["result"];
+    let count = |part: &str| {
+        r["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .filter(|x| x.starts_with("blocks/") || x.starts_with("boards/"))
+            .filter(|x| x.contains(part))
+            .count()
+    };
+    assert_eq!(
+        (
+            count("/components/"),
+            count("/placements/"),
+            count("/tracks/"),
+            count("/vias/")
+        ),
+        (11, 11, 27, 2),
+        "{r}"
+    );
+    // The two vias of no net (mounting holes in the original) are said.
+    assert!(
+        r["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["message"].as_str().unwrap().contains("vias on no net")),
+        "{r}"
+    );
+    let name = r["name"].as_str().unwrap();
+    let c = ryueda(&root, &["import", "check", name]);
+    assert_eq!(c["result"]["ok"], true, "{c}");
+    let k = ryueda(&root, &["check"]);
+    assert_eq!(k["ok"], true, "{k}");
+}
+
+/// The owner's minimal-clean against ryudfm's reading of Altium's own
+/// ODB++ export of it (`minimal-clean.odb.txt`, written by ryudfm's
+/// `minimal_clean_reference_for_ryueda`; neither crate depends on the
+/// other): the same nets by their pins (names not counted), and on each
+/// copper layer as many pads (footprints' and vias') and track segments.
+/// The two vias of no net the import leaves out, and says, are counted
+/// back from its note. Pours are refilled by design: the export has none.
+#[test]
+fn minimal_clean_matches_its_odb() {
+    let dir = owner().join("minimal-clean");
+    let odb = std::fs::read_to_string(dir.join("minimal-clean.odb.txt")).unwrap();
+    let mut odb_nets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+    let mut odb_layers: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    for l in odb.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        match f.first() {
+            Some(&"net") => {
+                odb_nets.insert(f[2..].iter().map(|s| (*s).to_owned()).collect());
+            }
+            Some(&"layer") => {
+                let n = |k: &str| {
+                    let i = f.iter().position(|x| *x == k).unwrap();
+                    f[i + 1].parse::<usize>().unwrap()
+                };
+                assert_eq!(n("surfaces"), 0, "{l}");
+                odb_layers.insert(f[1].to_owned(), (n("pads"), n("tracks"), n("arcs")));
+            }
+            _ => {}
+        }
+    }
+    // The nets.
+    let (m, _) = ryueda::altium::project::read(
+        &dir.join("minimal-clean.PrjPcb"),
+        &ryu_session::job::Job::default(),
+    )
+    .unwrap();
+    assert_eq!(netlist(&m), odb_nets);
+    // The copper, through the CLI.
+    let (_tmp, root) = project();
+    let a = ryueda(
+        &root,
+        &[
+            "import",
+            "design",
+            dir.join("minimal-clean.PrjPcb").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let left_out: usize = a["result"]["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["details"]["item"] == "vias")
+        .filter_map(|n| n["details"]["count"].as_u64())
+        .sum::<u64>() as usize;
+    assert_eq!(left_out, 2, "the two vias of no net");
+    let board = a["result"]["boards"][0].as_str().unwrap();
+    let s = ryueda(
+        &root,
+        &["board", "show", board, "--pads", "--tracks", "--vias"],
+    );
+    let s = &s["result"];
+    let mut ours: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    for side in ["top", "bottom"] {
+        let layer = format!("copper.{side}");
+        let pads = s["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["layers"].as_array().unwrap().iter().any(|l| *l == *layer))
+            .count();
+        let vias = s["vias"].as_array().unwrap().len();
+        let tracks: usize = s["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["layer"] == *layer)
+            .map(|t| t["points"].as_u64().unwrap() as usize - 1)
+            .sum();
+        ours.insert(side.to_owned(), (pads + vias + left_out, tracks, 0));
+    }
+    assert_eq!(ours, odb_layers);
+}

@@ -1,7 +1,9 @@
 //! Altium Designer's libraries (design 1145, ryueda 11.C): `.SchLib`
 //! (symbols and library components), `.PcbLib` (footprints and their
 //! embedded STEP models) and `.IntLib` (both, compressed), read over
-//! `ryu-cfb` and mapped onto stage 0's library objects.
+//! `ryu-cfb` and mapped onto stage 0's library objects; and its projects
+//! (ryueda 11.D): `.PrjPcb`, `.SchDoc` and `.PcbDoc` into the import
+//! model (`project`).
 //!
 //! Written in a clean room (question 1574) from these and nothing else:
 //!
@@ -16,10 +18,19 @@
 //!
 //! No GPL or LGPL importer (KiCad's included) was read.
 
+pub mod board;
+pub mod connect;
+pub mod design;
 pub mod import;
 pub mod intlib;
+pub mod parts;
+pub mod pcb;
 pub mod pcblib;
+pub mod prjpcb;
+pub mod project;
 pub mod records;
+pub mod rules;
+pub mod sch;
 pub mod schlib;
 pub mod units;
 

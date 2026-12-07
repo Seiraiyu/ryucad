@@ -638,6 +638,16 @@ pub fn build(f: &Files) -> Result<Built> {
                     }
                     Res::Carried(c)
                 }
+                // A port on a power net: the rail is carried up through
+                // it, so the parent's net the port meets is that rail too
+                // (KiCad joins them; Altium's boards do: MiroCard's V_IN+
+                // on VSRC).
+                (_, Res::Rail(n)) => {
+                    for p in ports.get(&g).into_iter().flatten() {
+                        converted.push((file.clone(), p.clone(), format!("{RAIL}{n}")));
+                    }
+                    Res::Rail(n)
+                }
                 (_, r) => r,
             };
             res.insert(g, r);
@@ -774,17 +784,44 @@ pub fn build(f: &Files) -> Result<Built> {
             }
         }
     }
-    // Every carried name its representative: a rail's, that rail.
+    // Every carried name its representative: a rail's, that rail. A rail
+    // carried up a port to another rail is that one, everywhere (titan's
+    // regulator: its VOUT through the sheet entry on 3.3V; the board's
+    // one net), said once a pair.
+    let mut merged: BTreeSet<(String, String)> = BTreeSet::new();
     for b in blocks.values_mut() {
         for r in b.res.values_mut() {
-            if let Res::Carried(n) = r {
-                let k = canon(&same, n);
-                *r = match k.strip_prefix(RAIL) {
-                    Some(rail) => Res::Rail(rail.to_owned()),
-                    None => Res::Carried(k),
-                };
+            match r {
+                Res::Carried(n) => {
+                    let k = canon(&same, n);
+                    *r = match k.strip_prefix(RAIL) {
+                        Some(rail) => Res::Rail(rail.to_owned()),
+                        None => Res::Carried(k),
+                    };
+                }
+                Res::Rail(n) => {
+                    let k = canon(&same, &format!("{RAIL}{n}"));
+                    if let Some(rail) = k.strip_prefix(RAIL)
+                        && rail != n
+                    {
+                        merged.insert((n.clone(), rail.to_owned()));
+                        *r = Res::Rail(rail.to_owned());
+                    }
+                }
+                _ => {}
             }
         }
+    }
+    for (from, to) in merged {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                &f.root,
+                &format!("{from} + {to}"),
+                &format!("two power nets joined through a sheet's port: {to} takes {from}'s pins"),
+            )
+            .with("reason", "rails_joined"),
+        );
     }
     for v in bus_carried.values_mut() {
         *v = canon(&same, v);

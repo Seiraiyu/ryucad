@@ -6,6 +6,8 @@
 
 #[path = "support/altium_gen.rs"]
 mod altium_gen;
+#[path = "support/altium_project.rs"]
+mod altium_project;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -6421,6 +6423,40 @@ fn brief_answers_count_by_code_and_show_five() {
     assert_eq!(short["counts"], full["counts"]);
 }
 
+/// #1363: a brief write's `by_code` counts every finding its totals count,
+/// those it didn't add too (`board_unplaced` while parts wait), and a
+/// failed `board drc`'s report carries `by_code`, brief or not.
+#[test]
+fn brief_by_code_counts_what_the_totals_count() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    // R1 placed: its own board_unplaced goes, the other seven stay, and
+    // the write adds none of them.
+    let d = p.ok(&["board", "place", "main", "R1", "--at", "10,10", "--brief"])["drc"].clone();
+    let errors = d["errors"].as_u64().unwrap();
+    assert!(errors >= 7, "{d}");
+    assert_eq!(d["by_code"]["board_unplaced"], 7, "{d}");
+    let counted: u64 = d["by_code"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, errors + d["warnings"].as_u64().unwrap(), "{d}");
+    // A failed drc's report, full and brief.
+    for brief in [false, true] {
+        let mut args = vec!["board", "drc", "main"];
+        if brief {
+            args.push("--brief");
+        }
+        let r = p.fails(&args, "check_failed", 1)["details"]["report"].clone();
+        assert_eq!(r["by_code"]["board_unplaced"], 7, "{r}");
+        assert_eq!(r["by_code"], r["counts"], "{r}");
+    }
+}
+
 #[test]
 fn a_boards_drc_and_status_say_what_is_left() {
     let p = Pair::breakout();
@@ -7492,10 +7528,17 @@ fn a_route_that_shorts_two_nets_is_refused() {
     let (_, v) = p.both_in("board", &args);
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
-    let s = p.ok(&["board", "drc", id]);
+    // The stub itself is copper reaching none of ss's pads (#1388): the
+    // board's one error, and nothing the refused route wrote.
+    let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
     }
+    assert_eq!(
+        s["error"]["details"]["report"]["by_code"],
+        json!({"copper_dangling": 1}),
+        "{s}"
+    );
 }
 
 /// `keepout add --ops` refuses a key it doesn't know rather than drop it
@@ -7827,6 +7870,81 @@ fn routed_ids_are_numbered_without_gaps() {
     assert_eq!(vias, want, "{v}");
 }
 
+/// A via step onto an inner layer on a preset that makes only through
+/// vias places a through via, and the route goes on on that layer
+/// (#1264: round rp2040-2 was refused "would be blind or buried" and
+/// added each via and leg by hand).
+#[test]
+fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let pads = p.ok(&["board", "show", id, "--pads"]);
+    let centre = |pad: &str| {
+        let at = pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{id}:{pad}"))
+            .map(|x| x["at"].clone())
+            .unwrap_or_else(|| panic!("{pad}: {pads}"));
+        let mm = |v: &Value| v.as_i64().unwrap() as f64 / 1e6;
+        format!("{},{}", mm(&at[0]), mm(&at[1]))
+    };
+    let (down, up) = (centre("R8/2"), centre("R7/1"));
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "R7/1",
+        "--layer",
+        "top",
+        "--via",
+        &down,
+        "--to-layer",
+        "in2",
+        "--via",
+        &up,
+        "--to-layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rin",
+    ]);
+    let vias = v["vias"].as_array().unwrap();
+    assert_eq!(vias.len(), 2, "{v}");
+    for x in vias {
+        // A through via's file names no span.
+        assert!(x["via"].get("from").is_none(), "{v}");
+        assert!(x["via"].get("to").is_none(), "{v}");
+    }
+    let layers: Vec<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["track"]["layer"].as_str().unwrap())
+        .collect();
+    assert!(layers.contains(&"in2"), "the route goes on on in2: {v}");
+    assert!(
+        !v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_span"),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_pair_is_routed_coupled_with_its_fan_outs() {
     let p = Pair::buck_paired();
@@ -7982,6 +8100,51 @@ fn board_length_answers_routed_lengths_and_their_rules() {
         .clone();
     assert_eq!(rail["rule"]["max_nm"]["value"], 1_000_000, "{c}");
     assert!(c.get("longest_nm").is_some(), "{c}");
+}
+
+/// #1364: a pad a track passes through mid-path (the buck's vsns runs
+/// U1/5, R9/2, R8/1) is a node of its path, so the net has a length.
+#[test]
+fn a_pad_met_mid_track_counts_in_board_length() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let check = |p: &Pair| {
+        let v = p.ok(&["board", "length", id, "--net", "vsns"]);
+        let n = &v["nets"][0];
+        let len = n["length_nm"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("vsns has no length: {v}"));
+        // One track from U1/5 to R8/1: the longest path is all of it.
+        let top = n["per_layer_nm"]["top"].as_i64().unwrap();
+        assert!((len - top).abs() <= 1, "{len} against {top}: {v}");
+        let pairs = n["pairs"].as_array().unwrap();
+        assert!(pairs.iter().all(|x| x["length_nm"].is_i64()), "{v}");
+        assert!(
+            pairs
+                .iter()
+                .any(|x| x["a"].as_str().unwrap().ends_with("R9/2")
+                    || x["b"].as_str().unwrap().ends_with("R9/2")),
+            "{v}"
+        );
+    };
+    check(&p);
+    // As the merge round had it: straight through R9/2.
+    p.ok(&[
+        "board",
+        "track",
+        "edit",
+        id,
+        "oi325vewri",
+        "--path",
+        "U1/5",
+        "R9/2",
+        "R8/1",
+    ]);
+    check(&p);
 }
 
 #[test]
@@ -9184,6 +9347,64 @@ fn parts_placed_by_constraint_from_the_cli() {
     assert!(placement_of(&p, "main", "R1").get("side").is_none());
 }
 
+/// A placed part given a constraint it already meets stays where it is;
+/// one that must move says from where, in the brief answer too (#1263:
+/// round rp2040-2's R2 moved 3 mm onto a lane without a word).
+#[test]
+fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let first = p.ok(&[
+        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm",
+    ]);
+    let at = first["placed"][0]["at"].clone();
+    assert!(first["placed"][0].get("legalised").is_some(), "{first}");
+    assert!(
+        first["placed"][0].get("moved_from").is_none(),
+        "a first place moves nothing: {first}"
+    );
+    // The same constraint again, no --at: it holds where R2 is, so R2 stays.
+    let ops =
+        json!([{"ref": "R2", "constraints": [{"near": "R1/2", "within": "1mm"}]}]).to_string();
+    let again = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert!(
+        again["placed"][0].get("legalised").is_none(),
+        "a placed part whose constraint holds stays: {again}"
+    );
+    assert!(again["placed"][0].get("moved_from").is_none(), "{again}");
+    assert!(again.get("moved").is_none(), "{again}");
+    assert_eq!(again["placed"][0]["at"], at, "{again}");
+    assert_eq!(placement_of(&p, "main", "R2")["at"], at);
+    // Moved 5 mm off by hand, then asked again: it must move, and the
+    // answer, brief too, says from where.
+    let off = json!([at[0].as_i64().unwrap() + 5_000_000, at[1].clone()]);
+    let hand = json!([{"ref": "R2", "at": off.clone()}]).to_string();
+    p.ok(&["board", "place", "main", "--ops", &hand]);
+    let m = p.ok(&["board", "place", "main", "--ops", &ops, "--brief"]);
+    assert!(m["drc"]["by_code"].is_object(), "a brief answer: {m}");
+    let e = &m["placed"][0];
+    assert!(e.get("legalised").is_some(), "{m}");
+    assert_eq!(e["moved_from"], off, "{m}");
+    assert_eq!(e["at"], at, "back where the legaliser puts it: {m}");
+    let mv = &m["moved"][0];
+    assert_eq!(mv["refdes"], "R2", "{m}");
+    assert_eq!(mv["from"], off, "{m}");
+    assert_eq!(mv["to"], at, "{m}");
+    let msg = mv["message"].as_str().unwrap();
+    assert!(msg.starts_with("moved R2 from ("), "{msg}");
+    assert!(msg.ends_with("to meet near R1/2"), "{msg}");
+}
+
+/// `board place --help` says a part a constraint moves says so (#1263).
+#[test]
+fn board_place_help_says_a_moved_part_says_so() {
+    let place = board_help(&["place"]);
+    assert!(place.contains("moved_from"), "{place}");
+}
+
 /// #1095: two parts' designators on one another are a warning naming both,
 /// with `--ref-at` as its fix; moving one clears it.
 #[test]
@@ -10177,6 +10398,193 @@ fn with_kicad_demo() -> Pair {
         }
     }
     p
+}
+
+/// A pair of projects at `board`, the Altium fixture project copied into
+/// each's `src/` (ryueda 11.D).
+fn with_altium_fixture() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        for e in fs::read_dir(&src).unwrap() {
+            let e = e.unwrap();
+            fs::copy(e.path(), top.join("src").join(e.file_name())).unwrap();
+        }
+    }
+    p
+}
+
+#[test]
+fn importing_an_altium_project_from_the_cli() {
+    let p = with_altium_fixture();
+    let dry = p.ok(&["import", "design", "../src/gen.PrjPcb", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["source"], "altium");
+    assert!(!p.direct.join("board/imports").exists());
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    assert_eq!(a["written"], dry["written"]);
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    assert!(
+        a["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["severity"] != "error"),
+        "{a}"
+    );
+    // The project's own netlist: the chain's six resistors, channel
+    // designators.
+    let design = a["design"].as_str().unwrap().to_owned();
+    let n = p.ok(&["netlist", &design]);
+    let text = n.to_string();
+    for d in ["R1_S1", "R3_S1", "R1_S2", "R3_S2"] {
+        assert!(text.contains(d), "{d}: {n}");
+    }
+    // Undo takes it all back; a second import of the name is refused.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/gen.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["import", "design", "../src/gen.PrjPcb"],
+        "import_exists",
+        1,
+    );
+    // A wrong --format is refused.
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/gen.PrjPcb",
+            "--name",
+            "x",
+            "--format",
+            "kicad",
+        ],
+        "import_unsupported",
+        1,
+    );
+}
+
+#[test]
+fn an_altium_schdoc_alone_and_a_pcbdoc_alone_import() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/top.SchDoc", "--name", "sheet"]);
+    assert_eq!(a["boards"], json!([]), "{a}");
+    assert!(a["design"].is_string(), "{a}");
+    let p = with_altium_fixture();
+    let b = p.ok(&["import", "design", "../src/gen.PcbDoc", "--name", "pcb"]);
+    assert_eq!(b["boards"].as_array().unwrap().len(), 1, "{b}");
+    assert!(
+        b["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["details"]["reason"] == "generated_symbol"),
+        "{b}"
+    );
+}
+
+/// The Altium fixture's source written again with `value` and the
+/// board's tracks `track_mil` wide, both ways.
+fn altium_src_again(p: &Pair, value: &'static str, track_mil: i64) {
+    for top in [&p.direct, &p.daemon] {
+        altium_project::write(
+            &top.join("src"),
+            &altium_project::Spec {
+                channels: 2,
+                parts: 3,
+                scope: 2,
+                board: true,
+                value,
+                track_mil,
+            },
+        );
+    }
+}
+
+#[test]
+fn an_altium_import_updates_keeping_our_edits() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let u = p.ok(&["import", "update", "gen"]);
+    assert_eq!(
+        u["revision"], a["revision"],
+        "nothing moved: nothing written"
+    );
+    for k in ["added", "changed", "deleted", "kept", "conflicts"] {
+        assert_eq!(u[k], json!([]), "{k}: {u}");
+    }
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let ids: Vec<String> = tracks["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 4, "{tracks}");
+    let ours = ids[0].clone();
+    // We widen a track; the source changes every resistor's value.
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    altium_src_again(&p, "2k2", 10);
+    let u = p.ok(&["import", "update", "gen"]);
+    assert!(
+        !listed(&u["changed"]).is_empty() || !listed(&u["added"]).is_empty(),
+        "{u}"
+    );
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // The source widens every track: their keys are their contents, so
+    // the untouched ones are deleted and added anew; ours, edited, stays.
+    altium_src_again(&p, "2k2", 12);
+    let u = p.ok(&["import", "update", "gen"]);
+    let deleted = listed(&u["deleted"]);
+    assert_eq!(
+        deleted.iter().filter(|x| x.contains("/tracks/")).count(),
+        3,
+        "{u}"
+    );
+    assert!(!deleted.iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(
+        listed(&u["added"])
+            .iter()
+            .filter(|x| x.contains("/tracks/"))
+            .count(),
+        4,
+        "{u}"
+    );
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // Nothing new: nothing written.
+    let again = p.ok(&["import", "update", "gen"]);
+    assert_eq!(again["added"], json!([]), "{again}");
+}
+
+#[test]
+fn import_check_compares_an_altium_import_with_its_source() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let c = p.ok(&["import", "check", "gen"]);
+    assert_eq!(c["ok"], true, "{c}");
+    // A track deleted: its net opens.
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let t = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "delete", &board, &t]);
+    let e = p.fails(&["import", "check", "gen"], "check_failed", 1);
+    let opens = e["details"]["report"]["copper"]["opens"]
+        .as_array()
+        .unwrap();
+    assert_eq!(opens.len(), 1, "{e}");
+    assert_eq!(e["details"]["report"]["netlist"]["differs"], json!([]));
 }
 
 /// Replaces `from` with `to` once in the copied source file `rel` (under

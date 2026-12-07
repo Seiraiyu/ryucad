@@ -148,6 +148,12 @@ pub enum Code {
     /// A join, cut or intersect that changes nothing of its target: the
     /// tool misses it, or a join lies inside it.
     OperationNoEffect,
+    /// A warning (ryucad 36, #816): a join's, cut's, intersect's, hole's
+    /// or pattern's tool that changed nothing of its target, skipped. The
+    /// feature builds without it, and a target no tool changed passes
+    /// through unchanged. `feature`, `target`, `operation`, `tool`, and
+    /// `point`, `seed` or `instance` for one of several tools.
+    FeatureNoEffect,
     /// A cut or intersect that leaves nothing of its target.
     BodyEmptied,
     /// The kernel refused to join, cut or intersect: faces it can't
@@ -519,6 +525,13 @@ pub enum Code {
     /// Import: text outside ASCII read as Windows-1252, the file saying no
     /// code page (a warning).
     ImportCodepageAssumed,
+    /// Import: connectivity the source's own rules don't decide: a
+    /// connection point exactly between two grid places, or a placement
+    /// the source joins twice (details `source`, `item`, `reason`).
+    ImportConnectionAmbiguous,
+    /// Import: a copper shape taken as a pour of its net (a note; details
+    /// `source`, `item`, `net`, `layer`).
+    ImportShapeAsPour,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1582,6 +1595,10 @@ pub enum Code {
     /// `ryuplm request template --write` found a different file at
     /// `.github/ISSUE_TEMPLATE/change-request.yml`; `--force` replaces it.
     RequestTemplateDiffers,
+    /// ryueda DRC finding (an error, #1388): tracks and vias of a net on an
+    /// island holding none of its pads, while the net's pads lie elsewhere
+    /// (`details.net`, `details.at`, `details.layers`, `details.connections`).
+    CopperDangling,
 }
 
 impl Code {
@@ -1648,6 +1665,7 @@ impl Code {
         Code::PartIdRetired,
         Code::RevisionSchemeLocked,
         Code::OperationNoEffect,
+        Code::FeatureNoEffect,
         Code::BodyEmptied,
         Code::BooleanFailed,
         Code::BodyConsumed,
@@ -1776,6 +1794,8 @@ impl Code {
         Code::ImportNetlistDiffers,
         Code::ImportUnreadable,
         Code::ImportCodepageAssumed,
+        Code::ImportConnectionAmbiguous,
+        Code::ImportShapeAsPour,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -2115,6 +2135,7 @@ impl Code {
         Code::ReviewSelfNotAllowed,
         Code::UndoReleased,
         Code::RequestTemplateDiffers,
+        Code::CopperDangling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2325,6 +2346,15 @@ mod tests {
     fn request_codes() {
         let c = Code::RequestTemplateDiffers;
         assert_eq!(json!(c), json!("request_template_differs"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn copper_dangling_code() {
+        let c = Code::CopperDangling;
+        assert_eq!(json!(c), json!("copper_dangling"));
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");
@@ -2720,6 +2750,31 @@ mod tests {
     }
 
     #[test]
+    fn feature_no_effect_is_a_declared_warning_code() {
+        // ryucad 36 (#816): a tool that changed nothing is a warning of
+        // its own; `operation_no_effect` stays the error it was.
+        assert_eq!(json!(Code::FeatureNoEffect), json!("feature_no_effect"));
+        assert_eq!(Code::FeatureNoEffect.exit_code(), 1);
+        let keys: Vec<&str> = Code::FeatureNoEffect
+            .keys()
+            .expect("declared")
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in [
+            "feature",
+            "target",
+            "operation",
+            "tool",
+            "point",
+            "seed",
+            "instance",
+        ] {
+            assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
     fn reference_codes() {
         for (c, name) in [
             (Code::ReferenceSplit, "reference_split"),
@@ -3096,6 +3151,11 @@ mod tests {
             (Code::ImportNetlistDiffers, "import_netlist_differs"),
             (Code::ImportUnreadable, "import_unreadable"),
             (Code::ImportCodepageAssumed, "import_codepage_assumed"),
+            (
+                Code::ImportConnectionAmbiguous,
+                "import_connection_ambiguous",
+            ),
+            (Code::ImportShapeAsPour, "import_shape_as_pour"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

@@ -356,12 +356,16 @@ pub fn drc_of(
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();
     let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    // #1363: `by_code` in every report, brief or not, failed or not; the
+    // same counts as `counts`.
+    let by_code = counts(&owned);
     let mut v = json!({
         "board": format!("board/{id}"),
         "revision": b.revision,
         "rules": c.preset.rules_json(),
         "findings": owned,
-        "counts": counts(&owned),
+        "counts": by_code.clone(),
+        "by_code": by_code,
         "errors": errors,
         "warnings": owned
             .iter()
@@ -662,6 +666,25 @@ fn field_of(v: &Value, unit: Unit) -> Result<FieldPlace> {
     })
 }
 
+/// What a constraint asks, for a message: `near U3/56`, `the left edge`.
+fn constraint_text(c: &Constraint) -> String {
+    match c {
+        Constraint::Near { near, .. } => format!("near {near}"),
+        Constraint::Edge {
+            edge: EdgeSide::Any,
+            ..
+        } => "an edge".to_owned(),
+        Constraint::Edge { edge, .. } => format!("the {} edge", edge.name()),
+        Constraint::Side { side } => format!("the {}", side.name()),
+    }
+}
+
+/// A point in millimetres for a message: `(20, 5.6) mm`.
+fn mm_point(p: [i64; 2]) -> String {
+    let mm = |nm: i64| crate::textconv::mm(nm).trim_end_matches(" mm").to_owned();
+    format!("({}, {}) mm", mm(p[0]), mm(p[1]))
+}
+
 /// A placement as answers print it: what stage 5 printed, and the side,
 /// constraints, group and field places only when set.
 pub fn placement_json(pl: &Placement) -> Value {
@@ -684,8 +707,11 @@ pub fn placement_json(pl: &Placement) -> Value {
 /// `board place`: one part, or several all or nothing. A placed part
 /// keeps its constraints, group and field places unless the ask changes
 /// them, and its side unless the ask moves it (`at`: top unless `side`
-/// says bottom); without `at` it is placed by the legaliser when the ask gives a
-/// near or edge constraint, else it stays where it is. Parts placed by
+/// says bottom); without `at` it stays where it is when every constraint
+/// asked holds there (and the ask neither turns nor flips it), else the
+/// legaliser places it (`legalised`; a placed part that moves says
+/// `moved_from`, and the answer lists it in `moved`, #1263); with no near
+/// or edge constraint it stays where it is. Parts placed by
 /// one request don't see each other's new places: place such parts in
 /// turn.
 pub fn place(
@@ -714,6 +740,7 @@ pub fn place(
     let (_, occs) = occ::occurrences(p, &design)?;
     let mut w = Writes::default();
     let mut placed = Vec::new();
+    let mut moved = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let r_text = a.get("ref").and_then(Value::as_str).ok_or_else(|| {
@@ -820,8 +847,10 @@ pub fn place(
                 pl.fields.reference = None;
             }
         }
-        // Where: asked, else found, else kept.
+        // Where: asked; else kept where every constraint holds (#1263);
+        // else found by the legaliser; else kept.
         let mut legalised = None;
+        let mut moved_from = None;
         if let Some(at) = given(a, "at") {
             pl.at = coord::point(at, unit)?;
         } else if constrained
@@ -836,16 +865,38 @@ pub fn place(
                     format!("board {id} doesn't check, so the legaliser can't run; give --at"),
                 )
             })?;
-            let ask = super::place::Ask {
-                occ: o,
-                rotation_mdeg: pl.rotation_mdeg,
-                side: pl.side,
-                constraints: &pl.constraints,
-                now: had.as_ref().map(|h| h.at),
-            };
-            let found = super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
-            pl.at = coord::point(&found["at"], unit)?;
-            legalised = Some(json!({"searched_nm": found["searched_nm"], "tried": found["tried"]}));
+            // A placed part the ask neither turns nor flips keeps its place
+            // when every constraint holds there, judged as DRC judges it.
+            let holds = had.as_ref().is_some_and(|h| {
+                h.side == pl.side
+                    && h.rotation_mdeg == pl.rotation_mdeg
+                    && pl.constraints.iter().all(|k| {
+                        super::place::judge_one(
+                            id.as_str(),
+                            o.label(),
+                            &o.reference,
+                            &c.shapes,
+                            &pl,
+                            k,
+                        )
+                        .is_none()
+                    })
+            });
+            if !holds {
+                let ask = super::place::Ask {
+                    occ: o,
+                    rotation_mdeg: pl.rotation_mdeg,
+                    side: pl.side,
+                    constraints: &pl.constraints,
+                    now: had.as_ref().map(|h| h.at),
+                };
+                let found =
+                    super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
+                pl.at = coord::point(&found["at"], unit)?;
+                legalised =
+                    Some(json!({"searched_nm": found["searched_nm"], "tried": found["tried"]}));
+                moved_from = had.as_ref().map(|h| h.at).filter(|from| *from != pl.at);
+            }
         } else if had.is_none() {
             return Err(Error::new(
                 Code::InvalidParam,
@@ -863,6 +914,28 @@ pub fn place(
         if let Some(l) = legalised {
             entry["legalised"] = l;
         }
+        if let Some(from) = moved_from {
+            entry["moved_from"] = json!(from);
+            let meets: Vec<String> = pl
+                .constraints
+                .iter()
+                .filter(|c| !matches!(c, Constraint::Side { .. }))
+                .map(constraint_text)
+                .collect();
+            moved.push(json!({
+                "occurrence": o.reference,
+                "refdes": o.refdes,
+                "from": from,
+                "to": pl.at,
+                "message": format!(
+                    "moved {} from {} to {} to meet {}",
+                    o.label(),
+                    mm_point(from),
+                    mm_point(pl.at),
+                    meets.join(" and ")
+                ),
+            }));
+        }
         placed.push(entry);
     }
     // The legaliser's check is let go before the write: the board's kept
@@ -872,6 +945,9 @@ pub fn place(
     commit(session, &format!("board {id} place"), w)?;
     let b = &session.project().boards[&id];
     let mut v = json!({"board": format!("board/{id}"), "revision": b.revision, "placed": placed});
+    if !moved.is_empty() {
+        v["moved"] = json!(moved);
+    }
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
 }
@@ -1145,6 +1221,25 @@ pub struct RenderAsk<'a> {
     pub marks: Marks,
     /// The working board marked against this Git revision (plan 14.B).
     pub compare: Option<&'a str>,
+    /// `--frame`: the union of the board's default windows at the other
+    /// revisions named (ryupdm 9.A); the view is its union with the
+    /// drawn board's.
+    pub frame: Option<ryu_board::geom::Rect>,
+}
+
+/// `board render --frame`'s window (ryupdm 9.A): the union of board
+/// `id`'s default windows in `projects`. A project that hasn't the
+/// board, or where it doesn't build, adds nothing: the picture of that
+/// revision says why itself.
+pub fn frame_window(projects: &[&Project], id: &crate::id::Id) -> Option<ryu_board::geom::Rect> {
+    projects
+        .iter()
+        .filter_map(|p| {
+            let b = p.boards.get(id)?;
+            super::shapes::build(p, b).ok()
+        })
+        .map(|s| super::render::default_window(&s))
+        .reduce(|a, b| a.union(b))
 }
 
 /// `board render`: the board's shapes (kept by the session) drawn.
@@ -1236,6 +1331,17 @@ pub fn render_of(
                 ryu_board::geom::Point::new(v[2], v[3]),
             ))
         }
+    };
+    let window = match (window, ask.frame) {
+        (Some(_), Some(_)) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "--frame fits the board at several revisions and --window names the view itself: ask one or the other",
+            )
+            .with("param", "frame"));
+        }
+        (None, Some(f)) => Some(f.union(super::render::default_window(shapes))),
+        (w, None) => w,
     };
     let (lines, points) = match check {
         Some(c) if marks.ratsnest || marks.findings => {

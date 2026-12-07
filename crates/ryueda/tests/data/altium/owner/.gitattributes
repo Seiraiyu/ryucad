@@ -1,0 +1,5 @@
+# Altium writes these files, CRLF and all: keep every byte as written.
+* binary
+.gitattributes text diff merge eol=lf
+README.md text diff merge eol=lf
+mkstep.py text diff merge eol=lf

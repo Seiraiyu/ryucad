@@ -14,13 +14,8 @@ use std::path::{Path, PathBuf};
 
 /// ryueda's formats when the project names none (design 1035): a board
 /// takes `fab` and `render`, a design `bom`, `assembly` and `schematic`.
-pub const DEFAULT: [Format; 5] = [
-    Format::Bom,
-    Format::Render,
-    Format::Fab,
-    Format::Assembly,
-    Format::Schematic,
-];
+/// ryupdm's, so the hosted service reads the same list.
+pub const DEFAULT: [Format; 5] = Format::DEFAULT_EDA;
 
 /// The formats `ryupdm.json` in `files` names, else ryueda's.
 pub fn formats(files: &dyn ryu_doc::source::Source) -> Result<Vec<Format>> {
@@ -111,7 +106,8 @@ pub struct At {
 }
 
 impl At {
-    /// The files of `commit` in the repository of the project at `root`.
+    /// The files of `commit` in the repository of the project at `root`,
+    /// its pins resolved there.
     pub fn open(root: &Path, commit: &str) -> Result<At> {
         let r = crate::git::revision(root, commit)?;
         let depth = r
@@ -133,7 +129,10 @@ impl At {
             }
             std::fs::write(&at, bytes).map_err(|e| Error::io(&at, &e))?;
         }
-        let session = Session::open(&folder)?;
+        // Its pins resolve in the project's own repository, at `root`: the
+        // folder written here is in none, and a label resolves only in one
+        // (#1413).
+        let session = Session::open_with_pins(&folder, Box::new(crate::pin::Rooted::new(root)))?;
         Ok(At {
             folder,
             session,
@@ -525,6 +524,7 @@ fn board_files(
                     findings: false,
                 },
                 compare: None,
+                frame: None,
             };
             let file = format!("render/{side}.png");
             match crate::board::cmd::render(s, part.as_str(), &ask) {

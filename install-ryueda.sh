@@ -12,7 +12,8 @@
 #                           ryueda-v0.1.0 (default: the newest release)
 #   RYUEDA_HOME             install root (default: ~/.ryueda); the binary goes in bin/
 #   RYUEDA_NO_MODIFY_PATH   set to 1 to leave shell profiles alone, and Git's
-#                           global config with them
+#                           global config and the desktop's registration of
+#                           the app with them (#1332)
 #   RYUEDA_NO_GIT_CONFIG    set to 1 to leave Git's global config alone (no
 #                           `ryueda git install --global`: try-outs, CI caches)
 #   RYUEDA_NO_APP           set to 1 to install the ryueda command only, not
@@ -259,7 +260,13 @@ main() {
         cp "$staged/ryueda-app" "$bin/.ryueda-app.new"
         chmod 755 "$bin/.ryueda-app.new"
         mv -f "$bin/.ryueda-app.new" "$bin/ryueda-app"
-        register "$bin" "$staged/share"
+        # #1332 (as ryuplm's #1326): the desktop has one registration, the
+        # user's; an install told to leave the environment alone leaves it too.
+        if [ "${RYUEDA_NO_MODIFY_PATH:-0}" = 1 ]; then
+            say "RYUEDA_NO_MODIFY_PATH=1: the desktop registration is left as it was; run $bin/ryueda-app directly"
+        else
+            register "$bin" "$staged/share"
+        fi
         "$bin/ryueda-app" --version >/dev/null 2>&1 ||
             say "warning: ryueda-app doesn't run on this machine (on Linux it needs glibc 2.35 or newer); the ryueda command works without it"
     fi

@@ -176,10 +176,17 @@ fn each_seeded_layer_fault_gives_its_finding() {
             let opens: Vec<&drc::Finding> =
                 moved.iter().filter(|f| f.code == Code::NetOpen).collect();
             assert_eq!(opens.len(), 1, "seed {seed}: {moved:?}");
+            // The in2 leg meets neither blind via: copper reaching none of
+            // its net's pads (#1388).
+            let stranded = moved
+                .iter()
+                .filter(|f| f.code == Code::CopperDangling)
+                .count();
+            assert_eq!(stranded, 1, "seed {seed}: {moved:?}");
             assert_eq!(
                 moved.len(),
-                3,
-                "seed {seed}: the two spans and the open: {moved:?}"
+                4,
+                "seed {seed}: the two spans, the open and the stranded leg: {moved:?}"
             );
             inner_moves += 1;
         }
@@ -205,12 +212,18 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 fault: Some(Fault::HoleGap(v)),
                 ..spec.clone()
             });
+            // The stub is another net's track on its own, so it is also
+            // copper reaching none of its net's pads (#1388).
             assert_eq!(
                 codes(&gap),
-                [Code::DrcHoleClearance],
+                [Code::CopperDangling, Code::DrcHoleClearance],
                 "seed {seed}: {gap:?}"
             );
-            assert_eq!(gap[0].details["rule_nm"], 200_000, "seed {seed}");
+            let hole = gap
+                .iter()
+                .find(|f| f.code == Code::DrcHoleClearance)
+                .unwrap();
+            assert_eq!(hole.details["rule_nm"], 200_000, "seed {seed}");
         }
         // A top part within a row turned over where it is: its nets open,
         // no courtyard overlap.
@@ -1207,7 +1220,7 @@ fn routes_add_no_drc_error() {
                         .findings
                         .iter()
                         .filter(|f| f.is_error() && !before.contains(&f.id))
-                        .filter(|f| f.code != Code::NetOpen)
+                        .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
                         .collect();
                     assert!(added.is_empty(), "seed {seed} net {net}: {added:?}");
                     // The certificate's checked state, kept as the write's
@@ -1358,7 +1371,7 @@ fn shoves_drags_and_via_moves_add_no_drc_error() {
                         .findings
                         .iter()
                         .filter(|f| f.is_error() && !before.contains(&f.id))
-                        .filter(|f| f.code != Code::NetOpen)
+                        .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
                         .collect();
                     assert!(added.is_empty(), "seed {seed} {kind} {ask}: {added:?}");
                     let disk = ryueda::project::Project::load(d.path()).unwrap();
@@ -1596,6 +1609,7 @@ fn pairs_and_tunes_add_no_drc_error() {
     let id = ryueda::id::Id::parse(bid, "board").unwrap();
     let legality = [
         Code::NetOpen,
+        Code::CopperDangling,
         Code::DrcLength,
         Code::DrcPairSkew,
         Code::DrcPairUncoupled,

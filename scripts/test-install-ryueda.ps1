@@ -176,6 +176,11 @@ try {
     Test-Case 'RYUEDA_HOME is honoured' (Test-Path (Join-Path $elsewhere 'bin\ryueda.exe')) $r
     Test-Case 'RYUEDA_NO_MODIFY_PATH leaves the user PATH alone' ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $before) $r
     Test-Case 'RYUEDA_NO_MODIFY_PATH leaves Git''s global config alone' ((-not (Test-Path (Join-Path $r.Home '.gitconfig'))) -and $r.Out -match 'Git''s global config left alone') $r
+    # #1332 (as ryuplm's #1326): nor Explorer's "Open in ryueda", which would
+    # point at this home (the noapp case above removed the keys).
+    Test-Case 'RYUEDA_NO_MODIFY_PATH leaves "Open in ryueda" alone' (-not (Test-Path $menuKeys[0])) $r
+    Test-Case 'RYUEDA_NO_MODIFY_PATH says the registration was left' ($r.Out -match 'the desktop registration is left as it was') $r
+    Test-Case 'RYUEDA_NO_MODIFY_PATH still installs the app' (Test-Path (Join-Path $elsewhere 'bin\ryueda-app.exe')) $r
 
     $r = Invoke-Installer 'arm' $good @{ PROCESSOR_ARCHITECTURE = 'ARM64' }
     Test-Case 'unsupported platform fails' ((-not $r.Ok) -and $r.Out -match 'no ryueda build for Windows ARM64') $r

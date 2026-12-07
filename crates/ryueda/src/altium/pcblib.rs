@@ -41,6 +41,9 @@ pub enum Prim {
         c: [i32; 2],
         diameter: i32,
         hole: i32,
+        /// The first and last copper layers it joins (bytes 29, 30; top
+        /// and bottom when the block is too short to say).
+        span: [u8; 2],
     },
     Track {
         layer: u8,
@@ -56,6 +59,10 @@ pub enum Prim {
         stroke: i32,
         wide: i32,
         text: String,
+        /// Mirrored, a comment, a designator (bytes 35, 40, 41).
+        mirrored: bool,
+        comment: bool,
+        designator: bool,
     },
     Fill {
         layer: u8,
@@ -190,6 +197,128 @@ fn vertices(c: &mut Cursor<'_>) -> Result<Vec<[f64; 2]>, Bad> {
     (0..n).map(|_| Ok([c.f64()?, c.f64()?])).collect()
 }
 
+/// A primitive's common prefix, the first 13 bytes of its main block
+/// (AltiumSharp `PcbLibReader.cs` 1021–1033): its layer, flags, and its
+/// net, polygon and component by index (`0xFFFF` none; in a library
+/// always none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Prefix {
+    pub layer: u8,
+    pub flags: u16,
+    pub net: Option<u16>,
+    pub polygon: Option<u16>,
+    pub component: Option<u16>,
+}
+
+fn u16_at(b: &[u8], off: usize) -> Option<u16> {
+    b.get(off..off + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+/// A block's prefix.
+pub fn prefix_of(b: &[u8]) -> Prefix {
+    let idx = |off| u16_at(b, off).filter(|v| *v != 0xFFFF);
+    Prefix {
+        layer: b.first().copied().unwrap_or(0),
+        flags: u16_at(b, 1).unwrap_or(0),
+        net: idx(3),
+        polygon: idx(5),
+        component: idx(7),
+    }
+}
+
+/// The primitive whose object id `id` was just read from `c`.
+pub fn prim(
+    id: u8,
+    id_at: usize,
+    c: &mut Cursor<'_>,
+    text: &mut Text,
+) -> Result<(Prefix, Prim), Bad> {
+    let stream = c.stream;
+    if id == 2 {
+        let (pad, prefix) = pad6(c)?;
+        return Ok((prefix, Prim::Pad(Box::new(pad))));
+    }
+    let (b, at) = c.block()?;
+    let blk = Block { stream, b, at };
+    let prefix = prefix_of(b);
+    let p = match id {
+        1 => Prim::Arc {
+            layer: blk.layer()?,
+            c: blk.pt(13, "centre")?,
+            radius: blk.i32(21, "radius")?,
+            start: blk.f64(25, "start angle")?,
+            end: blk.f64(33, "end angle")?,
+            width: blk.i32(41, "width")?,
+        },
+        3 => Prim::Via {
+            c: blk.pt(13, "place")?,
+            diameter: blk.i32(21, "diameter")?,
+            hole: blk.i32(25, "hole")?,
+            span: [
+                b.get(29).copied().unwrap_or(1),
+                b.get(30).copied().unwrap_or(32),
+            ],
+        },
+        4 => Prim::Track {
+            layer: blk.layer()?,
+            a: blk.pt(13, "start")?,
+            b: blk.pt(21, "end")?,
+            width: blk.i32(29, "width")?,
+        },
+        5 => {
+            let s = c.string_block()?;
+            Prim::Text {
+                layer: blk.layer()?,
+                at: blk.pt(13, "place")?,
+                height: blk.i32(21, "height")?,
+                rotation: blk.f64(27, "rotation")?,
+                stroke: blk.i32(36, "stroke width")?,
+                wide: i32_at(b, 115).unwrap_or(-1),
+                text: s,
+                mirrored: b.get(35).is_some_and(|v| *v != 0),
+                comment: b.get(40).is_some_and(|v| *v != 0),
+                designator: b.get(41).is_some_and(|v| *v != 0),
+            }
+        }
+        6 => Prim::Fill {
+            layer: blk.layer()?,
+            a: blk.pt(13, "corner")?,
+            b: blk.pt(21, "corner")?,
+            rotation: blk.f64(29, "rotation")?,
+        },
+        11 | 12 => {
+            let holes = u16::from_le_bytes([blk.u8(14, "holes")?, blk.u8(15, "holes")?]);
+            let mut inner = Cursor::new(stream, b, at);
+            inner.at = 18;
+            let params = inner.params(text)?;
+            let outline = vertices(&mut inner)?;
+            if id == 11 {
+                Prim::Region {
+                    layer: blk.layer()?,
+                    params,
+                    outline,
+                    holes: usize::from(holes),
+                }
+            } else {
+                Prim::Body {
+                    layer: blk.layer()?,
+                    params,
+                }
+            }
+        }
+        other => {
+            return Err(Bad::new(
+                stream,
+                id_at,
+                "record",
+                format!("object {other} isn't a library primitive"),
+            ));
+        }
+    };
+    Ok((prefix, p))
+}
+
 /// A footprint's `Data`: its name, then its primitives.
 pub fn prims(stream: &str, data: &[u8], text: &mut Text) -> Result<(String, Vec<Prim>), Bad> {
     let mut c = Cursor::new(stream, data, 0);
@@ -198,82 +327,13 @@ pub fn prims(stream: &str, data: &[u8], text: &mut Text) -> Result<(String, Vec<
     while !c.done() {
         let id_at = c.at;
         let id = c.u8()?;
-        let (b, at) = if id == 2 { (&[][..], 0) } else { c.block()? };
-        let blk = Block { stream, b, at };
-        out.push(match id {
-            1 => Prim::Arc {
-                layer: blk.layer()?,
-                c: blk.pt(13, "centre")?,
-                radius: blk.i32(21, "radius")?,
-                start: blk.f64(25, "start angle")?,
-                end: blk.f64(33, "end angle")?,
-                width: blk.i32(41, "width")?,
-            },
-            2 => Prim::Pad(Box::new(pad6(&mut c)?)),
-            3 => Prim::Via {
-                c: blk.pt(13, "place")?,
-                diameter: blk.i32(21, "diameter")?,
-                hole: blk.i32(25, "hole")?,
-            },
-            4 => Prim::Track {
-                layer: blk.layer()?,
-                a: blk.pt(13, "start")?,
-                b: blk.pt(21, "end")?,
-                width: blk.i32(29, "width")?,
-            },
-            5 => {
-                let s = c.string_block()?;
-                Prim::Text {
-                    layer: blk.layer()?,
-                    at: blk.pt(13, "place")?,
-                    height: blk.i32(21, "height")?,
-                    rotation: blk.f64(27, "rotation")?,
-                    stroke: blk.i32(36, "stroke width")?,
-                    wide: i32_at(b, 115).unwrap_or(-1),
-                    text: s,
-                }
-            }
-            6 => Prim::Fill {
-                layer: blk.layer()?,
-                a: blk.pt(13, "corner")?,
-                b: blk.pt(21, "corner")?,
-                rotation: blk.f64(29, "rotation")?,
-            },
-            11 | 12 => {
-                let holes = u16::from_le_bytes([blk.u8(14, "holes")?, blk.u8(15, "holes")?]);
-                let mut inner = Cursor::new(stream, b, at);
-                inner.at = 18;
-                let params = inner.params(text)?;
-                let outline = vertices(&mut inner)?;
-                if id == 11 {
-                    Prim::Region {
-                        layer: blk.layer()?,
-                        params,
-                        outline,
-                        holes: usize::from(holes),
-                    }
-                } else {
-                    Prim::Body {
-                        layer: blk.layer()?,
-                        params,
-                    }
-                }
-            }
-            other => {
-                return Err(Bad::new(
-                    stream,
-                    id_at,
-                    "record",
-                    format!("object {other} isn't a library primitive"),
-                ));
-            }
-        });
+        out.push(prim(id, id_at, &mut c, text)?.1);
     }
     Ok((name, out))
 }
 
-/// A pad's six blocks from `c`.
-fn pad6(c: &mut Cursor<'_>) -> Result<Pad6, Bad> {
+/// A pad's six blocks from `c`, and its main block's prefix.
+fn pad6(c: &mut Cursor<'_>) -> Result<(Pad6, Prefix), Bad> {
     let name = c.string_block()?;
     c.string_block()?;
     c.string_block()?;
@@ -303,28 +363,32 @@ fn pad6(c: &mut Cursor<'_>) -> Result<Pad6, Bad> {
     } else {
         None
     };
-    Ok(Pad6 {
-        name,
-        layer: blk.layer()?,
-        at: blk.pt(13, "place")?,
-        top: blk.pt(21, "top size")?,
-        mid: blk.pt(29, "mid size")?,
-        bottom: blk.pt(37, "bottom size")?,
-        hole: blk.i32(45, "hole")?,
-        shapes: [
-            blk.u8(49, "shape")?,
-            blk.u8(50, "shape")?,
-            blk.u8(51, "shape")?,
-        ],
-        rotation: blk.f64(52, "rotation")?,
-        plated: blk.u8(60, "plated")? != 0,
-        stack: blk.u8(62, "stack mode")?,
-        paste: i32_at(b, 86).unwrap_or(0),
-        mask: i32_at(b, 90).unwrap_or(0),
-        paste_mode: b.get(101).copied().unwrap_or(0),
-        mask_mode: b.get(102).copied().unwrap_or(0),
-        sr6,
-    })
+    let prefix = prefix_of(b);
+    Ok((
+        Pad6 {
+            name,
+            layer: blk.layer()?,
+            at: blk.pt(13, "place")?,
+            top: blk.pt(21, "top size")?,
+            mid: blk.pt(29, "mid size")?,
+            bottom: blk.pt(37, "bottom size")?,
+            hole: blk.i32(45, "hole")?,
+            shapes: [
+                blk.u8(49, "shape")?,
+                blk.u8(50, "shape")?,
+                blk.u8(51, "shape")?,
+            ],
+            rotation: blk.f64(52, "rotation")?,
+            plated: blk.u8(60, "plated")? != 0,
+            stack: blk.u8(62, "stack mode")?,
+            paste: i32_at(b, 86).unwrap_or(0),
+            mask: i32_at(b, 90).unwrap_or(0),
+            paste_mode: b.get(101).copied().unwrap_or(0),
+            mask_mode: b.get(102).copied().unwrap_or(0),
+            sr6,
+        },
+        prefix,
+    ))
 }
 
 /// A footprint's storage when `SectionKeys` doesn't name it.
@@ -471,7 +535,7 @@ pub type Mechanical = BTreeMap<u8, String>;
 
 /// Where a primitive on Altium layer `n` goes: a ryueda layer, the
 /// keep-out (`None` with `true`), or nowhere (`None`).
-fn layer_of(n: u8, top: bool, mech: &Mechanical) -> (Option<String>, bool) {
+pub(crate) fn layer_of(n: u8, top: bool, mech: &Mechanical) -> (Option<String>, bool) {
     let side = |t: &str, b: &str| Some(if top { t } else { b }.to_owned());
     let l = match n {
         1 => Some("copper.top".to_owned()),
@@ -539,6 +603,56 @@ pub struct Noted {
     pub unmapped: BTreeMap<u8, usize>,
     /// Regions' holes left out.
     pub holes: usize,
+}
+
+impl Noted {
+    /// What the mapping of `source`'s footprints noted, as warnings.
+    pub fn faults(&self, source: &str) -> Vec<crate::fault::Fault> {
+        use crate::fault::Fault;
+        let mut out = Vec::new();
+        if self.holes > 0 {
+            out.push(
+                Fault::warning(
+                    Code::ImportDropped,
+                    format!(
+                        "{source}: {} holes in footprint regions left out",
+                        self.holes
+                    ),
+                )
+                .with("source", source)
+                .with("item", "footprints")
+                .with("reason", "region_hole"),
+            );
+        }
+        if !self.ignored.is_empty() {
+            let list: Vec<&str> = self.ignored.iter().map(String::as_str).collect();
+            out.push(
+                Fault::warning(
+                    Code::ImportIgnored,
+                    format!("{source}: ryueda has no place for {}", list.join(", ")),
+                )
+                .with("source", source)
+                .with("item", "footprints")
+                .with("fields", &list),
+            );
+        }
+        if !self.unmapped.is_empty() {
+            let list: Vec<String> = self.unmapped.keys().map(u8::to_string).collect();
+            out.push(
+                Fault::warning(
+                    Code::ImportLayerUnmapped,
+                    format!(
+                        "{source}: Altium layers {} have no ryueda equivalent; what is on them is left out",
+                        list.join(", ")
+                    ),
+                )
+                .with("source", source)
+                .with("item", "footprints")
+                .with("layers", &list),
+            );
+        }
+        out
+    }
 }
 
 /// A refusal of one footprint: `import_unsupported` with its reason.
@@ -781,7 +895,9 @@ pub fn to_footprint(
                 let n = f.pads.len() + 1;
                 f.pads.insert(id("p", n), pad);
             }
-            Prim::Via { c, diameter, hole } => {
+            Prim::Via {
+                c, diameter, hole, ..
+            } => {
                 let d = nm(*diameter, r);
                 let n = f.pads.len() + 1;
                 f.pads.insert(
@@ -938,6 +1054,7 @@ pub fn to_footprint(
                 stroke,
                 wide,
                 text,
+                ..
             } => {
                 let text = usize::try_from(*wide)
                     .ok()
@@ -1007,7 +1124,7 @@ pub fn to_footprint(
 }
 
 /// A track's outline: the rectangle `width` wide along `a`–`b`.
-fn band(a: [i64; 2], b: [i64; 2], width: i64) -> Vec<[i64; 2]> {
+pub(crate) fn band(a: [i64; 2], b: [i64; 2], width: i64) -> Vec<[i64; 2]> {
     let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
     let len = (dx * dx + dy * dy).sqrt();
     let h = width as f64 / 2.0;

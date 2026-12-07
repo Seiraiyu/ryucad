@@ -289,4 +289,25 @@ impl BoardShapes {
         });
         self
     }
+
+    /// A part's copper graphic (#1381): a filled rectangle `size` centred
+    /// on `at` on copper layer `layer`, of occurrence `occ` (its label too).
+    pub fn copper_graphic(
+        &mut self,
+        occ: &str,
+        gid: &str,
+        layer: usize,
+        at: (i64, i64),
+        size: (i64, i64),
+    ) -> &mut Self {
+        self.copper_graphics.push(shapes::CopperGraphicInfo {
+            reference: format!("b:{occ}#graphic/{gid}"),
+            occurrence: occ.into(),
+            refdes: occ.into(),
+            graphic: gid.into(),
+            layer,
+            shape: rect(Point::new(at.0, at.1), size.0, size.1),
+        });
+        self
+    }
 }

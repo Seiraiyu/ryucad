@@ -522,6 +522,10 @@ enum Command {
     /// (a component, net, pin, port or instance as scene names it) or
     /// `<design>:<block>/sheet:<id>`, with the sheet and box that draw it,
     /// or what took it away (removed_in: design or block; gone).
+    ///
+    /// A board anchor is board/<board>:<owner>, the owner as board scene
+    /// names it (U1, U1/3, track/<id>, via/<id>, pour/<id>, outline): its
+    /// side, layers and box on the board, or removed_in: board, or gone.
     Resolve {
         #[arg(required = true, value_name = "REF")]
         refs: Vec<String>,
@@ -769,14 +773,15 @@ enum ImportCmd {
         expect: Expect,
     },
     /// Another tool's design: a KiCad project (.kicad_pro, or a folder
-    /// holding one), schematic or board. Its symbols and footprints join
+    /// holding one), schematic or board, or an Altium project (.PrjPcb),
+    /// schematic (.SchDoc) or board (.PcbDoc). Its symbols and footprints join
     /// this project's library; its schematic becomes a design, drawn from
     /// the source's places (--layout fresh lays it out anew); its board a
     /// board of that design. One logged change, recorded in
     /// imports/<name>.json.
     Design {
         path: PathBuf,
-        /// kicad (the extension says it when left out).
+        /// kicad or altium (the extension says it when left out).
         #[arg(long)]
         format: Option<String>,
         /// The import's name (the project file's name when left out).
@@ -1981,9 +1986,11 @@ enum BoardCmd {
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
         /// request changes them; --at puts it on the top unless --side says
-        /// bottom; without --at or a constraint a placed part stays where it
-        /// is, on its side. Parts placed by one request don't see each
-        /// other's new places: place them in turn.
+        /// bottom; without --at a placed part stays where it is, on its
+        /// side, unless a constraint given doesn't hold there: then the
+        /// legaliser moves it, its entry says moved_from and the answer's
+        /// moved says from where to where. Parts placed by one request don't
+        /// see each other's new places: place them in turn.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         /// Degrees counterclockwise.
@@ -2079,6 +2086,11 @@ enum BoardCmd {
         /// changed in the diff colours, gone and old places dashed.
         #[arg(long, value_name = "REV")]
         compare: Option<String>,
+        /// Fit the board at this revision too (repeatable; working for the
+        /// files on disk), so a before and an after line up. Not with
+        /// --window.
+        #[arg(long, value_name = "REV")]
+        frame: Vec<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -2127,8 +2139,9 @@ enum BoardCmd {
         /// and `removed` (never with --have).
         #[arg(long)]
         since: Option<String>,
-        /// json (the default) or binary: the polygons as
-        /// `ryueda.board-planes.1` bytes, written to --out.
+        /// json (the default), binary (the polygons as
+        /// `ryueda.board-planes.1` bytes, written to --out) or none (each
+        /// owner's layers named, no polygons).
         #[arg(long)]
         planes: Option<String>,
         /// Where binary planes go.
@@ -2190,7 +2203,9 @@ enum BoardCmd {
         /// A via: X,Y or near:REF; repeat, each with its --to-layer.
         #[arg(long, value_name = "AT")]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// A length; the rules' width when left out.
@@ -2260,7 +2275,9 @@ enum BoardCmd {
         /// A via pair at X,Y on the centreline; repeat, each with its --to-layer.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// 45 (the default), 90 or arc.
@@ -3678,7 +3695,7 @@ enum ReviewCmd {
     /// Merge the base into the pull request's head with ryueda's driver
     /// (Merge in), when GitHub's line merge conflicts and ryueda's doesn't.
     Update { pr: Option<u64> },
-    /// Download the sheets before and after into a folder.
+    /// Download the sheets and boards before and after into a folder.
     Renders {
         pr: Option<u64>,
         #[arg(long, value_name = "DIR")]
@@ -3687,6 +3704,35 @@ enum ReviewCmd {
     /// What the release records the pull request proposes still need,
     /// and what blocks them.
     Approvals { pr: Option<u64> },
+    /// A board's or a design's release package on the service: get it
+    /// (download and verify it against this clone), have it built, or
+    /// share it.
+    #[command(subcommand)]
+    Package(ReviewPackageCmd),
+}
+
+#[derive(Subcommand)]
+enum ReviewPackageCmd {
+    /// Download a release's package and verify it against this clone, offline.
+    Get {
+        part: String,
+        label: String,
+        /// The zip to write; <part>-<label>.zip here if left out.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Have the service build a release's package that has none, or retry
+    /// one that hit a limit (repo admin).
+    Build { part: String, label: String },
+    /// An expiring link to a release's package for someone without access
+    /// (repo write): a fabricator gets the board's files this way.
+    Share {
+        part: String,
+        label: String,
+        /// How long it lasts, 1 to 30 days (7 if left out).
+        #[arg(long)]
+        days: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -5332,10 +5378,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ratsnest,
             findings,
             compare,
+            frame,
             rev,
         }) => Request::BoardRender {
             rev: rev.rev.clone(),
             compare: compare.clone(),
+            frame: frame.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
             board: board.clone(),
@@ -5574,10 +5622,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             let planes = match planes.as_deref() {
                 None | Some("json") => ryueda::board::scene::Planes::Json,
                 Some("binary") => ryueda::board::scene::Planes::Binary,
+                Some("none") => ryueda::board::scene::Planes::None,
                 Some(p) => {
                     return Err(Error::new(
                         Code::Usage,
-                        format!("{p:?} isn't a form of planes: json or binary"),
+                        format!("{p:?} isn't a form of planes: json, binary or none"),
                     ));
                 }
             };
@@ -6027,6 +6076,39 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         } => ryueda::review::where_used_org(&find_root(&here)?, part, label.as_deref(), *direct),
         Command::Review(cmd) => {
             use ryu_review::Action;
+            if let ReviewCmd::Package(p) = cmd {
+                let s = ryueda::review::session(&here)?;
+                return match p {
+                    ReviewPackageCmd::Get { part, label, out } => {
+                        let out = here.join(
+                            out.clone()
+                                .unwrap_or_else(|| PathBuf::from(format!("{part}-{label}.zip"))),
+                        );
+                        let mut got = s.package_get(part, label, &out)?;
+                        // Verified here, against this clone, whatever the
+                        // service said.
+                        let root = find_root(&here)?;
+                        let req = Request::ReleasePackageVerify {
+                            file: out.to_string_lossy().into_owned(),
+                            rebuild: false,
+                        };
+                        got["verify"] = server::handle_job(
+                            &mut None,
+                            None,
+                            None,
+                            &root,
+                            req,
+                            &ryu_session::job::Job::default(),
+                        )?
+                        .result;
+                        Ok(got)
+                    }
+                    ReviewPackageCmd::Build { part, label } => s.package_build(part, label),
+                    ReviewPackageCmd::Share { part, label, days } => {
+                        s.package_share(part, label, *days)
+                    }
+                };
+            }
             let action = match cmd {
                 ReviewCmd::Status { pr } => Action::Status { pr: *pr },
                 ReviewCmd::Threads { pr, open } => Action::Threads {
@@ -6062,6 +6144,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                     out: here.join(out),
                 },
                 ReviewCmd::Approvals { pr } => Action::Approvals { pr: *pr },
+                ReviewCmd::Package(_) => unreachable!("answered above"),
             };
             ryueda::review::run(&here, action)
         }

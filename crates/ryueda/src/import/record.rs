@@ -67,14 +67,19 @@ impl Record {
     /// The file an update reads again: the recorded project file, else
     /// its first schematic, else its first board (sorted paths).
     pub fn entry(&self) -> Option<&str> {
-        ["kicad_pro", "kicad_sch", "kicad_pcb"]
-            .iter()
-            .find_map(|ext| {
-                self.files
-                    .keys()
-                    .find(|p| p.ends_with(&format!(".{ext}")))
-                    .map(String::as_str)
-            })
+        let exts: &[&str] = match self.source {
+            SourceKind::Kicad => &["kicad_pro", "kicad_sch", "kicad_pcb"],
+            SourceKind::Altium => &["prjpcb", "schdoc", "pcbdoc"],
+        };
+        exts.iter().find_map(|ext| {
+            self.files
+                .keys()
+                .find(|p| {
+                    p.rsplit_once('.')
+                        .is_some_and(|(_, x)| x.eq_ignore_ascii_case(ext))
+                })
+                .map(String::as_str)
+        })
     }
 }
 
@@ -149,6 +154,22 @@ mod tests {
             ryueda: "0.0.0".into(),
             written: [("designs/x.json".to_owned(), "cd".repeat(32))].into(),
         }
+    }
+
+    #[test]
+    fn an_altium_record_reads_again_from_its_project() {
+        let mut r = record();
+        r.source = SourceKind::Altium;
+        r.files = [
+            ("../src/a/s1.SchDoc".to_owned(), "ab".repeat(32)),
+            ("../src/a/b.PrjPcb".to_owned(), "ab".repeat(32)),
+            ("../src/a/b.PcbDoc".to_owned(), "ab".repeat(32)),
+        ]
+        .into();
+        assert_eq!(r.entry(), Some("../src/a/b.PrjPcb"));
+        assert_eq!(serde_json::to_value(SourceKind::Altium).unwrap(), "altium");
+        r.files.remove("../src/a/b.PrjPcb");
+        assert_eq!(r.entry(), Some("../src/a/s1.SchDoc"));
     }
 
     #[test]

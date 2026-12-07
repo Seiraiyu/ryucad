@@ -82,6 +82,7 @@ struct Part {
 impl Part {
     fn of_piece(&mut self, n: usize, p: &ObjShapes) {
         layout::put_items(n, &p.pads, &p.tracks, &p.vias, &mut self.items);
+        layout::put_graphics(n, &p.copper_graphics, &mut self.items);
         layout::put_holes(n, &p.holes, &mut self.holes);
     }
 }

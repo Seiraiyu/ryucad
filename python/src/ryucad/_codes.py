@@ -69,6 +69,7 @@ class Code(str, Enum):
     PART_ID_RETIRED = "part_id_retired"
     REVISION_SCHEME_LOCKED = "revision_scheme_locked"
     OPERATION_NO_EFFECT = "operation_no_effect"
+    FEATURE_NO_EFFECT = "feature_no_effect"
     BODY_EMPTIED = "body_emptied"
     BOOLEAN_FAILED = "boolean_failed"
     BODY_CONSUMED = "body_consumed"
@@ -197,6 +198,8 @@ class Code(str, Enum):
     IMPORT_NETLIST_DIFFERS = "import_netlist_differs"
     IMPORT_UNREADABLE = "import_unreadable"
     IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
+    IMPORT_CONNECTION_AMBIGUOUS = "import_connection_ambiguous"
+    IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -536,6 +539,7 @@ class Code(str, Enum):
     REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
     UNDO_RELEASED = "undo_released"
     REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
+    COPPER_DANGLING = "copper_dangling"
 
 
 #: Each code's exit class.
@@ -598,6 +602,7 @@ EXIT: dict[Code, int] = {
     Code.PART_ID_RETIRED: 1,
     Code.REVISION_SCHEME_LOCKED: 1,
     Code.OPERATION_NO_EFFECT: 1,
+    Code.FEATURE_NO_EFFECT: 1,
     Code.BODY_EMPTIED: 1,
     Code.BOOLEAN_FAILED: 1,
     Code.BODY_CONSUMED: 1,
@@ -726,6 +731,8 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_NETLIST_DIFFERS: 1,
     Code.IMPORT_UNREADABLE: 1,
     Code.IMPORT_CODEPAGE_ASSUMED: 1,
+    Code.IMPORT_CONNECTION_AMBIGUOUS: 1,
+    Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,
@@ -1065,4 +1072,5 @@ EXIT: dict[Code, int] = {
     Code.REVIEW_SELF_NOT_ALLOWED: 1,
     Code.UNDO_RELEASED: 1,
     Code.REQUEST_TEMPLATE_DIFFERS: 1,
+    Code.COPPER_DANGLING: 1,
 }

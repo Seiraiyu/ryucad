@@ -845,6 +845,11 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
         .filter(|(p, _)| mine(p))
         .map(|(p, s)| {
             let mut v = s.to_json();
+            // Its kind (ryupdm 9.A), so the hosted service needn't guess it
+            // from the manifest: `design`, `board` or `component`.
+            if let Ok(k) = super::kind_of(&files, &p) {
+                v["kind"] = json!(k.as_str());
+            }
             v["part"] = json!(p);
             v
         })
