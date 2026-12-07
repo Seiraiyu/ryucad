@@ -1638,6 +1638,78 @@ pub(crate) mod tests {
         );
     }
 
+    /// How many pixels of `px` each of red, green and blue dominates:
+    /// that channel more than 40 of 255 above both others.
+    fn dominant(px: &[[u8; 3]]) -> [usize; 3] {
+        let by = |p: &[u8; 3], k: usize| {
+            (0..3)
+                .filter(|&j| j != k)
+                .all(|j| i32::from(p[k]) > i32::from(p[j]) + 40)
+        };
+        [0, 1, 2].map(|k| px.iter().filter(|p| by(p, k)).count())
+    }
+
+    /// `part` rendered from the six standard faces of the view cube,
+    /// 160 × 120 each without edges, every pixel of all six but the
+    /// bottom left corner's: the axis triad (its axes red, green and
+    /// blue), which every render draws there.
+    fn six_views(root: &std::path::Path, part: &str) -> Vec<[u8; 3]> {
+        const W: usize = 160;
+        const H: usize = 120;
+        const TRIAD: usize = 56;
+        let mut px = Vec::new();
+        for view in ["front", "back", "left", "right", "top", "bottom"] {
+            let all = render_pixels(
+                root,
+                Session::open(root).unwrap(),
+                json!({"part": part, "view": view, "width": W, "height": H, "edges": false}),
+            );
+            px.extend(
+                all.into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| !(i % W < TRIAD && i / W >= H - TRIAD))
+                    .map(|(_, p)| p),
+            );
+        }
+        px
+    }
+
+    /// #591's rendered distinctions: an imported file's body colour and
+    /// its one face's draw as the file paints them. With the file layer
+    /// off they don't, and a person's entry draws instead (ryucad 37.A).
+    #[test]
+    fn an_imported_parts_file_colours_render() {
+        use crate::file_styles::tests::{imported, part_of};
+        let (dir, mut s, v) = imported("painted.stp", json!({}));
+        let part = part_of(&v, "part", 0);
+        let root = dir.path().to_path_buf();
+        let [red, green, blue] = dominant(&six_views(&root, part.as_str()));
+        assert!(red > 0 && blue > 0, "red {red}, blue {blue}");
+        assert_eq!(green, 0);
+        // The blue face is one of six: the red body shows more.
+        assert!(red > blue, "red {red}, blue {blue}");
+        // The layer off: the viewer's colour, neither red nor blue.
+        let file = s.root().join(format!("parts/{part}/appearance.json"));
+        std::fs::write(
+            &file,
+            crate::doc::canonical::to_string(&json!({"format": 2,
+                "kind": "ryucad.appearance", "part": {"file_styles": false}})),
+        )
+        .unwrap();
+        s.reload().unwrap();
+        assert_eq!(dominant(&six_views(&root, part.as_str())), [0, 0, 0]);
+        // A person's entry draws over it.
+        call(
+            &mut s,
+            "appearance.set",
+            json!({"entities": [part.as_str()], "colour": "#00ff00"}),
+        )
+        .unwrap();
+        let [red, green, blue] = dominant(&six_views(&root, part.as_str()));
+        assert_eq!((red, blue), (0, 0));
+        assert!(green > 0);
+    }
+
     /// The order of design 448: occurrence entries, the file's
     /// occurrence styles, the face entry, the file's face style, the
     /// solid entry, the file's body style, the part entry, the material.
