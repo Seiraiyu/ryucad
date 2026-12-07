@@ -36,6 +36,7 @@ pub mod distributors;
 pub mod doc;
 pub mod doctor;
 pub mod drivers;
+pub mod edif;
 pub mod edit;
 pub mod erc;
 pub mod fault;
