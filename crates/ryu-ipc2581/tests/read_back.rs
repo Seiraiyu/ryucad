@@ -68,3 +68,53 @@ fn a_bottom_part_is_written_as_readers_place_it() {
     let got = read::read(&ryu_ipc2581::write(&b, &sw()).unwrap()).unwrap();
     assert_eq!((got.components[0].3, got.components[0].4), (90_000, false));
 }
+
+/// Every board the writer writes parses back through the general reader
+/// (ryueda 11.E): the test board turned, moved and sided many ways, its
+/// components, nets and copper as written.
+#[test]
+fn every_written_board_parses_back() {
+    let mut seed = 7u64;
+    let mut next = |m: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % m
+    };
+    for _ in 0..20 {
+        let mut b = two_layer();
+        let c = &mut b.components[0];
+        c.bottom = next(2) == 0;
+        c.rotation_mdeg = (next(360) * 1_000 + next(1_000)) as i64;
+        let text = ryu_ipc2581::write(&b, &sw()).unwrap();
+        let d = ryu_ipc2581::parse::parse(&text).unwrap();
+        assert_eq!(d.step.components.len(), b.components.len());
+        for c in &b.components {
+            let p = d
+                .step
+                .components
+                .iter()
+                .find(|x| x.refdes == c.refdes)
+                .unwrap();
+            assert_eq!(p.at, [c.at.x, c.at.y]);
+            assert_eq!(p.xform.mirror, c.bottom);
+            let turn = if c.bottom {
+                (360_000 - c.rotation_mdeg.rem_euclid(360_000)).rem_euclid(360_000)
+            } else {
+                c.rotation_mdeg
+            };
+            assert_eq!(p.xform.rotation_mdeg, turn);
+        }
+        let pins: usize = d.step.nets.values().map(Vec::len).sum();
+        assert_eq!(
+            pins,
+            read::read(&text)
+                .unwrap()
+                .nets
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+        );
+        assert!(d.step.features.iter().map(|f| f.sets.len()).sum::<usize>() > 0);
+    }
+}

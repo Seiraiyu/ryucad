@@ -39,6 +39,9 @@ pub struct Doc {
     pub units: Option<Units>,
     pub dict: dict::Dictionaries,
     pub layers: Vec<step::Layer>,
+    /// Every `Layer`'s name in the file's order (`layers` is in stack
+    /// order).
+    pub layer_order: Vec<String>,
     pub stackup: Vec<step::StackupLayer>,
     pub step: step::Step,
     /// Lengths rounded to a nanometre: how many, and the largest
@@ -369,6 +372,7 @@ pub fn parse(text: &str) -> Result<Doc, ParseError> {
         let header = child(ecad, "CadHeader");
         if let Some(cad) = child(ecad, "CadData") {
             doc.layers = step::layers(cad)?;
+            doc.layer_order = doc.layers.iter().map(|l| l.name.clone()).collect();
             doc.stackup = step::stackup(&mut cx, header, cad)?;
             step::in_stack_order(&mut doc.layers, &doc.stackup);
             doc.step = step::step(&mut cx, cad)?;

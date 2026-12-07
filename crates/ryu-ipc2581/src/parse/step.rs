@@ -156,6 +156,9 @@ pub struct Pad {
     pub xform: Xform,
     pub primitive: Option<(String, bool)>,
     pub pin: Option<(String, String)>,
+    /// What the pad draws in place of a dictionary primitive (ryueda's
+    /// writer draws its pads' contours), moved by its location.
+    pub features: Vec<Drawn>,
 }
 
 /// A `Hole`: its centre, diameter and `platingStatus` (`PLATED`,
@@ -545,12 +548,23 @@ fn pin_ref(n: roxmltree::Node) -> (String, String) {
 
 /// A `Pad` (or `LayerPad`).
 fn pad(cx: &mut Cx, n: roxmltree::Node) -> Result<Pad, ParseError> {
+    let at = location(cx, n)?;
+    let mut drawn = Vec::new();
+    for c in n.children().filter(|c| c.is_element()) {
+        if !matches!(
+            name(c),
+            "StandardPrimitiveRef" | "UserPrimitiveRef" | "PinRef"
+        ) {
+            geom::drawn(cx, c, &mut drawn)?;
+        }
+    }
     Ok(Pad {
         padstack: n.attribute("padstackDefRef").map(str::to_owned),
-        at: location(cx, n)?,
+        at,
         xform: geom::xform(cx, child(n, "Xform"))?,
         primitive: primitive(n),
         pin: child(n, "PinRef").map(pin_ref),
+        features: drawn.into_iter().map(|d| d.moved(at)).collect(),
     })
 }
 
