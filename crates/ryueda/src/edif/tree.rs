@@ -87,6 +87,12 @@ pub fn name(s: &Sexpr) -> Result<Name> {
                 .unwrap_or_else(|| bare(&id));
             Ok(Name { id, text })
         }
+        // `(array nameDef size…)`: a bus port's name is its name.
+        Sexpr::List(..) if is(s, "array") => name(
+            s.items()
+                .first()
+                .ok_or_else(|| bad(s.pos(), "an array with no name"))?,
+        ),
         _ => Err(bad(s.pos(), "not a name")),
     }
 }
@@ -222,6 +228,7 @@ mod tests {
         .unwrap();
         assert_eq!((n.id.as_str(), n.text.as_str()), ("BUTTONOUT", "ButtonOut"));
         let n = name(&sx("(name BUZZER_IN (display ALIAS (origin (pt 1 2))))")).unwrap();
+        assert_eq!(name(&sx("(array BUNDLE 512)")).unwrap().id, "BUNDLE");
         assert_eq!(n.text, "BUZZER_IN");
         let port = sx("(port &2 (designator \"2\"))");
         let n = own_name(&port).unwrap();
