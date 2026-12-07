@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
+#[cfg(test)]
+mod race;
 mod watched;
 pub use watched::{
     EVENTS_IN_ORDER, Fresh, Tracked, disagreements, next_check_writes, no_watch_var, walk_at,
