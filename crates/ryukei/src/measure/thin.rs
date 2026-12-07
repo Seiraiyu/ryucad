@@ -219,12 +219,12 @@ impl Near {
         let (Some(Some(a)), Some(Some(b))) = (self.trees.get(i), self.trees.get(j)) else {
             return false;
         };
-        let Some(n) = a.nearest(b) else {
-            return false;
-        };
-        let lower =
-            n.distance - 2.0 * self.chord - self.slack[i] - self.slack[j] - 1e-12 * self.size;
-        lower >= t
+        // No two triangles within the threshold plus both chords, both
+        // tolerances and rounding: the faces are at least the threshold
+        // apart. `any_within` prunes by that distance, where `nearest`
+        // would search for the nearest pair.
+        let reach = t + 2.0 * self.chord + self.slack[i] + self.slack[j] + 1e-12 * self.size;
+        !a.any_within(b, reach)
     }
 }
 
