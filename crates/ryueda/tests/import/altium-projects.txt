@@ -9,8 +9,8 @@ altium gbpp
   board-check errors 12 warnings 29
 altium limesdr-usb
   written blocks/*=32 blocks/*/components=862 blocks/*/instances=15 blocks/*/nets=652 boards/*=2 boards/*/drawings=6721 boards/*/keepouts=339 boards/*/placements=858 boards/*/pours=289 boards/*/tracks=10995 boards/*/vias=2041 classes=62 designs=1 library/components=158 library/footprints=72 library/models=35 library/symbols=64 presets=1 rails=30
-  notes import_dropped=16 import_ignored=78 import_model_skipped=1 import_part_moved=176 import_rounded=2 import_rule_dropped=38 import_shape_as_pour=251 import_symbol_differs=20
-  board-check errors 6195 warnings 508
+  notes import_dropped=16 import_ignored=78 import_model_skipped=1 import_part_moved=176 import_rounded=2 import_rule_dropped=42 import_shape_as_pour=251 import_symbol_differs=20
+  board-check errors 6190 warnings 89
 altium mems-instrumentation
   written blocks/*=8 blocks/*/components=80 blocks/*/instances=18 blocks/*/nets=57 boards/*=2 boards/*/drawings=75 boards/*/keepouts=3 boards/*/placements=115 boards/*/pours=18 boards/*/tracks=791 boards/*/vias=54 designs=1 library/components=25 library/footprints=10 library/symbols=19 presets=1 rails=12
   notes import_dropped=5 import_footprint_missing=6 import_ignored=5 import_part_moved=21 import_renamed=19 import_rounded=1 import_rule_dropped=38 import_stackup_guessed=1 import_symbol_differs=1

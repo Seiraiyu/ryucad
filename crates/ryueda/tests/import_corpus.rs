@@ -106,6 +106,22 @@ fn block_of(name: &str, import: &Value, check: (i64, i64)) -> String {
 
 /// `board drc`'s error and warning counts (it fails `check_failed` with
 /// errors; the report is the same either way).
+/// A board's DRC findings counted by code (errors and warnings alike).
+fn drc_codes(dir: &Path, board: &str) -> BTreeMap<String, usize> {
+    let (_, v) = ryueda(dir, &["board", "drc", board]);
+    let r = if v["ok"] == json!(true) {
+        v["result"].clone()
+    } else {
+        v["error"]["details"]["report"].clone()
+    };
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    for f in r["findings"].as_array().into_iter().flatten() {
+        *out.entry(f["code"].as_str().unwrap_or("?").to_owned())
+            .or_default() += 1;
+    }
+    out
+}
+
 fn drc_counts(dir: &Path, board: &str) -> (i64, i64) {
     let (_, v) = ryueda(dir, &["board", "drc", board]);
     let r = if v["ok"] == json!(true) {
@@ -195,7 +211,7 @@ const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
         "titan",
         64,
         "Automatic scope with ports and no sheet entries is Altium's Flat, and its harness ports' \
-         members are in .Harness files the import doesn't read (Q1680)",
+         members are in .Harness files the import doesn't read (#1396)",
     ),
 ];
 
@@ -315,6 +331,20 @@ fn pinned_altium_projects_import_check_and_update_clean() {
             .as_ref()
             .map_or((0, 0), |b| drc_counts(&root, b.as_str().unwrap()));
         got.push_str(&block_of(&format!("altium {set}"), &a, check).replacen("project ", "", 1));
+        // What the board check finds, by code: opens and shorts would
+        // show a track or via the import lost (printed, not asserted:
+        // the manifest holds the totals).
+        if let Some(b) = board.as_ref().and_then(|b| b.as_str()) {
+            let codes = drc_codes(&root, b);
+            println!(
+                "{set}: board check by code: {}",
+                codes
+                    .iter()
+                    .map(|(c, n)| format!("{c}={n}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
         let (code, c) = ryueda(&root, &["import", "check", &iname]);
         if code != 0 {
             failed.push(format!("{set}: import check: {c}"));
@@ -329,7 +359,6 @@ fn pinned_altium_projects_import_check_and_update_clean() {
         if board.is_some() {
             let design = a["design"].as_str().unwrap();
             let nl = ok(&root, &["netlist", design]);
-            let prj_text = String::from_utf8_lossy(&std::fs::read(&prj).unwrap()).into_owned();
             // The board the import took: the one named as the project, or
             // the only one.
             let stem = prj
@@ -354,7 +383,6 @@ fn pinned_altium_projects_import_check_and_update_clean() {
                     .copied()
                     .unwrap_or(boards[0])
             };
-            let _ = prj_text;
             let (sn, bn) = (
                 design_netlist(&nl),
                 board_netlist(&dir.join(set).join(&pick.1)),
@@ -1154,18 +1182,21 @@ fn altium_pnp(text: &str) -> Vec<PnpRow> {
 const KNOWN_ALTIUM_PNP: &[(&str, &str, &str)] = &[];
 
 /// Copper layers of the Altium projects whose Gerber differs from ours
-/// where it may not: (set, our layer, why).
-const KNOWN_ALTIUM_GERBER: &[(&str, &str, &str)] = &[
-    ("limesdr-usb", "in1", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in2", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in3", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in4", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in5", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in6", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in7", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in8", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in9", UNUSED_INNER_PADS),
-    ("limesdr-usb", "in10", UNUSED_INNER_PADS),
+/// where it may not: (set, our layer, the most pixels of ours that may
+/// lack Altium's copper, why). The ceiling sits a little over what the
+/// difference is (LimeSDR's 42,481 to 47,937), so a regression still
+/// fails.
+const KNOWN_ALTIUM_GERBER: &[(&str, &str, usize, &str)] = &[
+    ("limesdr-usb", "in1", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in2", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in3", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in4", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in5", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in6", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in7", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in8", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in9", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in10", 50_000, UNUSED_INNER_PADS),
 ];
 
 /// LimeSDR's Gerbers leave out inner pads that connect to nothing (about
@@ -1194,7 +1225,7 @@ const UNUSED_INNER_PADS: &str =
 #[test]
 #[ignore = "needs scripts/fetch-import-corpus.sh, and gerbv for the Gerbers: the devcontainer"]
 fn pinned_altium_projects_against_their_outputs() {
-    use gerbv_support::{gerbv_raster, have_gerbv};
+    use gerbv_support::have_gerbv;
     let require = std::env::var("RYUEDA_REQUIRE_ALTIUM").is_ok_and(|v| v == "1");
     let dir = corpus().join("altium-projects");
     let projects = altium_project_lines();
@@ -1362,7 +1393,6 @@ fn pinned_altium_projects_against_their_outputs() {
                 &mut failed,
             );
         }
-        let _ = gerbv_raster;
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -1531,11 +1561,10 @@ fn altium_gerbers(
             failed.push(format!("{set}: {layer}: no copper of ours to compare"));
             continue;
         }
-        let (n, bbox, off) = match offset {
+        let (n, bbox) = match offset {
             Some(o) => {
                 let (t, _) = gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
-                let (n, b) = missing(&t);
-                (n, b, o)
+                missing(&t)
             }
             None => {
                 let mut best: Option<(usize, [i64; 4], [i64; 2])> = None;
@@ -1547,13 +1576,12 @@ fn altium_gerbers(
                         best = Some((n, b, o));
                     }
                 }
-                let b = best.unwrap();
-                offset = Some(b.2);
-                println!("{set}: Altium's Gerbers from {:?} nm", b.2);
-                b
+                let (n, b, o) = best.unwrap();
+                offset = Some(o);
+                println!("{set}: Altium's Gerbers from {o:?} nm");
+                (n, b)
             }
         };
-        let _ = off;
         let mm = |px: i64, py: i64| {
             (
                 (minx as f64 + (px as f64 + 0.5) * npp) / 1e6,
@@ -1573,9 +1601,9 @@ fn altium_gerbers(
         if n > FEW_PX {
             match KNOWN_ALTIUM_GERBER
                 .iter()
-                .find(|k| k.0 == set && k.1 == layer)
+                .find(|k| k.0 == set && k.1 == layer && n <= k.2)
             {
-                Some(k) => println!("{set}: {layer} known ({})", k.2),
+                Some(k) => println!("{set}: {layer} known, at most {} ({})", k.2, k.3),
                 None => failed.push(format!(
                     "{set}: {layer}: {n} pixels of ours not copper in Altium's{place}"
                 )),
