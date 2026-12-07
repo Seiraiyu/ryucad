@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written for ryueda's tests (ryueda 11.E): capture-small.edf's board, its five parts placed, no copper. -->
+<IPC-2581 revision="C" xmlns="http://webstds.ipc.org/2581">
+  <Content roleRef="Owner">
+    <DictionaryStandard units="MILLIMETER">
+      <EntryStandard id="RECT_R"><RectCenter width="0.900" height="0.950"/></EntryStandard>
+      <EntryStandard id="RECT_S"><RectCenter width="1.550" height="0.600"/></EntryStandard>
+      <EntryStandard id="CIRC_J"><Circle diameter="1.700"/></EntryStandard>
+    </DictionaryStandard>
+  </Content>
+  <Ecad name="capture-small">
+    <CadHeader units="MILLIMETER"/>
+    <CadData>
+      <Layer name="TOP" layerFunction="CONDUCTOR" side="TOP" polarity="POSITIVE"/>
+      <Layer name="BOTTOM" layerFunction="CONDUCTOR" side="BOTTOM" polarity="POSITIVE"/>
+      <Layer name="DRILL" layerFunction="DRILL" side="ALL" polarity="POSITIVE"><Span fromLayer="TOP" toLayer="BOTTOM"/></Layer>
+      <Step name="capture-small">
+        <Profile><Polygon><PolyBegin x="0" y="0"/><PolyStepSegment x="50" y="0"/><PolyStepSegment x="50" y="40"/><PolyStepSegment x="0" y="40"/><PolyStepSegment x="0" y="0"/></Polygon></Profile>
+        <Package name="R0603" type="OTHER">
+          <Pin number="1" type="SURFACE"><Location x="-0.8" y="0"/><StandardPrimitiveRef id="RECT_R"/></Pin>
+          <Pin number="2" type="SURFACE"><Location x="0.8" y="0"/><StandardPrimitiveRef id="RECT_R"/></Pin>
+        </Package>
+        <Package name="C0603" type="OTHER">
+          <Pin number="1" type="SURFACE"><Location x="-0.8" y="0"/><StandardPrimitiveRef id="RECT_R"/></Pin>
+          <Pin number="2" type="SURFACE"><Location x="0.8" y="0"/><StandardPrimitiveRef id="RECT_R"/></Pin>
+        </Package>
+        <Package name="JST2_SIDE_PTH" type="OTHER">
+          <Pin number="1" type="THRU"><Location x="0" y="0"/><StandardPrimitiveRef id="CIRC_J"/></Pin>
+          <Pin number="2" type="THRU"><Location x="2.5" y="0"/><StandardPrimitiveRef id="CIRC_J"/></Pin>
+        </Package>
+        <Package name="SOIC8" type="OTHER">
+          <Pin number="1" type="SURFACE"><Location x="-2.7" y="1.905"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+          <Pin number="2" type="SURFACE"><Location x="-2.7" y="0.635"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+          <Pin number="3" type="SURFACE"><Location x="-2.7" y="-0.635"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+          <Pin number="4" type="SURFACE"><Location x="-2.7" y="-1.905"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+          <Pin number="5" type="SURFACE"><Location x="2.7" y="-1.905"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+          <Pin number="6" type="SURFACE"><Location x="2.7" y="-0.635"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+          <Pin number="7" type="SURFACE"><Location x="2.7" y="0.635"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+          <Pin number="8" type="SURFACE"><Location x="2.7" y="1.905"/><StandardPrimitiveRef id="RECT_S"/></Pin>
+        </Package>
+        <Component refDes="R1" packageRef="R0603" layerRef="TOP" part="10K" mountType="SMT"><Location x="10" y="10"/></Component>
+        <Component refDes="R2" packageRef="R0603" layerRef="TOP" part="4K7" mountType="SMT"><Xform rotation="90"/><Location x="10" y="20"/></Component>
+        <Component refDes="C1" packageRef="C0603" layerRef="TOP" part="100n" mountType="SMT"><Location x="20" y="10"/></Component>
+        <Component refDes="J1" packageRef="JST2_SIDE_PTH" layerRef="TOP" part="CON2" mountType="THMT"><Location x="40" y="10"/></Component>
+        <Component refDes="U1" packageRef="SOIC8" layerRef="TOP" part="LM358" mountType="SMT"><Location x="30" y="30"/></Component>
+        <LogicalNet name="N25749"><PinRef pin="2" componentRef="R1"/><PinRef pin="1" componentRef="C1"/></LogicalNet>
+        <LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/><PinRef pin="1" componentRef="J1"/><PinRef pin="1" componentRef="R2"/><PinRef pin="5" componentRef="U1"/></LogicalNet>
+        <LogicalNet name="GND"><PinRef pin="2" componentRef="C1"/><PinRef pin="2" componentRef="J1"/><PinRef pin="4" componentRef="U1"/></LogicalNet>
+        <LogicalNet name="VCC"><PinRef pin="3" componentRef="U1"/><PinRef pin="8" componentRef="U1"/></LogicalNet>
+        <LogicalNet name="OUTA"><PinRef pin="1" componentRef="U1"/><PinRef pin="2" componentRef="U1"/></LogicalNet>
+        <LogicalNet name="VOUT"><PinRef pin="2" componentRef="R2"/><PinRef pin="6" componentRef="U1"/><PinRef pin="7" componentRef="U1"/></LogicalNet>
+        <LayerFeature layerRef="DRILL">
+          <Set net="SIG" componentRef="J1"><Hole name="H1" diameter="1.000" platingStatus="PLATED" plusTol="0" minusTol="0" x="40.0" y="10.0"/></Set>
+          <Set net="GND" componentRef="J1"><Hole name="H2" diameter="1.000" platingStatus="PLATED" plusTol="0" minusTol="0" x="42.5" y="10.0"/></Set>
+        </LayerFeature>
+      </Step>
+    </CadData>
+  </Ecad>
+</IPC-2581>

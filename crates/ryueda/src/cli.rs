@@ -792,6 +792,11 @@ enum ImportCmd {
         /// The board's ID (derived from the import's name when left out).
         #[arg(long, value_name = "ID")]
         board: Option<String>,
+        /// An EDIF design's board: an IPC-2581 file (Allegro's), its
+        /// components joined to the design's parts by designator, its
+        /// packages their footprints.
+        #[arg(long, value_name = "FILE")]
+        pcb: Option<PathBuf>,
         /// keep: the source's places as the starting layout; fresh: laid
         /// out from nothing.
         #[arg(long, value_parser = ["keep", "fresh"])]
@@ -3865,12 +3870,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layout,
             design,
             board,
+            pcb,
             dry_run,
             expect,
             ..
         }) => Request::ImportDesign {
             design: design.clone(),
             board: board.clone(),
+            pcb: pcb.as_ref().map(|p| absolute(here, p)),
             path: absolute(here, path),
             format: format.clone(),
             name: name.clone(),

@@ -10581,6 +10581,75 @@ fn a_capture_edif_design_imports() {
 }
 
 #[test]
+fn an_edif_design_with_its_board() {
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+        // A second board with a component the design lacks.
+        fs::write(
+            top.join("src/extra.xml"),
+            text.replace(
+                "<LayerFeature layerRef=\"DRILL\">",
+                "<Component refDes=\"X1\" packageRef=\"R0603\" layerRef=\"TOP\" part=\"0R\" mountType=\"SMT\"><Location x=\"45\" y=\"35\"/></Component><LayerFeature layerRef=\"DRILL\">",
+            ),
+        )
+        .unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    let counts = &a["notes"]["counts"];
+    assert!(counts["import_join_missing"].is_null(), "{a}");
+    assert!(counts["import_footprint_missing"].is_null(), "{a}");
+    let name = a["name"].as_str().unwrap();
+    let rec: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/imports/{name}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rec["options"]["pcb"], "../src/capture-small.xml", "{rec}");
+    assert_eq!(rec["files"].as_object().unwrap().len(), 2, "{rec}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let u = p.ok(&["import", "update", name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+    // Every part placed: the board shows five occurrences.
+    let b = p.ok(&["board", "show", a["boards"][0].as_str().unwrap()]);
+    assert_eq!(b["occurrences"].as_array().map_or(0, Vec::len), 5, "{b}");
+    // The extra component: one join missing, a part of the board's own.
+    let x = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/extra.xml",
+        "--name",
+        "extra",
+    ]);
+    assert_eq!(x["notes"]["counts"]["import_join_missing"], 1, "{x}");
+    // --pcb is for EDIF designs only.
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/extra.xml",
+            "--pcb",
+            "../src/capture-small.xml",
+            "--name",
+            "y",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
 fn importing_an_altium_project_from_the_cli() {
     let p = with_altium_fixture();
     let dry = p.ok(&["import", "design", "../src/gen.PrjPcb", "--dry-run"]);

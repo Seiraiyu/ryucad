@@ -1139,9 +1139,23 @@ fn dispatch(
             layout,
             design,
             board,
+            pcb,
             dry_run,
             expected_revision,
         } => {
+            let pcb = pcb.map(std::path::PathBuf::from);
+            if let Some(p) = &pcb
+                && !p.is_absolute()
+            {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{} isn't an absolute path; the daemon has no folder of yours",
+                        p.display()
+                    ),
+                )
+                .with("param", "pcb"));
+            }
             let path = std::path::PathBuf::from(&path);
             if !path.is_absolute() {
                 return Err(Error::new(
@@ -1162,6 +1176,7 @@ fn dispatch(
                     layout,
                     design,
                     board,
+                    pcb,
                     dry_run,
                 },
                 expected_revision.as_deref(),

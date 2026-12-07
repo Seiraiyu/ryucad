@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// The file's own notes: lengths rounded, arcs whose ends miss their
 /// circle, elements passed over.
-fn file_notes(doc: &ryu_ipc2581::parse::Doc, source: &str) -> Vec<Note> {
+pub(crate) fn file_notes(doc: &ryu_ipc2581::parse::Doc, source: &str) -> Vec<Note> {
     let mut out = Vec::new();
     if doc.rounded.0 > 0 {
         out.push(Note(
@@ -76,8 +76,9 @@ fn bare<'a>(s: &'a str, step: &str) -> &'a str {
         .unwrap_or(s)
 }
 
-/// An IPC-2581 file into the import model, and the files read (the one).
-pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
+/// An IPC-2581 file read and parsed: the document, the file's name (the
+/// notes' source) and its stem.
+pub fn load(path: &Path, job: &Job) -> Result<(ryu_ipc2581::parse::Doc, String, String)> {
     let source = path
         .file_name()
         .unwrap_or_default()
@@ -103,15 +104,111 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
             .with("reason", e.reason)
     })?;
     job.check()?;
-    let mut notes = file_notes(&doc, &source);
     let stem = path
         .file_stem()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    Ok((doc, source, stem))
+}
+
+/// The board of a parsed file whose placed components (`placed`) have
+/// taken the occurrences `occ` (by designator, as the file writes it):
+/// placements, copper on the nets those occurrences' pads give, holes,
+/// pours, drawings, the preset's rules said.
+#[allow(clippy::too_many_arguments)]
+pub fn build_board(
+    doc: &ryu_ipc2581::parse::Doc,
+    source: &str,
+    stem: &str,
+    layers: &board::Layers,
+    (outline, cutouts): (
+        crate::board::file::Contour,
+        Vec<crate::board::file::Contour>,
+    ),
+    footprints: &BTreeMap<String, crate::import::model::LibFootprint>,
+    placed: &[(
+        &ryu_ipc2581::parse::step::Component,
+        crate::board::file::Placement,
+    )],
+    occ: &BTreeMap<String, Vec<Key>>,
+    rails: &BTreeSet<String>,
+    notes: &mut Vec<Note>,
+) -> Board {
+    let refs = copper::net_refs(doc, occ, rails);
+    let copper_count = layers
+        .stackup
+        .as_ref()
+        .map_or(layers.order.len(), crate::board::stackup::Stackup::copper);
+    let mut b = Board {
+        name: stem.to_owned(),
+        outline,
+        cutouts,
+        stackup: layers.stackup.clone(),
+        preset: crate::board::preset::base_for(copper_count),
+        rules: Default::default(),
+        class_rules: BTreeMap::new(),
+        placements: BTreeMap::new(),
+        tracks: BTreeMap::new(),
+        vias: BTreeMap::new(),
+        holes: BTreeMap::new(),
+        pours: BTreeMap::new(),
+        keepouts: BTreeMap::new(),
+        drawings: BTreeMap::new(),
+    };
+    // The holes placed pins took.
+    let mut pin_places = Vec::new();
+    for (c, pl) in placed {
+        let Some(o) = occ.get(&c.refdes) else {
+            continue;
+        };
+        let fp = &footprints[&c.package].footprint;
+        let place = ryu_board::geom::Place {
+            at: ryu_board::geom::Point::new(pl.at[0], pl.at[1]),
+            rot: ryu_board::geom::Mdeg::new(pl.rotation_mdeg),
+            mirror: !pl.side.is_top(),
+            scale: None,
+        };
+        for p in fp.pads.values().filter(|p| p.drill.is_some()) {
+            let q = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
+            pin_places.push(([q.x, q.y], c.refdes.clone()));
+        }
+        b.placements.insert(o.clone(), pl.clone());
+    }
+    let pin_holes = copper::pin_holes(doc, &pin_places);
+    copper::tracks(doc, layers, &refs, &mut b, source, notes);
+    copper::vias(doc, layers, &refs, &pin_holes, &mut b, source, notes);
+    copper::shapes(doc, layers, &refs, &mut b, source, notes);
+    // Rules: IPC-2581 carries none ryueda reads; the preset's.
+    notes.push(Note::warning(
+        Code::ImportRuleDropped,
+        source,
+        "rules",
+        &format!(
+            "an IPC-2581 board carries no design rules ryueda reads: the {copper_count}-layer preset's"
+        ),
+    ));
+    for s in doc.stackup.iter().filter(|s| s.impedance) {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                source,
+                &format!("impedance {}", s.layer),
+                "an impedance spec on a stackup layer: ryueda's controlled impedance is set on its nets' classes",
+            )
+            .with("constraint", "impedance"),
+        );
+    }
+    b
+}
+
+/// An IPC-2581 file into the import model, and the files read (the one).
+pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
+    let (doc, source, stem) = load(path, job)?;
+    let mut notes = file_notes(&doc, &source);
     let step = doc.step.name.as_str();
     let layers = board::layers(&doc, &source, &mut notes)?;
-    let (outline, cutouts) = board::outline(&doc, &source, &mut notes)?;
+    let shape = board::outline(&doc, &source, &mut notes)?;
     let footprints = footprint::footprints(&doc, &layers, &source, &mut notes);
     let placed = board::placements(&doc, &layers, &footprints, &source, &mut notes);
     // Library keys: `<file> <package>`, as 11.D keys a board's footprints.
@@ -158,69 +255,18 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         .zip(&occ_list)
         .map(|((c, _), o)| (c.refdes.clone(), o.clone()))
         .collect();
-    let refs = copper::net_refs(&doc, &occ, &design.rails);
-    let copper_count = layers
-        .stackup
-        .as_ref()
-        .map_or(layers.order.len(), crate::board::stackup::Stackup::copper);
-    let mut b = Board {
-        name: stem.clone(),
-        outline,
-        cutouts,
-        stackup: layers.stackup.clone(),
-        preset: crate::board::preset::base_for(copper_count),
-        rules: Default::default(),
-        class_rules: BTreeMap::new(),
-        placements: BTreeMap::new(),
-        tracks: BTreeMap::new(),
-        vias: BTreeMap::new(),
-        holes: BTreeMap::new(),
-        pours: BTreeMap::new(),
-        keepouts: BTreeMap::new(),
-        drawings: BTreeMap::new(),
-    };
-    // The holes placed pins took.
-    let mut pin_places = Vec::new();
-    for ((c, pl), o) in placed.iter().zip(&occ_list) {
-        let fp = &footprints[&c.package].footprint;
-        let place = ryu_board::geom::Place {
-            at: ryu_board::geom::Point::new(pl.at[0], pl.at[1]),
-            rot: ryu_board::geom::Mdeg::new(pl.rotation_mdeg),
-            mirror: !pl.side.is_top(),
-            scale: None,
-        };
-        for p in fp.pads.values().filter(|p| p.drill.is_some()) {
-            let q = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
-            pin_places.push(([q.x, q.y], c.refdes.clone()));
-        }
-        b.placements.insert(o.clone(), pl.clone());
-    }
-    let pin_holes = copper::pin_holes(&doc, &pin_places);
-    copper::tracks(&doc, &layers, &refs, &mut b, &source, &mut notes);
-    copper::vias(
-        &doc, &layers, &refs, &pin_holes, &mut b, &source, &mut notes,
-    );
-    copper::shapes(&doc, &layers, &refs, &mut b, &source, &mut notes);
-    // Rules: IPC-2581 carries none ryueda reads; the preset's.
-    notes.push(Note::warning(
-        Code::ImportRuleDropped,
+    let b = build_board(
+        &doc,
         &source,
-        "rules",
-        &format!(
-            "an IPC-2581 board carries no design rules ryueda reads: the {copper_count}-layer preset's"
-        ),
-    ));
-    for s in doc.stackup.iter().filter(|s| s.impedance) {
-        notes.push(
-            Note::warning(
-                Code::ImportRuleDropped,
-                &source,
-                &format!("impedance {}", s.layer),
-                "an impedance spec on a stackup layer: ryueda's controlled impedance is set on its nets' classes",
-            )
-            .with("constraint", "impedance"),
-        );
-    }
+        &stem,
+        &layers,
+        shape,
+        &footprints,
+        &placed,
+        &occ,
+        &design.rails,
+        &mut notes,
+    );
     let mut m = Import::new(SourceKind::Ipc2581);
     m.library = library;
     for (k, f) in footprints {

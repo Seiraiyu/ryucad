@@ -610,6 +610,10 @@ pub enum Request {
         /// The board's ID, in place of the derived one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         board: Option<String>,
+        /// An EDIF design's IPC-2581 board, joined by designator (an
+        /// absolute path).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pcb: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

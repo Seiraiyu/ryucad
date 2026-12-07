@@ -28,6 +28,8 @@ pub struct Ask {
     /// The design's ID, and the board's, in place of the derived ones.
     pub design: Option<String>,
     pub board: Option<String>,
+    /// An EDIF design's IPC-2581 board (absolute).
+    pub pcb: Option<PathBuf>,
     pub dry_run: bool,
 }
 
@@ -287,16 +289,35 @@ pub fn design_with(
         .with("name", name.as_str())
         .with("path", &rec_path));
     }
+    if ask.pcb.is_some() && kind != SourceKind::Edif {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--pcb names an EDIF design's board; this source isn't EDIF",
+        )
+        .with("param", "pcb"));
+    }
     job.check()?;
     let (model, read_files) = {
         let _s = crate::profile::stage("import.read");
-        read(&path, job)?
+        match &ask.pcb {
+            Some(pcb) => crate::edif::read_with_board(&path, pcb, job)?,
+            None => read(&path, job)?,
+        }
     };
-    let _ = kind;
+    let pcb = match &ask.pcb {
+        Some(p) => {
+            let canon = |p: &Path| {
+                crate::source::plain(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            };
+            Some(relative(&canon(session.root()), &canon(p)))
+        }
+        None => None,
+    };
     let opts = Options {
         layout: ask.layout,
         design: ask.design.clone(),
         board: ask.board.clone(),
+        pcb,
     };
     let mut planned = {
         let _s = crate::profile::stage("import.plan");
@@ -456,7 +477,10 @@ pub(crate) fn again(
         .with("path", entry));
     }
     job.check()?;
-    let (model, read_files) = read(&path, job)?;
+    let (model, read_files) = match &r.options.pcb {
+        Some(pcb) => crate::edif::read_with_board(&path, &session.root().join(pcb), job)?,
+        None => read(&path, job)?,
+    };
     let base = super::write::baseline(r);
     let planned = super::write::plan_over(session, id, &model, &r.options, &base)?;
     let files = hashes_of(session.root(), &read_files)?;
@@ -837,6 +861,7 @@ mod tests {
             layout: Layout::Keep,
             design: None,
             board: None,
+            pcb: None,
             dry_run: false,
         }
     }
@@ -931,6 +956,7 @@ mod tests {
                 layout: Layout::Keep,
                 design: None,
                 board: None,
+                pcb: None,
             },
             ryueda: "0.0.0".into(),
             written: Default::default(),
