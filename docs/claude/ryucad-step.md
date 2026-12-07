@@ -135,13 +135,13 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
 - **#443's interim.** `import_body_missing` gains `external` (`{file, products, format?}` per file the externally defined products name), its message naming the files ryucad didn't read yet (24.D reads them: see External-reference assemblies).
 - **On export.** A STEP export's answer gives `transfer`:
   - `written`: the writer's counts by category;
-  - `omitted`: `history` always, then `sketches`, `datums`, `annotations`, `appearance` and `properties` when the written parts have them;
+  - `omitted`: `history` always, then `sketches`, `datums`, `annotations`, `appearance` and `properties` when the written parts have them, and `features` when `skip_failing` left failing features out (ryucad 37.A: its count is the answer's `skipped`, and only `export_skipped` warns of them);
   - `approximated`: bodies written within a tolerance, with `bound_m`.
 
   `export_metadata_omitted` warns for appearance and properties. Its message begins with its code, so the warning lifted into the CLI's envelope (a message alone) still names it. No byte of any export changes.
 - **The app.** The import dialog shows the summaries under "What the file holds:", the export dialog what STEP left out under "Not written to STEP:".
 - **step-hunt.** `whole_import` records `transfer_counts` per case (`Ran::transfer`) and the report sums them per source (`transfer` in report.json, a line under the counts in report.md); nothing judges them.
-- **Testing.** `import.rs` unit tests (answers, refusals, external names, `import.report`), `export.rs` (written, omitted, a colour warned, the same bytes), `tests/cli.rs`'s `transfer_reports_from_the_cli` both ways, the `transfer` golden section (one thread and four; the external refusal's fixture path replaced, as it differs between machines), the app's `core::step` and `core::export` tests and the import window test.
+- **Testing.** `import.rs` unit tests (answers, refusals, external names, `import.report`), `export.rs` (written, omitted, a colour warned, the same bytes), `tests/cli.rs`'s `transfer_reports_from_the_cli` both ways, the `transfer` golden section (one thread and four; the external refusal's fixture path replaced, as it differs between machines), the app's `core::step` and `core::export` tests and the import window test; ryucad 37.A's `export.rs` assertions, `exports_skip_what_fails_from_the_cli`'s, the app's `a_skipped_export_says_which_features_it_left_out` and the `transfer_skipped` golden section.
 
 ## Appearance exchange (decided in ryucad phase 24)
 
@@ -149,6 +149,7 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The transfer report** interprets the styles of every body an import read and every occurrence style an instance (or a flattened `place.via`) stands for, through `census::Read::instances`; the others are `unplaced` in the appearance category, each with its styled item and usages, and stay `retained`.
 - **Export writes the resolved appearance**, as renders show it (material colours included, the viewer's never), through `appearance::looks` in the session of the commit it reads: a label's official commit (the owner's answer to question 438), so ryupdm's packages stay a function of that commit. An occurrence drawn otherwise than its product is an override on that body: in OCCT's style by context one usage deep, context dependent deeper (`step.md`). Omitted, and warned once as `export_metadata_omitted`: faces drawn otherwise only in an assembly, looks with an opacity and no colour, reference solids' looks, other projects' parts; `--no-appearance` writes none and says so.
 - **The fixpoint** holds with metadata: a painted file imported and exported with its header is the same bytes.
+- **Renders (ryucad 37.A).** `appearance.rs`' `an_imported_parts_file_colours_render` and `an_imported_assemblys_occurrences_render_apart` render ryustep's painted fixtures from six views (160 × 120, leaving out the corner where every render draws its axis triad). A file's body, face and occurrence colours draw as painted, a translucent body shows the background, the layer turned off draws the viewer's colour, and a person's entry draws over it.
 
 ## Materials and properties (decided in ryucad phase 24)
 
