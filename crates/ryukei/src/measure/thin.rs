@@ -1,0 +1,226 @@
+//! Thin regions of a body (ryucad 36, design 1230, #1293): pairs of its
+//! faces that don't touch yet lie closer than a threshold. That is a
+//! wall, a gap or a narrow step a few microns across, which no view
+//! shows and which is almost always a mistake (a sketch a hair inside a
+//! face).
+//!
+//! Faces that share a vertex are never compared: their distance is zero
+//! where they meet, so a knife edge between two faces meeting at a tiny
+//! angle isn't found. Faces that cross away from their edges are the
+//! self-intersection check's ([`crate::check::check_intersections`]), so
+//! a distance of exactly zero isn't reported here.
+//!
+//! A wall or a gap is also near the faces around it: a bore stopped 3 µm
+//! under a plate's top leaves its cap 3 µm under the top (a wall), and
+//! its side's rim 3 µm under it too. A narrow pair is the same region
+//! seen again when one of its faces touches a face that makes a wall or a
+//! gap with the other, and is left out. A step or a face narrower than
+//! the threshold, with no wall or gap beside it, stays.
+//!
+//! A box tree over the faces' boxes, each grown by the threshold, gives
+//! the candidate pairs. Each pair's distance ([`super::distance`]) stops
+//! once its lower bound clears the threshold, so pairs millimetres apart
+//! cost one coarse round, and is refined to a quarter of the threshold
+//! otherwise. A pair whose bound still straddles the threshold is
+//! reported with that bound. Pairs run on the current rayon pool and are
+//! gathered in pair order: one thread and many give the same bits.
+
+use super::distance::{DistanceOptions, distance_in};
+use super::{Entity, Value};
+use crate::Error;
+use crate::geom::{Point3, Rigid, Vector3};
+use crate::intersect::broad::BoxTree;
+use crate::intersect::face_box;
+use crate::tol::LINEAR_RESOLUTION;
+use crate::topo::{Body, FaceId, Sense, VertexId};
+use crate::work::{Meter, Work};
+use std::collections::BTreeSet;
+
+/// How [`thin`] looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThinOptions {
+    /// Faces closer than this, in metres, are thin. Zero (or anything not
+    /// a positive finite number) finds nothing.
+    pub threshold: f64,
+}
+
+/// What lies between two faces found close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThinKind {
+    /// Material: the faces face away from each other (a skin).
+    Wall,
+    /// Empty space: they face each other (a slit).
+    Gap,
+    /// Neither: a step a few microns high, or a face narrower than the
+    /// threshold between them.
+    Narrow,
+}
+
+/// Two faces of a body closer than the threshold, the nearest points of
+/// each, and what lies between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thin {
+    pub faces: [FaceId; 2],
+    pub distance: Value,
+    pub points: [Point3; 2],
+    pub kind: ThinKind,
+}
+
+/// What [`thin`] found: the thin pairs, and the pairs whose distance
+/// couldn't be measured (a measure refusal: unsupported or uncertain),
+/// both in face order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThinReport {
+    pub thin: Vec<Thin>,
+    pub unchecked: Vec<[FaceId; 2]>,
+}
+
+/// The pairs of `body`'s faces that share no vertex and lie closer than
+/// `opts.threshold`. See the module documentation.
+pub fn thin(body: &Body, opts: &ThinOptions) -> Result<ThinReport, Error> {
+    thin_with(body, opts, &Work::unlimited())
+}
+
+/// [`thin`] under `work`: `Cancelled` or `BudgetExceeded` when it stops.
+pub fn thin_with(body: &Body, opts: &ThinOptions, work: &Work) -> Result<ThinReport, Error> {
+    crate::work::run(work, |m| thin_in(body, opts, m))
+}
+
+/// One pair's verdict.
+enum Pair {
+    Clear,
+    Thin(Thin),
+    Unchecked([FaceId; 2]),
+}
+
+fn thin_in(body: &Body, opts: &ThinOptions, m: &Meter<'_>) -> Result<ThinReport, Error> {
+    let t = opts.threshold;
+    if !(t.is_finite() && t > 0.0) {
+        return Ok(ThinReport::default());
+    }
+    let faces: Vec<FaceId> = body.faces().collect();
+    let corners: Vec<BTreeSet<VertexId>> = faces.iter().map(|&f| vertices(body, f)).collect();
+    let boxes: Vec<_> = faces
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| (face_box(body, f).grow(t), i))
+        .collect();
+    let pairs: Vec<(usize, usize)> = BoxTree::new(boxes)
+        .self_pairs()
+        .into_iter()
+        .filter(|&(i, j)| corners[i].is_disjoint(&corners[j]))
+        .collect();
+    let found = m.par_map(&pairs, |m, &(i, j)| pair(body, [faces[i], faces[j]], t, m));
+    let mut out = ThinReport::default();
+    for p in found {
+        match p? {
+            Pair::Clear => {}
+            Pair::Thin(x) => out.thin.push(x),
+            Pair::Unchecked(f) => out.unchecked.push(f),
+        }
+    }
+    // A narrow pair beside a wall or a gap is that region again.
+    let index = |f: FaceId| faces.iter().position(|&g| g == f).expect("a face");
+    let opposed: Vec<[usize; 2]> = out
+        .thin
+        .iter()
+        .filter(|t| t.kind != ThinKind::Narrow)
+        .map(|t| [index(t.faces[0]), index(t.faces[1])])
+        .collect();
+    let touches = |i: usize, j: usize| i == j || !corners[i].is_disjoint(&corners[j]);
+    let echoed = |a: usize, b: usize| {
+        opposed.iter().any(|&[x, y]| {
+            (x == a && touches(y, b))
+                || (y == a && touches(x, b))
+                || (x == b && touches(y, a))
+                || (y == b && touches(x, a))
+        })
+    };
+    out.thin
+        .retain(|t| t.kind != ThinKind::Narrow || !echoed(index(t.faces[0]), index(t.faces[1])));
+    Ok(out)
+}
+
+/// The vertices of face `f`: its edges' ends and any lone vertex.
+fn vertices(body: &Body, f: FaceId) -> BTreeSet<VertexId> {
+    let mut out = BTreeSet::new();
+    for l in body.face_loops(f) {
+        if let Some(v) = body.loops[l].vertex {
+            out.insert(v);
+        }
+        for fin in body.loop_fins(l) {
+            let e = &body.edges[body.fins[fin].edge];
+            out.insert(e.start);
+            out.insert(e.end);
+        }
+    }
+    out
+}
+
+/// Faces `faces` measured against threshold `t`: clear, thin, or not
+/// measurable.
+fn pair(body: &Body, faces: [FaceId; 2], t: f64, m: &Meter<'_>) -> Result<Pair, Error> {
+    let both = face_box(body, faces[0]).union(&face_box(body, faces[1]));
+    let size = (both.max() - both.min()).length().max(LINEAR_RESOLUTION);
+    let opts = DistanceOptions {
+        tolerance: t / 4.0 / size,
+        closed_only: false,
+    };
+    let id = Rigid::IDENTITY;
+    let d = match distance_in(
+        (body, Entity::Face(faces[0]), &id),
+        (body, Entity::Face(faces[1]), &id),
+        &opts,
+        Some(t),
+        m,
+    ) {
+        Ok(d) => d,
+        Err(Error::InvalidMeasure(_)) => return Ok(Pair::Unchecked(faces)),
+        Err(e) => return Err(e),
+    };
+    let (v, lower) = (d.distance.value(), d.distance.value() - d.distance.bound());
+    // Faces that meet are the self-intersection check's; faces surely the
+    // threshold or more apart are clear.
+    if v <= 0.0 || lower >= t {
+        return Ok(Pair::Clear);
+    }
+    Ok(Pair::Thin(Thin {
+        faces,
+        distance: d.distance,
+        points: d.points,
+        kind: kind(body, faces, d.points),
+    }))
+}
+
+/// What lies between `faces` near `points`, by their outward normals
+/// there: opposed normals facing away from each other are a wall,
+/// towards each other a gap; anything else a narrow step.
+fn kind(body: &Body, faces: [FaceId; 2], points: [Point3; 2]) -> ThinKind {
+    let (Some(na), Some(nb)) = (
+        outward(body, faces[0], points[0]),
+        outward(body, faces[1], points[1]),
+    ) else {
+        return ThinKind::Narrow;
+    };
+    if na.dot(nb) > -0.5 {
+        return ThinKind::Narrow;
+    }
+    let d = points[1] - points[0];
+    match (na.dot(d), nb.dot(d)) {
+        (a, b) if a < 0.0 && b > 0.0 => ThinKind::Wall,
+        (a, b) if a > 0.0 && b < 0.0 => ThinKind::Gap,
+        _ => ThinKind::Narrow,
+    }
+}
+
+/// Face `f`'s outward unit normal at its point nearest `p`.
+fn outward(body: &Body, f: FaceId, p: Point3) -> Option<Vector3> {
+    let face = &body.faces[f];
+    let s = &body.surfaces[face.surface];
+    let (u, v) = s.project(p).param;
+    let n = s.normal(u, v)?.get();
+    Some(match face.sense {
+        Sense::Forward => n,
+        Sense::Reversed => -n,
+    })
+}

@@ -416,13 +416,16 @@ pub fn distance_with(
     opts: &DistanceOptions,
     work: &Work,
 ) -> Result<Distance, Error> {
-    crate::work::run(work, |m| distance_in(a, b, opts, m))
+    crate::work::run(work, |m| distance_in(a, b, opts, None, m))
 }
 
-fn distance_in(
+/// [`distance`] with a meter. Past `clear_of`, a mesh round whose lower
+/// bound is already beyond it ends the measure there ([`super::thin`]).
+pub(super) fn distance_in(
     a: (&Body, Entity, &Rigid),
     b: (&Body, Entity, &Rigid),
     opts: &DistanceOptions,
+    clear_of: Option<f64>,
     meter: &Meter,
 ) -> Result<Distance, Error> {
     let (a, b) = (Side::new(a)?, Side::new(b)?);
