@@ -2317,11 +2317,8 @@ pub fn model_of(doc: &PcbDoc, id: &str, source: &str) -> Option<Result<(Vec<u8>,
 }
 
 /// The board's components no schematic part is, made parts of the
-/// design's root (design 1145's board-only imports): each a component of
-/// a generated symbol (a box, a pin per pad number, as 11.A's), its
-/// library component of its footprint, its pins on the board's nets
-/// (a rail's when the design has one of the name, else the root's net
-/// of the name, made when missing). Their occurrences by index.
+/// design's root through [`crate::import::board_only::add`], each pad's
+/// net by its number. Their occurrences by index.
 #[allow(clippy::too_many_arguments)]
 fn board_only(
     doc: &PcbDoc,
@@ -2333,11 +2330,10 @@ fn board_only(
     source: &str,
     notes: &mut Vec<Note>,
 ) -> BTreeMap<usize, Vec<Key>> {
-    use crate::import::model::{Component, LibCompSpec, Net, To};
+    use crate::import::board_only::{Part, add};
     let des = designators(doc);
-    let root = design.root.clone();
-    let rails: std::collections::BTreeSet<String> = design.rails.clone();
-    let mut out = BTreeMap::new();
+    let mut parts = Vec::new();
+    let mut index = Vec::new();
     for &ci in unlinked {
         let c = &doc.components[ci];
         let Some((fk, _)) = keys.get(&ci) else {
@@ -2354,36 +2350,7 @@ fn board_only(
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        let sk = fk.clone();
-        generated
-            .symbols
-            .entry(sk.clone())
-            .or_insert_with(|| crate::kicad::board::generated_symbol(&fp.name, &numbers));
-        let refdes = des.get(&ci).cloned().unwrap_or_default();
-        let props = vec![
-            ("Reference".to_owned(), refdes.clone()),
-            (
-                "Value".to_owned(),
-                c.get("COMMENT").unwrap_or("").to_owned(),
-            ),
-        ];
-        let placeholder = crate::id::Id::parse("x", "placeholder").expect("an ID");
-        let fields = crate::kicad::import::component(
-            &props,
-            crate::libcomp::LibRef::local(placeholder),
-            Vec::new(),
-        );
-        generated
-            .components
-            .entry(sk.clone())
-            .or_insert(LibCompSpec {
-                symbol: sk.clone(),
-                footprints: vec![fk.clone()],
-                fields,
-            });
-        // Pads' nets, by number.
-        let mut pins = BTreeMap::new();
-        let block = design.blocks.get_mut(&root).expect("the root");
+        let mut nets = BTreeMap::new();
         for (_, _, pre, p) in &doc.prims {
             let (super::pcblib::Prim::Pad(pd), Some(n)) = (p, pre.net) else {
                 continue;
@@ -2394,71 +2361,26 @@ fn board_only(
             let Some(name) = doc.nets.get(usize::from(n)).and_then(|x| x.get("NAME")) else {
                 continue;
             };
-            let up = name.to_uppercase();
-            let to = if rails.contains(&up) {
-                To::Rail(up)
-            } else if let Some((k, _)) = block
-                .nets
-                .iter()
-                .find(|(_, x)| x.name.eq_ignore_ascii_case(name))
-            {
-                To::Net(k.clone())
-            } else {
-                let k = Key::new("net", format!("/:board:{up}"));
-                block.nets.entry(k.clone()).or_insert(Net {
-                    name: crate::kicad::names::sanitize(&up),
-                    ..Default::default()
-                });
-                To::Net(k)
-            };
-            pins.insert(pd.name.clone(), to);
+            nets.insert(pd.name.clone(), name.to_owned());
         }
-        let refdes = if crate::conn::refdes_ok(&refdes) {
-            refdes
-        } else {
-            "U?".into()
-        };
-        let uid = c
-            .get("UNIQUEID")
-            .filter(|u| !u.is_empty())
-            .map_or_else(|| format!("c{ci}"), str::to_owned);
-        let ck = Key::new("component", format!("board:{uid}"));
-        block.components.insert(
-            ck.clone(),
-            Component {
-                of: sk.clone(),
-                refdes,
-                footprint: Some(fk.clone()),
-                value: c
-                    .get("COMMENT")
-                    .map(str::to_owned)
-                    .filter(|v| !v.is_empty()),
-                parameters: BTreeMap::new(),
-                tags: Default::default(),
-                pins,
-            },
-        );
-        out.insert(ci, vec![ck]);
+        parts.push(Part {
+            uid: c
+                .get("UNIQUEID")
+                .filter(|u| !u.is_empty())
+                .map_or_else(|| format!("c{ci}"), str::to_owned),
+            refdes: des.get(&ci).cloned().unwrap_or_default(),
+            value: c.get("COMMENT").unwrap_or("").to_owned(),
+            footprint: fk.clone(),
+            footprint_name: fp.name.clone(),
+            numbers,
+            nets,
+        });
+        index.push(ci);
     }
-    if !out.is_empty() {
-        notes.push(
-            Note::warning(
-                Code::ImportDropped,
-                source,
-                "board-only parts",
-                &format!(
-                    "{} board parts with no schematic part: parts of the root with generated symbols",
-                    out.len()
-                ),
-            )
-            .with("reason", "generated_symbol")
-            .with("count", out.len()),
-        );
-        if let Some(b) = design.blocks.get_mut(&root) {
-            crate::kicad::names::unique(source, b, notes);
-        }
-    }
-    out
+    index
+        .into_iter()
+        .zip(add(&parts, design, generated, source, notes))
+        .collect()
 }
 
 /// A board mapped: the model's board, its footprints in library form
