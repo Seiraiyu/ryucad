@@ -1383,7 +1383,15 @@ fn build_body(
         .collect();
     // The body is kept however applying it goes: moving what it misses
     // needs it again.
-    let made = apply_all(part, id, ty, (kop, operation.as_str()), &targets, &tools, run);
+    let made = apply_all(
+        part,
+        id,
+        ty,
+        (kop, operation.as_str()),
+        &targets,
+        &tools,
+        run,
+    );
     // A tool that changed nothing still applied its body: a pattern of
     // it may reach what it missed (#816).
     let applied = Arc::new(Applied::new(Arc::clone(&own), operation, places, others));
@@ -3539,7 +3547,10 @@ mod tests {
         assert_eq!(state(&r, "miss", "y").hash, state(&r, "y", "y").hash);
         let w = r.warnings(&p.id);
         let miss = w.iter().find(|w| w["feature"] == "miss").unwrap();
-        assert_eq!((&miss["code"], &miss["tool"]), (&json!("feature_no_effect"), &json!("x")));
+        assert_eq!(
+            (&miss["code"], &miss["tool"]),
+            (&json!("feature_no_effect"), &json!("x"))
+        );
         // Nothing acts on a consumed solid.
         let e = err("late");
         assert_eq!(e.code, Code::BodyConsumed, "{e}");

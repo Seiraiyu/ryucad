@@ -1441,9 +1441,7 @@ pub(crate) mod tests {
                    "ops": [{"op": "add", "type": "point", "at": [40, 5]}]}),
         )
         .unwrap();
-        let through = |points: Value| {
-            json!({"points": points, "form": "simple", "diameter": 2, "depth": "through_next"})
-        };
+        let through = |points: Value| json!({"points": points, "form": "simple", "diameter": 2, "depth": "through_next"});
         put(&mut s, "h", through(json!(["p1"])));
         let alone = volume(&after(&mut s, "h").unwrap());
         // p5 lies off the box: its axis meets nothing, so it is skipped

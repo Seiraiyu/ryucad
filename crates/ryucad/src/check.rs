@@ -706,7 +706,13 @@ mod tests {
             .unwrap_or_else(|| panic!("{v}"))
             .clone();
         assert_eq!(
-            (&f["severity"], &f["part"], &f["feature"], &f["target"], &f["tool"]),
+            (
+                &f["severity"],
+                &f["part"],
+                &f["feature"],
+                &f["target"],
+                &f["tool"]
+            ),
             (
                 &json!("warning"),
                 &json!("demo"),

@@ -2752,7 +2752,15 @@ mod tests {
             .iter()
             .map(|k| k.name)
             .collect();
-        for k in ["feature", "target", "operation", "tool", "point", "seed", "instance"] {
+        for k in [
+            "feature",
+            "target",
+            "operation",
+            "tool",
+            "point",
+            "seed",
+            "instance",
+        ] {
             assert!(keys.contains(&k), "{k}");
         }
     }
