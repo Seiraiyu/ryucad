@@ -734,6 +734,34 @@ mod tests {
     }
 
     #[test]
+    fn a_blind_seed_that_misses_still_patterns_onto_the_part() {
+        let (_dir, mut s) = crate::hole::tests::drilled();
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "s",
+                   "ops": [{"op": "add", "type": "point", "at": [40, 5]}]}),
+        )
+        .unwrap();
+        // The seed at p5 lies off the box and drills nothing; its
+        // instance 30 mm back lands at (10, 5), on it.
+        put(&mut s, "h", "hole", hole(&["p5"]));
+        put(
+            &mut s,
+            "pat",
+            "pattern",
+            json!({"form": "linear", "features": ["h"], "direction": "x",
+                   "spacing": 30, "count": 2, "reverse": true, "targets": ["b"]}),
+        );
+        let seed = after(&mut s, "h", "b").unwrap();
+        let pat = after(&mut s, "pat", "b").unwrap();
+        assert!(
+            pat.body.faces().count() > seed.body.faces().count(),
+            "the instance drills the box"
+        );
+    }
+
+    #[test]
     fn patterns_that_wont_do() {
         let (_dir, mut s) = crate::hole::tests::drilled();
         put(&mut s, "h", "hole", hole(&["p1"]));
@@ -745,18 +773,23 @@ mod tests {
             }
             v
         };
-        // An instance off the box cuts nothing: the error says which.
+        // An instance off the box cuts nothing (#816): skipped with a
+        // warning saying which, and the box passes through as the seed
+        // left it.
         put(
             &mut s,
             "pat",
             "pattern",
             linear(json!(["h"]), json!({"spacing": 30})),
         );
-        let e = after(&mut s, "pat", "b").unwrap_err();
-        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        let seeded = after(&mut s, "h", "b").unwrap();
+        assert_eq!(after(&mut s, "pat", "b").unwrap().hash, seeded.hash);
+        let w = s.rebuilt(&id("p")).unwrap().warnings(&id("p"));
+        let w: Vec<&Value> = w.iter().filter(|x| x["feature"] == "pat").collect();
         assert_eq!(
-            (&e.details["seed"], &e.details["instance"]),
-            (&json!("h"), &json!([1]))
+            (&w[0]["code"], &w[0]["seed"], &w[0]["instance"]),
+            (&json!("feature_no_effect"), &json!("h"), &json!([1])),
+            "{w:?}"
         );
         // Every instance skipped leaves nothing to do.
         put(

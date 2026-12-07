@@ -1474,7 +1474,8 @@ pub(crate) mod tests {
     fn holes_that_wont_do() {
         let (_dir, mut s) = drilled();
         let simple = |points: Value| json!({"points": points, "form": "simple", "diameter": 2, "depth": {"blind": 3}});
-        // A point off the box cuts nothing: the error names it.
+        // A point off the box cuts nothing (#816): skipped with a warning
+        // naming it, and the other drilled as if alone.
         call(
             &mut s,
             "sketch.edit",
@@ -1482,12 +1483,15 @@ pub(crate) mod tests {
                    "ops": [{"op": "add", "type": "point", "at": [40, 5]}]}),
         )
         .unwrap();
+        put(&mut s, "h", simple(json!(["p1"])));
+        let alone = volume(&after(&mut s, "h").unwrap());
         put(&mut s, "h", simple(json!(["p1", "p5"])));
-        let e = after(&mut s, "h").unwrap_err();
-        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        near(volume(&after(&mut s, "h").unwrap()), alone);
+        let w = s.rebuilt(&id("p")).unwrap().warnings(&id("p"));
         assert_eq!(
-            (&e.details["tool"], &e.details["point"]),
-            (&json!("h"), &json!("p5"))
+            (&w[0]["code"], &w[0]["tool"], &w[0]["point"]),
+            (&json!("feature_no_effect"), &json!("h"), &json!("p5")),
+            "{w:?}"
         );
         for (points, code, pointer) in [
             (json!(["p9"]), Code::NotFound, "/points/0"),
