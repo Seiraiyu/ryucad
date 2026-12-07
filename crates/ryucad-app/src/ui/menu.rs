@@ -130,10 +130,15 @@ fn items(
                     }
                     // Down to the window's bottom, then scrolled: a project
                     // may have more parts than the screen has rows (#209).
-                    let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0;
+                    // At least `room` tall when it scrolls: a popup's first
+                    // frame is egui's default area size (400 pt), and the
+                    // list would otherwise keep that height, cut off (#1370).
+                    let room =
+                        (ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0).max(120.0);
                     egui::ScrollArea::vertical()
                         .id_salt(c.id)
-                        .max_height(room.max(120.0))
+                        .max_height(room)
+                        .min_scrolled_height(room)
                         .show(ui, |ui| {
                             for ch in list {
                                 let b = egui::Button::selectable(ch.on, &ch.label);
