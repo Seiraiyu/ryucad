@@ -140,3 +140,66 @@ fn a_join_seated_three_microns_low_is_a_narrow_step() {
         );
     }
 }
+
+/// A plate with a ⌀`2r` bore whose wall comes within `gap` of the plate's
+/// x = 0 side.
+fn bored_near_the_side(r: f64, gap: f64) -> Body {
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), r, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    run(
+        BooleanOp::Subtract,
+        &plate,
+        &[(&bore, at(r + gap, 10.0 * MM, -2.0 * MM))],
+    )
+}
+
+/// A tube 10 mm long: outer radius 5 mm, a coaxial bore leaving `wall`.
+fn tube(wall: f64) -> Body {
+    let outer = primitive::cylinder(OpKey(1), 5.0 * MM, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), 5.0 * MM - wall, 14.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    run(
+        BooleanOp::Subtract,
+        &outer,
+        &[(&bore, at(0.0, 0.0, -2.0 * MM))],
+    )
+}
+
+#[test]
+fn a_bore_five_microns_from_the_side_is_a_wall_by_the_mesh() {
+    let r = thin(&bored_near_the_side(4.0 * MM, 5.0 * UM), &ten_um()).unwrap();
+    assert_eq!(r.thin.len(), 1, "{r:?}");
+    let t = r.thin[0];
+    assert_eq!(t.kind, ThinKind::Wall);
+    assert!(t.distance.holds(5.0 * UM, 0.0), "{:?}", t.distance);
+    assert!(t.distance.bound() <= 2.5 * UM, "{:?}", t.distance);
+}
+
+#[test]
+fn a_tube_five_microns_thick_is_a_wall_by_the_mesh() {
+    let r = thin(&tube(5.0 * UM), &ten_um()).unwrap();
+    assert_eq!(r.thin.len(), 1, "{r:?}");
+    assert_eq!(r.thin[0].kind, ThinKind::Wall);
+    assert!(
+        r.thin[0].distance.holds(5.0 * UM, 0.0),
+        "{:?}",
+        r.thin[0].distance
+    );
+}
+
+#[test]
+fn a_tube_a_millimetre_thick_clears_in_one_round() {
+    // Its two walls' boxes overlap, so the pair is measured; the cut-off
+    // ends it after one coarse round: 3,081 units, where measuring down
+    // to a quarter of the threshold took 19,617 (cox-worker-3).
+    let w = ryukei::work::Work::unlimited().with_budget(4_000);
+    let r = ryukei::measure::thin_with(&tube(1.0 * MM), &ten_um(), &w).unwrap();
+    assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{r:?}");
+}
