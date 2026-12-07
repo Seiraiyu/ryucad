@@ -516,6 +516,10 @@ pub enum Planes {
     /// As [`PLANES`] bytes after the answer; each owner's `layers` names
     /// its layers in the bytes' order (the window's).
     Binary,
+    /// Not at all: each owner's `layers` names its layers, as with
+    /// [`Planes::Binary`], and no bytes follow (ryupdm 9.A: what the
+    /// hosted service's picker reads).
+    None,
 }
 
 impl Planes {
@@ -707,6 +711,8 @@ pub(crate) fn assemble(
     drop(stage);
     let stage = crate::profile::stage("scene.sent");
     let binary = ask.planes == Planes::Binary;
+    // Layers named, not drawn: binary planes and none.
+    let named = ask.planes != Planes::Json;
     let sent: Vec<(Value, Vec<u8>)> = send
         .par_iter()
         .map(|o| {
@@ -714,12 +720,14 @@ pub(crate) fn assemble(
                 return (json!({"ref": o.reference, "hash": o.hash}), Vec::new());
             }
             let shown = o.layers.iter().filter(|(l, _)| keep(l));
-            let (layers, bytes) = if binary {
+            let (layers, bytes) = if named {
                 let mut bytes = Vec::new();
                 let mut names = Vec::new();
                 for (l, ps) in shown {
                     names.push(Value::String(l.clone()));
-                    encode_layer(&mut bytes, ps);
+                    if binary {
+                        encode_layer(&mut bytes, ps);
+                    }
                 }
                 (Value::Array(names), bytes)
             } else {
@@ -1341,6 +1349,35 @@ mod tests {
             );
         }
         assert!(full["findings"].is_array() && full["ratsnest"].is_array());
+    }
+
+    #[test]
+    fn planes_none_names_each_owners_layers_and_sends_no_polygons() {
+        let (_dir, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse(crate::board::shapes::tests::BOARD, "board").unwrap();
+        let full = answer(&mut s, &b, &Ask::default()).unwrap();
+        let brief = reply(
+            &mut s,
+            &b,
+            &Ask {
+                planes: Planes::None,
+                ..Ask::default()
+            },
+        )
+        .unwrap()
+        .result;
+        let (full, brief) = (
+            full["owners"].as_array().unwrap(),
+            brief["owners"].as_array().unwrap(),
+        );
+        assert_eq!(full.len(), brief.len());
+        for (f, o) in full.iter().zip(brief) {
+            for k in ["ref", "kind", "net", "bbox", "hash"] {
+                assert_eq!(f[k], o[k], "{k} of {}", f["ref"]);
+            }
+            let names: Vec<&String> = f["layers"].as_object().unwrap().keys().collect();
+            assert_eq!(o["layers"], json!(names), "{}", f["ref"]);
+        }
     }
 
     #[test]

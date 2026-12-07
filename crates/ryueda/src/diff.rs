@@ -59,6 +59,9 @@ pub struct Options {
     pub board: Option<String>,
     /// Each board's DRC on both sides (`--drc`).
     pub drc: bool,
+    /// With `drc`, the layers each board's change shows on (`layers`:
+    /// from the CLI and the protocol; `check --against` leaves it off).
+    pub layers: bool,
 }
 
 /// A file's JSON, or `None` when it is missing or doesn't parse.
@@ -1014,6 +1017,41 @@ impl Read {
         }
         out
     }
+
+    /// Each of `ids`' boards' scene owners on this side (ryupdm 9.A): a
+    /// board the side hasn't, or that doesn't build there, has none.
+    fn owners(
+        &self,
+        session: &mut crate::session::Session,
+        ids: &BTreeSet<String>,
+    ) -> BTreeMap<String, std::sync::Arc<Vec<crate::board::scene::Owner>>> {
+        let mut out = BTreeMap::new();
+        for b in ids {
+            let Ok(id) = Id::parse(b, "board") else {
+                continue;
+            };
+            let owners = match self {
+                Read::Working => {
+                    if !session.project().boards.contains_key(&id) {
+                        continue;
+                    }
+                    session
+                        .board_scene_owners(&id)
+                        .ok()
+                        .map(std::sync::Arc::new)
+                }
+                Read::At { key, project, .. } => session
+                    .board_at(key, project, &id)
+                    .ok()
+                    .flatten()
+                    .map(|at| at.owners.clone()),
+            };
+            if let Some(o) = owners {
+                out.insert(b.clone(), o);
+            }
+        }
+        out
+    }
 }
 
 /// `diff` between revisions `from` and `to` of the session's project
@@ -1032,9 +1070,16 @@ pub fn between(
             Read::At { files, .. } => Files::clone(files),
         };
         let ids = crate::board::diff::board_ids(&files(&a), &files(&b));
+        let (from_owners, to_owners) = if opts.layers {
+            (a.owners(session, &ids), b.owners(session, &ids))
+        } else {
+            Default::default()
+        };
         crate::board::diff::Checks {
             from: a.checks(session, &ids),
             to: b.checks(session, &ids),
+            from_owners,
+            to_owners,
         }
     } else {
         Default::default()
