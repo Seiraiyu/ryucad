@@ -22,20 +22,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// How far a hole may sit from a pin's placed place and still be its
 /// drill: half a mil and a nanometre, as the files write both to three
 /// decimals of an inch.
-const NEAR: i64 = 12_701;
+pub(crate) const NEAR: i64 = 12_701;
 
 /// A flattened outline's chords lie within this of its arcs.
 const FLATTEN_NM: i64 = 1_000;
 
 /// Every drill hole on the board: its place, diameter, plating and the
 /// component its set names, found by place.
-struct Holes {
-    list: Vec<(Point, i64, bool, Option<String>)>,
+pub(crate) struct Holes {
+    pub list: Vec<(Point, i64, bool, Option<String>)>,
     cells: HashMap<(i64, i64), Vec<usize>>,
 }
 
 impl Holes {
-    fn of(doc: &Doc) -> Holes {
+    pub(crate) fn of(doc: &Doc) -> Holes {
         let drills: BTreeSet<&str> = doc
             .layers
             .iter()
@@ -77,6 +77,13 @@ impl Holes {
     /// The hole nearest `p` within [`NEAR`], a hole of `component`'s
     /// first: its diameter and plating.
     fn at(&self, p: Point, component: &str) -> Option<(i64, bool)> {
+        self.index_at(p, component)
+            .map(|i| (self.list[i].1, self.list[i].2))
+    }
+
+    /// The index of the hole nearest `p` within [`NEAR`], a hole of
+    /// `component`'s first.
+    pub(crate) fn index_at(&self, p: Point, component: &str) -> Option<usize> {
         let (cx, cy) = Self::cell(p);
         let mut best: Option<(bool, i128, usize)> = None;
         for dx in -1..=1 {
@@ -96,7 +103,7 @@ impl Holes {
                 }
             }
         }
-        best.map(|(.., i)| (self.list[i].1, self.list[i].2))
+        best.map(|(.., i)| i)
     }
 }
 
@@ -149,7 +156,7 @@ fn ratio(part: i64, whole: i64) -> i64 {
 
 /// A standard symbol as one of ryueda's pad shapes and its size, when it
 /// is one; otherwise `None` (it becomes a custom pad).
-fn simple_pad(s: &StandardSymbol) -> Option<(PadShape, [i64; 2])> {
+pub(crate) fn simple_pad(s: &StandardSymbol) -> Option<(PadShape, [i64; 2])> {
     match *s {
         StandardSymbol::Round { d } => Some((PadShape::Circle, [d, d])),
         StandardSymbol::Square { s } => Some((PadShape::Rect, [s, s])),
@@ -343,7 +350,7 @@ fn pin_shape(
 }
 
 /// A drawing as footprint shapes on its layer.
-fn shapes_of(d: &Drawn) -> Vec<Shape> {
+pub(crate) fn shapes_of(d: &Drawn) -> Vec<Shape> {
     let path_shapes = |p: &Path, width: i64| {
         let mut out = Vec::new();
         let mut here = p.start;

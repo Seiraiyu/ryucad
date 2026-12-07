@@ -1,0 +1,697 @@
+//! An IPC-2581 board's copper and drawings onto the import model: tracks
+//! and arcs from strokes, vias from via pads and their holes (Zuken's
+//! placed pad stacks too), board holes, pours from areas, and the rest
+//! (teardrops, copper text, thieving, clearances, stray primitives) left
+//! out and said, one note a kind.
+//!
+//! Every item is keyed by its contents, as 11.D's Altium copper is: an
+//! untouched one keeps its key through an update.
+
+use super::board::{Layers, arc_ops, contour_of};
+use super::footprint::{Holes, shapes_of, simple_pad};
+use crate::altium::board::Left;
+use crate::board::file::{Contour, CopperLayer, Hole, Op, Track, Via};
+use crate::board::pour::{Islands, Pour};
+use crate::error::Code;
+use crate::import::model::{Board, Key, NetRef, Note};
+use ryu_ipc2581::parse::Doc;
+use ryu_ipc2581::parse::dict::{Fill, LineEnd, Primitive};
+use ryu_ipc2581::parse::geom::{Drawn, Path, Point, Step};
+use ryu_ipc2581::parse::step::{Function, Set};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Each net's reference: a placed pad on it (the least by occurrence and
+/// number), else the rail of its name.
+pub fn net_refs(
+    doc: &Doc,
+    occ: &BTreeMap<String, Vec<Key>>,
+    rails: &BTreeSet<String>,
+) -> BTreeMap<String, NetRef> {
+    let mut out: BTreeMap<String, NetRef> = BTreeMap::new();
+    for (net, pins) in &doc.step.nets {
+        for (c, pin) in pins {
+            let Some(path) = occ.get(c) else {
+                continue;
+            };
+            let cand = NetRef::Pad(path.clone(), pin.clone());
+            match out.get(net) {
+                Some(held) if *held <= cand => {}
+                _ => {
+                    out.insert(net.clone(), cand);
+                }
+            }
+        }
+        let up = net.to_uppercase();
+        if !out.contains_key(net) && rails.contains(&up) {
+            out.insert(net.clone(), NetRef::Rail(up));
+        }
+    }
+    out
+}
+
+/// Whether a set is plain copper: no pad usage (`NONE` is none), no
+/// geometry usage, not a clearance.
+fn plain(s: &Set) -> bool {
+    s.pad_usage.as_deref().is_none_or(|u| u == "NONE") && s.geometry_usage.is_none() && !s.negative
+}
+
+/// A path's steps as tracks: one a segment, an arc each curve (a curve
+/// whose three points fall in a line a segment), each keyed by layer, net,
+/// ends (and centre) and width.
+fn path_tracks(
+    path: &Path,
+    layer: CopperLayer,
+    lname: &str,
+    net: &str,
+    width: i64,
+    out: &mut Vec<(Key, Track)>,
+) -> usize {
+    let mut degenerate = 0;
+    let mut here = path.start;
+    for step in &path.steps {
+        let to = step.to();
+        match *step {
+            Step::Line(_) if to == here => degenerate += 1,
+            Step::Line(_) => out.push((
+                Key::new(
+                    "track",
+                    format!(
+                        "{lname}:{net}:{},{}:{},{}:{width}",
+                        here[0], here[1], to[0], to[1]
+                    ),
+                ),
+                Track::straight(String::new(), layer, width, vec![here, to]),
+            )),
+            Step::Arc {
+                center, clockwise, ..
+            } => {
+                let key = Key::new(
+                    "track",
+                    format!(
+                        "{lname}:{net}:arc:{},{}:{},{}:{},{}:{clockwise}:{width}",
+                        here[0], here[1], to[0], to[1], center[0], center[1]
+                    ),
+                );
+                if center == here || (to == here && center == to) {
+                    degenerate += 1;
+                } else {
+                    let edges = arc_ops(here, to, center, clockwise);
+                    let flat = match edges[..] {
+                        [Op::Arc { mid, to: end }] => {
+                            i128::from(mid[0] - here[0]) * i128::from(end[1] - here[1])
+                                == i128::from(mid[1] - here[1]) * i128::from(end[0] - here[0])
+                        }
+                        _ => false,
+                    };
+                    let t = if flat {
+                        Track::straight(String::new(), layer, width, vec![here, to])
+                    } else {
+                        Track {
+                            net: String::new(),
+                            layer,
+                            width_nm: width,
+                            points: Vec::new(),
+                            path: Some(Contour { start: here, edges }),
+                            locked: false,
+                        }
+                    };
+                    out.push((key, t));
+                }
+            }
+        }
+        here = to;
+    }
+    degenerate
+}
+
+/// Every copper stroke of a net as tracks (ryu-eda 11.E Task 16). A stroke
+/// on no net, or on a net no placed pad or rail is on, is left out and
+/// counted; a square pen is taken as round, said.
+pub fn tracks(
+    doc: &Doc,
+    layers: &Layers,
+    refs: &BTreeMap<String, NetRef>,
+    b: &mut Board,
+    source: &str,
+    notes: &mut Vec<Note>,
+) {
+    let mut left = Left::default();
+    let mut square = 0usize;
+    for f in &doc.step.features {
+        let Some(&layer) = layers.copper.get(&f.layer) else {
+            continue;
+        };
+        for s in f.sets.iter().filter(|s| plain(s)) {
+            for d in &s.features {
+                let Drawn::Stroke { path, pen } = d else {
+                    continue;
+                };
+                let Some(net) = &s.net else {
+                    left.add("no_net");
+                    continue;
+                };
+                let Some(nr) = refs.get(net) else {
+                    left.add("no_pad");
+                    continue;
+                };
+                if pen.end == LineEnd::Square {
+                    square += 1;
+                }
+                let mut made = Vec::new();
+                for _ in 0..path_tracks(path, layer, &f.layer, net, pen.width, &mut made) {
+                    left.add("degenerate");
+                }
+                for (k, t) in made {
+                    if b.tracks.insert(k, (nr.clone(), t)).is_some() {
+                        left.add("duplicate");
+                    }
+                }
+            }
+        }
+    }
+    left.notes(source, "tracks", notes);
+    if square > 0 {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                "tracks",
+                &format!("{square} strokes drawn with a square pen: their tracks are round"),
+            )
+            .with("reason", "square_pen")
+            .with("count", square),
+        );
+    }
+}
+
+/// A primitive's width across: a pad's size where it is one, else its
+/// outline's box.
+fn primitive_width(doc: &Doc, id: &str, user: bool) -> Option<i64> {
+    if user {
+        return None;
+    }
+    match &doc.dict.standard.get(id)?.primitive {
+        Primitive::Symbol(s) => match simple_pad(s) {
+            Some((_, size)) => Some(size[0].min(size[1])),
+            None => {
+                let r = ryu_board::shape::symbol_shape(s).ok()?.bounds()?;
+                Some((r.max.x - r.min.x).min(r.max.y - r.min.y))
+            }
+        },
+        Primitive::Outline(_) => None,
+    }
+}
+
+/// A via's pad: its copper layer's rank (top first) and width.
+type ViaPad = (usize, Option<i64>);
+
+/// The copper layers' order, top first.
+fn rank(layers: &Layers, l: &str) -> Option<usize> {
+    layers.order.iter().position(|x| x == l)
+}
+
+/// Vias from via pads and their holes, and the board's holes (Task 17):
+/// each `VIA` set's pads at one place (and Zuken's placed pad stacks with
+/// a hole at no pin) one via, its copper from its top pad, its drill the
+/// hole there, its span its pads' first and last layers. A non-plated
+/// hole at no pin and no via is a board hole; a plated one a via of no
+/// net, left out. `pin_holes` are the holes placed pins took.
+pub fn vias(
+    doc: &Doc,
+    layers: &Layers,
+    refs: &BTreeMap<String, NetRef>,
+    pin_holes: &BTreeSet<usize>,
+    b: &mut Board,
+    source: &str,
+    notes: &mut Vec<Note>,
+) {
+    let holes = Holes::of(doc);
+    let mut used: BTreeSet<usize> = pin_holes.clone();
+    let mut left = Left::default();
+    // (net, place) → each pad's layer rank and width.
+    let mut found: BTreeMap<(String, Point), Vec<ViaPad>> = BTreeMap::new();
+    for f in &doc.step.features {
+        let Some(r) = rank(layers, &f.layer) else {
+            continue;
+        };
+        for s in &f.sets {
+            if s.pad_usage.as_deref() != Some("VIA") {
+                continue;
+            }
+            for p in &s.pads {
+                let w = p
+                    .primitive
+                    .as_ref()
+                    .and_then(|(id, user)| primitive_width(doc, id, *user));
+                found
+                    .entry((s.net.clone().unwrap_or_default(), p.at))
+                    .or_default()
+                    .push((r, w));
+            }
+        }
+    }
+    for st in &doc.step.stacks {
+        let Some(h) = &st.hole else {
+            continue;
+        };
+        if holes
+            .index_at(h.at, "")
+            .is_some_and(|i| pin_holes.contains(&i))
+        {
+            continue;
+        }
+        let pads: Vec<ViaPad> = st
+            .pads
+            .iter()
+            .filter_map(|(l, p)| {
+                let r = rank(layers, l)?;
+                let w = p
+                    .primitive
+                    .as_ref()
+                    .and_then(|(id, user)| primitive_width(doc, id, *user));
+                Some((r, w))
+            })
+            .collect();
+        if !pads.is_empty() {
+            found
+                .entry((st.net.clone().unwrap_or_default(), h.at))
+                .or_default()
+                .extend(pads);
+        }
+    }
+    let last = layers.order.len().saturating_sub(1);
+    let copper_at = |r: usize| layers.copper[&layers.order[r]];
+    for ((net, at), mut pads) in found {
+        pads.sort();
+        let Some(i) = holes.index_at(at, "") else {
+            left.add("via_without_drill");
+            continue;
+        };
+        used.insert(i);
+        if net.is_empty() {
+            left.add("no_net");
+            continue;
+        }
+        let Some(nr) = refs.get(&net) else {
+            left.add("no_pad");
+            continue;
+        };
+        let drill = holes.list[i].1;
+        let diameter = pads.iter().find_map(|p| p.1).unwrap_or(drill).max(drill);
+        let (from, to) = (pads[0].0, pads[pads.len() - 1].0);
+        let through = from == 0 && to == last;
+        let v = Via {
+            net: String::new(),
+            at,
+            drill_nm: drill,
+            diameter_nm: diameter,
+            from: (!through).then(|| copper_at(from)),
+            to: (!through).then(|| copper_at(to)),
+            locked: false,
+        };
+        let key = Key::new(
+            "via",
+            format!("{net}:{},{}:{drill}:{diameter}:{from}-{to}", at[0], at[1]),
+        );
+        if b.vias.insert(key, (nr.clone(), v)).is_some() {
+            left.add("duplicate");
+        }
+    }
+    left.notes(source, "vias", notes);
+    let mut stray = Left::default();
+    for (i, (at, d, plated, comp)) in holes.list.iter().enumerate() {
+        if used.contains(&i) || comp.is_some() {
+            continue;
+        }
+        if *plated {
+            stray.add("no_net");
+            continue;
+        }
+        b.holes.insert(
+            Key::new("hole", format!("{},{}:{d}", at[0], at[1])),
+            Hole {
+                at: *at,
+                drill_nm: *d,
+                mcad: None,
+            },
+        );
+    }
+    stray.notes(source, "plated holes at no pin or via", notes);
+    let slots: usize = doc
+        .step
+        .features
+        .iter()
+        .flat_map(|f| &f.sets)
+        .map(|s| s.slots)
+        .sum();
+    if slots > 0 {
+        notes.push(
+            Note::warning(
+                Code::ImportFeatureDropped,
+                source,
+                "slots",
+                &format!("{slots} slots: ryueda's boards hold round holes"),
+            )
+            .with("layer", "drill")
+            .with("reason", "slot")
+            .with("count", slots),
+        );
+    }
+}
+
+/// The places of placed pins' drills, as indexes into the board's holes.
+pub fn pin_holes(doc: &Doc, placed: &[(Point, String)]) -> BTreeSet<usize> {
+    let holes = Holes::of(doc);
+    placed
+        .iter()
+        .filter_map(|(at, comp)| holes.index_at(*at, comp))
+        .collect()
+}
+
+/// Copper areas as pours, the features ryueda doesn't hold left out and
+/// said, and silkscreen and document layers' drawings (Task 18).
+pub fn shapes(
+    doc: &Doc,
+    layers: &Layers,
+    refs: &BTreeMap<String, NetRef>,
+    b: &mut Board,
+    source: &str,
+    notes: &mut Vec<Note>,
+) {
+    let mut left = Left::default();
+    let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
+    let mut poured: BTreeSet<(String, String)> = BTreeSet::new();
+    let function: BTreeMap<&str, (&Function, &str)> = doc
+        .layers
+        .iter()
+        .map(|l| (l.name.as_str(), (&l.function, l.side.as_str())))
+        .collect();
+    for f in &doc.step.features {
+        if let Some(&layer) = layers.copper.get(&f.layer) {
+            for s in &f.sets {
+                if let Some(u) = &s.geometry_usage {
+                    *dropped.entry(u.to_ascii_lowercase()).or_default() += s.features.len().max(1);
+                    continue;
+                }
+                if s.negative {
+                    *dropped.entry("clearance".into()).or_default() += s.features.len();
+                    continue;
+                }
+                if s.pad_usage.as_deref().is_none_or(|u| u == "NONE") {
+                    let free = s.pads.iter().filter(|p| p.pin.is_none()).count();
+                    if free > 0 {
+                        *dropped.entry("primitive".into()).or_default() += free;
+                    }
+                }
+                if !plain(s) {
+                    continue;
+                }
+                for d in &s.features {
+                    let contour = match d {
+                        Drawn::Area { contour, fill, .. } if *fill != Fill::Void => contour,
+                        Drawn::Shape { .. } | Drawn::Primitive { .. } => {
+                            *dropped.entry("primitive".into()).or_default() += 1;
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let Some(net) = &s.net else {
+                        left.add("free_copper");
+                        continue;
+                    };
+                    let Some(nr) = refs.get(net) else {
+                        left.add("no_pad");
+                        continue;
+                    };
+                    let Some(c) = contour_of(&contour.outer) else {
+                        left.add("degenerate");
+                        continue;
+                    };
+                    let key = Key::new(
+                        "pour",
+                        format!(
+                            "{}:{net}:{},{}:{}",
+                            f.layer,
+                            c.start[0],
+                            c.start[1],
+                            c.edges.len()
+                        ),
+                    );
+                    if !crate::altium::board::contour_ok(&c) {
+                        left.add("contour");
+                        continue;
+                    }
+                    poured.insert((f.layer.clone(), net.clone()));
+                    let pour = Pour {
+                        contour: Some(c),
+                        whole: false,
+                        priority: 1,
+                        islands: Islands::Keep,
+                        ..Pour::whole("", layer)
+                    };
+                    if b.pours.insert(key, (nr.clone(), pour)).is_some() {
+                        left.add("duplicate");
+                    }
+                }
+            }
+            continue;
+        }
+        // Drawings: silkscreen, assembly and document layers' own (a
+        // component's are its footprint's).
+        let Some((func, side)) = function.get(f.layer.as_str()) else {
+            continue;
+        };
+        let kind = match func {
+            Function::Silkscreen => "silk",
+            Function::Document | Function::Assembly => "fab",
+            _ => continue,
+        };
+        let bottom = side.eq_ignore_ascii_case("BOTTOM");
+        let layer = format!("{kind}.{}", if bottom { "bottom" } else { "top" });
+        for s in f.sets.iter().filter(|s| s.component.is_none()) {
+            for d in &s.features {
+                for shape in shapes_of(d) {
+                    let key = Key::new(
+                        "drawing",
+                        format!(
+                            "{}:{}",
+                            f.layer,
+                            serde_json::to_string(&shape).unwrap_or_default()
+                        ),
+                    );
+                    b.drawings.insert(
+                        key,
+                        crate::footprint::Graphic {
+                            layer: layer.clone(),
+                            shape,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    left.notes(source, "copper shapes", notes);
+    for (layer, net) in &poured {
+        let l = layers.copper[layer];
+        notes.push(
+            Note::warning(
+                Code::ImportShapeAsPour,
+                source,
+                &format!("{layer} {net}"),
+                &format!("copper of {net} drawn as shapes on {layer}: pours of its net"),
+            )
+            .with("net", net)
+            .with("layer", l.short()),
+        );
+    }
+    for (reason, n) in dropped {
+        notes.push(
+            Note::warning(
+                Code::ImportFeatureDropped,
+                source,
+                &format!("{reason} features"),
+                &format!("{n} copper features of kind {reason}: left out"),
+            )
+            .with("layer", "copper")
+            .with("reason", reason)
+            .with("count", n),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ryu_ipc2581::parse::{parse, samples};
+
+    /// The sets sample on its own layers, with its nets' pads placed.
+    fn board(text: &str) -> (Doc, Layers, BTreeMap<String, NetRef>) {
+        let text = text.replace(
+            "<CadData>",
+            r#"<CadData><Layer name="TOP" layerFunction="CONDUCTOR" side="TOP" polarity="POSITIVE"/><Layer name="IS1" layerFunction="SIGNAL" side="INTERNAL" polarity="POSITIVE"/><Layer name="BOTTOM" layerFunction="CONDUCTOR" side="BOTTOM" polarity="POSITIVE"/><Layer name="DRILL_1-6" layerFunction="DRILL" side="ALL" polarity="POSITIVE"/><Layer name="SS_TOP" layerFunction="SILKSCREEN" side="TOP" polarity="POSITIVE"/>"#,
+        );
+        let doc = parse(&text).unwrap();
+        let layers = super::super::board::layers(&doc, "b.xml", &mut Vec::new()).unwrap();
+        let occ: BTreeMap<String, Vec<Key>> = [("U13", "c13"), ("U14", "c14")]
+            .into_iter()
+            .map(|(r, k)| (r.to_owned(), vec![Key::new("component", k)]))
+            .collect();
+        let refs = net_refs(&doc, &occ, &BTreeSet::new());
+        (doc, layers, refs)
+    }
+
+    fn empty() -> Board {
+        Board {
+            name: "b".into(),
+            outline: Contour {
+                start: [0, 0],
+                edges: Vec::new(),
+            },
+            cutouts: Vec::new(),
+            stackup: None,
+            preset: crate::board::preset::base_for(2),
+            rules: Default::default(),
+            class_rules: BTreeMap::new(),
+            placements: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            vias: BTreeMap::new(),
+            holes: BTreeMap::new(),
+            pours: BTreeMap::new(),
+            keepouts: BTreeMap::new(),
+            drawings: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn strokes_are_tracks_and_arcs_on_their_nets() {
+        let text = samples::SETS_DOC.replace(
+            r#"<PolyStepSegment x="1.650" y="0.475"/><LineDescRef id="ROUND_8"/>"#,
+            r#"<PolyStepSegment x="1.650" y="0.475"/><PolyStepSegment x="1.650" y="0.475"/><PolyStepCurve x="1.658" y="0.483" centerX="1.658" centerY="0.475" clockwise="true"/><LineDescRef id="ROUND_8"/>"#,
+        ).replace(
+            "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+            "</LayerFeature><LayerFeature layerRef=\"IS1\"><Set net=\"ZEROCROSS\"><Features><Line startX=\"0\" startY=\"0\" endX=\"0.1\" endY=\"0\"><LineDesc lineWidth=\"0.005\" lineEnd=\"SQUARE\"/></Line></Features></Set></LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        let mut notes = Vec::new();
+        tracks(&doc, &layers, &refs, &mut b, "b.xml", &mut notes);
+        let on: Vec<_> = b
+            .tracks
+            .values()
+            .map(|(_, t)| (t.layer, t.width_nm, t.path.is_some()))
+            .collect();
+        assert_eq!(
+            on,
+            [
+                (CopperLayer::Inner(1), 127_000, false),
+                (CopperLayer::Top, 203_200, false),
+                (CopperLayer::Top, 203_200, true),
+            ]
+        );
+        assert!(
+            b.tracks
+                .values()
+                .all(|(nr, _)| matches!(nr, NetRef::Pad(..)))
+        );
+        let reasons: Vec<_> = notes
+            .iter()
+            .map(|n| n.0.error.details["reason"].clone())
+            .collect();
+        assert_eq!(reasons, ["degenerate", "no_net", "square_pen"], "{notes:?}");
+    }
+
+    #[test]
+    fn via_pads_and_their_holes_are_vias_and_free_holes_board_holes() {
+        let text = samples::SETS_DOC
+            .replace(
+                r#"<Set net="ZEROCROSS" geometry="VIA"><ColorRef id="COLOR_DRILL_1-6"/>"#,
+                r#"<Set><Hole name="M1" diameter="0.125" platingStatus="NONPLATED" x="2.0" y="2.0"/></Set><Set net="ZEROCROSS" geometry="VIA"><ColorRef id="COLOR_DRILL_1-6"/>"#,
+            )
+            .replace(
+                "<Content roleRef=\"Owner\">",
+                "<Content roleRef=\"Owner\"><DictionaryStandard units=\"INCH\"><EntryStandard id=\"CIRCLE_1\"><Circle diameter=\"0.035\"/></EntryStandard></DictionaryStandard>",
+            )
+            .replace(
+                "<LayerFeature layerRef=\"DRILL_1-6\">",
+                r#"<LayerFeature layerRef="BOTTOM"><Set net="ZEROCROSS" plate="true" padUsage="VIA"><Pad padstackDefRef="VIA"><Location x="1.650" y="0.475"/><StandardPrimitiveRef id="CIRCLE_1"/></Pad></Set></LayerFeature><LayerFeature layerRef="DRILL_1-6">"#,
+            );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        let mut notes = Vec::new();
+        vias(
+            &doc,
+            &layers,
+            &refs,
+            &BTreeSet::new(),
+            &mut b,
+            "b.xml",
+            &mut notes,
+        );
+        let v: Vec<_> = b.vias.values().map(|(_, v)| v.clone()).collect();
+        assert_eq!(
+            v,
+            [Via {
+                net: String::new(),
+                at: [41_910_000, 12_065_000],
+                drill_nm: 609_600,
+                diameter_nm: 889_000,
+                from: None,
+                to: None,
+                locked: false,
+            }]
+        );
+        assert_eq!(
+            b.holes.values().map(|h| h.drill_nm).collect::<Vec<_>>(),
+            [3_175_000]
+        );
+        assert!(notes.iter().any(|n| n.0.error.details["reason"] == "slot"));
+    }
+
+    #[test]
+    fn areas_are_pours_and_the_rest_is_said() {
+        let text = samples::SETS_DOC.replace(
+            "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+            r#"<Set net="ZEROCROSS"><Features><Contour><Polygon><PolyBegin x="0" y="0"/><PolyStepSegment x="1" y="0"/><PolyStepSegment x="1" y="1"/><PolyStepSegment x="0" y="0"/></Polygon><Cutout><PolyBegin x="0.5" y="0.2"/><PolyStepSegment x="0.6" y="0.2"/><PolyStepSegment x="0.6" y="0.3"/><PolyStepSegment x="0.5" y="0.2"/></Cutout></Contour></Features></Set><Set><Features><Contour><Polygon><PolyBegin x="2" y="0"/><PolyStepSegment x="3" y="0"/><PolyStepSegment x="3" y="1"/><PolyStepSegment x="2" y="0"/></Polygon></Contour></Features></Set></LayerFeature><LayerFeature layerRef="SS_TOP"><Set><Features><Line startX="0" startY="0" endX="1" endY="0"><LineDescRef id="ROUND_8"/></Line></Features></Set><Set componentRef="U13"><Features><Line startX="0" startY="1" endX="1" endY="1"><LineDescRef id="ROUND_8"/></Line></Features></Set></LayerFeature>
+        <LayerFeature layerRef="DRILL_1-6">"#,
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        let mut notes = Vec::new();
+        shapes(&doc, &layers, &refs, &mut b, "b.xml", &mut notes);
+        assert_eq!(b.pours.len(), 1);
+        let (_, p) = b.pours.values().next().unwrap();
+        assert_eq!(
+            (p.layer, p.islands, p.priority, p.cutouts.len()),
+            (CopperLayer::Top, Islands::Keep, 1, 0)
+        );
+        assert_eq!(b.drawings.len(), 1);
+        assert_eq!(b.drawings.values().next().unwrap().layer, "silk.top");
+        let said: BTreeSet<(String, String)> = notes
+            .iter()
+            .map(|n| {
+                (
+                    serde_json::to_value(n.0.error.code)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    n.0.error.details["reason"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned(),
+                )
+            })
+            .collect();
+        for want in [
+            ("import_shape_as_pour", ""),
+            ("import_dropped", "free_copper"),
+            ("import_feature_dropped", "teardrop"),
+            ("import_feature_dropped", "clearance"),
+        ] {
+            assert!(
+                said.contains(&(want.0.to_owned(), want.1.to_owned())),
+                "{want:?} in {said:?}"
+            );
+        }
+    }
+}

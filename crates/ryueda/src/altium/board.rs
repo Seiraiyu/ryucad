@@ -1356,14 +1356,14 @@ pub fn footprints(
 
 /// Counts of copper left out, by reason, for one note each.
 #[derive(Default)]
-struct Left(BTreeMap<&'static str, usize>);
+pub(crate) struct Left(BTreeMap<&'static str, usize>);
 
 impl Left {
-    fn add(&mut self, reason: &'static str) {
+    pub(crate) fn add(&mut self, reason: &'static str) {
         *self.0.entry(reason).or_default() += 1;
     }
 
-    fn notes(self, source: &str, what: &str, notes: &mut Vec<Note>) {
+    pub(crate) fn notes(self, source: &str, what: &str, notes: &mut Vec<Note>) {
         for (reason, n) in self.0 {
             let why = match reason {
                 "no_net" => "on no net",
@@ -1379,6 +1379,7 @@ impl Left {
                 "cutout" => "board cutouts crossing themselves or the outline",
                 "open_keepout" => "keep-out lines that don't close",
                 "region_kind" => "regions of a kind ryueda doesn't read",
+                "via_without_drill" => "with no drill hole at them",
                 _ => reason,
             };
             notes.push(
