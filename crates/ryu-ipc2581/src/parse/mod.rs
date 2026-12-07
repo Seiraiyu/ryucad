@@ -8,6 +8,8 @@
 //! Elements are matched by their local name, so revision A's prefixed
 //! files and the unprefixed ones read alike.
 
+use std::collections::BTreeMap;
+
 pub mod dict;
 pub mod geom;
 pub mod step;
@@ -40,6 +42,12 @@ pub struct Doc {
     /// Lengths rounded to a nanometre: how many, and the largest
     /// difference in picometres.
     pub rounded: (usize, i64),
+    /// Arcs whose start and end are more than a micrometre apart in
+    /// radius: how many, and the largest difference in nanometres.
+    pub arcs: (usize, i64),
+    /// Elements this reader passes over (`Text`, `Octagon`), by name and
+    /// count, so an import can say what it lost.
+    pub unknown: BTreeMap<String, usize>,
 }
 
 /// Why a file was not read.
@@ -119,7 +127,23 @@ impl Units {
 /// to even and counted in `rounded` (how many, and the largest
 /// difference in picometres). An exponent (`1e-3`) is read too.
 pub fn length(s: &str, u: Units, rounded: &mut (usize, i64)) -> Result<i64, ParseError> {
-    let bad = || ParseError::new("number", format!("not a length: {s:?}"));
+    fixed(s, u.nm_per_unit(), rounded)
+}
+
+/// An angle in degrees as millidegrees, rounded half to even.
+pub fn angle(s: &str) -> Result<i64, ParseError> {
+    fixed(s, 1_000, &mut (0, 0))
+}
+
+/// A decimal times `per_unit`, rounded half to even to an integer, within
+/// ±2^40; `rounded` counts the inexact ones (and the largest difference
+/// in thousandths).
+pub(crate) fn fixed(
+    s: &str,
+    per_unit: i128,
+    rounded: &mut (usize, i64),
+) -> Result<i64, ParseError> {
+    let bad = || ParseError::new("number", format!("not a number: {s:?}"));
     let t = s.trim();
     let (neg, t) = match t.as_bytes().first() {
         Some(b'-') => (true, &t[1..]),
@@ -159,7 +183,7 @@ pub fn length(s: &str, u: Units, rounded: &mut (usize, i64)) -> Result<i64, Pars
     };
     // The value is n · 10^scale units; num is it in nm · 10^-scale.
     let scale = exp - frac.len() as i32;
-    let num = n * u.nm_per_unit();
+    let num = n * per_unit;
     let nm = if num == 0 {
         0
     } else if scale >= 0 {
@@ -200,6 +224,75 @@ pub fn length(s: &str, u: Units, rounded: &mut (usize, i64)) -> Result<i64, Pars
         return Err(bad());
     }
     Ok(if neg { -(nm as i64) } else { nm as i64 })
+}
+
+/// An element's local name.
+pub(crate) fn name<'a>(n: roxmltree::Node<'a, '_>) -> &'a str {
+    n.tag_name().name()
+}
+
+/// What reading carries along: the units in force, what was rounded or
+/// passed over, and the dictionaries' pens and fills for references.
+pub(crate) struct Cx {
+    pub units: Units,
+    pub rounded: (usize, i64),
+    pub arcs: (usize, i64),
+    pub unknown: BTreeMap<String, usize>,
+    pub lines: BTreeMap<String, dict::LineDesc>,
+    pub fills: BTreeMap<String, dict::Fill>,
+}
+
+impl Cx {
+    pub fn new(units: Units) -> Cx {
+        Cx {
+            units,
+            rounded: (0, 0),
+            arcs: (0, 0),
+            unknown: BTreeMap::new(),
+            lines: BTreeMap::new(),
+            fills: BTreeMap::new(),
+        }
+    }
+
+    /// A required length attribute.
+    pub fn len(&mut self, n: roxmltree::Node, attr: &str) -> Result<i64, ParseError> {
+        let v = n.attribute(attr).ok_or_else(|| {
+            ParseError::new("missing", format!("a {} with no {attr}", name(n))).at(n)
+        })?;
+        length(v, self.units, &mut self.rounded).map_err(|e| e.at(n))
+    }
+
+    /// An optional length attribute, `default` when absent.
+    pub fn len_or(
+        &mut self,
+        n: roxmltree::Node,
+        attr: &str,
+        default: i64,
+    ) -> Result<i64, ParseError> {
+        match n.attribute(attr) {
+            Some(_) => self.len(n, attr),
+            None => Ok(default),
+        }
+    }
+
+    /// An `xsd:boolean` attribute (`true`, `false`, `1`, `0`), in any
+    /// case: revision A's Allegro files write `TRUE`.
+    pub fn boolean(&mut self, n: roxmltree::Node, attr: &str) -> Result<Option<bool>, ParseError> {
+        let v = n.attribute(attr).map(|v| v.trim().to_ascii_lowercase());
+        match v.as_deref() {
+            None => Ok(None),
+            Some("true" | "1") => Ok(Some(true)),
+            Some("false" | "0") => Ok(Some(false)),
+            Some(v) => {
+                Err(ParseError::new("number", format!("{attr}={v:?} is not a boolean")).at(n))
+            }
+        }
+    }
+
+    /// An element passed over, counted.
+    pub fn unknown(&mut self, name: &str) {
+        *self.unknown.entry(name.to_owned()).or_default() += 1;
+    }
 }
 
 /// The first child element of `node` with the local name `name`.
@@ -266,6 +359,13 @@ pub fn parse(text: &str) -> Result<Doc, ParseError> {
                 .ok_or_else(|| ParseError::new("number", format!("unknown units {units:?}")))?,
         );
     }
+    let mut cx = Cx::new(doc.units.unwrap_or(Units::Millimeter));
+    if let Some(content) = child(root, "Content") {
+        doc.dict = dict::read(&mut cx, content)?;
+    }
+    doc.rounded = cx.rounded;
+    doc.arcs = cx.arcs;
+    doc.unknown = cx.unknown;
     Ok(doc)
 }
 
@@ -341,6 +441,20 @@ mod tests {
         let e =
             parse(r#"<IPC-2581><Ecad><CadHeader units="FURLONG"/></Ecad></IPC-2581>"#).unwrap_err();
         assert_eq!(e.reason, "number");
+    }
+
+    #[test]
+    fn booleans_read_in_any_case_and_nothing_else() {
+        let doc =
+            roxmltree::Document::parse(r#"<a t="TRUE" f="False" o="1" z=" 0 " y="yes"/>"#).unwrap();
+        let n = doc.root_element();
+        let mut cx = Cx::new(Units::Millimeter);
+        assert_eq!(cx.boolean(n, "t").unwrap(), Some(true));
+        assert_eq!(cx.boolean(n, "f").unwrap(), Some(false));
+        assert_eq!(cx.boolean(n, "o").unwrap(), Some(true));
+        assert_eq!(cx.boolean(n, "z").unwrap(), Some(false));
+        assert_eq!(cx.boolean(n, "none").unwrap(), None);
+        assert_eq!(cx.boolean(n, "y").unwrap_err().reason, "number");
     }
 
     #[test]
