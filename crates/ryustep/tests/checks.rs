@@ -465,7 +465,10 @@ fn coilcraft_coils_mesh_whole_as_references() {
 /// them: the faces turn tangent at or beside the shared edge (their
 /// normal cones overlap at every strip down to 1.9 µm, bending about 2e6
 /// a metre), so no strip is certified; the cause is on #303. Under 60 s
-/// on one thread with `RYUKEI_BARS=1`, not step-hunt's 30 s.
+/// on one thread with `RYUKEI_BARS=1`, not step-hunt's 30 s. It isn't
+/// the only body past that mark: ryukei 27's census found 59 of the 624
+/// KiCad bodies step-hunt's ledger files under #303 past it, all on pairs
+/// of this kind (`kernel-general-intersections.md`).
 #[test]
 #[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
 fn msop_8_1ep_checks_in_time() {
@@ -489,7 +492,8 @@ fn msop_8_1ep_checks_in_time() {
     let secs = t.elapsed().as_secs_f64();
     eprintln!("MSOP-8-1EP: {secs:.1} s, {} units", work.spent());
     assert_eq!(named(&body, &faults), []);
-    // #303: the check bar of 30 s is unmet for this one case.
+    // #303: the check bar of 30 s is unmet for this body, and for 59 of
+    // the ledger's (ryukei 27's census).
     assert!(!bars() || secs < 60.0, "{secs:.1} s");
 }
 
