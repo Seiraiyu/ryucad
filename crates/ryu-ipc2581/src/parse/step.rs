@@ -73,7 +73,8 @@ pub struct StackupLayer {
     /// `sequence` in thousandths (it is a decimal), or none.
     pub sequence: Option<i64>,
     pub thickness: Option<i64>,
-    /// The first `General MATERIAL` property's text.
+    /// The first `General MATERIAL` property's text, else revision A's
+    /// `materialType` attribute.
     pub material: Option<String>,
     /// `Dielectric DIELECTRIC_CONSTANT` and `LOSS_TANGENT`, in millionths.
     pub er_ppm: Option<i64>,
@@ -355,6 +356,13 @@ pub(crate) fn stackup(
             s.er_ppm = s.er_ppm.or(spec.er_ppm);
             s.loss_ppm = s.loss_ppm.or(spec.loss_ppm);
             s.impedance |= spec.impedance;
+        }
+        if s.material.is_none() {
+            s.material = l
+                .attribute("materialType")
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned);
         }
         out.push(s);
     }

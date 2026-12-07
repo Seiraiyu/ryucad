@@ -5,11 +5,12 @@
 //! members' tools wrote (ryueda 11.E, design 1145); no other reader was
 //! read.
 
-use crate::board::file::CopperLayer;
+use crate::board::file::{Contour, CopperLayer, Op};
 use crate::board::stackup::{MAX_COPPER, StackLayer, Stackup, judge};
 use crate::error::{Code, Error};
 use crate::import::model::Note;
 use ryu_ipc2581::parse::Doc;
+use ryu_ipc2581::parse::geom::{Drawn, Path, Point, Step};
 use ryu_ipc2581::parse::step::{Function, StackupLayer};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,6 +84,16 @@ fn stackup(doc: &Doc, copper: &[String]) -> Result<Stackup, &'static str> {
                 if s.thickness.is_none_or(|t| t <= 0) {
                     return Err("a dielectric with no thickness");
                 }
+                subs.push(s);
+            }
+            // Revision A names its dielectrics only in the stackup, by
+            // materialType (`FR-4`); `AIR` and empty layers are none.
+            None if !seen.is_empty()
+                && s.thickness.is_some_and(|t| t > 0)
+                && s.material.as_deref().is_some_and(|m| {
+                    !m.eq_ignore_ascii_case("AIR") && !m.eq_ignore_ascii_case("COPPER")
+                }) =>
+            {
                 subs.push(s);
             }
             _ => {}
@@ -171,6 +182,195 @@ pub fn layers(doc: &Doc, source: &str, notes: &mut Vec<Note>) -> Result<Layers, 
     })
 }
 
+/// The point at `turn` (radians, counterclockwise) on the circle about
+/// `c` through `a`, through `ryu_math` (the same bits everywhere).
+fn on_circle(c: Point, a: Point, turn: f64) -> Point {
+    let (dx, dy) = ((a[0] - c[0]) as f64, (a[1] - c[1]) as f64);
+    let (s, k) = ryu_math::sin_cos(turn);
+    [
+        c[0] + (dx * k - dy * s).round_ties_even() as i64,
+        c[1] + (dx * s + dy * k).round_ties_even() as i64,
+    ]
+}
+
+/// `a` turned a quarter about `c`, exactly: counterclockwise or not.
+fn quarter(c: Point, a: Point, ccw: bool) -> Point {
+    let (dx, dy) = (a[0] - c[0], a[1] - c[1]);
+    if ccw {
+        [c[0] - dy, c[1] + dx]
+    } else {
+        [c[0] + dy, c[1] - dx]
+    }
+}
+
+/// An IPC-2581 arc from `a` to `b` about `c` as ryueda's edges: one arc
+/// through its middle, or two halves for a whole circle (`a` is `b`).
+/// Half and whole turns are exact; other middles go through `ryu_math`.
+pub fn arc_ops(a: Point, b: Point, c: Point, clockwise: bool) -> Vec<Op> {
+    let ccw = !clockwise;
+    if a == b {
+        let opposite = [2 * c[0] - a[0], 2 * c[1] - a[1]];
+        return vec![
+            Op::Arc {
+                mid: quarter(c, a, ccw),
+                to: opposite,
+            },
+            Op::Arc {
+                mid: quarter(c, opposite, ccw),
+                to: b,
+            },
+        ];
+    }
+    if [a[0] + b[0], a[1] + b[1]] == [2 * c[0], 2 * c[1]] {
+        return vec![Op::Arc {
+            mid: quarter(c, a, ccw),
+            to: b,
+        }];
+    }
+    let angle = |p: Point| ryu_math::atan2((p[1] - c[1]) as f64, (p[0] - c[0]) as f64);
+    let tau = 2.0 * std::f64::consts::PI;
+    let ccw_sweep = (angle(b) - angle(a)).rem_euclid(tau);
+    let sweep = if ccw { ccw_sweep } else { ccw_sweep - tau };
+    vec![Op::Arc {
+        mid: on_circle(c, a, sweep / 2.0),
+        to: b,
+    }]
+}
+
+/// A closed IPC-2581 path as a contour (a last point back on the start
+/// closes it, as every writer writes them; one that doesn't is closed
+/// with a line). `None` for a path of no area.
+pub fn contour_of(path: &Path) -> Option<Contour> {
+    let mut edges = Vec::new();
+    let mut here = path.start;
+    for step in &path.steps {
+        match *step {
+            Step::Line(to) => {
+                if to != here {
+                    edges.push(Op::Line { to });
+                }
+                here = to;
+            }
+            Step::Arc {
+                to,
+                center,
+                clockwise,
+            } => {
+                if center != here {
+                    edges.extend(arc_ops(here, to, center, clockwise));
+                }
+                here = to;
+            }
+        }
+    }
+    if here != path.start {
+        edges.push(Op::Line { to: path.start });
+    }
+    (edges.len() >= 2).then_some(Contour {
+        start: path.start,
+        edges,
+    })
+}
+
+/// Every point the step's copper and holes reach: their paths' points
+/// and pads' and holes' places.
+fn extent(doc: &Doc) -> Option<[i64; 4]> {
+    let mut pts: Vec<Point> = Vec::new();
+    let path = |p: &Path, pts: &mut Vec<Point>| {
+        pts.push(p.start);
+        pts.extend(p.steps.iter().map(Step::to));
+    };
+    for f in &doc.step.features {
+        for set in &f.sets {
+            for d in &set.features {
+                match d {
+                    Drawn::Stroke { path: p, .. } => path(p, &mut pts),
+                    Drawn::Area { contour, .. } => path(&contour.outer, &mut pts),
+                    Drawn::Shape { xform, .. } => pts.push(xform.offset),
+                    Drawn::Primitive { at, .. } => pts.push(*at),
+                }
+            }
+            pts.extend(set.pads.iter().map(|p| p.at));
+            pts.extend(set.holes.iter().map(|h| h.at));
+        }
+    }
+    for s in &doc.step.stacks {
+        pts.extend(s.pads.iter().map(|(_, p)| p.at));
+    }
+    pts.extend(doc.step.components.iter().map(|c| c.at));
+    let first = *pts.first()?;
+    Some(
+        pts.iter()
+            .fold([first[0], first[1], first[0], first[1]], |b, p| {
+                [
+                    b[0].min(p[0]),
+                    b[1].min(p[1]),
+                    b[2].max(p[0]),
+                    b[3].max(p[1]),
+                ]
+            }),
+    )
+}
+
+/// The board's outline and cutouts, from the step's `Profile`. A file
+/// with none takes the box of everything on it, a millimetre out, said
+/// (`import_dropped`, reason `no_profile`). A cutout that isn't a simple
+/// closed outline is left out and said; an outline that isn't one is
+/// refused.
+pub fn outline(
+    doc: &Doc,
+    source: &str,
+    notes: &mut Vec<Note>,
+) -> Result<(Contour, Vec<Contour>), Error> {
+    let bad = |m: &str| {
+        Error::new(Code::BoardOutlineInvalid, format!("{source}: {m}")).with("path", source)
+    };
+    let Some(profile) = &doc.step.profile else {
+        let [x0, y0, x1, y1] =
+            extent(doc).ok_or_else(|| bad("no Profile and nothing on the board"))?;
+        let m = 1_000_000;
+        let (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                "profile",
+                "the file has no Profile: the board is the box of what is on it, 1 mm out",
+            )
+            .with("reason", "no_profile"),
+        );
+        let outline = Contour {
+            start: [x0, y0],
+            edges: vec![
+                Op::Line { to: [x1, y0] },
+                Op::Line { to: [x1, y1] },
+                Op::Line { to: [x0, y1] },
+                Op::Line { to: [x0, y0] },
+            ],
+        };
+        return Ok((outline, Vec::new()));
+    };
+    let outline = contour_of(&profile.outer)
+        .filter(crate::altium::board::contour_ok)
+        .ok_or_else(|| bad("the Profile isn't a simple closed outline"))?;
+    let mut cutouts = Vec::new();
+    for (k, h) in profile.holes.iter().enumerate() {
+        match contour_of(h).filter(crate::altium::board::contour_ok) {
+            Some(c) => cutouts.push(c),
+            None => notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    source,
+                    &format!("cutout {}", k + 1),
+                    "a Profile cutout that isn't a simple closed outline",
+                )
+                .with("reason", "cutout"),
+            ),
+        }
+    }
+    Ok((outline, cutouts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +436,30 @@ mod tests {
     }
 
     #[test]
+    fn revision_as_dielectrics_are_named_only_in_its_stackup() {
+        // testcase3 in revision A: no Layer for a dielectric, its
+        // material in materialType.
+        let a = samples::STACK_DOC
+            .replace(r#"<Layer name="D2" layerFunction="DIELPREG" side="INTERNAL" polarity="POSITIVE"/>"#, "")
+            .replace(r#"layerOrGroupRef="D2" thickness="0.008" tolPlus="0" tolMinus="0" sequence="2"><SpecRef id="FR4"/><SpecRef id="Z50"/>"#,
+                r#"layerOrGroupRef="D2" materialType="FR-4" thickness="0.008" tolPlus="0" tolMinus="0" sequence="2">"#);
+        assert!(!a.contains(r#"name="D2""#));
+        let mut notes = Vec::new();
+        let l = layers(&parse(&a).unwrap(), "board.xml", &mut notes).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let s = l.stackup.unwrap();
+        assert_eq!(
+            s.layers[1],
+            StackLayer::Dielectric {
+                thickness_nm: 203_200,
+                material: Some("FR-4".into()),
+                er_ppm: None,
+                loss_ppm: None,
+            }
+        );
+    }
+
+    #[test]
     fn a_stackup_ryueda_cant_hold_is_the_presets_said() {
         // A dielectric with no thickness.
         let odd = samples::STACK_DOC.replacen(
@@ -259,6 +483,80 @@ mod tests {
             (l.order.len(), l.stackup.is_none(), notes.len()),
             (6, true, 1)
         );
+    }
+
+    #[test]
+    fn arcs_keep_their_middles_halves_and_circles_exactly() {
+        // A quarter turn counterclockwise from (10, 0) to (0, 10) about
+        // the origin: its middle at 45°.
+        let [Op::Arc { mid, to }] = arc_ops([10_000, 0], [0, 10_000], [0, 0], false)[..] else {
+            panic!()
+        };
+        assert_eq!((mid, to), ([7_071, 7_071], [0, 10_000]));
+        // The same ends clockwise: the long way round, through 225°.
+        let [Op::Arc { mid, .. }] = arc_ops([10_000, 0], [0, 10_000], [0, 0], true)[..] else {
+            panic!()
+        };
+        assert_eq!(mid, [-7_071, -7_071]);
+        // A half turn, exactly, each way.
+        let [Op::Arc { mid, .. }] = arc_ops([3, 0], [-3, 0], [0, 0], false)[..] else {
+            panic!()
+        };
+        assert_eq!(mid, [0, 3]);
+        let [Op::Arc { mid, .. }] = arc_ops([3, 0], [-3, 0], [0, 0], true)[..] else {
+            panic!()
+        };
+        assert_eq!(mid, [0, -3]);
+        // A whole circle: two halves.
+        let ops = arc_ops([5, 2], [5, 2], [2, 2], false);
+        assert_eq!(
+            ops,
+            [
+                Op::Arc {
+                    mid: [2, 5],
+                    to: [-1, 2]
+                },
+                Op::Arc {
+                    mid: [2, -1],
+                    to: [5, 2]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_outline_and_cutouts_come_from_the_profile() {
+        let doc = parse(&samples::step_doc()).unwrap();
+        let mut notes = Vec::new();
+        let (o, cuts) = outline(&doc, "board.xml", &mut notes).unwrap();
+        assert_eq!(o.start, [0, -6_350_000]);
+        assert_eq!(o.edges.len(), 4);
+        assert_eq!(cuts.len(), 1);
+        // The cutout is a whole circle: two halves about (1.05, 1) in.
+        assert_eq!(cuts[0].edges.len(), 2);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn no_profile_is_the_box_of_the_board_said() {
+        let doc = parse(samples::SETS_DOC).unwrap();
+        let mut notes = Vec::new();
+        let (o, cuts) = outline(&doc, "board.xml", &mut notes).unwrap();
+        assert!(cuts.is_empty());
+        // The sets reach x 1.0 to 3.0 in and y 0.387 to 1.0 in.
+        assert_eq!(o.start, [25_400_000 - 1_000_000, 0 - 1_000_000]);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0.error.details["reason"], "no_profile");
+    }
+
+    #[test]
+    fn a_self_crossing_profile_is_refused() {
+        let doc = samples::step_doc().replace(
+            r#"<PolyStepSegment x="3.250" y="2.0"/><PolyStepSegment x="0.0" y="2.0"/>"#,
+            r#"<PolyStepSegment x="0.0" y="2.0"/><PolyStepSegment x="3.250" y="2.0"/>"#,
+        );
+        let e = outline(&parse(&doc).unwrap(), "board.xml", &mut Vec::new()).unwrap_err();
+        assert_eq!(e.code, Code::BoardOutlineInvalid);
     }
 
     #[test]
