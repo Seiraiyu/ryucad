@@ -203,3 +203,34 @@ fn a_tube_a_millimetre_thick_clears_in_one_round() {
     let r = ryukei::measure::thin_with(&tube(1.0 * MM), &ten_um(), &w).unwrap();
     assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{r:?}");
 }
+
+#[test]
+fn thin_gives_the_same_bits_on_one_thread_and_four() {
+    let bodies = [
+        skinned(3.0 * UM),
+        bored_near_the_side(4.0 * MM, 5.0 * UM),
+        tube(5.0 * UM),
+        tube(1.0 * MM),
+    ];
+    let work = || {
+        bodies
+            .iter()
+            .map(|b| thin(b, &ten_um()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    assert_eq!(pool(1).install(work), pool(4).install(work));
+}
+
+#[test]
+fn a_cancel_stops_thin() {
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let w = ryukei::work::Work::unlimited().with_cancel(&flag);
+    let e = ryukei::measure::thin_with(&tube(5.0 * UM), &ten_um(), &w).unwrap_err();
+    assert!(matches!(e, ryukei::Error::Cancelled), "{e:?}");
+}
