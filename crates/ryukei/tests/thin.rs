@@ -73,3 +73,70 @@ fn a_clean_through_bore_and_a_millimetre_skin_are_not_thin() {
     let none = thin(&skinned(3.0 * UM), &ThinOptions { threshold: 0.0 }).unwrap();
     assert!(none.thin.is_empty());
 }
+
+#[test]
+fn a_cut_three_microns_short_of_the_far_side_is_a_wall() {
+    // The bore cut down from above the top, stopping 3 µm over the floor.
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), 3.0 * MM, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let b = run(
+        BooleanOp::Subtract,
+        &plate,
+        &[(&bore, at(10.0 * MM, 10.0 * MM, 3.0 * UM))],
+    );
+    let r = thin(&b, &ten_um()).unwrap();
+    assert_eq!(r.thin.len(), 1, "{r:?}");
+    assert_eq!(r.thin[0].kind, ThinKind::Wall);
+    assert!(r.thin[0].distance.holds(3.0 * UM, 1e-12));
+}
+
+#[test]
+fn a_slot_three_microns_wide_is_a_gap() {
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    // A slit 3 µm wide, 4 mm deep, right across the plate in y.
+    let slit = primitive::block(OpKey(2), 3.0 * UM, 30.0 * MM, 5.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let b = run(
+        BooleanOp::Subtract,
+        &plate,
+        &[(&slit, at(10.0 * MM, -5.0 * MM, 2.0 * MM))],
+    );
+    let r = thin(&b, &ten_um()).unwrap();
+    let gaps: Vec<_> = r.thin.iter().filter(|t| t.kind == ThinKind::Gap).collect();
+    assert_eq!(gaps.len(), 1, "{r:?}");
+    assert!(gaps[0].distance.holds(3.0 * UM, 1e-12));
+}
+
+#[test]
+fn a_join_seated_three_microns_low_is_a_narrow_step() {
+    let a = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    // Beside it, 10 mm wide in y, its top 3 µm under a's.
+    let b = primitive::block(
+        OpKey(2),
+        10.0 * MM,
+        10.0 * MM,
+        6.0 * MM - 3.0 * UM,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let joined = run(BooleanOp::Unite, &a, &[(&b, at(20.0 * MM, 5.0 * MM, 0.0))]);
+    let r = thin(&joined, &ten_um()).unwrap();
+    assert!(!r.thin.is_empty(), "{r:?}");
+    assert!(r.thin.iter().any(|t| t.kind == ThinKind::Narrow), "{r:?}");
+    for t in &r.thin {
+        assert!(
+            t.distance.value() <= 3.0 * UM + t.distance.bound() + 1e-12,
+            "{t:?}"
+        );
+    }
+}
