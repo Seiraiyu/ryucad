@@ -162,8 +162,12 @@ pub fn board_hash(src: &dyn Source, id: &Id) -> Result<String> {
     for p in &paths {
         h.needed(src, p)?;
     }
+    // The project's own folder where the source knows it: its libraries'
+    // relative paths resolve there, wherever this process runs (a Git hook
+    // runs at the repository's top, #1410).
+    let root = src.root().unwrap_or_else(|| std::path::PathBuf::from("."));
     let p = crate::project::Project::load_from(
-        std::path::Path::new("."),
+        &root,
         src,
         &std::collections::BTreeMap::new(),
         &crate::pin::Pins::default(),
