@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub enum SourceKind {
     Kicad,
     Altium,
+    /// An IPC-2581 board, from any writer (Allegro's, OrCAD X's, Zuken's).
+    Ipc2581,
 }
 
 /// A source item's own identity: what it is and the source's key for it

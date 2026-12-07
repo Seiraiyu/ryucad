@@ -37,17 +37,59 @@ pub type Reader = fn(&Path, &Job) -> Result<(Import, Vec<PathBuf>)>;
 /// The extensions each format's files take, matched case-free.
 const KICAD: [&str; 3] = ["kicad_pro", "kicad_sch", "kicad_pcb"];
 const ALTIUM: [&str; 3] = ["prjpcb", "schdoc", "pcbdoc"];
+const IPC2581: [&str; 2] = ["xml", "cvg"];
 
-/// The format a file's extension says, case-free.
+/// The format a file's extension says, case-free; an `.xml` or `.cvg`
+/// file is IPC-2581 when its root element says so.
 fn kind_of(path: &Path) -> Option<SourceKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if KICAD.contains(&ext.as_str()) {
         Some(SourceKind::Kicad)
     } else if ALTIUM.contains(&ext.as_str()) {
         Some(SourceKind::Altium)
+    } else if IPC2581.contains(&ext.as_str()) && is_ipc2581(path) {
+        Some(SourceKind::Ipc2581)
     } else {
         None
     }
+}
+
+/// Whether the first element in a file's first 4 KiB, past its byte-order
+/// mark, declaration, comments and doctype, is `IPC-2581` (with or
+/// without a prefix).
+fn is_ipc2581(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head));
+    if read.is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&head);
+    let mut rest = text.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start();
+        let skip = if rest.starts_with("<?") {
+            rest.find("?>").map(|i| i + 2)
+        } else if rest.starts_with("<!--") {
+            rest.find("-->").map(|i| i + 3)
+        } else if rest.starts_with("<!") {
+            rest.find('>').map(|i| i + 1)
+        } else {
+            break;
+        };
+        match skip {
+            Some(i) => rest = &rest[i..],
+            None => return false,
+        }
+    }
+    let Some(tag) = rest.strip_prefix('<') else {
+        return false;
+    };
+    let name: String = tag
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/')
+        .collect();
+    name.rsplit(':').next() == Some("IPC-2581")
 }
 
 /// The format's name in `--format` and messages.
@@ -55,6 +97,7 @@ fn format_name(k: SourceKind) -> &'static str {
     match k {
         SourceKind::Kicad => "kicad",
         SourceKind::Altium => "altium",
+        SourceKind::Ipc2581 => "ipc2581",
     }
 }
 
@@ -126,13 +169,22 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
                 match k {
                     SourceKind::Kicad => "a KiCad",
                     SourceKind::Altium => "an Altium",
+                    SourceKind::Ipc2581 => "an IPC-2581",
                 }
             ),
         )),
+        (None, _) if IPC2581.contains(&ext.to_ascii_lowercase().as_str()) => Err(unsupported(
+            &ext,
+            format!(
+                "{} is no IPC-2581 file: its root element isn't IPC-2581",
+                path.display()
+            ),
+        )
+        .with("reason", "not_ipc2581")),
         (None, _) => Err(unsupported(
             &ext,
             format!(
-                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb) and Altium projects (.PrjPcb, .SchDoc, .PcbDoc)"
+                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb), Altium projects (.PrjPcb, .SchDoc, .PcbDoc) and IPC-2581 boards (.xml, .cvg)"
             ),
         )),
     }
@@ -636,6 +688,7 @@ fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     job.phase(Phase::Import);
     match kind_of(path) {
         Some(SourceKind::Altium) => crate::altium::project::read(path, job),
+        Some(SourceKind::Ipc2581) => crate::ipc2581::read(path, job),
         _ => crate::kicad::project::read_project(path, job),
     }
 }
@@ -756,6 +809,41 @@ mod tests {
             board: None,
             dry_run: false,
         }
+    }
+
+    #[test]
+    fn ipc2581_is_known_by_its_root_element() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("board.xml");
+        std::fs::write(
+            &a,
+            "\u{feff}<?xml version=\"1.0\"?>\n<!-- x -->\n<IPC-2581 revision=\"C\" xmlns=\"http://webstds.ipc.org/2581\"/>",
+        )
+        .unwrap();
+        assert_eq!(kind_of(&a), Some(SourceKind::Ipc2581));
+        let z = dir.path().join("zuken.CVG");
+        std::fs::write(&z, "<ns:IPC-2581 xmlns:ns=\"x\">").unwrap();
+        assert_eq!(kind_of(&z), Some(SourceKind::Ipc2581));
+        let b = dir.path().join("other.xml");
+        std::fs::write(&b, "<svg/>").unwrap();
+        assert_eq!(kind_of(&b), None);
+        assert_eq!(kind_of(&dir.path().join("missing.xml")), None);
+        assert_eq!(format_name(SourceKind::Ipc2581), "ipc2581");
+        let (k, p) = format_of(&ask(&a, Some("ipc2581"))).unwrap();
+        assert_eq!((k, p), (SourceKind::Ipc2581, a.clone()));
+        let e = format_of(&ask(&a, Some("altium"))).unwrap_err();
+        assert!(
+            e.message.contains("an IPC-2581 file, not altium"),
+            "{}",
+            e.message
+        );
+        let e = format_of(&ask(&b, None)).unwrap_err();
+        assert_eq!(e.code, Code::ImportUnsupported);
+        assert_eq!(e.details["reason"], "not_ipc2581");
+        assert_eq!(
+            serde_json::to_value(SourceKind::Ipc2581).unwrap(),
+            "ipc2581"
+        );
     }
 
     #[test]

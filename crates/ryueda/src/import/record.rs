@@ -70,6 +70,7 @@ impl Record {
         let exts: &[&str] = match self.source {
             SourceKind::Kicad => &["kicad_pro", "kicad_sch", "kicad_pcb"],
             SourceKind::Altium => &["prjpcb", "schdoc", "pcbdoc"],
+            SourceKind::Ipc2581 => &["xml", "cvg"],
         };
         exts.iter().find_map(|ext| {
             self.files

@@ -1132,7 +1132,7 @@ details! {
         key("extension", Str, "The file's extension."),
         key("item", Str, "The source item at fault, when one is."),
         key("files", Arr, "The source files concerned."),
-        key("reason", Str, "What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint)."),
+        key("reason", Str, "What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint); `not_ipc2581` (an `.xml` file whose root isn't IPC-2581), `copper_count` (an IPC-2581 board of more than 32 copper layers)."),
     ],
     ImportDropped => [
         key("source", Str, "The source file, as the import names it."),

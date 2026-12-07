@@ -769,15 +769,17 @@ enum ImportCmd {
         expect: Expect,
     },
     /// Another tool's design: a KiCad project (.kicad_pro, or a folder
-    /// holding one), schematic or board, or an Altium project (.PrjPcb),
-    /// schematic (.SchDoc) or board (.PcbDoc). Its symbols and footprints join
+    /// holding one), schematic or board, an Altium project (.PrjPcb),
+    /// schematic (.SchDoc) or board (.PcbDoc), or an IPC-2581 board
+    /// (.xml or .cvg, from Allegro or any writer). Its symbols and footprints join
     /// this project's library; its schematic becomes a design, drawn from
     /// the source's places (--layout fresh lays it out anew); its board a
     /// board of that design. One logged change, recorded in
     /// imports/<name>.json.
     Design {
         path: PathBuf,
-        /// kicad or altium (the extension says it when left out).
+        /// kicad, altium or ipc2581 (the extension, and an .xml file's
+        /// root element, say it when left out).
         #[arg(long)]
         format: Option<String>,
         /// The import's name (the project file's name when left out).

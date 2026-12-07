@@ -334,7 +334,7 @@ import_unsupported exit 1 "Import unsupported"
   extension str The file's extension.
   item str The source item at fault, when one is.
   files arr The source files concerned.
-  reason str What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint).
+  reason str What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint); `not_ipc2581` (an `.xml` file whose root isn't IPC-2581), `copper_count` (an IPC-2581 board of more than 32 copper layers).
 
 import_dropped exit 1 "Import dropped"
   source str The source file, as the import names it.
