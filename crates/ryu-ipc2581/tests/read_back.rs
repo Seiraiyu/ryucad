@@ -42,10 +42,29 @@ fn a_board_reads_back_feature_for_feature() {
 }
 
 #[test]
-fn a_bottom_part_reads_back_mirrored_at_its_rotation() {
+fn a_bottom_part_is_written_as_readers_place_it() {
+    // ryueda turns a bottom part's mirrored footprint by r (Place: R(r)
+    // after the mirror); IPC-2581's readers mirror after turning (Allegro
+    // and KiCad 10 place their own pins so, #1422), so the file says -r.
     let mut b = two_layer();
     b.components[0].bottom = true;
-    b.components[0].rotation_mdeg = 12_345;
+    for (r, want) in [
+        (12_345, 347_655),
+        (90_000, 270_000),
+        (180_000, 180_000),
+        (0, 0),
+    ] {
+        b.components[0].rotation_mdeg = r;
+        let got = read::read(&ryu_ipc2581::write(&b, &sw()).unwrap()).unwrap();
+        assert_eq!(
+            (got.components[0].3, got.components[0].4),
+            (want, true),
+            "{r}"
+        );
+    }
+    // A top part's turn is as given.
+    b.components[0].bottom = false;
+    b.components[0].rotation_mdeg = 90_000;
     let got = read::read(&ryu_ipc2581::write(&b, &sw()).unwrap()).unwrap();
-    assert_eq!((got.components[0].3, got.components[0].4), (12_345, true));
+    assert_eq!((got.components[0].3, got.components[0].4), (90_000, false));
 }
