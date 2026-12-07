@@ -109,11 +109,11 @@ impl Drop for Writer {
 struct Outcome {
     n: usize,
     misses: usize,
-    /// Misses whose event came later with an ID below its barrier's
-    /// marker (held in fseventsd: a flush hands these over).
+    /// Misses whose event came later with an ID at or below its
+    /// barrier's marker (held in fseventsd: a flush hands these over).
     held: usize,
-    /// Misses named by a later check without counting late (made after
-    /// the marker: no flush can see them).
+    /// Misses whose event came later with an ID above its barrier's
+    /// marker (made after the marker: no flush can see them).
     after: usize,
     /// Misses never named by the three checks after them.
     lost: usize,
@@ -206,35 +206,61 @@ fn race(n: usize, flush: bool) -> Outcome {
         out.took.push(started.elapsed());
         match got {
             Changes::All(_) => out.full += 1,
-            Changes::Paths(p) if p.contains(&rel) => {}
-            Changes::Paths(_) => {
+            Changes::Paths(p) if names(&p, &rel) => {}
+            Changes::Paths(p) => {
                 out.misses += 1;
-                eprintln!("race: round {k} ({how} {rel}) missed");
-                let late = w.late();
+                let (barrier, late) = {
+                    let s = w.seen.0.lock().unwrap();
+                    (s.barrier_id, s.late)
+                };
                 let mut named = false;
                 for _ in 0..3 {
                     thread::sleep(Duration::from_millis(50));
-                    match w.changes() {
-                        Changes::All(_) => named = true,
-                        Changes::Paths(p) => named = p.contains(&rel),
-                    }
+                    named = match w.changes() {
+                        Changes::All(_) => true,
+                        Changes::Paths(p) => names(&p, &rel),
+                    };
                     if named {
                         break;
                     }
                 }
-                if w.late() > late {
-                    out.held += 1;
-                } else if named {
-                    out.after += 1;
-                } else {
+                let (id, late_now) = {
+                    let s = w.seen.0.lock().unwrap();
+                    (s.ids.get(&rel).copied().unwrap_or(0), s.late)
+                };
+                let shape = if !named {
                     out.lost += 1;
-                }
+                    "lost"
+                } else if id != 0 && id <= barrier {
+                    out.held += 1;
+                    "held"
+                } else {
+                    out.after += 1;
+                    "after"
+                };
+                let first: Vec<_> = p.iter().take(4).collect();
+                eprintln!(
+                    "race: round {k} ({how} {rel}) missed: {shape}, its event {id} against the barrier's marker {barrier}, late +{}, the check named {} path(s) {first:?}",
+                    late_now - late,
+                    p.len()
+                );
             }
         }
     }
     stop.store(true, Ordering::Relaxed);
     load.join().unwrap();
     out
+}
+
+/// Whether `named` covers `rel`: the file itself, or a folder it is in,
+/// which a narrowed check walks (`Tracked::listed_at`).
+fn names(named: &std::collections::BTreeSet<String>, rel: &str) -> bool {
+    named.iter().any(|n| {
+        rel == n
+            || rel
+                .strip_prefix(n.as_str())
+                .is_some_and(|r| r.starts_with('/'))
+    })
 }
 
 /// A race of `n` rounds, flushed when `RYU_SESSION_RACE_FLUSH=1`, its line

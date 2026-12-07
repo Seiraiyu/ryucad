@@ -373,6 +373,10 @@ struct Seen {
     barrier_id: u64,
     /// Such events, counted for `daemon status`.
     late: u64,
+    /// Each project path's last event ID: the race test's evidence of
+    /// which side of its barrier a missed write's event fell (#1389).
+    #[cfg(test)]
+    ids: std::collections::BTreeMap<String, u64>,
 }
 
 impl Watch {
@@ -630,6 +634,8 @@ fn note(
         if from.id != 0 && !from.own && from.id <= s.barrier_id {
             s.late += 1;
         }
+        #[cfg(test)]
+        s.ids.insert(rel.clone(), from.id);
         s.paths.insert(rel);
     }
 }
