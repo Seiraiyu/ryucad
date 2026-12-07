@@ -7,6 +7,7 @@
 pub mod doc;
 mod fmt;
 mod geom;
+pub mod parse;
 #[cfg(feature = "testing")]
 pub mod read;
 mod xml;
