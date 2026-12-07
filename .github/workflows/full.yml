@@ -309,6 +309,13 @@ jobs:
       # measure each other (#1044), as bars.yml runs them.
       - if: matrix.part != 1
         run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
+      # ryucad 39 (#1389): the cross-process race at length on macOS, with
+      # FSEvents flushed after the marker and without. Each run prints its
+      # misses and what a check took; on macOS it fails nothing until 39.B.
+      - if: runner.os == 'macOS'
+        run: |
+          RYU_SESSION_RACE_N=10000 cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
+          RYU_SESSION_RACE_N=10000 RYU_SESSION_RACE_FLUSH=1 cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryusch --release --test layout_props
       # Plan 2.G: the schematic fuzz case over 400 seeded inputs (#664, #665).
