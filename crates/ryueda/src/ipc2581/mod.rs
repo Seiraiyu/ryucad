@@ -2,6 +2,8 @@
 //! X's, Zuken's, or any writer's, read through `ryu_ipc2581::parse` into
 //! the import model as a board-only design.
 
+pub mod board;
+
 use crate::error::{Code, Error, Result};
 use crate::import::model::Import;
 use ryu_session::job::Job;

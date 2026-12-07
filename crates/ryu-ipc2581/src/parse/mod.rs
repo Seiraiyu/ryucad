@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 
 pub mod dict;
 pub mod geom;
+#[cfg(any(test, feature = "testing"))]
+pub mod samples;
 pub mod step;
 
 /// The most bytes a file may hold.
