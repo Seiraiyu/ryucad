@@ -759,4 +759,22 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_skipped_export_says_which_features_it_left_out() {
+        let mut e = Export::new("p", Choices::default());
+        e.answered(Ok(serde_json::json!({
+            "out": "/tmp/p.step", "bytes": 10, "blake3": "ab", "products": [],
+            "skipped": [{"part": "p", "rev": "working", "feature": "miss", "code": "operation_no_effect"}],
+            "transfer": {"omitted": [
+                {"what": "history", "count": 3, "summary": "feature history and parameters: 3 feature(s) in 1 part(s), written as their shapes"},
+                {"what": "features", "count": 1, "summary": "1 failing feature(s) left out: what they make isn't in the file (skip_failing)"}]}
+        })));
+        let done = e.done.unwrap();
+        assert_eq!(
+            done.omitted[1],
+            "1 failing feature(s) left out: what they make isn't in the file (skip_failing)"
+        );
+        assert_eq!(done.skipped, ["p/miss (operation_no_effect)"]);
+    }
 }
