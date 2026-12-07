@@ -3,6 +3,7 @@
 //! the import model as a board-only design.
 
 pub mod board;
+pub mod footprint;
 
 use crate::error::{Code, Error, Result};
 use crate::import::model::Import;
