@@ -1299,6 +1299,51 @@ mod tests {
         let beside = Point3::new(3.0, 0.5, 1.0);
         assert_eq!(face_off_ball(&b, top, beside, 1.5, &m), Ok(true));
     }
+
+    /// Plan 26.B: only a rails search's part is charged `RAIL_COST`. The
+    /// plain searches keep one unit a part: a face all on one side of a
+    /// plane or all outside a ball is signed in one part, for one unit,
+    /// and `beside` spends what it did.
+    #[test]
+    fn plain_searches_charge_one_unit_a_part() {
+        use crate::geom::{Point3, Rigid};
+        use crate::name::OpKey;
+        use crate::work::Work;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let top = b
+            .faces()
+            .find(|&f| crate::intersect::face_box(&b, f).min().z > 0.5)
+            .unwrap();
+        let spent = |f: &dyn Fn(&Meter)| {
+            let w = Work::unlimited();
+            let m = Meter::new(&w);
+            f(&m);
+            m.spent()
+        };
+        // The top, at z = 1, keeps off the plane z = 0.
+        let ground = Surface::Plane(Plane::new(Frame::WORLD));
+        let off = spent(&|m| {
+            assert!(face_keeps_off(&b, top, &ground, CELLS, m).is_ok());
+        });
+        assert_eq!(off, 1);
+        // And off a ball above it.
+        let ball = spent(&|m| {
+            let above = Point3::new(0.5, 0.5, 2.0);
+            assert_eq!(face_off_ball(&b, top, above, 0.9, m), Ok(true));
+        });
+        assert_eq!(ball, 1);
+        // `beside`, over the pipe of `beside_halts_at_its_budget`.
+        let rail =
+            Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+        let ps = Surface::Pipe(Arc::new(on_plane()));
+        let whole = [[0.0, 2.0], [-PI, PI]];
+        let rails = [(&rail, [-0.1, 2.1])];
+        let pipe = spent(&|m| {
+            assert!(beside_in(&ps, &ground, whole, &rails, 1e-3, m).is_ok());
+        });
+        // Its parts, one unit each (the pipe's sheet costs one).
+        assert_eq!(pipe, 9_459);
+    }
 }
 
 /// How one surface meets another at a point where they are tangent
