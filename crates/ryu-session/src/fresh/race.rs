@@ -159,6 +159,8 @@ fn knob(name: &str, default: usize) -> usize {
 /// `RYU_SESSION_RACE_LOAD_US` microseconds (500 by default) so the event
 /// service is busy, as a daemon's is in the middle of a script. `flush`
 /// sets [`Watch::flush`].
+/// On macOS only `RYU_SESSION_RACE_LOAD_US=0` has missed (about 1 round in
+/// 10,000; ryucad 39): the default doesn't reproduce #1389.
 fn race(n: usize, flush: bool) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("p");
@@ -290,7 +292,8 @@ fn a_miss_is_classed_by_the_late_count_and_its_events_id() {
 
 /// A race of `n` rounds, flushed when `RYU_SESSION_RACE_FLUSH=1`, its line
 /// printed. Where events come in order (Linux, Windows) a miss fails it;
-/// on macOS it only reports until ryucad 39.B's barrier.
+/// on macOS it only reports: FSEvents can number an outside write after a
+/// later marker, which no barrier fixes (ryucad 39.B).
 fn check(n: usize) {
     let flush = env::var_os("RYU_SESSION_RACE_FLUSH").is_some_and(|v| v == "1");
     let mut out = race(n, flush);
