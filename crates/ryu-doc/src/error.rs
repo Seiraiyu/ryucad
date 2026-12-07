@@ -1582,6 +1582,10 @@ pub enum Code {
     /// `ryuplm request template --write` found a different file at
     /// `.github/ISSUE_TEMPLATE/change-request.yml`; `--force` replaces it.
     RequestTemplateDiffers,
+    /// ryueda DRC finding (an error, #1388): tracks and vias of a net on an
+    /// island holding none of its pads, while the net's pads lie elsewhere
+    /// (`details.net`, `details.at`, `details.layers`, `details.connections`).
+    CopperDangling,
 }
 
 impl Code {
@@ -2115,6 +2119,7 @@ impl Code {
         Code::ReviewSelfNotAllowed,
         Code::UndoReleased,
         Code::RequestTemplateDiffers,
+        Code::CopperDangling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2325,6 +2330,15 @@ mod tests {
     fn request_codes() {
         let c = Code::RequestTemplateDiffers;
         assert_eq!(json!(c), json!("request_template_differs"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn copper_dangling_code() {
+        let c = Code::CopperDangling;
+        assert_eq!(json!(c), json!("copper_dangling"));
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");

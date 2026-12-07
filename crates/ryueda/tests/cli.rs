@@ -6421,6 +6421,40 @@ fn brief_answers_count_by_code_and_show_five() {
     assert_eq!(short["counts"], full["counts"]);
 }
 
+/// #1363: a brief write's `by_code` counts every finding its totals count,
+/// those it didn't add too (`board_unplaced` while parts wait), and a
+/// failed `board drc`'s report carries `by_code`, brief or not.
+#[test]
+fn brief_by_code_counts_what_the_totals_count() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    // R1 placed: its own board_unplaced goes, the other seven stay, and
+    // the write adds none of them.
+    let d = p.ok(&["board", "place", "main", "R1", "--at", "10,10", "--brief"])["drc"].clone();
+    let errors = d["errors"].as_u64().unwrap();
+    assert!(errors >= 7, "{d}");
+    assert_eq!(d["by_code"]["board_unplaced"], 7, "{d}");
+    let counted: u64 = d["by_code"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, errors + d["warnings"].as_u64().unwrap(), "{d}");
+    // A failed drc's report, full and brief.
+    for brief in [false, true] {
+        let mut args = vec!["board", "drc", "main"];
+        if brief {
+            args.push("--brief");
+        }
+        let r = p.fails(&args, "check_failed", 1)["details"]["report"].clone();
+        assert_eq!(r["by_code"]["board_unplaced"], 7, "{r}");
+        assert_eq!(r["by_code"], r["counts"], "{r}");
+    }
+}
+
 #[test]
 fn a_boards_drc_and_status_say_what_is_left() {
     let p = Pair::breakout();
@@ -7492,10 +7526,17 @@ fn a_route_that_shorts_two_nets_is_refused() {
     let (_, v) = p.both_in("board", &args);
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
-    let s = p.ok(&["board", "drc", id]);
+    // The stub itself is copper reaching none of ss's pads (#1388): the
+    // board's one error, and nothing the refused route wrote.
+    let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
     }
+    assert_eq!(
+        s["error"]["details"]["report"]["by_code"],
+        json!({"copper_dangling": 1}),
+        "{s}"
+    );
 }
 
 /// `keepout add --ops` refuses a key it doesn't know rather than drop it
@@ -7827,6 +7868,81 @@ fn routed_ids_are_numbered_without_gaps() {
     assert_eq!(vias, want, "{v}");
 }
 
+/// A via step onto an inner layer on a preset that makes only through
+/// vias places a through via, and the route goes on on that layer
+/// (#1264: round rp2040-2 was refused "would be blind or buried" and
+/// added each via and leg by hand).
+#[test]
+fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let pads = p.ok(&["board", "show", id, "--pads"]);
+    let centre = |pad: &str| {
+        let at = pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{id}:{pad}"))
+            .map(|x| x["at"].clone())
+            .unwrap_or_else(|| panic!("{pad}: {pads}"));
+        let mm = |v: &Value| v.as_i64().unwrap() as f64 / 1e6;
+        format!("{},{}", mm(&at[0]), mm(&at[1]))
+    };
+    let (down, up) = (centre("R8/2"), centre("R7/1"));
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "R7/1",
+        "--layer",
+        "top",
+        "--via",
+        &down,
+        "--to-layer",
+        "in2",
+        "--via",
+        &up,
+        "--to-layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rin",
+    ]);
+    let vias = v["vias"].as_array().unwrap();
+    assert_eq!(vias.len(), 2, "{v}");
+    for x in vias {
+        // A through via's file names no span.
+        assert!(x["via"].get("from").is_none(), "{v}");
+        assert!(x["via"].get("to").is_none(), "{v}");
+    }
+    let layers: Vec<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["track"]["layer"].as_str().unwrap())
+        .collect();
+    assert!(layers.contains(&"in2"), "the route goes on on in2: {v}");
+    assert!(
+        !v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_span"),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_pair_is_routed_coupled_with_its_fan_outs() {
     let p = Pair::buck_paired();
@@ -7982,6 +8098,51 @@ fn board_length_answers_routed_lengths_and_their_rules() {
         .clone();
     assert_eq!(rail["rule"]["max_nm"]["value"], 1_000_000, "{c}");
     assert!(c.get("longest_nm").is_some(), "{c}");
+}
+
+/// #1364: a pad a track passes through mid-path (the buck's vsns runs
+/// U1/5, R9/2, R8/1) is a node of its path, so the net has a length.
+#[test]
+fn a_pad_met_mid_track_counts_in_board_length() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let check = |p: &Pair| {
+        let v = p.ok(&["board", "length", id, "--net", "vsns"]);
+        let n = &v["nets"][0];
+        let len = n["length_nm"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("vsns has no length: {v}"));
+        // One track from U1/5 to R8/1: the longest path is all of it.
+        let top = n["per_layer_nm"]["top"].as_i64().unwrap();
+        assert!((len - top).abs() <= 1, "{len} against {top}: {v}");
+        let pairs = n["pairs"].as_array().unwrap();
+        assert!(pairs.iter().all(|x| x["length_nm"].is_i64()), "{v}");
+        assert!(
+            pairs
+                .iter()
+                .any(|x| x["a"].as_str().unwrap().ends_with("R9/2")
+                    || x["b"].as_str().unwrap().ends_with("R9/2")),
+            "{v}"
+        );
+    };
+    check(&p);
+    // As the merge round had it: straight through R9/2.
+    p.ok(&[
+        "board",
+        "track",
+        "edit",
+        id,
+        "oi325vewri",
+        "--path",
+        "U1/5",
+        "R9/2",
+        "R8/1",
+    ]);
+    check(&p);
 }
 
 #[test]
@@ -9182,6 +9343,64 @@ fn parts_placed_by_constraint_from_the_cli() {
     assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
     assert!(placement_of(&p, "main", "R1").get("side").is_none());
+}
+
+/// A placed part given a constraint it already meets stays where it is;
+/// one that must move says from where, in the brief answer too (#1263:
+/// round rp2040-2's R2 moved 3 mm onto a lane without a word).
+#[test]
+fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let first = p.ok(&[
+        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm",
+    ]);
+    let at = first["placed"][0]["at"].clone();
+    assert!(first["placed"][0].get("legalised").is_some(), "{first}");
+    assert!(
+        first["placed"][0].get("moved_from").is_none(),
+        "a first place moves nothing: {first}"
+    );
+    // The same constraint again, no --at: it holds where R2 is, so R2 stays.
+    let ops =
+        json!([{"ref": "R2", "constraints": [{"near": "R1/2", "within": "1mm"}]}]).to_string();
+    let again = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert!(
+        again["placed"][0].get("legalised").is_none(),
+        "a placed part whose constraint holds stays: {again}"
+    );
+    assert!(again["placed"][0].get("moved_from").is_none(), "{again}");
+    assert!(again.get("moved").is_none(), "{again}");
+    assert_eq!(again["placed"][0]["at"], at, "{again}");
+    assert_eq!(placement_of(&p, "main", "R2")["at"], at);
+    // Moved 5 mm off by hand, then asked again: it must move, and the
+    // answer, brief too, says from where.
+    let off = json!([at[0].as_i64().unwrap() + 5_000_000, at[1].clone()]);
+    let hand = json!([{"ref": "R2", "at": off.clone()}]).to_string();
+    p.ok(&["board", "place", "main", "--ops", &hand]);
+    let m = p.ok(&["board", "place", "main", "--ops", &ops, "--brief"]);
+    assert!(m["drc"]["by_code"].is_object(), "a brief answer: {m}");
+    let e = &m["placed"][0];
+    assert!(e.get("legalised").is_some(), "{m}");
+    assert_eq!(e["moved_from"], off, "{m}");
+    assert_eq!(e["at"], at, "back where the legaliser puts it: {m}");
+    let mv = &m["moved"][0];
+    assert_eq!(mv["refdes"], "R2", "{m}");
+    assert_eq!(mv["from"], off, "{m}");
+    assert_eq!(mv["to"], at, "{m}");
+    let msg = mv["message"].as_str().unwrap();
+    assert!(msg.starts_with("moved R2 from ("), "{msg}");
+    assert!(msg.ends_with("to meet near R1/2"), "{msg}");
+}
+
+/// `board place --help` says a part a constraint moves says so (#1263).
+#[test]
+fn board_place_help_says_a_moved_part_says_so() {
+    let place = board_help(&["place"]);
+    assert!(place.contains("moved_from"), "{place}");
 }
 
 /// #1095: two parts' designators on one another are a warning naming both,

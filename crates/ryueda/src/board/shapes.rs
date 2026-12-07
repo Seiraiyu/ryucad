@@ -108,6 +108,24 @@ pub struct KeepoutInfo {
     pub side: Option<super::keepout::Side>,
 }
 
+/// A footprint's graphic on a copper layer, placed (#1381): logos,
+/// antennas, net-tie copper. It claims no net: it joins whatever copper it
+/// touches, is written as `NonConductor` copper, and DRC holds it clear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopperGraphicInfo {
+    /// `<board>:<refdes>#graphic/<id>`.
+    pub reference: String,
+    /// The placement's occurrence (`s1/u1`).
+    pub occurrence: String,
+    /// The placement's designator (its label), Gerber's `.C`.
+    pub refdes: String,
+    /// The graphic's ID in its footprint.
+    pub graphic: String,
+    /// The copper layer, by index.
+    pub layer: usize,
+    pub shape: Shape,
+}
+
 /// A track as drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackInfo {
@@ -177,6 +195,8 @@ pub struct BoardShapes {
     pub designators: Vec<DesignatorInfo>,
     /// The board's keepouts and its parts' (ryueda 7.C).
     pub keepouts: Vec<KeepoutInfo>,
+    /// Its parts' graphics on copper (#1381).
+    pub copper_graphics: Vec<CopperGraphicInfo>,
     /// The board's pours as filled (ryueda 7.D).
     pub pours: Vec<super::pour::PourInfo>,
     /// The outline less its cutouts.
@@ -489,6 +509,8 @@ pub struct ObjShapes {
     /// Its designators as drawn, shown ones only (#1095).
     pub designators: Vec<DesignatorInfo>,
     pub keepouts: Vec<KeepoutInfo>,
+    /// Its footprint's graphics on copper, placed (#1381).
+    pub copper_graphics: Vec<CopperGraphicInfo>,
     /// Its footprint's closed `edge` loops, placed (ryueda 9.A), each with
     /// its owner (`<board>:<label>`).
     pub cuts: Vec<(String, Region)>,
@@ -654,7 +676,7 @@ fn one(
     }
     let refdes = o.label().to_owned();
     let value = o.value.clone().unwrap_or_default();
-    for g in f.graphics.values() {
+    for (gid, g) in &f.graphics {
         let s = match &g.shape {
             Drawn::Text {
                 text: t,
@@ -681,7 +703,27 @@ fn one(
             other => graphic::drawn(other),
         };
         note_missing(&mut out.notices, o, &s);
-        put(&mut out, &sided(&g.layer, flipped), s);
+        let layer = sided(&g.layer, flipped);
+        // Copper on an outer layer (#1381); `copper.inner`/`copper.all`
+        // graphics stay drawn only, as before.
+        let on = match layer.as_str() {
+            "copper.top" => Some(0),
+            "copper.bottom" => Some(n - 1),
+            _ => None,
+        };
+        if let Some(l) = on
+            && !s.parts.is_empty()
+        {
+            out.copper_graphics.push(CopperGraphicInfo {
+                reference: format!("{owner}#graphic/{gid}"),
+                occurrence: o.reference.clone(),
+                refdes: refdes.clone(),
+                graphic: gid.as_str().to_owned(),
+                layer: l,
+                shape: s.placed(&place, Polarity::Positive),
+            });
+        }
+        put(&mut out, &layer, s);
     }
     for (field, over, string, designator) in [
         (
@@ -804,6 +846,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
     out.pads = one.pads;
     out.courtyards = one.courtyards;
     out.keepouts = one.keepouts;
+    out.copper_graphics = one.copper_graphics;
     out.notices = one.notices;
     out
 }
@@ -1197,6 +1240,8 @@ pub fn assemble(
         out.courtyards.extend(piece.courtyards.iter().cloned());
         out.designators.extend(piece.designators.iter().cloned());
         out.keepouts.extend(piece.keepouts.iter().cloned());
+        out.copper_graphics
+            .extend(piece.copper_graphics.iter().cloned());
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
@@ -1961,6 +2006,21 @@ pub(crate) mod tests {
                 if let Ok(f) = f.item.as_mut() {
                     f.graphics
                         .insert(crate::id::Id::parse("edge1", "g").unwrap(), g.clone());
+                }
+            }
+        }
+    }
+
+    /// Every footprint in `p` given the graphic `g` on `layer` (#1381).
+    pub(crate) fn with_graphic(p: &mut Project, layer: &str, g: serde_json::Value) {
+        let mut g = g;
+        g["layer"] = json!(layer);
+        let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
+        for lib in p.libraries.values_mut().flatten() {
+            for f in lib.footprints.values_mut() {
+                if let Ok(f) = f.item.as_mut() {
+                    f.graphics
+                        .insert(crate::id::Id::parse("cu1", "g").unwrap(), g.clone());
                 }
             }
         }

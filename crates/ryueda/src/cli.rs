@@ -1981,9 +1981,11 @@ enum BoardCmd {
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
         /// request changes them; --at puts it on the top unless --side says
-        /// bottom; without --at or a constraint a placed part stays where it
-        /// is, on its side. Parts placed by one request don't see each
-        /// other's new places: place them in turn.
+        /// bottom; without --at a placed part stays where it is, on its
+        /// side, unless a constraint given doesn't hold there: then the
+        /// legaliser moves it, its entry says moved_from and the answer's
+        /// moved says from where to where. Parts placed by one request don't
+        /// see each other's new places: place them in turn.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         /// Degrees counterclockwise.
@@ -2190,7 +2192,9 @@ enum BoardCmd {
         /// A via: X,Y or near:REF; repeat, each with its --to-layer.
         #[arg(long, value_name = "AT")]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// A length; the rules' width when left out.
@@ -2260,7 +2264,9 @@ enum BoardCmd {
         /// A via pair at X,Y on the centreline; repeat, each with its --to-layer.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// 45 (the default), 90 or arc.

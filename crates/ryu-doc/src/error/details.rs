@@ -1095,6 +1095,13 @@ details! {
     // ryuplm's change requests (design 1063).
     // `path` (a common key) names the form's file.
     RequestTemplateDiffers => [],
+    // ryueda DRC (#1388): copper reaching none of its net's pads.
+    CopperDangling => [
+        key("net", Str, "The net the copper claims."),
+        key("at", Arr, "Where it lies, [x, y] nm: a via's centre, else a track's first point."),
+        key("layers", Arr, "The copper layers it lies on."),
+        key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
+    ],
     // ryueda's design import (design 1145). Shared with ryueda 12, which
     // raises it for library fields it can't map: whichever lands second
     // reuses it.
@@ -1716,6 +1723,7 @@ mod tests {
             Code::ReviewEcoNotAuthor,
             Code::ReviewSelfNotAllowed,
             Code::RequestTemplateDiffers,
+            Code::CopperDangling,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

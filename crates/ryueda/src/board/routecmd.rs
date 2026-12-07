@@ -266,7 +266,8 @@ pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
 pub(crate) type Steps = (Vec<Step>, Vec<(usize, usize)>, usize);
 
 /// The steps of a route's or pair's `ask` from `layer`: waypoints and
-/// vias (a span the preset can't make refused at once), each via's span,
+/// vias (a through via wherever the preset drills only through vias,
+/// #1264), each via's span,
 /// and the layer the last leg is on.
 pub(crate) fn steps_of(
     ask: &Value,
@@ -316,26 +317,25 @@ pub(crate) fn steps_of(
                 ));
             }
             let (lo, hi) = (cur.min(to_layer), cur.max(to_layer));
-            if (lo, hi) != (0, n - 1) && !check.preset.blind_vias {
-                return Err(Error::new(
-                    Code::DrcViaSpan,
-                    format!(
-                        "preset {} makes through vias only; a via from {} to {} would be blind or buried",
-                        check.preset.name,
-                        CopperLayer::at(lo, n).short(),
-                        CopperLayer::at(hi, n).short()
-                    ),
-                ));
-            }
+            // A preset that drills only through vias carries any change of
+            // layer on one: the via spans the board and the route goes on
+            // on to_layer (#1264). Every change of layer is drillable one
+            // way or the other, so none is refused here.
+            let span = if check.preset.blind_vias {
+                (lo, hi)
+            } else {
+                (0, n - 1)
+            };
             let (at, near) = match v.as_str().and_then(|t| t.strip_prefix("near:")) {
                 Some(r) => (anchor(&json!(r), unit, board_s, check, n)?.at, true),
                 None => (pt(coord::point(v, unit)?), false),
             };
-            spans.push((lo, hi));
+            spans.push(span);
             steps.push(Step::Via {
                 at,
                 near,
                 layer: to_layer,
+                span: (span != (lo, hi)).then_some(span),
             });
             cur = to_layer;
         } else {
@@ -637,8 +637,9 @@ pub fn route(
 /// Findings a route, pair, tune, drag or via move doesn't settle by
 /// itself (design 1036: "pairs and length rules aren't legality"): they
 /// show in the answer's delta, and the agent tunes.
-pub(crate) const NOT_LEGALITY: [Code; 7] = [
+pub(crate) const NOT_LEGALITY: [Code; 8] = [
     Code::NetOpen,
+    Code::CopperDangling,
     Code::DrcLength,
     Code::DrcPairSkew,
     Code::DrcPairUncoupled,

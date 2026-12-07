@@ -534,6 +534,10 @@ fn fill_one(
             others.push((&v.shape, Some(&v.net)));
         }
     }
+    // Footprints' copper graphics (#1381) claim no net: another's copper.
+    for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
+        others.push((&g.shape, None));
+    }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
     // A thermal pad's spokes reach `half + gap + max(spoke, min_width)`
@@ -850,6 +854,10 @@ fn warm(
         if v.net != net {
             others.push((&v.shape, Some(&v.net)));
         }
+    }
+    // Footprints' copper graphics (#1381) claim no net: another's copper.
+    for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
+        others.push((&g.shape, None));
     }
     others.par_iter().for_each(|(shape, their)| {
         let need = rules
@@ -1255,6 +1263,20 @@ mod tests {
             measure::closer(&fill, &edges, JLC_2L.edge_clearance_nm),
             Verdict::No
         );
+    }
+
+    /// #1381: a footprint's copper graphic claims no net, so a plane keeps
+    /// clear of it as of another net's copper.
+    #[test]
+    fn a_plane_clears_a_footprints_copper_graphic() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .copper_graphic("u1", "g1", 0, (15 * MM, 5 * MM), (MM, MM));
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let fill = f[0].polygons.body();
+        let logo = Body::of_shape(&s.copper_graphics[0].shape, &BodyOptions::default());
+        assert_eq!(measure::closer(&fill, &logo, 100 * UM), Verdict::No);
     }
 
     #[test]

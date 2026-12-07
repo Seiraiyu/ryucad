@@ -40,8 +40,16 @@ pub enum Step {
     /// A waypoint, with its own posture for the leg into it.
     Through { at: Point, posture: Option<Posture> },
     /// A via at `at` (or placed near it by the legaliser when `near`);
-    /// the route goes on on `layer`.
-    Via { at: Point, near: bool, layer: usize },
+    /// the route goes on on `layer`. `span` is the via's first and last
+    /// layers when wider than the change of layer (a through via where
+    /// the fabricator drills nothing else, #1264); `None`, from the
+    /// route's layer to `layer`.
+    Via {
+        at: Point,
+        near: bool,
+        layer: usize,
+        span: Option<(usize, usize)>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -118,8 +126,14 @@ pub fn route<K: Clone + Ord>(
     for s in &ask.steps {
         match s {
             Step::Through { at, posture } => add(&mut cur, *at, posture.unwrap_or(ask.posture)),
-            Step::Via { at, near, layer } => {
-                let span: Vec<usize> = (cur.layer.min(*layer)..=cur.layer.max(*layer)).collect();
+            Step::Via {
+                at,
+                near,
+                layer,
+                span,
+            } => {
+                let (lo, hi) = span.unwrap_or((cur.layer.min(*layer), cur.layer.max(*layer)));
+                let span: Vec<usize> = (lo..=hi).collect();
                 let p = if *near {
                     crate::via::place_via(
                         *at,
@@ -316,6 +330,7 @@ mod tests {
                 at: P::new(5_000_000, 0),
                 near: false,
                 layer: 3,
+                span: None,
             }],
             P::new(10_000_000, 5_000_000),
         );
@@ -328,6 +343,23 @@ mod tests {
             P::new(10_000_000, 5_000_000)
         );
         assert_eq!(r.runs[0].edges.first().unwrap().start(), P::new(0, 0));
+    }
+
+    #[test]
+    fn a_via_steps_span_is_the_one_given() {
+        let a = ask(
+            false,
+            vec![Step::Via {
+                at: P::new(5_000_000, 0),
+                near: false,
+                layer: 2,
+                span: Some((0, 3)),
+            }],
+            P::new(10_000_000, 5_000_000),
+        );
+        let r = route(&a, &Pads(vec![]), &Flat(150_000)).unwrap();
+        assert_eq!((r.runs[0].layer, r.runs[1].layer), (0, 2));
+        assert_eq!(r.vias, [(P::new(5_000_000, 0), 0, 3)]);
     }
 
     #[test]
