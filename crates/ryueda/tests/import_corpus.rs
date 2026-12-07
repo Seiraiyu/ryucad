@@ -560,6 +560,90 @@ fn altium_project_lines() -> Vec<(String, String, String)> {
 
 /// Each pinned Altium project set has one `.PrjPcb`, and (once fetched)
 /// every sheet and board it names is pinned too (ryueda 11.D).
+/// The Cadence lines (ryueda 11.E): kind, set, and the rest.
+fn cadence_lines() -> Vec<(String, String, Vec<String>)> {
+    std::fs::read_to_string(here().join("tests/import/pinned.txt"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let kind = w.next()?;
+            ["ipc2581", "ipc2581-zip", "edif", "kicad-pair"]
+                .contains(&kind)
+                .then(|| {
+                    (
+                        kind.to_owned(),
+                        w.next().unwrap_or("").to_owned(),
+                        w.map(str::to_owned).collect(),
+                    )
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn cadence_lines_are_whole() {
+    let lines = cadence_lines();
+    let hex = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    let commit = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    for (kind, set, rest) in &lines {
+        assert!(!set.is_empty(), "{kind}: no set");
+        match kind.as_str() {
+            "ipc2581-zip" => {
+                let [url, zhash, member, mhash, terms] = &rest[..] else {
+                    panic!("{kind} {set}: {rest:?}")
+                };
+                assert!(
+                    url.starts_with("https://www.ipc2581.com/wp-content/uploads/")
+                        && url.ends_with(".zip"),
+                    "{set}: {url}"
+                );
+                assert!(hex(zhash) && hex(mhash) && !member.is_empty(), "{set}");
+                assert_eq!(terms, "consortium-test-case", "{set}");
+            }
+            _ => {
+                let [repo, sha, path, licence, hash] = &rest[..] else {
+                    panic!("{kind} {set}: {rest:?}")
+                };
+                assert!(
+                    repo.contains('/') && commit(sha) && hex(hash),
+                    "{kind} {set}"
+                );
+                assert!(
+                    !path.contains(' ') && !licence.is_empty(),
+                    "{kind} {set}: {path}"
+                );
+            }
+        }
+    }
+    let sets = |k: &str| {
+        lines
+            .iter()
+            .filter(|l| l.0 == k)
+            .map(|l| l.1.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert!(sets("ipc2581").len() + sets("ipc2581-zip").len() >= 12);
+    // A KiCad pair is a board and its IPC-2581, each set.
+    for s in sets("kicad-pair") {
+        let paths: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.0 == "kicad-pair" && l.1 == s)
+            .map(|l| &l.2[2])
+            .collect();
+        assert!(
+            paths.iter().any(|p| p.ends_with(".kicad_pcb"))
+                && paths.iter().any(|p| p.ends_with(".xml")),
+            "{s}"
+        );
+    }
+    assert!(sets("edif").contains("clay"));
+}
+
 #[test]
 fn altium_project_lines_are_whole() {
     let lines = altium_project_lines();

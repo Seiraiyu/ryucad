@@ -8,7 +8,8 @@
 # Every project gets <dir>/<name>/SOURCE and PROJECT (the .kicad_pro's
 # absolute path). With --no-kicad only the sources are fetched. Its pinned
 # Altium libraries (ryueda 11.C) go to <dir>/altium/<set>/, each file checked
-# against its SHA-256.
+# against its SHA-256. Its Cadence boards and designs (ryueda 11.E) go to
+# <dir>/cadence/<set>/, the IPC-2581 Consortium's zips to <dir>/cadence/zips/.
 #
 #   scripts/fetch-import-corpus.sh [--no-kicad] [dir]
 #
@@ -156,4 +157,52 @@ grep -E '^altium-(project|ref) ' "$list" | while read -r kind set repo commit pa
             echo "$set: no unzip or python3 here; $rel stays zipped (the devcontainer has unzip)" >&2
         fi
     fi
+done
+
+# Cadence boards and designs (ryueda 11.E) into <dir>/cadence/<set>/: files
+# from GitHub at their commits (ipc2581, edif, kicad-pair), and members of
+# the IPC-2581 Consortium's zips (ipc2581-zip), each zip fetched once into
+# <dir>/cadence/zips/; every file and zip checked by its SHA-256.
+fetch_checked() { # url file hash what
+    if [ -f "$2" ] && [ "$(sha "$2" | cut -d' ' -f1)" = "$3" ]; then
+        return 0
+    fi
+    echo "fetching $4"
+    mkdir -p "$(dirname "$2")"
+    curl -fsSL -o "$2.part" "$1"
+    got=$(sha "$2.part" | cut -d' ' -f1)
+    if [ "$got" != "$3" ]; then
+        echo "$4 hashes $got, pinned $3" >&2
+        rm -f "$2.part"
+        exit 1
+    fi
+    mv "$2.part" "$2"
+}
+grep -E '^(ipc2581|edif|kicad-pair) ' "$list" | while read -r kind set repo commit path licence hash; do
+    file=$dir/cadence/$set/$(basename "$path" | sed 's/%20/ /g')
+    fetch_checked "https://raw.githubusercontent.com/$repo/$commit/$path" "$file" "$hash" "$kind $set: $path"
+done
+grep -E '^ipc2581-zip ' "$list" | while read -r _ set url zhash member mhash terms; do
+    zip=$dir/cadence/zips/$(basename "$url")
+    fetch_checked "$url" "$zip" "$zhash" "$set: $(basename "$url") ($terms)"
+    file=$dir/cadence/$set/$(basename "$member")
+    if [ -f "$file" ] && [ "$(sha "$file" | cut -d' ' -f1)" = "$mhash" ]; then
+        continue
+    fi
+    mkdir -p "$dir/cadence/$set"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -p "$zip" "$member" >"$file.part"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -I -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$zip" "$member" >"$file.part"
+    else
+        echo "$set: no unzip or python3 to take $member from $zip" >&2
+        exit 1
+    fi
+    got=$(sha "$file.part" | cut -d' ' -f1)
+    if [ "$got" != "$mhash" ]; then
+        echo "$set: $member hashes $got, pinned $mhash" >&2
+        rm -f "$file.part"
+        exit 1
+    fi
+    mv "$file.part" "$file"
 done
