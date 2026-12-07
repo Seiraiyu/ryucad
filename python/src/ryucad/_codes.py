@@ -69,6 +69,7 @@ class Code(str, Enum):
     PART_ID_RETIRED = "part_id_retired"
     REVISION_SCHEME_LOCKED = "revision_scheme_locked"
     OPERATION_NO_EFFECT = "operation_no_effect"
+    FEATURE_NO_EFFECT = "feature_no_effect"
     BODY_EMPTIED = "body_emptied"
     BOOLEAN_FAILED = "boolean_failed"
     BODY_CONSUMED = "body_consumed"
@@ -599,6 +600,7 @@ EXIT: dict[Code, int] = {
     Code.PART_ID_RETIRED: 1,
     Code.REVISION_SCHEME_LOCKED: 1,
     Code.OPERATION_NO_EFFECT: 1,
+    Code.FEATURE_NO_EFFECT: 1,
     Code.BODY_EMPTIED: 1,
     Code.BOOLEAN_FAILED: 1,
     Code.BODY_CONSUMED: 1,

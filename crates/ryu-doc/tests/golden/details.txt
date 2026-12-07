@@ -287,6 +287,16 @@ operation_no_effect exit 1 "Operation no effect"
   point str The point at fault.
   annotation str The annotation that would change nothing.
 
+feature_no_effect exit 1 "Feature no effect"
+  part str The part.
+  feature str The feature whose tool changed nothing.
+  target str The solid that tool left unchanged.
+  operation str The operation (`join`, `cut`, `intersect`).
+  tool str The tool that touched nothing.
+  point str A hole's point or place whose tool it was.
+  seed str A pattern's seed whose instance it was.
+  instance any A pattern's instance (`[i]` or `[i, j]`).
+
 release_tag_clash exit 1 "Release tag clash"
   tag str The tag that couldn't be written.
   clashes str The tag Git already holds that it clashes with.

@@ -1908,7 +1908,8 @@ mod tests {
         assert_eq!(built.body.faces().count(), 6);
         assert!(out.applied().is_some());
         // Mirrored in a plane of its own symmetry, the copy is the cube:
-        // the join changes nothing.
+        // the join changes nothing, so the cube passes through with a
+        // warning (#816).
         let m = mirror_of(json!({"solid": "a", "plane": "xy", "operation": "join",
                                  "targets": ["a"]}));
         let mid = |v: f64| {
@@ -1921,8 +1922,11 @@ mod tests {
         };
         let p = part(vec![("a", mid(-0.5)), ("m", m)]);
         let r = rebuild_part(&p);
-        let e = r.features[1].1.as_ref().unwrap_err();
-        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        assert_eq!(r.failed(), 0, "{:?}", r.features);
+        let a = r.output(&id("a")).unwrap().solid(&id("a")).unwrap();
+        let m = r.output(&id("m")).unwrap().solid(&id("a")).unwrap();
+        assert_eq!(m.hash, a.hash);
+        assert_eq!(r.warnings(&p.id)[0]["code"], "feature_no_effect");
     }
 
     #[test]

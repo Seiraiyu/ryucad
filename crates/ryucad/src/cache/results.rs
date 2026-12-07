@@ -209,6 +209,12 @@ pub fn decode_failure(bytes: &[u8]) -> Option<crate::error::Error> {
 /// miss.
 const SOURCES: &[u8] = b"\xff\xff\xff\xff\xff\xff\xff\xffryucad.sources.1\n";
 
+/// What starts a feature's warnings (ryucad 36), after everything else
+/// and only when there are some: eight bytes of 0xfe, which no length
+/// is, so a flat can't start so, and an entry without warnings keeps its
+/// bytes.
+const WARNINGS: &[u8] = b"\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xferyucad.warnings.1\n";
+
 /// A feature's solids as an entry's payload.
 pub fn encode_made(m: &Made) -> Vec<u8> {
     let mut w = Writer::default();
@@ -270,6 +276,10 @@ pub fn encode_made(m: &Made) -> Vec<u8> {
             w.str(&mv.source.hash);
             w.bytes(&ryukei::codec::encode_rigid(&mv.pose));
         }
+    }
+    if !m.warnings.is_empty() {
+        w.0.extend_from_slice(WARNINGS);
+        w.bytes(&serde_json::to_vec(&m.warnings).expect("JSON values serialize"));
     }
     w.0
 }
@@ -363,7 +373,7 @@ fn decode(bytes: &[u8]) -> Option<(Made, Vec<Source>)> {
     } else {
         None
     };
-    let flat = if r.0.is_empty() || r.0.starts_with(SOURCES) {
+    let flat = if r.0.is_empty() || r.0.starts_with(SOURCES) || r.0.starts_with(WARNINGS) {
         None
     } else {
         Some(Arc::new(r.flat()?))
@@ -379,6 +389,11 @@ fn decode(bytes: &[u8]) -> Option<(Made, Vec<Source>)> {
             let pose = ryukei::codec::decode_rigid(r.bytes()?).ok()?;
             sources.push((k, body, hash, pose));
         }
+    }
+    let mut warnings = Vec::new();
+    if let Some(rest) = r.0.strip_prefix(WARNINGS) {
+        r.0 = rest;
+        warnings = serde_json::from_slice(r.bytes()?).ok()?;
     }
     r.end()?;
     // A reference's entry says so in its report; nothing else holds one
@@ -405,6 +420,7 @@ fn decode(bytes: &[u8]) -> Option<(Made, Vec<Source>)> {
             flat,
             encoded: Default::default(),
             inserted: None,
+            warnings,
         },
         sources,
     ))
@@ -430,6 +446,21 @@ mod tests {
     use super::*;
     use crate::testing::{call, fresh};
     use serde_json::json;
+
+    #[test]
+    fn an_entrys_warnings_come_back_and_none_adds_no_bytes() {
+        let warned = Made {
+            warnings: vec![json!({"code": "feature_no_effect", "part": "p",
+                                  "feature": "c", "tool": "c", "target": "a"})],
+            ..Made::new(Vec::new())
+        };
+        let back = decode_made(&encode_made(&warned)).expect("decodes");
+        assert_eq!(back.warnings, warned.warnings);
+        // Without warnings an entry keeps the bytes it had.
+        let plain = encode_made(&Made::new(Vec::new()));
+        assert!(!plain.windows(WARNINGS.len()).any(|w| w == WARNINGS));
+        assert!(decode_made(&plain).expect("decodes").warnings.is_empty());
+    }
 
     /// A plate with a hole and a row of three more: a solid, a hole that
     /// applied its own body at a point, and a pattern.

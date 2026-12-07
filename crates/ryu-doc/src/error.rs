@@ -148,6 +148,12 @@ pub enum Code {
     /// A join, cut or intersect that changes nothing of its target: the
     /// tool misses it, or a join lies inside it.
     OperationNoEffect,
+    /// A warning (ryucad 36, #816): a join's, cut's, intersect's, hole's
+    /// or pattern's tool that changed nothing of its target, skipped. The
+    /// feature builds without it, and a target no tool changed passes
+    /// through unchanged. `feature`, `target`, `operation`, `tool`, and
+    /// `point`, `seed` or `instance` for one of several tools.
+    FeatureNoEffect,
     /// A cut or intersect that leaves nothing of its target.
     BodyEmptied,
     /// The kernel refused to join, cut or intersect: faces it can't
@@ -1652,6 +1658,7 @@ impl Code {
         Code::PartIdRetired,
         Code::RevisionSchemeLocked,
         Code::OperationNoEffect,
+        Code::FeatureNoEffect,
         Code::BodyEmptied,
         Code::BooleanFailed,
         Code::BodyConsumed,
@@ -2730,6 +2737,31 @@ mod tests {
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn feature_no_effect_is_a_declared_warning_code() {
+        // ryucad 36 (#816): a tool that changed nothing is a warning of
+        // its own; `operation_no_effect` stays the error it was.
+        assert_eq!(json!(Code::FeatureNoEffect), json!("feature_no_effect"));
+        assert_eq!(Code::FeatureNoEffect.exit_code(), 1);
+        let keys: Vec<&str> = Code::FeatureNoEffect
+            .keys()
+            .expect("declared")
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in [
+            "feature",
+            "target",
+            "operation",
+            "tool",
+            "point",
+            "seed",
+            "instance",
+        ] {
+            assert!(keys.contains(&k), "{k}");
         }
     }
 
