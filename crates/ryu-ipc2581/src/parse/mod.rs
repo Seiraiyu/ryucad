@@ -363,6 +363,14 @@ pub fn parse(text: &str) -> Result<Doc, ParseError> {
     if let Some(content) = child(root, "Content") {
         doc.dict = dict::read(&mut cx, content)?;
     }
+    if let Some(ecad) = child(root, "Ecad") {
+        let header = child(ecad, "CadHeader");
+        if let Some(cad) = child(ecad, "CadData") {
+            doc.layers = step::layers(cad)?;
+            doc.stackup = step::stackup(&mut cx, header, cad)?;
+            step::in_stack_order(&mut doc.layers, &doc.stackup);
+        }
+    }
     doc.rounded = cx.rounded;
     doc.arcs = cx.arcs;
     doc.unknown = cx.unknown;
