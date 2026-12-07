@@ -353,12 +353,12 @@ pub struct Watch {
 }
 
 /// Where an event came from, as far as its backend says: FSEvents' event
-/// ID and whether this process caused it (macOS, `MarkSelf`). The other
-/// backends give neither (`id` 0).
+/// ID (macOS). The other backends give none (`id` 0). Whether this
+/// process caused it isn't asked: the stream takes notify's flags alone,
+/// without `MarkSelf`, which bought only that (ryucad 39.B).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Origin {
     id: u64,
-    own: bool,
 }
 
 #[derive(Debug, Default)]
@@ -377,6 +377,11 @@ struct Seen {
     /// which side of its barrier a missed write's event fell (#1389).
     #[cfg(test)]
     ids: std::collections::BTreeMap<String, u64>,
+    /// The project paths whose events were counted late: the race test's
+    /// evidence that a missed write's own event came late, whatever other
+    /// paths' did (#1425's review).
+    #[cfg(test)]
+    late_paths: BTreeSet<String>,
 }
 
 impl Watch {
@@ -631,8 +636,10 @@ fn note(
     }
     let rel = rel.join("/");
     if keep(&rel) {
-        if from.id != 0 && !from.own && from.id <= s.barrier_id {
+        if from.id != 0 && from.id <= s.barrier_id {
             s.late += 1;
+            #[cfg(test)]
+            s.late_paths.insert(rel.clone());
         }
         #[cfg(test)]
         s.ids.insert(rel.clone(), from.id);
@@ -1088,8 +1095,9 @@ mod tests {
     }
 
     /// #1389: a project event at or below the last barrier's marker ID,
-    /// heard after that barrier, came late. This process's own events,
-    /// events without an ID (Linux, Windows) and markers never count.
+    /// heard after that barrier, came late, this process's own included
+    /// (the stream doesn't ask FSEvents to mark them).
+    /// Events without an ID (Linux, Windows) and markers never count.
     #[test]
     fn events_older_than_the_last_barrier_are_counted_late() {
         let (root, marks) = (PathBuf::from("p"), PathBuf::from("m"));
@@ -1098,32 +1106,11 @@ mod tests {
             barrier_id: 10,
             ..Seen::default()
         };
-        let at = |id, own| Origin { id, own };
-        note(
-            &mut s,
-            &root.join("a"),
-            at(9, false),
-            roots,
-            markers,
-            keep_all,
-        );
+        let at = |id| Origin { id };
+        note(&mut s, &root.join("a"), at(9), roots, markers, keep_all);
         assert_eq!(s.late, 1);
-        note(
-            &mut s,
-            &root.join("b"),
-            at(11, false),
-            roots,
-            markers,
-            keep_all,
-        );
-        note(
-            &mut s,
-            &root.join("c"),
-            at(5, true),
-            roots,
-            markers,
-            keep_all,
-        );
+        note(&mut s, &root.join("b"), at(11), roots, markers, keep_all);
+        note(&mut s, &root.join("c"), at(10), roots, markers, keep_all);
         note(
             &mut s,
             &root.join("d"),
@@ -1132,27 +1119,13 @@ mod tests {
             markers,
             keep_all,
         );
-        assert_eq!(s.late, 1);
+        assert_eq!(s.late, 2);
         assert_eq!(s.paths.len(), 4);
         // A marker's event: its number and its ID, the newest only.
-        note(
-            &mut s,
-            &marks.join("3"),
-            at(20, true),
-            roots,
-            markers,
-            keep_all,
-        );
-        note(
-            &mut s,
-            &marks.join("2"),
-            at(21, true),
-            roots,
-            markers,
-            keep_all,
-        );
+        note(&mut s, &marks.join("3"), at(20), roots, markers, keep_all);
+        note(&mut s, &marks.join("2"), at(21), roots, markers, keep_all);
         assert_eq!((s.marker, s.marker_id), (3, 20));
-        assert_eq!(s.late, 1);
+        assert_eq!(s.late, 2);
     }
 
     #[test]
