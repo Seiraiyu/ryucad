@@ -462,6 +462,9 @@ pub fn pin_holes(doc: &Doc, placed: &[(Point, String)]) -> BTreeSet<usize> {
         .collect()
 }
 
+/// The largest side of a copper area left out rather than poured: 3 mm.
+const SMALL_AREA_NM: i64 = 3_000_000;
+
 /// Copper areas as pours, the features ryueda doesn't hold left out and
 /// said, and silkscreen and document layers' drawings (Task 18).
 pub fn shapes(
@@ -521,6 +524,20 @@ pub fn shapes(
                         left.add("degenerate");
                         continue;
                     };
+                    // A small area is a pad's or a teardrop's copper drawn
+                    // beside its tracks (Zuken draws thousands): its pads
+                    // and tracks join it, so it is counted, not poured.
+                    let pts: Vec<Point> = std::iter::once(contour.outer.start)
+                        .chain(contour.outer.steps.iter().map(Step::to))
+                        .collect();
+                    let span = |k: usize| {
+                        pts.iter().map(|p| p[k]).max().unwrap_or(0)
+                            - pts.iter().map(|p| p[k]).min().unwrap_or(0)
+                    };
+                    if span(0) <= SMALL_AREA_NM && span(1) <= SMALL_AREA_NM {
+                        *dropped.entry("small_area".into()).or_default() += 1;
+                        continue;
+                    }
                     let key = Key::new(
                         "pour",
                         format!(
@@ -797,5 +814,25 @@ mod tests {
                 "{want:?} in {said:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_small_area_is_counted_not_poured() {
+        // A 2 mm square of ZEROCROSS (Zuken draws a pad's copper so).
+        let text = samples::SETS_DOC.replace(
+            "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+            r#"<Set net="ZEROCROSS"><Features><Contour><Polygon><PolyBegin x="2" y="2"/><PolyStepSegment x="2.08" y="2"/><PolyStepSegment x="2.08" y="2.08"/><PolyStepSegment x="2" y="2"/></Polygon></Contour></Features></Set></LayerFeature>
+        <LayerFeature layerRef="DRILL_1-6">"#,
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        let mut notes = Vec::new();
+        shapes(&doc, &layers, &refs, &mut b, "b.xml", &mut notes);
+        assert!(b.pours.is_empty());
+        let n = notes
+            .iter()
+            .find(|n| n.0.error.details["reason"] == "small_area")
+            .unwrap();
+        assert_eq!(n.0.error.details["count"], 1);
     }
 }
