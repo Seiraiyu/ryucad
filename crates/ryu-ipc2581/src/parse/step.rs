@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use super::geom::{self, Contour, Drawn, Point, Xform};
 use super::{Cx, ParseError, child, name};
 
 /// What a layer is for, from `layerFunction`.
@@ -81,9 +82,72 @@ pub struct StackupLayer {
     pub impedance: bool,
 }
 
-/// The board's `Step` (filled by ryueda 11.E Tasks 7 and 8).
+/// The board's `Step`: its outline, packages, pad stacks and components.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Step {}
+pub struct Step {
+    pub name: String,
+    /// `Datum`: kept, not applied (coordinates are already absolute).
+    pub datum: Point,
+    /// `Profile`: the outline and its cutouts.
+    pub profile: Option<Contour>,
+    pub packages: BTreeMap<String, Package>,
+    pub padstacks: BTreeMap<String, PadStack>,
+    pub components: Vec<Component>,
+}
+
+/// A `Package`: a footprint in its own frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Package {
+    pub name: String,
+    /// `Outline`'s polygon.
+    pub outline: Option<Contour>,
+    pub pins: Vec<Pin>,
+    /// `LandPattern`'s pads (Allegro's), each naming its pin.
+    pub land: Vec<Pin>,
+    pub silk: Vec<Drawn>,
+    pub assembly: Vec<Drawn>,
+}
+
+/// A package's `Pin` (or a `LandPattern` pad): where it is and what it
+/// is drawn with, a dictionary primitive by id and whether a user one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pin {
+    /// `number` (a `LandPattern` pad's `PinRef@pin`): what Allegro's
+    /// nets name.
+    pub number: String,
+    /// `name`: what Zuken's nets name (its `number` is an index, `0.0`).
+    pub name: Option<String>,
+    /// `type`: `SURFACE`, `THRU`, `BLIND`, … as written.
+    pub kind: String,
+    pub at: Point,
+    pub xform: Xform,
+    pub primitive: Option<(String, bool)>,
+    /// `padstackDefRef`, when it names one.
+    pub padstack: Option<String>,
+    /// The pad drawn as an `Outline` in the package's frame (Zuken's).
+    pub outline: Option<Contour>,
+}
+
+/// A `PadStackDef`: its hole (diameter, plated) and its pads (layer,
+/// `padUse`, what is drawn).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PadStack {
+    pub hole: Option<(i64, bool)>,
+    pub pads: Vec<(String, String, Drawn)>,
+}
+
+/// A placed `Component`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Component {
+    pub refdes: String,
+    pub package: String,
+    pub layer: String,
+    pub part: String,
+    pub at: Point,
+    pub xform: Xform,
+    /// `mountType` `THMT` (or revision A's `THROUGH`).
+    pub through: bool,
+}
 
 /// What a `Spec` says of a stackup layer.
 #[derive(Clone, Debug, Default)]
@@ -246,6 +310,213 @@ pub(crate) fn in_stack_order(layers: &mut [Layer], stackup: &[StackupLayer]) {
     layers.clone_from_slice(&sorted);
 }
 
+/// A required attribute, as a string.
+fn attr<'a>(n: roxmltree::Node<'a, '_>, a: &str) -> Result<&'a str, ParseError> {
+    n.attribute(a)
+        .ok_or_else(|| ParseError::new("missing", format!("a {} with no {a}", name(n))).at(n))
+}
+
+/// An element's `Location`, or the origin.
+fn location(cx: &mut Cx, n: roxmltree::Node) -> Result<Point, ParseError> {
+    match child(n, "Location") {
+        Some(l) => Ok([cx.len_or(l, "x", 0)?, cx.len_or(l, "y", 0)?]),
+        None => Ok([0, 0]),
+    }
+}
+
+/// An element's dictionary reference: its id and whether a user one.
+fn primitive(n: roxmltree::Node) -> Option<(String, bool)> {
+    n.children()
+        .filter(|c| c.is_element())
+        .find_map(|c| match name(c) {
+            "StandardPrimitiveRef" => c.attribute("id").map(|i| (i.to_owned(), false)),
+            "UserPrimitiveRef" => c.attribute("id").map(|i| (i.to_owned(), true)),
+            _ => None,
+        })
+}
+
+/// A `Pin`, or a `LandPattern`'s `Pad` (its pin in a `PinRef`).
+fn pin(cx: &mut Cx, n: roxmltree::Node) -> Result<Pin, ParseError> {
+    let number = match n.attribute("number") {
+        Some(num) => num.to_owned(),
+        None => child(n, "PinRef")
+            .and_then(|r| r.attribute("pin"))
+            .unwrap_or("")
+            .to_owned(),
+    };
+    let outline = match child(n, "Outline").and_then(|o| child(o, "Polygon")) {
+        Some(poly) => Some(Contour {
+            outer: geom::path(cx, poly)?,
+            holes: Vec::new(),
+        }),
+        None => None,
+    };
+    Ok(Pin {
+        number,
+        name: n.attribute("name").map(str::to_owned),
+        outline,
+        kind: n.attribute("type").unwrap_or("").to_owned(),
+        at: location(cx, n)?,
+        xform: geom::xform(cx, child(n, "Xform"))?,
+        primitive: primitive(n),
+        padstack: n.attribute("padstackDefRef").map(str::to_owned),
+    })
+}
+
+/// What a `SilkScreen` or `AssemblyDrawing` draws: its outlines and each
+/// `Marking`'s drawing, moved by the marking's `Location`.
+fn markings(cx: &mut Cx, n: roxmltree::Node, out: &mut Vec<Drawn>) -> Result<(), ParseError> {
+    for c in n.children().filter(|c| c.is_element()) {
+        match name(c) {
+            "Marking" => {
+                let at = location(cx, c)?;
+                let mut drawn = Vec::new();
+                for d in c.children().filter(|d| d.is_element()) {
+                    geom::drawn(cx, d, &mut drawn)?;
+                }
+                out.extend(drawn.into_iter().map(|d| d.moved(at)));
+            }
+            _ => geom::drawn(cx, c, out)?,
+        }
+    }
+    Ok(())
+}
+
+fn package(cx: &mut Cx, n: roxmltree::Node) -> Result<Package, ParseError> {
+    let mut p = Package {
+        name: attr(n, "name")?.to_owned(),
+        ..Package::default()
+    };
+    for c in n.children().filter(|c| c.is_element()) {
+        match name(c) {
+            "Outline" => {
+                if let Some(poly) = child(c, "Polygon") {
+                    p.outline = Some(Contour {
+                        outer: geom::path(cx, poly)?,
+                        holes: Vec::new(),
+                    });
+                }
+            }
+            "Pin" => p.pins.push(pin(cx, c)?),
+            "LandPattern" => {
+                for pad in c.children().filter(|d| d.is_element() && name(*d) == "Pad") {
+                    p.land.push(pin(cx, pad)?);
+                }
+            }
+            "SilkScreen" => markings(cx, c, &mut p.silk)?,
+            "AssemblyDrawing" => markings(cx, c, &mut p.assembly)?,
+            _ => {}
+        }
+    }
+    Ok(p)
+}
+
+fn padstack(cx: &mut Cx, n: roxmltree::Node) -> Result<PadStack, ParseError> {
+    let mut s = PadStack::default();
+    for c in n.children().filter(|c| c.is_element()) {
+        match name(c) {
+            "PadstackHoleDef" => {
+                let plated = c.attribute("platingStatus").map(str::trim) != Some("NONPLATED");
+                s.hole = Some((cx.len(c, "diameter")?, plated));
+            }
+            "PadstackPadDef" => {
+                let layer = attr(c, "layerRef")?.to_owned();
+                let usage = c.attribute("padUse").unwrap_or("REGULAR").to_owned();
+                let at = location(cx, c)?;
+                let xform = geom::xform(cx, child(c, "Xform"))?;
+                if let Some((id, user)) = primitive(c) {
+                    s.pads.push((
+                        layer,
+                        usage,
+                        Drawn::Primitive {
+                            id,
+                            user,
+                            at,
+                            xform,
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(s)
+}
+
+fn component(cx: &mut Cx, n: roxmltree::Node) -> Result<Component, ParseError> {
+    let mount = n.attribute("mountType").map(str::trim).unwrap_or("");
+    Ok(Component {
+        refdes: attr(n, "refDes")?.to_owned(),
+        package: attr(n, "packageRef")?.to_owned(),
+        layer: attr(n, "layerRef")?.to_owned(),
+        part: n.attribute("part").unwrap_or("").to_owned(),
+        at: location(cx, n)?,
+        xform: geom::xform(cx, child(n, "Xform"))?,
+        through: matches!(mount, "THMT" | "THROUGH"),
+    })
+}
+
+/// The board's step among `CadData`'s (or Zuken's `StepList`'s): the
+/// first of type `BOARD`, else the first.
+fn board_step<'a, 'i>(cad: roxmltree::Node<'a, 'i>) -> Option<roxmltree::Node<'a, 'i>> {
+    let steps: Vec<_> = std::iter::once(cad)
+        .chain(
+            cad.children()
+                .filter(|c| c.is_element() && name(*c) == "StepList"),
+        )
+        .flat_map(|h| h.children())
+        .filter(|c| c.is_element() && name(*c) == "Step")
+        .collect();
+    steps
+        .iter()
+        .find(|s| s.attribute("type").map(str::trim) == Some("BOARD"))
+        .or(steps.first())
+        .copied()
+}
+
+/// The board's `Step`, or an empty one when the file has none (a
+/// stackup-only file).
+pub(crate) fn step(cx: &mut Cx, cad: roxmltree::Node) -> Result<Step, ParseError> {
+    let Some(n) = board_step(cad) else {
+        return Ok(Step::default());
+    };
+    let mut s = Step {
+        name: n.attribute("name").unwrap_or("").to_owned(),
+        ..Step::default()
+    };
+    for c in n.children().filter(|c| c.is_element()) {
+        match name(c) {
+            "Datum" => s.datum = [cx.len_or(c, "x", 0)?, cx.len_or(c, "y", 0)?],
+            "Profile" => {
+                // parallella's Allegro file writes an empty one.
+                let Some(poly) = child(c, "Polygon") else {
+                    continue;
+                };
+                let outer = geom::path(cx, poly)?;
+                let mut holes = Vec::new();
+                for h in c
+                    .children()
+                    .filter(|h| h.is_element() && name(*h) == "Cutout")
+                {
+                    holes.push(geom::path(cx, h)?);
+                }
+                s.profile = Some(Contour { outer, holes });
+            }
+            "Package" => {
+                let p = package(cx, c)?;
+                s.packages.insert(p.name.clone(), p);
+            }
+            "PadStackDef" => {
+                let name = attr(c, "name")?.to_owned();
+                s.padstacks.insert(name, padstack(cx, c)?);
+            }
+            "Component" => s.components.push(component(cx, c)?),
+            _ => {}
+        }
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +632,142 @@ mod tests {
         let d = parse(&zuken).unwrap();
         assert_eq!((d.layers.len(), d.stackup.len()), (15, 11));
         assert_eq!(d.layers[0].name, "TOP");
+    }
+
+    /// testcase3's step, trimmed: a PLCC28, a through-hole connector with
+    /// its outline, a pad stack, U11 on the bottom and J1, and a profile
+    /// with a cutout.
+    fn step_doc() -> String {
+        let pins: String = (1..=28)
+            .map(|k| {
+                format!(
+                    r#"<Pin number="{k}" type="SURFACE" electricalType="ELECTRICAL"><Location x="0.{:03}" y="0.210"/><StandardPrimitiveRef id="RECTCENTER_2"/></Pin>"#,
+                    k * 5
+                )
+            })
+            .collect();
+        format!(
+            r#"<IPC-2581 revision="C" xmlns="http://webstds.ipc.org/2581">
+  <Ecad name="testcase3">
+    <CadHeader units="INCH"/>
+    <CadData>
+      <Layer name="TOP" layerFunction="CONDUCTOR" side="TOP" polarity="POSITIVE"/>
+      <Step name="test-3_r2.-17_4">
+        <PadStackDef name="100C75D">
+          <PadstackHoleDef name="PH75" diameter="0.075" platingStatus="PLATED" plusTol="0.0" minusTol="0.0" x="0.0" y="0.0"/>
+          <PadstackPadDef layerRef="TOP" padUse="ANTIPAD"><Location x="0.0" y="0.0"/><StandardPrimitiveRef id="CIRCLE_9"/></PadstackPadDef>
+          <PadstackPadDef layerRef="TOP" padUse="REGULAR"><Location x="0.0" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></PadstackPadDef>
+        </PadStackDef>
+        <Datum x="0.0" y="0.0"/>
+        <Profile>
+          <Polygon><PolyBegin x="0.0" y="-0.250"/><PolyStepSegment x="3.250" y="-0.250"/><PolyStepSegment x="3.250" y="2.0"/><PolyStepSegment x="0.0" y="2.0"/><PolyStepSegment x="0.0" y="-0.250"/></Polygon>
+          <Cutout><PolyBegin x="1.0" y="1.0"/><PolyStepCurve x="1.0" y="1.0" centerX="1.050000" centerY="1.0" clockwise="false"/></Cutout>
+        </Profile>
+        <Package name="ELECTROMECH" type="OTHER" pinOne="1" pinOneOrientation="OTHER" height="0.265">
+          <Outline><Polygon><PolyBegin x="-0.300" y="-0.200"/><PolyStepSegment x="0.700" y="-0.200"/><PolyStepSegment x="0.700" y="0.150"/><PolyStepSegment x="-0.300" y="0.150"/><PolyStepSegment x="-0.300" y="-0.200"/></Polygon><LineDescRef id="ROUND_0"/></Outline>
+          <PickupPoint x="0.200" y="-0.025"/>
+          <AssemblyDrawing><Marking markingUsage="NONE"><Location x="0.1" y="0.0"/><Polyline><PolyBegin x="-0.262" y="0.0"/><PolyStepSegment x="0.0" y="0.0"/><LineDesc lineEnd="ROUND" lineWidth="0.0"/></Polyline></Marking></AssemblyDrawing>
+          <LandPattern><Pad><PinRef pin="2"/><Xform rotation="180.000"/><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="RECTCENTER_1"/></Pad></LandPattern>
+          <Pin number="1" type="THRU" electricalType="ELECTRICAL"><Location x="0.0" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin>
+          <Pin number="2" type="THRU" electricalType="ELECTRICAL"><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin>
+        </Package>
+        <Package name="PLCC28" type="OTHER" pinOne="1" pinOneOrientation="OTHER" height="0.175">{pins}</Package>
+        <Component refDes="J1" packageRef="ELECTROMECH" layerRef="TOP" part="ELECTROMECH" mountType="THMT" standoff="0.0" height="0.265"><Location x="0.250" y="1.0"/></Component>
+        <Component refDes="U11" packageRef="PLCC28" layerRef="BOTTOM" part="100E151" mountType="SMT" standoff="0.0" height="0.175"><Xform rotation="82.601" mirror="true"/><Location x="1.750" y="1.350"/></Component>
+      </Step>
+    </CadData>
+  </Ecad>
+</IPC-2581>"#
+        )
+    }
+
+    #[test]
+    fn packages_and_components_read() {
+        let s = parse(&step_doc()).unwrap().step;
+        assert_eq!(s.name, "test-3_r2.-17_4");
+        assert_eq!(s.packages["PLCC28"].pins.len(), 28);
+        assert_eq!(s.packages["PLCC28"].pins[27].at, [3_556_000, 5_334_000]);
+        assert_eq!(
+            s.packages["PLCC28"].pins[0].primitive,
+            Some(("RECTCENTER_2".into(), false))
+        );
+        let u11 = s.components.iter().find(|c| c.refdes == "U11").unwrap();
+        assert_eq!(
+            (
+                u11.layer.as_str(),
+                u11.xform.rotation_mdeg,
+                u11.xform.mirror
+            ),
+            ("BOTTOM", 82_601, true)
+        );
+        assert_eq!(
+            (u11.at, u11.part.as_str(), u11.through),
+            ([44_450_000, 34_290_000], "100E151", false)
+        );
+        assert!(
+            s.components
+                .iter()
+                .find(|c| c.refdes == "J1")
+                .unwrap()
+                .through
+        );
+        let profile = s.profile.as_ref().unwrap();
+        assert_eq!((profile.outer.steps.len(), profile.holes.len()), (4, 1));
+        let em = &s.packages["ELECTROMECH"];
+        assert_eq!(em.outline.as_ref().unwrap().outer.steps.len(), 4);
+        assert_eq!(
+            (em.pins[1].number.as_str(), em.pins[1].kind.as_str()),
+            ("2", "THRU")
+        );
+        assert_eq!(em.land[0].number, "2");
+        assert_eq!(em.land[0].xform.rotation_mdeg, 180_000);
+        // The marking moved by its location.
+        let Drawn::Stroke { path, .. } = &em.assembly[0] else {
+            panic!("{:?}", em.assembly)
+        };
+        assert_eq!(path.start, [-4_114_800, 0]);
+        let ps = &s.padstacks["100C75D"];
+        assert_eq!(ps.hole, Some((1_905_000, true)));
+        assert_eq!(
+            (ps.pads[1].0.as_str(), ps.pads[1].1.as_str()),
+            ("TOP", "REGULAR")
+        );
+        assert!(
+            matches!(&ps.pads[1].2, Drawn::Primitive { id, user: false, .. } if id == "CIRCLE_3")
+        );
+    }
+
+    #[test]
+    fn zukens_step_is_in_a_step_list_and_a_component_needs_its_package() {
+        let doc = step_doc()
+            .replace("<Step ", r#"<StepList name="b"><Step "#)
+            .replace("</Step>", "</Step></StepList>");
+        assert_eq!(parse(&doc).unwrap().step.components.len(), 2);
+        let bad = step_doc().replace(r#"packageRef="PLCC28" "#, "");
+        let e = parse(&bad).unwrap_err();
+        assert_eq!(e.reason, "missing");
+        assert!(e.message.contains("packageRef"), "{e}");
+    }
+
+    #[test]
+    fn zukens_pins_have_names_and_outlines_and_an_empty_profile_is_none() {
+        let doc = step_doc()
+            .replace(
+                r#"<Pin number="1" type="THRU" electricalType="ELECTRICAL"><Location x="0.0" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin>"#,
+                r#"<Pin name="1" type="THRU" number="0.0"><Location x="0" y="0"/><Outline><Polygon><PolyBegin x="-0.1" y="0"/><PolyStepCurve x="-0.1" y="0" centerX="0" centerY="0" clockwise="true"/></Polygon><LineDesc lineEnd="ROUND" lineWidth="0"/></Outline></Pin>"#,
+            );
+        let s = parse(&doc).unwrap().step;
+        let pin = &s.packages["ELECTROMECH"].pins[0];
+        assert_eq!(
+            (pin.number.as_str(), pin.name.as_deref()),
+            ("0.0", Some("1"))
+        );
+        assert_eq!(pin.primitive, None);
+        assert_eq!(pin.outline.as_ref().unwrap().outer.start, [-2_540_000, 0]);
+        let i = doc.find("<Profile>").unwrap();
+        let j = doc.find("</Profile>").unwrap();
+        let empty = format!("{}<Profile>\n</Profile>{}", &doc[..i], &doc[j + 10..]);
+        assert_eq!(parse(&empty).unwrap().step.profile, None);
     }
 
     #[test]

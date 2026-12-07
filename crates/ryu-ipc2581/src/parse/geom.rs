@@ -110,6 +110,81 @@ pub enum Drawn {
     },
 }
 
+impl Path {
+    /// The path moved by `by`.
+    pub fn moved(&self, by: Point) -> Path {
+        let m = |p: Point| [p[0] + by[0], p[1] + by[1]];
+        Path {
+            start: m(self.start),
+            steps: self
+                .steps
+                .iter()
+                .map(|s| match *s {
+                    Step::Line(p) => Step::Line(m(p)),
+                    Step::Arc {
+                        to,
+                        center,
+                        clockwise,
+                    } => Step::Arc {
+                        to: m(to),
+                        center: m(center),
+                        clockwise,
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Drawn {
+    /// The drawing moved by `by` (a `Features` or `Marking` element's
+    /// `Location`).
+    pub fn moved(self, by: Point) -> Drawn {
+        if by == [0, 0] {
+            return self;
+        }
+        match self {
+            Drawn::Stroke { path, pen } => Drawn::Stroke {
+                path: path.moved(by),
+                pen,
+            },
+            Drawn::Area { contour, fill, pen } => Drawn::Area {
+                contour: Contour {
+                    outer: contour.outer.moved(by),
+                    holes: contour.holes.iter().map(|h| h.moved(by)).collect(),
+                },
+                fill,
+                pen,
+            },
+            Drawn::Shape {
+                primitive,
+                mut xform,
+                fill,
+                pen,
+            } => {
+                xform.offset = [xform.offset[0] + by[0], xform.offset[1] + by[1]];
+                Drawn::Shape {
+                    primitive,
+                    xform,
+                    fill,
+                    pen,
+                }
+            }
+            Drawn::Primitive {
+                id,
+                user,
+                at,
+                xform,
+            } => Drawn::Primitive {
+                id,
+                user,
+                at: [at[0] + by[0], at[1] + by[1]],
+                xform,
+            },
+        }
+    }
+}
+
 /// A point from two length attributes.
 pub(crate) fn point(
     cx: &mut Cx,

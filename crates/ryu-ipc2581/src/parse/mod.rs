@@ -369,6 +369,7 @@ pub fn parse(text: &str) -> Result<Doc, ParseError> {
             doc.layers = step::layers(cad)?;
             doc.stackup = step::stackup(&mut cx, header, cad)?;
             step::in_stack_order(&mut doc.layers, &doc.stackup);
+            doc.step = step::step(&mut cx, cad)?;
         }
     }
     doc.rounded = cx.rounded;
