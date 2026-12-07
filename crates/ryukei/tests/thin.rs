@@ -196,10 +196,11 @@ fn a_tube_five_microns_thick_is_a_wall_by_the_mesh() {
 
 #[test]
 fn a_tube_a_millimetre_thick_clears_in_one_round() {
-    // Its two walls' boxes overlap, so the pair is measured; the cut-off
-    // ends it after one coarse round: 3,081 units, where measuring down
-    // to a quarter of the threshold took 19,617 (cox-worker-3).
-    let w = ryukei::work::Work::unlimited().with_budget(4_000);
+    // Its two walls' boxes overlap, so the pair is a candidate. The one
+    // mesh of the body clears it unmeasured: 1,396 work units, where
+    // measuring it took 3,081 with the cut-off and 19,617 without
+    // (cox-worker-3).
+    let w = ryukei::work::Work::unlimited().with_budget(2_000);
     let r = ryukei::measure::thin_with(&tube(1.0 * MM), &ten_um(), &w).unwrap();
     assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{r:?}");
 }

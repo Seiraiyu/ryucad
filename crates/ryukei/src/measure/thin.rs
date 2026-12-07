@@ -18,7 +18,12 @@
 //! the threshold, with no wall or gap beside it, stays.
 //!
 //! A box tree over the faces' boxes, each grown by the threshold, gives
-//! the candidate pairs. Each pair's distance ([`super::distance`]) stops
+//! the candidate pairs. One certified mesh of the whole body, a
+//! thousandth of its size, clears most of them: a pair whose meshes lie
+//! further apart than both chords, both faces' tolerances and the
+//! threshold is clear without measuring it (a gear's flanks, whose boxes
+//! overlap, were measured one pair at a time, each meshing the whole
+//! gear). Each pair left's distance ([`super::distance`]) stops
 //! once its lower bound clears the threshold, so pairs millimetres apart
 //! cost one coarse round, and is refined to a quarter of the threshold
 //! otherwise. A pair whose bound still straddles the threshold is
@@ -26,11 +31,13 @@
 //! gathered in pair order: one thread and many give the same bits.
 
 use super::distance::{DistanceOptions, distance_in};
+use super::meshes::MeshTree;
 use super::{Entity, Value};
 use crate::Error;
 use crate::geom::{Point3, Rigid, Vector3};
 use crate::intersect::broad::BoxTree;
 use crate::intersect::face_box;
+use crate::mesh::{MeshParams, tessellate_in};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, FaceId, Sense, VertexId};
 use crate::work::{Meter, Work};
@@ -110,7 +117,13 @@ fn thin_in(body: &Body, opts: &ThinOptions, m: &Meter<'_>) -> Result<ThinReport,
         .into_iter()
         .filter(|&(i, j)| corners[i].is_disjoint(&corners[j]))
         .collect();
-    let found = m.par_map(&pairs, |m, &(i, j)| pair(body, [faces[i], faces[j]], t, m));
+    let near = Near::of(body, &faces, &pairs, m);
+    let found = m.par_map(&pairs, |m, &(i, j)| {
+        if near.clear(i, j, t) {
+            return Ok(Pair::Clear);
+        }
+        pair(body, [faces[i], faces[j]], t, m)
+    });
     let mut out = ThinReport::default();
     for p in found {
         match p? {
@@ -139,6 +152,95 @@ fn thin_in(body: &Body, opts: &ThinOptions, m: &Meter<'_>) -> Result<ThinReport,
     out.thin
         .retain(|t| t.kind != ThinKind::Narrow || !echoed(index(t.faces[0]), index(t.faces[1])));
     Ok(out)
+}
+
+/// The pre-filter: each face's triangles in one certified mesh of the
+/// body, its chord, and each face's tolerance. Empty where the body
+/// doesn't mesh, so every pair is measured.
+struct Near {
+    trees: Vec<Option<MeshTree>>,
+    chord: f64,
+    slack: Vec<f64>,
+    size: f64,
+}
+
+impl Near {
+    fn of(body: &Body, faces: &[FaceId], pairs: &[(usize, usize)], m: &Meter<'_>) -> Near {
+        let size = faces
+            .iter()
+            .map(|&f| face_box(body, f))
+            .reduce(|a, b| a.union(&b))
+            .map_or(LINEAR_RESOLUTION, |b| (b.max() - b.min()).length())
+            .max(LINEAR_RESOLUTION);
+        let chord = (size * 1e-3).max(10.0 * LINEAR_RESOLUTION);
+        let none = Near {
+            trees: Vec::new(),
+            chord,
+            slack: Vec::new(),
+            size,
+        };
+        if pairs.is_empty() {
+            return none;
+        }
+        let params = MeshParams {
+            max_triangles: 4_000_000,
+            ..MeshParams::new(chord, 0.5)
+        };
+        let Ok(mesh) = tessellate_in(body, &params, m) else {
+            return none;
+        };
+        let trees = faces
+            .iter()
+            .map(|&f| {
+                if mesh.faults.iter().any(|x| x.face == f) {
+                    return None;
+                }
+                let fm = mesh.faces.iter().find(|fm| fm.face == f)?;
+                let triangles: Vec<[Point3; 3]> = mesh.triangles
+                    [fm.triangles.start as usize..fm.triangles.end as usize]
+                    .iter()
+                    .map(|t| t.map(|k| mesh.positions[mesh.corners[k as usize].position as usize]))
+                    .collect();
+                (!triangles.is_empty()).then(|| MeshTree::new(triangles))
+            })
+            .collect();
+        let slack = faces.iter().map(|&f| tolerance(body, f)).collect();
+        Near {
+            trees,
+            chord,
+            slack,
+            size,
+        }
+    }
+
+    /// Whether faces `i` and `j` are surely `t` or more apart by their
+    /// meshes.
+    fn clear(&self, i: usize, j: usize, t: f64) -> bool {
+        let (Some(Some(a)), Some(Some(b))) = (self.trees.get(i), self.trees.get(j)) else {
+            return false;
+        };
+        let Some(n) = a.nearest(b) else {
+            return false;
+        };
+        let lower =
+            n.distance - 2.0 * self.chord - self.slack[i] - self.slack[j] - 1e-12 * self.size;
+        lower >= t
+    }
+}
+
+/// The largest tolerance of face `f`'s edges and vertices.
+fn tolerance(body: &Body, f: FaceId) -> f64 {
+    let mut t = LINEAR_RESOLUTION;
+    for l in body.face_loops(f) {
+        for fin in body.loop_fins(l) {
+            let e = &body.edges[body.fins[fin].edge];
+            t = t
+                .max(e.tolerance.get())
+                .max(body.vertices[e.start].tolerance.get())
+                .max(body.vertices[e.end].tolerance.get());
+        }
+    }
+    t
 }
 
 /// The vertices of face `f`: its edges' ends and any lone vertex.
