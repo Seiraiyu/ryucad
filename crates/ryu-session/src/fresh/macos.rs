@@ -196,6 +196,17 @@ impl Watcher {
     }
 }
 
+impl Watcher {
+    /// Hands over every event FSEvents holds for the stream: when it
+    /// returns, the callback has had each one that occurred before the call
+    /// (`FSEventStreamFlushSync`). The caller must hold no lock the handler
+    /// takes: the callback may run on this thread.
+    pub(super) fn flush(&self) {
+        // SAFETY: started, and released only once the watcher is dropped.
+        unsafe { fs::FSEventStreamFlushSync(self.stream) }
+    }
+}
+
 /// The stream's thread: schedules and starts the stream on this thread's
 /// run loop, says so, runs the loop until the watcher is dropped, then
 /// stops, invalidates and releases the stream.
@@ -365,5 +376,23 @@ mod tests {
                 Err(RecvTimeoutError::Timeout) => panic!("the handler outlived its watcher"),
             }
         }
+    }
+
+    /// `flush` returns while events pour in, and the run loop's thread
+    /// keeps handing them over: neither waits on the other.
+    #[test]
+    fn flush_neither_blocks_nor_deadlocks() {
+        let (_d, root, w, rx) = watched();
+        let writer = std::thread::spawn(move || {
+            for k in 0..2000 {
+                std::fs::write(root.join(format!("f{}", k % 50)), k.to_string()).unwrap();
+            }
+        });
+        for _ in 0..200 {
+            w.flush();
+        }
+        writer.join().unwrap();
+        w.flush();
+        assert!(rx.try_iter().count() > 0);
     }
 }

@@ -341,8 +341,13 @@ pub struct Watch {
     roots: [PathBuf; 2],
     seen: Arc<(Mutex<Seen>, Condvar)>,
     next: u64,
+    /// Whether [`Watch::changes`] flushes FSEvents after its marker: off
+    /// until ryucad 39.B proves it (#1389).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    flush: bool,
     // Dropped last: it stops the event thread.
-    _watcher: Watcher,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    watcher: Watcher,
 }
 
 /// Where an event came from, as far as its backend says: FSEvents' event
@@ -418,7 +423,8 @@ impl Watch {
             roots: own,
             seen,
             next: 0,
-            _watcher: watcher,
+            flush: false,
+            watcher,
         })
     }
 
@@ -442,7 +448,21 @@ impl Watch {
                 return self.take(Some("file events came too late"));
             }
         }
+        // The marker came, so fseventsd has read the kernel's queue past
+        // it; a flush hands over whatever it still holds for the stream
+        // (#1389). `seen`'s lock is free: the callback may run here.
+        #[cfg(target_os = "macos")]
+        if self.flush {
+            self.watcher.flush();
+        }
         self.take(None)
+    }
+
+    /// Whether [`Watch::changes`] flushes FSEvents after its marker
+    /// (#1389): the race test's switch, and 39.B's barrier once proved.
+    /// Elsewhere it changes nothing.
+    pub fn flush(&mut self, on: bool) {
+        self.flush = on;
     }
 
     fn take(&mut self, all: Option<&'static str>) -> Changes {
@@ -999,6 +1019,25 @@ mod tests {
         assert_eq!(w.changes(), Changes::All("the watch started"));
         assert!(paths(w.changes()).is_empty());
         // A write, then at once the question: every time.
+        for k in 0..200 {
+            let f = format!("parts/a/f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            let got = paths(w.changes());
+            assert!(got.contains(&f), "{k}: {got:?}");
+        }
+    }
+
+    /// The same race as `a_watch_names_a_write_made_just_before_it_is_asked`,
+    /// with FSEvents flushed after the marker (#1389). Elsewhere the switch
+    /// changes nothing.
+    #[test]
+    fn a_flushing_watch_names_a_write_made_just_before_it_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(root.join("parts/a")).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        w.flush(true);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
         for k in 0..200 {
             let f = format!("parts/a/f{}.json", k % 7);
             fs::write(root.join(&f), k.to_string()).unwrap();
