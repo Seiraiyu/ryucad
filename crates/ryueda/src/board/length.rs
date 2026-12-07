@@ -4,7 +4,8 @@
 //! their centrelines; a track ending on another's straight segment joins
 //! it at the nearest point, one ending on an arc at the arc's vertex
 //! (stated); a via adds its barrel between the layers' centres; a pad's
-//! path starts where a track meets its copper. A net whose pads meet only
+//! path starts where a track ends in its copper, or where a track passes
+//! its anchor (#1364). A net whose pads meet only
 //! through a pour has no length (`through_pour`); an open one has none
 //! either (it is judged as `net_open`).
 
@@ -126,6 +127,17 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
             ends.insert((q.x, q.y, layer(i)));
         }
     }
+    // Every vertex of the net's tracks: a track routed through a pad
+    // (`--path U1/5 R9/2 R8/1`) has one at the pad's anchor, and enters
+    // the pad there (#1364).
+    let mut verts: std::collections::BTreeSet<(i64, i64, usize)> = Default::default();
+    for (i, e) in edges.iter().enumerate() {
+        for x in e {
+            for q in [x.start(), x.end()] {
+                verts.insert((q.x, q.y, layer(i)));
+            }
+        }
+    }
     let mut per_layer: BTreeMap<String, i64> = BTreeMap::new();
     for (i, track_edges) in edges.iter().enumerate() {
         let l = layer(i);
@@ -188,8 +200,8 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
             }
         }
     }
-    // Pads: a node each, joined to every joint inside its copper on a
-    // layer it is on.
+    // Pads: a node each, joined to every track end inside its copper on a
+    // layer it is on, and to a track vertex on its anchor (#1364).
     let opts = BodyOptions::default();
     let pads: Vec<_> = s
         .pads
@@ -199,11 +211,23 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
     let mut pad_nodes = Vec::new();
     for p in &pads {
         let body = Body::of_shape(&p.copper, &opts);
-        let inside: Vec<usize> = ends
+        let mut inside: Vec<usize> = ends
             .iter()
             .filter(|(x, y, l)| p.on(*l, n) && contains(&body, Point::new(*x, *y)) != Verdict::No)
             .map(|(x, y, l)| j.at[&(*x, *y, *l)])
             .collect();
+        // A track passing through the pad: a vertex on its anchor. A
+        // meander's or corner's vertex elsewhere in the pad still isn't
+        // a way in.
+        for k in verts
+            .range((p.at.x, p.at.y, 0)..=(p.at.x, p.at.y, usize::MAX))
+            .filter(|(_, _, l)| p.on(*l, n))
+        {
+            let i = j.at[k];
+            if !inside.contains(&i) {
+                inside.push(i);
+            }
+        }
         let me = j.g.add_node();
         pad_nodes.push(me);
         for i in inside {
@@ -580,5 +604,58 @@ mod tests {
         let l = of_net(&s, &st(), "a");
         assert_eq!(l.length_nm, None);
         assert!(!l.through_pour);
+    }
+
+    /// #1364: a track routed through a pad (a vertex on its anchor, as
+    /// `--path U1/5 R9/2 R8/1` makes) enters it there: the net has a
+    /// length, each pair its stretch.
+    #[test]
+    fn a_pad_met_mid_track_is_a_node_of_its_path() {
+        let s = shapes(
+            vec![
+                pad("b:r1/1", "a", [0, 0]),
+                pad("b:r2/1", "a", [3_000_000, 0]),
+                pad("b:r3/1", "a", [3_000_000, 4_000_000]),
+            ],
+            vec![track(
+                "t",
+                "a",
+                0,
+                &[[0, 0], [3_000_000, 0], [3_000_000, 4_000_000]],
+                200_000,
+            )],
+            vec![],
+        );
+        let l = of_net(&s, &st(), "a");
+        assert_eq!(l.length_nm, Some(7_000_000), "{l:?}");
+        let d: Vec<Option<i64>> = l.pairs.iter().map(|x| x.2).collect();
+        // r1-r2, r1-r3, r2-r3.
+        assert_eq!(
+            d,
+            [Some(3_000_000), Some(7_000_000), Some(4_000_000)],
+            "{l:?}"
+        );
+    }
+
+    /// A corner inside a pad but off its anchor is still no way in (a
+    /// meander's vertex shortened the buck's path, ryueda 8.C).
+    #[test]
+    fn a_corner_off_a_pads_anchor_is_no_way_in() {
+        let s = shapes(
+            vec![
+                pad("b:r1/1", "a", [0, 0]),
+                pad("b:r2/1", "a", [3_000_000, 100_000]),
+                pad("b:r3/1", "a", [3_000_000, 4_000_000]),
+            ],
+            vec![track(
+                "t",
+                "a",
+                0,
+                &[[0, 0], [3_000_000, 0], [3_000_000, 4_000_000]],
+                200_000,
+            )],
+            vec![],
+        );
+        assert_eq!(of_net(&s, &st(), "a").length_nm, None);
     }
 }

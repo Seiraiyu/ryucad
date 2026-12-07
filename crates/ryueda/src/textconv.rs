@@ -468,7 +468,7 @@ fn style(o: &Map<String, Value>, out: &mut Vec<String>) {
 }
 
 /// Nanometres as exact millimetres: `50800000` is `50.8 mm`.
-fn mm(nm: i64) -> String {
+pub(crate) fn mm(nm: i64) -> String {
     let sign = if nm < 0 { "-" } else { "" };
     let n = nm.unsigned_abs();
     let (whole, frac) = (n / 1_000_000, n % 1_000_000);

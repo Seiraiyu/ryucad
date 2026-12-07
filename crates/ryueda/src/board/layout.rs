@@ -4,7 +4,9 @@
 //! is compared with the design's own netlist.
 
 use super::pour::PourInfo;
-use super::shapes::{BoardShapes, HoleInfo, HoleOf, PadInfo, TrackInfo, ViaInfo};
+use super::shapes::{
+    BoardShapes, CopperGraphicInfo, HoleInfo, HoleOf, PadInfo, TrackInfo, ViaInfo,
+};
 use ryu_board::geom::Point;
 use ryu_board::model::Side;
 use ryu_copper::layout::{Hole, HoleShape, Item, Layer, Layout, NetPoint, PointSide};
@@ -34,6 +36,14 @@ pub enum Key {
         id: String,
         tile: (i64, i64),
         n: u32,
+    },
+    /// A footprint's copper graphic on one layer (#1381), by occurrence
+    /// and graphic ID, with the designator it prints by.
+    Graphic {
+        occ: String,
+        graphic: String,
+        layer: u8,
+        label: String,
     },
 }
 
@@ -65,6 +75,7 @@ impl Built {
             Key::Via(id, _) | Key::ViaDrill(id) => format!("{b}:via/{id}"),
             Key::Hole(id) => format!("{b}:hole/{id}"),
             Key::Pour { id, .. } => format!("{b}:pour/{id}"),
+            Key::Graphic { label, graphic, .. } => format!("{b}:{label}#graphic/{graphic}"),
         }
     }
 
@@ -174,6 +185,27 @@ pub fn put_pour(f: &PourInfo, items: &mut BTreeMap<Key, Item>) {
     }
 }
 
+/// A footprint's copper graphics (#1381) as items claiming no net: they
+/// join whatever copper they touch, and clearance holds their island
+/// apart from every other.
+pub fn put_graphics(n: usize, graphics: &[CopperGraphicInfo], items: &mut BTreeMap<Key, Item>) {
+    for g in graphics.iter().filter(|g| g.layer < n) {
+        items.insert(
+            Key::Graphic {
+                occ: g.occurrence.clone(),
+                graphic: g.graphic.clone(),
+                layer: g.layer as u8,
+                label: g.refdes.clone(),
+            },
+            Item {
+                layer: g.layer,
+                shape: g.shape.clone(),
+                net: None,
+            },
+        );
+    }
+}
+
 fn hole_key(h: &HoleInfo) -> Key {
     match &h.of {
         HoleOf::Pad { occ, pad } => Key::PadDrill {
@@ -267,6 +299,7 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
     for f in &s.pours {
         put_pour(f, &mut layout.items);
     }
+    put_graphics(n, &s.copper_graphics, &mut layout.items);
     put_holes(n, &s.holes, &mut layout.holes);
     layout.points = points_of(n, &s.pads, &s.holes);
     let pads = s

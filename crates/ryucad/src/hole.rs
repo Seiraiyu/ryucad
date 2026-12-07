@@ -440,9 +440,13 @@ type Shape = (f64, Option<f64>, bool);
 /// resolution; a through-all depth and a curved mouth's reach are the
 /// greatest any place needs, so flush through holes share one tool.
 pub struct AtPlaces {
-    pub body: Arc<Built>,
+    /// The first place's tool; `None` when every place's axis missed.
+    pub body: Option<Arc<Built>>,
     pub places: Vec<(Option<Id>, Rigid)>,
     pub others: Vec<(usize, Arc<Built>)>,
+    /// `operation_no_effect` for each place whose axis meets none of the
+    /// targets: skipped (#816).
+    pub missed: Vec<Error>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -459,19 +463,25 @@ pub fn at_places(
     let next = h.depth == Depth::ThroughNext;
     // Each place's depth, exit, and whether it reaches back.
     let mut each: Vec<Shape> = Vec::with_capacity(mouths.len());
+    let mut missed: Vec<Error> = Vec::new();
+    // The places whose axis meets a target, in order.
+    let mut live: Vec<(&Id, &place::Mouth)> = Vec::with_capacity(mouths.len());
     for (k, m) in mouths {
         let exit = if needs_exits(h) {
             let bodies = targets.iter().map(|b| &b.body);
             match exits::over(bodies, m.at, m.down, next, work) {
                 Ok(Some(e)) => Some(e),
                 Ok(None) => {
-                    return Err(Error::new(
-                        Code::OperationNoEffect,
-                        format!("hole {id}: its axis at {k} meets none of its targets"),
-                    )
-                    .with("feature", id)
-                    .with("tool", id)
-                    .with("point", k));
+                    missed.push(
+                        Error::new(
+                            Code::OperationNoEffect,
+                            format!("hole {id}: its axis at {k} meets none of its targets"),
+                        )
+                        .with("feature", id)
+                        .with("tool", id)
+                        .with("point", k),
+                    );
+                    continue;
                 }
                 Err(exits::Uncertain) => {
                     return Err(Error::new(
@@ -493,6 +503,7 @@ pub fn at_places(
             _ => depth(part, id, h, s, m.at, m.down, targets, before)?,
         };
         each.push((d, exit, !m.flush));
+        live.push((k, m));
     }
     // A through-all bore goes past the box from every place: the deepest.
     if h.depth == Depth::ThroughAll {
@@ -501,18 +512,18 @@ pub fn at_places(
             e.0 = deepest;
         }
     }
-    let reach = mouths
+    let reach = live
         .iter()
         .zip(&each)
         .filter(|(_, e)| e.2)
-        .map(|((_, m), _)| reach_back(m.at, m.down, targets))
+        .map(|(&(_, m), _)| reach_back(m.at, m.down, targets))
         .fold(0.0, f64::max);
     let drill = Drill::canonical();
     let close = |a: f64, b: f64| (a - b).abs() <= ryukei::tol::LINEAR_RESOLUTION;
     let mut tools: Vec<(Shape, Arc<Built>)> = Vec::new();
     let mut places = Vec::with_capacity(mouths.len());
     let mut others = Vec::new();
-    for (i, ((k, m), e)) in mouths.iter().zip(&each).enumerate() {
+    for (i, (&(k, m), e)) in live.iter().zip(&each).enumerate() {
         let found = tools.iter().position(|((d, x, r), _)| {
             close(*d, e.0)
                 && *r == e.2
@@ -544,17 +555,19 @@ pub fn at_places(
         }
         places.push((Some(k.clone()), Drill::place(m.at, m.down)?));
     }
-    let Some((_, body)) = tools.first() else {
+    let body = tools.first().map(|(_, b)| Arc::clone(b));
+    if body.is_none() && missed.is_empty() {
         return Err(Error::new(
             Code::OperationNoEffect,
             format!("hole {id}: it has no places"),
         )
         .with("feature", id));
-    };
+    }
     Ok(AtPlaces {
-        body: Arc::clone(body),
+        body,
         places,
         others,
+        missed,
     })
 }
 
@@ -1419,10 +1432,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn holes_that_wont_do() {
+    fn a_through_next_point_off_the_part_is_skipped_with_a_warning() {
         let (_dir, mut s) = drilled();
-        let simple = |points: Value| json!({"points": points, "form": "simple", "diameter": 2, "depth": {"blind": 3}});
-        // A point off the box cuts nothing: the error names it.
         call(
             &mut s,
             "sketch.edit",
@@ -1430,12 +1441,55 @@ pub(crate) mod tests {
                    "ops": [{"op": "add", "type": "point", "at": [40, 5]}]}),
         )
         .unwrap();
-        put(&mut s, "h", simple(json!(["p1", "p5"])));
-        let e = after(&mut s, "h").unwrap_err();
-        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        let through = |points: Value| json!({"points": points, "form": "simple", "diameter": 2, "depth": "through_next"});
+        put(&mut s, "h", through(json!(["p1"])));
+        let alone = volume(&after(&mut s, "h").unwrap());
+        // p5 lies off the box: its axis meets nothing, so it is skipped
+        // (#816) and p1 is drilled as if alone.
+        put(&mut s, "h", through(json!(["p1", "p5"])));
+        near(volume(&after(&mut s, "h").unwrap()), alone);
+        let w = s.rebuilt(&id("p")).unwrap().warnings(&id("p"));
         assert_eq!(
-            (&e.details["tool"], &e.details["point"]),
-            (&json!("h"), &json!("p5"))
+            (&w[0]["code"], &w[0]["feature"], &w[0]["point"]),
+            (&json!("feature_no_effect"), &json!("h"), &json!("p5")),
+            "{w:?}"
+        );
+        // Only p5: nothing is drilled, and the box passes through.
+        let plain = s
+            .rebuilt(&id("p"))
+            .unwrap()
+            .output(&id("b"))
+            .unwrap()
+            .solid(&id("b"))
+            .unwrap()
+            .hash
+            .clone();
+        put(&mut s, "h", through(json!(["p5"])));
+        assert_eq!(after(&mut s, "h").unwrap().hash, plain);
+    }
+
+    #[test]
+    fn holes_that_wont_do() {
+        let (_dir, mut s) = drilled();
+        let simple = |points: Value| json!({"points": points, "form": "simple", "diameter": 2, "depth": {"blind": 3}});
+        // A point off the box cuts nothing (#816): skipped with a warning
+        // naming it, and the other drilled as if alone.
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "s",
+                   "ops": [{"op": "add", "type": "point", "at": [40, 5]}]}),
+        )
+        .unwrap();
+        put(&mut s, "h", simple(json!(["p1"])));
+        let alone = volume(&after(&mut s, "h").unwrap());
+        put(&mut s, "h", simple(json!(["p1", "p5"])));
+        near(volume(&after(&mut s, "h").unwrap()), alone);
+        let w = s.rebuilt(&id("p")).unwrap().warnings(&id("p"));
+        assert_eq!(
+            (&w[0]["code"], &w[0]["tool"], &w[0]["point"]),
+            (&json!("feature_no_effect"), &json!("h"), &json!("p5")),
+            "{w:?}"
         );
         for (points, code, pointer) in [
             (json!(["p9"]), Code::NotFound, "/points/0"),

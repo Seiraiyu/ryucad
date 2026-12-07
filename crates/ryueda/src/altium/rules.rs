@@ -1,0 +1,799 @@
+//! An Altium board's rules (`Rules6`), classes (`Classes6`) and pairs
+//! (`DifferentialPairs6`) mapped onto ryueda's rule sets, preset, pours
+//! and design, where ryueda says the same thing (AltiumSharp
+//! `PcbRule.cs`, `PcbRuleKinds.cs`, MIT; Altium's query documentation for
+//! scopes; observed on the pinned boards, 517 rules). A rule whose kind
+//! or scope ryueda can't say is `import_rule_dropped`, never
+//! approximated; a disabled one is skipped.
+
+use super::pcb::{self, PcbDoc};
+use super::records::Props;
+use super::units::{self, Rounding};
+use crate::board::rules::{PairRule, PourRule, RuleSet, ViaRule};
+use crate::error::Code;
+use crate::import::model::{Board, Design, NetRef, Note};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// An Altium query, as far as ryueda's rules can say it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    All,
+    Net(String),
+    Class(String),
+    PairClass(String),
+}
+
+/// `All`, `InNet('x')`, `InNetClass('x')`, `InDifferentialPairClass('x')`,
+/// whitespace and case free; anything else (`AND`, `OR`, `NOT`, `On…`,
+/// `Is…`, `InComponent`, `AsMils(…)`) is `None`.
+pub fn scope(expr: &str) -> Option<Scope> {
+    let e = expr.trim();
+    if e.eq_ignore_ascii_case("All") {
+        return Some(Scope::All);
+    }
+    let open = e.find('(')?;
+    let close = e.rfind(')')?;
+    if close + 1 != e.len() {
+        return None;
+    }
+    let f = e[..open].trim().to_ascii_lowercase();
+    let arg = e[open + 1..close].trim();
+    let arg = arg.strip_prefix('\'')?.strip_suffix('\'')?;
+    if arg.contains('\'') {
+        return None;
+    }
+    let arg = arg.to_owned();
+    match f.as_str() {
+        "innet" => Some(Scope::Net(arg)),
+        "innetclass" => Some(Scope::Class(arg)),
+        "indifferentialpairclass" => Some(Scope::PairClass(arg)),
+        _ => None,
+    }
+}
+
+/// A length value of a rule, nm.
+fn len(p: &Props, key: &str, r: &mut Rounding) -> Option<i64> {
+    p.get(key)
+        .and_then(pcb::length)
+        .map(|v| units::nm(v, r))
+        .filter(|v| *v >= 0)
+}
+
+/// The rules mapped onto `b` (its rule sets, preset and pours) and the
+/// classes and pairs onto `design`.
+pub fn apply(
+    doc: &PcbDoc,
+    design: &mut Design,
+    b: &mut Board,
+    refs: &BTreeMap<u16, NetRef>,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    classes(doc, design, source, notes);
+    let pair_classes = pair_classes(doc, design);
+    // Rules by kind and scope, the winner the lowest PRIORITY.
+    let mut chosen: BTreeMap<(String, Scope, Option<Scope>), &Props> = BTreeMap::new();
+    let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
+        notes.push(rule_note(p, source, reason));
+    };
+    const KINDS: [&str; 13] = [
+        "Clearance",
+        "Width",
+        "RoutingVias",
+        "HoleToHoleClearance",
+        "BoardOutlineClearance",
+        "ComponentClearance",
+        "PolygonConnect",
+        "PlaneConnect",
+        "PlaneClearance",
+        "DiffPairsRouting",
+        "HoleSize",
+        "SolderMaskExpansion",
+        "PasteMaskExpansion",
+    ];
+    let two_scopes = |k: &str| {
+        matches!(
+            k,
+            "Clearance" | "HoleToHoleClearance" | "ComponentClearance"
+        )
+    };
+    for p in &doc.rules {
+        if p.get("ENABLED")
+            .is_some_and(|v| v.eq_ignore_ascii_case("FALSE"))
+        {
+            continue;
+        }
+        let kind = p.get("RULEKIND").unwrap_or("").to_owned();
+        let Some(k) = KINDS.iter().find(|k| k.eq_ignore_ascii_case(&kind)) else {
+            drop(p, notes, "kind");
+            continue;
+        };
+        let Some(s1) = scope(p.get("SCOPE1EXPRESSION").unwrap_or("All")) else {
+            drop(p, notes, "scope");
+            continue;
+        };
+        let s2 = if two_scopes(k) {
+            match scope(p.get("SCOPE2EXPRESSION").unwrap_or("All")) {
+                Some(s) => Some(s),
+                None => {
+                    drop(p, notes, "scope");
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        // One side `All`: the other's set; both classes or a net: none.
+        let (s1, s2) = match (s1, s2) {
+            (a, Some(Scope::All)) => (a, None),
+            (Scope::All, Some(b)) => (b, None),
+            (a, None) => (a, None),
+            (a, Some(b)) => (a, Some(b)),
+        };
+        if s2.is_some() {
+            drop(p, notes, "scope");
+            continue;
+        }
+        let key = ((*k).to_owned(), s1, s2);
+        match chosen.get(&key) {
+            Some(held) if held.int("PRIORITY") <= p.int("PRIORITY") => {
+                drop(p, notes, "lower_priority");
+            }
+            Some(held) => {
+                drop(held, notes, "lower_priority");
+                chosen.insert(key, p);
+            }
+            None => {
+                chosen.insert(key, p);
+            }
+        }
+    }
+    // The narrowest track drawn per net, for widths.
+    let mut narrow: BTreeMap<String, i64> = BTreeMap::new();
+    for (_, _, pre, prim) in &doc.prims {
+        if let (
+            super::pcblib::Prim::Track { width, .. } | super::pcblib::Prim::Arc { width, .. },
+            Some(n),
+            None,
+            None,
+        ) = (prim, pre.net, pre.component, pre.polygon)
+            && let Some(name) = doc.nets.get(usize::from(n)).and_then(|x| x.get("NAME"))
+        {
+            let w = units::nm(i64::from(*width), r);
+            let e = narrow.entry(name.to_uppercase()).or_insert(w);
+            *e = (*e).min(w);
+        }
+    }
+    let class_nets = |c: &str, design: &Design| -> Vec<String> {
+        design
+            .blocks
+            .values()
+            .flat_map(|b| b.nets.values())
+            .filter(|n| n.class.as_deref() == Some(c))
+            .map(|n| n.name.to_uppercase())
+            .collect()
+    };
+    for ((kind, s1, _), p) in &chosen {
+        let set: &mut RuleSet = match s1 {
+            Scope::All => &mut b.rules,
+            Scope::Class(c) | Scope::PairClass(c) => {
+                let c = if matches!(s1, Scope::PairClass(_)) {
+                    match pair_classes.get(c) {
+                        Some(name) => name.clone(),
+                        None => {
+                            drop(p, notes, "scope");
+                            continue;
+                        }
+                    }
+                } else {
+                    c.clone()
+                };
+                if !design.classes.contains_key(&c) {
+                    drop(p, notes, "scope");
+                    continue;
+                }
+                b.class_rules.entry(c).or_default()
+            }
+            Scope::Net(_) => {
+                if !matches!(kind.as_str(), "PolygonConnect" | "PlaneConnect") {
+                    drop(p, notes, "scope");
+                }
+                continue;
+            }
+        };
+        let all = matches!(s1, Scope::All);
+        match kind.as_str() {
+            "Clearance" => set.clearance_nm = len(p, "GAP", r),
+            "Width" => {
+                let pref = len(p, "PREFEREDWIDTH", r).or_else(|| len(p, "MINLIMIT", r));
+                let min = len(p, "MINLIMIT", r).unwrap_or(0);
+                let nets: Vec<String> = match s1 {
+                    Scope::Class(c) => class_nets(c, design),
+                    _ => narrow.keys().cloned().collect(),
+                };
+                let least = nets.iter().filter_map(|n| narrow.get(n)).min().copied();
+                set.track_width_nm = match (pref, least) {
+                    (Some(w), Some(l)) if l < w => {
+                        notes.push(
+                            Note::warning(
+                                Code::ImportRuleDropped,
+                                source,
+                                p.get("NAME").unwrap_or(""),
+                                "tracks drawn narrower than the rule's preferred width: the narrowest taken, so they pass",
+                            )
+                            .with("name", p.get("NAME").unwrap_or(""))
+                            .with("kind", "Width")
+                            .with("reason", "narrower_tracks"),
+                        );
+                        Some(l.max(min))
+                    }
+                    (w, _) => w,
+                };
+                if p.yes("IMPEDANCEPROFILEDRIVEN") {
+                    drop(p, notes, "impedance_profile");
+                }
+            }
+            "RoutingVias" => {
+                if let (Some(drill_nm), Some(diameter_nm)) =
+                    (len(p, "HOLEWIDTH", r), len(p, "WIDTH", r))
+                {
+                    set.via = Some(ViaRule {
+                        drill_nm,
+                        diameter_nm,
+                    });
+                }
+            }
+            // Hole to hole: the preset's spacing (ryueda's rule sets'
+            // `hole_clearance_nm` is copper to a hole).
+            "HoleToHoleClearance" if all => {
+                if let Some(v) = len(p, "GAP", r) {
+                    b.preset.hole_spacing_nm = b.preset.hole_spacing_nm.min(v);
+                    b.preset.via_hole_spacing_nm = b.preset.via_hole_spacing_nm.min(v);
+                }
+            }
+            "BoardOutlineClearance" if all => set.edge_clearance_nm = len(p, "GAP", r),
+            "ComponentClearance" if all => set.courtyard_clearance_nm = len(p, "GAP", r),
+            "PolygonConnect" => {
+                let relief = !p
+                    .get("CONNECTSTYLE")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("Direct"));
+                if relief {
+                    set.pour = Some(PourRule {
+                        thermal_gap_nm: len(p, "AIRGAPWIDTH", r),
+                        thermal_spoke_nm: len(p, "RELIEFCONDUCTORWIDTH", r),
+                        ..set.pour.unwrap_or_default()
+                    });
+                }
+            }
+            "DiffPairsRouting" => {
+                let gap = len(p, "MOSTFREQGAP", r).or_else(|| len(p, "TOPLAYER_PREFGAP", r));
+                let width = len(p, "PREFEREDWIDTH", r).or_else(|| len(p, "TOPLAYER_PREFWIDTH", r));
+                set.pair = Some(PairRule {
+                    gap_nm: gap,
+                    width_nm: width,
+                    ..set.pair.unwrap_or_default()
+                });
+            }
+            "HoleSize" if all => {
+                if !p
+                    .get("ABSOLUTEVALUES")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("FALSE"))
+                {
+                    if let Some(v) = len(p, "MINLIMIT", r) {
+                        b.preset.drill_min_nm = b.preset.drill_min_nm.min(v);
+                    }
+                    if let Some(v) = len(p, "MAXLIMIT", r) {
+                        b.preset.drill_max_nm = b.preset.drill_max_nm.max(v);
+                    }
+                }
+            }
+            "SolderMaskExpansion" if all => {
+                if let Some(v) = p.get("EXPANSION").and_then(pcb::length) {
+                    b.preset.mask_expansion_nm = units::nm(v, r);
+                }
+            }
+            "PasteMaskExpansion" if all => {
+                if let Some(v) = p.get("EXPANSION").and_then(pcb::length) {
+                    b.preset.paste_margin_nm = units::nm(v, r);
+                }
+            }
+            "PlaneConnect" | "PlaneClearance" => {}
+            _ => drop(p, notes, "scope"),
+        }
+    }
+    pours(doc, &chosen, b, refs, source, notes, r);
+    preset(b, r);
+}
+
+/// A note that `p` is a rule ryueda's rules don't hold (`reason`).
+fn rule_note(p: &Props, source: &str, reason: &str) -> Note {
+    Note::warning(
+        Code::ImportRuleDropped,
+        source,
+        p.get("NAME").unwrap_or(""),
+        &format!(
+            "a {} rule ryueda's rules can't say ({}{})",
+            p.get("RULEKIND").unwrap_or(""),
+            p.get("SCOPE1EXPRESSION").unwrap_or(""),
+            p.get("SCOPE2EXPRESSION")
+                .map(|s| format!(", {s}"))
+                .unwrap_or_default()
+        ),
+    )
+    .with("name", p.get("NAME").unwrap_or(""))
+    .with("kind", p.get("RULEKIND").unwrap_or(""))
+    .with("expression", p.get("SCOPE1EXPRESSION").unwrap_or(""))
+    .with("reason", reason)
+}
+
+/// Each pour's connection by the `PolygonConnect` (or, for a plane,
+/// `PlaneConnect` and `PlaneClearance`) rule that applies to its net, a
+/// net's own before `All`. A pour's net is matched by its Altium names
+/// (`refs`: the board's nets, each to the pad or rail ryueda keys it by),
+/// so `InNet('GND')` finds GND's pour whatever keys it. A net's rule that
+/// finds no pour is said (`no_pour`).
+fn pours(
+    doc: &PcbDoc,
+    chosen: &BTreeMap<(String, Scope, Option<Scope>), &Props>,
+    b: &mut Board,
+    refs: &BTreeMap<u16, NetRef>,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    use crate::board::pour::{Connect, ThermalRule};
+    // Each net reference's Altium names (upper-cased).
+    let mut names_of: BTreeMap<&NetRef, BTreeSet<String>> = BTreeMap::new();
+    for (i, nr) in refs {
+        if let Some(n) = doc.nets.get(usize::from(*i)).and_then(|n| n.get("NAME")) {
+            names_of
+                .entry(nr)
+                .or_default()
+                .insert(n.trim().to_uppercase());
+        }
+        if let NetRef::Rail(n) = nr {
+            names_of.entry(nr).or_default().insert(n.to_uppercase());
+        }
+    }
+    let mut used: BTreeSet<(String, Scope)> = BTreeSet::new();
+    for (nr, pour) in b.pours.values_mut() {
+        let names = names_of.get(&*nr).cloned().unwrap_or_default();
+        let kind = if pour.whole {
+            "PlaneConnect"
+        } else {
+            "PolygonConnect"
+        };
+        let own = chosen.iter().find(|((kd, s, _), _)| {
+            kd == kind && matches!(s, Scope::Net(n) if names.contains(&n.trim().to_uppercase()))
+        });
+        if let Some(((kd, s, _), _)) = own {
+            used.insert((kd.clone(), s.clone()));
+        }
+        let rule = own
+            .or_else(|| {
+                chosen
+                    .iter()
+                    .find(|((kd, s, _), _)| kd == kind && *s == Scope::All)
+            })
+            .map(|(_, p)| *p);
+        if let Some(p) = rule {
+            let style_key = if pour.whole {
+                "PLANECONNECTSTYLE"
+            } else {
+                "CONNECTSTYLE"
+            };
+            if p.get(style_key)
+                .is_some_and(|v| v.eq_ignore_ascii_case("Direct"))
+            {
+                pour.connect = Connect::Solid;
+                pour.thermal = None;
+            } else {
+                let gap = if pour.whole {
+                    "RELIEFAIRGAP"
+                } else {
+                    "AIRGAPWIDTH"
+                };
+                if let (Some(gap_nm), Some(spoke_nm)) =
+                    (len(p, gap, r), len(p, "RELIEFCONDUCTORWIDTH", r))
+                {
+                    pour.thermal = Some(ThermalRule { gap_nm, spoke_nm });
+                }
+            }
+        }
+        if pour.whole
+            && let Some(p) = chosen
+                .iter()
+                .find(|((kd, s, _), _)| kd == "PlaneClearance" && *s == Scope::All)
+                .map(|(_, p)| *p)
+        {
+            pour.clearance_nm = len(p, "CLEARANCE", r);
+        }
+    }
+    for ((kd, s, _), p) in chosen {
+        if matches!(s, Scope::Net(_))
+            && matches!(kd.as_str(), "PolygonConnect" | "PlaneConnect")
+            && !used.contains(&(kd.clone(), s.clone()))
+        {
+            notes.push(rule_note(p, source, "no_pour"));
+        }
+    }
+}
+
+/// The preset no stricter than the board as drawn and its rules (as
+/// 11.A's KiCad preset is): clearances, widths, drills and vias.
+fn preset(b: &mut Board, _r: &mut Rounding) {
+    let p = &mut b.preset;
+    let sets: Vec<&RuleSet> = std::iter::once(&b.rules)
+        .chain(b.class_rules.values())
+        .collect();
+    for s in &sets {
+        if let Some(c) = s.clearance_nm {
+            p.clearance_nm = p.clearance_nm.min(c);
+        }
+        if let Some(w) = s.track_width_nm {
+            p.track_width_min_nm = p.track_width_min_nm.min(w);
+        }
+        if let Some(v) = &s.via {
+            p.drill_min_nm = p.drill_min_nm.min(v.drill_nm);
+            p.via_diameter_min_nm = p.via_diameter_min_nm.min(v.diameter_nm);
+        }
+        if let Some(h) = s.hole_clearance_nm {
+            p.hole_spacing_nm = p.hole_spacing_nm.min(h);
+        }
+        if let Some(e) = s.edge_clearance_nm {
+            p.edge_clearance_nm = p.edge_clearance_nm.min(e);
+        }
+    }
+    for (_, t) in b.tracks.values() {
+        p.track_width_min_nm = p.track_width_min_nm.min(t.width_nm);
+    }
+    for (_, pour) in b.pours.values() {
+        if let Some(w) = pour.min_width_nm {
+            p.track_width_min_nm = p.track_width_min_nm.min(w);
+        }
+        if let Some(c) = pour.clearance_nm {
+            p.clearance_nm = p.clearance_nm.min(c);
+        }
+        if let Some(t) = &pour.thermal {
+            p.clearance_nm = p.clearance_nm.min(t.gap_nm);
+            p.track_width_min_nm = p.track_width_min_nm.min(t.spoke_nm);
+        }
+    }
+    for s in &sets {
+        if let Some(pr) = &s.pour {
+            if let Some(g) = pr.thermal_gap_nm {
+                p.clearance_nm = p.clearance_nm.min(g);
+            }
+            if let Some(w) = pr.thermal_spoke_nm {
+                p.track_width_min_nm = p.track_width_min_nm.min(w);
+            }
+        }
+    }
+    for (_, v) in b.vias.values() {
+        p.drill_min_nm = p.drill_min_nm.min(v.drill_nm);
+        p.drill_max_nm = p.drill_max_nm.max(v.drill_nm);
+        p.via_diameter_min_nm = p.via_diameter_min_nm.min(v.diameter_nm);
+        p.via_annular_ring_min_nm = p
+            .via_annular_ring_min_nm
+            .min((v.diameter_nm - v.drill_nm) / 2);
+    }
+    if let Some(s) = &b.stackup {
+        p.board_thickness_nm = s.thickness();
+    }
+}
+
+/// `Classes6`' net classes (kind 0, not a superclass): each a class of
+/// the design, its member nets in it (a net in a class already keeps its
+/// first, noted). `DifferentialPairs6`' pairs: their nets paired.
+fn classes(doc: &PcbDoc, design: &mut Design, source: &str, notes: &mut Vec<Note>) {
+    for c in &doc.classes {
+        if c.int("KIND") != 0 || c.yes("SUPERCLASS") {
+            continue;
+        }
+        let Some(name) = c.get("NAME").map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let members: BTreeSet<String> = (0..10_000)
+            .map_while(|i| c.get(&format!("M{i}")))
+            .map(|m| m.trim().to_uppercase())
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        design.classes.entry(name.to_owned()).or_default();
+        for b in design.blocks.values_mut() {
+            for n in b.nets.values_mut() {
+                if !members.contains(&n.name.to_uppercase()) {
+                    continue;
+                }
+                match &n.class {
+                    Some(held) if held != name => notes.push(
+                        Note::warning(
+                            Code::ImportIgnored,
+                            source,
+                            &n.name,
+                            &format!("in classes {held} and {name}: ryueda's nets are in one, the first kept"),
+                        )
+                        .with("field", "net.class"),
+                    ),
+                    _ => n.class = Some(name.to_owned()),
+                }
+            }
+        }
+    }
+    for p in &doc.pairs {
+        let (Some(pos), Some(neg)) = (p.get("POSITIVENETNAME"), p.get("NEGATIVENETNAME")) else {
+            continue;
+        };
+        let (pos, neg) = (pos.trim().to_uppercase(), neg.trim().to_uppercase());
+        for b in design.blocks.values_mut() {
+            let find = |name: &str| {
+                b.nets
+                    .iter()
+                    .find(|(_, n)| n.name.to_uppercase() == name)
+                    .map(|(k, _)| k.clone())
+            };
+            let (Some(kp), Some(kn)) = (find(&pos), find(&neg)) else {
+                continue;
+            };
+            if let Some(n) = b.nets.get_mut(&kp) {
+                n.pair = Some((kn.clone(), crate::conn::Polarity::P));
+            }
+            if let Some(n) = b.nets.get_mut(&kn) {
+                n.pair = Some((kp.clone(), crate::conn::Polarity::N));
+            }
+        }
+    }
+}
+
+/// `Classes6`' pair classes (kind 6): each a ryueda class of its pairs'
+/// nets, for the pair rule (a net already in a class keeps it); by the
+/// pair class's name.
+fn pair_classes(doc: &PcbDoc, design: &mut Design) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let pair_nets: BTreeMap<String, [String; 2]> = doc
+        .pairs
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.get("NAME")?.trim().to_uppercase(),
+                [
+                    p.get("POSITIVENETNAME")?.trim().to_uppercase(),
+                    p.get("NEGATIVENETNAME")?.trim().to_uppercase(),
+                ],
+            ))
+        })
+        .collect();
+    for c in &doc.classes {
+        if c.int("KIND") != 6 || c.yes("SUPERCLASS") {
+            continue;
+        }
+        let Some(name) = c.get("NAME").map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let nets: BTreeSet<String> = (0..10_000)
+            .map_while(|i| c.get(&format!("M{i}")))
+            .filter_map(|m| pair_nets.get(&m.trim().to_uppercase()))
+            .flatten()
+            .cloned()
+            .collect();
+        if nets.is_empty() {
+            continue;
+        }
+        design.classes.entry(name.to_owned()).or_default();
+        for b in design.blocks.values_mut() {
+            for n in b.nets.values_mut() {
+                if n.class.is_none() && nets.contains(&n.name.to_uppercase()) {
+                    n.class = Some(name.to_owned());
+                }
+            }
+        }
+        out.insert(name.to_owned(), name.to_owned());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::model::{Block, Key, Net};
+
+    fn props(s: &str) -> Props {
+        Props(
+            s.split('|')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, v)| (k.to_ascii_uppercase(), v.to_owned()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn scopes_are_read_as_far_as_ryueda_can_say_them() {
+        assert_eq!(scope("All"), Some(Scope::All));
+        assert_eq!(
+            scope(" InNetClass('50R') "),
+            Some(Scope::Class("50R".into()))
+        );
+        assert_eq!(scope("InNet('GND')"), Some(Scope::Net("GND".into())));
+        assert_eq!(
+            scope("InDifferentialPairClass('USB')"),
+            Some(Scope::PairClass("USB".into()))
+        );
+        assert_eq!(scope("InNet('GND') AND InPoly"), None);
+        assert_eq!(scope("InNetClass('50R') OR InNetClass('FANOUT')"), None);
+        assert_eq!(scope("IsPad"), None);
+    }
+
+    fn design() -> Design {
+        let mut b = Block::default();
+        for n in ["VCC", "GND", "SIG"] {
+            b.nets.insert(
+                Key::new("net", n),
+                Net {
+                    name: n.into(),
+                    ..Net::default()
+                },
+            );
+        }
+        Design {
+            name: "d".into(),
+            root: Key::new("block", "/"),
+            blocks: [(Key::new("block", "/"), b)].into(),
+            rails: Default::default(),
+            classes: Default::default(),
+        }
+    }
+
+    fn board() -> Board {
+        Board {
+            name: "b".into(),
+            outline: crate::board::file::Contour {
+                start: [0, 0],
+                edges: Vec::new(),
+            },
+            cutouts: Vec::new(),
+            stackup: None,
+            preset: crate::board::preset::base_for(2),
+            rules: Default::default(),
+            class_rules: BTreeMap::new(),
+            placements: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            vias: BTreeMap::new(),
+            holes: BTreeMap::new(),
+            pours: BTreeMap::new(),
+            keepouts: BTreeMap::new(),
+            drawings: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_nets_connect_rule_finds_its_pour_whatever_keys_the_net() {
+        // GND has placed pads, so the import keys it by a pad, not a
+        // rail: its own Direct rule still applies over All's relief, and
+        // a net's rule that finds no pour is said.
+        use crate::board::file::CopperLayer;
+        use crate::board::pour::{Connect, Pour};
+        use crate::import::model::NetRef;
+        let doc = PcbDoc {
+            nets: vec![props("|NAME=GND"), props("|NAME=VCC")],
+            rules: vec![
+                props(
+                    "|RULEKIND=PolygonConnect|NAME=PCAll|PRIORITY=3|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|AIRGAPWIDTH=10mil|RELIEFCONDUCTORWIDTH=10mil",
+                ),
+                props(
+                    "|RULEKIND=PolygonConnect|NAME=PCGnd|PRIORITY=1|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct",
+                ),
+                props(
+                    "|RULEKIND=PolygonConnect|NAME=PCNope|PRIORITY=2|SCOPE1EXPRESSION=InNet('NOPE')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct",
+                ),
+            ],
+            ..PcbDoc::default()
+        };
+        let pad = |c: &str| NetRef::Pad(vec![Key::new("component", c)], "1".into());
+        let refs: BTreeMap<u16, NetRef> = [(0, pad("U1")), (1, pad("U2"))].into();
+        let mut b = board();
+        for (k, nr) in [("g", pad("U1")), ("v", pad("U2"))] {
+            let mut p = Pour::whole("", CopperLayer::Top);
+            p.whole = false;
+            b.pours.insert(Key::new("pour", k), (nr, p));
+        }
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &refs,
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        let g = &b.pours[&Key::new("pour", "g")].1;
+        let v = &b.pours[&Key::new("pour", "v")].1;
+        assert_eq!(
+            (g.connect, g.thermal),
+            (Connect::Solid, None),
+            "GND's own rule"
+        );
+        assert_eq!(v.connect, Connect::Thermal, "All's relief");
+        assert!(v.thermal.is_some());
+        let said: Vec<(&serde_json::Value, &serde_json::Value)> = notes
+            .iter()
+            .map(|n| (&n.0.error.details["name"], &n.0.error.details["reason"]))
+            .collect();
+        assert_eq!(said, [(&"PCNope".into(), &"no_pour".into())]);
+    }
+
+    #[test]
+    fn rules_map_by_kind_and_scope_the_lowest_priority_winning() {
+        let doc = PcbDoc {
+            classes: vec![
+                props("|KIND=0|NAME=PWR|M0=VCC|M1=GND"),
+                props("|KIND=0|NAME=All Nets|SUPERCLASS=TRUE"),
+            ],
+            rules: vec![
+                props(
+                    "|RULEKIND=Clearance|NAME=C1|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=6mil",
+                ),
+                props(
+                    "|RULEKIND=Clearance|NAME=C2|PRIORITY=1|SCOPE1EXPRESSION=InNetClass('PWR')|SCOPE2EXPRESSION=All|GAP=20mil",
+                ),
+                props(
+                    "|RULEKIND=Width|NAME=W1|PRIORITY=2|SCOPE1EXPRESSION=All|MINLIMIT=5mil|PREFEREDWIDTH=8mil",
+                ),
+                props(
+                    "|RULEKIND=Width|NAME=W2|PRIORITY=1|SCOPE1EXPRESSION=All|MINLIMIT=4mil|PREFEREDWIDTH=6mil",
+                ),
+                props(
+                    "|RULEKIND=RoomDefinition|NAME=R|PRIORITY=1|SCOPE1EXPRESSION=InComponentClass('x')",
+                ),
+                props(
+                    "|RULEKIND=Clearance|NAME=C3|PRIORITY=3|ENABLED=FALSE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=1mil",
+                ),
+                props(
+                    "|RULEKIND=RoutingVias|NAME=V|PRIORITY=1|SCOPE1EXPRESSION=All|WIDTH=24mil|HOLEWIDTH=12mil",
+                ),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut d = design();
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut d,
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.clearance_nm, Some(152_400));
+        assert_eq!(b.class_rules["PWR"].clearance_nm, Some(508_000));
+        assert_eq!(b.rules.track_width_nm, Some(152_400), "W2 wins");
+        assert_eq!(
+            b.rules.via,
+            Some(ViaRule {
+                drill_nm: 304_800,
+                diameter_nm: 609_600
+            })
+        );
+        let net = |n: &str| {
+            d.blocks.values().next().unwrap().nets[&Key::new("net", n)]
+                .class
+                .clone()
+        };
+        assert_eq!(net("VCC").as_deref(), Some("PWR"));
+        assert_eq!(net("SIG"), None);
+        let reasons: Vec<&str> = notes
+            .iter()
+            .map(|n| n.0.error.details["reason"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            reasons.iter().filter(|r| **r == "lower_priority").count(),
+            1
+        );
+        assert_eq!(reasons.iter().filter(|r| **r == "kind").count(), 1);
+        assert!(b.preset.clearance_nm <= 152_400);
+    }
+}

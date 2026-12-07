@@ -2525,6 +2525,90 @@ fn diff_and_check_through_the_cli() {
 
 /// #672: a parameter nothing reads is a warning `check` passes with, and
 /// `diff` says a change to it reaches nothing, both ways.
+/// #816: a cut inside a bore changes nothing. It builds with a
+/// `feature_no_effect` warning, the join after it applies, `check`
+/// passes with the warning, and the volume is the control's.
+#[test]
+fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "demo"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "demo",
+        "cylinder",
+        "--id",
+        "base",
+        "--param",
+        "radius=20",
+        "--param",
+        "height=10",
+    ]);
+    let cut = |id: &'static str, r: &'static str| -> Vec<&'static str> {
+        vec![
+            "feature",
+            "add",
+            "demo",
+            "cylinder",
+            "--id",
+            id,
+            "--param",
+            r,
+            "--param",
+            "height=14",
+            "--origin",
+            "0,0,-2",
+            "--operation",
+            "cut",
+            "--target",
+            "base",
+        ]
+    };
+    p.ok(&cut("bore", "radius=6"));
+    let (code, v) = p.both_from("", &cut("redundant", "radius=5"));
+    assert_eq!((code, &v["ok"]), (0, &Value::Bool(true)), "{v}");
+    assert!(v.to_string().contains("feature_no_effect"), "{v}");
+    p.ok(&[
+        "feature",
+        "add",
+        "demo",
+        "cylinder",
+        "--id",
+        "boss",
+        "--param",
+        "radius=4",
+        "--param",
+        "height=6",
+        "--origin",
+        "12,0,8",
+        "--operation",
+        "join",
+        "--target",
+        "base",
+    ]);
+    let c = p.ok(&["check"]);
+    assert_eq!(c["passed"], true, "{c}");
+    let found: Vec<&Value> = c["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "feature_no_effect")
+        .collect();
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["feature"], "redundant", "{c}");
+    // The control's volume: the base less the bore, plus the boss's
+    // 4 mm above the base's top (its other 2 mm lie in the base).
+    let mass = p.ok(&["measure", "demo/base"]);
+    let volume = mass["volume"]["m3"].as_f64().unwrap();
+    let want =
+        core::f64::consts::PI * (20.0 * 20.0 * 10.0 - 6.0 * 6.0 * 10.0 + 4.0 * 4.0 * 4.0) * 1e-9;
+    assert!(
+        (volume - want).abs() < 1e-6 * want,
+        "{volume} != {want}: {mass}"
+    );
+}
+
 #[test]
 fn unused_parameters_from_the_cli() {
     let p = Pair::new();

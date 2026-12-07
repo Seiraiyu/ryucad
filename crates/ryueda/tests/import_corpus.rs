@@ -106,6 +106,22 @@ fn block_of(name: &str, import: &Value, check: (i64, i64)) -> String {
 
 /// `board drc`'s error and warning counts (it fails `check_failed` with
 /// errors; the report is the same either way).
+/// A board's DRC findings counted by code (errors and warnings alike).
+fn drc_codes(dir: &Path, board: &str) -> BTreeMap<String, usize> {
+    let (_, v) = ryueda(dir, &["board", "drc", board]);
+    let r = if v["ok"] == json!(true) {
+        v["result"].clone()
+    } else {
+        v["error"]["details"]["report"].clone()
+    };
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    for f in r["findings"].as_array().into_iter().flatten() {
+        *out.entry(f["code"].as_str().unwrap_or("?").to_owned())
+            .or_default() += 1;
+    }
+    out
+}
+
 fn drc_counts(dir: &Path, board: &str) -> (i64, i64) {
     let (_, v) = ryueda(dir, &["board", "drc", board]);
     let r = if v["ok"] == json!(true) {
@@ -178,6 +194,234 @@ fn pinned_projects_import_check_and_update_clean() {
         assert_eq!(
             got, want,
             "tests/import/manifest.txt is out of step: UPDATE_MANIFEST=1 and review"
+        );
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Altium projects whose schematic netlist differs from their own
+/// board's pads, each with how many pins may differ and why.
+const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
+    (
+        "mems-instrumentation",
+        16,
+        "the board's H1 and H2 swapped in channels C2 to C5 against C1, one sheet's channels",
+    ),
+    (
+        "titan",
+        64,
+        "Automatic scope with ports and no sheet entries is Altium's Flat, and its harness ports' \
+         members are in .Harness files the import doesn't read (#1396)",
+    ),
+];
+
+/// A netlist's pins related: each pin (`designator.pin`) to the set it
+/// shares a net with.
+fn partition(nets: &[BTreeSet<String>]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    for n in nets {
+        for p in n {
+            out.insert(p.clone(), n.clone());
+        }
+    }
+    out
+}
+
+/// The netlist Altium wrote onto the board's pads: each net's pads as
+/// `designator.number` (the designator its text gives).
+fn board_netlist(pcbdoc: &Path) -> Vec<BTreeSet<String>> {
+    let d = ryueda::altium::pcb::read(&std::fs::read(pcbdoc).unwrap()).unwrap();
+    let des = ryueda::altium::board::designators(&d);
+    let mut by: BTreeMap<u16, BTreeSet<String>> = BTreeMap::new();
+    for (_, _, pre, p) in &d.prims {
+        if let (ryueda::altium::pcblib::Prim::Pad(pd), Some(n), Some(c)) =
+            (p, pre.net, pre.component)
+            && let Some(r) = des.get(&usize::from(c))
+            && !pd.name.is_empty()
+        {
+            by.entry(n).or_default().insert(format!("{r}.{}", pd.name));
+        }
+    }
+    by.into_values().collect()
+}
+
+/// The design's netlist: each net's pins as `designator.number`.
+fn design_netlist(nl: &Value) -> Vec<BTreeSet<String>> {
+    nl["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            n["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap_or("?"),
+                        m["number"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The pins on both sides whose nets differ: a pin whose fellow pins
+/// (those on both sides) aren't the same.
+fn netlist_differs(sch: &[BTreeSet<String>], board: &[BTreeSet<String>]) -> BTreeSet<String> {
+    let (a, b) = (partition(sch), partition(board));
+    let both: BTreeSet<&String> = a.keys().filter(|k| b.contains_key(*k)).collect();
+    let mut out = BTreeSet::new();
+    for p in &both {
+        let fa: BTreeSet<&String> = a[*p].iter().filter(|x| both.contains(x)).collect();
+        let fb: BTreeSet<&String> = b[*p].iter().filter(|x| both.contains(x)).collect();
+        if fa != fb {
+            out.insert((*p).clone());
+        }
+    }
+    out
+}
+
+/// Each pinned Altium project (ryueda 11.D) imported into a new project,
+/// its counts in its block of `tests/import/altium-projects.txt`,
+/// `import check` passing and `import update` of the unchanged source
+/// writing nothing; and the design's netlist against the one Altium
+/// wrote onto the project's own board's pads (the corpus' strongest
+/// check: two independent reads of one design), pins compared as nets of
+/// the pins on both sides, so names don't count.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_altium_projects_import_check_and_update_clean() {
+    let dir = corpus().join("altium-projects");
+    let lines = altium_project_lines();
+    let sets: BTreeSet<String> = lines.iter().map(|l| l.0.clone()).collect();
+    let mut got = String::new();
+    let mut failed = Vec::new();
+    let only = std::env::var("RYUEDA_ALTIUM_SET").ok();
+    for set in &sets {
+        if only.as_ref().is_some_and(|o| o != set) {
+            continue;
+        }
+        let file = |ext: &str| {
+            lines
+                .iter()
+                .find(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(ext))
+                .map(|l| dir.join(set).join(&l.1))
+        };
+        let prj = file(".prjpcb").expect("a project");
+        if !prj.is_file() {
+            if std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_some() {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", prj.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let t = std::time::Instant::now();
+        let a = ok(&root, &["import", "design", prj.to_str().unwrap()]);
+        println!("{set}: imported in {:?}", t.elapsed());
+        let iname = a["name"].as_str().unwrap().to_owned();
+        let board = a["boards"].as_array().unwrap().first().cloned();
+        let check = board
+            .as_ref()
+            .map_or((0, 0), |b| drc_counts(&root, b.as_str().unwrap()));
+        got.push_str(&block_of(&format!("altium {set}"), &a, check).replacen("project ", "", 1));
+        // What the board check finds, by code: opens and shorts would
+        // show a track or via the import lost (printed, not asserted:
+        // the manifest holds the totals).
+        if let Some(b) = board.as_ref().and_then(|b| b.as_str()) {
+            let codes = drc_codes(&root, b);
+            println!(
+                "{set}: board check by code: {}",
+                codes
+                    .iter()
+                    .map(|(c, n)| format!("{c}={n}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+        let (code, c) = ryueda(&root, &["import", "check", &iname]);
+        if code != 0 {
+            failed.push(format!("{set}: import check: {c}"));
+        }
+        let u = ok(&root, &["import", "update", &iname]);
+        if u["revision"] != a["revision"] {
+            failed.push(format!(
+                "{set}: an update of the unchanged source wrote: {u}"
+            ));
+        }
+        // Schematic against board.
+        if board.is_some() {
+            let design = a["design"].as_str().unwrap();
+            let nl = ok(&root, &["netlist", design]);
+            // The board the import took: the one named as the project, or
+            // the only one.
+            let stem = prj
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            let boards: Vec<&(String, String, String)> = lines
+                .iter()
+                .filter(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(".pcbdoc"))
+                .collect();
+            let pick = if boards.len() == 1 {
+                boards[0]
+            } else {
+                boards
+                    .iter()
+                    .find(|l| {
+                        Path::new(&l.1)
+                            .file_stem()
+                            .is_some_and(|s| s.to_string_lossy().to_ascii_lowercase() == stem)
+                    })
+                    .copied()
+                    .unwrap_or(boards[0])
+            };
+            let (sn, bn) = (
+                design_netlist(&nl),
+                board_netlist(&dir.join(set).join(&pick.1)),
+            );
+            let differs = netlist_differs(&sn, &bn);
+            if std::env::var_os("RYUEDA_DETAIL").is_some() {
+                let (a, b) = (partition(&sn), partition(&bn));
+                for p in differs.iter().take(8) {
+                    println!("  {p}: ours {:?}\n      board {:?}", a.get(p), b.get(p));
+                }
+            }
+            let allowed = KNOWN_ALTIUM.iter().find(|k| k.0 == set);
+            println!("{set}: {} pins differ from the board's", differs.len());
+            match allowed {
+                Some((_, n, why)) if differs.len() <= *n => {
+                    println!("{set}: known ({why})");
+                }
+                _ if differs.is_empty() => {}
+                _ => failed.push(format!(
+                    "{set}: {} pins on another net than the board's: {:?}",
+                    differs.len(),
+                    differs.iter().take(12).collect::<Vec<_>>()
+                )),
+            }
+        }
+    }
+    let path = here().join("tests/import/altium-projects.txt");
+    let head = "# ryueda's Altium project corpus (tests/import_corpus.rs,\n\
+                # pinned_altium_projects_import_check_and_update_clean): a block per\n\
+                # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
+                # kind, its notes by code, and its board's DRC counts.\n\n";
+    if std::env::var_os("UPDATE_MANIFEST").is_some() {
+        std::fs::write(&path, format!("{head}{got}")).unwrap();
+    } else {
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        let want = want.strip_prefix(head).unwrap_or(&want);
+        assert_eq!(
+            got, want,
+            "tests/import/altium-projects.txt is out of step: UPDATE_MANIFEST=1 and review"
         );
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
@@ -300,6 +544,69 @@ fn pinned_altium_libraries_import() {
     }
 }
 
+/// Every `altium-project` line: its set, path (spaces as written) and
+/// licence.
+fn altium_project_lines() -> Vec<(String, String, String)> {
+    std::fs::read_to_string(here().join("tests/import/pinned.txt"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("altium-project "))
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f[0].to_owned(), f[3].replace("%20", " "), f[4].to_owned())
+        })
+        .collect()
+}
+
+/// Each pinned Altium project set has one `.PrjPcb`, and (once fetched)
+/// every sheet and board it names is pinned too (ryueda 11.D).
+#[test]
+fn altium_project_lines_are_whole() {
+    let lines = altium_project_lines();
+    let sets: BTreeSet<&String> = lines.iter().map(|l| &l.0).collect();
+    assert!(sets.len() >= 8, "{sets:?}");
+    for set in sets {
+        let prj: Vec<&String> = lines
+            .iter()
+            .filter(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(".prjpcb"))
+            .map(|l| &l.1)
+            .collect();
+        assert_eq!(prj.len(), 1, "{set}: {prj:?}");
+        let fetched = corpus().join("altium-projects").join(set).join(prj[0]);
+        let Ok(text) = std::fs::read(&fetched) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text);
+        let folder = Path::new(prj[0]).parent().unwrap_or(Path::new(""));
+        // `[Document<n>]` sections only (`[GeneratedDocument<n>]` are
+        // outputs).
+        let mut docs: Vec<&str> = Vec::new();
+        let mut in_doc = false;
+        for l in text.lines().map(|l| l.trim_end_matches('\r')) {
+            if let Some(sec) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                in_doc = sec
+                    .strip_prefix("Document")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            } else if in_doc && let Some(d) = l.strip_prefix("DocumentPath=") {
+                docs.push(d);
+            }
+        }
+        for doc in docs.into_iter().filter(|d| {
+            let d = d.to_ascii_lowercase();
+            d.ends_with(".schdoc") || d.ends_with(".pcbdoc")
+        }) {
+            let want = folder.join(doc.replace('\\', "/"));
+            let want = want.to_string_lossy().replace('\\', "/");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| &l.0 == set && l.1.eq_ignore_ascii_case(&want)),
+                "{set}: {want} isn't pinned"
+            );
+        }
+    }
+}
+
 #[test]
 fn kinds_are_folders_with_ids_starred() {
     assert_eq!(
@@ -337,11 +644,10 @@ const KNOWN_DRC: &[(&str, &str, &str)] = &[
         "/Application Processor/JTAG_{IN}.TDO",
         "#1384",
     ),
-    // KiCad's own opens of copper without a pad (an In4 GND zone not tied
-    // to In3's; a TMS_JTAG via at the edge its track doesn't reach):
-    // ryueda's net_open judges a net's pads and counts neither (#1388).
-    ("lpddr4-test-board", "GND", "#1388"),
-    ("lpddr4-test-board", "TMS_JTAG", "#1388"),
+    // KiCad's saved fill leaves an In4 GND zone untied; ryueda's refill of
+    // it doesn't read as an open (#1399). The TMS_JTAG vias KiCad counts
+    // are ryueda's copper_dangling since #1388.
+    ("lpddr4-test-board", "GND", "#1399"),
 ];
 
 /// A DRC item's net, as KiCad brackets it (`Pad 2 [GND] of U1 on F.Cu`).
@@ -391,8 +697,8 @@ const KNOWN_GERBER: &[(&str, &str, &str)] = &[
     ("osm-l-bmc-som", "In4.Cu", "#1382"),
     ("osm-l-bmc-som", "In5.Cu", "#1382"),
     ("osm-l-bmc-som", "In7.Cu", "#1382"),
-    // The footprints' copper logos, and the plated mounting holes' rings.
-    ("lpddr4-test-board", "F.Cu", "#1381 #1383"),
+    // The plated mounting holes' rings.
+    ("lpddr4-test-board", "F.Cu", "#1383"),
     ("lpddr4-test-board", "B.Cu", "#1383"),
     ("lpddr4-test-board", "In2.Cu", "#1383"),
 ];
@@ -619,6 +925,13 @@ fn pinned_projects_against_kicad() {
                         r_opens.insert(n);
                     }
                 }
+                // Copper reaching none of its net's pads: KiCad's unconnected
+                // item on that net (#1388).
+                Some("copper_dangling") => {
+                    if let Some(n) = f["details"]["net"].as_str().and_then(|n| kicad_of.get(n)) {
+                        r_opens.insert(n.clone());
+                    }
+                }
                 Some("net_short") => {
                     let set: BTreeSet<String> = f["details"]["nets"]
                         .as_array()
@@ -799,4 +1112,508 @@ fn pinned_projects_against_kicad() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Every `altium-ref` line: its set, path and kind (`gerber-zip`, `pnp`).
+fn altium_ref_lines() -> Vec<(String, String, String)> {
+    std::fs::read_to_string(here().join("tests/import/pinned.txt"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("altium-ref "))
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f[0].to_owned(), f[3].replace("%20", " "), f[6].to_owned())
+        })
+        .collect()
+}
+
+/// A length as Altium writes it (`12.5mm`, `3937.0079mil`) in nanometres.
+fn altium_length(text: &str) -> Option<i64> {
+    let t = text.trim().trim_matches('"');
+    let (v, per) = if let Some(v) = t.strip_suffix("mm") {
+        (v, 1e6)
+    } else {
+        (t.strip_suffix("mil")?, 25_400.0)
+    };
+    let v: f64 = v.trim().parse().ok()?;
+    Some((v * per).round() as i64)
+}
+
+/// A pick-and-place row: designator, reference point (nm, from the
+/// board's origin), bottom, rotation (degrees).
+#[derive(Debug)]
+struct PnpRow {
+    designator: String,
+    at: [i64; 2],
+    bottom: bool,
+    rotation: f64,
+}
+
+/// Altium's pick-and-place, CSV (quoted, comma separated) or text
+/// (columns by spaces): the designator, then six lengths (`Mid X`,
+/// `Mid Y`, `Ref X`, `Ref Y`, `Pad X`, `Pad Y`), the side (`T`, `B`,
+/// `Top`, `Bottom`) and the rotation; headers and blank lines skipped.
+fn altium_pnp(text: &str) -> Vec<PnpRow> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let tokens: Vec<String> = if line.contains('"') {
+            line.split(',')
+                .map(|t| t.trim().trim_matches('"').to_owned())
+                .collect()
+        } else {
+            line.split_whitespace().map(str::to_owned).collect()
+        };
+        let Some(j) = (1..tokens.len().saturating_sub(7))
+            .find(|&j| tokens[j..j + 6].iter().all(|t| altium_length(t).is_some()))
+        else {
+            continue;
+        };
+        let len = |i: usize| altium_length(&tokens[j + i]).unwrap();
+        let side = tokens[j + 6].to_ascii_uppercase();
+        let Ok(rotation) = tokens[j + 7].parse::<f64>() else {
+            continue;
+        };
+        out.push(PnpRow {
+            designator: tokens[0].clone(),
+            at: [len(2), len(3)],
+            bottom: side.starts_with('B'),
+            rotation,
+        });
+    }
+    out
+}
+
+/// Pick-and-place rows of the Altium projects whose difference is
+/// printed rather than asserted: (set, designator, why).
+const KNOWN_ALTIUM_PNP: &[(&str, &str, &str)] = &[];
+
+/// Copper layers of the Altium projects whose Gerber differs from ours
+/// where it may not: (set, our layer, the most pixels of ours that may
+/// lack Altium's copper, why). The ceiling sits a little over what the
+/// difference is (LimeSDR's 42,481 to 47,937), so a regression still
+/// fails.
+const KNOWN_ALTIUM_GERBER: &[(&str, &str, usize, &str)] = &[
+    ("limesdr-usb", "in1", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in2", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in3", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in4", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in5", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in6", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in7", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in8", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in9", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in10", 50_000, UNUSED_INNER_PADS),
+];
+
+/// LimeSDR's Gerbers leave out inner pads that connect to nothing (about
+/// 900 flashes an inner layer against 4,000 on the outer ones, where its
+/// board has 2,041 vias), as Altium's per-layer via and pad sizes say;
+/// ryueda's vias and through pads have one size on every layer they span
+/// (per-layer via diameters wait: #1402).
+const UNUSED_INNER_PADS: &str =
+    "Altium left out unconnected inner pads; ryueda's vias have one size on every layer (#1402)";
+
+/// The pinned Altium projects against the outputs their repositories
+/// publish (ryueda 11.D): each pick-and-place row (gbpp's and LimeSDR's
+/// zips, us-plus-cpm's CSV) where the import placed that designator,
+/// within 1 µm and 0.01° after the board's origin, on its side; and each
+/// copper layer's Gerber (`GTL`, `G1`… inner in order, `GBL`) against
+/// ryueda's own package, both rasterised by gerbv at about 0.05 mm: every
+/// pixel of ryueda's copper, its pours deleted (they are refilled), is
+/// copper in Altium's within one pixel. Without gerbv the Gerbers are
+/// skipped, saying so, unless `RYUEDA_REQUIRE_GERBV=1` (the devcontainer);
+/// without the fetch, the sets, unless `RYUEDA_REQUIRE_ALTIUM=1`.
+///
+/// ```sh
+/// sh scripts/fetch-import-corpus.sh --no-kicad
+/// RYUEDA_REQUIRE_GERBV=1 RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_altium_projects_against --nocapture
+/// ```
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh, and gerbv for the Gerbers: the devcontainer"]
+fn pinned_altium_projects_against_their_outputs() {
+    use gerbv_support::have_gerbv;
+    let require = std::env::var("RYUEDA_REQUIRE_ALTIUM").is_ok_and(|v| v == "1");
+    let dir = corpus().join("altium-projects");
+    let projects = altium_project_lines();
+    let refs = altium_ref_lines();
+    let sets: BTreeSet<&String> = refs.iter().map(|r| &r.0).collect();
+    let gerbv = have_gerbv();
+    let mut failed = Vec::new();
+    for set in sets {
+        let file = |ext: &str| {
+            projects
+                .iter()
+                .filter(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(ext))
+                .map(|l| dir.join(set).join(&l.1))
+                .collect::<Vec<_>>()
+        };
+        let Some(prj) = file(".prjpcb").into_iter().next() else {
+            failed.push(format!("{set}: no project line"));
+            continue;
+        };
+        if !prj.is_file() {
+            assert!(
+                !require,
+                "no {}: run scripts/fetch-import-corpus.sh",
+                prj.display()
+            );
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let stem = prj
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let boards = file(".pcbdoc");
+        let pcbdoc = boards
+            .iter()
+            .find(|b| {
+                b.file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    == stem
+            })
+            .or(boards.first())
+            .expect("a board")
+            .clone();
+        let doc = ryueda::altium::pcb::read(&std::fs::read(&pcbdoc).unwrap()).unwrap();
+        let origin = [
+            doc.board
+                .get("ORIGINX")
+                .and_then(altium_length)
+                .unwrap_or(0),
+            doc.board
+                .get("ORIGINY")
+                .and_then(altium_length)
+                .unwrap_or(0),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let a = ok(&root, &["import", "design", prj.to_str().unwrap()]);
+        let board = a["boards"][0].as_str().expect("a board").to_owned();
+        let show = ok(&root, &["board", "show", &board]);
+        let placed: BTreeMap<String, Value> = show["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["placement"].is_object())
+            .map(|o| {
+                (
+                    o["refdes"].as_str().unwrap_or("").to_owned(),
+                    o["placement"].clone(),
+                )
+            })
+            .collect();
+        for (_, path, kind) in refs.iter().filter(|r| &r.0 == set) {
+            let at = dir.join(set).join(path);
+            // The rows: a CSV, or a zip's `Pick Place` text.
+            let pnp_files: Vec<PathBuf> = match kind.as_str() {
+                "pnp" => vec![at.clone()],
+                "gerber-zip" => files_under(&PathBuf::from(format!("{}.d", at.display())))
+                    .into_iter()
+                    .filter(|p| {
+                        p.to_string_lossy()
+                            .to_ascii_lowercase()
+                            .contains("pick place")
+                            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for f in &pnp_files {
+                let text = String::from_utf8_lossy(&std::fs::read(f).unwrap()).into_owned();
+                let rows = altium_pnp(&text);
+                if rows.is_empty() {
+                    failed.push(format!("{set}: no rows read in {}", f.display()));
+                }
+                let mut bad = 0usize;
+                for r in &rows {
+                    let known = KNOWN_ALTIUM_PNP
+                        .iter()
+                        .find(|k| k.0 == set && k.1 == r.designator);
+                    let why = match placed.get(&r.designator) {
+                        None => Some("not placed".to_owned()),
+                        Some(p) => {
+                            let ours = [p["at"][0].as_i64().unwrap(), p["at"][1].as_i64().unwrap()];
+                            let want = [r.at[0] + origin[0], r.at[1] + origin[1]];
+                            let bottom = p["side"].as_str() == Some("bottom");
+                            // A bottom part turns Altium's angle plus 180°
+                            // in ryueda (`altium::board::placement`).
+                            let rot = p["rotation_mdeg"].as_i64().unwrap_or(0) as f64 / 1000.0
+                                - if bottom { 180.0 } else { 0.0 };
+                            let turn = (rot - r.rotation).rem_euclid(360.0);
+                            if (ours[0] - want[0]).abs() > 1_000
+                                || (ours[1] - want[1]).abs() > 1_000
+                            {
+                                Some(format!("at {ours:?}, the file's {want:?}"))
+                            } else if turn.min(360.0 - turn) > 0.01 {
+                                Some(format!("turned {rot}°, the file's {}°", r.rotation))
+                            } else if bottom != r.bottom {
+                                Some(format!("bottom {bottom}, the file's {}", r.bottom))
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    match (why, known) {
+                        (None, _) => {}
+                        (Some(w), Some(k)) => {
+                            println!("{set}: {}: {w} (known: {})", r.designator, k.2)
+                        }
+                        (Some(w), None) => {
+                            bad += 1;
+                            if bad <= 12 {
+                                failed.push(format!("{set}: {}: {w}", r.designator));
+                            }
+                        }
+                    }
+                }
+                println!(
+                    "{set}: {} pick-and-place rows of {}, {bad} differ",
+                    rows.len(),
+                    f.file_name().unwrap().to_string_lossy()
+                );
+                if bad > 12 {
+                    failed.push(format!("{set}: … {bad} rows differ in all"));
+                }
+            }
+            if kind != "gerber-zip" {
+                continue;
+            }
+            if !gerbv {
+                println!("{set}: gerbv isn't here: the Gerbers skipped (the devcontainer has it)");
+                continue;
+            }
+            altium_gerbers(
+                set,
+                &root,
+                &board,
+                &show,
+                &PathBuf::from(format!("{}.d", at.display())),
+                origin,
+                tmp.path(),
+                &mut failed,
+            );
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Every file under `dir`, sorted.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// One project's copper Gerbers against Altium's (see
+/// `pinned_altium_projects_against_their_outputs`).
+#[allow(clippy::too_many_arguments)]
+fn altium_gerbers(
+    set: &str,
+    root: &Path,
+    board: &str,
+    show: &Value,
+    theirs_dir: &Path,
+    origin: [i64; 2],
+    tmp: &Path,
+    failed: &mut Vec<String>,
+) {
+    use gerbv_support::gerbv_raster;
+    // Our copper without its pours (refilled by design, so compared with
+    // nothing): every pour deleted before the export.
+    let pours = ok(root, &["board", "show", board, "--pours"]);
+    let ids: Vec<String> = pours["pours"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["id"].as_str().map(str::to_owned))
+        .collect();
+    if !ids.is_empty() {
+        let mut args = vec!["board", "pour", "delete", board];
+        args.extend(ids.iter().map(String::as_str));
+        ok(root, &args);
+    }
+    let fab = tmp.join("fab");
+    ok(
+        root,
+        &[
+            "board",
+            "export",
+            board,
+            "--out",
+            fab.to_str().unwrap(),
+            "--allow-errors",
+        ],
+    );
+    // Ours by layer name (`-copper-top.`, `-copper-in1.`…), Altium's by
+    // extension: GTL, G1…Gn in order, GBL.
+    let ours_of = |layer: &str| {
+        files_under(&fab).into_iter().find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains(&format!("-copper-{layer}."))
+        })
+    };
+    let theirs: Vec<PathBuf> = files_under(theirs_dir);
+    let ext = |p: &Path| {
+        p.extension()
+            .map(|e| e.to_string_lossy().to_ascii_uppercase())
+            .unwrap_or_default()
+    };
+    let mut inner: Vec<(u32, PathBuf)> = theirs
+        .iter()
+        .filter_map(|p| Some((ext(p).strip_prefix('G')?.parse::<u32>().ok()?, p.clone())))
+        .collect();
+    inner.sort();
+    let mut pairs: Vec<(String, PathBuf)> = Vec::new();
+    for (layer, want) in [("top", "GTL"), ("bottom", "GBL")] {
+        match theirs.iter().find(|p| ext(p) == want) {
+            Some(p) => pairs.push((layer.to_owned(), p.clone())),
+            None => failed.push(format!("{set}: no {want} Gerber")),
+        }
+    }
+    let ours_inner: Vec<String> = (1..=64)
+        .map(|k| format!("in{k}"))
+        .filter(|l| ours_of(l).is_some())
+        .collect();
+    if ours_inner.len() != inner.len() {
+        failed.push(format!(
+            "{set}: {} inner copper layers, Altium's Gerbers {}",
+            ours_inner.len(),
+            inner.len()
+        ));
+    }
+    for (l, (_, p)) in ours_inner.iter().zip(&inner) {
+        pairs.push((l.clone(), p.clone()));
+    }
+    // The window: the outline's box and a millimetre, about 0.05 mm a
+    // pixel.
+    let pts: Vec<[i64; 2]> =
+        serde_json::from_value::<Vec<Value>>(show["board"]["outline"]["edges"].clone())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| Some([e["to"][0].as_i64()?, e["to"][1].as_i64()?]))
+            .collect();
+    let (minx, maxx) = (
+        pts.iter().map(|p| p[0]).min().unwrap() - 1_000_000,
+        pts.iter().map(|p| p[0]).max().unwrap() + 1_000_000,
+    );
+    let (miny, maxy) = (
+        pts.iter().map(|p| p[1]).min().unwrap() - 1_000_000,
+        pts.iter().map(|p| p[1]).max().unwrap() + 1_000_000,
+    );
+    let dpi = 508u32;
+    let npp = 25_400_000.0 / f64::from(dpi);
+    let (w, h) = (
+        ((maxx - minx) as f64 / npp).ceil() as usize,
+        ((maxy - miny) as f64 / npp).ceil() as usize,
+    );
+    let window = |dx: i64, dy: i64| ryu_board::geom::Rect {
+        min: ryu_board::geom::Point::new(minx - dx, miny - dy),
+        max: ryu_board::geom::Point::new(maxx - dx, maxy - dy),
+    };
+    // Altium's Gerbers from its absolute origin or the board's: the one
+    // the top layer agrees with.
+    let mut offset: Option<[i64; 2]> = None;
+    for (layer, theirs_file) in &pairs {
+        let Some(ours_file) = ours_of(layer) else {
+            failed.push(format!("{set}: no Gerber of ours for {layer}"));
+            continue;
+        };
+        let (ours, _) = gerbv_raster(&ours_file, dpi, Some((window(0, 0), w, h)), tmp);
+        // Ours inked where Altium's has no copper within one pixel.
+        let missing = |theirs: &gerbv_support::Raster| {
+            let mut n = 0usize;
+            let mut bbox = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+            for py in 0..ours.h as i64 {
+                for px in 0..ours.w as i64 {
+                    if ours.at(px, py) != Some(true) || ours.tie(px, py) {
+                        continue;
+                    }
+                    let near = (-1..=1)
+                        .any(|dy| (-1..=1).any(|dx| theirs.at(px + dx, py + dy) == Some(true)));
+                    if !near {
+                        n += 1;
+                        bbox = [
+                            bbox[0].min(px),
+                            bbox[1].min(py),
+                            bbox[2].max(px),
+                            bbox[3].max(py),
+                        ];
+                    }
+                }
+            }
+            (n, bbox)
+        };
+        let ink = ours.ink.iter().filter(|i| **i).count();
+        if ink == 0 {
+            failed.push(format!("{set}: {layer}: no copper of ours to compare"));
+            continue;
+        }
+        let (n, bbox) = match offset {
+            Some(o) => {
+                let (t, _) = gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
+                missing(&t)
+            }
+            None => {
+                let mut best: Option<(usize, [i64; 4], [i64; 2])> = None;
+                for o in [[0, 0], origin] {
+                    let (t, _) =
+                        gerbv_raster(theirs_file, dpi, Some((window(o[0], o[1]), w, h)), tmp);
+                    let (n, b) = missing(&t);
+                    if best.is_none_or(|x| n < x.0) {
+                        best = Some((n, b, o));
+                    }
+                }
+                let (n, b, o) = best.unwrap();
+                offset = Some(o);
+                println!("{set}: Altium's Gerbers from {o:?} nm");
+                (n, b)
+            }
+        };
+        let mm = |px: i64, py: i64| {
+            (
+                (minx as f64 + (px as f64 + 0.5) * npp) / 1e6,
+                (maxy as f64 - (py as f64 + 0.5) * npp) / 1e6,
+            )
+        };
+        let place = if n == 0 {
+            String::new()
+        } else {
+            let (a, b) = (mm(bbox[0], bbox[3]), mm(bbox[2], bbox[1]));
+            format!(" in ({:.2}, {:.2})..({:.2}, {:.2}) mm", a.0, a.1, b.0, b.1)
+        };
+        println!(
+            "{set}: {layer} ({}): {n} of {ink} pixels of ours not copper in Altium's{place}",
+            theirs_file.file_name().unwrap().to_string_lossy()
+        );
+        if n > FEW_PX {
+            match KNOWN_ALTIUM_GERBER
+                .iter()
+                .find(|k| k.0 == set && k.1 == layer && n <= k.2)
+            {
+                Some(k) => println!("{set}: {layer} known, at most {} ({})", k.2, k.3),
+                None => failed.push(format!(
+                    "{set}: {layer}: {n} pixels of ours not copper in Altium's{place}"
+                )),
+            }
+        }
+    }
 }

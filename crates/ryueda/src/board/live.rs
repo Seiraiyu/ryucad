@@ -263,6 +263,12 @@ fn dirty_of(
                             .filter(|x| x.part.as_deref() == Some(r.as_str()))
                             .map(|x| x.reference.clone()),
                     );
+                    d.refs.extend(
+                        s.copper_graphics
+                            .iter()
+                            .filter(|x| &x.occurrence == r)
+                            .map(|x| x.reference.clone()),
+                    );
                     d.refs.extend(s.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
                 }
                 Obj::Track(_) | Obj::Via(_) | Obj::Hole(_) | Obj::Drawing(_) => {}

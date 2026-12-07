@@ -85,6 +85,53 @@ pub trait Resolve: Sync {
     }
 }
 
+/// [`Pins`] for a project read from somewhere else: its files written out
+/// of a commit into a folder of their own (a release package's, #1413).
+/// Every pin, release branch and library file resolves for the project at
+/// `root`, in its repository, whatever folder the project was read from.
+pub struct Rooted {
+    pins: Pins,
+    root: std::path::PathBuf,
+}
+
+impl Rooted {
+    pub fn new(root: &Path) -> Rooted {
+        Rooted {
+            pins: Pins::default(),
+            root: root.to_path_buf(),
+        }
+    }
+}
+
+impl Resolve for Rooted {
+    fn pin(
+        &self,
+        _: &Path,
+        alias: &Id,
+        a: &Alias,
+        component: &Id,
+        label: &str,
+        lock: Option<&Lock>,
+    ) -> Result<Arc<Pinned>> {
+        self.pins.pin(&self.root, alias, a, component, label, lock)
+    }
+
+    fn releases_of(&self, _: &Path, a: &Alias) -> Result<(ryupdm::config::Config, Arc<Releases>)> {
+        self.pins.releases_of(&self.root, a)
+    }
+
+    fn file_at(&self, _: &Path, a: &Alias, commit: &str, rel: &str) -> Result<Option<Vec<u8>>> {
+        self.pins.file_at(&self.root, a, commit, rel)
+    }
+
+    fn with_reader_dyn(
+        &self,
+        f: &mut dyn FnMut(&mut ryupdm::deps::read::Reader) -> Result<()>,
+    ) -> Result<()> {
+        self.pins.with_reader_dyn(f)
+    }
+}
+
 /// Lends `f` the reader of `pins`' dependency cache.
 pub fn with_reader<T>(
     pins: &dyn Resolve,

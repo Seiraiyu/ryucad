@@ -269,7 +269,10 @@ fn plan_boards(
     for (n, (bk, b)) in m.boards.iter().enumerate() {
         let bid = board_id(name, bk, n, opts)?;
         out.objects.insert(bk.clone(), bid.clone());
-        if after.boards.contains_key(&bid) {
+        // Taken when its board file is there: a folder holding only files
+        // an update kept as ours (a track whose source changed key, as
+        // Altium's content-keyed tracks do) is still this import's board.
+        if after.boards.get(&bid).is_some_and(|b| b.board.item.is_ok()) {
             return Err(taken(&bid, bk, &bf::board_path(&bid)));
         }
         let preset_name = if n == 0 {

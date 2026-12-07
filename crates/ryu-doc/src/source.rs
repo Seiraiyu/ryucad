@@ -39,6 +39,13 @@ pub trait Source {
     fn is_dir(&self, dir: &str) -> Result<bool> {
         Ok(!self.list(dir)?.is_empty())
     }
+    /// The project's folder on disk, when the source knows it: what a
+    /// project's relative paths (a library's `../lib`) resolve against,
+    /// never the process's working folder, which a Git hook sets to the
+    /// repository's top (#1410). `None` for files in memory.
+    fn root(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// `dir/name`, or `name` at the root.
@@ -64,6 +71,10 @@ impl Folder<'_> {
 impl Source for Folder<'_> {
     fn is_dir(&self, dir: &str) -> Result<bool> {
         Ok(self.path(dir).is_dir())
+    }
+
+    fn root(&self) -> Option<std::path::PathBuf> {
+        Some(self.0.to_path_buf())
     }
 
     fn list(&self, dir: &str) -> Result<Vec<(String, Kind)>> {
@@ -157,6 +168,10 @@ impl<S: Source + ?Sized> Source for Arc<S> {
 
     fn is_dir(&self, dir: &str) -> Result<bool> {
         (**self).is_dir(dir)
+    }
+
+    fn root(&self) -> Option<std::path::PathBuf> {
+        (**self).root()
     }
 }
 

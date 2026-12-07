@@ -1,0 +1,5 @@
+net +5 C1.2 J1.1 R1.2 R2.2
+net GND C1.1 C2.1 J1.3 R2.1
+net NetC2_2 C2.2 J1.2 R1.1
+layer top pads 16 tracks 17 arcs 0 surfaces 0
+layer bottom pads 11 tracks 10 arcs 0 surfaces 0

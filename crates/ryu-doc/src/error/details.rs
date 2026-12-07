@@ -448,6 +448,16 @@ details! {
         key("point", Str, "The point at fault."),
         key("annotation", Str, "The annotation that would change nothing."),
     ],
+    FeatureNoEffect => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The feature whose tool changed nothing."),
+        key("target", Str, "The solid that tool left unchanged."),
+        key("operation", Str, "The operation (`join`, `cut`, `intersect`)."),
+        key("tool", Str, "The tool that touched nothing."),
+        key("point", Str, "A hole's point or place whose tool it was."),
+        key("seed", Str, "A pattern's seed whose instance it was."),
+        key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
+    ],
     LabelNotFound => [
         key("part", Str, "The part whose label is missing."),
         key("label", Str, "The label asked for."),
@@ -1095,6 +1105,13 @@ details! {
     // ryuplm's change requests (design 1063).
     // `path` (a common key) names the form's file.
     RequestTemplateDiffers => [],
+    // ryueda DRC (#1388): copper reaching none of its net's pads.
+    CopperDangling => [
+        key("net", Str, "The net the copper claims."),
+        key("at", Arr, "Where it lies, [x, y] nm: a via's centre, else a track's first point."),
+        key("layers", Arr, "The copper layers it lies on."),
+        key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
+    ],
     // ryueda's design import (design 1145). Shared with ryueda 12, which
     // raises it for library fields it can't map: whichever lands second
     // reuses it.
@@ -1171,6 +1188,17 @@ details! {
     ],
     ImportCodepageAssumed => [
         key("count", Num, "How many values held bytes outside ASCII."),
+    ],
+    ImportConnectionAmbiguous => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The record or object (`record 412`, `R7`)."),
+        key("reason", Str, "Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`)."),
+    ],
+    ImportShapeAsPour => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The shape (`Fills6 3`, `Regions6 12`)."),
+        key("net", Str, "The net the pour takes."),
+        key("layer", Str, "Its copper layer (`top`, `in2`)."),
     ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),
@@ -1716,6 +1744,7 @@ mod tests {
             Code::ReviewEcoNotAuthor,
             Code::ReviewSelfNotAllowed,
             Code::RequestTemplateDiffers,
+            Code::CopperDangling,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

@@ -10,7 +10,13 @@
 //! checkouts in 1 s. Design 732's bars: a generated board of 1,000 parts
 //! and 2,000 tracks checked from nothing in 1 s, and a track write with
 //! its DRC delta through a warm daemon in 250 ms (50 ms on the breakout).
+//! Design 1145's Altium bars (ryueda 11.D): a generated project of 1,000
+//! placed parts read and mapped in 5 s, the same model on one thread and
+//! eight, and imported through a warm daemon in 10 s and updated after one
+//! value changed in 2 s.
 
+#[path = "support/altium_project.rs"]
+mod altium_project;
 #[path = "support/board_gen.rs"]
 mod board_gen;
 #[path = "support/breakout.rs"]
@@ -1308,7 +1314,9 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
             &format!("x{i}"),
         ]);
         let took = t.elapsed();
-        assert_eq!(v["drc"]["errors"], 0, "{v}");
+        // Each timed track reaches no pad: copper_dangling (#1388), one a
+        // round, and nothing else.
+        assert_eq!(v["drc"]["errors"], i + 1, "{v}");
         worst = worst.max(took);
         each.push(took);
     }
@@ -2873,4 +2881,138 @@ fn the_bucks_envelope_apply() {
         judged(&each, false)
     );
     recorded_over(&each, Duration::from_millis(50), "ryueda 9.C");
+}
+
+/// The Altium bars' project: 100 channels of ten resistors, 1,000 placed
+/// parts with their board.
+fn altium_spec(value: &'static str) -> altium_project::Spec {
+    altium_project::Spec {
+        channels: 100,
+        parts: 10,
+        scope: 2,
+        board: true,
+        value,
+        track_mil: 10,
+    }
+}
+
+/// What this machine is, for the bars' PR: its load and CPU.
+fn machine() -> String {
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("model name")
+                .map(|m| m.trim_start_matches([' ', '\t', ':']).to_owned())
+        })
+        .unwrap_or_else(|| std::env::consts::ARCH.to_owned());
+    format!(
+        "{cpu}, {} threads, load {}",
+        std::thread::available_parallelism().map_or(0, usize::from),
+        load.split_whitespace()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
+}
+
+/// Design 1145's bar (ryueda 11.D): a generated Altium project of 1,000
+/// placed parts (its PcbDoc and sheets) read and mapped to the import
+/// model within 5 s, the worst of three with RYUEDA_BARS=1, else the
+/// median, ten times looser; on one thread and on eight, the same model.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn an_altium_pcbdoc_of_1000_parts_reads_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (prj, _) = altium_project::write(dir.path(), &altium_spec("1k"));
+    let read = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let t = Instant::now();
+            let (m, _) =
+                ryueda::altium::project::read(&prj, &ryu_session::job::Job::default()).unwrap();
+            (t.elapsed(), m)
+        })
+    };
+    let mut rounds = Vec::new();
+    let (_, one) = read(1);
+    for _ in 0..3 {
+        let (t, m) = read(8);
+        assert!(m == one, "eight threads read another model than one");
+        rounds.push(t);
+    }
+    let b = one.boards.values().next().expect("a board");
+    assert_eq!(b.placements.len(), 1_000, "every part placed");
+    println!(
+        "a 1,000-part Altium project read and mapped: {rounds:?} ({})",
+        machine()
+    );
+    assert!(
+        judged(&rounds, strict()) < bar(Duration::from_secs(5)),
+        "{rounds:?}"
+    );
+}
+
+/// Design 1145's bars held for Altium (ryueda 11.D): the same project
+/// imported from nothing through a warm daemon within 10 s, and updated
+/// after one value changed within 2 s: the worst of three with
+/// RYUEDA_BARS=1, else the median, ten times looser.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn an_altium_project_imports_and_updates_within_its_bars() {
+    let mut imports = Vec::new();
+    let mut updates = Vec::new();
+    for _ in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let (prj, _) = altium_project::write(&src, &altium_spec("1k"));
+        let board = dir.path().join("p");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = dir.path().join("run");
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["init"]);
+        ryueda(&["info"]);
+        let t = Instant::now();
+        let a = ryueda(&["import", "design", prj.to_str().unwrap()]);
+        imports.push(t.elapsed());
+        let placed = a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x.as_str().unwrap().contains("/placements/"))
+            .count();
+        assert_eq!(placed, 1_000, "every part placed");
+        let name = a["name"].as_str().unwrap().to_owned();
+        // Every resistor's value changed, the generator's one knob.
+        altium_project::write(&src, &altium_spec("22k"));
+        let t = Instant::now();
+        let u = ryueda(&["import", "update", &name]);
+        updates.push(t.elapsed());
+        assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+        ryueda(&["daemon", "stop"]);
+    }
+    println!(
+        "a 1,000-part Altium project imported through a warm daemon: {imports:?} ({})",
+        machine()
+    );
+    println!("updated after its values changed: {updates:?}");
+    let strict = strict();
+    assert!(
+        judged(&imports, strict) < bar(Duration::from_secs(10)),
+        "{imports:?}"
+    );
+    assert!(
+        judged(&updates, strict) < bar(Duration::from_secs(2)),
+        "{updates:?}"
+    );
 }

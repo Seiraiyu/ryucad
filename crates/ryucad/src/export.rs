@@ -3052,15 +3052,17 @@ pub(crate) mod tests {
         add(
             &mut s,
             "bolt",
+            // A cut that leaves nothing of the shank fails (a cut that
+            // misses no longer does, #816).
             json!({"type": "box", "id": "miss", "operation": "cut", "targets": ["shank"],
-                   "params": {"x": 1, "y": 1, "z": 1}, "placement": {"origin": [100, 100, 100]}}),
+                   "params": {"x": 100, "y": 100, "z": 100}, "placement": {"origin": [-50, -50, -50]}}),
         );
         let e = exported(&mut s, json!({"part": "bolt"})).unwrap_err();
         assert_eq!(e.code, Code::ExportFailed);
         assert_eq!(
             e.details["failing"],
             json!([{"part": "bolt", "rev": "working", "feature": "miss",
-                    "code": "operation_no_effect",
+                    "code": "body_emptied",
                     "message": e.details["failing"][0]["message"]}])
         );
         place_in(dir.path(), "frame", "b", "bolt", json!("working"), [0.0; 3]);
@@ -3073,7 +3075,7 @@ pub(crate) mod tests {
         for part in ["bolt", "frame"] {
             let (v, bytes) = exported(&mut s, json!({"part": part, "skip_failing": true})).unwrap();
             assert_eq!(v["skipped"][0]["feature"], "miss");
-            assert_eq!(v["skipped"][0]["code"], "operation_no_effect");
+            assert_eq!(v["skipped"][0]["code"], "body_emptied");
             assert_eq!(v["warnings"][0]["code"], "export_skipped");
             assert_eq!(v["warnings"][0]["feature"], "miss");
             // The transfer names what was left out (ryucad 37.A, #593),
