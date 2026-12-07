@@ -343,4 +343,27 @@ mod tests {
             other => panic!("the handler outlived its watcher: {other:?}"),
         }
     }
+
+    /// Dropped while events pour in, the watcher stops its loop, joins its
+    /// thread and releases its handler.
+    #[test]
+    fn a_watcher_dropped_while_busy_stops() {
+        let (_d, root, w, rx) = watched();
+        let writer = std::thread::spawn(move || {
+            for k in 0..2000 {
+                std::fs::write(root.join(format!("f{}", k % 50)), k.to_string()).unwrap();
+            }
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("an event within 10 s");
+        drop(w);
+        writer.join().unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(_) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the handler outlived its watcher"),
+            }
+        }
+    }
 }
