@@ -345,11 +345,27 @@ pub struct Watch {
     _watcher: Watcher,
 }
 
-#[derive(Debug)]
+/// Where an event came from, as far as its backend says: FSEvents' event
+/// ID and whether this process caused it (macOS, `MarkSelf`). The other
+/// backends give neither (`id` 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Origin {
+    id: u64,
+    own: bool,
+}
+
+#[derive(Debug, Default)]
 struct Seen {
     paths: BTreeSet<String>,
     all: Option<&'static str>,
     marker: u64,
+    /// The newest marker's event ID (0 where events carry none).
+    marker_id: u64,
+    /// The marker ID of the last barrier [`Watch::changes`] passed: a
+    /// project event at or below it, heard after it, came late (#1389).
+    barrier_id: u64,
+    /// Such events, counted for `daemon status`.
+    late: u64,
 }
 
 impl Watch {
@@ -375,9 +391,8 @@ impl Watch {
         ];
         let seen = Arc::new((
             Mutex::new(Seen {
-                paths: BTreeSet::new(),
                 all: Some("the watch started"),
-                marker: 0,
+                ..Seen::default()
             }),
             Condvar::new(),
         ));
@@ -387,13 +402,13 @@ impl Watch {
         ryu_doc::source::note_writes();
         // One handler for both backends: what an event says, noted under
         // the lock, and anyone waiting on a marker woken.
-        let on = move |raw: Raw| {
+        let on = move |raw: Raw, from: Origin| {
             let (lock, ready) = &*into;
             let mut s = lock.lock().unwrap_or_else(|p| p.into_inner());
             match raw {
                 Raw::Failed => full(&mut s, "file events failed"),
                 Raw::Overflow => full(&mut s, "file events overflowed"),
-                Raw::Path(p) => note(&mut s, p, &roots, &marks, keep),
+                Raw::Path(p) => note(&mut s, p, from, &roots, &marks, keep),
             }
             ready.notify_all();
         };
@@ -432,6 +447,11 @@ impl Watch {
 
     fn take(&mut self, all: Option<&'static str>) -> Changes {
         let mut s = self.seen.0.lock().unwrap_or_else(|p| p.into_inner());
+        // A barrier passed: what comes later at or below its marker's ID
+        // came late.
+        if all.is_none() {
+            s.barrier_id = s.marker_id;
+        }
         let mut paths = std::mem::take(&mut s.paths);
         // This process's own writes, whatever events said of them: FSEvents
         // can hand the marker's event over before a file's (issue #263).
@@ -450,6 +470,12 @@ impl Watch {
             Some(why) => Changes::All(why),
             None => Changes::Paths(paths),
         }
+    }
+
+    /// Project events heard after the barrier they should have come
+    /// before (#1389). Only events with IDs (macOS) can be counted.
+    pub fn late(&self) -> u64 {
+        self.seen.0.lock().unwrap_or_else(|p| p.into_inner()).late
     }
 }
 
@@ -472,14 +498,14 @@ enum Raw<'a> {
 fn watch_folders(
     project: &Path,
     markers: &Path,
-    on: impl FnMut(Raw) + Send + 'static,
+    mut on: impl FnMut(Raw, Origin) + Send + 'static,
 ) -> std::result::Result<Watcher, String> {
     Watcher::start(
         &[
             (project.to_path_buf(), true),
             (markers.to_path_buf(), false),
         ],
-        on,
+        move |raw| on(raw, Origin::default()),
     )
 }
 
@@ -492,20 +518,20 @@ type Watcher = notify::RecommendedWatcher;
 fn watch_folders(
     project: &Path,
     markers: &Path,
-    mut on: impl FnMut(Raw) + Send + 'static,
+    mut on: impl FnMut(Raw, Origin) + Send + 'static,
 ) -> std::result::Result<Watcher, String> {
     use notify::Watcher as _;
     let handler = move |res: notify::Result<notify::Event>| match res {
-        Err(_) => on(Raw::Failed),
+        Err(_) => on(Raw::Failed, Origin::default()),
         Ok(ev) => {
             if ev.need_rescan() {
-                on(Raw::Overflow);
+                on(Raw::Overflow, Origin::default());
             }
             // Opening and reading change nothing, and the session's own
             // reads would come back as events.
             if !matches!(ev.kind, notify::EventKind::Access(_)) {
                 for p in &ev.paths {
-                    on(Raw::Path(p));
+                    on(Raw::Path(p), Origin::default());
                 }
             }
         }
@@ -530,12 +556,23 @@ fn full(s: &mut Seen, why: &'static str) {
     s.all.get_or_insert(why);
 }
 
-/// Notes what an event says of `path`: a marker's number, a path in the
-/// project `keep` accepts, or the project folder itself.
-fn note(s: &mut Seen, path: &Path, roots: &[PathBuf], marks: &[PathBuf], keep: fn(&str) -> bool) {
+/// Notes what an event says of `path`: a marker's number and ID, a path
+/// in the project `keep` accepts (counted late if it comes from before the
+/// last barrier), or the project folder itself.
+fn note(
+    s: &mut Seen,
+    path: &Path,
+    from: Origin,
+    roots: &[PathBuf],
+    marks: &[PathBuf],
+    keep: fn(&str) -> bool,
+) {
     if let Some(name) = marks.iter().find_map(|m| path.strip_prefix(m).ok()) {
-        if let Some(n) = name.to_str().and_then(|n| n.parse::<u64>().ok()) {
-            s.marker = s.marker.max(n);
+        if let Some(n) = name.to_str().and_then(|n| n.parse::<u64>().ok())
+            && n > s.marker
+        {
+            s.marker = n;
+            s.marker_id = from.id;
         }
         return;
     }
@@ -552,6 +589,9 @@ fn note(s: &mut Seen, path: &Path, roots: &[PathBuf], marks: &[PathBuf], keep: f
     }
     let rel = rel.join("/");
     if keep(&rel) {
+        if from.id != 0 && !from.own && from.id <= s.barrier_id {
+            s.late += 1;
+        }
         s.paths.insert(rel);
     }
 }
@@ -936,20 +976,87 @@ mod tests {
         // the project folder, made just before it (issue #198).
         let (root, marks) = (PathBuf::from("p"), PathBuf::from("m"));
         let seen = |all| Seen {
-            paths: BTreeSet::new(),
             all,
-            marker: 0,
+            ..Seen::default()
         };
         let (roots, markers) = (std::slice::from_ref(&root), std::slice::from_ref(&marks));
         let mut s = seen(Some("the watch started"));
-        note(&mut s, &root, roots, markers, keep_all);
+        note(&mut s, &root, Origin::default(), roots, markers, keep_all);
         assert_eq!(s.all, Some("the watch started"));
         // With none pending, the folder's own event asks for one.
         let mut s = seen(None);
-        note(&mut s, &root, roots, markers, keep_all);
+        note(&mut s, &root, Origin::default(), roots, markers, keep_all);
         assert_eq!(s.all, Some("the project folder itself changed"));
         full(&mut s, "file events overflowed");
         assert_eq!(s.all, Some("the project folder itself changed"));
+    }
+
+    /// #1389: a project event at or below the last barrier's marker ID,
+    /// heard after that barrier, came late. This process's own events,
+    /// events without an ID (Linux, Windows) and markers never count.
+    #[test]
+    fn events_older_than_the_last_barrier_are_counted_late() {
+        let (root, marks) = (PathBuf::from("p"), PathBuf::from("m"));
+        let (roots, markers) = (std::slice::from_ref(&root), std::slice::from_ref(&marks));
+        let mut s = Seen {
+            barrier_id: 10,
+            ..Seen::default()
+        };
+        let at = |id, own| Origin { id, own };
+        note(
+            &mut s,
+            &root.join("a"),
+            at(9, false),
+            roots,
+            markers,
+            keep_all,
+        );
+        assert_eq!(s.late, 1);
+        note(
+            &mut s,
+            &root.join("b"),
+            at(11, false),
+            roots,
+            markers,
+            keep_all,
+        );
+        note(
+            &mut s,
+            &root.join("c"),
+            at(5, true),
+            roots,
+            markers,
+            keep_all,
+        );
+        note(
+            &mut s,
+            &root.join("d"),
+            Origin::default(),
+            roots,
+            markers,
+            keep_all,
+        );
+        assert_eq!(s.late, 1);
+        assert_eq!(s.paths.len(), 4);
+        // A marker's event: its number and its ID, the newest only.
+        note(
+            &mut s,
+            &marks.join("3"),
+            at(20, true),
+            roots,
+            markers,
+            keep_all,
+        );
+        note(
+            &mut s,
+            &marks.join("2"),
+            at(21, true),
+            roots,
+            markers,
+            keep_all,
+        );
+        assert_eq!((s.marker, s.marker_id), (3, 20));
+        assert_eq!(s.late, 1);
     }
 
     #[test]
