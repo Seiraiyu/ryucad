@@ -365,6 +365,9 @@ fn two_daemons_share_one_disk_cache() {
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
     plate(&a, &run, &cache);
     plate(&b, &run, &cache);
+    // Adding the cut built the part, to say whether it changed anything
+    // (#816): the second daemon starts again with nothing in memory.
+    cli(&b, &run, &cache, &["daemon", "stop"]);
     // The first daemon builds and meshes the part, filling the cache.
     let built = cli(&a, &run, &cache, &["rebuild", "p"]);
     cli(&a, &run, &cache, &["mesh", "p"]);

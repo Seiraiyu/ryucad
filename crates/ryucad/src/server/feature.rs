@@ -133,11 +133,17 @@ fn check_references(
     Ok(followed)
 }
 
-/// Feature `fid`'s `feature_no_effect` warnings as part `pid` now
-/// rebuilds (#816). None inside a batch, which reports its rebuild at
+/// Feature `fid`'s (`f`'s) `feature_no_effect` warnings as part `pid`
+/// now rebuilds (#816). None for a kind that applies no tool, which
+/// builds nothing here, inside a batch, which reports its rebuild at
 /// its end, or when the part fails to rebuild (its report says why).
-fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id) -> Vec<Value> {
-    if session.defers_solves() {
+fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id, f: &Feature) -> Vec<Value> {
+    let applies_tools = rebuild::applies(f)
+        || matches!(
+            f,
+            Feature::Boolean(_) | Feature::Pattern(_) | Feature::Mirror(_)
+        );
+    if !applies_tools || session.defers_solves() {
         return Vec::new();
     }
     match session.rebuilt(pid) {
@@ -317,7 +323,7 @@ pub(crate) fn feature_add(
     if !assemblies.is_empty() {
         v["assemblies"] = json!(assemblies);
     }
-    followed.extend(no_effect_of(session, &pid, &fid));
+    followed.extend(no_effect_of(session, &pid, &fid, &f));
     if !followed.is_empty() {
         v["warnings"] = json!(followed);
     }
@@ -484,7 +490,7 @@ pub(crate) fn feature_edit(
     let reached = crate::mate::reached(session.project(), &pid);
     let mut warnings = crate::mate::failing_warnings(session, &reached, "");
     warnings.extend(followed);
-    warnings.extend(no_effect_of(session, &pid, &fid));
+    warnings.extend(no_effect_of(session, &pid, &fid, &f));
     let saved = session.project().part(&pid)?;
     let revision = &saved.revision;
     let mut v = json!({"feature": feature_report(saved, session.project().manifest.default_unit, &fid, &f), "revision": revision});
