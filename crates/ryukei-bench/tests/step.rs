@@ -1479,11 +1479,15 @@ fn occt_reads_ryucads_colours() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// OCCT 7.8's XDE reads an occurrence override two usages deep (ryucad
-/// 37.A, design 1229, #591): `top` places `frame` twice, `frame` paints
-/// its `p2` blue (one usage deep), and `top` paints `s2/p2` yellow (two
-/// usages deep, written as CAx-IF's context-dependent over-riding
-/// styled item). The bytes carry it either way (ryustep reads it back).
+/// OCCT 7.8.1's XDE does not read an occurrence override two usages deep
+/// (ryucad 37.A, design 1229, #591; a known limit, Q1713): `top` places
+/// `frame` twice, `frame` paints its `p2` blue and `top` paints `s2/p2`
+/// yellow. In `top`'s file both pins are two usages deep, written as
+/// CAx-IF's context-dependent over-riding styled item over the usages
+/// (outermost first). XDE, SHUO mode on, gives neither pin a colour
+/// (the release.yml dry run 47789445084 first showed it); it does read
+/// one-usage overrides (`occt_reads_ryucads_colours`). The bytes carry
+/// both: ryustep reads the yellow override back.
 #[test]
 fn occt_reads_ryucads_deep_overrides() {
     use serde_json::json;
@@ -1526,14 +1530,23 @@ fn occt_reads_ryucads_deep_overrides() {
         std::fs::write(&path, &bytes).unwrap();
         let got = occt::xde_instance_colours(&path).unwrap();
         let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+        for x in got.iter().filter(|x| !x.face) {
+            println!("{schema} {unit}: XDE solid at {:?}: {:?}", x.centre, x.rgba);
+        }
         let pin = |far: bool| {
             got.iter()
                 .find(|x| !x.face && near(x.centre[0], 45.0) && (x.centre[1] > 100.0) == far)
-                .and_then(|x| x.rgba)
-                .map(|c| c.map(|x| (x * 1000.0).round() / 1000.0))
         };
-        let have = (pin(false), pin(true));
-        let want = (Some([0.0, 0.0, 1.0, 1.0]), Some([1.0, 1.0, 0.0, 1.0]));
+        let (Some(p1), Some(p2)) = (pin(false), pin(true)) else {
+            wrong.push(format!(
+                "{schema} {unit}: the two p2 pins aren't among XDE's solids"
+            ));
+            continue;
+        };
+        let round = |c: Option<[f64; 4]>| c.map(|c| c.map(|x| (x * 1000.0).round() / 1000.0));
+        let have = (round(p1.rgba), round(p2.rgba));
+        // What XDE reads (Q1713): neither override, so neither colour.
+        let want = (None, None);
         println!(
             "{schema} {unit}: XDE reads s1/p2 {:?}, s2/p2 {:?}",
             have.0, have.1
