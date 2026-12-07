@@ -111,7 +111,8 @@ pub struct At {
 }
 
 impl At {
-    /// The files of `commit` in the repository of the project at `root`.
+    /// The files of `commit` in the repository of the project at `root`,
+    /// its pins resolved there.
     pub fn open(root: &Path, commit: &str) -> Result<At> {
         let r = crate::git::revision(root, commit)?;
         let depth = r
@@ -133,7 +134,10 @@ impl At {
             }
             std::fs::write(&at, bytes).map_err(|e| Error::io(&at, &e))?;
         }
-        let session = Session::open(&folder)?;
+        // Its pins resolve in the project's own repository, at `root`: the
+        // folder written here is in none, and a label resolves only in one
+        // (#1413).
+        let session = Session::open_with_pins(&folder, Box::new(crate::pin::Rooted::new(root)))?;
         Ok(At {
             folder,
             session,

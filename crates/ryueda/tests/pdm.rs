@@ -634,6 +634,58 @@ fn a_boards_proposal_commits_through_the_guard_from_the_repositorys_top() {
     let d = tempfile::tempdir().unwrap();
     let (top, run) = (d.path().join("repo"), d.path().join("run"));
     std::fs::create_dir_all(&top).unwrap();
+    pinned_board_released(&top, &run);
+}
+
+/// #1413: the package of a board whose design pins a sibling library's
+/// component by label builds from its official commit, and verifies. Its
+/// official files were opened in a folder outside any repository, where
+/// no label resolves.
+#[test]
+fn a_package_builds_when_its_design_pins_a_sibling_library() {
+    let d = tempfile::tempdir().unwrap();
+    let (top, run) = (d.path().join("repo"), d.path().join("run"));
+    std::fs::create_dir_all(&top).unwrap();
+    let board = pinned_board_released(&top, &run);
+    let zip = d.path().join("board-A.zip");
+    let v = ok(
+        &board,
+        &run,
+        false,
+        &[
+            "release",
+            "package",
+            breakout_board::BOARD,
+            "--out",
+            zip.to_str().unwrap(),
+        ],
+    );
+    assert!(zip.is_file(), "{v}");
+    ok(
+        &board,
+        &run,
+        false,
+        &["release", "package", "verify", zip.to_str().unwrap()],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &[
+            "release",
+            "package",
+            "verify",
+            zip.to_str().unwrap(),
+            "--rebuild",
+        ],
+    );
+}
+
+/// The breakout in `top/board`, placing `top/lib`'s first resistor pinned
+/// at its label, its board laid out, numbered, proposed and committed
+/// through the guard from `top` (official: main is the release branch).
+fn pinned_board_released(top: &Path, run: &Path) -> PathBuf {
+    let (top, run) = (top.to_path_buf(), run.to_path_buf());
     let (lib, parts) = library(&top, &run, false);
     let comp = parts.iter().find(|p| p.starts_with("r_")).unwrap().clone();
     ok(&lib, &run, false, &["release", "propose", "--all"]);
@@ -659,6 +711,7 @@ fn a_boards_proposal_commits_through_the_guard_from_the_repositorys_top() {
     git(&top, &["add", "-A"]);
     let (passed, stderr) = git_try(&top, &[], &["commit", "-q", "-m", "board A"]);
     assert!(passed, "the guard passes a fresh proposal: {stderr}");
+    board
 }
 
 #[test]
