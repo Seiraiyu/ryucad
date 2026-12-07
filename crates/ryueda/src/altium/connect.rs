@@ -322,9 +322,10 @@ pub fn entry_point(
     e: &crate::altium::records::Props,
 ) -> [i64; 2] {
     let at = sch::raw_point(sym, "Location");
-    let w = sym.int("XSize") * 100_000;
-    let h = sym.int("YSize") * 100_000;
-    let d = e.int("DistanceFromTop") * 1_000_000 + e.int("DistanceFromTop_Frac1");
+    let w = sch::count(sym, "XSize") * 100_000;
+    let h = sch::count(sym, "YSize") * 100_000;
+    let d = sch::count(e, "DistanceFromTop") * 1_000_000
+        + e.int("DistanceFromTop_Frac1").clamp(-1_000_000, 1_000_000);
     let mut side = e.int("Side");
     if sym.yes("IsMirrored") {
         side = match side {
@@ -538,7 +539,7 @@ pub fn sheet(
                 }
                 let text = harness.ports.get(&i).cloned().unwrap_or(text);
                 let a = sch::raw_point(p, "Location");
-                let w = p.int("Width").max(0) * 100_000;
+                let w = sch::count(p, "Width").max(0) * 100_000;
                 let b = if p.int("Style") >= 4 {
                     [a[0], a[1] + w]
                 } else {
@@ -593,7 +594,10 @@ pub fn sheet(
                     name,
                     file,
                     at,
-                    size: [p.int("XSize") * 254_000, p.int("YSize") * 254_000],
+                    size: [
+                        sch::count(p, "XSize") * 254_000,
+                        sch::count(p, "YSize") * 254_000,
+                    ],
                     pins,
                 });
             }
@@ -713,7 +717,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
             18 if harness => {
                 let name = p.get("Name").unwrap_or("").trim().to_uppercase();
                 let a0 = sch::raw_point(p, "Location");
-                let w = p.int("Width").max(0) * 100_000;
+                let w = sch::count(p, "Width").max(0) * 100_000;
                 let b = if p.int("Style") >= 4 {
                     [a0[0], a0[1] + w]
                 } else {
@@ -864,7 +868,8 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
                 if m.is_empty() {
                     continue;
                 }
-                let d = ep.int("DistanceFromTop") * 1_000_000 + ep.int("DistanceFromTop_Frac1");
+                let d = sch::count(ep, "DistanceFromTop") * 1_000_000
+                    + ep.int("DistanceFromTop_Frac1").clamp(-1_000_000, 1_000_000);
                 let x = if ep.int("Side") == 1 {
                     at[0] + w
                 } else {
@@ -1069,5 +1074,40 @@ mod tests {
             at(50, -10),
             "mirrored: on the right"
         );
+    }
+}
+
+#[cfg(test)]
+mod hostile {
+    use super::*;
+    use crate::altium::records::Props;
+
+    fn props(pairs: &[(&str, &str)]) -> Props {
+        Props(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_ascii_uppercase(), (*v).to_owned()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_sheet_entry_of_hostile_sizes_neither_overflows_nor_panics() {
+        let max = i64::MAX.to_string();
+        let min = i64::MIN.to_string();
+        let sym = props(&[
+            ("XSize", &max),
+            ("YSize", &min),
+            ("Location.X", &max),
+            ("Location.Y", &min),
+        ]);
+        for side in ["0", "1", "2", "3"] {
+            let e = props(&[
+                ("DistanceFromTop", &max),
+                ("DistanceFromTop_Frac1", &min),
+                ("Side", side),
+            ]);
+            let _ = entry_point(&sym, &e);
+        }
     }
 }

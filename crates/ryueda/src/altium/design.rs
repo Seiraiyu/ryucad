@@ -208,7 +208,8 @@ pub fn join(
             }
             match repeat(&sym.name) {
                 Some((base_name, first, last)) => {
-                    if last - first + 1 > 1_000 {
+                    // `first <= last`; the width saturates at the i64 ends.
+                    if last.saturating_sub(first) >= 1_000 {
                         return Err(Error::new(
                             Code::ImportUnsupported,
                             format!("{key}: {} repeats more than 1,000 channels", sym.name),
@@ -302,7 +303,7 @@ pub fn join(
             root
         }
     };
-    channels(&mut files, project);
+    channels(&mut files, project)?;
     let mut built = hier::build(&files)?;
     // The directive markers are ours, not the source's.
     built.notes.retain(|n| {
@@ -689,8 +690,13 @@ fn reused(sheets: &[SheetFile], notes: &mut Vec<Note>) -> BTreeMap<(String, usiz
         for g in &parts[1..] {
             let (pre, _) = split(des);
             let n = next.entry(pre.clone()).or_insert(0);
-            *n += 1;
-            let to = format!("{pre}{n}");
+            // A designator numbered at u64's end has no next number: the
+            // part keeps its designator (and the join takes it as one).
+            let Some(m) = n.checked_add(1) else {
+                continue;
+            };
+            *n = m;
+            let to = format!("{pre}{m}");
             notes.push(
                 Note::warning(
                     Code::ImportRenamed,
@@ -749,32 +755,56 @@ pub fn channel_designator(format: &str, designator: &str, room: &str, index: usi
 /// Each part's designator at each occurrence of a sheet placed more than
 /// once (a channel): the project's channel format over its designator
 /// and the sheet symbol placing it, as KiCad's instances hold them.
-fn channels(files: &mut Files, project: &Project) {
+/// The most sheet occurrences a project may have (the corpus's most is
+/// LimeSDR's 15).
+const MAX_OCCURRENCES: usize = 100_000;
+
+fn channels(files: &mut Files, project: &Project) -> Result<(), Error> {
     // Every occurrence: its file, its path (`/<root>/<symbol>…`), the
-    // sheet symbol that placed it.
+    // sheet symbol that placed it. A sheet placing itself, at any depth,
+    // is `hier::build`'s `block_cycle`, refused here before its
+    // occurrences multiply (a sheet placing itself twice is 2^n of them).
     let mut occ: Vec<(String, String, String)> = Vec::new();
     let root = files.root.clone();
     let mut stack = vec![(
         root.clone(),
         format!("/{}", files.sheets[&root].uuid),
         String::new(),
-        0usize,
+        vec![root.clone()],
     )];
-    while let Some((file, path, room, depth)) = stack.pop() {
-        if depth > 64 {
-            continue;
-        }
+    while let Some((file, path, room, chain)) = stack.pop() {
         if let Some(s) = files.sheets.get(&file) {
             for sh in &s.sheets {
+                if chain.contains(&sh.file) {
+                    return Err(Error::new(
+                        Code::BlockCycle,
+                        format!("{file} places {}, which places it again", sh.file),
+                    )
+                    .with("path", &file));
+                }
+                let mut c = chain.clone();
+                c.push(sh.file.clone());
                 stack.push((
                     sh.file.clone(),
                     format!("{path}/{}", sh.uuid),
                     sh.name.clone(),
-                    depth + 1,
+                    c,
                 ));
             }
         }
         occ.push((file, path, room));
+        // Placements that multiply without a cycle (a sheet placing one
+        // twice that places another twice…) are bounded too.
+        if occ.len() > MAX_OCCURRENCES {
+            return Err(Error::new(
+                Code::ImportUnsupported,
+                format!(
+                    "the project's sheets occur more than {MAX_OCCURRENCES} times: ryueda imports fewer"
+                ),
+            )
+            .with("reason", "occurrences")
+            .with("count", MAX_OCCURRENCES));
+        }
     }
     occ.sort();
     let mut by_file: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
@@ -806,6 +836,7 @@ fn channels(files: &mut Files, project: &Project) {
                 .collect();
         }
     }
+    Ok(())
 }
 
 /// A part's repeated pins (`<n>\u{1}<k>`, `connect`'s) joined to the
@@ -943,6 +974,88 @@ pub(crate) mod tests {
             sheet_file("sch/b.SchDoc", &r(&b)),
         ];
         join("p", &project(mode), &sheets, &mut Vec::new()).unwrap()
+    }
+
+    #[test]
+    fn hostile_repeats_and_designators_neither_overflow_nor_panic() {
+        // A Repeat over all of i64: refused, as more than 1,000 channels.
+        let top = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=32|OwnerIndex=1|Text=Repeat(C,-9223372036854775808,9223372036854775807)"
+                .into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+        ];
+        let a = vec!["|RECORD=31".to_owned()];
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("a.SchDoc", &r(&a)),
+        ];
+        let e = join("p", &project(2), &sheets, &mut Vec::new())
+            .err()
+            .unwrap();
+        assert_eq!(e.code, Code::ImportUnsupported, "{e:?}");
+        // A designator at u64's end reused across two sheets: no next
+        // number, no panic.
+        let top = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+            "|RECORD=15|Location.X=200|Location.Y=500|XSize=50|YSize=50|UniqueID=S2".into(),
+            "|RECORD=33|OwnerIndex=3|Text=b.SchDoc".into(),
+        ];
+        let big = "R18446744073709551615";
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, big, 0, "A"));
+        let mut b = vec!["|RECORD=31".to_owned()];
+        b.extend(resistor(1, big, 0, "B"));
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("sch/a.SchDoc", &r(&a)),
+            sheet_file("sch/b.SchDoc", &r(&b)),
+        ];
+        let _ = join("p", &project(2), &sheets, &mut Vec::new());
+    }
+
+    #[test]
+    fn a_sheet_placing_itself_is_a_block_cycle() {
+        // Placed twice by itself, it would occur 2^n times before
+        // `hier::build`'s check: refused as that check refuses it.
+        let top = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+        ];
+        let a = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=A1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+            "|RECORD=15|Location.X=200|Location.Y=500|XSize=50|YSize=50|UniqueID=A2".into(),
+            "|RECORD=33|OwnerIndex=3|Text=a.SchDoc".into(),
+        ];
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("a.SchDoc", &r(&a)),
+        ];
+        let e = join("p", &project(2), &sheets, &mut Vec::new())
+            .err()
+            .unwrap();
+        assert_eq!(e.code, Code::BlockCycle, "{e:?}");
+        // A Repeat of itself likewise.
+        let a = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=A1".into(),
+            "|RECORD=32|OwnerIndex=1|Text=Repeat(C,1,4)".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+        ];
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("a.SchDoc", &r(&a)),
+        ];
+        let e = join("p", &project(2), &sheets, &mut Vec::new())
+            .err()
+            .unwrap();
+        assert_eq!(e.code, Code::BlockCycle, "{e:?}");
     }
 
     #[test]

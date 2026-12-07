@@ -11,7 +11,7 @@ use super::records::Props;
 use super::units::{self, Rounding};
 use crate::board::rules::{PairRule, PourRule, RuleSet, ViaRule};
 use crate::error::Code;
-use crate::import::model::{Board, Design, Note};
+use crate::import::model::{Board, Design, NetRef, Note};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An Altium query, as far as ryueda's rules can say it.
@@ -65,6 +65,7 @@ pub fn apply(
     doc: &PcbDoc,
     design: &mut Design,
     b: &mut Board,
+    refs: &BTreeMap<u16, NetRef>,
     source: &str,
     notes: &mut Vec<Note>,
     r: &mut Rounding,
@@ -74,25 +75,7 @@ pub fn apply(
     // Rules by kind and scope, the winner the lowest PRIORITY.
     let mut chosen: BTreeMap<(String, Scope, Option<Scope>), &Props> = BTreeMap::new();
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
-        notes.push(
-            Note::warning(
-                Code::ImportRuleDropped,
-                source,
-                p.get("NAME").unwrap_or(""),
-                &format!(
-                    "a {} rule ryueda's rules can't say ({}{})",
-                    p.get("RULEKIND").unwrap_or(""),
-                    p.get("SCOPE1EXPRESSION").unwrap_or(""),
-                    p.get("SCOPE2EXPRESSION")
-                        .map(|s| format!(", {s}"))
-                        .unwrap_or_default()
-                ),
-            )
-            .with("name", p.get("NAME").unwrap_or(""))
-            .with("kind", p.get("RULEKIND").unwrap_or(""))
-            .with("expression", p.get("SCOPE1EXPRESSION").unwrap_or(""))
-            .with("reason", reason),
-        );
+        notes.push(rule_note(p, source, reason));
     };
     const KINDS: [&str; 13] = [
         "Clearance",
@@ -319,38 +302,75 @@ pub fn apply(
             _ => drop(p, notes, "scope"),
         }
     }
-    pours(doc, &chosen, b, r);
+    pours(doc, &chosen, b, refs, source, notes, r);
     preset(b, r);
+}
+
+/// A note that `p` is a rule ryueda's rules don't hold (`reason`).
+fn rule_note(p: &Props, source: &str, reason: &str) -> Note {
+    Note::warning(
+        Code::ImportRuleDropped,
+        source,
+        p.get("NAME").unwrap_or(""),
+        &format!(
+            "a {} rule ryueda's rules can't say ({}{})",
+            p.get("RULEKIND").unwrap_or(""),
+            p.get("SCOPE1EXPRESSION").unwrap_or(""),
+            p.get("SCOPE2EXPRESSION")
+                .map(|s| format!(", {s}"))
+                .unwrap_or_default()
+        ),
+    )
+    .with("name", p.get("NAME").unwrap_or(""))
+    .with("kind", p.get("RULEKIND").unwrap_or(""))
+    .with("expression", p.get("SCOPE1EXPRESSION").unwrap_or(""))
+    .with("reason", reason)
 }
 
 /// Each pour's connection by the `PolygonConnect` (or, for a plane,
 /// `PlaneConnect` and `PlaneClearance`) rule that applies to its net, a
-/// net's own before `All`.
+/// net's own before `All`. A pour's net is matched by its Altium names
+/// (`refs`: the board's nets, each to the pad or rail ryueda keys it by),
+/// so `InNet('GND')` finds GND's pour whatever keys it. A net's rule that
+/// finds no pour is said (`no_pour`).
 fn pours(
     doc: &PcbDoc,
     chosen: &BTreeMap<(String, Scope, Option<Scope>), &Props>,
     b: &mut Board,
+    refs: &BTreeMap<u16, NetRef>,
+    source: &str,
+    notes: &mut Vec<Note>,
     r: &mut Rounding,
 ) {
     use crate::board::pour::{Connect, ThermalRule};
-    let _ = doc;
-    let names: BTreeMap<String, String> = b
-        .pours
-        .iter()
-        .map(|(k, (nr, _))| (k.key.clone(), net_of(nr)))
-        .collect();
-    for (k, (_, pour)) in b.pours.iter_mut() {
-        let net = names.get(&k.key).cloned().unwrap_or_default();
+    // Each net reference's Altium names (upper-cased).
+    let mut names_of: BTreeMap<&NetRef, BTreeSet<String>> = BTreeMap::new();
+    for (i, nr) in refs {
+        if let Some(n) = doc.nets.get(usize::from(*i)).and_then(|n| n.get("NAME")) {
+            names_of
+                .entry(nr)
+                .or_default()
+                .insert(n.trim().to_uppercase());
+        }
+        if let NetRef::Rail(n) = nr {
+            names_of.entry(nr).or_default().insert(n.to_uppercase());
+        }
+    }
+    let mut used: BTreeSet<(String, Scope)> = BTreeSet::new();
+    for (nr, pour) in b.pours.values_mut() {
+        let names = names_of.get(&*nr).cloned().unwrap_or_default();
         let kind = if pour.whole {
             "PlaneConnect"
         } else {
             "PolygonConnect"
         };
-        let rule = chosen
-            .iter()
-            .find(|((kd, s, _), _)| {
-                kd == kind && matches!(s, Scope::Net(n) if n.eq_ignore_ascii_case(&net))
-            })
+        let own = chosen.iter().find(|((kd, s, _), _)| {
+            kd == kind && matches!(s, Scope::Net(n) if names.contains(&n.trim().to_uppercase()))
+        });
+        if let Some(((kd, s, _), _)) = own {
+            used.insert((kd.clone(), s.clone()));
+        }
+        let rule = own
             .or_else(|| {
                 chosen
                     .iter()
@@ -390,14 +410,13 @@ fn pours(
             pour.clearance_nm = len(p, "CLEARANCE", r);
         }
     }
-}
-
-/// A pour's net name for the rules: its rail's, or none (a pad's net is
-/// matched by name only through its rail).
-fn net_of(nr: &crate::import::model::NetRef) -> String {
-    match nr {
-        crate::import::model::NetRef::Rail(n) => n.clone(),
-        crate::import::model::NetRef::Pad(..) => String::new(),
+    for ((kd, s, _), p) in chosen {
+        if matches!(s, Scope::Net(_))
+            && matches!(kd.as_str(), "PolygonConnect" | "PlaneConnect")
+            && !used.contains(&(kd.clone(), s.clone()))
+        {
+            notes.push(rule_note(p, source, "no_pour"));
+        }
     }
 }
 
@@ -649,6 +668,63 @@ mod tests {
     }
 
     #[test]
+    fn a_nets_connect_rule_finds_its_pour_whatever_keys_the_net() {
+        // GND has placed pads, so the import keys it by a pad, not a
+        // rail: its own Direct rule still applies over All's relief, and
+        // a net's rule that finds no pour is said.
+        use crate::board::file::CopperLayer;
+        use crate::board::pour::{Connect, Pour};
+        use crate::import::model::NetRef;
+        let doc = PcbDoc {
+            nets: vec![props("|NAME=GND"), props("|NAME=VCC")],
+            rules: vec![
+                props(
+                    "|RULEKIND=PolygonConnect|NAME=PCAll|PRIORITY=3|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|AIRGAPWIDTH=10mil|RELIEFCONDUCTORWIDTH=10mil",
+                ),
+                props(
+                    "|RULEKIND=PolygonConnect|NAME=PCGnd|PRIORITY=1|SCOPE1EXPRESSION=InNet('GND')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct",
+                ),
+                props(
+                    "|RULEKIND=PolygonConnect|NAME=PCNope|PRIORITY=2|SCOPE1EXPRESSION=InNet('NOPE')|SCOPE2EXPRESSION=All|CONNECTSTYLE=Direct",
+                ),
+            ],
+            ..PcbDoc::default()
+        };
+        let pad = |c: &str| NetRef::Pad(vec![Key::new("component", c)], "1".into());
+        let refs: BTreeMap<u16, NetRef> = [(0, pad("U1")), (1, pad("U2"))].into();
+        let mut b = board();
+        for (k, nr) in [("g", pad("U1")), ("v", pad("U2"))] {
+            let mut p = Pour::whole("", CopperLayer::Top);
+            p.whole = false;
+            b.pours.insert(Key::new("pour", k), (nr, p));
+        }
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &refs,
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        let g = &b.pours[&Key::new("pour", "g")].1;
+        let v = &b.pours[&Key::new("pour", "v")].1;
+        assert_eq!(
+            (g.connect, g.thermal),
+            (Connect::Solid, None),
+            "GND's own rule"
+        );
+        assert_eq!(v.connect, Connect::Thermal, "All's relief");
+        assert!(v.thermal.is_some());
+        let said: Vec<(&serde_json::Value, &serde_json::Value)> = notes
+            .iter()
+            .map(|n| (&n.0.error.details["name"], &n.0.error.details["reason"]))
+            .collect();
+        assert_eq!(said, [(&"PCNope".into(), &"no_pour".into())]);
+    }
+
+    #[test]
     fn rules_map_by_kind_and_scope_the_lowest_priority_winning() {
         let doc = PcbDoc {
             classes: vec![
@@ -687,6 +763,7 @@ mod tests {
             &doc,
             &mut d,
             &mut b,
+            &BTreeMap::new(),
             "b",
             &mut notes,
             &mut Rounding::default(),

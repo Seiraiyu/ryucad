@@ -186,11 +186,15 @@ fn local_pin(src: &Props, f: &Frame) -> Option<(BinPin, [i32; 3])> {
     ))
 }
 
-/// Every record under `i` (children, theirs, …) in record order.
+/// Every record under `i` (children, theirs, …), each before its own
+/// children, siblings in record order: depth first on a stack of our own,
+/// so a deep chain of owners can't overflow the thread's (the owners are
+/// checked loop-free when read).
 fn descendants(doc: &SchDoc, i: usize, out: &mut Vec<usize>) {
-    for &c in &doc.recs[i].children {
+    let mut stack: Vec<usize> = doc.recs[i].children.iter().rev().copied().collect();
+    while let Some(c) = stack.pop() {
         out.push(c);
-        descendants(doc, c, out);
+        stack.extend(doc.recs[c].children.iter().rev().copied());
     }
 }
 
@@ -577,6 +581,34 @@ mod tests {
         }
         let refs: Vec<&str> = all.iter().map(String::as_str).collect();
         read(&schdoc(&refs, None)).unwrap()
+    }
+
+    #[test]
+    fn a_deep_chain_of_descendants_is_taken_without_the_threads_stack() {
+        // 100,000 records each owned by the one before, under a part:
+        // every one, in order, where recursion would overflow the stack.
+        const N: usize = 100_000;
+        let mut recs: Vec<String> = vec![
+            "|RECORD=31".into(),
+            "|RECORD=1|LibReference=R|UniqueID=U|PartCount=2|CurrentPartId=1".into(),
+        ];
+        for i in 2..N {
+            recs.push(format!("|RECORD=4|OwnerIndex={}|Text=x", i - 1));
+        }
+        let r: Vec<&str> = recs.iter().map(String::as_str).collect();
+        let doc = crate::altium::sch::read(&crate::altium::sch::tests::schdoc(&r, None)).unwrap();
+        let mut out = Vec::new();
+        // On a thread with a small stack, as rayon's workers have.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                descendants(&doc, 1, &mut out);
+                out
+            })
+            .unwrap()
+            .join()
+            .map(|out| assert_eq!(out, (2..N).collect::<Vec<_>>()))
+            .unwrap();
     }
 
     #[test]

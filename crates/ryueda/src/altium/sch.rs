@@ -128,20 +128,35 @@ fn stream_recs(
         }
         r.owner = Some(o);
     }
+    // Each chain walked once (three states: unknown, on the walk being
+    // made, known to reach the sheet), so a long chain costs its length,
+    // not its length squared.
+    const UNKNOWN: u8 = 0;
+    const WALKING: u8 = 1;
+    const ROOTED: u8 = 2;
+    let mut state = vec![UNKNOWN; n];
+    if n > 0 {
+        state[0] = ROOTED;
+    }
+    let mut walk: Vec<usize> = Vec::new();
     for i in 1..n {
+        walk.clear();
         let mut at = i;
-        let mut steps = 0;
-        while let Some(o) = recs[at].owner.filter(|_| at != 0) {
-            at = o;
-            steps += 1;
-            if steps > n {
-                return Err(Bad::new(
-                    name,
-                    i,
-                    "owner",
-                    format!("record {i}'s owners go round in a loop"),
-                ));
-            }
+        while state[at] == UNKNOWN {
+            state[at] = WALKING;
+            walk.push(at);
+            at = recs[at].owner.unwrap_or(0);
+        }
+        if state[at] == WALKING {
+            return Err(Bad::new(
+                name,
+                i,
+                "owner",
+                format!("record {i}'s owners go round in a loop"),
+            ));
+        }
+        for &w in &walk {
+            state[w] = ROOTED;
         }
     }
     let owners: Vec<usize> = recs.iter().skip(1).map(|r| r.owner.unwrap_or(0)).collect();
@@ -201,6 +216,12 @@ pub fn read(bytes: &[u8]) -> Result<SchDoc, Bad> {
 
 /// A raw schematic coordinate: `<key>` in DXP (10 mil) and `<key>_Frac`
 /// in 1/100,000 of one, as internal units (1/10,000 mil).
+/// A whole number from the file as `raw` bounds it (±10⁹), so a size or
+/// distance scaled to raw units (×100,000, or ×1,000,000) never overflows.
+pub fn count(p: &Props, key: &str) -> i64 {
+    p.int(key).clamp(-1_000_000_000, 1_000_000_000)
+}
+
 pub fn raw(p: &Props, key: &str) -> i64 {
     p.int(key)
         .clamp(-1_000_000_000, 1_000_000_000)
@@ -458,6 +479,33 @@ pub(crate) mod tests {
         assert_eq!(p.pins[2].hidden_net.as_deref(), Some("VCC"));
         assert!(p.children.contains(&6), "the graphic of every part");
         assert!(!p.children.contains(&7), "another display mode");
+    }
+
+    #[test]
+    fn a_long_chain_of_owners_reads_in_its_length() {
+        // 100,000 records, each owned by the one before: the loop check
+        // walks each chain once (it walked every chain to the sheet,
+        // 10^10 steps). `parts::descendants` takes the chain on a stack
+        // of its own (its test).
+        const N: usize = 100_000;
+        let mut recs: Vec<String> = vec![
+            "|RECORD=31".into(),
+            "|RECORD=1|LibReference=R|UniqueID=U|PartCount=2|CurrentPartId=1".into(),
+        ];
+        for i in 2..N {
+            recs.push(format!("|RECORD=4|OwnerIndex={}|Text=x", i - 1));
+        }
+        let r: Vec<&str> = recs.iter().map(String::as_str).collect();
+        let t = std::time::Instant::now();
+        let doc = read(&schdoc(&r, None)).unwrap();
+        let p = parts(&doc);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].children, [2], "its own child");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(60),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[test]

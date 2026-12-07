@@ -806,7 +806,14 @@ impl Frame {
     pub fn of(c: &Props) -> Frame {
         Frame {
             at: [raw(c, "X").unwrap_or(0), raw(c, "Y").unwrap_or(0)],
-            rot: c.get("ROTATION").and_then(pcb::real).unwrap_or(0.0),
+            // Reduced to [0, 360): any finite turn the file holds, and
+            // none for one that isn't (counting quarter turns never
+            // overflows).
+            rot: c
+                .get("ROTATION")
+                .and_then(pcb::real)
+                .filter(|r| r.is_finite())
+                .map_or(0.0, |r| r.rem_euclid(360.0)),
             bottom: c
                 .get("LAYER")
                 .is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM")),
@@ -909,7 +916,7 @@ pub fn mech_pairs(board: &Props) -> BTreeMap<u8, u8> {
 /// few raw units of noise don't reorder a footprint.
 fn order_key(p: &super::pcblib::Prim) -> String {
     use super::pcblib::Prim;
-    let q = |v: i32| (v + 500).div_euclid(1000);
+    let q = |v: i32| (i64::from(v) + 500).div_euclid(1000);
     let pt = |p: [i32; 2]| format!("{},{}", q(p[0]), q(p[1]));
     match p {
         Prim::Arc {
@@ -1245,7 +1252,12 @@ pub fn footprints(
         // footprint is one.
         let mut prims = by_comp.remove(&ci).unwrap_or_default();
         for p in &mut prims {
-            let q = |v: [i32; 2]| [(v[0] + 500).div_euclid(1000), (v[1] + 500).div_euclid(1000)];
+            let q = |v: [i32; 2]| {
+                [
+                    (i64::from(v[0]) + 500).div_euclid(1000),
+                    (i64::from(v[1]) + 500).div_euclid(1000),
+                ]
+            };
             if let super::pcblib::Prim::Track { a, b, .. } = p
                 && q(*b) < q(*a)
             {
@@ -2517,7 +2529,7 @@ pub fn map(
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
-    super::rules::apply(doc, design, &mut b, source, notes, r);
+    super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
     // Shapes ryueda's boards refuse (Altium draws pours that touch
     // themselves, cutouts past the outline): left out, counted.
     let mut left = Left::default();
@@ -2574,6 +2586,30 @@ mod tests {
                 .map(|(k, v)| (k.to_ascii_uppercase(), (*v).to_owned()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_turn_of_any_size_neither_overflows_nor_panics() {
+        for (turn, want) in [
+            ("-1E300", None),
+            ("1E300", None),
+            ("NaN", Some(0.0)),
+            ("-90", Some(270.0)),
+            ("450", Some(90.0)),
+        ] {
+            let f = Frame::of(&props(&[
+                ("X", "1mil"),
+                ("Y", "1mil"),
+                ("ROTATION", turn),
+                ("LAYER", "BOTTOM"),
+            ]));
+            assert!((0.0..360.0).contains(&f.rot), "{turn}: {}", f.rot);
+            if let Some(w) = want {
+                assert_eq!(f.rot, w, "{turn}");
+            }
+            let _ = f.local([2e9, -2e9]);
+            let _ = f.local_i([i32::MAX, i32::MIN]);
+        }
     }
 
     #[test]
