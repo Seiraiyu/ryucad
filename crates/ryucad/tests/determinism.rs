@@ -7301,8 +7301,10 @@ fn transfer_section(golden: &mut Golden) {
 }
 
 /// A skipped export's transfer (ryucad 37.A, #593): a box with a cut
-/// that changes nothing, exported as STEP with `skip_failing`; the
-/// answer's `skipped` and `transfer`, canonical, on one thread and four.
+/// that empties it (`body_emptied`; a cut that misses no longer fails,
+/// #816), exported as STEP with `skip_failing`; the answer's `skipped`
+/// and `transfer`, which holds the `features` entry, canonical, on one
+/// thread and four.
 fn transfer_skipped_section(golden: &mut Golden) {
     let mut s = golden.section("transfer_skipped");
     let mut runs = Vec::new();
@@ -7328,8 +7330,8 @@ fn transfer_skipped_section(golden: &mut Golden) {
             call(
                 "feature.add",
                 serde_json::json!({"part": "p", "type": "box", "id": "miss", "operation": "cut",
-                                   "targets": ["b"], "params": {"x": 1, "y": 1, "z": 1},
-                                   "placement": {"origin": [100, 100, 100]}}),
+                                   "targets": ["b"], "params": {"x": 100, "y": 100, "z": 100},
+                                   "placement": {"origin": [-50, -50, -50]}}),
             );
         }
         let params = serde_json::json!({"part": "p", "skip_failing": true,
@@ -7338,6 +7340,16 @@ fn transfer_skipped_section(golden: &mut Golden) {
         let a = pool
             .install(|| ryucad::server::answer_live(&mut session, None, None, req))
             .unwrap();
+        assert_eq!(a.result["skipped"][0]["code"], "body_emptied");
+        assert!(
+            a.result["transfer"]["omitted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["what"] == "features"),
+            "{}",
+            a.result
+        );
         let mut skipped = a.result["skipped"].clone();
         // The message's wording isn't the golden's subject.
         for x in skipped.as_array_mut().into_iter().flatten() {
