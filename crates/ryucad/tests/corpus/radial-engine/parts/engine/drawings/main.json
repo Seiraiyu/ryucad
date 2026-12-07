@@ -1,5 +1,122 @@
 {
   "annotations": {
+    "b1": {
+      "at": [
+        "-52.635 mm",
+        "26.169 mm"
+      ],
+      "of": "crankcase",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b10": {
+      "at": [
+        "-2.192 mm",
+        "-80.444 mm"
+      ],
+      "of": "cyl-9",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b11": {
+      "at": [
+        "6.892 mm",
+        "-91.672 mm"
+      ],
+      "of": "exhaust",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b12": {
+      "at": [
+        "-30.288 mm",
+        "-78.645 mm"
+      ],
+      "of": "mount",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b13": {
+      "at": [
+        "6.434 mm",
+        "63.905 mm"
+      ],
+      "of": "propeller",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b2": {
+      "at": [
+        "87.863 mm",
+        "-48.469 mm"
+      ],
+      "of": "cyl-1",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b3": {
+      "at": [
+        "83.865 mm",
+        "5.246 mm"
+      ],
+      "of": "cyl-2",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b4": {
+      "at": [
+        "86.175 mm",
+        "19.646 mm"
+      ],
+      "of": "cyl-3",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b5": {
+      "at": [
+        "44.854 mm",
+        "58.537 mm"
+      ],
+      "of": "cyl-4",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b6": {
+      "at": [
+        "-62.574 mm",
+        "49.868 mm"
+      ],
+      "of": "cyl-5",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b7": {
+      "at": [
+        "-94.831 mm",
+        "14.822 mm"
+      ],
+      "of": "cyl-6",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b8": {
+      "at": [
+        "-101.836 mm",
+        "-10.928 mm"
+      ],
+      "of": "cyl-7",
+      "type": "balloon",
+      "view": "v1"
+    },
+    "b9": {
+      "at": [
+        "-40.295 mm",
+        "-73.64 mm"
+      ],
+      "of": "cyl-8",
+      "type": "balloon",
+      "view": "v1"
+    },
     "t1": {
       "at": [
         "546.1 mm",
