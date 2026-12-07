@@ -2595,6 +2595,83 @@ fn b_swaps_a_compare_and_writes_wait_for_the_working_files() {
     });
 }
 
+/// #670 (ryucad 38): the blink is in the View menu beside the compares,
+/// greyed outside a compare, and runs as `B` and the compare bar do.
+#[test]
+fn the_view_menu_swaps_and_blinks_a_compare() {
+    use egui_kittest::kittest::NodeT;
+    use ryucad_app::core::compare::{Blink, Front};
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    const BLINK: [&str; 3] = [
+        "Swap compared sides",
+        "Show only the compared revision",
+        "Show only the working files",
+    ];
+    let p = Project::new().with_part().committed();
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=30"]);
+    p.ok(&["feature", "delete", "p", "boss"]);
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && a.opened().ws.model.meshes.len() == 1
+    });
+    // Outside a compare the three are listed, greyed. A toggle with keys
+    // is labelled with them after its title ("Swap compared sides B").
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    for title in BLINK {
+        let greyed = h
+            .get_all_by_role(egui::accesskit::Role::Menu)
+            .last()
+            .unwrap()
+            .get_by(|n| n.label().is_some_and(|l| l.starts_with(title)))
+            .accesskit_node()
+            .is_disabled();
+        assert!(greyed, "{title} is enabled outside a compare");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    menu(&mut h, "View", "Compare with HEAD");
+    frames(&mut h, compared);
+    // Swapped: HEAD drawn, the working files ghosted.
+    menu(&mut h, "View", "Swap compared sides");
+    frames(&mut h, |a| {
+        compared(a)
+            && a.opened().ws.comparing.blink.front == Front::Rev
+            && a.opened()
+                .ws
+                .comparing
+                .compare
+                .as_ref()
+                .is_some_and(|c| c.swapped.as_deref() == Some("HEAD"))
+    });
+    h.step();
+    h.get_by_label("Showing HEAD · working ghosted");
+    // The working files alone: no ghost and no paint.
+    menu(&mut h, "View", "Show only the working files");
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.ws.idle()
+            && o.ws.comparing.blink.alone
+            && o.ws.comparing.blink.front == Front::Working
+            && o.ws.painted().is_none()
+    });
+    // The compared revision alone.
+    menu(&mut h, "View", "Show only the compared revision");
+    frames(&mut h, |a| {
+        let b = &a.opened().ws.comparing.blink;
+        a.opened().ws.idle() && b.alone && b.front == Front::Rev
+    });
+    // Stop comparing ends the blink.
+    menu(&mut h, "View", "Stop comparing");
+    frames(&mut h, |a| {
+        a.opened().ws.comparing.compare.is_none()
+            && a.opened().ws.comparing.blink == Blink::default()
+    });
+}
+
 #[test]
 fn a_merge_conflict_is_settled_from_its_panel() {
     let _one = one_at_a_time();

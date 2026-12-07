@@ -394,16 +394,15 @@ pub const COMMANDS: &[Command] = &[
         .toolbar(),
     cmd("view.compare_with", "Compare with…", View),
     cmd("view.compare_stop", "Stop comparing", View),
-    // A compare's blink (design 447): the window's own view. Not in the
-    // View menu, which has no room left (its last items would fall off a
-    // 1000-point window): `B` over the viewport, the compare bar, a
+    // A compare's blink (design 447): the window's own view. In the View
+    // menu after the compares (ryucad 38, #670: the menu's columns give
+    // it room, #728), on `B` over the viewport, the compare bar, a
     // ghost's context menu and the palette.
     cmd("view.compare_swap", "Swap compared sides", View)
         .icon("arrows-left-right")
         .keys(&["B"])
         .viewport()
         .toggle()
-        .hidden()
         .context(&[Context::Ghost]),
     cmd(
         "view.compare_only_rev",
@@ -411,7 +410,6 @@ pub const COMMANDS: &[Command] = &[
         View,
     )
     .toggle()
-    .hidden()
     .context(&[Context::Ghost]),
     cmd(
         "view.compare_only_working",
@@ -419,7 +417,6 @@ pub const COMMANDS: &[Command] = &[
         View,
     )
     .toggle()
-    .hidden()
     .context(&[Context::Ghost]),
     cmd("section.edit", "Section view", View).icon("knife"),
     cmd("section.clear", "Remove section planes", View),
@@ -1062,6 +1059,28 @@ mod tests {
         s.blink.alone = true;
         assert_eq!(checked("view.compare_only_rev", &s), Some(true));
         assert_eq!(checked("view.compare_only_working", &s), Some(false));
+    }
+
+    #[test]
+    fn the_blink_is_in_the_view_menu_after_the_compares() {
+        // #670, ryucad 38: design 447's View > Swap compared sides, with
+        // the one-side toggles, right after Stop comparing.
+        let ids: Vec<&str> = menu(Category::View).map(|c| c.id).collect();
+        let at = ids
+            .iter()
+            .position(|&i| i == "view.compare_stop")
+            .expect("Stop comparing is in the View menu");
+        assert_eq!(
+            ids[at + 1..at + 4],
+            [
+                "view.compare_swap",
+                "view.compare_only_rev",
+                "view.compare_only_working"
+            ]
+        );
+        for id in &ids[at + 1..at + 4] {
+            assert_eq!(get(id).unwrap().kind, Kind::Toggle, "{id}");
+        }
     }
 
     #[test]

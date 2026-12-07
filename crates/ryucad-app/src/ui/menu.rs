@@ -208,10 +208,32 @@ fn group_of(id: &str) -> u8 {
         "view.fit" | "view.fit_selection" | "view.quality" | "view.edges" | "view.sketches"
         | "view.datums" | "view.threads" | "view.nav_cube" | "view.triad" | "view.origin"
         | "view.show" | "view.orbit_axis" | "view.show_all" => 1,
-        "view.compare_head" | "view.compare_with" | "view.compare_stop" => 2,
+        "view.compare_head"
+        | "view.compare_with"
+        | "view.compare_stop"
+        | "view.compare_swap"
+        | "view.compare_only_rev"
+        | "view.compare_only_working" => 2,
         "view.panels" | "view.reset_layout" => 3,
         "measure.clearance" | "tools.interference" => 1,
         "palette.open" => 2,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_of;
+
+    /// The blink sits with the compares, no separator between them (#670).
+    #[test]
+    fn the_blink_groups_with_the_compares() {
+        for id in [
+            "view.compare_swap",
+            "view.compare_only_rev",
+            "view.compare_only_working",
+        ] {
+            assert_eq!(group_of(id), group_of("view.compare_stop"), "{id}");
+        }
     }
 }
