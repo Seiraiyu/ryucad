@@ -998,3 +998,26 @@ Design 1213, plan 26.A (#1261). The caps are in `kernel-work.md` under the same 
 - **Testing.** `held`'s `a_held_edges_class_says_whether_it_is_smooth` (the bent rod's edges against `classify::tangent`), `an_uncertain_bend_is_held_and_a_transversal_edge_is_not` (FTC 07's partly smooth ellipse: held, not smooth) and `stc_07s_uncertain_bend_is_held` (an unsettled bend: held, not smooth); `body`'s `kept_faces_tangent_along_a_round_record_their_seams` (a seam carries its edge's class); `retrim::tests`' `ftc_07s_smooth_seam_withheld_is_not_traced_whole` (FTC 07's committed torus/cylinder cut: under `1 << 18` units smooth, past `1 << 20` marked not smooth or with a second seam that isn't; release only); `BENT_ROD_DELETED_HASH` unmoved.
 - **Mutations**, eight, all caught: `held_class` calling a partly smooth edge smooth (`an_uncertain_bend_is_held_and_a_transversal_edge_is_not`, on FTC 07's partly smooth cut; the review of 26.A found that with only that arm changed nothing caught it, since `stc_07s_uncertain_bend_is_held`'s edge is an unsettled bend), or an unsettled bend smooth (`stc_07s_uncertain_bend_is_held`); `held` never smooth, or `WorkBody::seams` not carrying it (`kept_faces_tangent_along_a_round_record_their_seams`, `a_stopped_delete_is_bounded`); no held pair traced whole, and `any` seam smooth for `all` (`ftc_07s_smooth_seam_withheld_is_not_traced_whole`, whose pair of one smooth and one not-smooth seam was added when the first run found nothing catching the second); `GAP` at `1 << 25` or `1 << 20` (`a_gap_is_a_scope_its_rungs_share`).
 - **Limits.** Unheld pairs that never certify (FTC 10's cylinder/torus pairs, FTC 07 AP242's cylinder/NURBS pairs) and a refused set's second ladder (plan 25.C) are bounded by the gap, not removed. A build's working faces still cost 8 to 20 µs a unit (census XV).
+
+## Honest rails searches (decided in ryukei phase 26.B)
+
+Design 1213, plan 26.B (#1261). The charge is in `kernel-work.md` under the same heading.
+
+- **What bounded FTC 07 rd after 26.A** (census XVII). Its refusal is one build: rung 0's first build spends the whole gap, 4,194,656 units, in 10.27 s, all on its table's pairs. Its 34 held pairs past the first trace spend 3.51 s in that trace and 5.23 s meeting along their seams, in the keep-off search over each face (`face_beside_rails`). Each of its eight doomed torus/cylinder pairs runs that search to the end of its ladder, about 75,000 parts, in 0.63 s.
+- **The rule.** Each part of that search is charged five units (`RAIL_COST`), so a refusing ladder reaches its gap in fewer seconds. No pair's answer changes: charges alter a result only at a cap, and every build that builds is far under its caps.
+- **The refusals before and after** (cox-worker-2, AMD Ryzen 7 9700X, 2026-12-06, release, `RYUKEI_BARS=1`, one thread a delete, main `f1dc19dfe` and the branch alternated, one-minute load 0.92 to 1.36):
+
+| Body | Main (26.A) | Branch |
+|---|---|---|
+| FTC 07 rd #7830 | 10.32 s | 8.12 s |
+| FTC 10 rb #6468 | 7.41 s | 7.41 to 7.51 s |
+| STC 10 AP242 #3044 | 8.61 s | 8.71 s |
+| FTC 07 AP242 #13541 | 4.53 s | 2.73 s |
+| FTC 10 AP242 #17967 | 14.62 s | 14.62 s |
+| STC 07 AP242 e3 #11020 | 4.83 s | 4.83 s |
+| FTC 09 AP242 #6016 | 13.51 s | 13.51 s |
+| linkrods #11 | 24.38 s | 24.45 s |
+| FTC 11 AP242 #466 | 2.01 s | 2.01 s |
+
+- **The bars: all met.** The four one-operation refusals are inside design 919's 10 s (FTC 07 rd 8.12 s on three runs, where 26.A left it at 10.32), and every corpus refusal is inside 60 s (linkrods, the slowest, 24.5 s). The 7 committed and 19 pinned bodies defeature with every line as main's, in 0.99 to 1.04 times main's seconds; `edit_props` and its partial seeds are main's line for line; no golden moved. From ryucad's `nist_blend_deletes_under_a_budget` every refusal answers in 1.9 to 14.8 s (STC 07 AP242 e3's bodies 8.1 s each).
+- **Limits.** A refusal still costs its gap's units at what each pair costs: FTC 10 AP242 and FTC 09 AP242 take 14 s, linkrods 24 s (two ladders, and NURBS pairs at 3 to 5 µs a unit). `GAP`'s margin over the bent rod's ladder is 1.2% (`kernel-work.md`).

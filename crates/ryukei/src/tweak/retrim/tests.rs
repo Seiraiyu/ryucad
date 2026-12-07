@@ -2898,7 +2898,11 @@ fn ftc_07s_smooth_seam_withheld_is_not_traced_whole() {
         m.spent()
     };
     let (smooth, traced) = (spent(&[true]), spent(&[false]));
-    assert!(smooth < 1 << 18, "{smooth}");
+    eprintln!("ftc 07's smooth pair: {smooth} units");
+    // The first trace's cap and both faces' rails searches, at five units
+    // a part since plan 26.B: 441,693 units (about 141,000, under
+    // `1 << 18`, at one).
+    assert!(smooth < 1 << 19, "{smooth}");
     assert!(traced > 1 << 20, "{traced}");
     // One seam of two not smooth: every seam must be, so it is traced.
     let mixed = spent(&[true, false]);
