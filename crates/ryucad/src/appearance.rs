@@ -1710,6 +1710,36 @@ pub(crate) mod tests {
         assert!(green > 0);
     }
 
+    /// #591's shared geometry: the block placed twice draws red in one
+    /// occurrence and green in the other (the file's occurrence style),
+    /// and the half-transparent pin lets the light background through
+    /// where the opaque blue face of `painted.stp` doesn't (ryucad 37.A).
+    #[test]
+    fn an_imported_assemblys_occurrences_render_apart() {
+        use crate::file_styles::tests::{imported, part_of};
+        let (dir, _s, v) = imported("painted_assembly.stp", json!({}));
+        let rack = part_of(&v, "assembly", 0);
+        let px = six_views(dir.path(), rack.as_str());
+        let [red, green, blue] = dominant(&px);
+        assert!(red > 0 && green > 0 && blue > 0, "{red} {green} {blue}");
+        // The red channel of blue pixels, middle value: high where the
+        // background shows through.
+        let reds_under_blue = |px: &[[u8; 3]]| {
+            let mut r: Vec<u8> = px
+                .iter()
+                .filter(|p| i32::from(p[2]) > i32::from(p[0]).max(i32::from(p[1])) + 40)
+                .map(|p| p[0])
+                .collect();
+            r.sort_unstable();
+            r[r.len() / 2]
+        };
+        let (d2, _s2, v2) = imported("painted.stp", json!({}));
+        let block = part_of(&v2, "part", 0);
+        let opaque = reds_under_blue(&six_views(d2.path(), block.as_str()));
+        let glass = reds_under_blue(&px);
+        assert!(glass > opaque + 40, "glass {glass}, opaque {opaque}");
+    }
+
     /// The order of design 448: occurrence entries, the file's
     /// occurrence styles, the face entry, the file's face style, the
     /// solid entry, the file's body style, the part entry, the material.
