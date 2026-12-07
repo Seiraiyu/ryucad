@@ -71,7 +71,7 @@ fn pts_contour(points: &[(Point, Option<Point>)]) -> Option<Contour> {
 }
 
 /// A box symbol with a pin per pad number, on its left a grid step apart.
-fn generated_symbol(name: &str, numbers: &[String]) -> Symbol {
+pub(crate) fn generated_symbol(name: &str, numbers: &[String]) -> Symbol {
     let step = 2_540_000;
     let h = step * (numbers.len() as i64 + 1);
     let pins = numbers

@@ -2973,6 +2973,12 @@ fn altium_libraries_are_bit_exact() {
     assert_eq!(one.0["refused"], serde_json::json!([]), "{}", one.0);
     golden.json("altium.answer", &one.0);
     golden.json("altium.library", &one.1);
+    // The fixture project (ryueda 11.D), one thread and eight alike.
+    let one = altium_project(1);
+    assert_eq!(altium_project(8), one, "8 threads as one");
+    for (k, v) in one.as_object().unwrap() {
+        golden.json(&format!("altium.project.{k}"), v);
+    }
     golden.finish();
 }
 
@@ -3307,6 +3313,89 @@ fn kicad_project(threads: usize) -> Value {
                 // An import's record names the ryueda that wrote it, which a
                 // release stamps (dry run 47574087842): hashed as this
                 // workspace's unstamped 0.0.0 wrote it.
+                let mut bytes = std::fs::read(&path).unwrap();
+                if rel.starts_with("imports/") {
+                    let v = env!("CARGO_PKG_VERSION");
+                    bytes = String::from_utf8(bytes)
+                        .unwrap()
+                        .replace(&format!("\"ryueda\": \"{v}\""), "\"ryueda\": \"0.0.0\"")
+                        .into_bytes();
+                }
+                let hash = blake3::hash(&bytes).to_hex().to_string();
+                files.insert(rel, Value::from(hash));
+            }
+        }
+    }
+    serde_json::json!({
+        "answer": answer,
+        "files": files,
+        "netlist": netlist,
+        "board.drc": drc,
+        "root.png": png("root.png"),
+        "board.top.png": png("top.png"),
+    })
+}
+
+/// The Altium fixture project (ryueda 11.D, written by our own writer)
+/// imported on `threads` threads: the answer, every file written, the
+/// netlist, the board's DRC, and the root sheet's and board's renders.
+fn altium_project(threads: usize) -> Value {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for e in std::fs::read_dir(&data).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), src.join(e.file_name())).unwrap();
+    }
+    let root = dir.path().join("a");
+    std::fs::create_dir_all(&root).unwrap();
+    assert!(
+        ryu_git::git_env::isolated()
+            .args(["init", "-q"])
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    ryueda(&root, threads, &["init"]);
+    let mut answer = ryueda(&root, threads, &["import", "design", "../src/gen.PrjPcb"]);
+    answer.as_object_mut().unwrap().remove("revision");
+    let design = answer["design"].as_str().unwrap().to_owned();
+    let netlist = ryueda(&root, threads, &["netlist", &design]);
+    let board = answer["boards"][0].as_str().unwrap().to_owned();
+    let drc = ryueda_out(&root, threads, &["board", "drc", &board], &[]);
+    let rb = ryueda::import::ident::derived("gen", "block", "/").to_string();
+    ryueda(
+        &root,
+        threads,
+        &["render", "--block", &rb, "--out", "../root.png"],
+    );
+    ryueda(
+        &root,
+        threads,
+        &["board", "render", &board, "--out", "../top.png"],
+    );
+    let png = |name: &str| {
+        blake3::hash(&std::fs::read(dir.path().join(name)).unwrap())
+            .to_hex()
+            .to_string()
+    };
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            let rel = ryueda::source::relative(&root, &path);
+            if rel.starts_with(".git") || rel == "ryueda.json" {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                // The import's record names the ryueda that wrote it, which
+                // a release stamps: hashed as the unstamped 0.0.0 wrote it
+                // (as `kicad_project`'s, #1395).
                 let mut bytes = std::fs::read(&path).unwrap();
                 if rel.starts_with("imports/") {
                     let v = env!("CARGO_PKG_VERSION");

@@ -135,7 +135,7 @@ pub fn overline(name: &str) -> String {
 
 /// Electrical type (AltiumSharp `Models/Sch/SchPin.cs` 8–17; python-altium
 /// `format.md` 247–256).
-fn pin_type(e: u8) -> PinType {
+pub(crate) fn pin_type(e: u8) -> PinType {
     match e {
         0 => PinType::Input,
         1 => PinType::Bidirectional,

@@ -34,8 +34,29 @@ pub struct Ask {
 /// A reader: the source at a path into the model, and every file it read.
 pub type Reader = fn(&Path, &Job) -> Result<(Import, Vec<PathBuf>)>;
 
-/// The extensions each format's files take.
+/// The extensions each format's files take, matched case-free.
 const KICAD: [&str; 3] = ["kicad_pro", "kicad_sch", "kicad_pcb"];
+const ALTIUM: [&str; 3] = ["prjpcb", "schdoc", "pcbdoc"];
+
+/// The format a file's extension says, case-free.
+fn kind_of(path: &Path) -> Option<SourceKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if KICAD.contains(&ext.as_str()) {
+        Some(SourceKind::Kicad)
+    } else if ALTIUM.contains(&ext.as_str()) {
+        Some(SourceKind::Altium)
+    } else {
+        None
+    }
+}
+
+/// The format's name in `--format` and messages.
+fn format_name(k: SourceKind) -> &'static str {
+    match k {
+        SourceKind::Kicad => "kicad",
+        SourceKind::Altium => "altium",
+    }
+}
 
 /// The source's format and the file to read: `path` itself, or the one
 /// project file a folder holds.
@@ -49,7 +70,11 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
         let mut pros: Vec<PathBuf> = std::fs::read_dir(&ask.path)
             .map_err(|e| Error::io(&ask.path, &e))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "kicad_pro"))
+            .filter(|p| {
+                p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x == "kicad_pro" || x.eq_ignore_ascii_case("prjpcb"))
+            })
             .collect();
         pros.sort();
         match pros.len() {
@@ -58,7 +83,7 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
                 return Err(unsupported(
                     "",
                     format!(
-                        "{} holds no project ryueda imports (a .kicad_pro)",
+                        "{} holds no project ryueda imports (a .kicad_pro or a .PrjPcb)",
                         ask.path.display()
                     ),
                 ));
@@ -67,7 +92,7 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
                 return Err(Error::new(
                     Code::InvalidParam,
                     format!(
-                        "{} holds {} KiCad projects: name one",
+                        "{} holds {} projects: name one",
                         ask.path.display(),
                         pros.len()
                     ),
@@ -89,17 +114,25 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
         .and_then(|x| x.to_str())
         .unwrap_or("")
         .to_owned();
-    let found = KICAD.contains(&ext.as_str()).then_some(SourceKind::Kicad);
+    let found = kind_of(&path);
     match (found, ask.format.as_deref()) {
-        (Some(k), None | Some("auto" | "kicad")) => Ok((k, path)),
-        (Some(_), Some(f)) => Err(unsupported(
+        (Some(k), None | Some("auto")) => Ok((k, path)),
+        (Some(k), Some(f)) if f == format_name(k) => Ok((k, path)),
+        (Some(k), Some(f)) => Err(unsupported(
             &ext,
-            format!("{} is a KiCad file, not {f}", path.display()),
+            format!(
+                "{} is {} file, not {f}",
+                path.display(),
+                match k {
+                    SourceKind::Kicad => "a KiCad",
+                    SourceKind::Altium => "an Altium",
+                }
+            ),
         )),
         (None, _) => Err(unsupported(
             &ext,
             format!(
-                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb)"
+                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb) and Altium projects (.PrjPcb, .SchDoc, .PcbDoc)"
             ),
         )),
     }
@@ -328,7 +361,7 @@ pub(crate) fn again(
     let entry = r.entry().ok_or_else(|| {
         Error::new(
             Code::ImportUnsupported,
-            format!("import {id} records no KiCad project, schematic or board to read again"),
+            format!("import {id} records no project, schematic or board ryueda reads"),
         )
         .with("name", id.as_str())
     })?;
@@ -601,7 +634,10 @@ pub fn check(session: &Session, name: &str, job: &Job) -> Result<Value> {
 /// The reader for a path's format.
 fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     job.phase(Phase::Import);
-    crate::kicad::project::read_project(path, job)
+    match kind_of(path) {
+        Some(SourceKind::Altium) => crate::altium::project::read(path, job),
+        _ => crate::kicad::project::read_project(path, job),
+    }
 }
 
 /// A source file's BLAKE3 now, if it reads.
@@ -709,6 +745,43 @@ mod tests {
     use super::*;
     use crate::import::record::{KIND, Layout, Options, SourceKind};
     use ryu_session::job::Job;
+
+    fn ask(path: &Path, format: Option<&str>) -> Ask {
+        Ask {
+            path: path.to_path_buf(),
+            format: format.map(str::to_owned),
+            name: None,
+            layout: Layout::Keep,
+            design: None,
+            board: None,
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn altium_files_are_taken_by_their_extension_case_free() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x.PrjPcb"), "").unwrap();
+        let (k, p) = format_of(&ask(dir.path(), None)).unwrap();
+        assert_eq!(k, SourceKind::Altium);
+        assert!(p.ends_with("x.PrjPcb"));
+        let sch = dir.path().join("y.SCHDOC");
+        std::fs::write(&sch, "").unwrap();
+        assert_eq!(
+            format_of(&ask(&sch, Some("altium"))).unwrap().0,
+            SourceKind::Altium
+        );
+        let e = format_of(&ask(&sch, Some("kicad"))).unwrap_err();
+        assert_eq!(e.code, Code::ImportUnsupported);
+        assert!(
+            e.message.contains("an Altium file, not kicad"),
+            "{}",
+            e.message
+        );
+        std::fs::write(dir.path().join("x.kicad_pro"), "").unwrap();
+        let e = format_of(&ask(dir.path(), None)).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+    }
 
     fn project_with_record() -> (tempfile::TempDir, Session) {
         let dir = tempfile::tempdir().unwrap();
@@ -970,7 +1043,7 @@ mod tests {
     #[test]
     fn formats_are_known_by_extension() {
         let (dir, mut s, _) = empty();
-        let other = dir.path().join("x.PcbDoc");
+        let other = dir.path().join("x.brd");
         std::fs::write(&other, "x").unwrap();
         let e = design_with(
             &mut s,

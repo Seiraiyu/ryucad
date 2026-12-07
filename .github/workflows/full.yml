@@ -521,14 +521,16 @@ jobs:
           # the devcontainer's kicad-cli: its IPC-D-356 netlist, its DRC's
           # opens and shorts, and its copper Gerbers read by gerbv; and the
           # pinned Altium libraries (ryueda 11.C), each set imported to
-          # tests/import/altium-manifest.txt.
+          # tests/import/altium-manifest.txt; and the pinned Altium projects
+          # (ryueda 11.D) to tests/import/altium-projects.txt, against their
+          # own boards' netlists, pick and place and Gerbers (gerbv).
           runCmd: |
             set -e
             export CARGO_BUILD_JOBS=2
             export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
             kicad-cli version
             sh scripts/fetch-import-corpus.sh
-            RYUEDA_REQUIRE_KICAD_CLI=1 RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture
+            RYUEDA_REQUIRE_KICAD_CLI=1 RYUEDA_REQUIRE_ALTIUM=1 RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture
           push: never
       - name: ryueda's IPC-2581 against the schema
         uses: devcontainers/ci@v0.3

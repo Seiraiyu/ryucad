@@ -397,6 +397,17 @@ import_unreadable exit 1 "Import unreadable"
 import_codepage_assumed exit 1 "Import codepage assumed"
   count num How many values held bytes outside ASCII.
 
+import_connection_ambiguous exit 1 "Import connection ambiguous"
+  source str The source file, as the import names it.
+  item str The record or object (`record 412`, `R7`).
+  reason str Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`).
+
+import_shape_as_pour exit 1 "Import shape as pour"
+  source str The source file, as the import names it.
+  item str The shape (`Fills6 3`, `Regions6 12`).
+  net str The net the pour takes.
+  layer str Its copper layer (`top`, `in2`).
+
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
   got str The project ID found there.

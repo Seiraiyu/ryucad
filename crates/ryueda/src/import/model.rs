@@ -19,6 +19,7 @@ use std::sync::Arc;
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     Kicad,
+    Altium,
 }
 
 /// A source item's own identity: what it is and the source's key for it

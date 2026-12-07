@@ -1,0 +1,8 @@
+[Design]
+Version=1.0
+
+[Document1]
+DocumentPath=minimal-clean.SchLib
+
+[Document2]
+DocumentPath=minimal-clean.PcbLib

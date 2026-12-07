@@ -6,6 +6,8 @@
 
 #[path = "support/altium_gen.rs"]
 mod altium_gen;
+#[path = "support/altium_project.rs"]
+mod altium_project;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -10396,6 +10398,193 @@ fn with_kicad_demo() -> Pair {
         }
     }
     p
+}
+
+/// A pair of projects at `board`, the Altium fixture project copied into
+/// each's `src/` (ryueda 11.D).
+fn with_altium_fixture() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        for e in fs::read_dir(&src).unwrap() {
+            let e = e.unwrap();
+            fs::copy(e.path(), top.join("src").join(e.file_name())).unwrap();
+        }
+    }
+    p
+}
+
+#[test]
+fn importing_an_altium_project_from_the_cli() {
+    let p = with_altium_fixture();
+    let dry = p.ok(&["import", "design", "../src/gen.PrjPcb", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["source"], "altium");
+    assert!(!p.direct.join("board/imports").exists());
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    assert_eq!(a["written"], dry["written"]);
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    assert!(
+        a["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["severity"] != "error"),
+        "{a}"
+    );
+    // The project's own netlist: the chain's six resistors, channel
+    // designators.
+    let design = a["design"].as_str().unwrap().to_owned();
+    let n = p.ok(&["netlist", &design]);
+    let text = n.to_string();
+    for d in ["R1_S1", "R3_S1", "R1_S2", "R3_S2"] {
+        assert!(text.contains(d), "{d}: {n}");
+    }
+    // Undo takes it all back; a second import of the name is refused.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/gen.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["import", "design", "../src/gen.PrjPcb"],
+        "import_exists",
+        1,
+    );
+    // A wrong --format is refused.
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/gen.PrjPcb",
+            "--name",
+            "x",
+            "--format",
+            "kicad",
+        ],
+        "import_unsupported",
+        1,
+    );
+}
+
+#[test]
+fn an_altium_schdoc_alone_and_a_pcbdoc_alone_import() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/top.SchDoc", "--name", "sheet"]);
+    assert_eq!(a["boards"], json!([]), "{a}");
+    assert!(a["design"].is_string(), "{a}");
+    let p = with_altium_fixture();
+    let b = p.ok(&["import", "design", "../src/gen.PcbDoc", "--name", "pcb"]);
+    assert_eq!(b["boards"].as_array().unwrap().len(), 1, "{b}");
+    assert!(
+        b["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["details"]["reason"] == "generated_symbol"),
+        "{b}"
+    );
+}
+
+/// The Altium fixture's source written again with `value` and the
+/// board's tracks `track_mil` wide, both ways.
+fn altium_src_again(p: &Pair, value: &'static str, track_mil: i64) {
+    for top in [&p.direct, &p.daemon] {
+        altium_project::write(
+            &top.join("src"),
+            &altium_project::Spec {
+                channels: 2,
+                parts: 3,
+                scope: 2,
+                board: true,
+                value,
+                track_mil,
+            },
+        );
+    }
+}
+
+#[test]
+fn an_altium_import_updates_keeping_our_edits() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let u = p.ok(&["import", "update", "gen"]);
+    assert_eq!(
+        u["revision"], a["revision"],
+        "nothing moved: nothing written"
+    );
+    for k in ["added", "changed", "deleted", "kept", "conflicts"] {
+        assert_eq!(u[k], json!([]), "{k}: {u}");
+    }
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let ids: Vec<String> = tracks["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 4, "{tracks}");
+    let ours = ids[0].clone();
+    // We widen a track; the source changes every resistor's value.
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    altium_src_again(&p, "2k2", 10);
+    let u = p.ok(&["import", "update", "gen"]);
+    assert!(
+        !listed(&u["changed"]).is_empty() || !listed(&u["added"]).is_empty(),
+        "{u}"
+    );
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // The source widens every track: their keys are their contents, so
+    // the untouched ones are deleted and added anew; ours, edited, stays.
+    altium_src_again(&p, "2k2", 12);
+    let u = p.ok(&["import", "update", "gen"]);
+    let deleted = listed(&u["deleted"]);
+    assert_eq!(
+        deleted.iter().filter(|x| x.contains("/tracks/")).count(),
+        3,
+        "{u}"
+    );
+    assert!(!deleted.iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(
+        listed(&u["added"])
+            .iter()
+            .filter(|x| x.contains("/tracks/"))
+            .count(),
+        4,
+        "{u}"
+    );
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // Nothing new: nothing written.
+    let again = p.ok(&["import", "update", "gen"]);
+    assert_eq!(again["added"], json!([]), "{again}");
+}
+
+#[test]
+fn import_check_compares_an_altium_import_with_its_source() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let c = p.ok(&["import", "check", "gen"]);
+    assert_eq!(c["ok"], true, "{c}");
+    // A track deleted: its net opens.
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let t = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "delete", &board, &t]);
+    let e = p.fails(&["import", "check", "gen"], "check_failed", 1);
+    let opens = e["details"]["report"]["copper"]["opens"]
+        .as_array()
+        .unwrap();
+    assert_eq!(opens.len(), 1, "{e}");
+    assert_eq!(e["details"]["report"]["netlist"]["differs"], json!([]));
 }
 
 /// Replaces `from` with `to` once in the copied source file `rel` (under
