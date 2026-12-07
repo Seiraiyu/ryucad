@@ -85,6 +85,9 @@ enum Rule {
     Int(i64, i64),
     /// A finite number from the first to the second.
     Number(f64, f64),
+    /// A length as text (`10 um`) or a bare number (the project's unit)
+    /// from zero to this many metres.
+    Length(f64),
     Paths(usize),
     Object,
     Url,
@@ -123,6 +126,13 @@ const KEYS: &[Key] = &[
         rule: Rule::OneOf(&["asme", "iso"]),
         default: || json!("asme"),
         about: "the drafting standard drawings follow unless one says another",
+    },
+    Key {
+        name: "check.thin_wall",
+        scope: Scope::Project,
+        rule: Rule::Length(0.01),
+        default: || json!("10 um"),
+        about: "how close two faces of a solid may lie before check warns (faces_too_close); 0 turns it off",
     },
     Key {
         name: "ui.theme",
@@ -474,6 +484,16 @@ fn key(name: &str) -> Result<&'static Key> {
     })
 }
 
+/// A length setting's text: a string as written, a number as a bare
+/// number (the project's unit).
+fn length_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 /// The scope a key belongs to.
 pub fn scope_of(name: &str) -> Result<Scope> {
     key(name).map(|k| k.scope)
@@ -486,6 +506,11 @@ impl Key {
             Rule::Bool => v.is_boolean(),
             Rule::Int(lo, hi) => v.as_i64().is_some_and(|n| (*lo..=*hi).contains(&n)),
             Rule::Number(lo, hi) => v.as_f64().is_some_and(|n| (*lo..=*hi).contains(&n)),
+            Rule::Length(max) => length_text(v).is_some_and(|t| {
+                crate::units::Quantity::parse(&t, Unit::Mm).is_ok_and(|q| {
+                    q.dim() == crate::units::Dim::LENGTH && (0.0..=*max).contains(&q.meters())
+                })
+            }),
             Rule::Paths(max) => v.as_array().is_some_and(|a| {
                 a.len() <= *max && a.iter().all(|p| p.as_str().is_some_and(|s| !s.is_empty()))
             }),
@@ -524,6 +549,7 @@ impl Key {
             Rule::Bool => "true or false".to_owned(),
             Rule::Int(lo, hi) => format!("an integer from {lo} to {hi}"),
             Rule::Number(lo, hi) => format!("a number from {lo} to {hi}"),
+            Rule::Length(max) => format!("a length such as \"10 um\", from 0 to {} mm", max * 1e3),
             Rule::Paths(max) => format!("a list of at most {max} paths"),
             Rule::Object => "a JSON object".to_owned(),
             Rule::Url => "an https:// URL (http:// only for this machine)".to_owned(),
@@ -632,20 +658,37 @@ fn project_values(m: &Manifest) -> Map<String, Value> {
     if let Some(s) = m.drawing_standard {
         out.insert("drawing.standard".into(), json!(s.as_str()));
     }
+    if let Some(t) = &m.thin_wall {
+        out.insert("check.thin_wall".into(), json!(t));
+    }
     out
 }
 
 /// The manifest with project setting `name` set to `value` (validated).
 pub fn set_project(m: &Manifest, name: &str, value: &Value) -> Manifest {
-    let text = value.as_str().expect("validated");
     match name {
         "drawing.standard" => Manifest {
-            drawing_standard: crate::doc::drawing::Standard::parse(text)
+            drawing_standard: value
+                .as_str()
+                .and_then(crate::doc::drawing::Standard::parse)
                 .filter(|s| *s != crate::doc::drawing::Standard::default()),
             ..m.clone()
         },
+        "check.thin_wall" => {
+            let text = length_text(value).expect("validated");
+            let meters = crate::units::Quantity::parse(&text, m.default_unit)
+                .expect("validated")
+                .meters();
+            // The default however written ("10 um" parses to an ulp under
+            // 1e-5) writes nothing.
+            let default = crate::doc::files::THIN_WALL;
+            Manifest {
+                thin_wall: ((meters - default).abs() > default * 1e-12).then_some(text),
+                ..m.clone()
+            }
+        }
         _ => Manifest {
-            default_unit: Unit::parse(text).expect("validated"),
+            default_unit: Unit::parse(value.as_str().expect("validated")).expect("validated"),
             ..m.clone()
         },
     }
@@ -1110,7 +1153,7 @@ pub(crate) mod tests {
             let user_only = get(&Manifest::new(Unit::In), None, Some(Scope::User)).unwrap();
             assert_eq!(
                 user_only["settings"].as_array().unwrap().len(),
-                KEYS.len() - 3
+                KEYS.len() - 4
             );
             // The drawing standard is the project's, ASME until it says
             // ISO, and setting it back to ASME writes nothing.
@@ -1128,6 +1171,28 @@ pub(crate) mod tests {
                     .code,
                 Code::InvalidSetting
             );
+            // The thin-wall threshold is the project's, 10 µm until set,
+            // and setting it back to 10 µm writes nothing (#1293).
+            let v = get(&m, Some("check.thin_wall"), None).unwrap();
+            assert_eq!(
+                (&v["value"], &v["default"]),
+                (&json!("10 um"), &json!(true))
+            );
+            validate("check.thin_wall", &json!("20 um"), None).unwrap();
+            validate("check.thin_wall", &json!(0), None).unwrap();
+            let twenty = set_project(&m, "check.thin_wall", &json!("20 um"));
+            assert_eq!(twenty.to_json()["check_thin_wall"], "20 um");
+            assert!((twenty.thin_wall() - 20e-6).abs() < 1e-18);
+            let off = set_project(&m, "check.thin_wall", &json!(0));
+            assert_eq!(off.thin_wall(), 0.0);
+            assert_eq!(set_project(&twenty, "check.thin_wall", &json!("10 um")), m);
+            for bad in [json!("3 deg"), json!("-1 um"), json!("2 m"), json!(true)] {
+                assert_eq!(
+                    validate("check.thin_wall", &bad, None).unwrap_err().code,
+                    Code::InvalidSetting,
+                    "{bad}"
+                );
+            }
         });
     }
 

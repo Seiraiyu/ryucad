@@ -1293,7 +1293,7 @@ fn every_error_code_has_its_exit_code() {
     }
     p.write(
         "ryucad.json",
-        r#"{"default_unit":"mm","format":5,"kind":"ryucad.project"}"#,
+        r#"{"default_unit":"mm","format":6,"kind":"ryucad.project"}"#,
     );
     p.fails(&["part", "list"], "format_too_new", 3);
 }
