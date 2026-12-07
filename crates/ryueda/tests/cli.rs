@@ -10508,6 +10508,78 @@ fn an_ipc2581_board_imports_as_a_board_only_design() {
     assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
 }
 
+/// A pair of projects at `board`, an EDIF fixture copied into each's
+/// `src/` (ryueda 11.E).
+fn with_edif_fixture(name: &str) -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/edif")
+        .join(name);
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        fs::copy(&src, top.join("src").join(name)).unwrap();
+    }
+    p
+}
+
+#[test]
+fn a_capture_edif_design_imports() {
+    let p = with_edif_fixture("capture-small.edf");
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    assert_eq!(a["source"], "edif");
+    let d = a["design"].as_str().unwrap();
+    let n = p.ok(&["netlist", d]);
+    let nets = n["nets"].as_array().unwrap();
+    let members = |name: &str| -> Vec<String> {
+        let net = nets
+            .iter()
+            .find(|x| {
+                x["members"].as_array().unwrap().iter().any(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap(),
+                        m["number"].as_str().unwrap()
+                    ) == name
+                })
+            })
+            .unwrap();
+        let mut m: Vec<String> = net["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                format!(
+                    "{}.{}",
+                    m["refdes"].as_str().unwrap(),
+                    m["number"].as_str().unwrap()
+                )
+            })
+            .collect();
+        m.sort();
+        m
+    };
+    // N25749, SIG across both pages, and U1's sections' nets.
+    assert_eq!(members("R1.2"), ["C1.1", "R1.2"]);
+    assert_eq!(members("R1.1"), ["J1.1", "R1.1", "R2.1", "U1.5"]);
+    assert_eq!(members("R2.2"), ["R2.2", "U1.6", "U1.7"]);
+    assert!(
+        a["notes"]["counts"]["import_footprint_missing"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "{a}"
+    );
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+    let u = p.ok(&["import", "update", a["name"].as_str().unwrap()]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+}
+
 #[test]
 fn importing_an_altium_project_from_the_cli() {
     let p = with_altium_fixture();

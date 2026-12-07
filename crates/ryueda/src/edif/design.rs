@@ -205,6 +205,16 @@ struct Cx<'c, 'a> {
     blocks: BTreeMap<Key, Block>,
     rails: BTreeSet<String>,
     building: Vec<Key>,
+    /// Each block's ports: their text by their identifier.
+    port_ids: BTreeMap<Key, BTreeMap<String, String>>,
+    /// Block instances' port references to ports their block doesn't
+    /// declare (Clay's export gave its blocks one block's ports).
+    lost_ports: BTreeSet<String>,
+    /// Every supply's name seen (upper case): a block's port of one is
+    /// that supply, not a port.
+    supplies: BTreeSet<String>,
+    /// Each block's ports that are supplies, by identifier.
+    rail_ports: BTreeMap<Key, BTreeSet<String>>,
     unannotated: usize,
     empty_nets: Vec<String>,
 }
@@ -288,8 +298,13 @@ impl Cx<'_, '_> {
                 let is_supply = props.iter().any(|(k, v)| {
                     k.eq_ignore_ascii_case("PORTTYPE") && v.eq_ignore_ascii_case("supply")
                 });
-                if is_supply {
+                if is_supply || self.supplies.contains(&n.text.to_uppercase()) {
                     supply.insert(n.id.clone(), n.text.to_uppercase());
+                    self.supplies.insert(n.text.to_uppercase());
+                    self.rail_ports
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(n.id.clone());
                 } else if !self.building[..self.building.len() - 1].is_empty() {
                     let dir = match first(p, "direction")
                         .and_then(|d| d.items().first())
@@ -301,6 +316,10 @@ impl Cx<'_, '_> {
                         Some("OUTPUT") => crate::conn::Direction::Out,
                         _ => crate::conn::Direction::Bidirectional,
                     };
+                    self.port_ids
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(n.id.clone(), n.text.clone());
                     b.ports.insert(
                         Key::new("port", n.text.clone()),
                         crate::import::model::Port {
@@ -527,7 +546,7 @@ impl Cx<'_, '_> {
                                     .unwrap_or_else(|| port.text.clone());
                                 ends.insert(End::Pin(ckey.clone(), number));
                             } else if let Some(ik) = blocks_of.get(&(pi, i.id.clone())) {
-                                ends.insert(End::Inst(ik.clone(), port.text.clone()));
+                                ends.insert(End::Inst(ik.clone(), port.id.clone()));
                             }
                         }
                         None => {
@@ -617,10 +636,27 @@ impl Cx<'_, '_> {
                     End::Pin(c, number) => {
                         pins_of(&mut b, c).insert(number.clone(), to.clone());
                     }
-                    End::Inst(i, port) => {
-                        if let Some(inst) = b.instances.get_mut(i) {
-                            inst.ports
-                                .insert(Key::new("port", port.clone()), to.clone());
+                    End::Inst(i, port_id) => {
+                        let Some(inst) = b.instances.get_mut(i) else {
+                            continue;
+                        };
+                        // The block's port of that identifier, by its text.
+                        match self.port_ids.get(&inst.of).and_then(|m| m.get(port_id)) {
+                            Some(text) => {
+                                inst.ports
+                                    .insert(Key::new("port", text.clone()), to.clone());
+                            }
+                            None if self
+                                .rail_ports
+                                .get(&inst.of)
+                                .is_some_and(|r| r.contains(port_id)) => {}
+                            None => {
+                                self.lost_ports.insert(format!(
+                                    "{}.{}",
+                                    inst.name,
+                                    port_id.trim_start_matches('&')
+                                ));
+                            }
                         }
                     }
                     End::PagePort(_) => {}
@@ -794,6 +830,10 @@ pub fn build(edif: &Sexpr, cells: &Cells, source: &str, notes: &mut Vec<Note>) -
         blocks: BTreeMap::new(),
         rails: BTreeSet::new(),
         building: Vec::new(),
+        port_ids: BTreeMap::new(),
+        lost_ports: BTreeSet::new(),
+        supplies: BTreeSet::new(),
+        rail_ports: BTreeMap::new(),
         unannotated: 0,
         empty_nets: Vec::new(),
     };
@@ -811,6 +851,19 @@ pub fn build(edif: &Sexpr, cells: &Cells, source: &str, notes: &mut Vec<Note>) -
             )
             .with("reason", "empty_net")
             .with("count", cx.empty_nets.len()),
+        );
+    }
+    if !cx.lost_ports.is_empty() {
+        let list: Vec<String> = cx.lost_ports.iter().cloned().collect();
+        cx.notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                &list.join(", "),
+                "block instances' pins their block doesn't declare (the export lost them): left unjoined",
+            )
+            .with("reason", "block_port")
+            .with("count", list.len()),
         );
     }
     if cx.unannotated > 0 {

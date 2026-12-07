@@ -71,6 +71,7 @@ impl Record {
             SourceKind::Kicad => &["kicad_pro", "kicad_sch", "kicad_pcb"],
             SourceKind::Altium => &["prjpcb", "schdoc", "pcbdoc"],
             SourceKind::Ipc2581 => &["xml", "cvg"],
+            SourceKind::Edif => &["edf", "edn", "edif", "edo"],
         };
         exts.iter().find_map(|ext| {
             self.files

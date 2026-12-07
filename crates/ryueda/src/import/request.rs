@@ -38,6 +38,7 @@ pub type Reader = fn(&Path, &Job) -> Result<(Import, Vec<PathBuf>)>;
 const KICAD: [&str; 3] = ["kicad_pro", "kicad_sch", "kicad_pcb"];
 const ALTIUM: [&str; 3] = ["prjpcb", "schdoc", "pcbdoc"];
 const IPC2581: [&str; 2] = ["xml", "cvg"];
+const EDIF: [&str; 4] = ["edf", "edn", "edif", "edo"];
 
 /// The format a file's extension says, case-free; an `.xml` or `.cvg`
 /// file is IPC-2581 when its root element says so.
@@ -49,9 +50,35 @@ fn kind_of(path: &Path) -> Option<SourceKind> {
         Some(SourceKind::Altium)
     } else if IPC2581.contains(&ext.as_str()) && is_ipc2581(path) {
         Some(SourceKind::Ipc2581)
+    } else if EDIF.contains(&ext.as_str()) && is_edif(path) {
+        Some(SourceKind::Edif)
     } else {
         None
     }
+}
+
+/// Whether a file's first form, in its first 4 KiB, is headed `edif`
+/// (case-free, as EDIF's keywords are).
+fn is_edif(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    if std::fs::File::open(path)
+        .and_then(|f| f.take(4096).read_to_end(&mut head))
+        .is_err()
+    {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&head);
+    let rest = text.trim_start_matches('\u{feff}').trim_start();
+    let Some(r) = rest.strip_prefix('(') else {
+        return false;
+    };
+    let word: String = r
+        .trim_start()
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '(' && *c != ')')
+        .collect();
+    word.eq_ignore_ascii_case("edif")
 }
 
 /// Whether the first element in a file's first 4 KiB, past its byte-order
@@ -98,6 +125,7 @@ fn format_name(k: SourceKind) -> &'static str {
         SourceKind::Kicad => "kicad",
         SourceKind::Altium => "altium",
         SourceKind::Ipc2581 => "ipc2581",
+        SourceKind::Edif => "edif",
     }
 }
 
@@ -170,6 +198,7 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
                     SourceKind::Kicad => "a KiCad",
                     SourceKind::Altium => "an Altium",
                     SourceKind::Ipc2581 => "an IPC-2581",
+                    SourceKind::Edif => "an EDIF",
                 }
             ),
         )),
@@ -184,7 +213,7 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
         (None, _) => Err(unsupported(
             &ext,
             format!(
-                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb), Altium projects (.PrjPcb, .SchDoc, .PcbDoc) and IPC-2581 boards (.xml, .cvg)"
+                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb), Altium projects (.PrjPcb, .SchDoc, .PcbDoc), IPC-2581 boards (.xml, .cvg) and EDIF designs (.edf)"
             ),
         )),
     }
@@ -689,6 +718,7 @@ fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     match kind_of(path) {
         Some(SourceKind::Altium) => crate::altium::project::read(path, job),
         Some(SourceKind::Ipc2581) => crate::ipc2581::read(path, job),
+        Some(SourceKind::Edif) => crate::edif::read(path, job),
         _ => crate::kicad::project::read_project(path, job),
     }
 }
@@ -809,6 +839,19 @@ mod tests {
             board: None,
             dry_run: false,
         }
+    }
+
+    #[test]
+    fn edif_is_known_by_its_first_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("design.EDF");
+        std::fs::write(&a, "  (EDIF X (edifVersion 2 0 0))").unwrap();
+        assert_eq!(kind_of(&a), Some(SourceKind::Edif));
+        let b = dir.path().join("other.edf");
+        std::fs::write(&b, "(kicad_sch)").unwrap();
+        assert_eq!(kind_of(&b), None);
+        assert_eq!(format_name(SourceKind::Edif), "edif");
+        assert_eq!(serde_json::to_value(SourceKind::Edif).unwrap(), "edif");
     }
 
     #[test]
