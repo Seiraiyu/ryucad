@@ -902,6 +902,63 @@ fn mirrors_and_splits_recompute_as_from_nothing() {
     }
 }
 
+/// #816: a cut that changes nothing passes its solid through. Edits that
+/// make it cut, or miss again, rebuild incrementally to what a rebuild
+/// from nothing gives on one thread and on eight, warnings and all.
+#[test]
+fn no_effect_cuts_recompute_as_from_nothing() {
+    let (_dir, mut s) = common::project();
+    let part = Id::parse("p", "part").unwrap();
+    let add = |s: &mut Session, f: Value| {
+        let mut f = f;
+        f["part"] = json!("p");
+        must(s, "feature.add", f)
+    };
+    add(
+        &mut s,
+        json!({"type": "cylinder", "id": "base", "params": {"radius": 20, "height": 10}}),
+    );
+    for (id, op, r, h, at) in [
+        ("bore", "cut", 6, 14, [0, 0, -2]),
+        ("redundant", "cut", 5, 14, [0, 0, -2]),
+        ("boss", "join", 4, 6, [12, 0, 8]),
+    ] {
+        add(
+            &mut s,
+            json!({"type": "cylinder", "id": id, "operation": op, "targets": ["base"],
+                   "params": {"radius": r, "height": h}, "placement": {"origin": at}}),
+        );
+    }
+    // Radii inside the bore change nothing; past it, they cut. Never 6,
+    // the bore's own wall, nor 8, tangent to the boss's side.
+    let radii = [3, 4, 5, 7, 9, 10];
+    let mut g = Lcg::new(36);
+    let (mut warned, mut cut) = (0, 0);
+    for step in 0..8 {
+        let r = radii[(g.next_u64() % 6) as usize];
+        must(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "redundant", "params": {"radius": format!("{r} mm")}}),
+        );
+        let (one, eight) = (full(&s, 1), full(&s, 8));
+        let p = s.project().part(&part).unwrap().clone();
+        let want = rebuild_part(&p).warnings(&part);
+        let r = s.rebuilt(&part).unwrap();
+        assert_eq!(r.failed(), 0, "step {step}: {:?}", summary(r));
+        let incremental = (r.hash.clone(), summary(r));
+        assert_eq!(incremental, one, "step {step}");
+        assert_eq!(incremental, eight, "step {step}");
+        assert_eq!(r.warnings(&part), want, "step {step}");
+        if want.is_empty() {
+            cut += 1;
+        } else {
+            warned += 1;
+        }
+    }
+    assert!(warned > 0 && cut > 0, "{warned} steps warned, {cut} cut");
+}
+
 /// Part `p`: a plate `plate` 60 × 40 mm, `t` thick with an inner radius
 /// `r` (parameters), and a flange `f` on its right top edge, an end of it
 /// set back with a relief.
