@@ -228,16 +228,12 @@ fn race(n: usize, flush: bool) -> Outcome {
                     let s = w.seen.0.lock().unwrap();
                     (s.ids.get(&rel).copied().unwrap_or(0), s.late)
                 };
-                let shape = if !named {
-                    out.lost += 1;
-                    "lost"
-                } else if id != 0 && id <= barrier {
-                    out.held += 1;
-                    "held"
-                } else {
-                    out.after += 1;
-                    "after"
-                };
+                let shape = class_of(named, late_now - late, id, barrier);
+                match shape {
+                    "lost" => out.lost += 1,
+                    "held" => out.held += 1,
+                    _ => out.after += 1,
+                }
                 let first: Vec<_> = p.iter().take(4).collect();
                 eprintln!(
                     "race: round {k} ({how} {rel}) missed: {shape}, its event {id} against the barrier's marker {barrier}, late +{}, the check named {} path(s) {first:?}",
@@ -261,6 +257,35 @@ fn names(named: &std::collections::BTreeSet<String>, rel: &str) -> bool {
                 .strip_prefix(n.as_str())
                 .is_some_and(|r| r.starts_with('/'))
     })
+}
+
+/// What a miss was, from what followed it:
+/// - `lost` if no later check named it;
+/// - `held` if a foreign event at or below its barrier's marker came in
+///   (`late` moved, or the path's last event `id` is at or below the
+///   marker), which a flush would hand over;
+/// - `after` otherwise: numbered after the marker, which no flush can see.
+fn class_of(named: bool, late: u64, id: u64, barrier: u64) -> &'static str {
+    if !named {
+        "lost"
+    } else if late > 0 || (id != 0 && id <= barrier) {
+        "held"
+    } else {
+        "after"
+    }
+}
+
+/// #1425's review: a miss is `held` when a foreign event at or below its
+/// barrier's marker came in for it, which the late count shows even when
+/// a later event moved the path's last ID past the marker.
+#[test]
+fn a_miss_is_classed_by_the_late_count_and_its_events_id() {
+    assert_eq!(class_of(false, 0, 0, 10), "lost");
+    assert_eq!(class_of(true, 0, 9, 10), "held");
+    assert_eq!(class_of(true, 1, 12, 10), "held");
+    assert_eq!(class_of(true, 0, 12, 10), "after");
+    // Named by a full check, no event of its own: not held.
+    assert_eq!(class_of(true, 0, 0, 10), "after");
 }
 
 /// A race of `n` rounds, flushed when `RYU_SESSION_RACE_FLUSH=1`, its line
