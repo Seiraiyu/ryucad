@@ -30,7 +30,7 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 29] = [
+pub const CODES: [(&str, &str); 30] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
@@ -43,6 +43,7 @@ pub const CODES: [(&str, &str); 29] = [
     ("insert_behind", "warning"),
     ("insert_obsolete", "warning"),
     ("insert_source_failed", "warning"),
+    ("feature_no_effect", "warning"),
     ("instances_interfere", "warning"),
     ("reference_faces_unmeshed", "warning"),
     ("reference_faces_dropped", "warning"),
@@ -503,6 +504,21 @@ pub fn run(
                 }
                 findings.push(f);
             }
+            // A tool that changed nothing, skipped (#816).
+            if w["code"] == "feature_no_effect"
+                && let Some(fid) = w["feature"]
+                    .as_str()
+                    .and_then(|f| Id::parse(f, "feature").ok())
+            {
+                let message = w["message"].as_str().unwrap_or_default().to_owned();
+                let mut f = finding("feature_no_effect", id, &fid, message);
+                for k in ["target", "operation", "tool", "point", "seed", "instance"] {
+                    if let Some(x) = w.get(k) {
+                        f[k] = x.clone();
+                    }
+                }
+                findings.push(f);
+            }
             // What a reference's import couldn't lay out or orient.
             if let Some(code) = w["code"].as_str()
                 && code.starts_with("reference_")
@@ -665,6 +681,40 @@ mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "feature").unwrap()
+    }
+
+    #[test]
+    fn a_tool_that_changes_nothing_is_a_warning_and_check_passes() {
+        let (_dir, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "demo"})).unwrap();
+        for f in [
+            json!({"type": "box", "id": "base", "params": {"x": 20, "y": 20, "z": 6}}),
+            json!({"type": "box", "id": "miss", "operation": "cut", "targets": ["base"],
+                   "params": {"x": 1, "y": 1, "z": 1}, "placement": {"origin": [100, 100, 100]}}),
+        ] {
+            let mut f = f;
+            f["part"] = json!("demo");
+            call(&mut s, "feature.add", f).unwrap();
+        }
+        let v = call(&mut s, "check", json!({})).unwrap();
+        assert_eq!(v["passed"], true, "{v}");
+        let f = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "feature_no_effect")
+            .unwrap_or_else(|| panic!("{v}"))
+            .clone();
+        assert_eq!(
+            (&f["severity"], &f["part"], &f["feature"], &f["target"], &f["tool"]),
+            (
+                &json!("warning"),
+                &json!("demo"),
+                &json!("miss"),
+                &json!("base"),
+                &json!("miss")
+            )
+        );
     }
 
     /// A part `p` with a box, a sketch, an extrude from it and a sphere,
