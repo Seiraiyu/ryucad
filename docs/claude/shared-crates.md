@@ -161,5 +161,5 @@ The design is document 1022 in the Coxswain planning project `ryucad-ryukei`; th
     - With the load's pause at 100 µs: no miss.
     - With no pause: 3 and 2 misses without the flush, 2 with it.
     - Every miss was `after`: an in-place write by the other process, closed before the marker was written, whose event got an ID 33 to 45 above the marker's.
-  - macos-latest: [the same].
+  - macos-latest (Apple M1, virtual, 3 cores; bars.yml runs 47867451410 and 47867457418), 30,000 rounds each at the default load: no miss in two runs without the flush or two with it. p50 was 12.0–12.5 ms and p99 17.1–18.0 ms either way.
   - The shape: generated late. No miss was `held`, so a flush can't close the race; design 1233's "If the barrier does not hold" (Q1719) applies to 39.B.
