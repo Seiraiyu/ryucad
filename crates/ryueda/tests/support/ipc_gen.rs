@@ -31,7 +31,7 @@ impl Lcg {
 /// A part's place: (x, y) mm, bottom, turn (degrees).
 fn place(k: usize, rng: &mut Lcg) -> ([f64; 2], bool, u32) {
     let (row, col) = (k / 8, k % 8);
-    let bottom = rng.next() % 4 == 0;
+    let bottom = rng.next().is_multiple_of(4);
     let turn = if bottom {
         90
     } else {
