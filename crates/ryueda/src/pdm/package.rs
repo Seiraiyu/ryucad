@@ -14,13 +14,8 @@ use std::path::{Path, PathBuf};
 
 /// ryueda's formats when the project names none (design 1035): a board
 /// takes `fab` and `render`, a design `bom`, `assembly` and `schematic`.
-pub const DEFAULT: [Format; 5] = [
-    Format::Bom,
-    Format::Render,
-    Format::Fab,
-    Format::Assembly,
-    Format::Schematic,
-];
+/// ryupdm's, so the hosted service reads the same list.
+pub const DEFAULT: [Format; 5] = Format::DEFAULT_EDA;
 
 /// The formats `ryupdm.json` in `files` names, else ryueda's.
 pub fn formats(files: &dyn ryu_doc::source::Source) -> Result<Vec<Format>> {
@@ -529,6 +524,7 @@ fn board_files(
                     findings: false,
                 },
                 compare: None,
+                frame: None,
             };
             let file = format!("render/{side}.png");
             match crate::board::cmd::render(s, part.as_str(), &ask) {

@@ -52,6 +52,7 @@ The design is document 667 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Products.** A product is a `Product`: its binary and version (the user agent), its URL and token variables (`RYUCAD_REVIEW_URL`, `RYUEDA_REVIEW_TOKEN`) and its `review.url` preference. `ryucad::review` keeps its paths, `Action`, audit and packages, codes and answers; `ryueda review` has the shared actions and `where-used --org`. A render row names a `part` (ryucad) or a `block` and `sheet` (ryueda), and `format: "svg"` saves as `.svg`.
 - **Testing.** Its own tests against the fake; ryucad's `tests/review.rs` unchanged through a re-export; ryueda's `tests/review.rs`.
 - **The ledger** (ryuplm 2.B, design 936): `refusal` maps the service's `part_number_taken` to `Code::PartNumberTaken`. `testing::Fake::serve(handler)` answers from a handler (`Fake::start`'s fixed routes are built on it), and `testing::Ledger::start(slug)` is a stateful stand-in for the ledger's four routes (sequences by template, reservations by catalogue, bindings a test sets, a refusal for every call), used by ryuplm's tests and bar.
+- **Boards and packages** (design 1220, plan 9.A). A render row naming a `board` and a `view` saves as `<project>-<board>-<view>-<side>`. `Session::package_get`, `package_build` and `package_share` are ryucad's three package actions, moved unchanged (`MAX_PACKAGE` with them); `ryucad review package` and `ryueda review package` both call them, and each verifies a downloaded zip with its own `release package verify`.
 
 ## ryu-gerber (decided in ryueda 5.C)
 
