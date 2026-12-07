@@ -597,23 +597,44 @@ fn note(
 }
 
 /// A watch's counts for `daemon status`: full checks and why the last
-/// was, files that events missed and a full check found, and whether the
-/// folder is watched at all.
+/// was, files that events missed and a full check found, events that came
+/// late (#1389), what the barrier took, and whether the folder is watched
+/// at all.
 #[derive(Clone, Debug, Default)]
 pub struct WatchStats {
     pub full: u64,
     pub narrowed: u64,
     pub missed: u64,
+    /// Project events heard after their request's barrier ([`Watch::late`]).
+    pub late: u64,
+    /// The time [`Watch::changes`] took, summed, and the longest: what the
+    /// barrier costs a request.
+    pub barrier: Duration,
+    pub barrier_max: Duration,
     pub last_full: Option<&'static str>,
 }
 
+/// `d` in milliseconds, to the microsecond.
+fn ms(d: Duration) -> f64 {
+    d.as_micros() as f64 / 1000.0
+}
+
 impl WatchStats {
+    /// One [`Watch::changes`] that took `d`.
+    pub fn add_barrier(&mut self, d: Duration) {
+        self.barrier += d;
+        self.barrier_max = self.barrier_max.max(d);
+    }
+
     pub fn to_json(&self, unavailable: Option<&str>) -> serde_json::Value {
         let mut v = serde_json::json!({
             "watching": unavailable.is_none(),
             "full_checks": self.full,
             "narrowed_checks": self.narrowed,
             "missed": self.missed,
+            "late": self.late,
+            "barrier_ms": ms(self.barrier),
+            "barrier_max_ms": ms(self.barrier_max),
         });
         if let Some(why) = self.last_full {
             v["last_full"] = serde_json::json!(why);
@@ -989,6 +1010,18 @@ mod tests {
         assert_eq!(s.all, Some("the project folder itself changed"));
         full(&mut s, "file events overflowed");
         assert_eq!(s.all, Some("the project folder itself changed"));
+    }
+
+    #[test]
+    fn watch_stats_say_what_barriers_cost() {
+        let mut w = WatchStats::default();
+        w.add_barrier(Duration::from_micros(1500));
+        w.add_barrier(Duration::from_micros(500));
+        w.late = 2;
+        let v = w.to_json(None);
+        assert_eq!(v["late"], 2);
+        assert_eq!(v["barrier_ms"], 2.0);
+        assert_eq!(v["barrier_max_ms"], 1.5);
     }
 
     /// #1389: a project event at or below the last barrier's marker ID,
