@@ -706,12 +706,13 @@ fn the_crankcase_twins_front_view_mostly_certifies() {
     assert!(j.wrong.is_empty(), "{:?}", j.wrong);
 }
 
-/// #767 (plan 17.C): race bodies 16, 56 and 229, spline revolutions whose
-/// formula's branches `fit_contour` couldn't certify whole, drawn from
-/// ryucad's isometric corner: drawn with no piece the mesh contradicts,
-/// or refused `Uncertain`.
+/// #767 (plan 17.C, closed by ryukei 27): race bodies 16, 56 and 229,
+/// spline revolutions whose formula's branches `fit_contour` couldn't
+/// certify whole, drawn from ryucad's isometric corner: drawn with no
+/// piece the mesh contradicts, or refused `Uncertain`. All three draw, in
+/// 72 to 193 s on one thread; their fits' time is #608's.
 #[test]
-#[ignore = "minutes: the trace after a failed fit (#767)"]
+#[ignore = "minutes: fitting the revolutions' silhouettes (#608)"]
 fn the_slow_revolutions_draw_or_refuse() {
     let bodies = ryukei_testkit::race::bodies(200);
     let v = look(Vector3::new(1.0, -1.0, 1.0));
