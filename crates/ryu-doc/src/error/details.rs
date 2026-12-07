@@ -1200,6 +1200,18 @@ details! {
         key("net", Str, "The net the pour takes."),
         key("layer", Str, "Its copper layer (`top`, `in2`)."),
     ],
+    ImportFeatureDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The feature (`set 12`), or the kind when counted (`teardrops`)."),
+        key("layer", Str, "Its layer, as the source names it."),
+        key("reason", Str, "Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`)."),
+        key("count", Num, "How many of the kind were left out."),
+    ],
+    ImportJoinMissing => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The designator."),
+        key("side", Str, "Where it is missing from: `design` or `board`."),
+    ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),

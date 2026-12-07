@@ -408,6 +408,18 @@ import_shape_as_pour exit 1 "Import shape as pour"
   net str The net the pour takes.
   layer str Its copper layer (`top`, `in2`).
 
+import_feature_dropped exit 1 "Import feature dropped"
+  source str The source file, as the import names it.
+  item str The feature (`set 12`), or the kind when counted (`teardrops`).
+  layer str Its layer, as the source names it.
+  reason str Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`).
+  count num How many of the kind were left out.
+
+import_join_missing exit 1 "Import join missing"
+  source str The source file, as the import names it.
+  item str The designator.
+  side str Where it is missing from: `design` or `board`.
+
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
   got str The project ID found there.
