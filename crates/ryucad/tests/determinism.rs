@@ -7317,8 +7317,7 @@ fn transfer_skipped_section(golden: &mut Golden) {
         {
             let mut call = |m: &str, p: serde_json::Value| {
                 let req = ryucad::proto::Request::from_rpc(m, Some(p)).unwrap();
-                ryucad::server::handle(&mut session, req)
-                    .unwrap_or_else(|e| panic!("{m}: {e}"));
+                ryucad::server::handle(&mut session, req).unwrap_or_else(|e| panic!("{m}: {e}"));
             };
             call("part.create", serde_json::json!({"part": "p"}));
             call(
