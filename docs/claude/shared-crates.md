@@ -130,5 +130,37 @@ The design is document 1022 in the Coxswain planning project `ryucad-ryukei`; th
 - **Why.** ryuplm-v0.2.0's mac check: a file put back with `git checkout` a few milliseconds before `document replace` was unseen by the narrowed check, so the replace recorded the stale bytes as its "before", and `undo` wrote them back over the outside fix. The marker barrier (`Watch::changes`) covers only this process's own writes (#263). FSEvents can hand over another process's write after the request's marker, and the standalone repro passed 6 of 6, so the fault is a race, not a missing path.
 - **(b) macOS checks every file before a write.** `fresh::EVENTS_IN_ORDER` is false on macOS. There, the check for a request that writes also runs the full check: a stat per file, and only files whose stamp moved are read. A daemon's server says the request writes with `fresh::next_check_writes()` (thread-local, taken by the next `Fresh::check`) before it brings its session up to date. The check still counts as narrowed, not full, and what it finds that events missed is counted in `missed`. Reads stay narrowed. The first cut swept on every request, and that cost about 0.55 s a request at 100,000 files on macOS: ryuplm's Mac bars failed (a 200-row window took 570 ms against 200 ms, and `eco list` 1.72 s against 1 s; burn-down dry run 47496241993). So on macOS a read can still answer once from an outside write events haven't named yet. That read-side half is left to a real FSEvents barrier (below). `Fresh::trust_events` sets either way for tests. Linux and Windows are unchanged.
 - **(a) A write records the disk's bytes.** While a daemon's write request runs, `ryu_doc::source::keep_found_under(root)` has `write_atomic` and `remove_file` read each file under the root once, before they first write or remove it. `take_found` gives those bytes, and `ryu_session::activity::as_found` puts them in place of the stamps' "before" for the session's own files, saying so on stderr. So undo puts back what the disk held. ryucad's, ryueda's, ryuplm's and ryudfm's servers each wrap their record this way.
-- **Not done here.** A real FSEvents barrier (a flush, or event IDs), which would also close the read-side half, is a follow-up (its own issue).
+- **Not done here.** A real FSEvents barrier, which would also close the read-side half: #1389, ryucad 39 (below).
 - **Testing.** `where_events_come_late_a_writing_check_checks_every_file` (ryu-session); `a_write_records_what_the_disk_held` (ryu-session's activity); ryucad's `undo_puts_back_an_outside_write_the_watch_missed`, with a watch that drops every event, which fails without (a). The Mac check reruns ryuplm's `doc-undo-bytes` debug script 5 times, watched.
+
+## The macOS watcher (decided in ryucad 39.A, #1389)
+
+- **Why.** The barrier #1389 needs (design 1233) has to flush FSEvents and compare event IDs. notify 8's FSEvents backend drops each event's ID and keeps its stream to itself.
+- **What.** `fresh/macos.rs` watches with one FSEvents stream over the project and the markers' folder:
+  - It is created once (notify restarted its stream for each path it added) and runs on a run loop thread of its own.
+  - It uses notify's flags (file events, latency 0, no defer) plus `MarkSelf`.
+  - Dropping it stops the loop and releases the stream and its handler. Unlike notify, it purges no event history.
+  - Every backend hands `Watch` each event with an `Origin` (the ID, and whether this process caused it; zero and false off macOS).
+  - It reaches FSEvents through `objc2-core-services` and `objc2-core-foundation`, which notify already built (Q1717): no new package. notify now serves only platforms other than Linux and macOS (Windows).
+- **What a daemon reports.** `session.watch` gains three keys:
+  - `late`: project events from another process heard after the barrier they should have come before (an ID at or below the last barrier's marker ID). Only macOS's events carry IDs.
+  - `barrier_ms` and `barrier_max_ms`: what `Watch::changes` took, summed and the longest.
+- **The flush.** `Watch::flush(bool)` puts `FSEventStreamFlushSync` after the marker. It is off by default.
+- **The race.** `fresh::race` runs a cross-process race. The writer is this test binary again (`writer`), told what to write over a loopback socket, because the test harness captures a test's stdout even with `--nocapture`. It writes a file in place or by a rename, the watch is asked at once, and this process keeps rewriting other files as load. It runs four shapes:
+  - in place;
+  - a rename;
+  - in place over a file this process had just written;
+  - in place in a nested folder.
+
+  ci.yml runs 200 rounds on every platform, strict where events come in order (Linux, Windows). The ignored `the_race_at_length` runs 30,000 (`RYU_SESSION_RACE_N`, `RYU_SESSION_RACE_FLUSH=1`, `RYU_SESSION_RACE_LOAD_US`). full.yml runs it on macOS with 10,000 rounds, both ways. bars.yml takes `test=lib`, `args` and `macos-latest` for it on demand. A miss is classed by the ID of the event that named the file later (`Seen::ids`, in tests only), against its barrier's marker:
+  - `held`: at or below the marker, so a flush hands it over;
+  - `after`: above it, so it was numbered after the marker;
+  - `lost`: never named.
+- **Measured.**
+  - mac-m4 (Apple M4), 30,000 rounds each:
+    - At the default load, flush off and on: no miss in two runs each, p50 about 5.2 ms and p99 6.4–6.6 ms either way. The flush costs nothing measurable.
+    - With the load's pause at 100 µs: no miss.
+    - With no pause: 3 and 2 misses without the flush, 2 with it.
+    - Every miss was `after`: an in-place write by the other process, closed before the marker was written, whose event got an ID 33 to 45 above the marker's.
+  - macos-latest (Apple M1, virtual, 3 cores; bars.yml runs 47867451410 and 47867457418), 30,000 rounds each at the default load: no miss in two runs without the flush or two with it. p50 was 12.0–12.5 ms and p99 17.1–18.0 ms either way.
+  - The shape: generated late. No miss was `held`, so a flush can't close the race; design 1233's "If the barrier does not hold" (Q1719) applies to 39.B.
