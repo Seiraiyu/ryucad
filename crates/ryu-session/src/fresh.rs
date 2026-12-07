@@ -326,8 +326,8 @@ const MARKER_WAIT: Duration = Duration::from_secs(2);
 /// has its own, so a second round catches what the first released.
 const ROUNDS: u64 = if cfg!(windows) { 2 } else { 1 };
 
-/// File events for a project folder (inotify, FSEvents,
-/// ReadDirectoryChangesW, through the `notify` crate), so a request checks
+/// File events for a project folder (inotify and FSEvents directly,
+/// ReadDirectoryChangesW through the `notify` crate), so a request checks
 /// only the paths they name. Events come on a thread of their own and may
 /// lag the writes they report, so before a request takes them the watch
 /// marks the moment it started: it makes a file in a folder of its own,
@@ -509,12 +509,28 @@ fn watch_folders(
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::Watcher;
+
+/// Watches the project folder and the markers' folder with one FSEvents
+/// stream, each event with its ID (`macos`, #1389).
+#[cfg(target_os = "macos")]
+fn watch_folders(
+    project: &Path,
+    markers: &Path,
+    on: impl FnMut(Raw, Origin) + Send + 'static,
+) -> std::result::Result<Watcher, String> {
+    Watcher::start(&[project, markers], on)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 type Watcher = notify::RecommendedWatcher;
 
 /// Watches the project folder recursively and the markers' folder alone,
-/// through notify (FSEvents, ReadDirectoryChangesW).
-#[cfg(not(target_os = "linux"))]
+/// through notify (ReadDirectoryChangesW).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn watch_folders(
     project: &Path,
     markers: &Path,

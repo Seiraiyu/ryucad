@@ -10,10 +10,6 @@ license.workspace = true
 # Rust only: no C or assembly to build on any platform.
 blake3 = { version = "1", features = ["pure"] }
 interprocess = "2"
-# File events (inotify, FSEvents, ReadDirectoryChangesW) for freshness.
-# Rust, but for macOS's CoreServices framework, which it links and the
-# system provides.
-notify = "8"
 rayon = "1"
 ryu-doc = { path = "../ryu-doc" }
 serde = { version = "1", features = ["derive"] }
@@ -29,6 +25,17 @@ libc = "0.2"
 # the version notify 8.2.1 already pulls in, so no new package.
 [target.'cfg(target_os = "linux")'.dependencies]
 inotify = { version = "0.11.5", default-features = false }
+
+# macOS's file events through FSEvents directly, keeping each event's ID
+# and the stream to flush (ryucad 39, #1389): the crates notify 8.2.1
+# already built, at its versions, so no new package (Q1717).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFString", "CFRunLoop"] }
+objc2-core-services = { version = "0.3.2", default-features = false, features = ["std", "FSEvents"] }
+
+# Every other platform's file events (ReadDirectoryChangesW) through notify.
+[target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
+notify = "8"
 
 [target.'cfg(windows)'.dependencies]
 widestring = "1"
