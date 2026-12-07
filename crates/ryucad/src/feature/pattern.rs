@@ -9,10 +9,11 @@ use crate::doc::solid::Operation;
 use crate::error::{Code, Error, Result};
 use crate::expr::Env;
 use crate::geometry::geom_json;
-use crate::rebuild::{Applied, Built, Made, Results, ToolBody, apply, finish, instance_json, read};
+use crate::rebuild::{
+    Applied, Built, Made, Results, ToolBody, apply_all, finish, instance_json, read,
+};
 use crate::solid::Solids;
 use crate::units::Unit;
-use rayon::prelude::*;
 use ryukei::boolean::BooleanOp;
 use ryukei::geom::Rigid;
 use serde_json::{Value, json};
@@ -517,24 +518,17 @@ pub(crate) fn build_pattern(
         Operation::Join => BooleanOp::Unite,
         _ => BooleanOp::Subtract,
     };
-    let made: Vec<(Id, Arc<Built>)> = targets
-        .par_iter()
-        .map(|(t, b)| {
-            let r = apply(
-                part,
-                id,
-                "pattern",
-                (kop, operation.as_str()),
-                t,
-                b,
-                &tools,
-                run,
-            )?;
-            Ok(((*t).clone(), Arc::new(r)))
-        })
-        // The first failure in order, not the first a thread found.
-        .collect::<Vec<_>>()
-        .into_iter()
-        .collect::<Result<_>>()?;
-    Ok(Made::new(made))
+    let (solids, warnings) = apply_all(
+        part,
+        id,
+        "pattern",
+        (kop, operation.as_str()),
+        &targets,
+        &tools,
+        run,
+    )?;
+    Ok(Made {
+        warnings,
+        ..Made::new(solids)
+    })
 }

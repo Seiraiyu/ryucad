@@ -266,7 +266,8 @@ fn mirrors_say_what_they_cant_do() {
         (e.code, e.details["role"].as_str()),
         (Code::ReferenceWrongKind, Some("plane"))
     );
-    // Mirrored in a plane of its own symmetry, a joined copy changes nothing.
+    // Mirrored in a plane of its own symmetry, a joined copy changes
+    // nothing: the solid passes through with a warning (#816).
     add(
         &mut s,
         json!({"type": "plane", "id": "mid", "by": "offset", "from": "yz",
@@ -276,8 +277,13 @@ fn mirrors_say_what_they_cant_do() {
         &mut s,
         json!({"type": "mirror", "id": "m", "solid": "b", "plane": "p/mid"}),
     );
-    let e = failure(&mut s, "m");
-    assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+    let part = Id::parse("p", "part").unwrap();
+    let w = s.rebuilt(&part).unwrap().warnings(&part);
+    assert!(
+        w.iter()
+            .any(|w| w["code"] == "feature_no_effect" && w["feature"] == "m"),
+        "{w:?}"
+    );
     // A copy 400 m off leaves the size box.
     must(
         &mut s,
