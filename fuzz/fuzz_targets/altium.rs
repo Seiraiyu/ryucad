@@ -8,7 +8,8 @@
 //! Projects (ryueda 11.D): the bytes as a whole SchDoc or PcbDoc, as one
 //! stream of the fixture project's (`FileHeader`, `Additional`,
 //! `Board6/Data`, `Pads6/Data`, `Rules6/Data`, `Polygons6/Data`,
-//! `WideStrings6/Data`, `Models/0`), or as its PrjPcb's text: read alone,
+//! `WideStrings6/Data`, `Models/0`, `Components6/Data`), or as its
+//! PrjPcb's text: read alone,
 //! then swapped into the fixture project (`tests/data/altium/project`, the
 //! generator's) and the project read whole.
 
@@ -83,15 +84,16 @@ fn with_stream(file: &[u8], path: &str, bytes: &[u8]) -> Vec<u8> {
 
 fn exercise_project(which: u8, rest: &[u8]) {
     const SCH: [&str; 2] = ["FileHeader", "Additional"];
-    const PCB: [&str; 6] = [
+    const PCB: [&str; 7] = [
         "Board6/Data",
         "Pads6/Data",
         "Rules6/Data",
         "Polygons6/Data",
         "WideStrings6/Data",
         "Models/0",
+        "Components6/Data",
     ];
-    match which % 11 {
+    match which % 12 {
         0 => {
             if let Ok(d) = sch::read(rest) {
                 let _ = sch::parts(&d);
@@ -109,7 +111,7 @@ fn exercise_project(which: u8, rest: &[u8]) {
             }
             project_with("chan.SchDoc", &f);
         }
-        k @ 4..=9 => {
+        k @ 4..=10 => {
             let f = with_stream(FIXTURE[3].1, PCB[usize::from(k - 4)], rest);
             let _ = pcb::read(&f);
             project_with("gen.PcbDoc", &f);
