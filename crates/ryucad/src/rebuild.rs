@@ -174,6 +174,9 @@ pub struct Made {
     pub encoded: std::sync::OnceLock<u64>,
     /// What an insert inserted (design 521).
     pub inserted: Option<Arc<crate::insert::Inserted>>,
+    /// Its warnings: `feature_no_effect` for each tool that changed
+    /// nothing of its target (ryucad 36, #816). Empty for most.
+    pub warnings: Vec<Value>,
 }
 
 /// What a join, cut or hole applied to its targets: its own body, its
@@ -299,6 +302,7 @@ impl Made {
             flat: None,
             encoded: Default::default(),
             inserted: None,
+            warnings: Vec::new(),
         }
     }
 }
