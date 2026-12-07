@@ -149,10 +149,10 @@ pub(crate) fn plan_update(
     })?;
     let h = held(project, &target)?;
     let existing = existing_models(project, &h.asm, &target);
-    let models: BTreeMap<String, ModelPart> =
+    let mut models: BTreeMap<String, ModelPart> =
         pplan::models_of(project, &root, &doc, dir, path, &existing)?;
     let pdm = root.join(PDM_CONFIG).is_file();
-    let mut planned = pplan::plan_models(&models, pdm)?;
+    let (mut planned, empty) = pplan::plan_models(&doc, &mut models, pdm)?;
     // The board reads the new bytes.
     planned.push(Planned {
         part: h.board.clone(),
@@ -174,7 +174,8 @@ pub(crate) fn plan_update(
     });
     // The assembly, matched by occurrence and model index.
     let asm = project.part(&h.asm)?;
-    let (fresh, dnp, mut warnings) = pplan::instances(&doc, &target, &h.board, &models);
+    let (fresh, dnp, scaled) = pplan::instances(&doc, &target, &h.board, &models);
+    let mut warnings: Vec<Value> = empty.into_iter().chain(scaled).collect();
     let mut features: Vec<(Id, Feature)> = Vec::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut taken: Vec<String> = Vec::new();

@@ -404,6 +404,7 @@ class Code(str, Enum):
     PCBA_MODEL_CHANGED = "pcba_model_changed"
     PCBA_MODEL_SCALED = "pcba_model_scaled"
     PCBA_PART_NOT_FOUND = "pcba_part_not_found"
+    PCBA_MODEL_EMPTY = "pcba_model_empty"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
     BOARD_NET_NOT_FOUND = "board_net_not_found"
     BOARD_UNPLACED = "board_unplaced"
@@ -914,6 +915,7 @@ EXIT: dict[Code, int] = {
     Code.PCBA_MODEL_CHANGED: 1,
     Code.PCBA_MODEL_SCALED: 1,
     Code.PCBA_PART_NOT_FOUND: 1,
+    Code.PCBA_MODEL_EMPTY: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
     Code.BOARD_NET_NOT_FOUND: 1,
     Code.BOARD_UNPLACED: 1,

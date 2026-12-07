@@ -212,7 +212,7 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - `pcba_unreadable` (with `pointer`) and `pcba_format_too_new`;
   - `pcba_model_missing` (`occurrence`, `file`) and `pcba_model_changed` (`expected`, `found`);
   - `pcba_part_not_found` for a `ryucad` model naming a part the project hasn't.
-  A scaled model warns `pcba_model_scaled` (`occurrence`, `footprint`) and is left out. A model that won't heal fails its own part (`import_failed`), and the board and the rest still build.
+  A scaled model warns `pcba_model_scaled` (`occurrence`, `footprint`) and is left out. A model file with no body to import (a stub, such as the smoke library's KiCad test model) makes no part and its placements get no instance; it warns `pcba_model_empty` (`blake3`, `occurrences`), on import and update alike (ryueda 9.D). A model that won't heal fails its own part (`import_failed`), and the board and the rest still build.
 - **Heights.** The answer's `heights` gives each model part's `above_nm` over the top face and `below_nm` under the bottom face, rounded outwards. A placement's extent along z is its turn's extent, measured once per turn, moved by its z. A body whose extent can't be bounded marks the part `uncertain`.
 - **Updates by occurrence.** `import --update imports/<id>.pcba.json` (`pcba::update`):
   - instances matched by occurrence and model index keep their IDs and take their new poses (an instance freed by hand stays free);

@@ -267,6 +267,42 @@ mod refusals {
         assert_eq!(n, 1, "the board alone");
     }
 
+    /// A model file with nothing to import (the smoke library's KiCad
+    /// stub, a lone point; ryueda 9.D): no part is made of it, its
+    /// placements get no instance, and the board and the rest still
+    /// import.
+    #[test]
+    fn a_model_with_no_body_warns_and_is_left_out() {
+        let bytes = b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('empty'),'2;1');\nFILE_NAME('empty','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n".to_vec();
+        let b3 = blake3::hash(&bytes).to_hex().to_string();
+        let mut d = mcad::testing::two_parts();
+        d.parts.get_mut("s1/u1").unwrap().models[0].model = mcad::ModelRef::Step {
+            file: format!("models/{b3}.step"),
+            blake3: b3.clone(),
+        };
+        let (_out, path) = laid_out(&d, &bytes);
+        let (_dir, mut s) = fresh();
+        let a = import(&mut s, &path, json!({})).unwrap();
+        assert_eq!(
+            a["warnings"],
+            json!([{"code": "pcba_model_empty", "blake3": b3, "occurrences": ["s1/u1"]}]),
+            "{a}"
+        );
+        assert_eq!(a["pcba"]["models"], json!([]), "{a}");
+        let asm = s
+            .project()
+            .part(&crate::doc::id::Id::parse("two", "part").unwrap())
+            .unwrap()
+            .clone();
+        let n = asm
+            .features
+            .values()
+            .flatten()
+            .filter_map(|f| f.instance())
+            .count();
+        assert_eq!(n, 1, "the board alone");
+    }
+
     #[test]
     fn a_model_that_cant_be_healed_fails_its_part_alone() {
         // OCCT's sheet offset from a spline: ryustep refuses it.
