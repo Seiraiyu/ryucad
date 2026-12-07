@@ -133,6 +133,22 @@ fn check_references(
     Ok(followed)
 }
 
+/// Feature `fid`'s `feature_no_effect` warnings as part `pid` now
+/// rebuilds (#816). None inside a batch, which reports its rebuild at
+/// its end, or when the part fails to rebuild (its report says why).
+fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id) -> Vec<Value> {
+    if session.defers_solves() {
+        return Vec::new();
+    }
+    match session.rebuilt(pid) {
+        Ok(r) => r
+            .output(fid)
+            .map(|o| o.own_warnings().to_vec())
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// [`check_references`] against `results`: the kind's own checks.
 fn check_resolved(
     p: &Part,
@@ -301,6 +317,7 @@ pub(crate) fn feature_add(
     if !assemblies.is_empty() {
         v["assemblies"] = json!(assemblies);
     }
+    followed.extend(no_effect_of(session, &pid, &fid));
     if !followed.is_empty() {
         v["warnings"] = json!(followed);
     }
@@ -467,6 +484,7 @@ pub(crate) fn feature_edit(
     let reached = crate::mate::reached(session.project(), &pid);
     let mut warnings = crate::mate::failing_warnings(session, &reached, "");
     warnings.extend(followed);
+    warnings.extend(no_effect_of(session, &pid, &fid));
     let saved = session.project().part(&pid)?;
     let revision = &saved.revision;
     let mut v = json!({"feature": feature_report(saved, session.project().manifest.default_unit, &fid, &f), "revision": revision});

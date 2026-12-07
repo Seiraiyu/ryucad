@@ -327,6 +327,15 @@ pub enum Output {
 
 impl Output {
     /// What an insert inserted, if the feature is one that built.
+    /// A body-making feature's own warnings (`feature_no_effect`); none
+    /// for anything else.
+    pub fn own_warnings(&self) -> &[Value] {
+        match self {
+            Output::Solids(m) => &m.warnings,
+            _ => &[],
+        }
+    }
+
     pub fn inserted(&self) -> Option<&crate::insert::Inserted> {
         match self {
             Output::Solids(m) => m.inserted.as_deref(),

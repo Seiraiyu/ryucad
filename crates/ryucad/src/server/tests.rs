@@ -1788,10 +1788,11 @@ fn features_that_fail_to_build_are_listed_failed() {
                "placement": {"origin": [x, 0, 0]}})
     };
     call(&mut s, "feature.add", unit("a", 0)).unwrap();
-    // A cut far from the box takes nothing: its file loads, but it
-    // fails to build.
-    let mut cut = unit("c", 100);
-    cut["operation"] = json!("cut");
+    // A cut that leaves nothing of the box: its file loads, but it
+    // fails to build. (A cut that misses builds since #816.)
+    let cut = json!({"part": "p", "type": "box", "id": "c", "operation": "cut",
+                     "params": {"x": 20, "y": 20, "z": 20},
+                     "placement": {"origin": [-5, -5, -5]}});
     call(&mut s, "feature.add", cut).unwrap();
     // One after it on the same solid is blocked by it.
     let mut d = unit("d", 5);
@@ -1801,7 +1802,7 @@ fn features_that_fail_to_build_are_listed_failed() {
     let f = &list["features"];
     assert_eq!(f[0]["ok"], true);
     assert_eq!(f[1]["ok"], false);
-    assert_eq!(f[1]["error"]["code"], "operation_no_effect");
+    assert_eq!(f[1]["error"]["code"], "body_emptied");
     assert!(f[1].get("blocked").is_none());
     assert_eq!(f[2]["ok"], false);
     assert_eq!(f[2]["blocked"], true);
@@ -2478,7 +2479,8 @@ fn the_model_is_its_solids() {
     add(
         &mut s,
         json!({"type": "box", "id": "miss", "operation": "cut", "targets": ["a"],
-               "params": {"x": 1, "y": 1, "z": 1}, "placement": {"origin": [50, 0, 0]}}),
+               "params": {"x": 100, "y": 100, "z": 100},
+               "placement": {"origin": [-50, -50, -50]}}),
     );
     let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
     let solid = &e.details["parts"][0]["solids"][0];
@@ -2486,7 +2488,7 @@ fn the_model_is_its_solids() {
         (&solid["ok"], &solid["shown"]),
         (&json!(false), &json!("c"))
     );
-    assert_eq!(solid["error"]["code"], "operation_no_effect");
+    assert_eq!(solid["error"]["code"], "body_emptied");
     let m = call(&mut s, "mesh.get", json!({"part": "p"})).unwrap();
     assert_eq!(m["bodies"][0]["hash"], solid["hash"]);
 }
@@ -5702,4 +5704,61 @@ fn a_batch_marks_per_op_and_a_proposal_refuses_assume() {
         (e.code, e.details["pointer"].as_str()),
         (Code::InvalidParam, Some("/request/params/assume"))
     );
+}
+
+/// #816: a cut that changes nothing (inside a bore) is a warning in
+/// feature.add's and feature.edit's answers and under its feature in the
+/// rebuild, and the join after it builds.
+#[test]
+fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
+    let (_dir, mut s) = fresh();
+    call(&mut s, "part.create", json!({"part": "demo"})).unwrap();
+    let add = |s: &mut Session, f: Value| {
+        let mut f = f;
+        f["part"] = json!("demo");
+        call(s, "feature.add", f).unwrap()
+    };
+    let cylinder = |id: &str, op: &str, r: f64, h: f64, at: [f64; 3]| {
+        json!({"type": "cylinder", "id": id, "operation": op, "targets": ["base"],
+               "params": {"radius": r, "height": h}, "placement": {"origin": at}})
+    };
+    add(
+        &mut s,
+        json!({"type": "cylinder", "id": "base", "params": {"radius": 20, "height": 10}}),
+    );
+    add(&mut s, cylinder("bore", "cut", 6.0, 14.0, [0.0, 0.0, -2.0]));
+    let v = add(
+        &mut s,
+        cylinder("redundant", "cut", 5.0, 14.0, [0.0, 0.0, -2.0]),
+    );
+    let w = &v["warnings"][0];
+    assert_eq!(
+        (&w["code"], &w["feature"], &w["target"], &w["tool"]),
+        (
+            &json!("feature_no_effect"),
+            &json!("redundant"),
+            &json!("base"),
+            &json!("redundant")
+        ),
+        "{v}"
+    );
+    let v = add(&mut s, cylinder("boss", "join", 4.0, 6.0, [12.0, 0.0, 8.0]));
+    assert!(v.get("warnings").is_none(), "{v}");
+    let rb = call(&mut s, "rebuild", json!({"part": "demo"})).unwrap();
+    assert_eq!(rb["parts"][0]["failed"], 0, "{rb}");
+    let features = rb["parts"][0]["features"].as_array().unwrap();
+    let redundant = features.iter().find(|f| f["id"] == "redundant").unwrap();
+    assert_eq!(redundant["ok"], true, "{redundant}");
+    assert_eq!(
+        redundant["warnings"][0]["code"], "feature_no_effect",
+        "{redundant}"
+    );
+    // An edit that makes it cut takes the warning away.
+    let v = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "demo", "id": "redundant", "params": {"radius": 8}}),
+    )
+    .unwrap();
+    assert!(v.get("warnings").is_none(), "{v}");
 }

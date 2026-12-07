@@ -570,9 +570,14 @@ pub(crate) fn part_report(
                 Ok(o) => o.inserted().map(|i| i.warnings.as_slice()),
                 Err(_) => None,
             };
+            let made: &[Value] = match b {
+                Ok(o) => o.own_warnings(),
+                Err(_) => &[],
+            };
             let own: Vec<&Value> = inserted
                 .unwrap_or_default()
                 .iter()
+                .chain(made)
                 .chain(followed.iter().filter(|w| w["feature"] == fid.as_str()))
                 .collect();
             if !own.is_empty() {
