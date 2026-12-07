@@ -1906,16 +1906,23 @@ fn the_bucks_scene_through_a_warm_daemon() {
     ];
     let first = ryueda(&scene);
     let owners = first["owners"].as_array().unwrap().len();
-    let mut worst = Duration::ZERO;
+    let mut rounds = Vec::new();
     for _ in 0..5 {
         let t = Instant::now();
         let v = ryueda(&scene);
-        worst = worst.max(t.elapsed());
+        rounds.push(t.elapsed());
         assert_eq!(v["owners"].as_array().unwrap().len(), owners);
     }
-    println!("the buck's scene ({owners} owners) through a warm daemon: worst {worst:?}");
+    println!(
+        "the buck's scene ({owners} owners) through a warm daemon: worst {:?}, rounds {rounds:?}",
+        rounds.iter().max().unwrap()
+    );
     ryueda(&["daemon", "stop"]);
-    assert!(worst <= bar(Duration::from_millis(50)), "{worst:?}");
+    // The worst round with RYUEDA_BARS=1, else the median (#1406: one
+    // stalled round on a shared runner, 759.6 ms on windows-latest, where
+    // a quiet Linux box takes 4.7 ms).
+    let judged = judged(&rounds, strict());
+    assert!(judged <= bar(Duration::from_millis(50)), "{rounds:?}");
 }
 
 /// Design 1035's scale bars (ryueda 14.A) on `Spec::scale()`, through a
@@ -2382,8 +2389,11 @@ fn the_rp2040s_pair_and_route_are_within_their_bars() {
             // recorded as 7.E's misses are (#1277).
             recorded_over(reals, want, "#1277");
         } else {
-            let worst = *reals.iter().max().unwrap();
-            assert!(worst < bar(want), "{what}: {worst:?}");
+            // The worst round with RYUEDA_BARS=1, else the median (#1406:
+            // one stalled `pair` round of 1.62 s on windows-latest among
+            // four of 80 to 254 ms).
+            let got = judged(reals, strict());
+            assert!(got < bar(want), "{what}: {got:?} of {reals:?}");
         }
         let (r, d) = (judged(reals, false), judged(drys, false));
         assert!(
