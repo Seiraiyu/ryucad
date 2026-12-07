@@ -2468,12 +2468,13 @@ pub(crate) mod tests {
     fn a_failing_feature_neither_side_has_does_not_block_the_merge() {
         let mut m = boxed();
         both_edit(&mut m, json!({"x": 12}), json!({"y": 12}));
-        // Work in progress, never committed: a part whose cut misses.
+        // Work in progress, never committed: a part whose cut leaves
+        // nothing (a cut that misses builds since #816).
         m.call("part.create", json!({"part": "q"})).unwrap();
         for f in [
             json!({"type": "box", "id": "b", "params": {"x": 10, "y": 10, "z": 10}}),
             json!({"type": "cylinder", "id": "miss", "operation": "cut", "targets": ["b"],
-                   "params": {"radius": 1, "height": 1}, "placement": {"origin": [50, 50, 50]}}),
+                   "params": {"radius": 100, "height": 100}, "placement": {"origin": [-50, -50, -50]}}),
         ] {
             let mut f = f;
             f["part"] = json!("q");
@@ -2494,7 +2495,7 @@ pub(crate) mod tests {
         assert_eq!(a.as_array().unwrap().len(), 1, "{v}");
         assert_eq!(a[0]["part"], "q");
         assert_eq!(a[0]["feature"], "miss");
-        assert_eq!(a[0]["error"], "operation_no_effect");
+        assert_eq!(a[0]["error"], "body_emptied");
         assert_eq!(a[0]["failed_on"], json!([]));
         // Staging it changes nothing: the merge is clean but for it.
         m.git(&["add", "-A"]);
@@ -3950,15 +3951,14 @@ pub(crate) mod tests {
         )
         .unwrap();
         m.commit("theirs: a row");
-        // Ours makes the box 6 mm long: the last of the row cuts nothing.
+        // Ours deletes the hole the row repeats, leaving it hanging. (A
+        // shorter box, whose last instance would cut nothing, is only a
+        // warning since #816.)
         m.git(&["checkout", "-q", "main"]);
         m.session.reload().unwrap();
-        m.call(
-            "feature.edit",
-            json!({"part": "p", "id": "b", "params": {"x": 6}}),
-        )
-        .unwrap();
-        m.commit("ours: a shorter box");
+        m.call("feature.delete", json!({"part": "p", "id": "h"}))
+            .unwrap();
+        m.commit("ours: no hole");
         m.merge("theirs");
         let v = m.call("merge.status", json!({})).unwrap();
         let c: Vec<&Value> = v["conflicts"]
@@ -3970,8 +3970,6 @@ pub(crate) mod tests {
         assert_eq!(c.len(), 1, "{v}");
         assert_eq!(c[0]["concerns"]["feature"], "row");
         assert_eq!(c[0]["cause"], "ours", "{v}");
-        assert_eq!(c[0]["error"]["code"], "operation_no_effect");
-        assert_eq!(c[0]["error"]["details"]["instance"], json!([2]));
     }
 
     #[test]

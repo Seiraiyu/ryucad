@@ -1647,6 +1647,13 @@ pub(crate) fn no_effect_warning(part: &Id, e: &Error) -> Value {
     w
 }
 
+/// Each target as [`apply_all`] left it, and the warnings of the tools
+/// that changed nothing.
+pub(crate) type Applying = (Vec<(Id, Arc<Built>)>, Vec<Value>);
+
+/// One target as [`apply_all`] left it, with its warnings.
+type Each = (Id, Arc<Built>, Vec<Value>);
+
 /// Applies `tools` to each of `targets` for feature `id` ([`combine`]),
 /// side by side, reporting the first failure in order: each target as
 /// the operation left it, or passed through where no tool changed it,
@@ -1660,8 +1667,7 @@ pub(crate) fn apply_all(
     targets: &[(&Id, &Built)],
     tools: &[ToolBody],
     run: &crate::rebuild::Run,
-) -> Result<(Vec<(Id, Arc<Built>)>, Vec<Value>)> {
-    type Each = (Id, Arc<Built>, Vec<Value>);
+) -> Result<Applying> {
     let each: Vec<Result<Each>> = targets
         .par_iter()
         .map(|(t, b)| {
