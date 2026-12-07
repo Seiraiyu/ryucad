@@ -83,6 +83,7 @@ mod ffi {
         ) -> Result<UniquePtr<Shape>>;
         fn step_read(path: &str, fix: bool) -> Result<UniquePtr<Shape>>;
         fn xde_colours(path: &str) -> Result<Vec<f64>>;
+        fn xde_instance_colours(path: &str) -> Result<Vec<f64>>;
         fn xde_properties(path: &str) -> Result<Vec<XdeProp>>;
         fn step_write(s: &Shape, path: &str, ap242: bool) -> Result<()>;
         fn stl_read(path: &str) -> Result<OcctMesh>;
@@ -685,8 +686,20 @@ pub struct XdeColour {
 /// XDE reads them with colour mode on.
 pub fn xde_colours(path: &std::path::Path) -> Result<Vec<XdeColour>, String> {
     let raw = ffi::xde_colours(&path.to_string_lossy()).map_err(|e| e.to_string())?;
-    Ok(raw
-        .as_chunks::<8>()
+    Ok(colours_of(&raw))
+}
+
+/// Every leaf solid of a file's tree at its place, with the colour XDE
+/// gives that instance (SHUO mode on: overrides more than one usage
+/// deep, where XDE reads them). No faces.
+pub fn xde_instance_colours(path: &std::path::Path) -> Result<Vec<XdeColour>, String> {
+    let raw = ffi::xde_instance_colours(&path.to_string_lossy()).map_err(|e| e.to_string())?;
+    Ok(colours_of(&raw))
+}
+
+/// The shim's rows of eight: face or solid, centroid, colour or none.
+fn colours_of(raw: &[f64]) -> Vec<XdeColour> {
+    raw.as_chunks::<8>()
         .0
         .iter()
         .map(|r| XdeColour {
@@ -694,7 +707,7 @@ pub fn xde_colours(path: &std::path::Path) -> Result<Vec<XdeColour>, String> {
             centre: [r[1], r[2], r[3]],
             rgba: (r[4] >= 0.0).then_some([r[4], r[5], r[6], r[7]]),
         })
-        .collect())
+        .collect()
 }
 
 /// What OCCT's XDE reads onto a label: its material, or a named datum.
