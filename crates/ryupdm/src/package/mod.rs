@@ -61,6 +61,29 @@ impl Format {
     /// What a project that names none packages: every format but `dxf`.
     pub const DEFAULT: [Format; 4] = [Format::Bom, Format::Pdf, Format::Render, Format::Step];
 
+    /// What ryueda packages when the project names none (design 1035): a
+    /// board takes `fab` and `render`, a design `bom`, `assembly` and
+    /// `schematic`.
+    pub const DEFAULT_EDA: [Format; 5] = [
+        Format::Bom,
+        Format::Render,
+        Format::Fab,
+        Format::Assembly,
+        Format::Schematic,
+    ];
+
+    /// What `product` (one of [`PRODUCTS`]) packages when the project
+    /// names no formats; `None` for a product that builds no packages.
+    /// The hosted service keys a package by them before it is built
+    /// (design 1220).
+    pub fn defaults(product: &str) -> Option<&'static [Format]> {
+        match product {
+            "ryucad" => Some(&Format::DEFAULT),
+            "ryueda" => Some(&Format::DEFAULT_EDA),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Format::Bom => "bom",
@@ -527,6 +550,27 @@ pub fn archive(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> Result<Vec<u
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn each_product_has_its_default_formats() {
+        assert_eq!(Format::defaults("ryucad"), Some(&Format::DEFAULT[..]));
+        assert_eq!(
+            Format::defaults("ryueda"),
+            Some(
+                &[
+                    Format::Bom,
+                    Format::Render,
+                    Format::Fab,
+                    Format::Assembly,
+                    Format::Schematic
+                ][..]
+            )
+        );
+        assert_eq!(Format::defaults("ryuplm"), None);
+        for p in PRODUCTS {
+            assert!(Format::defaults(p).is_some(), "{p} builds packages");
+        }
+    }
 
     pub(crate) fn manifest() -> Manifest {
         let record = br#"{"kind":"ryupdm.release"}"#;

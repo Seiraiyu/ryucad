@@ -485,6 +485,10 @@ pub type Checked =
 pub struct Checks {
     pub from: BTreeMap<String, Checked>,
     pub to: BTreeMap<String, Checked>,
+    /// Each board's scene owners on each side, when `layers` are asked
+    /// (ryupdm 9.A); absent for a board the side hasn't or can't build.
+    pub from_owners: BTreeMap<String, std::sync::Arc<Vec<super::scene::Owner>>>,
+    pub to_owners: BTreeMap<String, std::sync::Arc<Vec<super::scene::Owner>>>,
 }
 
 /// A finding as `--drc` lists it.
@@ -602,6 +606,12 @@ pub fn section(
             from: sa.as_ref().map(|s| s.2.clone()).unwrap_or_default(),
             to: sb.as_ref().map(|s| s.2.clone()).unwrap_or_default(),
         };
+        let layers = (opts.drc && opts.layers).then(|| {
+            let none: Vec<super::scene::Owner> = Vec::new();
+            let now = checks.to_owners.get(id).map_or(&none, |o| &**o);
+            let then = checks.from_owners.get(id).map_or(&none, |o| &**o);
+            changed_layers(id, &objs, &labels, now, then, board.as_ref())
+        });
         let mut e = json!({
             "board": id,
             "ref": format!("board/{id}"),
@@ -614,6 +624,9 @@ pub fn section(
         }
         if let Some(r) = rules {
             e["rules"] = r;
+        }
+        if let Some(l) = layers {
+            e["layers"] = json!(l);
         }
         if list {
             e["objects"] = json!(
@@ -834,6 +847,34 @@ pub fn compare(
     }
     c.leaders.sort();
     c
+}
+
+/// The layers a board's change shows on (ryupdm 9.A), by name: those of
+/// every working owner [`compare`] marks and of every owner of the
+/// revision it ghosts, a changed pour's old fill among them. What the
+/// hosted service draws before and after.
+pub fn changed_layers(
+    board: &str,
+    objects: &[Object],
+    labels: &Labels,
+    now: &[super::scene::Owner],
+    then: &[super::scene::Owner],
+    board_file: Option<&Value>,
+) -> BTreeSet<String> {
+    let c = compare(board, objects, labels, now, then, board_file, true);
+    let mut out = BTreeSet::new();
+    let mut take = |list: &[super::scene::Owner], r: &str| {
+        if let Ok(i) = list.binary_search_by(|o| o.reference.as_str().cmp(r)) {
+            out.extend(list[i].layers.keys().cloned());
+        }
+    };
+    for r in c.marks.keys() {
+        take(now, r);
+    }
+    for r in &c.ghosts {
+        take(then, r);
+    }
+    out
 }
 
 /// A dash's length and the gap after it: ghosts and leaders (plan 14.B).
