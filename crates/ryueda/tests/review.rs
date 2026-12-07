@@ -62,7 +62,11 @@ fn review_against_a_fake_service() {
                     {"project": "board", "block": "breakout", "sheet": "s1", "side": "before",
                      "url": "/api/v1/artifacts/b"},
                     {"project": "board", "block": "breakout", "sheet": "s1", "side": "after",
-                     "url": "/api/v1/artifacts/a"}]}),
+                     "url": "/api/v1/artifacts/a"},
+                    {"project": "board", "board": "main", "view": "top", "side": "after",
+                     "format": "svg", "url": "/api/v1/artifacts/m"},
+                    {"project": "board", "board": "main", "view": "copper.in1", "side": "before",
+                     "url": "/api/v1/artifacts/n"}]}),
         ),
         (
             "GET",
@@ -77,6 +81,20 @@ fn review_against_a_fake_service() {
             200,
             "image/png",
             vec![2],
+        ),
+        (
+            "GET",
+            "/api/v1/artifacts/m".to_owned(),
+            200,
+            "image/svg+xml",
+            vec![3],
+        ),
+        (
+            "GET",
+            "/api/v1/artifacts/n".to_owned(),
+            200,
+            "image/png",
+            vec![4],
         ),
         json(
             "GET",
@@ -119,6 +137,16 @@ fn review_against_a_fake_service() {
         std::fs::read(board.join("shots/board-breakout-s1-after.png")).unwrap(),
         vec![2]
     );
+    assert_eq!(
+        std::fs::read(board.join("shots/board-main-top-after.svg")).unwrap(),
+        vec![3],
+        "a board's view"
+    );
+    assert_eq!(
+        std::fs::read(board.join("shots/board-main-copper.in1-before.png")).unwrap(),
+        vec![4]
+    );
+    assert_eq!(v["result"]["files"].as_array().unwrap().len(), 4, "{v}");
     let (code, v) = review(&board, &run, &fake.url, &["update"]);
     assert_eq!(
         (code, &v["error"]["code"]),
@@ -197,5 +225,67 @@ fn where_used_across_the_organization() {
         (code, &v["error"]["code"]),
         (4, &j!("review_failed")),
         "schema 2 isn't read: {v}"
+    );
+}
+
+/// `ryueda review package` asks the service for a release's package, as
+/// `ryucad review package` does (ryupdm 9.A): one not built says its
+/// state, a queued build is pending, and share posts its days.
+#[test]
+fn packages_asked_of_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    git(
+        &top,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/boards.git",
+        ],
+    );
+    let package = "/api/v1/repos/acme/boards/releases/main/A/package";
+    let fake = Fake::start(vec![
+        json("GET", package, 200, j!({"state": "building"})),
+        json("POST", package, 202, j!({"state": "queued"})),
+        json(
+            "POST",
+            &format!("{package}/share"),
+            201,
+            j!({"url": "https://review.example/s/1"}),
+        ),
+    ]);
+    let (code, v) = review(&board, &run, &fake.url, &["package", "get", "main", "A"]);
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "review_not_found", "{v}");
+    assert_eq!(v["error"]["details"]["state"], "building", "{v}");
+    assert!(!board.join("main-A.zip").exists(), "nothing written");
+    // A build the service queued (202) reads as pending, as it does for
+    // `ryucad review package build`: the shared client's rule.
+    let (code, v) = review(&board, &run, &fake.url, &["package", "build", "main", "A"]);
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "review_pending", "{v}");
+    let (code, v) = review(
+        &board,
+        &run,
+        &fake.url,
+        &["package", "share", "main", "A", "--days", "3"],
+    );
+    assert_eq!(
+        (code, &v["result"]["url"]),
+        (0, &j!("https://review.example/s/1")),
+        "{v}"
+    );
+    let seen = fake.seen.lock().unwrap();
+    let shared = seen
+        .iter()
+        .find(|s| s.method == "POST" && s.path.ends_with("/share"))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&shared.body).unwrap(),
+        j!({"days": 3})
     );
 }

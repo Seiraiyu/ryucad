@@ -71,9 +71,10 @@ pub fn handle_safely(
 }
 
 /// Whether `req`'s answer is one the hosted review service reads
-/// (design 667): it says its schema, [`crate::OUTPUT_SCHEMA`]. `check`'s
-/// report and `scene`'s head say it where they are built; `bom`, `bom
-/// diff`, `where-used` and `release check` give ryupdm's.
+/// (designs 667 and 1220): it says its schema, [`crate::OUTPUT_SCHEMA`].
+/// `check`'s report and both scenes' heads say it where they are built;
+/// `bom`, `bom diff`, `where-used`, `release check` and `release
+/// package` give ryupdm's.
 fn versioned(req: &Request) -> bool {
     matches!(
         req,
@@ -84,6 +85,8 @@ fn versioned(req: &Request) -> bool {
             | Request::LibUpdate { .. }
             | Request::Render { .. }
             | Request::Resolve { .. }
+            | Request::BoardRender { .. }
+            | Request::BoardList { .. }
     )
 }
 
@@ -393,6 +396,32 @@ fn frame_projects(
         .collect()
 }
 
+/// `board render --frame`'s window: board `id` at each revision named
+/// (ryupdm 9.A); `invalid_param` with `window`, which names the view.
+fn board_frame(
+    session: &mut Session,
+    id: &crate::id::Id,
+    revs: &[String],
+    window: bool,
+) -> Result<Option<ryu_board::geom::Rect>> {
+    if revs.is_empty() {
+        return Ok(None);
+    }
+    if window {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--frame fits the board at several revisions and --window names the view itself: ask one or the other",
+        )
+        .with("param", "frame"));
+    }
+    let at = frame_projects(session, revs)?;
+    let projects: Vec<&Project> = at
+        .iter()
+        .map(|p| p.as_deref().unwrap_or(session.project()))
+        .collect();
+    Ok(crate::board::cmd::frame_window(&projects, id))
+}
+
 /// A request answered from the working files.
 fn working(
     session: &mut Session,
@@ -473,21 +502,29 @@ fn working(
             ratsnest,
             findings,
             compare,
+            frame,
             ..
-        } => crate::board::cmd::render(
-            session,
-            &board,
-            &crate::board::cmd::RenderAsk {
-                layers: &layers,
-                side: side.as_deref(),
-                net: net.as_deref(),
-                window: window.as_ref(),
-                size,
-                format: &format,
-                marks: crate::board::cmd::Marks { ratsnest, findings },
-                compare: compare.as_deref(),
-            },
-        ),
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            let frame = board_frame(session, &id, &frame, window.is_some())?;
+            crate::board::cmd::render(
+                session,
+                &board,
+                &crate::board::cmd::RenderAsk {
+                    layers: &layers,
+                    side: side.as_deref(),
+                    net: net.as_deref(),
+                    window: window.as_ref(),
+                    size,
+                    format: &format,
+                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                    compare: compare.as_deref(),
+                    frame,
+                },
+            )
+        }
         Request::Render {
             design,
             block,
@@ -821,9 +858,11 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             format,
             ratsnest,
             findings,
+            frame,
             ..
         } => {
             let b = crate::board::cmd::find(p, &board)?;
+            let frame = board_frame(session, &b.id, &frame, window.is_some())?;
             let c = crate::board::drc::check(p, b)?;
             crate::board::cmd::render_of(
                 p,
@@ -839,6 +878,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                     format: &format,
                     marks: crate::board::cmd::Marks { ratsnest, findings },
                     compare: None,
+                    frame,
                 },
                 None,
             )
@@ -2457,6 +2497,7 @@ fn dispatch(
                 boards,
                 board,
                 drc,
+                layers: drc,
             },
         ),
         Request::Check { against, .. } => {

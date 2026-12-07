@@ -4,5 +4,5 @@ board.buck.compare.scene.copper 5fa399444d6dc9d903fba2f0ae16fca1
 board.buck.compare.top.png 3424afa6576c7b2ac620f0b099c5f643
 board.buck.compare.top.svg 81b21c07d0abc8d19a367069b22010f6
 diff.buck.boards 3d49d15161d0a414f97d6230c52a9b70
-diff.buck.boards.drc e83b5e755aac8b52ecf14b5a3efe3795
+diff.buck.boards.drc 450f61865ea5622268200cbee1abec94
 diff.buck.boards.list 074aca453088a3d3f40d990dcb68fdcf
