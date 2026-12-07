@@ -448,6 +448,16 @@ details! {
         key("point", Str, "The point at fault."),
         key("annotation", Str, "The annotation that would change nothing."),
     ],
+    FeatureNoEffect => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The feature whose tool changed nothing."),
+        key("target", Str, "The solid that tool left unchanged."),
+        key("operation", Str, "The operation (`join`, `cut`, `intersect`)."),
+        key("tool", Str, "The tool that touched nothing."),
+        key("point", Str, "A hole's point or place whose tool it was."),
+        key("seed", Str, "A pattern's seed whose instance it was."),
+        key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
+    ],
     LabelNotFound => [
         key("part", Str, "The part whose label is missing."),
         key("label", Str, "The label asked for."),
