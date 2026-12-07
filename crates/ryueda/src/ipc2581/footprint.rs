@@ -292,15 +292,15 @@ fn custom(polys: Vec<Vec<Point>>, drill: i64) -> Option<(PadShape, [i64; 2])> {
     ))
 }
 
-/// What a pin is drawn with: its shape, size and the rotation its
-/// dictionary entry adds, or `None`.
+/// What a pin is drawn with: its shape, size and its dictionary entry's
+/// own transform, or `None`.
 fn pin_shape(
     doc: &Doc,
     pin: &Pin,
     land: Option<&Pin>,
     drill: i64,
     holes: &mut usize,
-) -> Option<(PadShape, [i64; 2], i64)> {
+) -> Option<(PadShape, [i64; 2], Xform)> {
     let prim = pin
         .primitive
         .as_ref()
@@ -319,7 +319,7 @@ fn pin_shape(
                 })
                 .collect();
             let (s, size) = custom(rings(&contours_shape(&areas), holes), drill)?;
-            return Some((s, size, 0));
+            return Some((s, size, Xform::default()));
         }
         let e = doc.dict.standard.get(id)?;
         let (s, size) = match &e.primitive {
@@ -332,14 +332,14 @@ fn pin_shape(
             },
             Primitive::Outline(cs) => custom(rings(&contours_shape(cs), holes), drill)?,
         };
-        return Some((s, size, e.xform.rotation_mdeg));
+        return Some((s, size, e.xform));
     }
     let outline = pin.outline.as_ref()?;
     let (s, size) = custom(
         rings(&contours_shape(std::slice::from_ref(outline)), holes),
         drill,
     )?;
-    Some((s, size, 0))
+    Some((s, size, Xform::default()))
 }
 
 /// A drawing as footprint shapes on its layer.
@@ -453,6 +453,13 @@ pub fn footprints(
             } else {
                 pin.number.clone()
             };
+            // Its pad's centre: its location, moved by its own transform's
+            // offset (testcase6's resistors), and its dictionary entry's
+            // offset placed by it.
+            let pad_centre = |entry: &Xform| {
+                let q = geom::place(entry.offset, &pin.xform);
+                [pin.at[0] + q[0], pin.at[1] + q[1]]
+            };
             // Its drill: the holes at its places, the most common if they
             // differ.
             let mut drills: BTreeMap<(i64, bool), usize> = BTreeMap::new();
@@ -461,7 +468,8 @@ pub fn footprints(
                     offset: c.at,
                     ..c.xform
                 };
-                if let Some(h) = holes.at(geom::place(pin.at, &x), &c.refdes) {
+                if let Some(h) = holes.at(geom::place(pad_centre(&Xform::default()), &x), &c.refdes)
+                {
                     *drills.entry(h).or_default() += 1;
                 }
             }
@@ -474,12 +482,13 @@ pub fn footprints(
                 .map(|(k, _)| *k);
             let land = pkg.land.iter().find(|l| l.number == pin.number);
             let d = drill.map_or(0, |d| d.0);
-            let Some((shape, size, extra)) = pin_shape(doc, pin, land, d, &mut ring_holes)
-                .or_else(|| drill.map(|(d, _)| (PadShape::Circle, [d, d], 0)))
+            let Some((shape, size, entry)) = pin_shape(doc, pin, land, d, &mut ring_holes)
+                .or_else(|| drill.map(|(d, _)| (PadShape::Circle, [d, d], Xform::default())))
             else {
                 no_shape.push(format!("{}.{number}", pkg.name));
                 continue;
             };
+            let centre = pad_centre(&entry);
             // A non-plated hole is its own pad; a plated pad smaller than
             // its drill (a top pad smaller than the hole) grows to it.
             let (shape, size) = match drill {
@@ -530,8 +539,9 @@ pub fn footprints(
                     number: Some(number),
                     kind,
                     shape,
-                    at: pin.at,
-                    rotation_mdeg: (pin.xform.rotation_mdeg + extra).rem_euclid(360_000),
+                    at: centre,
+                    rotation_mdeg: (pin.xform.rotation_mdeg + entry.rotation_mdeg)
+                        .rem_euclid(360_000),
                     size,
                     drill,
                     layers,

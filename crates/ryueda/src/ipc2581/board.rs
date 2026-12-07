@@ -5,13 +5,13 @@
 //! members' tools wrote (ryueda 11.E, design 1145); no other reader was
 //! read.
 
-use crate::board::file::{Contour, CopperLayer, Op};
+use crate::board::file::{Contour, CopperLayer, Op, Placement, PlacementSide};
 use crate::board::stackup::{MAX_COPPER, StackLayer, Stackup, judge};
 use crate::error::{Code, Error};
 use crate::import::model::Note;
 use ryu_ipc2581::parse::Doc;
 use ryu_ipc2581::parse::geom::{Drawn, Path, Point, Step};
-use ryu_ipc2581::parse::step::{Function, StackupLayer};
+use ryu_ipc2581::parse::step::{Component, Function, StackupLayer};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A copper layer's thickness when the file gives none: 1 oz.
@@ -371,6 +371,65 @@ pub fn outline(
     Ok((outline, cutouts))
 }
 
+/// A component's placement. It sits on the bottom when its `Xform`
+/// mirrors it or its layer is the bottom copper (or a bottom-side
+/// layer). IPC-2581 turns a package before mirroring it (`Mx·R(r)`,
+/// Allegro and KiCad agree); ryueda mirrors first (`R(r')·Mx`), so a
+/// bottom part's turn is `(360° − r) mod 360°`, as ryueda's own writer
+/// writes it (#1422).
+pub fn placement_of(doc: &Doc, layers: &Layers, c: &Component) -> Placement {
+    let bottom_layer = layers.copper.get(&c.layer) == Some(&CopperLayer::Bottom)
+        || doc
+            .layers
+            .iter()
+            .any(|l| l.name == c.layer && l.side.eq_ignore_ascii_case("BOTTOM"));
+    let bottom = c.xform.mirror || bottom_layer;
+    let r = c.xform.rotation_mdeg.rem_euclid(360_000);
+    Placement {
+        at: c.at,
+        rotation_mdeg: if bottom {
+            (360_000 - r).rem_euclid(360_000)
+        } else {
+            r
+        },
+        side: if bottom {
+            PlacementSide::Bottom
+        } else {
+            PlacementSide::Top
+        },
+        ..Placement::default()
+    }
+}
+
+/// Every component whose package is a footprint, with its placement, in
+/// the file's order; one whose package isn't is left out and said
+/// (`import_footprint_missing`).
+pub fn placements<'d>(
+    doc: &'d Doc,
+    layers: &Layers,
+    footprints: &BTreeMap<String, crate::import::model::LibFootprint>,
+    source: &str,
+    notes: &mut Vec<Note>,
+) -> Vec<(&'d Component, Placement)> {
+    let mut out = Vec::new();
+    for c in &doc.step.components {
+        if !footprints.contains_key(&c.package) {
+            notes.push(
+                Note::warning(
+                    Code::ImportFootprintMissing,
+                    source,
+                    &c.refdes,
+                    &format!("its package {:?} isn't in the file: left out", c.package),
+                )
+                .with("footprint", &c.package),
+            );
+            continue;
+        }
+        out.push((c, placement_of(doc, layers, c)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,6 +616,59 @@ mod tests {
         );
         let e = outline(&parse(&doc).unwrap(), "board.xml", &mut Vec::new()).unwrap_err();
         assert_eq!(e.code, Code::BoardOutlineInvalid);
+    }
+
+    /// Each pad of a placed footprint, placed by ryueda's `Place`, lands
+    /// where IPC-2581's placement puts its pin: U11 (bottom, 82.601°)
+    /// and a top part turned 35.096°, exactly but for one nanometre of
+    /// rounding.
+    #[test]
+    fn a_placed_packages_pins_land_where_the_file_places_them() {
+        use ryu_board::geom::{Mdeg, Place, Point as P};
+        let text = samples::step_doc().replace(
+            "<LayerFeature ",
+            r#"<Component refDes="U10" packageRef="PLCC28" layerRef="TOP" part="100E151" mountType="SMT"><Xform rotation="35.096"/><Location x="2.150" y="1.350"/></Component><Component refDes="X1" packageRef="NOPE" layerRef="TOP"><Location x="0" y="0"/></Component><LayerFeature "#,
+        );
+        let doc = parse(&text).unwrap();
+        let mut notes = Vec::new();
+        let l = layers(&doc, "board.xml", &mut notes).unwrap();
+        let fps = crate::ipc2581::footprint::footprints(&doc, &l, "board.xml", &mut notes);
+        let placed = placements(&doc, &l, &fps, "board.xml", &mut notes);
+        assert_eq!(placed.len(), 3);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].0.error.code, Code::ImportFootprintMissing);
+        for (c, pl) in placed.iter().filter(|(c, _)| c.package == "PLCC28") {
+            assert_eq!(pl.side.is_top(), c.refdes == "U10");
+            let fp = &fps[&c.package].footprint;
+            let pkg = &doc.step.packages[&c.package];
+            for pad in fp.pads.values() {
+                let place = Place {
+                    at: P::new(pl.at[0], pl.at[1]),
+                    rot: Mdeg::new(pl.rotation_mdeg),
+                    mirror: !pl.side.is_top(),
+                    scale: None,
+                };
+                let got = place.point(P::new(pad.at[0], pad.at[1]));
+                let pin = pkg
+                    .pins
+                    .iter()
+                    .find(|p| Some(&p.number) == pad.number.as_ref())
+                    .unwrap();
+                let x = ryu_ipc2581::parse::geom::Xform {
+                    offset: c.at,
+                    ..c.xform
+                };
+                let want = ryu_ipc2581::parse::geom::place(pin.at, &x);
+                assert!(
+                    (got.x - want[0]).abs() <= 1 && (got.y - want[1]).abs() <= 1,
+                    "{} pin {:?}: {got:?} against {want:?}",
+                    c.refdes,
+                    pad.number
+                );
+            }
+        }
+        let u11 = &placed.iter().find(|(c, _)| c.refdes == "U11").unwrap().1;
+        assert_eq!(u11.rotation_mdeg, 277_399);
     }
 
     #[test]
