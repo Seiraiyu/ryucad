@@ -410,3 +410,388 @@ fn resolve_says_what_stands() {
         }
     }
 }
+
+/// A board in the breakout's project, R1 placed, committed: what the
+/// board tests of ryupdm 9.A start from.
+fn board_in_git(top: &Path, run: &Path, daemon: bool) -> std::path::PathBuf {
+    let board = breakout_in_git(top, run);
+    ok(
+        &board,
+        run,
+        daemon,
+        &[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ],
+    );
+    ok(
+        &board,
+        run,
+        daemon,
+        &["board", "place", "main", "R1", "--at", "10,10"],
+    );
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-qm", "board"]);
+    board
+}
+
+/// The board answers the service reads say their schema (ryupdm 9.A):
+/// `board list` and `board render`, at the working files, at a revision
+/// and compared; `board scene` already did.
+#[test]
+fn board_answers_say_their_schema() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        for args in [
+            vec!["board", "list"],
+            vec!["board", "list", "--rev", "HEAD"],
+            vec!["board", "render", "main", "--out", "x.svg"],
+            vec!["board", "render", "main", "--out", "x.png"],
+            vec!["board", "render", "main", "--rev", "HEAD", "--out", "x.svg"],
+            vec![
+                "board",
+                "render",
+                "main",
+                "--compare",
+                "HEAD",
+                "--out",
+                "x.svg",
+            ],
+            vec!["board", "scene", "main"],
+        ] {
+            let v = ok(&board, &run, daemon, &args);
+            assert_eq!(v["schema"], 1, "{args:?}: {}", v["schema"]);
+        }
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// `board render --frame` fits the board at every revision named and the
+/// one drawn (ryupdm 9.A): a before and an after whose outline moved are
+/// drawn in one window, the union of the two they would have alone.
+#[test]
+fn board_renders_frame_together() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        // The outline grows from 30 mm to 40 mm wide in the working files.
+        let file = board.join("boards/main/board.json");
+        let was = std::fs::read_to_string(&file).unwrap();
+        let wider = was.replace("30000000", "40000000");
+        assert_ne!(
+            was, wider,
+            "the outline's 30 mm isn't written as 30000000: {was}"
+        );
+        std::fs::write(&file, wider).unwrap();
+        let window = |args: &[&str]| -> Vec<i64> {
+            let v = ok(&board, &run, daemon, args);
+            v["window"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_i64().unwrap())
+                .collect()
+        };
+        let head = window(&["board", "render", "main", "--out", "h.svg"]);
+        let base = window(&["board", "render", "main", "--rev", "HEAD", "--out", "b.svg"]);
+        assert_ne!(head, base, "the outline moved");
+        let union = vec![
+            head[0].min(base[0]),
+            head[1].min(base[1]),
+            head[2].max(base[2]),
+            head[3].max(base[3]),
+        ];
+        for format in ["svg", "png"] {
+            let (h, b) = (format!("h.{format}"), format!("b.{format}"));
+            assert_eq!(
+                window(&["board", "render", "main", "--frame", "HEAD", "--out", &h]),
+                union
+            );
+            assert_eq!(
+                window(&[
+                    "board",
+                    "render",
+                    "main",
+                    "--compare",
+                    "HEAD",
+                    "--frame",
+                    "HEAD",
+                    "--out",
+                    &h
+                ]),
+                union
+            );
+            assert_eq!(
+                window(&[
+                    "board", "render", "main", "--rev", "HEAD", "--frame", "working", "--out", &b
+                ]),
+                union
+            );
+        }
+        // A revision without the board adds nothing; --window and --frame
+        // aren't asked together.
+        assert_eq!(
+            window(&[
+                "board", "render", "main", "--frame", "HEAD~1", "--out", "h.svg"
+            ]),
+            head
+        );
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &[
+                "board",
+                "render",
+                "main",
+                "--frame",
+                "HEAD",
+                "--window",
+                "0,0,10,10",
+                "--out",
+                "h.svg",
+            ],
+        );
+        assert_ne!(code, 0, "{v}");
+        assert_eq!(v["error"]["code"], "invalid_param", "{v}");
+        assert_eq!(v["error"]["details"]["param"], "frame", "{v}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// Outside any project, `board render --frame` is a project's command:
+/// the service's probe for the board hooks (a ryueda without them
+/// answers `usage`).
+#[test]
+fn the_board_hooks_probe_answers_outside_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let at = dir.path().join("p");
+    std::fs::create_dir_all(&at).unwrap();
+    let (code, v) = ryueda(
+        &at,
+        &run,
+        false,
+        &["board", "render", "x", "--frame", "HEAD", "--out", "x.svg"],
+    );
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "project_not_found", "{v}");
+}
+
+/// `board scene --planes none` is the scene without its polygons (ryupdm
+/// 9.A): what the service's picker reads.
+#[test]
+fn a_scene_without_planes_names_owners_and_boxes() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        for args in [
+            vec!["board", "scene", "main", "--planes", "none"],
+            vec![
+                "board", "scene", "main", "--planes", "none", "--rev", "HEAD",
+            ],
+        ] {
+            let v = ok(&board, &run, daemon, &args);
+            assert_eq!(v["schema"], 1, "{args:?}");
+            let owners = v["owners"].as_array().unwrap();
+            assert!(owners.iter().any(|o| o["ref"] == "main:R1/1"), "{owners:?}");
+            for o in owners {
+                assert!(o["bbox"].as_array().is_some_and(|b| b.len() == 4), "{o}");
+                assert!(
+                    o["layers"]
+                        .as_array()
+                        .is_some_and(|l| l.iter().all(Value::is_string)),
+                    "{o}"
+                );
+            }
+        }
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--planes", "some"],
+        );
+        assert_ne!(code, 0, "{v}");
+        assert_eq!(v["error"]["code"], "usage", "{v}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// `diff --drc` names the layers a board's change shows on (ryupdm 9.A):
+/// the layers of what the compare marks and ghosts. Without `--drc` the
+/// boards aren't built, and it says nothing.
+#[test]
+fn diff_names_the_layers_a_board_change_shows_on() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        ok(
+            &board,
+            &run,
+            daemon,
+            &["board", "place", "main", "R1", "--at", "12,10"],
+        );
+        let v = ok(&board, &run, daemon, &["diff", "--boards", "--drc"]);
+        let b = &v["boards"][0];
+        assert_eq!(b["board"], "main", "{b}");
+        let layers: Vec<&str> = b["layers"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no layers: {b}"))
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect();
+        assert!(layers.contains(&"copper.top"), "{layers:?}");
+        assert!(
+            !layers.contains(&"outline"),
+            "the outline didn't move: {layers:?}"
+        );
+        let mut sorted = layers.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(layers, sorted, "sorted by name, each once");
+        // Every layer named is one the compare scene marks or ghosts.
+        let scene = ok(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--compare", "HEAD"],
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for o in scene["owners"].as_array().unwrap() {
+            if scene["marks"].get(o["ref"].as_str().unwrap()).is_some() {
+                seen.extend(o["layers"].as_object().unwrap().keys().cloned());
+            }
+        }
+        for g in scene["ghosts"].as_array().unwrap() {
+            seen.extend(g["layers"].as_object().unwrap().keys().cloned());
+        }
+        assert_eq!(
+            layers,
+            seen.iter().map(String::as_str).collect::<Vec<_>>(),
+            "diff and the compare scene agree"
+        );
+        // A board that didn't change shows on no layer; without --drc
+        // nothing is said.
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "moved"]);
+        let same = ok(&board, &run, daemon, &["diff", "--boards", "--drc"]);
+        assert_eq!(same["boards"][0]["layers"], json!([]), "{}", same["boards"]);
+        let plain = ok(
+            &board,
+            &run,
+            daemon,
+            &["diff", "--boards", "--from", "HEAD~1", "--to", "HEAD"],
+        );
+        assert!(
+            plain["boards"][0].get("layers").is_none(),
+            "{}",
+            plain["boards"]
+        );
+        let against = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "diff", "--boards", "--drc", "--from", "HEAD~1", "--to", "HEAD",
+            ],
+        );
+        assert_eq!(against["boards"][0]["layers"], json!(layers));
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// `resolve` answers board anchors beside design anchors, at the working
+/// files and at a revision (ryupdm 9.A).
+#[test]
+fn resolve_stands_board_anchors() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_in_git(&top, &run, daemon);
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "resolve",
+                "board/main:R1",
+                "board/main:R1/1",
+                "board/main:via/none",
+                "board/other:R1",
+            ],
+        );
+        assert_eq!(v["schema"], 1);
+        let r = v["refs"].as_array().unwrap();
+        assert_eq!(
+            (&r[0]["stands"], &r[0]["kind"]),
+            (&json!(true), &json!("part")),
+            "{}",
+            r[0]
+        );
+        assert_eq!(
+            (&r[1]["stands"], &r[1]["kind"]),
+            (&json!(true), &json!("pad")),
+            "{}",
+            r[1]
+        );
+        assert_eq!(r[1]["board"], "main");
+        assert!(
+            r[1]["box"][1][0].as_i64() > r[1]["box"][0][0].as_i64(),
+            "{}",
+            r[1]
+        );
+        assert_eq!(r[2]["gone"], true, "{}", r[2]);
+        assert_eq!(r[3]["removed_in"], "board", "{}", r[3]);
+        // Before the board was committed there was none.
+        let then = ok(
+            &board,
+            &run,
+            daemon,
+            &["resolve", "board/main:R1", "--rev", "HEAD~1"],
+        );
+        assert_eq!(then["refs"][0]["removed_in"], "board", "{then}");
+        // The scene's box is the anchor's.
+        let scene = ok(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--planes", "none"],
+        );
+        let pad = scene["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["ref"] == "main:R1/1")
+            .unwrap();
+        let b = &pad["bbox"];
+        assert_eq!(r[1]["box"], json!([[b[0], b[1]], [b[2], b[3]]]));
+        let (code, bad) = ryueda(&board, &run, daemon, &["resolve", "board/main"]);
+        assert_ne!(code, 0, "{bad}");
+        assert_eq!(bad["error"]["details"]["param"], "ref", "{bad}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}

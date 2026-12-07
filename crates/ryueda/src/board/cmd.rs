@@ -1221,6 +1221,25 @@ pub struct RenderAsk<'a> {
     pub marks: Marks,
     /// The working board marked against this Git revision (plan 14.B).
     pub compare: Option<&'a str>,
+    /// `--frame`: the union of the board's default windows at the other
+    /// revisions named (ryupdm 9.A); the view is its union with the
+    /// drawn board's.
+    pub frame: Option<ryu_board::geom::Rect>,
+}
+
+/// `board render --frame`'s window (ryupdm 9.A): the union of board
+/// `id`'s default windows in `projects`. A project that hasn't the
+/// board, or where it doesn't build, adds nothing: the picture of that
+/// revision says why itself.
+pub fn frame_window(projects: &[&Project], id: &crate::id::Id) -> Option<ryu_board::geom::Rect> {
+    projects
+        .iter()
+        .filter_map(|p| {
+            let b = p.boards.get(id)?;
+            super::shapes::build(p, b).ok()
+        })
+        .map(|s| super::render::default_window(&s))
+        .reduce(|a, b| a.union(b))
 }
 
 /// `board render`: the board's shapes (kept by the session) drawn.
@@ -1312,6 +1331,17 @@ pub fn render_of(
                 ryu_board::geom::Point::new(v[2], v[3]),
             ))
         }
+    };
+    let window = match (window, ask.frame) {
+        (Some(_), Some(_)) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "--frame fits the board at several revisions and --window names the view itself: ask one or the other",
+            )
+            .with("param", "frame"));
+        }
+        (None, Some(f)) => Some(f.union(super::render::default_window(shapes))),
+        (w, None) => w,
     };
     let (lines, points) = match check {
         Some(c) if marks.ratsnest || marks.findings => {
