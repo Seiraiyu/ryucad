@@ -1243,8 +1243,12 @@ fn build_body(
     let exit_dependent = matches!(f, Feature::Hole(h) if crate::hole::needs_exits(h));
     let mut others: Vec<(usize, Arc<Built>)> = Vec::new();
     let mut place_motions: Option<Vec<(Option<Id>, Rigid)>> = None;
+    // Places whose axis meets none of the targets: skipped (#816).
+    let mut missed: Vec<Error> = Vec::new();
     let own = match tool {
-        Some((h, Some((c, b)))) if *c == h && !exit_dependent && !at_places => Ok(Arc::clone(b)),
+        Some((h, Some((c, b)))) if *c == h && !exit_dependent && !at_places => {
+            Ok(Some(Arc::clone(b)))
+        }
         // A hole's tools are its body at each of its points (one per
         // distinct exit for a far side or through_next, never from or to
         // the tool cache); a hole at places has one per shape of tool
@@ -1257,6 +1261,7 @@ fn build_body(
             .map(|t| {
                 others = t.others;
                 place_motions = Some(t.places);
+                missed = t.missed;
                 t.body
             }),
             Some((h, (Spots::Sketch(solved, points), sizes))) if crate::hole::needs_exits(h) => {
@@ -1265,10 +1270,19 @@ fn build_body(
                         crate::hole::ExitTools::new(part, id, h, sizes, drill, &bodies, before)
                     })
                     .and_then(|mut t| {
+                        let origin = solved.frame.apply_point(Point3::ORIGIN);
+                        let mut hit: Vec<(Option<Id>, Rigid)> = Vec::new();
                         let mut index = Vec::with_capacity(points.len());
                         for (p, at) in points.iter() {
-                            let e = t.exit(id, p.as_str(), *at, t.down(), &work)?;
-                            index.push(t.tool(e)?);
+                            match t.exit(id, p.as_str(), *at, t.down(), &work) {
+                                Ok(e) => {
+                                    index.push(t.tool(e)?);
+                                    hit.push((Some(p.clone()), Rigid::translation(*at - origin)));
+                                }
+                                // Its axis meets nothing: skipped (#816).
+                                Err(e) if e.code == Code::OperationNoEffect => missed.push(e),
+                                Err(e) => return Err(e),
+                            }
                         }
                         let first = index.first().copied().unwrap_or(0);
                         for (i, k) in index.iter().enumerate() {
@@ -1276,8 +1290,10 @@ fn build_body(
                                 others.push((i, Arc::clone(&t.tools[*k].1)));
                             }
                         }
+                        place_motions = Some(hit);
                         match t.tools.get(first) {
-                            Some((_, b)) => Ok(Arc::clone(b)),
+                            Some((_, b)) => Ok(Some(Arc::clone(b))),
+                            None if !missed.is_empty() => Ok(None),
                             None => Err(Error::new(
                                 Code::OperationNoEffect,
                                 format!("hole {id}: it has no places"),
@@ -1288,15 +1304,34 @@ fn build_body(
             }
             Some((h, (Spots::Sketch(solved, _), sizes))) => {
                 crate::hole::tool(part, id, h, sizes, solved, &bodies, before)
-                    .map(|(b, _)| Arc::new(b))
+                    .map(|(b, _)| Some(Arc::new(b)))
             }
             None => crate::feature::kind_of(f)
                 .own_body(cx, f, &bodies)
-                .map(Arc::new),
+                .map(|b| Some(Arc::new(b))),
         },
     };
     let own = match own {
-        Ok(own) => own,
+        Ok(Some(own)) => own,
+        // Every place's axis missed its targets: nothing is applied, and
+        // each target passes through (#816).
+        Ok(None) => {
+            let solids = targets
+                .iter()
+                .map(|(t, b)| ((*t).clone(), passed_through(b)))
+                .collect();
+            let warnings = missed
+                .iter()
+                .map(|e| no_effect_warning(&part.id, e))
+                .collect();
+            return (
+                Ok(Made {
+                    warnings,
+                    ..Made::new(solids)
+                }),
+                None,
+            );
+        }
         Err(e) => return (Err(e), None),
     };
     if operation == Operation::New {
@@ -1345,7 +1380,11 @@ fn build_body(
     let applied = Arc::new(Applied::new(Arc::clone(&own), operation, places, others));
     let made = made.map(|(solids, warnings)| Made {
         applied: Some(applied),
-        warnings,
+        warnings: missed
+            .iter()
+            .map(|e| no_effect_warning(&part.id, e))
+            .chain(warnings)
+            .collect(),
         ..Made::new(solids)
     });
     // An exit-dependent hole's tools are as many as its exits, and a hole
