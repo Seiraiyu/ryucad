@@ -52,6 +52,7 @@ The design is document 667 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Products.** A product is a `Product`: its binary and version (the user agent), its URL and token variables (`RYUCAD_REVIEW_URL`, `RYUEDA_REVIEW_TOKEN`) and its `review.url` preference. `ryucad::review` keeps its paths, `Action`, audit and packages, codes and answers; `ryueda review` has the shared actions and `where-used --org`. A render row names a `part` (ryucad) or a `block` and `sheet` (ryueda), and `format: "svg"` saves as `.svg`.
 - **Testing.** Its own tests against the fake; ryucad's `tests/review.rs` unchanged through a re-export; ryueda's `tests/review.rs`.
 - **The ledger** (ryuplm 2.B, design 936): `refusal` maps the service's `part_number_taken` to `Code::PartNumberTaken`. `testing::Fake::serve(handler)` answers from a handler (`Fake::start`'s fixed routes are built on it), and `testing::Ledger::start(slug)` is a stateful stand-in for the ledger's four routes (sequences by template, reservations by catalogue, bindings a test sets, a refusal for every call), used by ryuplm's tests and bar.
+- **Boards and packages** (design 1220, plan 9.A). A render row naming a `board` and a `view` saves as `<project>-<board>-<view>-<side>`. `Session::package_get`, `package_build` and `package_share` are ryucad's three package actions, moved unchanged (`MAX_PACKAGE` with them); `ryucad review package` and `ryueda review package` both call them, and each verifies a downloaded zip with its own `release package verify`.
 
 ## ryu-gerber (decided in ryueda 5.C)
 
@@ -127,7 +128,60 @@ The design is document 1022 in the Coxswain planning project `ryucad-ryukei`; th
 ## Outside writes the watch misses on macOS (decided in release 11.B, #1373)
 
 - **Why.** ryuplm-v0.2.0's mac check: a file put back with `git checkout` a few milliseconds before `document replace` was unseen by the narrowed check, so the replace recorded the stale bytes as its "before", and `undo` wrote them back over the outside fix. The marker barrier (`Watch::changes`) covers only this process's own writes (#263). FSEvents can hand over another process's write after the request's marker, and the standalone repro passed 6 of 6, so the fault is a race, not a missing path.
-- **(b) macOS checks every file before a write.** `fresh::EVENTS_IN_ORDER` is false on macOS. There, the check for a request that writes also runs the full check: a stat per file, and only files whose stamp moved are read. A daemon's server says the request writes with `fresh::next_check_writes()` (thread-local, taken by the next `Fresh::check`) before it brings its session up to date. The check still counts as narrowed, not full, and what it finds that events missed is counted in `missed`. Reads stay narrowed. The first cut swept on every request, and that cost about 0.55 s a request at 100,000 files on macOS: ryuplm's Mac bars failed (a 200-row window took 570 ms against 200 ms, and `eco list` 1.72 s against 1 s; burn-down dry run 47496241993). So on macOS a read can still answer once from an outside write events haven't named yet. That read-side half is left to a real FSEvents barrier (below). `Fresh::trust_events` sets either way for tests. Linux and Windows are unchanged.
+- **(b) macOS checks every file before a write.** `fresh::EVENTS_IN_ORDER` is false on macOS. There, the check for a request that writes also runs the full check: a stat per file, and only files whose stamp moved are read. A daemon's server says the request writes with `fresh::next_check_writes()` (thread-local, taken by the next `Fresh::check`) before it brings its session up to date. The check still counts as narrowed, not full, and what it finds that events missed is counted in `missed`. Reads stay narrowed. The first cut swept on every request, and that cost about 0.55 s a request at 100,000 files on macOS: ryuplm's Mac bars failed (a 200-row window took 570 ms against 200 ms, and `eco list` 1.72 s against 1 s; burn-down dry run 47496241993). So on macOS a read can still answer once from an outside write events haven't named yet. That read-side half has no FSEvents barrier: ryucad 39 measured why (below). `Fresh::trust_events` sets either way for tests. Linux and Windows are unchanged.
 - **(a) A write records the disk's bytes.** While a daemon's write request runs, `ryu_doc::source::keep_found_under(root)` has `write_atomic` and `remove_file` read each file under the root once, before they first write or remove it. `take_found` gives those bytes, and `ryu_session::activity::as_found` puts them in place of the stamps' "before" for the session's own files, saying so on stderr. So undo puts back what the disk held. ryucad's, ryueda's, ryuplm's and ryudfm's servers each wrap their record this way.
-- **Not done here.** A real FSEvents barrier (a flush, or event IDs), which would also close the read-side half, is a follow-up (its own issue).
+- **Not done here.** A real FSEvents barrier, which would also close the read-side half: #1389, ryucad 39 (below).
 - **Testing.** `where_events_come_late_a_writing_check_checks_every_file` (ryu-session); `a_write_records_what_the_disk_held` (ryu-session's activity); ryucad's `undo_puts_back_an_outside_write_the_watch_missed`, with a watch that drops every event, which fails without (a). The Mac check reruns ryuplm's `doc-undo-bytes` debug script 5 times, watched.
+
+## The macOS watcher (decided in ryucad 39.A, #1389)
+
+- **Why.** The barrier #1389 needs (design 1233) has to flush FSEvents and compare event IDs. notify 8's FSEvents backend drops each event's ID and keeps its stream to itself.
+- **What.** `fresh/macos.rs` watches with one FSEvents stream over the project and the markers' folder:
+  - It is created once (notify restarted its stream for each path it added) and runs on a run loop thread of its own.
+  - It uses notify's flags (file events, latency 0, no defer). 39.A also asked for `MarkSelf`, which 39.B dropped (below).
+  - Dropping it stops the loop and releases the stream and its handler. Unlike notify, it purges no event history.
+  - Every backend hands `Watch` each event with an `Origin` (its ID; zero off macOS).
+  - It reaches FSEvents through `objc2-core-services` and `objc2-core-foundation`, which notify already built (Q1717): no new package. notify now serves only platforms other than Linux and macOS (Windows).
+- **What a daemon reports.** `session.watch` gains three keys:
+  - `late`: project events (this process's own included, since 39.B) heard after the barrier they should have come before (an ID at or below the last barrier's marker ID). Only macOS's events carry IDs.
+  - `barrier_ms` and `barrier_max_ms`: what `Watch::changes` took, summed and the longest.
+- **The flush.** `Watch::flush(bool)` puts `FSEventStreamFlushSync` after the marker. It is off by default.
+- **The race.** `fresh::race` runs a cross-process race. The writer is this test binary again (`writer`), told what to write over a loopback socket, because the test harness captures a test's stdout even with `--nocapture`. It writes a file in place or by a rename, the watch is asked at once, and this process keeps rewriting other files as load. It runs four shapes:
+  - in place;
+  - a rename;
+  - in place over a file this process had just written;
+  - in place in a nested folder.
+
+  ci.yml runs 200 rounds on every platform, strict where events come in order (Linux, Windows). The ignored `the_race_at_length` runs 30,000 (`RYU_SESSION_RACE_N`, `RYU_SESSION_RACE_FLUSH=1`, `RYU_SESSION_RACE_LOAD_US`). full.yml runs it on macOS with 10,000 rounds, both ways. bars.yml takes `test=lib`, `args` and `macos-latest` for it on demand. A miss is classed by the ID of the event that named the file later (`Seen::ids`, in tests only), against its barrier's marker:
+  - `held`: at or below the marker, so a flush hands it over;
+  - `after`: above it, so it was numbered after the marker;
+  - `lost`: never named.
+- **Measured.**
+  - mac-m4 (Apple M4), 30,000 rounds each:
+    - At the default load, flush off and on: no miss in two runs each, p50 about 5.2 ms and p99 6.4–6.6 ms either way. The flush costs nothing measurable.
+    - With the load's pause at 100 µs: no miss.
+    - With no pause: 3 and 2 misses without the flush, 2 with it.
+    - Every miss was `after`: an in-place write by the other process, closed before the marker was written, whose event got an ID 33 to 45 above the marker's.
+  - macos-latest (Apple M1, virtual, 3 cores; bars.yml runs 47867451410 and 47867457418), 30,000 rounds each at the default load: no miss in two runs without the flush or two with it. p50 was 12.0–12.5 ms and p99 17.1–18.0 ms either way.
+  - The shape: generated late. No miss was `held`, so a flush can't close the race; design 1233's "If the barrier does not hold" (Q1719) applied (39.B, below).
+
+## No FSEvents barrier (decided in ryucad 39.B, #1389)
+
+- **Why.** 39.A's race (above) found every miss "generated late". The other process had finished its write (in place or by a rename) and closed it before the request's marker was written, yet FSEvents gave the write's event an ID above the marker's. So the event reached the watch only after the request had taken its paths. A flush (`FSEventStreamFlushSync`) hands over only what FSEvents has already numbered, so it can't see such an event, and with the flush on, the race missed as often as without it. No barrier made when a request arrives closes this, so design 1233's "If the barrier does not hold" (Q1719) applied.
+- **The field shape.** ryuplm's debug script restores a just-modified document with `git checkout -- spec.pdf` and then sends a request. With the watch on, the restore is missed at that request about 3 runs in 4, on every watcher. In 10 interleaved rounds it was missed 8 times with notify's watcher (`72f658656`), 7 with 39.A's (with `MarkSelf`, built at `76d460adb`), and 8 with 39.B's (no `MarkSelf`, built at `8fd9de1ce`, which differs from `8ff8593b3` only in comments). Batches of one build at a time ranged from 5 of 10 to 19 of 20 with the time they ran. (b) found the change at the following write every time, and `doc-tampered` and `doc-undo-bytes` passed in every run. A read in that window answers from the bytes before the restore. That is #1389 at a far higher rate than the race shows; #1435 records it.
+- **`MarkSelf` dropped.** 39.A asked FSEvents to mark this process's own events, so that `late` could leave them out. The interleaved rounds show the flag changed nothing measured (#1435 was first filed as a regression from it, wrongly). The stream now asks for notify's flags alone, and `Origin` carries only the ID. `late` now counts this process's own late events too, which `take_written` already covers.
+- **What stays.**
+  - `Watch::flush` stays off. Its switch is kept so the race can compare the two.
+  - `fresh::EVENTS_IN_ORDER` stays false on macOS.
+  - (b) stays: the check for a request that writes stats every file.
+  - (a) stays: a write records the disk's bytes as undo's "before".
+  - `late`, `barrier_ms` and `barrier_max_ms` stay in `session.watch`.
+  - #1389 and #1435 stay open with this evidence, for the owner's later decision. A sweep for reads, or a settle delay after the marker, would bring back a per-read cost, so neither is built without that decision.
+- **The race as evidence.**
+  - A miss is `held` when its write's first event (`Seen::ids`, in tests only, cleared before each outside write and keeping the lowest ID since) is at or below its own barrier's marker, not a retry's. It is `after` when that event is above the marker, or when only a full check named it and none of its events came (#1425's and #1436's reviews). In the shape that overwrites this process's own write, a late own event could still be taken for it, since events no longer say whose they are.
+  - full.yml runs 30,000 rounds with no pause between noise writes, the only load that misses, both ways. On macOS the race fails nothing.
+- **Measured.** mac-m4 (Apple M4), no pause, 30,000 rounds a run:
+  - With `MarkSelf`: 10 misses in 120,000 rounds without the flush, and 9 in 90,000 with it (1 per 10,000). All were `after`: event IDs 26 to 48 above the marker, 17 in-place writes and 2 renames.
+  - Without it: 4 misses in one run without the flush, and 12 and 10 in two with it, all `after`.
+  - One run without the flush, under heavy outside load (another process at about 490% CPU), missed 154 times (142 `after`, 9 `lost`, and 3 the old classification called `held`), with 249 full checks and a p99 check of 890 ms. Those 3 weren't held: each was named only by a full check, and the ID it was judged by was an older event of the same path (an earlier round's, or this process's own write just before). No miss in any run was held, so a flush would have caught none.
+  - macos-latest (Apple M1, virtual, 3 cores), 1 µs pause, without the flush: no miss in two runs of 30,000.

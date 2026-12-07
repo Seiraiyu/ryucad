@@ -4996,6 +4996,8 @@ dependencies = [
  "interprocess",
  "libc",
  "notify",
+ "objc2-core-foundation",
+ "objc2-core-services",
  "rayon",
  "ryu-doc",
  "serde",

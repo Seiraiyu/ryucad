@@ -7300,6 +7300,72 @@ fn transfer_section(golden: &mut Golden) {
     }
 }
 
+/// A skipped export's transfer (ryucad 37.A, #593): a box with a cut
+/// that empties it (`body_emptied`; a cut that misses no longer fails,
+/// #816), exported as STEP with `skip_failing`; the answer's `skipped`
+/// and `transfer`, which holds the `features` entry, canonical, on one
+/// thread and four.
+fn transfer_skipped_section(golden: &mut Golden) {
+    let mut s = golden.section("transfer_skipped");
+    let mut runs = Vec::new();
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        ryucad::server::init(dir.path(), None).unwrap();
+        let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+        {
+            let mut call = |m: &str, p: serde_json::Value| {
+                let req = ryucad::proto::Request::from_rpc(m, Some(p)).unwrap();
+                ryucad::server::handle(&mut session, req).unwrap_or_else(|e| panic!("{m}: {e}"));
+            };
+            call("part.create", serde_json::json!({"part": "p"}));
+            call(
+                "feature.add",
+                serde_json::json!({"part": "p", "type": "box", "id": "b",
+                                   "params": {"x": 10, "y": 20, "z": 5}}),
+            );
+            call(
+                "feature.add",
+                serde_json::json!({"part": "p", "type": "box", "id": "miss", "operation": "cut",
+                                   "targets": ["b"], "params": {"x": 100, "y": 100, "z": 100},
+                                   "placement": {"origin": [-50, -50, -50]}}),
+            );
+        }
+        let params = serde_json::json!({"part": "p", "skip_failing": true,
+                                        "time_stamp": "2026-12-07T00:00:00", "file_name": "p.step"});
+        let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+        let a = pool
+            .install(|| ryucad::server::answer_live(&mut session, None, None, req))
+            .unwrap();
+        assert_eq!(a.result["skipped"][0]["code"], "body_emptied");
+        assert!(
+            a.result["transfer"]["omitted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["what"] == "features"),
+            "{}",
+            a.result
+        );
+        let mut skipped = a.result["skipped"].clone();
+        // The message's wording isn't the golden's subject.
+        for x in skipped.as_array_mut().into_iter().flatten() {
+            x.as_object_mut().unwrap().remove("message");
+        }
+        runs.push(vec![
+            ryucad::doc::canonical::to_string(&skipped),
+            ryucad::doc::canonical::to_string(&a.result["transfer"]),
+        ]);
+    }
+    assert_eq!(runs[0], runs[1], "one thread and four");
+    for x in &runs[0] {
+        s.str(x);
+    }
+}
+
 /// External-reference assemblies (design 448, plan 24.D): the committed
 /// set imported as references (an agent's default) and flattened; each
 /// answer's parts, instances and `external` lines without the machine's
@@ -7763,6 +7829,7 @@ sections! {
     flatten => flatten_section(&mut golden),
     exports => exports_section(&mut golden),
     transfer => transfer_section(&mut golden),
+    transfer_skipped => transfer_skipped_section(&mut golden),
     external_imports => external_imports_section(&mut golden),
     styles => styles_section(&mut golden),
     properties => properties_section(&mut golden),

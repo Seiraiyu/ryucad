@@ -746,11 +746,10 @@
     "radial-engine": {
       "check": {
         "codes": {
-          "drawing_view_uncertain": 6,
-          "dwg_balloon_missing": 13
+          "drawing_view_uncertain": 6
         },
         "errors": 0,
-        "warnings": 19
+        "warnings": 6
       },
       "drawings": {
         "crankcase/main": {
@@ -807,15 +806,27 @@
         },
         "engine/main": {
           "annotations": {
+            "b1": "1",
+            "b10": "10",
+            "b11": "11",
+            "b12": "12",
+            "b13": "13",
+            "b2": "2",
+            "b3": "3",
+            "b4": "4",
+            "b5": "5",
+            "b6": "6",
+            "b7": "7",
+            "b8": "8",
+            "b9": "9",
             "t1": "BOM of engine, 13 rows"
           },
           "findings": {
-            "drawing_view_uncertain": 1,
-            "dwg_balloon_missing": 13
+            "drawing_view_uncertain": 1
           },
-          "pdf": "48ce46950f70f1e93a3547857eb014a31a6b22885025d06ea1f0bc16eb937507",
+          "pdf": "773c1f22ade30ceeeced8405eb0932553f5136c6a4ee9024715ce22387132b8a",
           "scores": {
-            "s1": 74
+            "s1": 100
           },
           "views": {
             "v1": {

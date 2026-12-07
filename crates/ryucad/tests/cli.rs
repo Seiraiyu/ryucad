@@ -8863,6 +8863,15 @@ fn exports_skip_what_fails_from_the_cli() {
         let warnings = v["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1, "{v}");
         assert!(warnings[0].as_str().unwrap().starts_with("block/"), "{v}");
+        // STEP's transfer names what was left out (ryucad 37.A, #593);
+        // STL gives no transfer.
+        if out.ends_with(".step") {
+            let omitted = v["result"]["transfer"]["omitted"].as_array().unwrap();
+            let features: Vec<&Value> =
+                omitted.iter().filter(|o| o["what"] == "features").collect();
+            assert_eq!(features.len(), 1, "{v}");
+            assert_eq!(features[0]["count"], 1, "{v}");
+        }
         let products = v["result"]["products"].as_array().unwrap();
         let bodies =
             |part: &str| products.iter().find(|x| x["part"] == part).unwrap()["bodies"].clone();
