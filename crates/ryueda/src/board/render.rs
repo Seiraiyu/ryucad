@@ -356,6 +356,23 @@ fn nm_per_pixel(view: &View) -> i64 {
     i64::try_from(per(w, view.width).max(per(h, view.height))).unwrap_or(i64::MAX / 4)
 }
 
+/// The window a board is drawn in when none is asked: its outline's box,
+/// else what its layers draw, else a millimetre square, with the margin.
+pub fn default_window(s: &BoardShapes) -> Rect {
+    let b = s
+        .outline
+        .bounds()
+        .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
+    let b = b.unwrap_or(Rect::new(
+        ryu_board::geom::Point::ORIGIN,
+        ryu_board::geom::Point::new(1_000_000, 1_000_000),
+    ));
+    Rect {
+        min: b.min.offset(-MARGIN_NM, -MARGIN_NM),
+        max: b.max.offset(MARGIN_NM, MARGIN_NM),
+    }
+}
+
 /// The picture's bytes and the answer's fields.
 pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'static str, Vec<u8>)> {
     if ask.size == 0 || ask.size > MAX_SIDE {
@@ -418,20 +435,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             )
             .collect()
     };
-    let window = ask.window.unwrap_or_else(|| {
-        let b = s
-            .outline
-            .bounds()
-            .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
-        let b = b.unwrap_or(Rect::new(
-            ryu_board::geom::Point::ORIGIN,
-            ryu_board::geom::Point::new(1_000_000, 1_000_000),
-        ));
-        Rect {
-            min: b.min.offset(-MARGIN_NM, -MARGIN_NM),
-            max: b.max.offset(MARGIN_NM, MARGIN_NM),
-        }
-    });
+    let window = ask.window.unwrap_or_else(|| default_window(s));
     let view = View::fitting(window, ask.size, ask.bottom);
     let (lines, rings) = overlays(ask);
     // Every pad's and via's edge on copper layer `i`, in a lighter tone of
