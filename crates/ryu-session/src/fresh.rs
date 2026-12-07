@@ -373,15 +373,12 @@ struct Seen {
     barrier_id: u64,
     /// Such events, counted for `daemon status`.
     late: u64,
-    /// Each project path's last event ID: the race test's evidence of
-    /// which side of its barrier a missed write's event fell (#1389).
+    /// The lowest event ID each project path has had since the race test
+    /// last cleared it: its evidence of which side of a missed write's own
+    /// barrier the write's events fell (#1389; cleared before each outside
+    /// write, so no older event is taken for it, #1436's review).
     #[cfg(test)]
     ids: std::collections::BTreeMap<String, u64>,
-    /// The project paths whose events were counted late: the race test's
-    /// evidence that a missed write's own event came late, whatever other
-    /// paths' did (#1425's review).
-    #[cfg(test)]
-    late_paths: BTreeSet<String>,
 }
 
 impl Watch {
@@ -638,11 +635,14 @@ fn note(
     if keep(&rel) {
         if from.id != 0 && from.id <= s.barrier_id {
             s.late += 1;
-            #[cfg(test)]
-            s.late_paths.insert(rel.clone());
         }
         #[cfg(test)]
-        s.ids.insert(rel.clone(), from.id);
+        if from.id != 0 {
+            s.ids
+                .entry(rel.clone())
+                .and_modify(|i| *i = (*i).min(from.id))
+                .or_insert(from.id);
+        }
         s.paths.insert(rel);
     }
 }

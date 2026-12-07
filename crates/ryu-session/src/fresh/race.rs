@@ -202,6 +202,10 @@ fn race(n: usize, flush: bool) -> Outcome {
             }
             _ => ("in", format!("parts/a/b/h{}.json", k % 5)),
         };
+        // Only this write's events speak for it (#1436's review). In the
+        // third shape a late event of this process's own write just before
+        // could still be taken for it: events no longer say whose they are.
+        w.seen.0.lock().unwrap().ids.remove(&rel);
         writer.write(how, &root.join(&rel), &k.to_string());
         let started = Instant::now();
         let got = w.changes();
@@ -211,11 +215,8 @@ fn race(n: usize, flush: bool) -> Outcome {
             Changes::Paths(p) if names(&p, &rel) => {}
             Changes::Paths(p) => {
                 out.misses += 1;
-                let barrier = {
-                    let mut s = w.seen.0.lock().unwrap();
-                    s.late_paths.remove(&rel);
-                    s.barrier_id
-                };
+                // The miss's own barrier, before any retry moves it.
+                let barrier = w.seen.0.lock().unwrap().barrier_id;
                 let mut named = false;
                 for _ in 0..3 {
                     thread::sleep(Duration::from_millis(50));
@@ -227,14 +228,8 @@ fn race(n: usize, flush: bool) -> Outcome {
                         break;
                     }
                 }
-                let (id, late) = {
-                    let s = w.seen.0.lock().unwrap();
-                    (
-                        s.ids.get(&rel).copied().unwrap_or(0),
-                        s.late_paths.contains(&rel),
-                    )
-                };
-                let shape = class_of(named, late, id, barrier);
+                let id = first_since(&w, &rel);
+                let shape = class_of(named, id, barrier);
                 match shape {
                     "lost" => out.lost += 1,
                     "held" => out.held += 1,
@@ -242,7 +237,7 @@ fn race(n: usize, flush: bool) -> Outcome {
                 }
                 let first: Vec<_> = p.iter().take(4).collect();
                 eprintln!(
-                    "race: round {k} ({how} {rel}) missed: {shape}, its event {id} against the barrier's marker {barrier}, counted late: {late}, the check named {} path(s) {first:?}",
+                    "race: round {k} ({how} {rel}) missed: {shape}, its write's first event {id} against its barrier's marker {barrier}, the check named {} path(s) {first:?}",
                     p.len()
                 );
             }
@@ -264,34 +259,80 @@ fn names(named: &std::collections::BTreeSet<String>, rel: &str) -> bool {
     })
 }
 
-/// What a miss was, from what followed it:
+/// The lowest event ID `rel` has had since the race cleared it before its
+/// write: that write's first event, or 0 if none came.
+fn first_since(w: &Watch, rel: &str) -> u64 {
+    w.seen.0.lock().unwrap().ids.get(rel).copied().unwrap_or(0)
+}
+
+/// What a miss was, from what followed it, against its own barrier's
+/// marker (`barrier`, not a retry's):
 /// - `lost` if no later check named it;
-/// - `held` if an event for it at or below its barrier's marker came in
-///   (the path was counted `late`, or its last event `id` is at or below
-///   the marker), which a flush would hand over;
-/// - `after` otherwise: numbered after the marker, which no flush can see.
-fn class_of(named: bool, late: bool, id: u64, barrier: u64) -> &'static str {
+/// - `held` if its write's first event (`id`) is at or below the marker:
+///   numbered before the request took its paths, so a flush would hand it
+///   over;
+/// - `after` otherwise (numbered after the marker, which no flush can
+///   see), or when only a full check named it and none of its events came.
+fn class_of(named: bool, id: u64, barrier: u64) -> &'static str {
     if !named {
         "lost"
-    } else if late || (id != 0 && id <= barrier) {
+    } else if id != 0 && id <= barrier {
         "held"
     } else {
         "after"
     }
 }
 
-/// #1425's review: a miss is `held` when an event for it at or below its
-/// barrier's marker came in, which its being counted late shows even when
-/// a later event moved the path's last ID past the marker. Other paths'
-/// late events (the race's own noise) don't count.
 #[test]
-fn a_miss_is_classed_by_its_own_late_event_and_its_id() {
-    assert_eq!(class_of(false, false, 0, 10), "lost");
-    assert_eq!(class_of(true, false, 9, 10), "held");
-    assert_eq!(class_of(true, true, 12, 10), "held");
-    assert_eq!(class_of(true, false, 12, 10), "after");
+fn a_miss_is_classed_by_its_writes_first_event() {
+    assert_eq!(class_of(false, 0, 10), "lost");
+    assert_eq!(class_of(true, 9, 10), "held");
+    assert_eq!(class_of(true, 12, 10), "after");
     // Named by a full check, no event of its own: not held.
-    assert_eq!(class_of(true, false, 0, 10), "after");
+    assert_eq!(class_of(true, 0, 10), "after");
+}
+
+/// #1436's review: a path's events from before its write are cleared, so
+/// a miss named only by a full check can't read `held` from an older ID;
+/// and a write's first event is judged against its own barrier, whatever
+/// a retry's barrier says when it arrives.
+#[test]
+fn a_miss_is_judged_by_its_own_writes_events_and_barrier() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("p");
+    fs::create_dir_all(&root).unwrap();
+    let w = Watch::start(&root, &dir.path().join("marks"), |_| true).unwrap();
+    let root = root.canonicalize().unwrap();
+    let (roots, marks) = ([root.clone()], [dir.path().join("marks")]);
+    let event = |id: u64| {
+        let mut s = w.seen.0.lock().unwrap();
+        super::note(
+            &mut s,
+            &root.join("a.json"),
+            super::Origin { id },
+            &roots,
+            &marks,
+            |_| true,
+        );
+    };
+    // An older round's event, then the race clears it before the write.
+    event(5);
+    w.seen.0.lock().unwrap().ids.remove("a.json");
+    // Missed at barrier 10, then named only by a full check: no event.
+    assert_eq!(class_of(true, first_since(&w, "a.json"), 10), "after");
+    // A retry moves the barrier to 20; the write's events come at 15 and
+    // 25. Counted late against the retry's barrier, but its first event is
+    // above the miss's own: after.
+    w.seen.0.lock().unwrap().barrier_id = 20;
+    event(15);
+    event(25);
+    assert_eq!(first_since(&w, "a.json"), 15);
+    assert_eq!(class_of(true, first_since(&w, "a.json"), 10), "after");
+    // Its first event at or below the miss's own barrier: held.
+    w.seen.0.lock().unwrap().ids.remove("a.json");
+    event(9);
+    event(30);
+    assert_eq!(class_of(true, first_since(&w, "a.json"), 10), "held");
 }
 
 /// A race of `n` rounds, flushed when `RYU_SESSION_RACE_FLUSH=1`, its line
