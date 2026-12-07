@@ -4,6 +4,8 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/breakout_board.rs"]
+mod breakout_board;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -620,6 +622,43 @@ fn release_board(top: &Path, board: &Path, run: &Path, daemon: bool) {
     ok(board, run, daemon, &["release", "propose", "board"]);
     git(top, &["add", "-A"]);
     git(top, &["commit", "-q", "-m", "board A"]);
+}
+
+/// #1410: a board's proposal commits through the guard from the
+/// repository's top, its project a subfolder placing a sibling library's
+/// component by label. The hook runs at the top; the board's content
+/// resolved the library against the process's folder, so the guard read
+/// another board than the proposal and called it stale.
+#[test]
+fn a_boards_proposal_commits_through_the_guard_from_the_repositorys_top() {
+    let d = tempfile::tempdir().unwrap();
+    let (top, run) = (d.path().join("repo"), d.path().join("run"));
+    std::fs::create_dir_all(&top).unwrap();
+    let (lib, parts) = library(&top, &run, false);
+    let comp = parts.iter().find(|p| p.starts_with("r_")).unwrap().clone();
+    ok(&lib, &run, false, &["release", "propose", "--all"]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-q", "-m", "library A"]);
+    let board = board_placing(&top, &run, false, &comp);
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "pin", &format!("passives/{comp}"), "--latest"],
+    );
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    ok(&board, &run, false, &["git", "install"]);
+    let _ = ryueda(&board, &run, false, &["pdm", "init"]);
+    let b = breakout_board::BOARD;
+    ok(&board, &run, false, &["props", "set", b, "number=PCB-1410"]);
+    let p = ok(&board, &run, false, &["release", "propose", b]);
+    assert_eq!(p["proposed"][0]["record"]["label"], "A", "{p}");
+    git(&top, &["add", "-A"]);
+    let (passed, stderr) = git_try(&top, &[], &["commit", "-q", "-m", "board A"]);
+    assert!(passed, "the guard passes a fresh proposal: {stderr}");
 }
 
 #[test]

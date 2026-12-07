@@ -725,6 +725,9 @@ pub(crate) fn sequence(
 struct Staged<'a> {
     repo: &'a gix::Repository,
     files: BTreeMap<String, gix::ObjectId>,
+    /// The project's folder in the work tree: its relative paths resolve
+    /// there, not where the hook runs (#1410).
+    root: Option<std::path::PathBuf>,
 }
 
 impl Source for Staged<'_> {
@@ -763,6 +766,10 @@ impl Source for Staged<'_> {
                     .clone(),
             )),
         }
+    }
+
+    fn root(&self) -> Option<std::path::PathBuf> {
+        self.root.clone()
     }
 }
 
@@ -851,7 +858,17 @@ pub fn staged_for<P: Product>(repo: &gix::Repository, prefix: &str) -> Result<Ve
             }
         }
     }
-    let src = Staged { repo, files: index };
+    let root = repo.workdir().map(|w| {
+        prefix
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .fold(w.to_path_buf(), |p, s| p.join(s))
+    });
+    let src = Staged {
+        repo,
+        files: index,
+        root,
+    };
     let records = Records::read_in(&src, P::NAME)?;
     if touch_all {
         parts_touched.extend(records.parts());
