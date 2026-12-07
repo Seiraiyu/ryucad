@@ -160,9 +160,18 @@ pub fn seeds<'a>(
     let mut out: Vec<(&Id, &Applied)> = Vec::new();
     for seed in &p.features {
         let built = crate::graph::input(part, id, seed, before)?;
-        let applied = built
-            .applied()
-            .expect("a join, cut or hole that built applied its body");
+        // A hole all of whose places' axes missed applied nothing
+        // (#816): there is nothing to repeat.
+        let Some(applied) = built.applied() else {
+            return Err(Error::new(
+                Code::OperationNoEffect,
+                format!(
+                    "pattern {id}: seed {seed} applied nothing to repeat: every place's axis misses its targets"
+                ),
+            )
+            .with("feature", id)
+            .with("seed", seed));
+        };
         out.push((seed, applied));
     }
     Ok((op, out))
@@ -666,6 +675,61 @@ mod tests {
         assert_eq!(
             (&e.details["seed"], &e.details["instance"]),
             (&json!("h"), &json!([1]))
+        );
+    }
+
+    #[test]
+    fn a_through_next_instance_off_the_part_is_skipped() {
+        let (_dir, mut s) = crate::hole::tests::drilled();
+        let mut h = hole(&["p1"]);
+        h["depth"] = json!("through_next");
+        put(&mut s, "h", "hole", h);
+        // Instance [1] lands 30 mm along x, off the 20 mm box: its axis
+        // meets nothing, so it is skipped (#816) and the box keeps the
+        // seed's hole alone.
+        put(
+            &mut s,
+            "pat",
+            "pattern",
+            json!({"form": "linear", "features": ["h"], "direction": "x",
+                   "spacing": 30, "count": 2, "targets": ["b"]}),
+        );
+        let seeded = after(&mut s, "h", "b").unwrap();
+        assert_eq!(after(&mut s, "pat", "b").unwrap().hash, seeded.hash);
+        let w = s.rebuilt(&id("p")).unwrap().warnings(&id("p"));
+        let w: Vec<&Value> = w.iter().filter(|x| x["feature"] == "pat").collect();
+        assert_eq!(
+            (&w[0]["code"], &w[0]["seed"], &w[0]["instance"]),
+            (&json!("feature_no_effect"), &json!("h"), &json!([1])),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn a_seed_that_drilled_nothing_is_refused_by_name() {
+        let (_dir, mut s) = crate::hole::tests::drilled();
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "s",
+                   "ops": [{"op": "add", "type": "point", "at": [40, 5]}]}),
+        )
+        .unwrap();
+        let mut h = hole(&["p5"]);
+        h["depth"] = json!("through_next");
+        put(&mut s, "h", "hole", h);
+        put(
+            &mut s,
+            "pat",
+            "pattern",
+            json!({"form": "linear", "features": ["h"], "direction": "x",
+                   "spacing": 30, "count": 2, "reverse": true, "targets": ["b"]}),
+        );
+        let e = after(&mut s, "pat", "b").unwrap_err();
+        assert_eq!(
+            (e.code, e.details["seed"].as_str()),
+            (Code::OperationNoEffect, Some("h")),
+            "{e}"
         );
     }
 
