@@ -66,8 +66,10 @@ jobs:
     # Linux x64 runs every test that isn't ignored: the window tests (one
     # at a time, .config/nextest.toml) in a job of their own, the rest in
     # partitions beside it, the doctests in another. The other platforms
-    # run the unit tests and the golden hashes, Windows (whose build alone
-    # takes six minutes warm) in partitions too.
+    # run the unit tests and the golden hashes, Windows in partitions too.
+    # Windows' workspace build alone takes 25-38 minutes (rust-cache holds
+    # only the dependencies), so its jobs get an hour; the rest 45 minutes
+    # (#1420).
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -129,7 +131,7 @@ jobs:
             os: windows-latest
             tests: --workspace --lib --bins --test determinism --partition hash:3/3
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
