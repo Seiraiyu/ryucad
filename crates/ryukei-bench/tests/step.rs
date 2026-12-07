@@ -1480,79 +1480,115 @@ fn occt_reads_ryucads_colours() {
 }
 
 /// OCCT 7.8.1's XDE does not read an occurrence override two usages deep
-/// (ryucad 37.A, design 1229, #591; a known limit, Q1713): `top` places
-/// `frame` twice, `frame` paints its `p2` blue and `top` paints `s2/p2`
-/// yellow. In `top`'s file both pins are two usages deep, written as
-/// CAx-IF's context-dependent over-riding styled item over the usages
-/// (outermost first). XDE, SHUO mode on, gives neither pin a colour
-/// (the release.yml dry run 47789445084 first showed it); it does read
-/// one-usage overrides (`occt_reads_ryucads_colours`). The bytes carry
-/// both: ryustep reads the yellow override back.
+/// (ryucad 37.A, design 1229, #591; a known limit, Q1713). `top` places
+/// `frame` twice; the pin part is magenta, `frame` paints its `p2` blue
+/// and `top` paints `s2/p2` yellow. In `top`'s file both `p2` pins are
+/// two usages deep, written as CAx-IF's context-dependent over-riding
+/// styled item over the usages (outermost first), and the bytes carry
+/// both overrides (ryustep reads the blue and the yellow back).
+///
+/// Two controls show the shim reads what XDE gives: in `frame`'s own
+/// file `p2`'s blue is one usage deep, which XDE reads; and in both files
+/// the `p1` pins take the pin part's magenta. With those read, XDE gives
+/// the `p2` pins of `top` their part's magenta: neither override.
 #[test]
 fn occt_reads_ryucads_deep_overrides() {
     use serde_json::json;
     let (dir, mut s) = exported_project();
-    let mut call = |m: &str, p: serde_json::Value| {
-        let req = ryucad::proto::Request::from_rpc(m, Some(p)).unwrap();
-        ryucad::server::handle(&mut s, req).unwrap_or_else(|e| panic!("{m}: {e}"))
-    };
-    call("part.create", json!({"part": "top", "kind": "assembly"}));
-    for (id, origin) in [("s1", json!([0, 0, 0])), ("s2", json!([0, 200, 0]))] {
-        call(
-            "feature.add",
-            json!({"part": "top", "type": "instance", "id": id, "of": "frame",
-                   "placement": {"origin": origin}}),
-        );
+    {
+        let mut call = |m: &str, p: serde_json::Value| {
+            let req = ryucad::proto::Request::from_rpc(m, Some(p)).unwrap();
+            ryucad::server::handle(&mut s, req).unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        call("part.create", json!({"part": "top", "kind": "assembly"}));
+        for (id, origin) in [("s1", json!([0, 0, 0])), ("s2", json!([0, 200, 0]))] {
+            call(
+                "feature.add",
+                json!({"part": "top", "type": "instance", "id": id, "of": "frame",
+                       "placement": {"origin": origin}}),
+            );
+        }
+        for (entity, colour) in [
+            ("pin", "#ff00ff"),
+            ("frame/p2", "#0000ff"),
+            ("top/s2/p2", "#ffff00"),
+        ] {
+            call(
+                "appearance.set",
+                json!({"entities": [entity], "colour": colour}),
+            );
+        }
     }
-    call(
-        "appearance.set",
-        json!({"entities": ["frame/p2"], "colour": "#0000ff"}),
-    );
-    call(
-        "appearance.set",
-        json!({"entities": ["top/s2/p2"], "colour": "#ffff00"}),
-    );
+    const MAGENTA: Option<[f64; 4]> = Some([1.0, 0.0, 1.0, 1.0]);
+    const BLUE: Option<[f64; 4]> = Some([0.0, 0.0, 1.0, 1.0]);
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    let round = |c: Option<[f64; 4]>| c.map(|c| c.map(|x| (x * 1000.0).round() / 1000.0));
     let mut wrong = Vec::new();
     for (schema, unit) in [("ap242", "mm"), ("ap214", "m")] {
-        let params = json!({"part": "top", "schema": schema, "unit": unit,
-                            "time_stamp": "2026-12-07T00:00:00"});
-        let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
-        let a = ryucad::server::answer_live(&mut s, None, None, req).unwrap();
-        let bytes = a.binary.unwrap();
-        // ryustep reads the deep override back from the bytes.
-        let deep = ryustep::open(&bytes)
-            .unwrap()
-            .occurrence_styles()
-            .into_iter()
-            .any(|o| o.path.len() == 2 && o.style.colour == Some([255, 255, 0]));
-        assert!(deep, "{schema}: the file doesn't carry the yellow override");
-        let path = dir.path().join(format!("deep-{schema}.stp"));
-        std::fs::write(&path, &bytes).unwrap();
-        let got = occt::xde_instance_colours(&path).unwrap();
-        let near = |a: f64, b: f64| (a - b).abs() < 1.0;
-        for x in got.iter().filter(|x| !x.face) {
-            println!("{schema} {unit}: XDE solid at {:?}: {:?}", x.centre, x.rgba);
-        }
-        let pin = |far: bool| {
+        let mut export = |part: &str| -> Vec<u8> {
+            let params = json!({"part": part, "schema": schema, "unit": unit,
+                                "time_stamp": "2026-12-07T00:00:00"});
+            let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+            let a = ryucad::server::answer_live(&mut s, None, None, req).unwrap();
+            let bytes = a.binary.unwrap();
+            let path = dir.path().join(format!("deep-{part}-{schema}.stp"));
+            std::fs::write(&path, &bytes).unwrap();
+            bytes
+        };
+        // Every solid XDE gives `file`, printed.
+        let read = |file: &str| {
+            let got = occt::xde_instance_colours(&dir.path().join(file)).unwrap();
+            for x in got.iter().filter(|x| !x.face) {
+                println!("{file}: XDE solid at {:?}: {:?}", x.centre, x.rgba);
+            }
+            got
+        };
+        // The colour XDE gives the solid at `x` mm, past y = 100 mm when
+        // `far`: None when no solid is there, Some(None) when uncoloured.
+        let at = |got: &[occt::XdeColour], x: f64, far: bool| {
             got.iter()
-                .find(|x| !x.face && near(x.centre[0], 45.0) && (x.centre[1] > 100.0) == far)
+                .find(|c| !c.face && near(c.centre[0], x) && (c.centre[1] > 100.0) == far)
+                .map(|c| round(c.rgba))
         };
-        let (Some(p1), Some(p2)) = (pin(false), pin(true)) else {
-            wrong.push(format!(
-                "{schema} {unit}: the two p2 pins aren't among XDE's solids"
-            ));
-            continue;
-        };
-        let round = |c: Option<[f64; 4]>| c.map(|c| c.map(|x| (x * 1000.0).round() / 1000.0));
-        let have = (round(p1.rgba), round(p2.rgba));
-        // What XDE reads (Q1713): neither override, so neither colour.
-        let want = (None, None);
+        // The control: frame's own file, p2's blue one usage deep.
+        export("frame");
+        let got = read(&format!("deep-frame-{schema}.stp"));
+        let have = (
+            at(got.as_slice(), 20.0, false),
+            at(got.as_slice(), 45.0, false),
+        );
+        let want = (Some(MAGENTA), Some(BLUE));
         println!(
-            "{schema} {unit}: XDE reads s1/p2 {:?}, s2/p2 {:?}",
+            "{schema} {unit} frame: XDE reads p1 {:?}, p2 {:?}",
             have.0, have.1
         );
         if have != want {
-            wrong.push(format!("{schema} {unit}: {have:?}, want {want:?}"));
+            wrong.push(format!("{schema} {unit} frame: {have:?}, want {want:?}"));
+        }
+        // top: both p2 overrides two usages deep, in the bytes.
+        let bytes = export("top");
+        let styles = ryustep::open(&bytes).unwrap().occurrence_styles();
+        for colour in [[0, 0, 255], [255, 255, 0]] {
+            assert!(
+                styles
+                    .iter()
+                    .any(|o| o.path.len() == 2 && o.style.colour == Some(colour)),
+                "{schema}: the file doesn't carry the override {colour:?}"
+            );
+        }
+        let got = read(&format!("deep-top-{schema}.stp"));
+        let have = [
+            at(got.as_slice(), 20.0, false),
+            at(got.as_slice(), 20.0, true),
+            at(got.as_slice(), 45.0, false),
+            at(got.as_slice(), 45.0, true),
+        ];
+        // The p1 pins: the part's magenta (the control). The p2 pins: XDE
+        // reads neither override (Q1713), so their part's magenta too.
+        let want = [Some(MAGENTA); 4];
+        println!("{schema} {unit} top: XDE reads s1/p1, s2/p1, s1/p2, s2/p2 {have:?}");
+        if have != want {
+            wrong.push(format!("{schema} {unit} top: {have:?}, want {want:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
