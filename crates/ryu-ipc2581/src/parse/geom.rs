@@ -136,7 +136,85 @@ impl Path {
     }
 }
 
+impl Path {
+    /// The path placed by `x` (a mirror runs its arcs the other way).
+    pub fn placed(&self, x: &Xform) -> Path {
+        Path {
+            start: place(self.start, x),
+            steps: self
+                .steps
+                .iter()
+                .map(|s| match *s {
+                    Step::Line(p) => Step::Line(place(p, x)),
+                    Step::Arc {
+                        to,
+                        center,
+                        clockwise,
+                    } => Step::Arc {
+                        to: place(to, x),
+                        center: place(center, x),
+                        clockwise: clockwise != x.mirror,
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
 impl Drawn {
+    /// The drawing of a `Features` element at `at` under its `Xform`: a
+    /// primitive or shape takes the transform as its own (when it has
+    /// none; otherwise its own is kept and the case counted, as no file
+    /// seen nests them), strokes and areas are placed by it.
+    pub(crate) fn in_features(self, x: &Xform, at: Point, cx: &mut Cx) -> Drawn {
+        if *x == Xform::default() {
+            return self.moved(at);
+        }
+        match self {
+            Drawn::Stroke { path, pen } => Drawn::Stroke {
+                path: path.placed(x),
+                pen,
+            }
+            .moved(at),
+            Drawn::Area { contour, fill, pen } => Drawn::Area {
+                contour: Contour {
+                    outer: contour.outer.placed(x),
+                    holes: contour.holes.iter().map(|h| h.placed(x)).collect(),
+                },
+                fill,
+                pen,
+            }
+            .moved(at),
+            Drawn::Primitive {
+                id,
+                user,
+                at: inner,
+                xform,
+            } if xform == Xform::default() && inner == [0, 0] => Drawn::Primitive {
+                id,
+                user,
+                at,
+                xform: *x,
+            },
+            Drawn::Shape {
+                primitive,
+                xform,
+                fill,
+                pen,
+            } if xform == Xform::default() => Drawn::Shape {
+                primitive,
+                xform: *x,
+                fill,
+                pen,
+            }
+            .moved(at),
+            other => {
+                cx.unknown("Xform");
+                other.moved(at)
+            }
+        }
+    }
+
     /// The drawing moved by `by` (a `Features` or `Marking` element's
     /// `Location`).
     pub fn moved(self, by: Point) -> Drawn {
@@ -388,8 +466,27 @@ pub(crate) fn drawn(
         }
         "Contour" => {
             let contour = contour(cx, n)?;
-            let fill = fill(cx, n)?;
-            let pen = pen(cx, n)?;
+            // Allegro writes a contour's fill and pen in its Polygon.
+            let poly = child(n, "Polygon").unwrap_or(n);
+            let has = |e: roxmltree::Node, a: &str, b: &str| {
+                child(e, a).is_some() || child(e, b).is_some()
+            };
+            let fill = fill(
+                cx,
+                if has(n, "FillDesc", "FillDescRef") {
+                    n
+                } else {
+                    poly
+                },
+            )?;
+            let pen = pen(
+                cx,
+                if has(n, "LineDesc", "LineDescRef") {
+                    n
+                } else {
+                    poly
+                },
+            )?;
             out.push(Drawn::Area { contour, fill, pen });
         }
         "StandardPrimitiveRef" | "UserPrimitiveRef" => {
