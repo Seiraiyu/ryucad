@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
+#[cfg(test)]
+mod race;
 mod watched;
 pub use watched::{
     EVENTS_IN_ORDER, Fresh, Tracked, disagreements, next_check_writes, no_watch_var, walk_at,
@@ -326,8 +328,8 @@ const MARKER_WAIT: Duration = Duration::from_secs(2);
 /// has its own, so a second round catches what the first released.
 const ROUNDS: u64 = if cfg!(windows) { 2 } else { 1 };
 
-/// File events for a project folder (inotify, FSEvents,
-/// ReadDirectoryChangesW, through the `notify` crate), so a request checks
+/// File events for a project folder (inotify and FSEvents directly,
+/// ReadDirectoryChangesW through the `notify` crate), so a request checks
 /// only the paths they name. Events come on a thread of their own and may
 /// lag the writes they report, so before a request takes them the watch
 /// marks the moment it started: it makes a file in a folder of its own,
@@ -341,15 +343,40 @@ pub struct Watch {
     roots: [PathBuf; 2],
     seen: Arc<(Mutex<Seen>, Condvar)>,
     next: u64,
+    /// Whether [`Watch::changes`] flushes FSEvents after its marker: off
+    /// until ryucad 39.B proves it (#1389).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    flush: bool,
     // Dropped last: it stops the event thread.
-    _watcher: Watcher,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    watcher: Watcher,
 }
 
-#[derive(Debug)]
+/// Where an event came from, as far as its backend says: FSEvents' event
+/// ID and whether this process caused it (macOS, `MarkSelf`). The other
+/// backends give neither (`id` 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Origin {
+    id: u64,
+    own: bool,
+}
+
+#[derive(Debug, Default)]
 struct Seen {
     paths: BTreeSet<String>,
     all: Option<&'static str>,
     marker: u64,
+    /// The newest marker's event ID (0 where events carry none).
+    marker_id: u64,
+    /// The marker ID of the last barrier [`Watch::changes`] passed: a
+    /// project event at or below it, heard after it, came late (#1389).
+    barrier_id: u64,
+    /// Such events, counted for `daemon status`.
+    late: u64,
+    /// Each project path's last event ID: the race test's evidence of
+    /// which side of its barrier a missed write's event fell (#1389).
+    #[cfg(test)]
+    ids: std::collections::BTreeMap<String, u64>,
 }
 
 impl Watch {
@@ -375,9 +402,8 @@ impl Watch {
         ];
         let seen = Arc::new((
             Mutex::new(Seen {
-                paths: BTreeSet::new(),
                 all: Some("the watch started"),
-                marker: 0,
+                ..Seen::default()
             }),
             Condvar::new(),
         ));
@@ -387,13 +413,13 @@ impl Watch {
         ryu_doc::source::note_writes();
         // One handler for both backends: what an event says, noted under
         // the lock, and anyone waiting on a marker woken.
-        let on = move |raw: Raw| {
+        let on = move |raw: Raw, from: Origin| {
             let (lock, ready) = &*into;
             let mut s = lock.lock().unwrap_or_else(|p| p.into_inner());
             match raw {
                 Raw::Failed => full(&mut s, "file events failed"),
                 Raw::Overflow => full(&mut s, "file events overflowed"),
-                Raw::Path(p) => note(&mut s, p, &roots, &marks, keep),
+                Raw::Path(p) => note(&mut s, p, from, &roots, &marks, keep),
             }
             ready.notify_all();
         };
@@ -403,7 +429,8 @@ impl Watch {
             roots: own,
             seen,
             next: 0,
-            _watcher: watcher,
+            flush: false,
+            watcher,
         })
     }
 
@@ -427,11 +454,30 @@ impl Watch {
                 return self.take(Some("file events came too late"));
             }
         }
+        // The marker came, so fseventsd has read the kernel's queue past
+        // it; a flush hands over whatever it still holds for the stream
+        // (#1389). `seen`'s lock is free: the callback may run here.
+        #[cfg(target_os = "macos")]
+        if self.flush {
+            self.watcher.flush();
+        }
         self.take(None)
+    }
+
+    /// Whether [`Watch::changes`] flushes FSEvents after its marker
+    /// (#1389): the race test's switch, and 39.B's barrier once proved.
+    /// Elsewhere it changes nothing.
+    pub fn flush(&mut self, on: bool) {
+        self.flush = on;
     }
 
     fn take(&mut self, all: Option<&'static str>) -> Changes {
         let mut s = self.seen.0.lock().unwrap_or_else(|p| p.into_inner());
+        // A barrier passed: what comes later at or below its marker's ID
+        // came late.
+        if all.is_none() {
+            s.barrier_id = s.marker_id;
+        }
         let mut paths = std::mem::take(&mut s.paths);
         // This process's own writes, whatever events said of them: FSEvents
         // can hand the marker's event over before a file's (issue #263).
@@ -450,6 +496,12 @@ impl Watch {
             Some(why) => Changes::All(why),
             None => Changes::Paths(paths),
         }
+    }
+
+    /// Project events heard after the barrier they should have come
+    /// before (#1389). Only events with IDs (macOS) can be counted.
+    pub fn late(&self) -> u64 {
+        self.seen.0.lock().unwrap_or_else(|p| p.into_inner()).late
     }
 }
 
@@ -472,40 +524,56 @@ enum Raw<'a> {
 fn watch_folders(
     project: &Path,
     markers: &Path,
-    on: impl FnMut(Raw) + Send + 'static,
+    mut on: impl FnMut(Raw, Origin) + Send + 'static,
 ) -> std::result::Result<Watcher, String> {
     Watcher::start(
         &[
             (project.to_path_buf(), true),
             (markers.to_path_buf(), false),
         ],
-        on,
+        move |raw| on(raw, Origin::default()),
     )
 }
 
-#[cfg(not(target_os = "linux"))]
-type Watcher = notify::RecommendedWatcher;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::Watcher;
 
-/// Watches the project folder recursively and the markers' folder alone,
-/// through notify (FSEvents, ReadDirectoryChangesW).
-#[cfg(not(target_os = "linux"))]
+/// Watches the project folder and the markers' folder with one FSEvents
+/// stream, each event with its ID (`macos`, #1389).
+#[cfg(target_os = "macos")]
 fn watch_folders(
     project: &Path,
     markers: &Path,
-    mut on: impl FnMut(Raw) + Send + 'static,
+    on: impl FnMut(Raw, Origin) + Send + 'static,
+) -> std::result::Result<Watcher, String> {
+    Watcher::start(&[project, markers], on)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type Watcher = notify::RecommendedWatcher;
+
+/// Watches the project folder recursively and the markers' folder alone,
+/// through notify (ReadDirectoryChangesW).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn watch_folders(
+    project: &Path,
+    markers: &Path,
+    mut on: impl FnMut(Raw, Origin) + Send + 'static,
 ) -> std::result::Result<Watcher, String> {
     use notify::Watcher as _;
     let handler = move |res: notify::Result<notify::Event>| match res {
-        Err(_) => on(Raw::Failed),
+        Err(_) => on(Raw::Failed, Origin::default()),
         Ok(ev) => {
             if ev.need_rescan() {
-                on(Raw::Overflow);
+                on(Raw::Overflow, Origin::default());
             }
             // Opening and reading change nothing, and the session's own
             // reads would come back as events.
             if !matches!(ev.kind, notify::EventKind::Access(_)) {
                 for p in &ev.paths {
-                    on(Raw::Path(p));
+                    on(Raw::Path(p), Origin::default());
                 }
             }
         }
@@ -530,12 +598,23 @@ fn full(s: &mut Seen, why: &'static str) {
     s.all.get_or_insert(why);
 }
 
-/// Notes what an event says of `path`: a marker's number, a path in the
-/// project `keep` accepts, or the project folder itself.
-fn note(s: &mut Seen, path: &Path, roots: &[PathBuf], marks: &[PathBuf], keep: fn(&str) -> bool) {
+/// Notes what an event says of `path`: a marker's number and ID, a path
+/// in the project `keep` accepts (counted late if it comes from before the
+/// last barrier), or the project folder itself.
+fn note(
+    s: &mut Seen,
+    path: &Path,
+    from: Origin,
+    roots: &[PathBuf],
+    marks: &[PathBuf],
+    keep: fn(&str) -> bool,
+) {
     if let Some(name) = marks.iter().find_map(|m| path.strip_prefix(m).ok()) {
-        if let Some(n) = name.to_str().and_then(|n| n.parse::<u64>().ok()) {
-            s.marker = s.marker.max(n);
+        if let Some(n) = name.to_str().and_then(|n| n.parse::<u64>().ok())
+            && n > s.marker
+        {
+            s.marker = n;
+            s.marker_id = from.id;
         }
         return;
     }
@@ -552,28 +631,54 @@ fn note(s: &mut Seen, path: &Path, roots: &[PathBuf], marks: &[PathBuf], keep: f
     }
     let rel = rel.join("/");
     if keep(&rel) {
+        if from.id != 0 && !from.own && from.id <= s.barrier_id {
+            s.late += 1;
+        }
+        #[cfg(test)]
+        s.ids.insert(rel.clone(), from.id);
         s.paths.insert(rel);
     }
 }
 
 /// A watch's counts for `daemon status`: full checks and why the last
-/// was, files that events missed and a full check found, and whether the
-/// folder is watched at all.
+/// was, files that events missed and a full check found, events that came
+/// late (#1389), what the barrier took, and whether the folder is watched
+/// at all.
 #[derive(Clone, Debug, Default)]
 pub struct WatchStats {
     pub full: u64,
     pub narrowed: u64,
     pub missed: u64,
+    /// Project events heard after their request's barrier ([`Watch::late`]).
+    pub late: u64,
+    /// The time [`Watch::changes`] took, summed, and the longest: what the
+    /// barrier costs a request.
+    pub barrier: Duration,
+    pub barrier_max: Duration,
     pub last_full: Option<&'static str>,
 }
 
+/// `d` in milliseconds, to the microsecond.
+fn ms(d: Duration) -> f64 {
+    d.as_micros() as f64 / 1000.0
+}
+
 impl WatchStats {
+    /// One [`Watch::changes`] that took `d`.
+    pub fn add_barrier(&mut self, d: Duration) {
+        self.barrier += d;
+        self.barrier_max = self.barrier_max.max(d);
+    }
+
     pub fn to_json(&self, unavailable: Option<&str>) -> serde_json::Value {
         let mut v = serde_json::json!({
             "watching": unavailable.is_none(),
             "full_checks": self.full,
             "narrowed_checks": self.narrowed,
             "missed": self.missed,
+            "late": self.late,
+            "barrier_ms": ms(self.barrier),
+            "barrier_max_ms": ms(self.barrier_max),
         });
         if let Some(why) = self.last_full {
             v["last_full"] = serde_json::json!(why);
@@ -930,26 +1035,124 @@ mod tests {
         }
     }
 
+    /// The same race as `a_watch_names_a_write_made_just_before_it_is_asked`,
+    /// with FSEvents flushed after the marker (#1389). Elsewhere the switch
+    /// changes nothing.
+    #[test]
+    fn a_flushing_watch_names_a_write_made_just_before_it_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(root.join("parts/a")).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        w.flush(true);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        for k in 0..200 {
+            let f = format!("parts/a/f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            let got = paths(w.changes());
+            assert!(got.contains(&f), "{k}: {got:?}");
+        }
+    }
+
     #[test]
     fn the_first_reason_for_a_full_check_stands_until_it_is_taken() {
         // What FSEvents may deliver after the watch started: an event for
         // the project folder, made just before it (issue #198).
         let (root, marks) = (PathBuf::from("p"), PathBuf::from("m"));
         let seen = |all| Seen {
-            paths: BTreeSet::new(),
             all,
-            marker: 0,
+            ..Seen::default()
         };
         let (roots, markers) = (std::slice::from_ref(&root), std::slice::from_ref(&marks));
         let mut s = seen(Some("the watch started"));
-        note(&mut s, &root, roots, markers, keep_all);
+        note(&mut s, &root, Origin::default(), roots, markers, keep_all);
         assert_eq!(s.all, Some("the watch started"));
         // With none pending, the folder's own event asks for one.
         let mut s = seen(None);
-        note(&mut s, &root, roots, markers, keep_all);
+        note(&mut s, &root, Origin::default(), roots, markers, keep_all);
         assert_eq!(s.all, Some("the project folder itself changed"));
         full(&mut s, "file events overflowed");
         assert_eq!(s.all, Some("the project folder itself changed"));
+    }
+
+    #[test]
+    fn watch_stats_say_what_barriers_cost() {
+        let mut w = WatchStats::default();
+        w.add_barrier(Duration::from_micros(1500));
+        w.add_barrier(Duration::from_micros(500));
+        w.late = 2;
+        let v = w.to_json(None);
+        assert_eq!(v["late"], 2);
+        assert_eq!(v["barrier_ms"], 2.0);
+        assert_eq!(v["barrier_max_ms"], 1.5);
+    }
+
+    /// #1389: a project event at or below the last barrier's marker ID,
+    /// heard after that barrier, came late. This process's own events,
+    /// events without an ID (Linux, Windows) and markers never count.
+    #[test]
+    fn events_older_than_the_last_barrier_are_counted_late() {
+        let (root, marks) = (PathBuf::from("p"), PathBuf::from("m"));
+        let (roots, markers) = (std::slice::from_ref(&root), std::slice::from_ref(&marks));
+        let mut s = Seen {
+            barrier_id: 10,
+            ..Seen::default()
+        };
+        let at = |id, own| Origin { id, own };
+        note(
+            &mut s,
+            &root.join("a"),
+            at(9, false),
+            roots,
+            markers,
+            keep_all,
+        );
+        assert_eq!(s.late, 1);
+        note(
+            &mut s,
+            &root.join("b"),
+            at(11, false),
+            roots,
+            markers,
+            keep_all,
+        );
+        note(
+            &mut s,
+            &root.join("c"),
+            at(5, true),
+            roots,
+            markers,
+            keep_all,
+        );
+        note(
+            &mut s,
+            &root.join("d"),
+            Origin::default(),
+            roots,
+            markers,
+            keep_all,
+        );
+        assert_eq!(s.late, 1);
+        assert_eq!(s.paths.len(), 4);
+        // A marker's event: its number and its ID, the newest only.
+        note(
+            &mut s,
+            &marks.join("3"),
+            at(20, true),
+            roots,
+            markers,
+            keep_all,
+        );
+        note(
+            &mut s,
+            &marks.join("2"),
+            at(21, true),
+            roots,
+            markers,
+            keep_all,
+        );
+        assert_eq!((s.marker, s.marker_id), (3, 20));
+        assert_eq!(s.late, 1);
     }
 
     #[test]

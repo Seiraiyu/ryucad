@@ -1017,6 +1017,11 @@ pub enum Request {
         /// dashed, each owner's group keyed by `data-ref` (SVG).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compare: Option<String>,
+        /// Fit the board at these revisions too (`working` for the files
+        /// on disk): a before and an after drawn in one window (ryupdm
+        /// 9.A). Not with `window`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        frame: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },

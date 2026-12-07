@@ -754,6 +754,7 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
                 off,
             )?;
             result["transfer"] = transfer;
+            skipped_into_transfer(&mut result);
             if !omitted.is_empty() {
                 warn(&mut result, omitted);
             }
@@ -2189,6 +2190,28 @@ fn appearance_left_out(s: &mut Session, walk: &Walk) -> Result<usize> {
     Ok(n)
 }
 
+/// What `skip_failing` left out, as one `omitted` entry of the export's
+/// transfer (ryucad 37.A, #593): counted from the answer's `skipped`, so
+/// the two never disagree, and warned only by `export_skipped`.
+fn skipped_into_transfer(result: &mut Value) {
+    let n = result
+        .get("skipped")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if n == 0 {
+        return;
+    }
+    if let Some(omitted) = result["transfer"]["omitted"].as_array_mut() {
+        omitted.push(json!({
+            "what": "features",
+            "count": n,
+            "summary": format!(
+                "{n} failing feature(s) left out: what they make isn't in the file (skip_failing)"
+            ),
+        }));
+    }
+}
+
 /// What a STEP export wrote and left out (design 448): `written`, the
 /// writer's instances by category (at most eight names each, the
 /// largest first); `omitted`, what the written parts hold that STEP
@@ -3055,6 +3078,21 @@ pub(crate) mod tests {
             assert_eq!(v["skipped"][0]["code"], "body_emptied");
             assert_eq!(v["warnings"][0]["code"], "export_skipped");
             assert_eq!(v["warnings"][0]["feature"], "miss");
+            // The transfer names what was left out (ryucad 37.A, #593),
+            // and no warning more than export_skipped's.
+            let features: Vec<&Value> = v["transfer"]["omitted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|o| o["what"] == "features")
+                .collect();
+            assert_eq!(features.len(), 1, "{v}");
+            assert_eq!(features[0]["count"], 1);
+            assert_eq!(
+                features[0]["summary"],
+                "1 failing feature(s) left out: what they make isn't in the file (skip_failing)"
+            );
+            assert_eq!(v["warnings"].as_array().unwrap().len(), 1, "{v}");
             let bolt = v["products"]
                 .as_array()
                 .unwrap()
@@ -3099,6 +3137,8 @@ pub(crate) mod tests {
         .unwrap();
         let (v, _) = exported(&mut s, json!({"part": "bolt", "skip_failing": true})).unwrap();
         assert!(v.get("skipped").is_none() && v.get("warnings").is_none());
+        let omitted = v["transfer"]["omitted"].as_array().unwrap();
+        assert!(omitted.iter().all(|o| o["what"] != "features"), "{v}");
     }
 
     /// An export cancelled at any boundary either answers `cancelled`

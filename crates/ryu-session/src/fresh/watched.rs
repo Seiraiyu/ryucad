@@ -265,6 +265,16 @@ struct Watching {
     trust: bool,
 }
 
+/// [`Watch::changes`], with what it took and the watch's late count taken
+/// into `stats` (#1389).
+fn timed(watch: &mut Watch, stats: &mut WatchStats) -> Changes {
+    let started = Instant::now();
+    let changes = watch.changes();
+    stats.add_barrier(started.elapsed());
+    stats.late = watch.late();
+    changes
+}
+
 impl Fresh {
     /// Every file `T` tracks under `root`, read.
     pub fn open<T: Tracked>(root: &Path) -> Result<Fresh> {
@@ -389,10 +399,10 @@ impl Fresh {
         };
         if outside {
             // The events are drained, but every file is checked.
-            let _ = watch.changes();
+            let _ = timed(watch, stats);
             return self.stamps.scan(&root, T::listed(&root)?);
         }
-        let named = match watch.changes() {
+        let named = match timed(watch, stats) {
             Changes::All(why) => {
                 stats.full += 1;
                 stats.last_full = Some(why);
@@ -715,6 +725,12 @@ mod tests {
         assert_eq!(s["narrowed_checks"], json!(3), "{s}");
         assert_eq!(s["missed"], json!(0), "{s}");
         assert_eq!(s["last_full"], json!("the watch started"), "{s}");
+        assert_eq!(s["late"], json!(0), "{s}");
+        let (sum, max) = (
+            s["barrier_ms"].as_f64().unwrap(),
+            s["barrier_max_ms"].as_f64().unwrap(),
+        );
+        assert!(max > 0.0 && max <= sum, "{s}");
     }
 
     #[test]

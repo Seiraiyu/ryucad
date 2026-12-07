@@ -3,7 +3,8 @@ name: Bars
 # Dispatch only: a crate's strict bars on the persistent self-hosted runner,
 # a quieter machine than a shared worker (ryuplm-release 1.A, design 934).
 # Each run prints the load and the CPU beside its numbers. windows-latest
-# (hosted, so indicative only) measures what only Windows shows (#1050).
+# and macos-latest (hosted, so indicative only) measure what only they show
+# (#1050, #1389).
 
 on:
   workflow_dispatch:
@@ -20,6 +21,9 @@ on:
       runs:
         description: How many times to run it
         default: "5"
+      args:
+        description: Arguments after the test binary's `--` (a filter, `--ignored`)
+        default: ""
       runner:
         description: The self-hosted runner's label
         type: choice
@@ -28,6 +32,7 @@ on:
           - cpp-v3-runner-1
           - arc-runner-x86
           - windows-latest
+          - macos-latest
 
 permissions:
   contents: read
@@ -44,6 +49,7 @@ jobs:
       TEST: ${{ inputs.test }}
       BARS: ${{ inputs.bars }}
       RUNS: ${{ inputs.runs }}
+      ARGS: ${{ inputs.args }}
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -55,12 +61,16 @@ jobs:
           fi
           rustup toolchain install
       - name: Build
-        run: cargo test -p "$CRATE" --release --test "$TEST" --no-run
+        run: |
+          # `lib` names the crate's unit tests (ryu-session's race, #1389).
+          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
+          echo "TARGET=$target" >> "$GITHUB_ENV"
+          cargo test -p "$CRATE" --release $target --no-run
       - name: Bars
         run: |
-          lscpu | grep 'Model name' || wmic cpu get name 2>/dev/null || true
-          nproc
+          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
+          nproc 2>/dev/null || sysctl -n hw.ncpu
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k: $(uptime 2>/dev/null || date)"
-            env "$BARS=1" cargo test -p "$CRATE" --release --test "$TEST" -- --nocapture --test-threads=1 || echo "== run $k FAILED"
+            env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS || echo "== run $k FAILED"
           done

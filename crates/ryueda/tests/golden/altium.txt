@@ -2,7 +2,7 @@
 altium.answer bc183631dc08f7d7c088e09e225df8e7
 altium.library eb0c943766c36ae30b8b44401c24f244
 altium.project.answer 8fe62c095234662f179dd413921fe5f0
-altium.project.board.drc 372c0bb82680c0e7e9bc5d855c8dc90e
+altium.project.board.drc 55385543d640d83494ed1f400f6639b8
 altium.project.board.top.png fb0dd9b576108100300b57816b67882b
 altium.project.files 89b25cd4c41cc006be85323ee900ffa9
 altium.project.netlist 1e960be3ac02673e5eedd36494f9902c

@@ -487,7 +487,16 @@ fn component(x: &mut Xml, c: &Component, layer: &str) {
             ("mountType", if c.through { "THMT" } else { "SMT" }),
         ],
     );
-    let rot = degrees(c.rotation_mdeg);
+    // IPC-2581's readers place a mirrored component as Mx·R(rot): turned,
+    // then mirrored (Allegro's and KiCad 10's own files place their pins
+    // so, #1422). ryueda's is R(r)·Mx, which is Mx·R(-r): a bottom part's
+    // turn is written as -r.
+    let turn = if c.bottom {
+        (360_000 - c.rotation_mdeg.rem_euclid(360_000)).rem_euclid(360_000)
+    } else {
+        c.rotation_mdeg
+    };
+    let rot = degrees(turn);
     if c.bottom {
         x.empty("Xform", &[("rotation", &rot), ("mirror", "true")]);
     } else {
@@ -847,6 +856,7 @@ mod tests {
         b.components[0].rotation_mdeg = -45_500;
         let t = write(&b, &sw()).unwrap();
         assert!(t.contains("layerRef=\"bottom\" mountType=\"SMT\">"));
-        assert!(t.contains("<Xform rotation=\"314.5\" mirror=\"true\"/>"));
+        // ryueda's -45.5° on the bottom is written as 45.5 (#1422).
+        assert!(t.contains("<Xform rotation=\"45.5\" mirror=\"true\"/>"));
     }
 }
