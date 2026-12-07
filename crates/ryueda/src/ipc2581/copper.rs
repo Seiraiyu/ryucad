@@ -232,6 +232,24 @@ fn primitive_width(doc: &Doc, id: &str, user: bool) -> Option<i64> {
 /// A via's pad: its copper layer's rank (top first) and width.
 type ViaPad = (usize, Option<i64>);
 
+/// A closed path of arcs about one centre: the circle's centre and
+/// diameter.
+fn circle_of(p: &Path) -> Option<(Point, i64)> {
+    let mut centre = None;
+    for s in &p.steps {
+        let Step::Arc { center, .. } = *s else {
+            return None;
+        };
+        if centre.is_some_and(|c| c != center) {
+            return None;
+        }
+        centre = Some(center);
+    }
+    let c = centre?;
+    let (dx, dy) = (i128::from(p.start[0] - c[0]), i128::from(p.start[1] - c[1]));
+    Some((c, 2 * ((dx * dx + dy * dy) as u128).isqrt() as i64))
+}
+
 /// The copper layers' order, top first.
 fn rank(layers: &Layers, l: &str) -> Option<usize> {
     layers.order.iter().position(|x| x == l)
@@ -304,6 +322,17 @@ pub fn vias(
                     .entry((s.net.clone().unwrap_or_default(), p.at))
                     .or_default()
                     .push((r, w));
+            }
+            // A via drawn as its circle (ryueda's own writer).
+            for d in &s.features {
+                if let Drawn::Area { contour, .. } = d
+                    && let Some((at, w)) = circle_of(&contour.outer)
+                {
+                    found
+                        .entry((s.net.clone().unwrap_or_default(), at))
+                        .or_default()
+                        .push((r, Some(w)));
+                }
             }
         }
     }

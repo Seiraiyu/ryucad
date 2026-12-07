@@ -301,12 +301,124 @@ fn custom(polys: Vec<Vec<Point>>, drill: i64) -> Option<(PadShape, [i64; 2])> {
 
 /// What a pin is drawn with: its shape, size and its dictionary entry's
 /// own transform, or `None`.
+/// A board point taken back into a placed component's package frame:
+/// IPC-2581 places by `at + Mx·R(θ)·p`, so `p = R(−θ)·Mx·(q − at)`.
+fn unplace(q: Point, c: &ryu_ipc2581::parse::step::Component) -> Point {
+    let (mut dx, dy) = (q[0] - c.at[0], q[1] - c.at[1]);
+    if c.xform.mirror {
+        dx = -dx;
+    }
+    let turn = ryu_board::geom::Place {
+        at: ryu_board::geom::Point::new(0, 0),
+        rot: ryu_board::geom::Mdeg::new(-c.xform.rotation_mdeg),
+        mirror: false,
+        scale: None,
+    };
+    let p = turn.point(ryu_board::geom::Point::new(dx, dy));
+    [p.x, p.y]
+}
+
+/// Pin `number`'s copper as the board draws it for the package's first
+/// placed component (ryueda's writer draws pads in place, not in the
+/// dictionary), taken back into the package's frame about `centre`.
+fn placed_contour(doc: &Doc, pkg: &Package, number: &str, centre: Point) -> Option<Contour> {
+    for c in doc.step.components.iter().filter(|c| c.package == pkg.name) {
+        for f in &doc.step.features {
+            for s in &f.sets {
+                for pad in &s.pads {
+                    if pad.pin.as_ref() != Some(&(c.refdes.clone(), number.to_owned())) {
+                        continue;
+                    }
+                    let Some(contour) = pad.features.iter().find_map(|d| match d {
+                        Drawn::Area { contour, .. } => Some(contour),
+                        _ => None,
+                    }) else {
+                        continue;
+                    };
+                    let back = |q: Point| {
+                        let p = unplace(q, c);
+                        [p[0] - centre[0], p[1] - centre[1]]
+                    };
+                    let path = |p: &Path| Path {
+                        start: back(p.start),
+                        steps: p
+                            .steps
+                            .iter()
+                            .map(|s| match *s {
+                                Step::Line(t) => Step::Line(back(t)),
+                                Step::Arc {
+                                    to,
+                                    center,
+                                    clockwise,
+                                } => Step::Arc {
+                                    to: back(to),
+                                    center: back(center),
+                                    clockwise: clockwise != c.xform.mirror,
+                                },
+                            })
+                            .collect(),
+                    };
+                    return Some(Contour {
+                        outer: path(&contour.outer),
+                        holes: contour.holes.iter().map(path).collect(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A pad's outline about its centre as one of ryueda's shapes: a
+/// rectangle or circle centred on it when it is one, else custom.
+fn shape_of_contour(c: &Contour, drill: i64, holes: &mut usize) -> Option<(PadShape, [i64; 2])> {
+    let o = &c.outer;
+    let pts: Vec<Point> = std::iter::once(o.start)
+        .chain(o.steps.iter().map(Step::to))
+        .collect();
+    let lines = o.steps.iter().all(|s| matches!(s, Step::Line(_)));
+    if c.holes.is_empty() && lines {
+        let xs: BTreeSet<i64> = pts.iter().map(|p| p[0]).collect();
+        let ys: BTreeSet<i64> = pts.iter().map(|p| p[1]).collect();
+        if xs.len() == 2 && ys.len() == 2 {
+            let (x0, x1) = (*xs.first()?, *xs.last()?);
+            let (y0, y1) = (*ys.first()?, *ys.last()?);
+            if (x0 + x1).abs() <= 2 && (y0 + y1).abs() <= 2 {
+                return Some((PadShape::Rect, [x1 - x0, y1 - y0]));
+            }
+        }
+    }
+    let arcs: Vec<(Point, Point)> = o
+        .steps
+        .iter()
+        .filter_map(|s| match *s {
+            Step::Arc { to, center, .. } => Some((to, center)),
+            _ => None,
+        })
+        .collect();
+    if c.holes.is_empty() && arcs.len() == o.steps.len() && !arcs.is_empty() {
+        let r2 = |p: Point| i128::from(p[0]).pow(2) + i128::from(p[1]).pow(2);
+        if arcs
+            .iter()
+            .all(|(_, ce)| ce[0].abs() <= 2 && ce[1].abs() <= 2)
+        {
+            let d = 2 * (r2(o.start) as u128).isqrt() as i64;
+            return Some((PadShape::Circle, [d, d]));
+        }
+    }
+    custom(
+        rings(&contours_shape(std::slice::from_ref(c)), holes),
+        drill,
+    )
+}
+
 fn pin_shape(
     doc: &Doc,
     pin: &Pin,
     land: Option<&Pin>,
     drill: i64,
     holes: &mut usize,
+    placed: Option<&Contour>,
 ) -> Option<(PadShape, [i64; 2], Xform)> {
     let prim = pin
         .primitive
@@ -341,11 +453,14 @@ fn pin_shape(
         };
         return Some((s, size, e.xform));
     }
-    let outline = pin.outline.as_ref()?;
-    let (s, size) = custom(
-        rings(&contours_shape(std::slice::from_ref(outline)), holes),
-        drill,
-    )?;
+    if let Some(outline) = pin.outline.as_ref() {
+        let (s, size) = custom(
+            rings(&contours_shape(std::slice::from_ref(outline)), holes),
+            drill,
+        )?;
+        return Some((s, size, Xform::default()));
+    }
+    let (s, size) = shape_of_contour(placed?, drill, holes)?;
     Some((s, size, Xform::default()))
 }
 
@@ -489,8 +604,12 @@ pub fn footprints(
                 .map(|(k, _)| *k);
             let land = pkg.land.iter().find(|l| l.number == pin.number);
             let d = drill.map_or(0, |d| d.0);
-            let Some((shape, size, entry)) = pin_shape(doc, pin, land, d, &mut ring_holes)
-                .or_else(|| drill.map(|(d, _)| (PadShape::Circle, [d, d], Xform::default())))
+            let placed = (pin.primitive.is_none() && pin.outline.is_none())
+                .then(|| placed_contour(doc, pkg, &number, pad_centre(&Xform::default())))
+                .flatten();
+            let Some((shape, size, entry)) =
+                pin_shape(doc, pin, land, d, &mut ring_holes, placed.as_ref())
+                    .or_else(|| drill.map(|(d, _)| (PadShape::Circle, [d, d], Xform::default())))
             else {
                 no_shape.push(format!("{}.{number}", pkg.name));
                 continue;
