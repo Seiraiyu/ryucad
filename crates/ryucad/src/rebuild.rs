@@ -1409,13 +1409,21 @@ impl<'a> ToolBody<'a> {
     }
 }
 
+/// What applying `tools` to a target left ([`combine`]): the solid the
+/// operation made, or `None` where no tool changed the target, and an
+/// `operation_no_effect` for each tool that changed nothing.
+pub(crate) struct Combined {
+    pub(crate) built: Option<Built>,
+    pub(crate) idle: Vec<Error>,
+}
+
 /// Unites solid `t` with `tools`, subtracts them from it or intersects
 /// it with them, for feature `id` (`what` names the operation in
-/// messages). Fails as `operation_no_effect` when a tool leaves nothing
-/// of itself and nothing of the target changes, `body_emptied` when
-/// nothing is left.
+/// messages). A tool that leaves nothing of itself while nothing of the
+/// target changes is idle: listed, not applied (#816). `built` is `None`
+/// when every tool is idle. `body_emptied` when nothing is left.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn apply(
+pub(crate) fn combine(
     part: &Part,
     id: &Id,
     ty: &str,
@@ -1424,7 +1432,7 @@ pub(crate) fn apply(
     target: &Built,
     tools: &[ToolBody],
     run: &crate::rebuild::Run,
-) -> Result<Built> {
+) -> Result<Combined> {
     let placed: Vec<Tool> = tools
         .iter()
         .map(|x| Tool {
@@ -1473,6 +1481,7 @@ pub(crate) fn apply(
         Event::Modified(n) => sheet && target_faces.contains(n),
         _ => false,
     });
+    let mut idle = Vec::new();
     for x in tools {
         // What is left of a tool may be pieces of its faces or edges, or
         // merged into others: its names are followed through the journal.
@@ -1519,11 +1528,42 @@ pub(crate) fn apply(
                     e = e.with(k, v);
                 }
             }
-            return Err(e);
+            idle.push(e);
         }
     }
+    if !tools.is_empty() && idle.len() == tools.len() {
+        return Ok(Combined { built: None, idle });
+    }
     let origins = boolean_origins(id, target, tools, &body, &journal);
-    finish(id, ty, (body, journal), origins)
+    Ok(Combined {
+        built: Some(finish(id, ty, (body, journal), origins)?),
+        idle,
+    })
+}
+
+/// [`combine`] for a split's side, where a tool that changes nothing
+/// means a side is empty: the first idle tool's `operation_no_effect`,
+/// as before ryucad 36.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply(
+    part: &Part,
+    id: &Id,
+    ty: &str,
+    op: (BooleanOp, &str),
+    t: &Id,
+    target: &Built,
+    tools: &[ToolBody],
+    run: &crate::rebuild::Run,
+) -> Result<Built> {
+    let c = combine(part, id, ty, op, t, target, tools, run)?;
+    match (c.idle.into_iter().next(), c.built) {
+        (Some(e), _) => Err(e),
+        (None, Some(b)) => Ok(b),
+        (None, None) => Err(Error::new(
+            Code::Internal,
+            format!("{ty} {id}: applied no tool"),
+        )),
+    }
 }
 
 /// Origins of what a boolean or a division of `target` by `tools` left
