@@ -2908,3 +2908,136 @@ fn ftc_07s_smooth_seam_withheld_is_not_traced_whole() {
     let mixed = spent(&[true, false]);
     assert!(mixed > 1 << 20, "{mixed}");
 }
+
+/// The bent rod with its far cap (the plane at y = 3) and the seam where
+/// that end's cylinder leaves the bend, a circle of radius 0.3 the two
+/// are tangent along, given `tolerance`: the cap, the cylinder, the bend
+/// and the seam (#1186, plan 27.A). Moving the cap re-trims the cylinder
+/// alone, so the seam is held at the frontier, and its pair's first trace
+/// fails, so the table meets the pair along the seam.
+fn loose_rod(tolerance: f64) -> (Body, FaceId, [FaceId; 2], crate::topo::EdgeId) {
+    use crate::geom::Surface;
+    use crate::intersect::face_box;
+    use crate::tol::Tolerance;
+    let (mut b, _) = crate::testing::bent_rod();
+    let faces_of = |b: &Body, e: crate::topo::EdgeId| -> Vec<FaceId> {
+        b.edge_fins(e)
+            .map(|fin| b.loops[b.fins[fin].loop_].face)
+            .collect()
+    };
+    let cap = b
+        .faces()
+        .find(|&f| {
+            matches!(b.surfaces[b.faces[f].surface], Surface::Plane(_))
+                && face_box(&b, f).min().y > 2.9
+        })
+        .expect("the far cap");
+    let side = b
+        .faces()
+        .find(|&f| {
+            matches!(b.surfaces[b.faces[f].surface], Surface::Cylinder(_))
+                && b.edges().any(|e| {
+                    let fs = faces_of(&b, e);
+                    fs.contains(&f) && fs.contains(&cap)
+                })
+        })
+        .expect("the far cylinder");
+    let (seam, bend) = b
+        .edges()
+        .find_map(|e| {
+            let fs = faces_of(&b, e);
+            let other = *fs.iter().find(|&&g| g != side)?;
+            (fs.len() == 2
+                && fs.contains(&side)
+                && matches!(b.surfaces[b.faces[other].surface], Surface::Torus(_)))
+            .then_some((e, other))
+        })
+        .expect("the seam");
+    let loose = Tolerance::new(tolerance).unwrap();
+    let (start, end) = (b.edges[seam].start, b.edges[seam].end);
+    b.edges[seam].tolerance = loose;
+    b.vertices[start].tolerance = loose;
+    b.vertices[end].tolerance = loose;
+    assert_eq!(crate::check::check(&b), []);
+    (b, cap, [side, bend], seam)
+}
+
+/// #1186 (plan 27.A): the cap's retry hands the seams it names to the
+/// build. The bent rod's far cap moved 0.2 out, its cylinder's seam with
+/// the bend at a tolerance of 5e-5 (slack 5e-4): held as it is, the seam
+/// is certified within 1.81e-4, past the cap; certified to the cap, within
+/// 4.52e-5. So the rung's build is refused past the cap, built once more
+/// with that seam capped, and answers a body within the cap. A retry that
+/// handed the build no seam, or a build that ignored them, would answer
+/// `ToleranceTooLarge`, or run out of the room the test gives it.
+#[test]
+fn the_caps_retry_builds_with_its_seams_capped() {
+    use super::{Build, Rung, attempt};
+    use crate::intersect::{SeamKind, pcurve_certified};
+    use crate::tol::TOLERANCE_CAP;
+    const ROOM: u64 = 1 << 22;
+    let (b, cap, [side, bend], seam) = loose_rod(5e-5);
+    // unmetered: a unit test.
+    let free = crate::work::Meter::free();
+    // The twin is the shape it claims: each of the seam's pcurves is
+    // certified past the cap against the slack, and within it against
+    // the cap, as `known::branch` asks of them.
+    let known = super::body::seam_for(&b, seam, (&b, side), (&b, bend), SeamKind::Frontier)
+        .expect("the held seam");
+    for (k, f) in [side, bend].into_iter().enumerate() {
+        let surface = &b.surfaces[b.faces[f].surface];
+        let (c2, map) = &known.pcurves[k];
+        let bound = |target: f64| {
+            pcurve_certified(
+                surface,
+                &known.curve,
+                known.interval,
+                c2,
+                *map,
+                target,
+                &free,
+            )
+            .expect("a line pcurve is certified")
+        };
+        let slack = bound(10.0 * known.tolerance);
+        assert!(slack > TOLERANCE_CAP, "{slack}");
+        let capped = bound(TOLERANCE_CAP);
+        assert!(capped <= TOLERANCE_CAP, "{capped}");
+    }
+    // The build, through its retry.
+    let out = Rigid::translation(Vector3::new(0.0, 0.2, 0.0));
+    let changes = Changes {
+        motion: BTreeMap::from([(cap, Motion::Rigid(out))]),
+        surface: BTreeMap::from([(cap, b.surfaces[b.faces[cap].surface].transformed(&out))]),
+        ..Changes::default()
+    };
+    let changed = changes.motion.keys().copied().collect();
+    let region = super::region::region(&b, &changed);
+    // Rung 0's region: the cap and its cylinder. The bend is outside.
+    assert!(region.faces.contains(&side) && !region.faces.contains(&bend));
+    let bx = super::body::region_box(&b, &region, super::reach(&b, &changes));
+    // The two builds spend 1,066,882 units. Under ROOM, a retry that
+    // never capped its seam, and so retried without end, stops and fails.
+    let w = crate::work::Work::unlimited();
+    let m = crate::work::Meter::new(&w);
+    let rung = m.capped_by(ROOM, || {
+        attempt(K, &b, &changes, &region, &bx, 0, Build::Only, &m)
+    });
+    let built = match rung {
+        Rung::Done(r) => r.expect("the capped build builds").0,
+        other => panic!("{}", what(&other)),
+    };
+    assert_eq!(crate::check::check(&built), []);
+    assert_eq!(built.faces().count(), b.faces().count());
+    let worst = built
+        .edges()
+        .map(|e| built.edges[e].tolerance.get())
+        .chain(built.vertices().map(|v| built.vertices[v].tolerance.get()))
+        .fold(0.0, f64::max);
+    assert!(worst <= TOLERANCE_CAP, "{worst}");
+    // The seam keeps its edge, at no more than the cap's certificate.
+    let Some(EntityId::Edge(kept)) = built.by_name(b.edges[seam].name) else {
+        panic!("the seam's edge is gone");
+    };
+    assert!(built.edges[kept].tolerance.get() <= TOLERANCE_CAP);
+}
