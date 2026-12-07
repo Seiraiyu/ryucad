@@ -18,3 +18,10 @@ fail-fast = false
 # killed and fails by name, so a hung test can't eat the job (the slowest
 # take under two minutes on a runner).
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.ci.overrides]]
+# This line's ryueda determinism test is the one before #1377 split it
+# (264-281 s on CI, past the 300 s above on macos-latest, #1301); main
+# split it instead. Ten minutes for it alone.
+filter = "package(ryueda) & binary(determinism) & test(=netlists_and_erc_are_bit_exact)"
+slow-timeout = { period = "60s", terminate-after = 10 }
