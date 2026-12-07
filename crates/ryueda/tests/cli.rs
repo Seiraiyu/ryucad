@@ -10420,6 +10420,94 @@ fn with_altium_fixture() -> Pair {
     p
 }
 
+/// A pair of projects at `board`, the hand-written Allegro-style
+/// IPC-2581 board copied into each's `src/` (ryueda 11.E).
+fn with_ipc2581_fixture() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/allegro-small.xml");
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        fs::copy(&src, top.join("src/allegro-small.xml")).unwrap();
+    }
+    p
+}
+
+#[test]
+fn an_ipc2581_board_imports_as_a_board_only_design() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    assert_eq!(a["source"], "ipc2581");
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    assert!(
+        a["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["severity"] != "error"),
+        "{a}"
+    );
+    let codes: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    for want in [
+        "import_shape_as_pour",
+        "import_rule_dropped",
+        "import_feature_dropped",
+    ] {
+        assert!(codes.contains(&want), "{want}: {codes:?}");
+    }
+    // Its three nets, each with its pins, as the file's LogicalNets say.
+    let n = p.ok(&["netlist", a["design"].as_str().unwrap()]);
+    let mut nets: Vec<Vec<String>> = n["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|net| {
+            let mut m: Vec<String> = net["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap(),
+                        m["number"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            m.sort();
+            m
+        })
+        .collect();
+    nets.sort();
+    assert_eq!(
+        nets,
+        [
+            vec!["J1.1", "R1.1", "R3.1"],
+            vec!["J1.2", "R1.2", "R2.2"],
+            vec!["R2.1", "R3.2"],
+        ]
+    );
+    // Its copper joins what its nets say: the check finds nothing, DRC
+    // nothing, and an update nothing to change.
+    let name = a["name"].as_str().unwrap();
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let board = a["boards"][0].as_str().unwrap();
+    let d = p.ok(&["board", "drc", board]);
+    assert!(d["findings"].as_array().unwrap().is_empty(), "{d}");
+    let u = p.ok(&["import", "update", name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+}
+
 #[test]
 fn importing_an_altium_project_from_the_cli() {
     let p = with_altium_fixture();

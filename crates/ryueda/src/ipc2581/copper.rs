@@ -20,6 +20,33 @@ use ryu_ipc2581::parse::geom::{Drawn, Path, Point, Step};
 use ryu_ipc2581::parse::step::{Function, Set};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Each net's pins (component, pin): its `LogicalNet`'s, and those of
+/// every pin pad drawn in a set of the net (KiCad 10 writes no logical
+/// nets, only its pads' sets).
+pub fn pin_nets(doc: &Doc) -> BTreeMap<String, BTreeSet<(String, String)>> {
+    let mut out: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    for (net, pins) in &doc.step.nets {
+        out.entry(net.clone())
+            .or_default()
+            .extend(pins.iter().cloned());
+    }
+    for f in &doc.step.features {
+        for s in &f.sets {
+            let Some(net) = &s.net else { continue };
+            for p in &s.pads {
+                if let Some((c, pin)) = &p.pin
+                    && !c.is_empty()
+                {
+                    out.entry(net.clone())
+                        .or_default()
+                        .insert((c.clone(), pin.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Each net's reference: a placed pad on it (the least by occurrence and
 /// number), else the rail of its name.
 pub fn net_refs(
@@ -28,7 +55,7 @@ pub fn net_refs(
     rails: &BTreeSet<String>,
 ) -> BTreeMap<String, NetRef> {
     let mut out: BTreeMap<String, NetRef> = BTreeMap::new();
-    for (net, pins) in &doc.step.nets {
+    for (net, pins) in &pin_nets(doc) {
         for (c, pin) in pins {
             let Some(path) = occ.get(c) else {
                 continue;
@@ -230,6 +257,36 @@ pub fn vias(
     let mut left = Left::default();
     // (net, place) → each pad's layer rank and width.
     let mut found: BTreeMap<(String, Point), Vec<ViaPad>> = BTreeMap::new();
+    // Each drill's own span, by its hole's place: its drill layer's, or
+    // a placed stack's.
+    let mut spans: BTreeMap<Point, (usize, usize)> = BTreeMap::new();
+    let span_of = |from: &Option<String>, to: &Option<String>| {
+        let r = |l: &Option<String>| l.as_deref().and_then(|l| rank(layers, l));
+        let (a, b) = (r(from)?, r(to)?);
+        Some((a.min(b), a.max(b)))
+    };
+    for l in &doc.layers {
+        let Function::Drill { from, to } = &l.function else {
+            continue;
+        };
+        let Some(span) = span_of(from, to) else {
+            continue;
+        };
+        for f in doc.step.features.iter().filter(|f| f.layer == l.name) {
+            for s in &f.sets {
+                for h in &s.holes {
+                    spans.insert(h.at, span);
+                }
+            }
+        }
+    }
+    for st in &doc.step.stacks {
+        if let (Some(h), Some((from, to))) = (&st.hole, &st.span)
+            && let Some(span) = span_of(from, to)
+        {
+            spans.insert(h.at, span);
+        }
+    }
     for f in &doc.step.features {
         let Some(r) = rank(layers, &f.layer) else {
             continue;
@@ -298,7 +355,15 @@ pub fn vias(
         };
         let drill = holes.list[i].1;
         let diameter = pads.iter().find_map(|p| p.1).unwrap_or(drill).max(drill);
-        let (from, to) = (pads[0].0, pads[pads.len() - 1].0);
+        let (mut from, mut to) = (pads[0].0, pads[pads.len() - 1].0);
+        if let Some(&(a, z)) = spans.get(&holes.list[i].0) {
+            (from, to) = (from.min(a), to.max(z));
+        }
+        if from == to {
+            // A drill with copper on one layer and no span of its own
+            // (Zuken's): through the board.
+            (from, to) = (0, last);
+        }
         let through = from == 0 && to == last;
         let v = Via {
             net: String::new(),
@@ -491,17 +556,27 @@ pub fn shapes(
         }
     }
     left.notes(source, "copper shapes", notes);
+    // One note a layer: its pours' nets.
+    let mut by_layer: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (layer, net) in &poured {
+        by_layer.entry(layer).or_default().push(net);
+    }
+    for (layer, nets) in by_layer {
         let l = layers.copper[layer];
+        let what = match nets.as_slice() {
+            [one] => format!("copper of {one} drawn as shapes on {layer}: pours of its net"),
+            many => format!(
+                "copper of {} nets ({}{}) drawn as shapes on {layer}: pours of their nets",
+                many.len(),
+                many.iter().take(5).copied().collect::<Vec<_>>().join(", "),
+                if many.len() > 5 { ", …" } else { "" }
+            ),
+        };
         notes.push(
-            Note::warning(
-                Code::ImportShapeAsPour,
-                source,
-                &format!("{layer} {net}"),
-                &format!("copper of {net} drawn as shapes on {layer}: pours of its net"),
-            )
-            .with("net", net)
-            .with("layer", l.short()),
+            Note::warning(Code::ImportShapeAsPour, source, layer, &what)
+                .with("net", nets[0])
+                .with("layer", l.short())
+                .with("count", nets.len()),
         );
     }
     for (reason, n) in dropped {

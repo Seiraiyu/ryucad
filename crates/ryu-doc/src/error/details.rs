@@ -1184,7 +1184,7 @@ details! {
     ImportUnreadable => [
         key("stream", Str, "The stream inside a compound file (`Comp/Data`); empty for the file itself."),
         key("offset", Num, "Where in the stream, or the file, the fault is, in bytes."),
-        key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`."),
+        key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`; an IPC-2581 file's `not_xml`, `not_ipc2581`, `too_large`, `missing`, `number`, `reference`."),
     ],
     ImportCodepageAssumed => [
         key("count", Num, "How many values held bytes outside ASCII."),
@@ -1197,8 +1197,9 @@ details! {
     ImportShapeAsPour => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The shape (`Fills6 3`, `Regions6 12`)."),
-        key("net", Str, "The net the pour takes."),
+        key("net", Str, "The net the pour takes (an IPC-2581 layer's note: its first)."),
         key("layer", Str, "Its copper layer (`top`, `in2`)."),
+        key("count", Num, "An IPC-2581 layer's note: how many nets' shapes on it became pours."),
     ],
     ImportFeatureDropped => [
         key("source", Str, "The source file, as the import names it."),

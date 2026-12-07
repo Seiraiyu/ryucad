@@ -392,7 +392,7 @@ import_netlist_differs exit 1 "Import netlist differs"
 import_unreadable exit 1 "Import unreadable"
   stream str The stream inside a compound file (`Comp/Data`); empty for the file itself.
   offset num Where in the stream, or the file, the fault is, in bytes.
-  reason str What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`.
+  reason str What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`; an IPC-2581 file's `not_xml`, `not_ipc2581`, `too_large`, `missing`, `number`, `reference`.
 
 import_codepage_assumed exit 1 "Import codepage assumed"
   count num How many values held bytes outside ASCII.
@@ -405,8 +405,9 @@ import_connection_ambiguous exit 1 "Import connection ambiguous"
 import_shape_as_pour exit 1 "Import shape as pour"
   source str The source file, as the import names it.
   item str The shape (`Fills6 3`, `Regions6 12`).
-  net str The net the pour takes.
+  net str The net the pour takes (an IPC-2581 layer's note: its first).
   layer str Its copper layer (`top`, `in2`).
+  count num An IPC-2581 layer's note: how many nets' shapes on it became pours.
 
 import_feature_dropped exit 1 "Import feature dropped"
   source str The source file, as the import names it.

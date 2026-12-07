@@ -166,12 +166,25 @@ pub fn layers(doc: &Doc, source: &str, notes: &mut Vec<Note>) -> Result<Layers, 
                         Code::ImportStackupGuessed,
                         source,
                         "stackup",
-                        &format!("{why}: the preset's for {} copper layers", order.len()),
+                        &format!(
+                            "{why}: {} copper layers evenly in the preset's board thickness",
+                            order.len()
+                        ),
                     )
                     .with("copper", order.len()),
                 );
             }
-            None
+            // The preset's own for two copper layers; more take the
+            // preset's copper and thickness, evenly (`--layers N`'s).
+            (order.len() > 2)
+                .then(|| {
+                    crate::board::stackup::even(
+                        &crate::board::preset::base_for(order.len()),
+                        order.len(),
+                    )
+                    .ok()
+                })
+                .flatten()
         }
     };
     Ok(Layers {
@@ -368,6 +381,27 @@ pub fn outline(
             ),
         }
     }
+    // Cutouts that reach out of the outline, touch it or meet another
+    // (Allegro's testcase6) are left out, said.
+    let keep = crate::board::outline::keepable_cutouts(&outline, &cutouts);
+    let dropped = keep.iter().filter(|k| !**k).count();
+    if dropped > 0 {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                source,
+                "cutouts",
+                &format!("{dropped} Profile cutouts that leave the outline, touch it or meet another: left out"),
+            )
+            .with("reason", "cutout")
+            .with("count", dropped),
+        );
+    }
+    let cutouts = cutouts
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(c, k)| k.then_some(c))
+        .collect();
     Ok((outline, cutouts))
 }
 
@@ -519,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stackup_ryueda_cant_hold_is_the_presets_said() {
+    fn a_stackup_ryueda_cant_hold_is_an_even_one_said() {
         // A dielectric with no thickness.
         let odd = samples::STACK_DOC.replacen(
             r#"layerOrGroupRef="D2" thickness="0.008""#,
@@ -528,7 +562,9 @@ mod tests {
         );
         let mut notes = Vec::new();
         let l = layers(&parse(&odd).unwrap(), "board.xml", &mut notes).unwrap();
-        assert_eq!(l.stackup, None);
+        let even = l.stackup.unwrap();
+        assert_eq!(even.copper(), 6);
+        assert!(judge(&even).is_empty());
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].0.error.code, Code::ImportStackupGuessed);
         assert_eq!(notes[0].0.error.details["copper"], 6);
@@ -539,8 +575,8 @@ mod tests {
         let mut notes = Vec::new();
         let l = layers(&parse(&bare).unwrap(), "board.xml", &mut notes).unwrap();
         assert_eq!(
-            (l.order.len(), l.stackup.is_none(), notes.len()),
-            (6, true, 1)
+            (l.order.len(), l.stackup.map(|s| s.copper()), notes.len()),
+            (6, Some(6), 1)
         );
     }
 
