@@ -206,7 +206,7 @@ The design is document 213 in the Coxswain planning project `ryucad-ryukei`; thi
     - Round and square pens sweep each chord as the convex hull of the pen at both ends. A pen of its own sweeps as itself at each point plus the parallelograms its edges sweep.
     - Bands of 16 rows run in parallel. The arithmetic is `f64` with `ryu_math`'s functions only.
     - Bytes are 8-bit RGB with the Paeth filter on every row and balanced compression.
-  - SVG: paths in integer nanometres, y negated (and x from below), with a `viewBox` of the visible area.
+  - SVG: paths in micrometres, exact to the nanometre (ryu-board, ryueda-release 3.C, #1439), y negated (and x from below), with a `viewBox` of the visible area.
     - Arcs are SVG arcs: a full circle is two halves, and the radius is rounded to a nanometre. Round pens are strokes with round caps and joins.
     - Square pens and pens of their own are the rasterizer's polygons, their chords within a quarter pixel.
     - There is one group per layer at its opacity, and each run of negative parts is a mask over what the layer drew before it.
