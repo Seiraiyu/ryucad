@@ -644,6 +644,266 @@ fn cadence_lines_are_whole() {
     assert!(sets("edif").contains("clay"));
 }
 
+/// A pinned Cadence set's file: where the fetch put it.
+fn cadence_file(set: &str, path: &str) -> PathBuf {
+    let name = Path::new(path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .replace("%20", " ");
+    corpus().join("cadence").join(set).join(name)
+}
+
+/// The IPC-2581 sets the manifest covers, each with its file (testcase1
+/// is the bars' alone).
+fn ipc2581_sets() -> Vec<(String, PathBuf)> {
+    cadence_lines()
+        .into_iter()
+        .filter_map(|(kind, set, rest)| match kind.as_str() {
+            "ipc2581" => Some((set.clone(), cadence_file(&set, &rest[2]))),
+            "ipc2581-zip" if set != "testcase1" => {
+                Some((set.clone(), cadence_file(&set, &rest[2])))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A board's model read by the library: each designator's place, side
+/// and turn, and its pins' partition (pins as `designator.pin`).
+#[allow(clippy::type_complexity)]
+fn ipc_model(
+    file: &Path,
+) -> (
+    BTreeMap<String, ([i64; 2], bool, i64)>,
+    BTreeSet<BTreeSet<String>>,
+) {
+    let (m, _) = ryueda::ipc2581::read(file, &ryu_session::job::Job::default()).unwrap();
+    let d = m.design.as_ref().unwrap();
+    let root = &d.blocks[&d.root];
+    let b = m.boards.values().next().unwrap();
+    let mut places = BTreeMap::new();
+    let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (k, c) in &root.components {
+        if let Some(pl) = b.placements.get(&vec![k.clone()]) {
+            places.insert(
+                c.refdes.clone(),
+                (pl.at, pl.side.is_top(), pl.rotation_mdeg),
+            );
+        }
+        for (pin, to) in &c.pins {
+            nets.entry(format!("{to:?}"))
+                .or_default()
+                .insert(format!("{}.{pin}", c.refdes));
+        }
+    }
+    (places, nets.into_values().filter(|n| n.len() > 1).collect())
+}
+
+/// Revisions of one board known to differ, with what they are.
+const KNOWN_REVISIONS: [(&str, &str); 0] = [];
+
+/// The pinned IPC-2581 boards (ryueda 11.E): each imported with its check
+/// clean and an update writing nothing, against
+/// tests/import/ipc2581-manifest.txt; and testcase3's and testcase5's
+/// revisions A, B and C read alike (designators' places within inch
+/// rounding, sides, turns, and pin partitions).
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_ipc2581_boards_import_check_and_update_clean() {
+    let mut got = String::new();
+    let mut failed = Vec::new();
+    let only = std::env::var("RYUEDA_IPC2581_SET").ok();
+    for (set, file) in ipc2581_sets() {
+        if only.as_ref().is_some_and(|o| *o != set) {
+            continue;
+        }
+        if !file.is_file() {
+            if std::env::var_os("RYUEDA_REQUIRE_IPC2581").is_some() {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", file.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let t = std::time::Instant::now();
+        let a = ok(&root, &["import", "design", file.to_str().unwrap()]);
+        println!("{set}: imported in {:?}", t.elapsed());
+        let iname = a["name"].as_str().unwrap().to_owned();
+        let board = a["boards"][0].as_str().unwrap().to_owned();
+        got.push_str(&block_of(
+            &format!("ipc2581 {set}"),
+            &a,
+            drc_counts(&root, &board),
+        ));
+        let codes = drc_codes(&root, &board);
+        println!(
+            "{set}: board check by code: {}",
+            codes
+                .iter()
+                .map(|(c, n)| format!("{c}={n}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let (code, c) = ryueda(&root, &["import", "check", &iname]);
+        if code != 0 {
+            failed.push(format!("{set}: import check: {c}"));
+        }
+        let u = ok(&root, &["import", "update", &iname]);
+        if u["revision"] != a["revision"] {
+            failed.push(format!(
+                "{set}: an update of the unchanged source wrote: {u}"
+            ));
+        }
+    }
+    if only.is_none() {
+        for board in ["testcase3", "testcase5"] {
+            let files: Vec<(String, PathBuf)> = ["a", "b", "c"]
+                .iter()
+                .map(|r| {
+                    let set = format!("{board}-{r}");
+                    let f = ipc2581_sets().into_iter().find(|s| s.0 == set).unwrap().1;
+                    (set, f)
+                })
+                .filter(|(_, f)| f.is_file())
+                .collect();
+            if files.len() < 3 {
+                continue;
+            }
+            let models: Vec<_> = files.iter().map(|(_, f)| ipc_model(f)).collect();
+            for (i, (set, _)) in files.iter().enumerate().skip(1) {
+                let (want, got_) = (&models[0], &models[i]);
+                let mut moved = Vec::new();
+                for (r, (at, top, rot)) in &want.0 {
+                    match got_.0.get(r) {
+                        Some((a, t, ro))
+                            if (a[0] - at[0]).abs() <= 25_400
+                                && (a[1] - at[1]).abs() <= 25_400
+                                && t == top
+                                && ro == rot => {}
+                        other => moved.push(format!("{r}: {:?} against {other:?}", (at, top, rot))),
+                    }
+                }
+                let parts = (
+                    want.1.len(),
+                    got_.1.len(),
+                    want.1.symmetric_difference(&got_.1).count(),
+                );
+                println!(
+                    "{set} against {}: {} parts differ, nets {} and {}, {} differ",
+                    files[0].0,
+                    moved.len(),
+                    parts.0,
+                    parts.1,
+                    parts.2
+                );
+                for m in moved.iter().take(5) {
+                    println!("  {m}");
+                }
+                let known = KNOWN_REVISIONS.iter().find(|k| k.0 == set.as_str());
+                if (!moved.is_empty() || parts.2 > 0) && known.is_none() {
+                    failed.push(format!(
+                        "{set}: {} parts and {} nets differ from {}",
+                        moved.len(),
+                        parts.2,
+                        files[0].0
+                    ));
+                }
+            }
+        }
+    }
+    let path = here().join("tests/import/ipc2581-manifest.txt");
+    let head = "# ryueda's IPC-2581 corpus (tests/import_corpus.rs,\n\
+                # pinned_ipc2581_boards_import_check_and_update_clean): a block per\n\
+                # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
+                # kind, its notes by code, and its board's DRC counts.\n\n";
+    if only.is_none() {
+        if std::env::var_os("UPDATE_MANIFEST").is_some() {
+            std::fs::write(&path, format!("{head}{got}")).unwrap();
+        } else {
+            let want = std::fs::read_to_string(&path).unwrap_or_default();
+            let want = want.strip_prefix(head).unwrap_or(&want);
+            assert_eq!(
+                got, want,
+                "tests/import/ipc2581-manifest.txt is out of step: UPDATE_MANIFEST=1 and review"
+            );
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The pinned Capture design (ryueda 11.E): Clay R6, the one licensed
+/// Capture export found (a search of 2026-12-07 found no other: every
+/// other public Capture EDIF is in a repository with no licence),
+/// imported with its check clean and an update writing nothing, against
+/// tests/import/edif-manifest.txt; its structure as planning found it.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_capture_designs_import() {
+    let edf = cadence_file("clay", "CLAYR6.EDF");
+    if !edf.is_file() {
+        if std::env::var_os("RYUEDA_REQUIRE_EDIF").is_some() {
+            panic!("no {}: run scripts/fetch-import-corpus.sh", edf.display());
+        }
+        println!("clay: not fetched, skipped");
+        return;
+    }
+    // Its structure, read by the library.
+    let (m, _) = ryueda::edif::read(&edf, &ryu_session::job::Job::default()).unwrap();
+    let d = m.design.as_ref().unwrap();
+    let root = &d.blocks[&d.root];
+    assert_eq!(root.components.len(), 18);
+    assert_eq!(root.instances.len(), 10);
+    let rails: Vec<&str> = d.rails.iter().map(String::as_str).collect();
+    assert_eq!(rails, ["GND", "GND_EARTH", "VBAT", "VCC"]);
+    let reason = |r: &str| {
+        m.notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == r)
+            .count()
+    };
+    assert_eq!(reason("block_without_pages"), 10);
+    let empty = m
+        .notes
+        .iter()
+        .find(|n| n.0.error.details["reason"] == "empty_net")
+        .unwrap();
+    assert_eq!(empty.0.error.details["count"], 24);
+    // Through the CLI.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ok(&root, &["init"]);
+    let a = ok(&root, &["import", "design", edf.to_str().unwrap()]);
+    let iname = a["name"].as_str().unwrap().to_owned();
+    let got = block_of("edif clay", &a, (0, 0));
+    let (code, c) = ryueda(&root, &["import", "check", &iname]);
+    assert_eq!(code, 0, "import check: {c}");
+    let u = ok(&root, &["import", "update", &iname]);
+    assert_eq!(
+        u["revision"], a["revision"],
+        "an update of the unchanged source wrote: {u}"
+    );
+    let path = here().join("tests/import/edif-manifest.txt");
+    let head = "# ryueda's Capture EDIF corpus (tests/import_corpus.rs,\n\
+                # pinned_capture_designs_import): a block per design, written by\n\
+                # `UPDATE_MANIFEST=1`: the files the import wrote by kind and its\n\
+                # notes by code.\n\n";
+    if std::env::var_os("UPDATE_MANIFEST").is_some() {
+        std::fs::write(&path, format!("{head}{got}")).unwrap();
+    } else {
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        let want = want.strip_prefix(head).unwrap_or(&want);
+        assert_eq!(
+            got, want,
+            "tests/import/edif-manifest.txt is out of step: UPDATE_MANIFEST=1 and review"
+        );
+    }
+}
+
 #[test]
 fn altium_project_lines_are_whole() {
     let lines = altium_project_lines();

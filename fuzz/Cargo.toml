@@ -433,3 +433,17 @@ name = "envelope"
 path = "fuzz_targets/envelope.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "ipc2581_read"
+path = "fuzz_targets/ipc2581_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "edif"
+path = "fuzz_targets/edif.rs"
+test = false
+doc = false
+bench = false
