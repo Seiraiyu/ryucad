@@ -1494,6 +1494,17 @@ impl Window {
             Err(e) => {
                 match why {
                     Why::Scene => {
+                        // Several designs and none chosen yet (#1440): open
+                        // on the first the refusal names, by ID, rather
+                        // than show "name one".
+                        let first = (self.shown.design.is_none() && e.code == Code::InvalidParam)
+                            .then(|| e.details["designs"][0].as_str().map(str::to_owned))
+                            .flatten();
+                        if let Some(first) = first {
+                            self.shown.design = Some(first);
+                            self.ask_scene();
+                            return;
+                        }
                         self.unloaded = crate::core::merge::manifest_record(&e);
                         self.scene_error = Some(e);
                     }
@@ -2212,6 +2223,21 @@ pub(crate) mod tests {
             self.answered(why, Ok(v));
         }
 
+        /// Refuses the newest unanswered `method` the window sent with `e`.
+        pub fn refuse_for_test(&mut self, method: &str, e: Error) {
+            let line = self.test.as_mut().expect("a test's window");
+            line.drain();
+            let ticket = line
+                .all
+                .iter()
+                .rev()
+                .find(|(t, s)| s.method == method && self.pending.contains_key(t))
+                .map(|(t, _)| *t)
+                .unwrap_or_else(|| panic!("the window has no {method} waiting"));
+            let why = self.pending.remove(&ticket).expect("pending");
+            self.answered(why, Err(e));
+        }
+
         /// The daemon's notification `method` with `params`.
         pub fn note_for_test(&mut self, method: &str, params: Value) {
             self.noted(method, &params);
@@ -2254,6 +2280,33 @@ pub(crate) mod tests {
                 }),
             });
         }
+    }
+
+    /// A project of several designs opens on the first (#1440): the
+    /// scene's "name one" refusal names them, and the window asks again
+    /// for the first instead of showing the refusal.
+    #[test]
+    fn a_project_of_several_designs_opens_on_the_first() {
+        let mut w = Window::for_test();
+        w.sent_for_test();
+        let e = Error::new(Code::InvalidParam, "the project has 2 designs: name one")
+            .with("designs", ["d", "dp"]);
+        w.refuse_for_test("scene", e);
+        assert!(w.scene_error.is_none(), "{:?}", w.scene_error);
+        assert_eq!(w.shown.design.as_deref(), Some("d"));
+        let asked: Vec<Asked> = w
+            .sent_for_test()
+            .into_iter()
+            .filter(|a| a.method == "scene")
+            .collect();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].params["design"], "d");
+        // A design chosen and refused is shown, not chosen again.
+        let e = Error::new(Code::InvalidParam, "the project has 2 designs: name one")
+            .with("designs", ["d", "dp"]);
+        w.refuse_for_test("scene", e);
+        assert!(w.scene_error.is_some());
+        assert!(w.sent_for_test().iter().all(|a| a.method != "scene"));
     }
 
     #[test]
