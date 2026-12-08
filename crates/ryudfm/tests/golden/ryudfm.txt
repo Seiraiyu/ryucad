@@ -6,7 +6,7 @@ gb-cart256k-a.copper.render 2228dd7a691868bd
 gb-cart256k-a.model 28c1099ef68579dc
 gb-cart256k-a.render.png aa0400bc96e68e81
 gb-cart256k-a.render.png.bottom 1f4c64e47602fcdd
-gb-cart256k-a.render.svg 05210e1317b4ec28
+gb-cart256k-a.render.svg 8be033b7b9dd29d2
 gb-cart256k-a.shapes 17afa550054c90b0
 minimal-clean.copper.clearance cbf29ce484222325
 minimal-clean.copper.findings 09612b07b5ecb5a5
@@ -16,7 +16,7 @@ minimal-clean.copper.render 783ecc6913028725
 minimal-clean.model 019cc192f9186260
 minimal-clean.render.png 55866436ee566342
 minimal-clean.render.png.bottom 6230b94f3a01799b
-minimal-clean.render.svg c915f8dacfa98866
+minimal-clean.render.svg f6c4ca6457a9520e
 minimal-clean.shapes 02ad9b9f52fe4052
 vna-se-probe.copper.clearance cbf29ce484222325
 vna-se-probe.copper.findings 59d58be9e5574300
@@ -26,5 +26,5 @@ vna-se-probe.copper.render 4073ff4b5dfaeeac
 vna-se-probe.model 152d707dd2b00c94
 vna-se-probe.render.png e13f6e85c48c4f11
 vna-se-probe.render.png.bottom 10eab02540d4b65d
-vna-se-probe.render.svg 2acc879de6529e1e
+vna-se-probe.render.svg 1deb368eefb2d23e
 vna-se-probe.shapes f57d0ea123742706
