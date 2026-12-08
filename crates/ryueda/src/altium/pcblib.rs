@@ -903,9 +903,9 @@ pub fn to_footprint(
             }
             Prim::Region {
                 layer,
+                params,
                 outline,
                 holes,
-                ..
             } => {
                 let pts: Option<Vec<[i64; 2]>> = outline
                     .iter()
@@ -915,8 +915,36 @@ pub fn to_footprint(
                     noted.ignored.insert("region.outline".into());
                     continue;
                 };
+                let on = layer_of(*layer, true, mech);
+                let copper = on.0.as_deref().is_some_and(|l| l.starts_with("copper."));
+                // A region's KIND: 0 copper (or the layer's shape), 1 a
+                // polygon cutout, no pour there, as the board's own
+                // cutouts read (#1451: limesdr-usb's parts carry hundreds,
+                // which drawn as copper filled the parts' pads' gaps in
+                // the Gerbers and DRC); any other kind on copper isn't
+                // copper.
+                match (params.int("KIND"), copper) {
+                    (0, _) => {}
+                    (1, true) => {
+                        let n = f.keepouts.len() + 1;
+                        f.keepouts.insert(
+                            id("k", n),
+                            Keepout {
+                                polygon: pts,
+                                keeps: vec![Keep::Pours],
+                                layers: vec![on.0.expect("a copper layer")],
+                            },
+                        );
+                        continue;
+                    }
+                    (_, true) => {
+                        noted.ignored.insert("region.kind".into());
+                        continue;
+                    }
+                    (_, false) => {}
+                }
                 noted.holes += holes;
-                match layer_of(*layer, true, mech) {
+                match on {
                     (Some(l), _) => graphic(
                         &mut f,
                         l,
@@ -1351,6 +1379,54 @@ pub(crate) mod tests {
         assert_eq!(bodies[0].model_id, "{ABC}");
         assert_eq!(bodies[0].rotation_mdeg, [0, 0, 90_000]);
         assert_eq!(f.height_nm, Some(500_000));
+        assert!(f.check().iter().all(|x| !x.is_error()), "{:?}", f.check());
+    }
+
+    /// #1451: a region of KIND 1 on copper is a polygon cutout, a keepout
+    /// of pours on its layer (limesdr-usb's parts carry hundreds); KIND 0
+    /// is copper; another kind on copper is left out, noted.
+    #[test]
+    fn a_polygon_cutout_keeps_pours_out_and_isnt_copper() {
+        let tri = [[0.0, 0.0], [100_000.0, 0.0], [0.0, 100_000.0]];
+        let data = [
+            string_block("C0402"),
+            pad("1", 1, [-196_850, 0], [196_850, 196_850], 0, 2, true, None),
+            region(1, "|KIND=0|V7_LAYER=TOP", &tri),
+            region(1, "|KIND=1|V7_LAYER=TOP", &tri),
+            region(32, "|KIND=1|V7_LAYER=BOTTOM", &tri),
+            region(1, "|KIND=3|V7_LAYER=TOP", &tri),
+        ]
+        .concat();
+        let (name, p) = prims("C0402/Data", &data, &mut Text::default()).unwrap();
+        let raw = Raw {
+            name,
+            params: Props::default(),
+            wide: Vec::new(),
+            prims: p,
+        };
+        let mut noted = Noted::default();
+        let (f, _) = to_footprint(
+            &raw,
+            &Mechanical::default(),
+            &mut Rounding::default(),
+            &mut noted,
+        )
+        .unwrap();
+        let graphics: Vec<&str> = f.graphics.values().map(|g| g.layer.as_str()).collect();
+        assert_eq!(graphics, ["copper.top"]);
+        let keepouts: Vec<(&[Keep], &[String])> = f
+            .keepouts
+            .values()
+            .map(|k| (k.keeps.as_slice(), k.layers.as_slice()))
+            .collect();
+        assert_eq!(
+            keepouts,
+            [
+                (&[Keep::Pours][..], &["copper.top".to_owned()][..]),
+                (&[Keep::Pours][..], &["copper.bottom".to_owned()][..]),
+            ]
+        );
+        assert!(noted.ignored.contains("region.kind"), "{:?}", noted.ignored);
         assert!(f.check().iter().all(|x| !x.is_error()), "{:?}", f.check());
     }
 
