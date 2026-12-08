@@ -11,6 +11,8 @@ use ryu_copper::layout::{Hole, Item, NetPoint};
 use ryu_copper::measure::{Body, BodyOptions, Distance};
 use ryu_copper::netlist::{self, Open, Report};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// What an [`Connectivity::apply`] changed: the layout keys, and their
 /// references before and after.
@@ -398,16 +400,73 @@ type Nearest = (Distance, (Key, u32), (Key, u32));
 /// A link between two islands, by their indices (the lesser first).
 type Link = ((usize, usize), Nearest);
 
+/// What one check's spanning trees have measured: each island's bodies
+/// and each pair of islands' nearest pieces, shared between the trees.
+/// Copper reaching none of its pads (#1388) grows a tree over itself and
+/// every island its net's pads lie on, which are the net's own open's
+/// islands; measured afresh, each such island cost a whole tree again
+/// (#1451: limesdr-usb's GND without its pours, 486 islands, three minutes
+/// a tree). A pair is keyed by its two islands in the order a tree
+/// measures them (the lesser index first), so a shared measure is the one
+/// a fresh tree would take.
+#[derive(Default)]
+pub struct Measured {
+    bodies: Mutex<BTreeMap<IslandId<Key>, Arc<Vec<((Key, u32), Body)>>>>,
+    pairs: Mutex<BTreeMap<(IslandId<Key>, IslandId<Key>), Option<Nearest>>>,
+    measured: AtomicUsize,
+}
+
+impl Measured {
+    /// How many pairs of islands were measured, not taken from before.
+    pub fn pairs_measured(&self) -> usize {
+        self.measured.load(Ordering::Relaxed)
+    }
+
+    fn bodies(&self, c: &Connectivity, id: &IslandId<Key>) -> Arc<Vec<((Key, u32), Body)>> {
+        if let Some(b) = self.bodies.lock().unwrap().get(id) {
+            return b.clone();
+        }
+        // Built outside the lock; another thread's equal copy may win.
+        let b = Arc::new(c.island_bodies(id));
+        self.bodies
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_insert(b)
+            .clone()
+    }
+
+    fn nearest(
+        &self,
+        ids: (&IslandId<Key>, &IslandId<Key>),
+        a: &[((Key, u32), Body)],
+        b: &[((Key, u32), Body)],
+    ) -> Option<Nearest> {
+        let key = (ids.0.clone(), ids.1.clone());
+        if let Some(found) = self.pairs.lock().unwrap().get(&key) {
+            return found.clone();
+        }
+        // Measured outside the lock, so other trees' threads go on.
+        let found = ryu_copper::index::nearest_pair(a, b);
+        self.measured.fetch_add(1, Ordering::Relaxed);
+        self.pairs.lock().unwrap().insert(key, found.clone());
+        found
+    }
+}
+
 /// The connections that would close an open net: a spanning tree over
 /// its islands (Prim's, from the least island), each edge the nearest
 /// pair of pieces between an island in the tree and one not yet in it,
 /// ties to the lesser pieces. Exact distances; deterministic.
 pub fn connections(c: &Connectivity, open: &Open<Key>) -> Vec<Connection> {
-    let islands: Vec<Vec<((Key, u32), Body)>> = open
-        .islands
-        .iter()
-        .map(|(id, _)| c.island_bodies(id))
-        .collect();
+    connections_in(c, open, &Measured::default())
+}
+
+/// [`connections`], taking what `m` has measured and keeping what it
+/// measures.
+pub fn connections_in(c: &Connectivity, open: &Open<Key>, m: &Measured) -> Vec<Connection> {
+    let ids: Vec<&IslandId<Key>> = open.islands.iter().map(|(id, _)| id).collect();
+    let islands: Vec<Arc<Vec<((Key, u32), Body)>>> = ids.iter().map(|id| m.bodies(c, id)).collect();
     let n = islands.len();
     let mut out = Vec::new();
     if n == 0 {
@@ -430,7 +489,7 @@ pub fn connections(c: &Connectivity, open: &Open<Key>) -> Vec<Connection> {
                 let (lo, hi) = (joined.min(j), joined.max(j));
                 (
                     j,
-                    ryu_copper::index::nearest_pair(&islands[lo], &islands[hi])
+                    m.nearest((ids[lo], ids[hi]), &islands[lo], &islands[hi])
                         .map(|f| ((lo, hi), f)),
                 )
             })
@@ -572,6 +631,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #1451: copper reaching none of its pads grows a tree over itself
+    /// and its net's pad islands, as `drc::padless` does. With the trees
+    /// sharing one `Measured`, the pad islands' pairs are measured once
+    /// (h·(h−1)/2) and each dangling island only against them (h each),
+    /// not a whole tree each (h·(h+1)/2), and every tree is the one a
+    /// fresh measure gives.
+    #[test]
+    fn dangling_copper_measures_its_nets_pad_islands_once() {
+        let (h, d) = (12i64, 9i64);
+        let mut s = board(60 * MM, 30 * MM);
+        for i in 0..h {
+            let (x, y) = (3 * MM + i * 4 * MM, 5 * MM + (i % 3) * 7 * MM);
+            s.smd(
+                &format!("r{i}"),
+                "1",
+                (x, y),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            );
+        }
+        for i in 0..d {
+            let (x, y) = (5 * MM + i * 6 * MM, 25 * MM);
+            s.via(&format!("v{i}"), "a", (x, y), 300 * UM, 600 * UM);
+        }
+        let c = connect("b", &s);
+        let [open] = c.report.opens.as_slice() else {
+            panic!("one open: {:?}", c.report.opens);
+        };
+        assert_eq!(open.islands.len(), h as usize);
+        let dangling: Vec<IslandId<Key>> = c
+            .copper
+            .islands()
+            .into_iter()
+            .filter(|i| i.items.iter().all(|k| matches!(k, Key::Via(..))))
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(dangling.len(), d as usize);
+        let m = Measured::default();
+        assert_eq!(connections_in(&c, open, &m), connections(&c, open));
+        for id in &dangling {
+            let mut on = vec![(id.clone(), Vec::new())];
+            on.extend(open.islands.iter().cloned());
+            let tree = Open {
+                net: "a".to_owned(),
+                islands: on,
+            };
+            assert_eq!(connections_in(&c, &tree, &m), connections(&c, &tree));
+        }
+        let (h, d) = (h as usize, d as usize);
+        assert_eq!(m.pairs_measured(), h * (h - 1) / 2 + d * h);
     }
 
     #[test]

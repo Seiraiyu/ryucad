@@ -577,6 +577,7 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
   - Otherwise it is `copper_dangling` (an error, waivable, question 1698) with `net`, `at` (a via's centre, else a track's first point), `layers` and the `connections` from it.
   - Not judged: islands with an uncertain contact, a piece of a pour tied elsewhere (pour copper alone, an island its fill kept with `islands: keep`: isolated copper, as KiCad calls it, not an open; the KiCad demo's in1 GND corner is one; with a via or track in it, it is an open), nets with no point on copper, `incomplete` boards. KiCad's `unconnected_items` is the reference.
   - `copper_dangling` is in `NOT_LEGALITY`, as `net_open` is, and in `NETLIST_CODES`.
+  - One check's trees share what they measure (`connect::Measured`, #1451): each island's bodies and each pair of islands' nearest pieces, keyed by the pair in the order a tree measures it, so the answers are those of fresh trees. A padless island's tree spans its net's pad islands, as the net's open does; measured afresh, every such island paid for the whole tree again. limesdr-usb with its 289 pours deleted (the Altium outputs test) had 486 GND islands, so each of its dangling vias cost three minutes and the write ran for hours. Now the pad islands' pairs are measured once a check, and each dangling island only against them (`dangling_copper_measures_its_nets_pad_islands_once`).
 
 ## The v0.3.0 burn-down (decided in ryueda-release 3.C)
 

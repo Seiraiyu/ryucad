@@ -194,6 +194,12 @@ fn node_ref(c: &Connectivity, n: &ryu_copper::connect::Node<Key>) -> String {
 /// pads on no copper, and contacts the bounds leave open. `incomplete`
 /// when a placement's pads were left out.
 pub fn copper(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
+    copper_in(c, incomplete, &connect::Measured::default())
+}
+
+/// [`copper`], its opens' trees and padless copper's sharing `measured`
+/// (#1451): padless copper's trees span its net's pad islands again.
+fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let mut out = Vec::new();
     for o in &c.report.opens {
@@ -202,7 +208,7 @@ pub fn copper(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
             .iter()
             .flat_map(|(_, ks)| point_refs(c, ks))
             .collect();
-        let next: Vec<Value> = connect::connections(c, o)
+        let next: Vec<Value> = connect::connections_in(c, o, measured)
             .iter()
             .map(|x| connect::connection_json(c, x))
             .collect();
@@ -307,7 +313,7 @@ pub fn copper(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
     }
     out.extend(netless(c, incomplete));
     out.extend(pad_free_shorts(c, incomplete));
-    out.extend(padless(c, incomplete));
+    out.extend(padless(c, incomplete, measured));
     out
 }
 
@@ -451,7 +457,7 @@ fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// tied elsewhere (an island its fill kept: isolated, not open), a net with no
 /// point on copper, and a board missing a placement's pads, whose tracks
 /// would all read as dangling.
-fn padless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
+fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> Vec<Finding> {
     if incomplete {
         return Vec::new();
     }
@@ -528,7 +534,7 @@ fn padless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
             net: net.clone(),
             islands: on,
         };
-        let next: Vec<Value> = connect::connections(c, &open)
+        let next: Vec<Value> = connect::connections_in(c, &open, measured)
             .iter()
             .map(|x| connect::connection_json(c, x))
             .collect();
@@ -2749,6 +2755,44 @@ mod tests {
         assert_eq!(codes(&f), [Code::NetClaimMismatch]);
         assert_eq!(f[0].severity, Severity::Error);
         assert_eq!(f[0].refs, ["b:track/t1"]);
+    }
+
+    /// #1451: dangling copper's trees span its net's pad islands, which
+    /// the net's open spans too: one check measures each pair of them
+    /// once, and each dangling island only against them. Fresh, each of
+    /// limesdr-usb's dangling vias on GND without its pours (486 pad
+    /// islands) measured the whole tree again, three minutes a via.
+    #[test]
+    fn dangling_copper_measures_its_nets_pad_islands_once() {
+        let (h, d) = (10usize, 8usize);
+        let mut s = board(60 * MM, 30 * MM);
+        for i in 0..h as i64 {
+            let (x, y) = (3 * MM + i * 5 * MM, 5 * MM + (i % 3) * 7 * MM);
+            s.smd(
+                &format!("r{i}"),
+                "1",
+                (x, y),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            );
+        }
+        for i in 0..d as i64 {
+            s.via(
+                &format!("v{i}"),
+                "a",
+                (5 * MM + i * 6 * MM, 26 * MM),
+                300 * UM,
+                600 * UM,
+            );
+        }
+        let c = connect::connect("b", &s);
+        let m = connect::Measured::default();
+        let f = copper_in(&c, false, &m);
+        let n = |code| f.iter().filter(|x| x.code == code).count();
+        assert_eq!((n(Code::NetOpen), n(Code::CopperDangling)), (1, d), "{f:?}");
+        assert_eq!(m.pairs_measured(), h * (h - 1) / 2 + d * h);
+        // A second check, measuring afresh, finds the same.
+        assert_eq!(f, copper(&c, false));
     }
 
     /// #1388: a via its track doesn't reach, and a track alone, of a net
