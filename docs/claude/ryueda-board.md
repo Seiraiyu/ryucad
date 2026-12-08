@@ -577,3 +577,11 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
   - Otherwise it is `copper_dangling` (an error, waivable, question 1698) with `net`, `at` (a via's centre, else a track's first point), `layers` and the `connections` from it.
   - Not judged: islands with an uncertain contact, a piece of a pour tied elsewhere (pour copper alone, an island its fill kept with `islands: keep`: isolated copper, as KiCad calls it, not an open; the KiCad demo's in1 GND corner is one; with a via or track in it, it is an open), nets with no point on copper, `incomplete` boards. KiCad's `unconnected_items` is the reference.
   - `copper_dangling` is in `NOT_LEGALITY`, as `net_open` is, and in `NETLIST_CODES`.
+
+## The v0.3.0 burn-down (decided in ryueda-release 3.C)
+
+The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; this is its phase 4, plan 3.C.
+
+- **A board's delete takes its whole folder (#1411).** `board delete` removes the placements, tracks, vias and holes, and the keepouts, drawings, pours and `rules.json` with them: every collection `BoardFiles` holds. An envelope board's keepouts were left behind, and the delete refused for the fault they made.
+- **IPC-2581's bottom rotation (#1422).** A bottom part is written at `-r`: readers place a mirrored component as turned, then mirrored (`Mx·R`), and ryueda's placement is `R(r)·Mx` (#1423 on main, cherry-picked).
+- **Board SVGs in micrometres (#1439).** `ryu-board`'s SVG writes every coordinate, radius and width as micrometres, exact to the nanometre (up to three decimals, trailing zeros dropped), and the `viewBox` likewise; the owner's choice. In nanometres a board past about 17 mm wide passed what Firefox draws (~1.7e7 user units).
