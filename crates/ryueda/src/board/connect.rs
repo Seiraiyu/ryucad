@@ -454,7 +454,7 @@ impl Measured {
                 .collect()
         };
         let built: Vec<Bodies> = missing
-            .iter()
+            .par_iter()
             .map(|id| Arc::new(c.island_bodies(id)))
             .collect();
         let mut s = self.store.lock().unwrap();
@@ -827,6 +827,121 @@ mod tests {
         // would be h(h-1)/2 + d*h, a fresh tree per dangling island
         // d*h(h+1)/2 more (#1451).
         assert!(m.pairs_measured() <= 2 * (h + d), "{}", m.pairs_measured());
+    }
+
+    /// A seeded generator for the tests below.
+    fn seeded(seed: u64) -> impl FnMut(i64) -> i64 {
+        let mut g = seed;
+        move |n| {
+            g = g
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((g >> 33) as i64).rem_euclid(n)
+        }
+    }
+
+    /// #1451: the lazy Prim's bound never passes what the nearest pair
+    /// measures, on islands whose boxes' gap is below their distance
+    /// (round pads and vias, slanted tracks, arcs); and it is exactly a
+    /// nanometre under it for squares facing along an axis, so a bound
+    /// any larger shows.
+    #[test]
+    fn the_lower_bound_never_passes_the_measure() {
+        let mut strict = 0usize;
+        for case in 0..16u64 {
+            let mut r = seeded(0x6c62_6f75 + case);
+            let mut s = board(40 * MM, 30 * MM);
+            for i in 0..6 {
+                let at = |r: &mut dyn FnMut(i64) -> i64| (MM + r(38 * MM), MM + r(28 * MM));
+                let (a, b, m) = (at(&mut r), at(&mut r), at(&mut r));
+                let net = format!("n{i}");
+                match i % 4 {
+                    0 => s.round(&format!("r{i}"), "1", a, 300 * UM + r(MM), Some(&net)),
+                    1 => s.via(&format!("v{i}"), &net, a, 300 * UM, 600 * UM),
+                    2 => s.track(&format!("t{i}"), &net, CopperLayer::Top, 150 * UM, &[a, b]),
+                    _ if a != m
+                        && m != b
+                        && (m.0 - a.0) * (b.1 - a.1) != (m.1 - a.1) * (b.0 - a.0) =>
+                    {
+                        s.arc_track(
+                            &format!("t{i}"),
+                            &net,
+                            CopperLayer::Top,
+                            150 * UM,
+                            [a, m, b],
+                        )
+                    }
+                    _ => s.track(&format!("t{i}"), &net, CopperLayer::Top, 150 * UM, &[a, m]),
+                };
+            }
+            let c = connect("b", &s);
+            let islands: Vec<_> = c.copper.islands().into_iter().map(|i| i.id).collect();
+            for (n, a) in islands.iter().enumerate() {
+                for b in &islands[n + 1..] {
+                    let (ba, bb) = (c.island_bodies(a), c.island_bodies(b));
+                    let Some(d) = ryu_copper::index::nearest_pair(&ba, &bb) else {
+                        continue;
+                    };
+                    let lb = lower_bound(island_box(&ba), island_box(&bb));
+                    assert!(lb <= d.0.nm, "case {case}: bound {lb} past {}", d.0.nm);
+                    strict += usize::from(lb + 1 < d.0.nm);
+                }
+            }
+        }
+        assert!(strict > 0, "no pair whose boxes' gap is below its distance");
+        // Squares facing along x, 1.5 mm apart: the gap is the distance.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a")).smd(
+            "r2",
+            "1",
+            (7_500 * UM, 5 * MM),
+            (MM, MM),
+            Some("b"),
+        );
+        let c = connect("b", &s);
+        let islands: Vec<_> = c.copper.islands().into_iter().map(|i| i.id).collect();
+        let (ba, bb) = (c.island_bodies(&islands[0]), c.island_bodies(&islands[1]));
+        let d = ryu_copper::index::nearest_pair(&ba, &bb).unwrap();
+        assert_eq!(d.0.nm, 1_500 * UM);
+        assert_eq!(lower_bound(island_box(&ba), island_box(&bb)), d.0.nm - 1);
+    }
+
+    /// #1451: round pads on a grid, one net, its links tied by the dozen
+    /// (equal spacings), named in a seeded order so the tie goes by piece
+    /// to a link whose bound comes later: the lazy tree is the one the
+    /// table of every pair gives.
+    #[test]
+    fn tied_links_are_the_all_pairs_ones() {
+        for case in 0..12u64 {
+            let mut r = seeded(0x7469_6573 + case);
+            let (cols, rows, step) = (6i64, 4i64, 3 * MM);
+            let mut s = board(cols * step + 2 * MM, rows * step + 2 * MM);
+            let mut names: Vec<i64> = (0..cols * rows).collect();
+            for i in (1..names.len()).rev() {
+                names.swap(i, r(i as i64 + 1) as usize);
+            }
+            for (k, name) in names.iter().enumerate() {
+                if r(4) == 0 {
+                    continue;
+                }
+                let (x, y) = (k as i64 % cols, k as i64 / cols);
+                s.round(
+                    &format!("r{name}"),
+                    "1",
+                    (MM + x * step, MM + y * step),
+                    600 * UM,
+                    Some("a"),
+                );
+            }
+            let c = connect("b", &s);
+            for o in &c.report.opens {
+                assert_eq!(
+                    connections(&c, o),
+                    connections_all_pairs(&c, o),
+                    "case {case}"
+                );
+            }
+        }
     }
 
     #[test]
