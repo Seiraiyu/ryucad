@@ -398,7 +398,10 @@ impl Connectivity {
 type Nearest = (Distance, (Key, u32), (Key, u32));
 
 /// A link between two islands, by their indices (the lesser first).
-type Link = ((usize, usize), Nearest);
+type Link = ((usize, usize), Arc<Nearest>);
+
+/// An island's bodies, as the nearest pairs read them.
+type Bodies = Arc<Vec<((Key, u32), Body)>>;
 
 /// What one check's spanning trees have measured: each island's bodies
 /// and each pair of islands' nearest pieces, shared between the trees.
@@ -406,14 +409,21 @@ type Link = ((usize, usize), Nearest);
 /// every island its net's pads lie on, which are the net's own open's
 /// islands; measured afresh, each such island cost a whole tree again
 /// (#1451: limesdr-usb's GND without its pours, 486 islands, three minutes
-/// a tree). A pair is keyed by its two islands in the order a tree
+/// a tree). A pair is kept by its two islands in the order a tree
 /// measures them (the lesser index first), so a shared measure is the one
-/// a fresh tree would take.
+/// a fresh tree would take. Islands are numbered as they are first asked
+/// for, so a tree's rounds look pairs up by number, one lock a round.
 #[derive(Default)]
 pub struct Measured {
-    bodies: Mutex<BTreeMap<IslandId<Key>, Arc<Vec<((Key, u32), Body)>>>>,
-    pairs: Mutex<BTreeMap<(IslandId<Key>, IslandId<Key>), Option<Nearest>>>,
+    store: Mutex<Store>,
     measured: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Store {
+    slots: HashMap<IslandId<Key>, usize>,
+    bodies: Vec<Bodies>,
+    pairs: HashMap<(usize, usize), Option<Arc<Nearest>>>,
 }
 
 impl Measured {
@@ -422,35 +432,31 @@ impl Measured {
         self.measured.load(Ordering::Relaxed)
     }
 
-    fn bodies(&self, c: &Connectivity, id: &IslandId<Key>) -> Arc<Vec<((Key, u32), Body)>> {
-        if let Some(b) = self.bodies.lock().unwrap().get(id) {
-            return b.clone();
+    /// Each island's number and bodies, its bodies built (outside the
+    /// lock) the first time it is asked for.
+    fn islands(&self, c: &Connectivity, ids: &[&IslandId<Key>]) -> (Vec<usize>, Vec<Bodies>) {
+        let missing: Vec<&IslandId<Key>> = {
+            let s = self.store.lock().unwrap();
+            ids.iter()
+                .copied()
+                .filter(|id| !s.slots.contains_key(*id))
+                .collect()
+        };
+        let built: Vec<Bodies> = missing
+            .iter()
+            .map(|id| Arc::new(c.island_bodies(id)))
+            .collect();
+        let mut s = self.store.lock().unwrap();
+        for (id, b) in missing.into_iter().zip(built) {
+            if !s.slots.contains_key(id) {
+                let slot = s.bodies.len();
+                s.bodies.push(b);
+                s.slots.insert(id.clone(), slot);
+            }
         }
-        // Built outside the lock; another thread's equal copy may win.
-        let b = Arc::new(c.island_bodies(id));
-        self.bodies
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_insert(b)
-            .clone()
-    }
-
-    fn nearest(
-        &self,
-        ids: (&IslandId<Key>, &IslandId<Key>),
-        a: &[((Key, u32), Body)],
-        b: &[((Key, u32), Body)],
-    ) -> Option<Nearest> {
-        let key = (ids.0.clone(), ids.1.clone());
-        if let Some(found) = self.pairs.lock().unwrap().get(&key) {
-            return found.clone();
-        }
-        // Measured outside the lock, so other trees' threads go on.
-        let found = ryu_copper::index::nearest_pair(a, b);
-        self.measured.fetch_add(1, Ordering::Relaxed);
-        self.pairs.lock().unwrap().insert(key, found.clone());
-        found
+        let slots: Vec<usize> = ids.iter().map(|id| s.slots[*id]).collect();
+        let bodies = slots.iter().map(|&k| s.bodies[k].clone()).collect();
+        (slots, bodies)
     }
 }
 
@@ -466,12 +472,12 @@ pub fn connections(c: &Connectivity, open: &Open<Key>) -> Vec<Connection> {
 /// measures.
 pub fn connections_in(c: &Connectivity, open: &Open<Key>, m: &Measured) -> Vec<Connection> {
     let ids: Vec<&IslandId<Key>> = open.islands.iter().map(|(id, _)| id).collect();
-    let islands: Vec<Arc<Vec<((Key, u32), Body)>>> = ids.iter().map(|id| m.bodies(c, id)).collect();
-    let n = islands.len();
+    let n = ids.len();
     let mut out = Vec::new();
     if n == 0 {
         return out;
     }
+    let (slots, islands) = m.islands(c, &ids);
     // Prim's, growing from island 0: each island outside keeps its best
     // link to the tree, by (distance, the lesser island's piece, the
     // other's) as the pair is oriented lesser island first, and only the
@@ -482,25 +488,48 @@ pub fn connections_in(c: &Connectivity, open: &Open<Key>, m: &Measured) -> Vec<C
     let mut joined = 0usize;
     inside[0] = true;
     for _ in 1..n {
-        let updates: Vec<(usize, Option<Link>)> = (0..n)
-            .into_par_iter()
-            .filter(|&j| !inside[j])
-            .map(|j| {
-                let (lo, hi) = (joined.min(j), joined.max(j));
-                (
-                    j,
-                    m.nearest((ids[lo], ids[hi]), &islands[lo], &islands[hi])
-                        .map(|f| ((lo, hi), f)),
-                )
-            })
-            .collect();
-        for (j, found) in updates {
-            if let Some(f) = found {
-                let better = best[j].as_ref().is_none_or(|(at, b)| {
-                    (f.1.0.nm, &f.1.1, &f.1.2, f.0) < (b.0.nm, &b.1, &b.2, *at)
-                });
+        let ends = |j: usize| (joined.min(j), joined.max(j));
+        let key = |j: usize| {
+            let (lo, hi) = ends(j);
+            (slots[lo], slots[hi])
+        };
+        let (mut found, missing) = {
+            let s = m.store.lock().unwrap();
+            let mut found: Vec<(usize, Option<Arc<Nearest>>)> = Vec::new();
+            let mut missing: Vec<usize> = Vec::new();
+            for j in (0..n).filter(|&j| !inside[j]) {
+                match s.pairs.get(&key(j)) {
+                    Some(f) => found.push((j, f.clone())),
+                    None => missing.push(j),
+                }
+            }
+            (found, missing)
+        };
+        if !missing.is_empty() {
+            // Measured outside the lock.
+            let fresh: Vec<(usize, Option<Arc<Nearest>>)> = missing
+                .par_iter()
+                .map(|&j| {
+                    let (lo, hi) = ends(j);
+                    let f = ryu_copper::index::nearest_pair(&islands[lo], &islands[hi]);
+                    (j, f.map(Arc::new))
+                })
+                .collect();
+            m.measured.fetch_add(fresh.len(), Ordering::Relaxed);
+            let mut s = m.store.lock().unwrap();
+            for (j, f) in &fresh {
+                s.pairs.entry(key(*j)).or_insert_with(|| f.clone());
+            }
+            found.extend(fresh);
+        }
+        for (j, f) in found {
+            if let Some(f) = f {
+                let at = ends(j);
+                let better = best[j]
+                    .as_ref()
+                    .is_none_or(|(b_at, b)| (f.0.nm, &f.1, &f.2, at) < (b.0.nm, &b.1, &b.2, *b_at));
                 if better {
-                    best[j] = Some(f);
+                    best[j] = Some((at, f));
                 }
             }
         }
@@ -510,9 +539,10 @@ pub fn connections_in(c: &Connectivity, open: &Open<Key>, m: &Measured) -> Vec<C
             .min_by(|(_, (x_at, x)), (_, (y_at, y))| {
                 (x.0.nm, &x.1, &x.2, x_at).cmp(&(y.0.nm, &y.1, &y.2, y_at))
             });
-        let Some((j, ((lo, _), (d, a, b)))) = pick.map(|(j, b)| (j, b.clone())) else {
+        let Some((j, (lo, _), f)) = pick.map(|(j, (at, f))| (j, *at, f.clone())) else {
             break;
         };
+        let (d, a, b) = (*f).clone();
         let (a, b) = if inside[lo] { (a, b) } else { (b, a) };
         out.push(Connection { a, b, distance: d });
         inside[j] = true;
