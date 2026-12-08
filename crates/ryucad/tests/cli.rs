@@ -2574,6 +2574,30 @@ fn a_skin_microns_thick_is_found_by_check() {
     );
 }
 
+/// #1437's review: a bare number for `check.thin_wall` is in the
+/// project's unit, through `config set` itself. 5 in a metre project is
+/// 5 m, past the 10 mm cap; 20 in a micrometre project is 20 µm.
+#[test]
+fn a_bare_thin_wall_is_in_the_projects_unit() {
+    let metres = Pair::new();
+    metres.ok(&["init", "--unit", "m"]);
+    let v = metres.fails(
+        &["config", "set", "check.thin_wall", "5"],
+        "invalid_setting",
+        1,
+    );
+    assert_eq!(v["details"]["unit"], "m", "{v}");
+    let microns = Pair::new();
+    microns.ok(&["init", "--unit", "um"]);
+    microns.ok(&["config", "set", "check.thin_wall", "20"]);
+    let g = microns.ok(&["config", "get", "check.thin_wall"]);
+    assert_eq!(
+        (&g["value"], &g["default"]),
+        (&serde_json::json!("20"), &serde_json::json!(false)),
+        "{g}"
+    );
+}
+
 /// #816: a cut inside a bore changes nothing. It builds with a
 /// `feature_no_effect` warning, the join after it applies, `check`
 /// passes with the warning, and the volume is the control's.

@@ -506,10 +506,15 @@ impl Key {
             Rule::Bool => v.is_boolean(),
             Rule::Int(lo, hi) => v.as_i64().is_some_and(|n| (*lo..=*hi).contains(&n)),
             Rule::Number(lo, hi) => v.as_f64().is_some_and(|n| (*lo..=*hi).contains(&n)),
-            Rule::Length(max) => length_text(v).is_some_and(|t| {
-                crate::units::Quantity::parse(&t, Unit::Mm).is_ok_and(|q| {
+            // A bare number is in the project's unit, which only the
+            // manifest knows: here it need only be a length at all, and
+            // `validate_project` judges its cap (#1437's review). A length
+            // with its unit is judged here.
+            Rule::Length(max) => length_text(v).is_some_and(|t| match t.trim().parse::<f64>() {
+                Ok(n) => n.is_finite() && n >= 0.0,
+                Err(_) => crate::units::Quantity::parse(&t, Unit::Mm).is_ok_and(|q| {
                     q.dim() == crate::units::Dim::LENGTH && (0.0..=*max).contains(&q.meters())
-                })
+                }),
             }),
             Rule::Paths(max) => v.as_array().is_some_and(|a| {
                 a.len() <= *max && a.iter().all(|p| p.as_str().is_some_and(|s| !s.is_empty()))
