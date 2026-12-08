@@ -807,6 +807,82 @@ pub fn set_user(name: &str, value: Value) -> Result<Value> {
     })
 }
 
+/// `config.set` where no project was found (#834): a user preference is
+/// set as anywhere else; a project or local setting is refused with the
+/// lookup's own `project_not_found`, its message naming the scope.
+pub fn set_without_project(
+    not_found: Error,
+    name: &str,
+    value: Value,
+    scope: Option<Scope>,
+) -> Result<Value> {
+    match validate(name, &value, scope)? {
+        Scope::User => set_user(name, value),
+        s => Err(needs_project(not_found, Some(name), s)),
+    }
+}
+
+/// `config.get` where no project was found (#834): one user preference,
+/// or all of them with `--user`. A project or local setting, or every
+/// setting, needs the project.
+pub fn get_without_project(
+    not_found: Error,
+    name: Option<&str>,
+    scope: Option<Scope>,
+) -> Result<Value> {
+    let k = name.map(key).transpose()?;
+    if let Some(k) = k
+        && scope.is_some_and(|s| s != k.scope)
+    {
+        return Err(wrong_scope(k));
+    }
+    match k.map(|k| k.scope).or(scope) {
+        Some(Scope::User) => {}
+        Some(s) => return Err(needs_project(not_found, name, s)),
+        None => {
+            let message = format!(
+                "project and local settings need a project ({}); \
+                 `ryucad config get --user` reads the user's preferences anywhere",
+                not_found.message
+            );
+            return Err(Error {
+                message,
+                ..not_found
+            });
+        }
+    }
+    let prefs = Preferences::load()?;
+    let warnings: Vec<String> = prefs.problem.iter().cloned().collect();
+    if let Some(k) = k {
+        let mut v = report(k, prefs.values.get(k.name));
+        v["warnings"] = json!(warnings);
+        return Ok(v);
+    }
+    let settings: Vec<Value> = KEYS
+        .iter()
+        .filter(|k| k.scope == Scope::User)
+        .map(|k| report(k, prefs.values.get(k.name)))
+        .collect();
+    Ok(json!({"settings": settings, "warnings": warnings}))
+}
+
+/// `not_found` with its message saying first what needed the project.
+fn needs_project(not_found: Error, name: Option<&str>, scope: Scope) -> Error {
+    let what = match name {
+        Some(n) => format!("{n} is a {} setting and needs a project", scope.as_str()),
+        None => format!("{} settings need a project", scope.as_str()),
+    };
+    let e = Error {
+        message: format!("{what}: {}", not_found.message),
+        ..not_found
+    };
+    let e = match name {
+        Some(n) => e.with("key", n),
+        None => e,
+    };
+    e.with("scope", scope.as_str())
+}
+
 /// Runs a read-modify-write of the preferences holding their lock: the
 /// daemons of every project share the file.
 fn locked<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
