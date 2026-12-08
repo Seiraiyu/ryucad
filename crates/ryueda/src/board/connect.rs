@@ -6,11 +6,13 @@ use super::layout::{self, Built, Key};
 use super::pour::PourInfo;
 use super::shapes::{BoardShapes, Obj, ObjShapes, Pieces};
 use rayon::prelude::*;
+use ryu_board::geom::{Point, Rect};
 use ryu_copper::connect::{Copper, IslandId, Landing, Node, Placement};
 use ryu_copper::layout::{Hole, Item, NetPoint};
 use ryu_copper::measure::{Body, BodyOptions, Distance};
 use ryu_copper::netlist::{self, Open, Report};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -400,6 +402,9 @@ type Nearest = (Distance, (Key, u32), (Key, u32));
 /// A link between two islands, by their indices (the lesser first).
 type Link = ((usize, usize), Arc<Nearest>);
 
+/// A pair of a tree's islands and what it measured (`None`: nothing).
+type Kept = ((usize, usize), Option<Arc<Nearest>>);
+
 /// An island's bodies, as the nearest pairs read them.
 type Bodies = Arc<Vec<((Key, u32), Body)>>;
 
@@ -423,6 +428,7 @@ pub struct Measured {
 struct Store {
     slots: HashMap<IslandId<Key>, usize>,
     bodies: Vec<Bodies>,
+    boxes: Vec<Option<Rect>>,
     pairs: HashMap<(usize, usize), Option<Arc<Nearest>>>,
 }
 
@@ -432,9 +438,14 @@ impl Measured {
         self.measured.load(Ordering::Relaxed)
     }
 
-    /// Each island's number and bodies, its bodies built (outside the
-    /// lock) the first time it is asked for.
-    fn islands(&self, c: &Connectivity, ids: &[&IslandId<Key>]) -> (Vec<usize>, Vec<Bodies>) {
+    /// How many islands' bodies are kept.
+    pub fn islands_kept(&self) -> usize {
+        self.store.lock().unwrap().bodies.len()
+    }
+
+    /// Each island's number, bodies and box, its bodies built (outside
+    /// the lock) the first time it is asked for.
+    fn islands(&self, c: &Connectivity, ids: &[&IslandId<Key>]) -> Islands {
         let missing: Vec<&IslandId<Key>> = {
             let s = self.store.lock().unwrap();
             ids.iter()
@@ -450,14 +461,56 @@ impl Measured {
         for (id, b) in missing.into_iter().zip(built) {
             if !s.slots.contains_key(id) {
                 let slot = s.bodies.len();
+                s.boxes.push(island_box(&b));
                 s.bodies.push(b);
                 s.slots.insert(id.clone(), slot);
             }
         }
         let slots: Vec<usize> = ids.iter().map(|id| s.slots[*id]).collect();
-        let bodies = slots.iter().map(|&k| s.bodies[k].clone()).collect();
-        (slots, bodies)
+        Islands {
+            bodies: slots.iter().map(|&k| s.bodies[k].clone()).collect(),
+            boxes: slots.iter().map(|&k| s.boxes[k]).collect(),
+            slots,
+        }
     }
+}
+
+/// A tree's islands: their numbers in [`Measured`], bodies and boxes.
+struct Islands {
+    slots: Vec<usize>,
+    bodies: Vec<Bodies>,
+    boxes: Vec<Option<Rect>>,
+}
+
+/// The box of every solid of an island's bodies; `None` with none.
+fn island_box(bodies: &[((Key, u32), Body)]) -> Option<Rect> {
+    let mut boxes = bodies
+        .iter()
+        .filter(|(_, b)| !b.is_empty())
+        .flat_map(|(_, b)| b.boxes.iter());
+    let first = *boxes.next()?;
+    Some(boxes.fold(first, |r, b| Rect {
+        min: Point::new(r.min.x.min(b.min.x), r.min.y.min(b.min.y)),
+        max: Point::new(r.max.x.max(b.max.x), r.max.y.max(b.max.y)),
+    }))
+}
+
+/// A lower bound on the distance two islands' nearest pair measures:
+/// their boxes' gap, rounded down and less a nanometre (the measure
+/// rounds to the nearest). 0 for an island with no box, which measures
+/// nothing.
+fn lower_bound(a: Option<Rect>, b: Option<Rect>) -> i64 {
+    let (Some(a), Some(b)) = (a, b) else {
+        return 0;
+    };
+    let gap = |lo: i64, hi: i64| u128::from(lo.saturating_sub(hi).max(0).unsigned_abs());
+    let dx = gap(b.min.x, a.max.x).max(gap(a.min.x, b.max.x));
+    let dy = gap(b.min.y, a.max.y).max(gap(a.min.y, b.max.y));
+    let d = (dx * dx + dy * dy).isqrt();
+    i64::try_from(d)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(1)
+        .max(0)
 }
 
 /// The connections that would close an open net: a spanning tree over
@@ -477,54 +530,57 @@ pub fn connections_in(c: &Connectivity, open: &Open<Key>, m: &Measured) -> Vec<C
     if n == 0 {
         return out;
     }
-    let (slots, islands) = m.islands(c, &ids);
+    let isl = m.islands(c, &ids);
     // Prim's, growing from island 0: each island outside keeps its best
     // link to the tree, by (distance, the lesser island's piece, the
-    // other's) as the pair is oriented lesser island first, and only the
-    // island just joined is measured against the rest (ryueda 7.E: the
-    // whole table of pairs first was quadratic in islands).
+    // other's, the pair) as the pair is oriented lesser island first
+    // (ryueda 7.E: the whole table of pairs first was quadratic in
+    // islands). A link is measured only when it could be the least: each
+    // island joined gives the rest a lower bound, its boxes' gap, and a
+    // round measures the bounds no greater than the least link measured
+    // until none is left (#1451: limesdr-usb's GND without its pours has
+    // 486 islands, most far apart). The tree is the one measuring every
+    // link gives, ties included: a bound equal to a measured distance is
+    // measured.
     let mut inside = vec![false; n];
     let mut best: Vec<Option<Link>> = vec![None; n];
+    let mut bounds: Vec<BinaryHeap<Reverse<(i64, usize)>>> = vec![BinaryHeap::new(); n];
     let mut joined = 0usize;
     inside[0] = true;
     for _ in 1..n {
-        let ends = |j: usize| (joined.min(j), joined.max(j));
-        let key = |j: usize| {
-            let (lo, hi) = ends(j);
-            (slots[lo], slots[hi])
-        };
-        let (mut found, missing) = {
-            let s = m.store.lock().unwrap();
-            let mut found: Vec<(usize, Option<Arc<Nearest>>)> = Vec::new();
-            let mut missing: Vec<usize> = Vec::new();
+        for j in (0..n).filter(|&j| !inside[j]) {
+            let lb = lower_bound(isl.boxes[joined], isl.boxes[j]);
+            bounds[j].push(Reverse((lb, joined)));
+        }
+        loop {
+            let least = (0..n)
+                .filter(|&j| !inside[j])
+                .filter_map(|j| best[j].as_ref().map(|b| b.1.0.nm))
+                .min();
+            // Without a link measured yet, the least bound's.
+            let limit = least.or_else(|| {
+                (0..n)
+                    .filter(|&j| !inside[j])
+                    .filter_map(|j| bounds[j].peek().map(|r| r.0.0))
+                    .min()
+            });
+            let Some(limit) = limit else {
+                break;
+            };
+            let mut due: Vec<(usize, usize)> = Vec::new();
             for j in (0..n).filter(|&j| !inside[j]) {
-                match s.pairs.get(&key(j)) {
-                    Some(f) => found.push((j, f.clone())),
-                    None => missing.push(j),
+                while let Some(&Reverse((lb, t))) = bounds[j].peek() {
+                    if lb > limit {
+                        break;
+                    }
+                    bounds[j].pop();
+                    due.push((t, j));
                 }
             }
-            (found, missing)
-        };
-        if !missing.is_empty() {
-            // Measured outside the lock.
-            let fresh: Vec<(usize, Option<Arc<Nearest>>)> = missing
-                .par_iter()
-                .map(|&j| {
-                    let (lo, hi) = ends(j);
-                    let f = ryu_copper::index::nearest_pair(&islands[lo], &islands[hi]);
-                    (j, f.map(Arc::new))
-                })
-                .collect();
-            m.measured.fetch_add(fresh.len(), Ordering::Relaxed);
-            let mut s = m.store.lock().unwrap();
-            for (j, f) in &fresh {
-                s.pairs.entry(key(*j)).or_insert_with(|| f.clone());
+            if due.is_empty() {
+                break;
             }
-            found.extend(fresh);
-        }
-        for (j, f) in found {
-            if let Some(f) = f {
-                let at = ends(j);
+            for (j, at, f) in m.links(&isl, &due) {
                 let better = best[j]
                     .as_ref()
                     .is_none_or(|(b_at, b)| (f.0.nm, &f.1, &f.2, at) < (b.0.nm, &b.1, &b.2, *b_at));
@@ -549,6 +605,55 @@ pub fn connections_in(c: &Connectivity, open: &Open<Key>, m: &Measured) -> Vec<C
         joined = j;
     }
     out
+}
+
+impl Measured {
+    /// The links between each pair `(t, j)` of a tree's islands, as `(j,
+    /// the pair lesser first, its nearest pieces)`: those kept taken under
+    /// one lock, the rest measured in parallel outside it and kept.
+    fn links(
+        &self,
+        isl: &Islands,
+        pairs: &[(usize, usize)],
+    ) -> Vec<(usize, (usize, usize), Arc<Nearest>)> {
+        let ends = |(t, j): (usize, usize)| (t.min(j), t.max(j));
+        let key = |p: (usize, usize)| {
+            let (lo, hi) = ends(p);
+            (isl.slots[lo], isl.slots[hi])
+        };
+        let (mut found, missing) = {
+            let s = self.store.lock().unwrap();
+            let mut found: Vec<Kept> = Vec::new();
+            let mut missing: Vec<(usize, usize)> = Vec::new();
+            for &p in pairs {
+                match s.pairs.get(&key(p)) {
+                    Some(f) => found.push((p, f.clone())),
+                    None => missing.push(p),
+                }
+            }
+            (found, missing)
+        };
+        if !missing.is_empty() {
+            let fresh: Vec<Kept> = missing
+                .par_iter()
+                .map(|&p| {
+                    let (lo, hi) = ends(p);
+                    let f = ryu_copper::index::nearest_pair(&isl.bodies[lo], &isl.bodies[hi]);
+                    (p, f.map(Arc::new))
+                })
+                .collect();
+            self.measured.fetch_add(fresh.len(), Ordering::Relaxed);
+            let mut s = self.store.lock().unwrap();
+            for (p, f) in &fresh {
+                s.pairs.entry(key(*p)).or_insert_with(|| f.clone());
+            }
+            found.extend(fresh);
+        }
+        found
+            .into_iter()
+            .filter_map(|(p, f)| Some((p.1, ends(p), f?)))
+            .collect()
+    }
 }
 
 /// A connection as answers print it: each end's reference, layer and
@@ -665,10 +770,9 @@ mod tests {
 
     /// #1451: copper reaching none of its pads grows a tree over itself
     /// and its net's pad islands, as `drc::padless` does. With the trees
-    /// sharing one `Measured`, the pad islands' pairs are measured once
-    /// (h·(h−1)/2) and each dangling island only against them (h each),
-    /// not a whole tree each (h·(h+1)/2), and every tree is the one a
-    /// fresh measure gives.
+    /// sharing one `Measured`, no pair is measured twice, and links far
+    /// from the tree aren't measured at all, and every tree is the one
+    /// measuring every pair gives.
     #[test]
     fn dangling_copper_measures_its_nets_pad_islands_once() {
         let (h, d) = (12i64, 9i64);
@@ -701,7 +805,10 @@ mod tests {
             .collect();
         assert_eq!(dangling.len(), d as usize);
         let m = Measured::default();
-        assert_eq!(connections_in(&c, open, &m), connections(&c, open));
+        assert_eq!(
+            connections_in(&c, open, &m),
+            connections_all_pairs(&c, open)
+        );
         for id in &dangling {
             let mut on = vec![(id.clone(), Vec::new())];
             on.extend(open.islands.iter().cloned());
@@ -709,10 +816,17 @@ mod tests {
                 net: "a".to_owned(),
                 islands: on,
             };
-            assert_eq!(connections_in(&c, &tree, &m), connections(&c, &tree));
+            assert_eq!(
+                connections_in(&c, &tree, &m),
+                connections_all_pairs(&c, &tree)
+            );
         }
         let (h, d) = (h as usize, d as usize);
-        assert_eq!(m.pairs_measured(), h * (h - 1) / 2 + d * h);
+        assert_eq!(m.islands_kept(), h + d);
+        // Each island measured against its few nearest: the whole table
+        // would be h(h-1)/2 + d*h, a fresh tree per dangling island
+        // d*h(h+1)/2 more (#1451).
+        assert!(m.pairs_measured() <= 2 * (h + d), "{}", m.pairs_measured());
     }
 
     #[test]

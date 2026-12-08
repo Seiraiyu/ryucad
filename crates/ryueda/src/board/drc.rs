@@ -2758,10 +2758,12 @@ mod tests {
     }
 
     /// #1451: dangling copper's trees span its net's pad islands, which
-    /// the net's open spans too: one check measures each pair of them
-    /// once, and each dangling island only against them. Fresh, each of
-    /// limesdr-usb's dangling vias on GND without its pours (486 pad
-    /// islands) measured the whole tree again, three minutes a via.
+    /// the net's open spans too. One check keeps every island it measures
+    /// (each dangling one's tree through the same store) and measures a
+    /// pair once, only when it could be a tree's next link. Fresh and
+    /// whole, each of limesdr-usb's dangling vias on GND without its pours
+    /// (486 pad islands) measured the whole tree again, three minutes a
+    /// via.
     #[test]
     fn dangling_copper_measures_its_nets_pad_islands_once() {
         let (h, d) = (10usize, 8usize);
@@ -2790,7 +2792,11 @@ mod tests {
         let f = copper_in(&c, false, &m);
         let n = |code| f.iter().filter(|x| x.code == code).count();
         assert_eq!((n(Code::NetOpen), n(Code::CopperDangling)), (1, d), "{f:?}");
-        assert_eq!(m.pairs_measured(), h * (h - 1) / 2 + d * h);
+        assert_eq!(m.islands_kept(), h + d);
+        // Each island measured against its few nearest: the whole table
+        // would be h(h-1)/2 + d*h, a fresh tree per dangling island
+        // d*h(h+1)/2 more (#1451).
+        assert!(m.pairs_measured() <= 2 * (h + d), "{}", m.pairs_measured());
         // A second check, measuring afresh, finds the same.
         assert_eq!(f, copper(&c, false));
     }
