@@ -307,6 +307,20 @@ pub fn delete(session: &mut Session, board: &str, expected: Option<&str>) -> Res
     for h in b.holes.keys() {
         w.delete(route_path(&id, HOLES, h));
     }
+    // Every other file the board's folder holds (#1411): what's left
+    // would be a folder of keepouts with no board.json, a fault.
+    for k in b.keepouts.keys() {
+        w.delete(route_path(&id, KEEPOUTS, k));
+    }
+    for d in b.drawings.keys() {
+        w.delete(route_path(&id, DRAWINGS, d));
+    }
+    for p in b.pours.keys() {
+        w.delete(route_path(&id, POURS, p));
+    }
+    if b.rules.is_some() {
+        w.delete(crate::source::join(&board_dir(&id), RULES_FILE));
+    }
     w.delete(board_path(&id));
     commit(session, &format!("board {id}"), w)?;
     Ok(json!({"deleted": format!("board/{id}")}))

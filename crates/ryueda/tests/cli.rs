@@ -9542,6 +9542,41 @@ fn keepouts_from_the_cli() {
     p.fails(&["board", "keepout", "delete", id, "k1"], "not_found", 1);
 }
 
+/// `board delete` removes the whole board: its keepouts, pours, drawings
+/// and rules too (#1411: an envelope board's keepouts were left behind,
+/// and the delete was refused for the fault they made, "has placements
+/// but no board.json").
+#[test]
+fn a_board_with_keepouts_pours_drawings_and_rules_deletes_whole() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&[
+        "board", "keepout", "add", id, "--rect", "4,1,6,3", "--keep", "vias", "--id", "k1",
+    ]);
+    p.ok(&[
+        "board", "pour", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--whole", "--id",
+        "gnd",
+    ]);
+    let line = json!([{"layer": "fab.top", "type": "line", "start": ["1mm", "1mm"], "end": ["3mm", "1mm"], "width_nm": 100_000}]);
+    p.ok(&["board", "drawing", "add", id, "--ops", &line.to_string()]);
+    p.ok(&["board", "rules", "set", id, "clearance=0.2mm"]);
+    p.ok(&["board", "delete", id]);
+    assert_eq!(p.ok(&["board", "list"])["boards"], json!([]));
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board").join("boards").join(id);
+        let left: Vec<String> = if dir.exists() {
+            tree(&dir).into_keys().collect()
+        } else {
+            Vec::new()
+        };
+        assert!(left.is_empty(), "{} keeps {left:?}", dir.display());
+    }
+}
+
 /// Text and drawings from the CLI (ryueda 7.C): text on the top and the
 /// bottom silk, in the silk Gerbers; a line on fab; copper refused;
 /// edited and deleted.

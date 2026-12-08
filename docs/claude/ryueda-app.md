@@ -162,3 +162,7 @@ The design is document 1035 in the Coxswain planning project `ryucad-ryukei`; th
 - **Show.** A board row's Show opens the Board tile on its board, active, selects the finding's references and frames them together when the scene arrives (`BoardShown::frame_refs`: the union of their owners' and ghosts' boxes, with `FRAME_MARGIN`). Show ours and Show theirs set the peek and show the board the same way: `board_mode` already asks it at that side's commit, and 14.B's `board_read_only` makes it read only. Back to working asks the board again.
 - **Guards.** `Revisions` reads `project.info`'s `boards`, and `of("board:<b>")` answers that board's revision, so a board row's resolve is guarded by its board (`validate::scope`).
 - **Tests.** Unit tests (`core::merge`'s board row and revisions; `core::window`'s board Show framing its references and Show theirs asking the board at their commit); `tests/conflicts.rs`'s `a_board_clash_is_shown_on_the_board_and_settled` (`common::merging_from` with `BOARD_BASE`: Show selects and frames the tracks, Show theirs draws theirs' board read only, Keep ours settles the merge).
+
+## A project of several designs (decided in ryueda-release 3.C)
+
+- **A project of several designs opens on the first (#1440).** When no design is chosen and `scene` refuses with "name one", the window asks again for the first design its `designs` names (by ID) and draws it, `--smoke` too. A refusal once a design is chosen is shown as before.
