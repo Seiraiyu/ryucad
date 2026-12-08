@@ -762,6 +762,36 @@ pub fn validate(name: &str, value: &Value, scope: Option<Scope>) -> Result<Scope
     Ok(k.scope)
 }
 
+/// Project setting `name`'s `value` (already [`validate`]d) judged
+/// against the manifest it goes into: a length's bare number is in the
+/// project's unit, so its cap is judged in that unit (`check.thin_wall`:
+/// 5 in a metre project is 5 m, refused). Only `config set` caps it; a
+/// manifest written by hand is read as it says.
+pub fn validate_project(m: &Manifest, name: &str, value: &Value) -> Result<()> {
+    let k = key(name)?;
+    let Rule::Length(max) = k.rule else {
+        return Ok(());
+    };
+    let ok = length_text(value)
+        .and_then(|t| crate::units::Quantity::parse(&t, m.default_unit).ok())
+        .is_some_and(|q| q.dim() == crate::units::Dim::LENGTH && (0.0..=max).contains(&q.meters()));
+    if ok {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::InvalidSetting,
+        format!(
+            "{} must be a length from 0 to {} mm; a bare number is in the project's unit ({})",
+            k.name,
+            max * 1e3,
+            m.default_unit.as_str()
+        ),
+    )
+    .with("key", k.name)
+    .with("value", value)
+    .with("unit", m.default_unit.as_str()))
+}
+
 /// Sets a user preference.
 pub fn set_user(name: &str, value: Value) -> Result<Value> {
     validate(name, &value, Some(Scope::User))?;
@@ -1186,6 +1216,16 @@ pub(crate) mod tests {
             let off = set_project(&m, "check.thin_wall", &json!(0));
             assert_eq!(off.thin_wall(), 0.0);
             assert_eq!(set_project(&twenty, "check.thin_wall", &json!("10 um")), m);
+            // A bare number is in the project's unit, so its cap is judged
+            // there: 5 in a metre project is 5 m, in an inch one 127 mm.
+            for unit in [Unit::M, Unit::In] {
+                let e = validate_project(&Manifest::new(unit), "check.thin_wall", &json!(5))
+                    .unwrap_err();
+                assert_eq!(e.code, Code::InvalidSetting, "{unit:?}");
+            }
+            validate_project(&Manifest::new(Unit::M), "check.thin_wall", &json!(0.000_02)).unwrap();
+            validate_project(&Manifest::new(Unit::M), "check.thin_wall", &json!("5 mm")).unwrap();
+            validate_project(&m, "check.thin_wall", &json!(5)).unwrap();
             for bad in [json!("3 deg"), json!("-1 um"), json!("2 m"), json!(true)] {
                 assert_eq!(
                     validate("check.thin_wall", &bad, None).unwrap_err().code,

@@ -162,6 +162,7 @@ pub(crate) fn config_set(
     let v = match config::validate(&key, &value, scope)? {
         config::Scope::Project => {
             session.check_project_revision(expected_revision.as_deref())?;
+            config::validate_project(&session.project().manifest, &key, &value)?;
             // The rest of the manifest (the project's ID) stays.
             let m = config::set_project(&session.project().manifest, &key, &value);
             session.write_json(&session.root().join(MANIFEST), &m.to_json())?;
