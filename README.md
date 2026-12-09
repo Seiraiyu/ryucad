@@ -150,3 +150,18 @@ The default build has no C++ dependency. OCCT and SMLib are used only behind `ry
 | [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`; ECOs with dispositions, effectivity and approvals; compliance and cost rolled up through BOMs; change requests as GitHub issues |
 
 Every release is tested end to end on a Mac, Linux and Windows before it is tagged. The roadmaps live in the Coxswain planning project `ryucad-ryukei`, not in this repo.
+
+## Building from source
+
+```sh
+cargo build --workspace
+cargo test --workspace
+cargo run -p ryucad -- --help
+cargo build && cargo run -p ryucad-app -- <project folder>   # the app needs ryucad built beside it
+```
+
+`rust-toolchain.toml` pins the toolchain. `CLAUDE.md` lists every test suite, benchmark and release step. The devcontainer (`devcontainer up --workspace-folder .`) adds OCCT, SMLib and the other reference tools.
+
+## License
+
+Everything in this repository is licensed under the [Apache License, Version 2.0](LICENSE): ryucad, ryukei, ryupdm, ryueda, ryudfm and ryuplm. Third-party fonts and test files keep their own licences, listed in [NOTICE](NOTICE). The hosted review service at [review.seiraiyu.com](https://review.seiraiyu.com) is a separate, paid product.
