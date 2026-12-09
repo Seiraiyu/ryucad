@@ -94,13 +94,13 @@ Each of these shares ryucad's files, sessions and CLI conventions, and has its o
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.0/install-ryueda.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.1/install-ryueda.sh | sh
 curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.0/install-ryuplm.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.0/install-ryueda.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.1/install-ryueda.ps1 | iex
 irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.0/install-ryuplm.ps1 | iex
 ```
 
@@ -146,6 +146,7 @@ The default build has no C++ dependency. OCCT and SMLib are used only behind `ry
 | [ryueda-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.1.0) | 2026-11-30 | ryueda's first release, with its own installers: libraries with KiCad import, the netlist and ERC, schematics laid out and drawn, the window, a first board routed and exported |
 | [ryueda-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.2.0) | 2026-12-02 | The board: any layer count, placement by constraint, rules as data, pours, continuous DRC, footprints by command, push-and-shove routing, pairs and impedance |
 | [ryueda-v0.3.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.0) | 2026-12-08 | Boards with ryucad (the PCBA, envelopes, edge cuts), IPC-2581, boards in Git and PDM with merges and release packages, KiCad projects and Altium libraries imported |
+| [ryueda-v0.3.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.1) | 2026-12-09 | Fixes: DRC on a net with dangling copper and many pad islands answers in a fraction of a second instead of minutes, and Altium footprints' polygon cutouts import as pour keepouts, not copper |
 | [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, with its own installers: catalogues of items in Git, numbering schemes, AMLs, releases, BOMs across ryucad and ryueda, where-used, imports by mapping |
 | [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`; ECOs with dispositions, effectivity and approvals; compliance and cost rolled up through BOMs; change requests as GitHub issues |
 
