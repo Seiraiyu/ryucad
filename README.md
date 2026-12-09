@@ -120,3 +120,33 @@ irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.0/install-r
 | Testing | `ryukei-testkit`, `ryukei-bench`, `step-hunt`, `fuzz/` | Seeded property tests, golden hashes on every platform, fuzzing, corpora of real files, and comparisons with OCCT and SMLib |
 
 The default build has no C++ dependency. OCCT and SMLib are used only behind `ryukei-bench`'s features.
+
+## Where it stands
+
+### Releases
+
+| Release | Date | What it brought |
+|---|---|---|
+| [v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.1.0) | 2026-10-16 | The kernel's foundations: portable math, exact predicates, flat-array topology with stable names, NURBS and certified tessellation. Projects of feature files, the agent CLI and the daemon |
+| [v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.2.0) – [v0.2.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.2.2) | 2026-10-18 – 19 | The live session (participants, activity and undo, renders, `doctor`) and the desktop app; extrude and revolve |
+| [v0.3.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.3.0), [v0.3.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.3.1) | 2026-10-20 – 21 | Certified intersections and booleans; pipes, fillets and chamfers; parameters, the sketch solver, references by stable name, incremental recompute |
+| [v0.4.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.4.0) | 2026-10-22 | Blend corners. Git-native work: any revision rebuilt, `git diff` as values, the merge driver, the app's compare view and conflict panel |
+| [v0.5.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.5.0), [v0.5.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.5.1) | 2026-10-26 | Solids, holes and patterns as features; STEP bodies both ways and healing; assemblies, mates and the disk cache; local PDM releases and the commit guard |
+| [v0.6.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.6.0) | 2026-10-27 | Intersections of every surface, sweeps along paths and lofts, interference, and STEP import and re-import of parts and assemblies |
+| [v0.7.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.0) | 2026-10-30 | Booleans and blends on every surface; STEP export, STL, 3MF and USD; the daemon at scale and agents on worktrees; measure, mass and appearance; BOMs and where-used |
+| [v0.7.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.1) – [v0.7.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.3) | 2026-10-31 – 11-03 | Fixes from v0.7.0's end-to-end tests and the first `step-hunt` campaign |
+| [v0.8.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.0) | 2026-11-04 | The new app (tiles, palette, keymaps, accessibility); sections, explodes, equations and datums; offsets, shells, sheet bodies and unfold; approval rules; the edit at scale |
+| [v0.8.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.1), [v0.8.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.2) | 2026-11-05 – 06 | Fixes from v0.8.0's end-to-end tests: healing of board STEP models, interference, export, USD BrepArrays, and the daemon's memory and frame rate at scale |
+| [v0.9.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.0) | 2026-11-12 | Drawings (views, sections, DXF), annotations and redlines, sheet metal, surfaces, draft and face tweaks, direct editing, and STEP files imported as references |
+| [v0.9.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.1) | 2026-11-14 | Fixes to STEP import of boards and reference meshes, faster mass properties and in-plane booleans, mates on a hole's bore, and release tags of projects in subfolders |
+| [v0.9.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.2) | 2026-11-23 | The Python client and `ryucad session --stdio`; threads, fasteners and hole tables; inserts and deleted bodies; joint limits and motion; blend edits; materials |
+| [v0.10.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.10.0) | 2026-12-01 | Meshes shared across placements, following the agent's work in the window, typed error details, partial blend deletes, and NIST CTC 02's blends deleted in one operation |
+| [v0.11.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.11.0) | 2026-12-06 | Rotation like SolidWorks and SpaceMouse, Find in tree, Measure at parity with saved measurements and uncertainty marks, and ryueda's PCBA imported as an assembly |
+| [v0.11.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.11.1) | 2026-12-07 | Fixes: a PCBA part whose model is empty imports, and View > Panels runs to the window's bottom |
+| [ryueda-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.1.0) | 2026-11-30 | ryueda's first release, with its own installers: libraries with KiCad import, the netlist and ERC, schematics laid out and drawn, the window, a first board routed and exported |
+| [ryueda-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.2.0) | 2026-12-02 | The board: any layer count, placement by constraint, rules as data, pours, continuous DRC, footprints by command, push-and-shove routing, pairs and impedance |
+| [ryueda-v0.3.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.0) | 2026-12-08 | Boards with ryucad (the PCBA, envelopes, edge cuts), IPC-2581, boards in Git and PDM with merges and release packages, KiCad projects and Altium libraries imported |
+| [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, with its own installers: catalogues of items in Git, numbering schemes, AMLs, releases, BOMs across ryucad and ryueda, where-used, imports by mapping |
+| [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`; ECOs with dispositions, effectivity and approvals; compliance and cost rolled up through BOMs; change requests as GitHub issues |
+
+Every release is tested end to end on a Mac, Linux and Windows before it is tagged. The roadmaps live in the Coxswain planning project `ryucad-ryukei`, not in this repo.
