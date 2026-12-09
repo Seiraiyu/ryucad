@@ -72,7 +72,7 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 - **Parts:** sketches with a constraint solver, then extrudes, revolves, sweeps, lofts, holes, patterns, fillets, chamfers, shells, offsets, sheet metal, surfaces, and direct edits. Parameters and equations carry units.
 - **Assemblies:** mates solved with each body's freedom reported, along with exploded views, section planes and interference. 1,000 mates solve in 36 ms when their poses hold, and the 10,000-part benchmark (100,000 occurrences) answers through a daemon over a warm cache in 6.5 to 6.8 s (Intel Core Ultra 5 250K Plus).
 - **Measure and mass:** every value is exact or carries a certified bound.
-- **Exchange:** STEP AP203, AP214 and AP242 both ways, plus STL, 3MF and USD with the exact B-rep. Drawings export as PDF, SVG and DXF.
+- **Exchange:** STEP in (AP203, AP214, AP242) and out (AP214, AP242), plus STL, 3MF and USD with the exact B-rep. Drawings export as PDF, SVG and DXF.
 - **Git:** any revision is rebuilt, `ryucad diff --model` compares face by face, and merges go by value. `ryucad worktree add` gives each agent its own branch and daemon.
 - **PDM:** part numbers, revisions, releases, BOMs and where-used, kept in the same repository. Hosted review is at [review.seiraiyu.com](https://review.seiraiyu.com), the paid service.
 
