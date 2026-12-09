@@ -6393,10 +6393,7 @@ fn packages_section(golden: &mut Golden) {
     call(&mut session, "release.propose", json!({"part": "frame"}));
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "frame A"]);
-    let built = ryupdm::package::BuiltWith {
-        ryucad: "0.10.0".into(),
-        commit: "0123456789ab".into(),
-    };
+    let built = ryupdm::package::BuiltWith::ryucad("0.10.0", "0123456789ab");
     let mut runs = Vec::new();
     for threads in [1, 4] {
         let pool = rayon::ThreadPoolBuilder::new()
@@ -7303,6 +7300,72 @@ fn transfer_section(golden: &mut Golden) {
     }
 }
 
+/// A skipped export's transfer (ryucad 37.A, #593): a box with a cut
+/// that empties it (`body_emptied`; a cut that misses no longer fails,
+/// #816), exported as STEP with `skip_failing`; the answer's `skipped`
+/// and `transfer`, which holds the `features` entry, canonical, on one
+/// thread and four.
+fn transfer_skipped_section(golden: &mut Golden) {
+    let mut s = golden.section("transfer_skipped");
+    let mut runs = Vec::new();
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        ryucad::server::init(dir.path(), None).unwrap();
+        let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+        {
+            let mut call = |m: &str, p: serde_json::Value| {
+                let req = ryucad::proto::Request::from_rpc(m, Some(p)).unwrap();
+                ryucad::server::handle(&mut session, req).unwrap_or_else(|e| panic!("{m}: {e}"));
+            };
+            call("part.create", serde_json::json!({"part": "p"}));
+            call(
+                "feature.add",
+                serde_json::json!({"part": "p", "type": "box", "id": "b",
+                                   "params": {"x": 10, "y": 20, "z": 5}}),
+            );
+            call(
+                "feature.add",
+                serde_json::json!({"part": "p", "type": "box", "id": "miss", "operation": "cut",
+                                   "targets": ["b"], "params": {"x": 100, "y": 100, "z": 100},
+                                   "placement": {"origin": [-50, -50, -50]}}),
+            );
+        }
+        let params = serde_json::json!({"part": "p", "skip_failing": true,
+                                        "time_stamp": "2026-12-07T00:00:00", "file_name": "p.step"});
+        let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+        let a = pool
+            .install(|| ryucad::server::answer_live(&mut session, None, None, req))
+            .unwrap();
+        assert_eq!(a.result["skipped"][0]["code"], "body_emptied");
+        assert!(
+            a.result["transfer"]["omitted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["what"] == "features"),
+            "{}",
+            a.result
+        );
+        let mut skipped = a.result["skipped"].clone();
+        // The message's wording isn't the golden's subject.
+        for x in skipped.as_array_mut().into_iter().flatten() {
+            x.as_object_mut().unwrap().remove("message");
+        }
+        runs.push(vec![
+            ryucad::doc::canonical::to_string(&skipped),
+            ryucad::doc::canonical::to_string(&a.result["transfer"]),
+        ]);
+    }
+    assert_eq!(runs[0], runs[1], "one thread and four");
+    for x in &runs[0] {
+        s.str(x);
+    }
+}
+
 /// External-reference assemblies (design 448, plan 24.D): the committed
 /// set imported as references (an agent's default) and flattened; each
 /// answer's parts, instances and `external` lines without the machine's
@@ -7766,6 +7829,7 @@ sections! {
     flatten => flatten_section(&mut golden),
     exports => exports_section(&mut golden),
     transfer => transfer_section(&mut golden),
+    transfer_skipped => transfer_skipped_section(&mut golden),
     external_imports => external_imports_section(&mut golden),
     styles => styles_section(&mut golden),
     properties => properties_section(&mut golden),
@@ -7793,4 +7857,195 @@ sections! {
     drawing_sections => drawing_sections_section(&mut golden),
     drawing_annotations => drawing_annotations_section(&mut golden),
     script => script_section(&mut golden),
+    pcba => pcba_section(&mut golden),
+    envelope => envelope_section(&mut golden),
+}
+
+/// The enclosure plate's envelope (ryueda 9.C): a 32 × 26 × 1.6 mm plate
+/// with four ⌀3.2 holes 3.5 mm in from its corners, a 3 × 6 mm notch in
+/// its left edge, one corner rounded 2 mm and a keepout sketch `lid`
+/// (6 × 4 mm, `lid:top@2mm`), alike on one thread and four. Its text, with
+/// the version and project ID taken out, is golden, and is ryueda's
+/// fixture `crates/ryueda/tests/data/envelope/plate.envelope.json`:
+/// written under `UPDATE_GOLDEN=1`, held to otherwise (ryueda's tests
+/// can't run ryucad, as ryucad's can't run ryueda: 9.B's buck the other
+/// way).
+fn envelope_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("envelope");
+    let mut texts = Vec::new();
+    for threads in [1, 4] {
+        let text = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let dir = tempfile::tempdir().unwrap();
+                ryucad::server::init(dir.path(), None).unwrap();
+                let mut m = ryucad::session::Session::open(dir.path()).unwrap();
+                let mut must = |method: &str, p: serde_json::Value| common::must(&mut m, method, p);
+                must("part.create", json!({"part": "plate"}));
+                must("feature.add", json!({"part": "plate", "type": "box", "id": "b",
+                                          "params": {"x": 32, "y": 26, "z": 1.6}}));
+                must("feature.add", json!({"part": "plate", "type": "box", "id": "notch",
+                                          "params": {"x": 4, "y": 6, "z": 4}, "operation": "cut",
+                                          "targets": ["b"], "placement": {"origin": [-1, 10, -1]}}));
+                let top_sketch = |must: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value,
+                                  id: &str,
+                                  ops: serde_json::Value| {
+                    must("feature.add", json!({"part": "plate", "type": "sketch", "id": id,
+                        "placement": {"origin": [0, 0, 1.6], "x": [1, 0, 0], "z": [0, 0, 1]}}));
+                    must("sketch.edit", json!({"part": "plate", "sketch": id, "ops": ops}));
+                };
+                top_sketch(&mut must, "holes", json!([
+                    {"op": "add", "id": "p1", "type": "point", "at": [3.5, 3.5]},
+                    {"op": "add", "id": "p2", "type": "point", "at": [28.5, 3.5]},
+                    {"op": "add", "id": "p3", "type": "point", "at": [28.5, 22.5]},
+                    {"op": "add", "id": "p4", "type": "point", "at": [3.5, 22.5]},
+                    {"op": "add", "type": "fix", "a": "p1"}, {"op": "add", "type": "fix", "a": "p2"},
+                    {"op": "add", "type": "fix", "a": "p3"}, {"op": "add", "type": "fix", "a": "p4"}]));
+                must("feature.add", json!({"part": "plate", "type": "hole", "id": "h", "sketch": "holes",
+                    "points": ["p1", "p2", "p3", "p4"], "diameter": 3.2, "depth": "through_all"}));
+                let body = must("inspect", json!({"part": "plate", "feature": "h"}))["bodies"][0].clone();
+                let named = |kind: &str, pick: &dyn Fn(&serde_json::Value) -> bool| -> String {
+                    body[kind].as_array().unwrap().iter().find(|e| pick(e)).unwrap()["name"]
+                        .as_str().unwrap().to_owned()
+                };
+                let near = |v: &serde_json::Value, p: [f64; 3]| {
+                    (0..3).all(|k| (v["point"][k].as_f64().unwrap() - p[k]).abs() < 1e-9)
+                };
+                let lo = named("vertices", &|v| near(v, [0.032, 0.026, 0.0]));
+                let hi = named("vertices", &|v| near(v, [0.032, 0.026, 0.0016]));
+                let edge = named("edges", &|e| {
+                    (e["start"] == lo.as_str() && e["end"] == hi.as_str())
+                        || (e["start"] == hi.as_str() && e["end"] == lo.as_str())
+                });
+                must("feature.add", json!({"part": "plate", "type": "fillet", "id": "round",
+                    "radius": 2, "edges": [format!("plate/b/{edge}")]}));
+                top_sketch(&mut must, "lid", json!([
+                    {"op": "add", "id": "p1", "type": "point", "at": [13, 11]},
+                    {"op": "add", "id": "p2", "type": "point", "at": [19, 11]},
+                    {"op": "add", "id": "p3", "type": "point", "at": [19, 15]},
+                    {"op": "add", "id": "p4", "type": "point", "at": [13, 15]},
+                    {"op": "add", "id": "l1", "type": "line", "start": "p1", "end": "p2"},
+                    {"op": "add", "id": "l2", "type": "line", "start": "p2", "end": "p3"},
+                    {"op": "add", "id": "l3", "type": "line", "start": "p3", "end": "p4"},
+                    {"op": "add", "id": "l4", "type": "line", "start": "p4", "end": "p1"},
+                    {"op": "add", "type": "fix", "a": "p1"}, {"op": "add", "type": "fix", "a": "p2"},
+                    {"op": "add", "type": "fix", "a": "p3"}, {"op": "add", "type": "fix", "a": "p4"}]));
+                let body = must("inspect", json!({"part": "plate", "feature": "round"}))["bodies"][0].clone();
+                let top = body["faces"].as_array().unwrap().iter().find(|f| {
+                    let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+                    f["surface"]["type"] == "plane"
+                        && f["surface"]["frame"]["z"][2].as_f64().unwrap() * sign > 0.5
+                }).unwrap()["name"].as_str().unwrap().to_owned();
+                let v = must("envelope", json!({"part": "plate", "face": format!("plate/b/{top}"),
+                                               "keepouts": ["lid:top@2mm"]}));
+                let mut d = ryu_mcad::envelope::read(v["document"].as_str().unwrap().as_bytes()).unwrap();
+                d.source.ryucad = "0.0.0".into();
+                d.source.project = "0".repeat(32);
+                ryu_mcad::envelope::to_text(&d)
+            });
+        texts.push(text);
+    }
+    assert_eq!(texts[0], texts[1], "one thread and four");
+    let text = &texts[0];
+    let d = ryu_mcad::envelope::read(text.as_bytes()).unwrap();
+    assert_eq!(d.circles.len(), 4, "{text}");
+    assert_eq!(d.keepouts.len(), 1, "{text}");
+    s.str(text);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryueda/tests/data/envelope/plate.envelope.json");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+    } else {
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        let first = have
+            .lines()
+            .zip(text.lines())
+            .find(|(a, b)| a != b)
+            .map(|(a, b)| format!("committed {a:?}, written {b:?}"))
+            .unwrap_or_else(|| "a line added or removed".to_owned());
+        assert!(
+            have == *text,
+            "{} is stale ({first}): regenerate with UPDATE_GOLDEN=1",
+            path.display()
+        );
+    }
+}
+
+/// The buck's PCBA (ryueda 9.B, `tests/data/pcba/buck.pcba.json`, which
+/// ryueda writes): imported on one thread and four alike, its blank's
+/// body hash, every instance's pose, and the assembly's STEP with its
+/// time stamp fixed.
+fn pcba_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("pcba");
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read(here.join("tests/data/pcba/buck.pcba.json")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(out.path().join("models")).unwrap();
+    for e in std::fs::read_dir(here.join("../ryueda/tests/data/models")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "step") {
+            let b = std::fs::read(&p).unwrap();
+            let b3 = blake3::hash(&b).to_hex().to_string();
+            std::fs::write(out.path().join(format!("models/{b3}.step")), b).unwrap();
+        }
+    }
+    let doc = out.path().join("buck.pcba.json");
+    std::fs::write(&doc, &text).unwrap();
+    let mut answers = Vec::new();
+    for threads in [1, 4] {
+        let lines = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let dir = tempfile::tempdir().unwrap();
+                ryucad::server::init(dir.path(), None).unwrap();
+                let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+                let v = common::must(&mut session, "import", json!({"path": doc, "solid": true}));
+                let asm = Id::parse(v["pcba"]["assembly"].as_str().unwrap(), "part").unwrap();
+                let board = Id::parse(v["pcba"]["board"].as_str().unwrap(), "part").unwrap();
+                let mut lines = Vec::new();
+                let r = session.rebuilt(&board).unwrap().clone();
+                for (id, o) in &r.features {
+                    for (solid, b) in o.as_ref().unwrap().solids() {
+                        lines.push(format!("blank {id} {solid} {}", b.hash));
+                    }
+                }
+                let p = session.project().part(&asm).unwrap().clone();
+                for fid in p.order() {
+                    if let Some(Ok(Feature::Instance(i))) = p.features.get(fid) {
+                        lines.push(format!(
+                            "instance {fid} {} {}",
+                            i.part,
+                            ryucad::doc::canonical::to_string(&i.pose.to_json())
+                        ));
+                    }
+                }
+                let stp = dir.path().join("buck.stp");
+                let req = ryucad::proto::Request::from_rpc(
+                    "export",
+                    Some(
+                        json!({"part": asm, "out": stp, "unit": "mm", "schema": "ap214",
+                                "time_stamp": "2026-01-01T00:00:00"}),
+                    ),
+                )
+                .unwrap();
+                if let Err(e) = ryucad::server::answer_live(&mut session, None, None, req) {
+                    panic!("export: {e}");
+                }
+                let bytes = stamp_free("step", std::fs::read(&stp).unwrap());
+                lines.push(format!("step {}", blake3::hash(&bytes).to_hex()));
+                lines
+            });
+        answers.push(lines);
+    }
+    assert_eq!(answers[0], answers[1], "one thread and four");
+    for l in &answers[0] {
+        s.str(l);
+    }
 }

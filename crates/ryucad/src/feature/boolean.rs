@@ -7,13 +7,12 @@ use crate::doc::id::Id;
 use crate::doc::project::Part;
 use crate::doc::solid::Boolean;
 use crate::error::{Code, Error, Result};
-use crate::rebuild::{Built, Made, Results, ToolBody, apply, read, solid_key};
+use crate::rebuild::{Built, Made, Results, ToolBody, apply_all, read, solid_key};
 use crate::solid::Solids;
 use ryukei::boolean::BooleanOp;
 use ryukei::name::ToolKey;
 use serde_json::Value;
 use serde_json::json;
-use std::sync::Arc;
 
 pub(crate) const BOOLEAN: [&str; 4] = ["op", "target", "targets", "tools"];
 
@@ -146,15 +145,17 @@ pub(crate) fn build_boolean(
         crate::doc::solid::BooleanOp::Subtract => BooleanOp::Subtract,
         crate::doc::solid::BooleanOp::Intersect => BooleanOp::Intersect,
     };
-    let built = apply(
+    let (solids, warnings) = apply_all(
         part,
         id,
         "boolean",
         (kop, b.op.as_str()),
-        &b.target,
-        target,
+        &[(&b.target, target)],
         &tools,
         run,
     )?;
-    Ok(Made::new(vec![(b.target.clone(), Arc::new(built))]))
+    Ok(Made {
+        warnings,
+        ..Made::new(solids)
+    })
 }

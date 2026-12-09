@@ -712,6 +712,38 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
         ) => {
             ryupdm::git::textconv(k, &mut rest, &mut lines, &mut last, &flatten);
         }
+        Some(crate::doc::measure::KIND) => {
+            let text = |v: Option<Value>| match v {
+                Some(Value::String(s)) => s,
+                Some(Value::Null) | None => String::new(),
+                Some(x) => x.to_string(),
+            };
+            lines.push(format!("name = {}", text(rest.remove("name"))));
+            if let Some(b) = rest.remove("by") {
+                lines.push(format!(
+                    "by = {} ({})",
+                    b["participant"].as_str().unwrap_or_default(),
+                    b["kind"].as_str().unwrap_or_default()
+                ));
+            }
+            lines.push(format!("at = {}", text(rest.remove("at"))));
+            lines.push(format!("part = {}", text(rest.remove("part"))));
+            if let Some(spec) = rest.remove("spec") {
+                lines.push(format!("spec = {}", crate::measure::command(&spec)));
+            }
+            if let Some(r) = rest.remove("range") {
+                lines.push(format!(
+                    "range = {} .. {}",
+                    text(r.get("min").cloned()),
+                    text(r.get("max").cloned())
+                ));
+            }
+            let q = text(rest.remove("quantity"));
+            lines.push(format!(
+                "quantity = {}",
+                if q.is_empty() { "distance" } else { &q }
+            ));
+        }
         Some(crate::doc::annotation::KIND) => {
             let who = |b: &Value| {
                 format!(
@@ -719,6 +751,11 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                     b["participant"].as_str().unwrap_or_default(),
                     b["kind"].as_str().unwrap_or_default()
                 )
+            };
+            let evidence = |e: &Value| {
+                crate::doc::annotation::Evidence::from_json(e, "")
+                    .map(|x| x.text())
+                    .unwrap_or_else(|_| e.to_string())
             };
             for key in ["by", "claimed_by"] {
                 match rest.remove(key) {
@@ -729,6 +766,20 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
             }
             if let Some(Value::Array(pins)) = rest.remove("pins") {
                 for (i, p) in pins.iter().enumerate() {
+                    if let Some(f) = p["feature"].as_str() {
+                        lines.push(match p["field"].as_str() {
+                            Some(x) => format!("pin {} = feature {f} {x}", i + 1),
+                            None => format!("pin {} = feature {f}", i + 1),
+                        });
+                        continue;
+                    }
+                    if let Some(n) = p["param"].as_str() {
+                        lines.push(match p["part"].as_str() {
+                            Some(part) => format!("pin {} = parameter {n} of {part}", i + 1),
+                            None => format!("pin {} = parameter {n} of the project", i + 1),
+                        });
+                        continue;
+                    }
                     let at = p["point_m"]
                         .as_array()
                         .map(|a| a.iter().map(scalar).collect::<Vec<_>>().join(", "));
@@ -863,11 +914,32 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                     ));
                 }
             }
+            if let Some(Value::Array(trail)) = rest.remove("trail") {
+                for (i, s) in trail.iter().enumerate() {
+                    let mut line = format!(
+                        "trail {} = {} {} {}",
+                        i + 1,
+                        s["status"].as_str().unwrap_or_default(),
+                        who(&s["by"]),
+                        s["at"].as_str().unwrap_or_default()
+                    );
+                    if let Some(v) = s["verdict"].as_str() {
+                        line.push_str(&format!(", {v}"));
+                    }
+                    if let Some(n) = s["note"].as_str() {
+                        line.push_str(&format!(": {n}"));
+                    }
+                    if s["evidence"].is_object() {
+                        line.push_str(&format!("; evidence {}", evidence(&s["evidence"])));
+                    }
+                    lines.push(line);
+                }
+            }
             if let Some(r) = rest.remove("resolution") {
                 lines.push(match r {
                     Value::Null => "resolution = none".to_owned(),
                     r => format!(
-                        "resolution = {} {}{}{}",
+                        "resolution = {} {}{}{}{}{}",
                         who(&r["by"]),
                         r["at"].as_str().unwrap_or_default(),
                         if r["applied"] == true {
@@ -875,10 +947,19 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                         } else {
                             ""
                         },
+                        r["verdict"]
+                            .as_str()
+                            .map(|v| format!(", {v}"))
+                            .unwrap_or_default(),
                         r["note"]
                             .as_str()
                             .map(|n| format!(": {n}"))
-                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                        if r["evidence"].is_object() {
+                            format!("; evidence {}", evidence(&r["evidence"]))
+                        } else {
+                            String::new()
+                        }
                     ),
                 });
             }
@@ -2109,8 +2190,11 @@ pub fn structural(from: &Files, to: &Files, opts: &Options, releases: &Releases)
     if let Some(d) = lock_changes(from, to) {
         v["deps"] = d;
     }
-    if let Some(a) = annotation_changes(from, to) {
+    if let Some(a) = folder_changes(from, to, crate::doc::annotation::ANNOTATIONS) {
         v["annotations"] = a;
+    }
+    if let Some(m) = folder_changes(from, to, crate::doc::measure::MEASURES) {
+        v["measures"] = m;
     }
     // The project's drawing templates, by ID, when either side has any.
     let templates = |files: &Files| -> BTreeMap<String, Value> {
@@ -2132,13 +2216,20 @@ pub fn structural(from: &Files, to: &Files, opts: &Options, releases: &Releases)
 /// Annotations added, removed and changed (by JSON pointer), by ID;
 /// `None` when none differs. A file that doesn't read is compared as
 /// its bytes' JSON, or not at all.
-fn annotation_changes(from: &Files, to: &Files) -> Option<Value> {
+/// What changed in the files of `folder` (`annotations/`, `measures/`),
+/// by ID: added, removed, and changed by JSON pointer.
+fn folder_changes(from: &Files, to: &Files, folder: &str) -> Option<Value> {
+    let prefix = format!("{folder}/");
     let of = |files: &Files| -> BTreeMap<String, Option<Value>> {
         files
             .iter()
-            .filter(|(p, _)| crate::doc::annotation::is_annotation_path(p))
+            .filter(|(p, _)| {
+                crate::doc::annotation::is_annotation_path(p)
+                    || crate::doc::measure::is_measure_path(p)
+            })
+            .filter(|(p, _)| p.starts_with(&prefix))
             .map(|(p, _)| {
-                let id = p["annotations/".len()..p.len() - ".json".len()].to_owned();
+                let id = p[prefix.len()..p.len() - ".json".len()].to_owned();
                 (id, json_at(files, p))
             })
             .collect()
@@ -3082,6 +3173,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_marks_pins_trail_and_verdict_read_a_line_each() {
+        let agent = json!({"participant": "agent", "kind": "agent"});
+        let checker = json!({"participant": "checker", "kind": "agent"});
+        let v = json!({"kind": "ryucad.annotation", "format": 3, "id": "aaaaaaaaaa",
+            "type": "assumption", "by": agent, "at": "2026-11-05T14:02:11Z",
+            "status": "done", "claimed_by": null,
+            "pins": [{"feature": "plate/slab", "field": "/params/z"}, {"param": "wall"},
+                     {"param": "bore", "part": "plate"}],
+            "comment": "5 mm plate", "confirm": "the drawing", "view": null, "change": null,
+            "replies": {},
+            "trail": [{"status": "open", "by": agent, "at": "2026-11-05T14:02:11Z"},
+                      {"status": "done", "by": checker, "at": "2026-11-05T15:00:00Z",
+                       "verdict": "confirmed", "evidence": {"measure": "abcdefgh23"}}],
+            "resolution": {"by": checker, "at": "2026-11-05T15:00:00Z", "note": null,
+                           "applied": false, "verdict": "confirmed",
+                           "evidence": {"measure": "abcdefgh23"}}});
+        let text =
+            String::from_utf8(textconv(crate::doc::canonical::to_string(&v).as_bytes())).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        // The type is in the title, as a feature's is.
+        assert_eq!(lines[0], "ryucad.annotation assumption (format 3)");
+        for want in [
+            "confirm = the drawing",
+            "pin 1 = feature plate/slab /params/z",
+            "pin 2 = parameter wall of the project",
+            "pin 3 = parameter bore of plate",
+            "trail 1 = open agent (agent) 2026-11-05T14:02:11Z",
+            "trail 2 = done checker (agent) 2026-11-05T15:00:00Z, confirmed; evidence measure:abcdefgh23",
+            "resolution = checker (agent) 2026-11-05T15:00:00Z, confirmed; evidence measure:abcdefgh23",
+        ] {
+            assert!(lines.contains(&want), "{want:?} in\n{text}");
+        }
+    }
+
+    #[test]
     fn an_annotation_reads_a_line_per_field_pin_and_reply() {
         let v = json!({"kind": "ryucad.annotation", "format": 1, "id": "aaaaaaaaaa",
                        "by": {"participant": "dave (window 1)", "kind": "human"},
@@ -3928,6 +4054,27 @@ mod tests {
         // A STEP file itself is never JSON: it comes back as it is.
         let step = b"ISO-10303-21;\nHEADER;\n";
         assert_eq!(textconv(step), step);
+    }
+
+    #[test]
+    fn a_changed_pcba_document_is_listed_as_imports_are() {
+        let files = |b: &str| -> Files {
+            [("ryucad.json", "{}"), ("imports/two.pcba.json", b)]
+                .iter()
+                .map(|(p, b)| ((*p).to_owned(), b.as_bytes().into()))
+                .collect()
+        };
+        let hash = |s: &str| blake3::hash(s.as_bytes()).to_hex().to_string();
+        let v = structural(
+            &files("one"),
+            &files("two"),
+            &Options::default(),
+            &Releases::default(),
+        );
+        assert_eq!(
+            v["imports"],
+            json!([{"path": "imports/two.pcba.json", "status": "changed", "from": hash("one"), "to": hash("two")}])
+        );
     }
 
     #[test]
@@ -5719,6 +5866,49 @@ mod tests {
         assert!(t.contains("\nthread = M10x1.5-6g, full\n"), "{t}");
         assert!(t.contains("\ndepth = 12 mm\n"), "{t}");
         assert!(!t.contains("thread.size"), "{t}");
+    }
+
+    #[test]
+    fn a_saved_measurement_reads_as_its_cli_line() {
+        let v = json!({"kind": "ryucad.measure", "format": 1, "id": "abcdefgh23", "name": "Wall",
+                       "by": {"participant": "agent", "kind": "agent"}, "at": "2026-12-02T10:00:00Z",
+                       "part": "p", "spec": {"picks": ["p/b/1", "p/b/2"], "mode": "max"},
+                       "range": {"min": "2 mm", "max": "3 mm"}, "quantity": "distance"});
+        let text =
+            String::from_utf8(textconv(crate::doc::canonical::to_string(&v).as_bytes())).unwrap();
+        for line in [
+            "name = Wall",
+            "by = agent (agent)",
+            "spec = ryucad measure p/b/1 p/b/2 --mode max",
+            "range = 2 mm .. 3 mm",
+            "quantity = distance",
+            "part = p",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+    }
+
+    #[test]
+    fn diff_lists_saved_measurements_added_removed_and_changed() {
+        let m = |name: &str| json!({"kind": "ryucad.measure", "id": "aaaaaaaaaa", "name": name});
+        let mut from = Files::new();
+        let mut to = Files::new();
+        let put = |f: &mut Files, p: &str, v: Value| {
+            f.insert(
+                p.to_owned(),
+                crate::doc::canonical::to_string(&v).into_bytes().into(),
+            );
+        };
+        put(&mut from, "measures/aaaaaaaaaa.json", m("Wall"));
+        put(&mut to, "measures/aaaaaaaaaa.json", m("Wall thickness"));
+        put(&mut to, "measures/bbbbbbbbbb.json", m("Gap"));
+        let v = structural(&from, &to, &Options::default(), &Default::default());
+        assert_eq!(v["measures"]["added"], json!(["bbbbbbbbbb"]));
+        assert_eq!(
+            v["measures"]["changed"]["aaaaaaaaaa"][0]["at"], "/name",
+            "{v}"
+        );
+        assert!(v.get("annotations").is_none());
     }
 }
 

@@ -28,6 +28,47 @@ pub enum OrbitArg {
     },
 }
 
+/// `measure`'s params (design 1087, ryucad 35.D): picks (or `entities`,
+/// picks with no `at`), a mode and its options, the text's unit and
+/// precision, and whether to show it to everyone or preview it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeasureArgs {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entities: Vec<String>,
+    /// A reference, `{ref, at, n?, point?}`, `{intersection: [a, b]}` or
+    /// `{point: [x, y, z]}` (quantities): up to 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<Value>,
+    /// `auto` (the default), `min`, `max`, `centre`, `min_arc`, `max_arc`,
+    /// `projected`, `along` or `clearance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// `projected`'s direction: `x`, `y`, `z`, `screen`, a reference with a
+    /// direction, or `{direction: [x, y, z], from?}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onto: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_plane: bool,
+    /// `world`, a datum plane, a planar face, or `view:<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    /// The text's unit (the default unit's otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// The text's decimals (ten significant digits otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<u32>,
+    /// Put it on the caller's participant for everyone to see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show: bool,
+    /// Closed forms only, for a hover preview.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+}
+
 /// A field given, even as `null`: `Some(None)` where `null` clears and an
 /// absent field (`None`, by `default`) keeps.
 fn present<'de, D, T>(d: D) -> core::result::Result<Option<Option<T>>, D::Error>
@@ -87,8 +128,10 @@ pub struct Position {
 }
 
 /// A pin as a request gives it: an entity reference (`ref`, optionally
-/// with the clicked `point`), or a bare `point` in `part`'s frame. A
-/// point's lengths are quantities, bare numbers in the project's unit.
+/// with the clicked `point`), or a bare `point` in `part`'s frame, or for
+/// an uncertainty mark a `feature` (`<part>/<feature>`, with a `field`)
+/// or a `param` (with a `part`, else the project's). A point's lengths
+/// are quantities, bare numbers in the project's unit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinArg {
@@ -98,6 +141,12 @@ pub struct PinArg {
     pub part: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<[Value; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
 }
 
 /// Marks as a request gives them (design 423): the part or assembly
@@ -790,6 +839,18 @@ pub struct BatchOp {
     pub params: Option<Value>,
 }
 
+/// One uncertainty mark a write asks for (`assume`, design 1087): what
+/// was assumed, what would confirm it, and the field of the feature it
+/// writes (a JSON pointer into the feature's file).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssumeArg {
+    pub comment: String,
+    pub confirm: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+}
+
 /// Every request a session answers, by JSON-RPC method name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -1392,12 +1453,82 @@ pub enum Request {
     /// where both have directions), at the working files or a Git
     /// revision `rev`. Values are in meters and radians, and as the
     /// project's default unit writes them, each `exact` or with its bound.
+    /// Since 35.D (design 1087) it takes picks (snap points, meeting points
+    /// and free points), a mode and its options, a frame, the text's unit
+    /// and precision, and `show` to put it on the caller's participant:
+    /// see [`MeasureArgs`].
     #[serde(rename = "measure")]
-    Measure {
-        entities: Vec<String>,
+    Measure(MeasureArgs),
+    /// Takes the caller's shown measurement down.
+    #[serde(rename = "measure.hide")]
+    MeasureHide {},
+    /// Saves a measurement (design 1087, ryucad 35.E): `spec`, or with
+    /// none what the caller shows, as `measures/<id>.json`, with a name
+    /// and an optional `range` (`{min?, max?}`) its `quantity` (an
+    /// answer's field, `distance` by default) must fall in.
+    #[serde(rename = "measure.save")]
+    MeasureSave {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spec: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<String>,
+        #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+    },
+    /// Every saved measurement, each worked out now (or at `rev`) with
+    /// its status: pass, fail, failed, measured or outdated.
+    #[serde(rename = "measure.list")]
+    MeasureList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// One saved measurement, worked out now or at `rev`.
+    #[serde(rename = "measure.get")]
+    MeasureGet {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A saved measurement's name, range or quantity, guarded by `expect`
+    /// (its file's BLAKE3). The range merges into the file's: a limit
+    /// given replaces that limit, one given `null` removes it, `range:
+    /// null` removes the range, and a range left with no limit is gone.
+    #[serde(rename = "measure.edit")]
+    MeasureEdit {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        range: Option<Option<Value>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        quantity: Option<Option<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+        #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+    },
+    /// Deletes a saved measurement, guarded by `expect`.
+    #[serde(rename = "measure.delete")]
+    MeasureDelete {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+        #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+    },
+
     /// The minimum distance between pairs of an assembly's solids in
     /// different occurrences whose boxes come within `below` (a length;
     /// by default a hundredth of the assembly's diagonal), closest first,
@@ -1428,6 +1559,28 @@ pub enum Request {
     /// `<part>/<solid>/<name>`, in the part as it shows at `rev`. The
     /// smallest set a cap closes: a counterbored hole's bore is the bore
     /// alone, and its counterbore's wall takes it all.
+    /// A board's envelope for ryueda (ryueda 9.C): the planar `face` of
+    /// `part` as an outline, cutouts and circles, and `keepouts` sketches
+    /// (`SKETCH[:top|bottom|both][@HEIGHT]`), in the board frame; or with
+    /// `again` the envelope a written one's recipe makes now, or with
+    /// `check` whether it is current (`envelope_stale`).
+    #[serde(rename = "envelope")]
+    Envelope {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x_axis: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keepouts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+    },
     #[serde(rename = "feature_faces.get")]
     FeatureFacesGet {
         face: String,
@@ -2368,6 +2521,13 @@ pub enum Request {
         /// annotation's view.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<String>,
+        /// `assumption` for an uncertainty mark (design 1087); a note when
+        /// left out (or `note`).
+        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+        ty: Option<String>,
+        /// What would confirm a mark: required with `type: assumption`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
         #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
         author: Option<String>,
     },
@@ -2383,6 +2543,9 @@ pub enum Request {
         /// `open` and `in_progress` only.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open: bool,
+        /// `assumption` (uncertainty marks only) or `note`.
+        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+        ty: Option<String>,
     },
     #[serde(rename = "annotation.show")]
     AnnotationShow { id: String },
@@ -2408,6 +2571,13 @@ pub enum Request {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        /// An uncertainty mark's: `confirmed` or `corrected`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<String>,
+        /// An uncertainty mark's: `{measure}`, `{activity}`, `{commit}`,
+        /// `{url}` or `{text}`; a saved measurement must pass now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<String>,
         #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
@@ -2763,21 +2933,54 @@ pub enum Request {
     },
     #[serde(rename = "daemon.shutdown")]
     DaemonShutdown {},
+    /// A write and the uncertainty marks it makes in the same change
+    /// (`assume`, design 1087). Never a method of its own: `from_rpc`
+    /// makes it from any request whose params carry `assume`, and
+    /// `method`/`params` give the write's with `assume` put back.
+    #[serde(skip)]
+    Assuming {
+        request: Box<Request>,
+        assume: Vec<AssumeArg>,
+    },
 }
 
 impl Request {
     /// The request for JSON-RPC `method` with `params` (absent means `{}`).
     pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Request> {
-        let params = params.unwrap_or_else(|| json!({}));
-        serde_json::from_value(json!({"method": method, "params": params})).map_err(|e| {
-            let msg = e.to_string();
-            let code = if msg.starts_with("unknown variant") {
-                Code::Usage
-            } else {
-                Code::InvalidDocument
-            };
-            Error::new(code, format!("{method}: {msg}")).with("method", method)
-        })
+        let mut params = params.unwrap_or_else(|| json!({}));
+        let assume = params.as_object_mut().and_then(|p| p.remove("assume"));
+        let request =
+            serde_json::from_value(json!({"method": method, "params": params})).map_err(|e| {
+                let msg = e.to_string();
+                let code = if msg.starts_with("unknown variant") {
+                    Code::Usage
+                } else {
+                    Code::InvalidDocument
+                };
+                Error::new(code, format!("{method}: {msg}")).with("method", method)
+            })?;
+        match assume {
+            None => Ok(request),
+            Some(a) => {
+                let assume: Vec<AssumeArg> = serde_json::from_value(a).map_err(|e| {
+                    Error::new(Code::InvalidParam, format!("{method}: assume: {e}"))
+                        .with("method", method)
+                        .with("pointer", "/assume")
+                })?;
+                Ok(Request::assuming(request, assume))
+            }
+        }
+    }
+
+    /// `request` with the marks `assume` asks for; with none, `request`.
+    pub fn assuming(request: Request, assume: Vec<AssumeArg>) -> Request {
+        if assume.is_empty() {
+            return request;
+        }
+        Request::Assuming {
+            request: Box::new(request),
+            assume,
+        }
     }
 
     pub fn method(&self) -> String {
@@ -2793,6 +2996,9 @@ impl Request {
 
     /// Whether the request writes the project's files.
     pub fn mutates(&self) -> bool {
+        if let Request::Assuming { request, .. } = self {
+            return request.mutates();
+        }
         if let Request::ConfigSet { key, .. } = self {
             return crate::config::scope_of(key).is_ok_and(|s| s == crate::config::Scope::Project);
         }
@@ -2846,6 +3052,9 @@ impl Request {
                 | Request::AnnotationReopen { .. }
                 | Request::AnnotationEdit { .. }
                 | Request::AnnotationDelete { .. }
+                | Request::MeasureSave { .. }
+                | Request::MeasureEdit { .. }
+                | Request::MeasureDelete { .. }
                 | Request::ReleasePropose { dry_run: false, .. }
                 | Request::Import { dry_run: false, .. }
                 | Request::ImportConvert { .. }
@@ -2881,6 +3090,9 @@ impl Request {
     /// Whether the request writes only annotations: what View mode
     /// refuses and Annotate allows. `annotation.apply` writes the model.
     pub fn annotates(&self) -> bool {
+        if let Request::Assuming { request, .. } = self {
+            return request.annotates();
+        }
         matches!(
             self,
             Request::AnnotationCreate { .. }
@@ -2892,10 +3104,21 @@ impl Request {
                 | Request::AnnotationReopen { .. }
                 | Request::AnnotationEdit { .. }
                 | Request::AnnotationDelete { .. }
+                | Request::MeasureSave { .. }
+                | Request::MeasureEdit { .. }
+                | Request::MeasureDelete { .. }
         )
     }
 
     fn to_value(&self) -> Value {
+        if let Request::Assuming { request, assume } = self {
+            let mut v = request.to_value();
+            if !v["params"].is_object() {
+                v["params"] = json!({});
+            }
+            v["params"]["assume"] = json!(assume);
+            return v;
+        }
         serde_json::to_value(self).expect("requests serialize")
     }
 }
@@ -2927,6 +3150,39 @@ pub fn parse_rpc_request(line: &str) -> (Value, Result<Request>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assume_rides_on_a_request_and_goes_back_on_the_wire() {
+        let p = json!({"part": "p", "id": "b", "params": {"x": 2},
+                       "assume": [{"comment": "a guess", "confirm": "measure it", "field": "/params/x"}]});
+        let r = Request::from_rpc("feature.edit", Some(p.clone())).unwrap();
+        let Request::Assuming { request, assume } = &r else {
+            panic!("{r:?}")
+        };
+        assert!(matches!(**request, Request::FeatureEdit { .. }));
+        assert_eq!(assume[0].field.as_deref(), Some("/params/x"));
+        // Its method and params are the write's, `assume` with them: the
+        // activity log records it.
+        assert_eq!((r.method(), r.params()), ("feature.edit".to_owned(), p));
+        assert!(r.mutates() && !r.annotates());
+        assert_eq!(r.needs(), Some(&[crate::live::Mode::Edit][..]));
+        // None asked: the request itself.
+        let plain = Request::from_rpc(
+            "feature.edit",
+            Some(json!({"part": "p", "id": "b", "assume": []})),
+        )
+        .unwrap();
+        assert!(matches!(plain, Request::FeatureEdit { .. }));
+        let e = Request::from_rpc(
+            "feature.edit",
+            Some(json!({"part": "p", "id": "b", "assume": [{"comment": "x"}]})),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::InvalidParam, Some("/assume"))
+        );
+    }
 
     #[test]
     fn interference_takes_changed_since_and_leaves_it_out_unasked() {
@@ -3365,5 +3621,80 @@ mod tests {
             ),
             (Some("xy"), Some(&["p/b/e".to_owned()][..]), Some("z"))
         );
+    }
+
+    /// 35.D: measure's params, `entities` as before and picks, modes and
+    /// options beside them.
+    #[test]
+    fn measure_takes_picks_modes_and_options() {
+        let r =
+            Request::from_rpc("measure", Some(json!({"entities": ["p/b/1", "p/b/2"]}))).unwrap();
+        let Request::Measure(a) = &r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(a.entities, ["p/b/1", "p/b/2"]);
+        assert_eq!(r.params(), json!({"entities": ["p/b/1", "p/b/2"]}));
+        let p = json!({"picks": ["p/b/1", {"ref": "p/b/2", "at": "centre"}], "mode": "max",
+                       "frame": "p/d1", "unit": "in", "precision": 3, "show": true});
+        let r = Request::from_rpc("measure", Some(p.clone())).unwrap();
+        assert_eq!(r.params(), p);
+        assert!(!r.mutates() && r.needs().is_none());
+        let e = Request::from_rpc("measure", Some(json!({"picks": [], "colour": 1}))).unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument);
+    }
+
+    /// 35.E: saved measurements' requests round-trip, and `measure.edit`'s
+    /// `range: null` clears the range.
+    #[test]
+    fn saved_measurement_requests_round_trip() {
+        for (m, p) in [
+            (
+                "measure.save",
+                json!({"spec": {"picks": ["p/b/1"]}, "name": "Wall", "range": {"max": "3 mm"}}),
+            ),
+            ("measure.list", json!({"rev": "HEAD"})),
+            ("measure.get", json!({"id": "abcdefgh23"})),
+            (
+                "measure.edit",
+                json!({"id": "abcdefgh23", "name": "W", "range": {"min": 1}, "quantity": "angle"}),
+            ),
+            (
+                "measure.delete",
+                json!({"id": "abcdefgh23", "expect": "00"}),
+            ),
+        ] {
+            let r = Request::from_rpc(m, Some(p.clone())).unwrap();
+            assert_eq!(r.params(), p, "{m}");
+            assert_eq!(
+                r.mutates(),
+                matches!(m, "measure.save" | "measure.edit" | "measure.delete"),
+                "{m}"
+            );
+            // Annotation-like writes (#1312's review): View refuses them,
+            // Annotate allows them.
+            assert_eq!(
+                r.annotates(),
+                matches!(m, "measure.save" | "measure.edit" | "measure.delete"),
+                "{m}"
+            );
+            if r.annotates() {
+                assert_eq!(
+                    r.needs(),
+                    Some(&[crate::live::Mode::Annotate, crate::live::Mode::Edit][..])
+                );
+            }
+        }
+        let r = Request::from_rpc(
+            "measure.edit",
+            Some(json!({"id": "abcdefgh23", "range": null})),
+        )
+        .unwrap();
+        let Request::MeasureEdit {
+            range, quantity, ..
+        } = r
+        else {
+            panic!()
+        };
+        assert_eq!((range, quantity), (Some(None), None));
     }
 }

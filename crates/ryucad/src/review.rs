@@ -14,7 +14,7 @@ pub const URL_VAR: &str = "RYUCAD_REVIEW_URL";
 /// `gh auth token`.
 pub const TOKEN_VAR: &str = "RYUCAD_REVIEW_TOKEN";
 /// The largest package downloaded: a large assembly's is tens of MB.
-pub const MAX_PACKAGE: u64 = 4 << 30;
+pub const MAX_PACKAGE: u64 = ryu_review::MAX_PACKAGE;
 
 /// ryucad as the review client names it.
 pub const CAD: ryu_review::Product = ryu_review::Product {
@@ -107,6 +107,7 @@ pub enum Action {
         text: String,
         pr: Option<u64>,
         commit: Option<String>,
+        project: Option<String>,
     },
     Reply {
         thread: String,
@@ -166,11 +167,13 @@ pub fn run(here: &std::path::Path, action: Action) -> Result<Value> {
             text,
             pr,
             commit,
+            project,
         } => Shared::Comment {
             reference,
             text,
             pr,
             commit,
+            project,
         },
         Action::Reply { thread, text } => Shared::Reply { thread, text },
         Action::Resolve { thread } => Shared::Resolve { thread },
@@ -189,58 +192,9 @@ fn run_own(here: &std::path::Path, action: Action) -> Result<Value> {
     let (client, slug, escape) = (&s.client, &s.slug, ryu_review::escape);
     let with = |v: Value, pr: Option<u64>| s.with(v, pr);
     match action {
-        Action::PackageGet { part, label, out } => {
-            let path = format!(
-                "/repos/{slug}/releases/{}/{}/package",
-                escape(&part),
-                escape(&label)
-            );
-            let row = client.get(&path)?;
-            let url = row["url"].as_str().ok_or_else(|| {
-                Error::new(
-                    Code::ReviewNotFound,
-                    format!(
-                        "{part} {label}'s package isn't built: it is {}",
-                        row["state"].as_str().unwrap_or("unknown")
-                    ),
-                )
-                .with("state", &row["state"])
-            })?;
-            let bytes = client.download_up_to(url, MAX_PACKAGE)?;
-            crate::doc::source::write_atomic(&out, &bytes)?;
-            Ok(
-                json!({"repo": slug, "part": part, "label": label, "out": out,
-                      "bytes": bytes.len(), "service": row}),
-            )
-        }
-        Action::PackageBuild { part, label } => Ok(with(
-            client.post(
-                &format!(
-                    "/repos/{slug}/releases/{}/{}/package",
-                    escape(&part),
-                    escape(&label)
-                ),
-                &json!({}),
-            )?,
-            None,
-        )),
-        Action::PackageShare { part, label, days } => {
-            let mut body = json!({});
-            if let Some(d) = days {
-                body["days"] = json!(d);
-            }
-            Ok(with(
-                client.post(
-                    &format!(
-                        "/repos/{slug}/releases/{}/{}/package/share",
-                        escape(&part),
-                        escape(&label)
-                    ),
-                    &body,
-                )?,
-                None,
-            ))
-        }
+        Action::PackageGet { part, label, out } => s.package_get(&part, &label, &out),
+        Action::PackageBuild { part, label } => s.package_build(&part, &label),
+        Action::PackageShare { part, label, days } => s.package_share(&part, &label, days),
         Action::Audit {
             part,
             since,

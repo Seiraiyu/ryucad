@@ -1,7 +1,9 @@
 //! `ryueda review` (design 667): the hosted review service's client,
 //! `ryu-review`, named for ryueda. Comments pin to thread anchors
-//! (`<design>:<block>/<object>`, as `ryueda resolve` reads them). CLI
-//! only: it talks to a service, not to the session.
+//! (`<design>:<block>/<object>`, as `ryueda resolve` reads them).
+//! `review package` gets, builds and shares a board's or a design's
+//! release package (design 1220). CLI only: it talks to a service, not to
+//! the session.
 
 use crate::error::{Code, Error, Result};
 use serde_json::Value;
@@ -34,6 +36,12 @@ fn url_pref() -> Option<String> {
 /// Runs `action` for the clone holding `here`.
 pub fn run(here: &std::path::Path, action: ryu_review::Action) -> Result<Value> {
     ryu_review::run::<crate::Eda>(here, &EDA, action)
+}
+
+/// The clone holding `here` and the service, for ryueda's own actions
+/// (a release's package: design 1220).
+pub fn session(here: &std::path::Path) -> Result<ryu_review::Session<crate::Eda>> {
+    ryu_review::Session::open(here, &EDA)
 }
 
 /// `ryueda where-used <component> --org` in the library project at

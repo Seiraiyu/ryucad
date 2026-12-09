@@ -214,6 +214,7 @@ pub fn instance(part: &Id, pose: Pose, usage: ImportUsage) -> Feature {
         pose,
         fixed: true,
         import: Some(usage),
+        pcba: None,
     })
 }
 
@@ -1020,19 +1021,19 @@ pub fn writes(project: &crate::doc::project::Project, planned: &[Planned]) -> Re
     Ok(out)
 }
 
-/// Writes `writes` into the project at `root`: each file atomically,
-/// side by side (each waits for its disk, and a file of a thousand parts
-/// writes thousands), then each deletion with the folders it empties.
-/// The first error, in path order, is the answer's.
+/// Writes `writes` into the project at `root`: every file through one
+/// batch (`write_batch`: the temporaries, one sync, the renames, one sync
+/// of their folders; #847, where 8,002 fsyncs took 7–31 s), then each
+/// deletion with the folders it empties. The first error, in path order,
+/// is the answer's.
 pub fn apply(root: &std::path::Path, writes: &Writes) -> Result<()> {
-    use crate::doc::project::{remove_file, write_atomic};
-    use rayon::prelude::*;
+    use crate::doc::project::remove_file;
     let path = |rel: &str| rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
-    let written: Vec<Result<()>> = writes
-        .par_iter()
-        .filter_map(|(rel, bytes)| Some(write_atomic(&path(rel), bytes.as_ref()?)))
+    let files: Vec<(std::path::PathBuf, &[u8])> = writes
+        .iter()
+        .filter_map(|(rel, bytes)| Some((path(rel), bytes.as_deref()?)))
         .collect();
-    written.into_iter().collect::<Result<()>>()?;
+    crate::doc::source::write_batch(&files)?;
     for (rel, _) in writes.iter().filter(|(_, b)| b.is_none()) {
         let p = path(rel);
         if p.exists() {

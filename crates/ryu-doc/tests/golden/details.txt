@@ -34,6 +34,7 @@ invalid_param exit 1 "Invalid param"
   first str Where the clashing value was first given.
   rev str The revision asked for.
   annotation str The annotation at fault.
+  measure str The saved measurement at fault.
   participant str The participant at fault.
   role str The role the value plays in its feature (`axis`, `on`).
   seed any The reference's seed.
@@ -286,6 +287,16 @@ operation_no_effect exit 1 "Operation no effect"
   point str The point at fault.
   annotation str The annotation that would change nothing.
 
+feature_no_effect exit 1 "Feature no effect"
+  part str The part.
+  feature str The feature whose tool changed nothing.
+  target str The solid that tool left unchanged.
+  operation str The operation (`join`, `cut`, `intersect`).
+  tool str The tool that touched nothing.
+  point str A hole's point or place whose tool it was.
+  seed str A pattern's seed whose instance it was.
+  instance any A pattern's instance (`[i]` or `[i, j]`).
+
 release_tag_clash exit 1 "Release tag clash"
   tag str The tag that couldn't be written.
   clashes str The tag Git already holds that it clashes with.
@@ -306,12 +317,216 @@ label_not_found exit 1 "Label not found"
   component str The library component whose label is missing (ryueda).
   param str The request parameter that named the label.
 
+import_exists exit 1 "Import exists"
+  name str The import's name, as `imports/<name>.json` records it.
+
+import_not_found exit 1 "Import not found"
+  name str The import's name asked for.
+  known arr The project's imports.
+
+import_id_taken exit 1 "Import ID taken"
+  id str The ID derived.
+  kind str The kind of object it would name (`net`, `component`).
+  key str The source item's own identity the ID derives from.
+
+import_unsupported exit 1 "Import unsupported"
+  format str The source format asked for or found.
+  extension str The file's extension.
+  item str The source item at fault, when one is.
+  files arr The source files concerned.
+  reason str What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint).
+
+import_dropped exit 1 "Import dropped"
+  source str The source file, as the import names it.
+  item str The source item left out.
+  reason str Why, as a word agents branch on.
+
+import_rule_dropped exit 1 "Import rule dropped"
+  source str The source file, as the import names it.
+  item str The rule's name.
+  condition str Its condition as written, when that is what ryueda can't say.
+  constraint str Its constraint, when that is what ryueda can't say.
+
+import_symbol_differs exit 1 "Import symbol differs"
+  source str The source file, as the import names it.
+  item str The library item, as `<library> <name>`.
+  id str The ID it was imported under.
+
+import_sim_model_dropped exit 1 "Import sim model dropped"
+  source str The source file, as the import names it.
+  item str The source item the model or field belongs to.
+  field str The field or model dropped (`Sim.Device`).
+  reason str Why, as a word agents branch on (`no_binding`, `unmapped`).
+
+import_part_moved exit 1 "Import part moved"
+  source str The source file, as the import names it.
+  item str The part's designator (with its unit).
+  block str The block it is in.
+  rule str The hard rule its source place breaks.
+
+import_footprint_missing exit 1 "Import footprint missing"
+  source str The source file, as the import names it.
+  item str The component's designator.
+  footprint str The footprint it names.
+
+import_implicit_power exit 1 "Import implicit power"
+  source str The source file, as the import names it.
+  item str The pin, as `<designator>.<number>`.
+  rail str The rail it joins.
+
+import_renamed exit 1 "Import renamed"
+  source str The source file, as the import names it.
+  item str What was renamed, as the source names it.
+  to str The name ryueda writes.
+  names arr Every name the source gives it, when it gives several.
+
+import_stackup_guessed exit 1 "Import stackup guessed"
+  source str The source file, as the import names it.
+  copper num Its copper layers.
+
+import_netlist_differs exit 1 "Import netlist differs"
+  pins arr The pins (`<designator>.<pin>`) on another net than the source's.
+  source arr The source's net they were on: its pins.
+  now arr The project's net the first of them is on now: its pins; null when it is on none.
+
+import_unreadable exit 1 "Import unreadable"
+  stream str The stream inside a compound file (`Comp/Data`); empty for the file itself.
+  offset num Where in the stream, or the file, the fault is, in bytes.
+  reason str What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`.
+
+import_codepage_assumed exit 1 "Import codepage assumed"
+  count num How many values held bytes outside ASCII.
+
+import_connection_ambiguous exit 1 "Import connection ambiguous"
+  source str The source file, as the import names it.
+  item str The record or object (`record 412`, `R7`).
+  reason str Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`).
+
+import_shape_as_pour exit 1 "Import shape as pour"
+  source str The source file, as the import names it.
+  item str The shape (`Fills6 3`, `Regions6 12`).
+  net str The net the pour takes.
+  layer str Its copper layer (`top`, `in2`).
+
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
   got str The project ID found there.
   found str An older spelling of `got`, carried beside it.
   url str The dependency's URL.
   alias str The dependency's alias.
+
+measure_not_found exit 1 "Measure not found"
+  measure str The saved measurement's ID asked for.
+
+measure_check_failed exit 1 "Measure check failed"
+  measure str The saved measurement given as evidence.
+  value any Its checked value now, as its listing gives it (null when it doesn't measure).
+  range any Its range as written (null without one).
+  status str Its status now: fail, failed, measured or outdated.
+
+board_clash exit 1 "Board clash"
+  board str The board, by ID.
+  finding obj The merged board's DRC finding neither side had.
+  objects arr Each object file a side changed since the base: `file` and `side`.
+
+board_unchecked exit 1 "Board unchecked"
+  board str The board, by ID.
+  error obj Why the merged board can't be checked.
+
+board_not_released exit 1 "Board not released"
+  board str The board, by ID.
+  status str The board's release status now: in_work, modified, obsolete or unknown.
+
+board_drc_error exit 1 "Board DRC error"
+  board str The board, by ID.
+  finding obj The DRC finding, as `board drc` lists it.
+
+board_reference_not_found exit 1 "Board reference not found"
+  board str The board's ID.
+  reference str The reference, which nothing on the board answers to.
+
+board_edge_cut_outside exit 1 "Board edge cut outside"
+  occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.
+
+mcad_stale exit 1 "Mcad stale"
+  differs arr The JSON pointers that differ, at most 16.
+
+model_project_missing exit 1 "Model project missing"
+  occurrence str The placed part whose model it is (`board mcad`).
+  project str The project path the model names.
+  reason str `absolute`, `outside` or `missing`.
+
+pcba_unreadable exit 1 "Pcba unreadable"
+  reason str Why.
+
+pcba_format_too_new exit 1 "Pcba format too new"
+  format num The document's format.
+
+pcba_model_missing exit 1 "Pcba model missing"
+  occurrence str The part whose model it is.
+  file str The file the document names.
+
+pcba_model_changed exit 1 "Pcba model changed"
+  occurrence str The part whose model it is.
+  file str The file the document names.
+  expected str The BLAKE3 the document names.
+  found str The file's BLAKE3.
+
+pcba_model_scaled exit 1 "Pcba model scaled"
+  occurrence str The part whose model is scaled.
+  footprint str Its footprint.
+
+pcba_part_not_found exit 1 "Pcba part not found"
+  occurrence str The part whose model it is.
+  project str The ryucad project the model names.
+  part str The part it names.
+
+pcba_model_empty exit 1 "Pcba model empty"
+  blake3 str The model file's BLAKE3, as the document names it.
+  occurrences arr The parts whose model it is.
+
+envelope_face_not_planar exit 1 "Envelope face not planar"
+  face str The face's reference.
+  surface str The face's surface kind.
+
+envelope_sketch_not_parallel exit 1 "Envelope sketch not parallel"
+  sketch str The sketch.
+  angle_deg num The angle between the sketch and the face, in degrees.
+
+envelope_loop_open exit 1 "Envelope loop open"
+  face str The face's reference.
+  loop num Which of the face's loops, from 0.
+
+envelope_keepout_open exit 1 "Envelope keepout open"
+  sketch str The sketch.
+  entities arr The open chain's entities.
+
+envelope_stale exit 1 "Envelope stale"
+  differs arr The JSON pointers that differ, at most 16.
+
+envelope_unreadable exit 1 "Envelope unreadable"
+  reason str Why.
+
+envelope_format_too_new exit 1 "Envelope format too new"
+  format num The document's format.
+
+mcad_owned exit 1 "Mcad owned"
+  board str The board's ID.
+  envelope str The envelope's file name.
+  item str The envelope item, or `outline` or `cutouts`.
+
+envelope_unapplied exit 1 "Envelope unapplied"
+  differs arr The envelope items that would change, at most 16.
+
+drc_keepout_height exit 1 "DRC keepout height"
+  keepout str The keepout's reference.
+  occurrence str The part, as `<board>:<designator>`.
+  height_nm num The part's footprint height.
+  max_height_nm num The keepout's height.
+
+keepout_height_unknown exit 1 "Keepout height unknown"
+  keepout str The keepout's reference.
+  occurrence str The part, as `<board>:<designator>`.
 
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
@@ -586,9 +801,11 @@ import_conflict exit 1 "Import conflict"
   key str The item's key in the source.
   row num The source's row.
   field str The field that changed.
-  base any The value the last import wrote.
+  base any The value the last import wrote (ryueda: the file's BLAKE3 the record held).
   catalogue any The value in the catalogue.
-  source any The value in the source.
+  source any The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file).
+  ours any ryueda: the BLAKE3 of the project's file now; null when it was deleted.
+  taken bool ryueda: whether `--take source` took the source's version.
 
 import_missing exit 1 "Import missing"
   item str The item the source no longer has, or whose line it lost.
@@ -825,6 +1042,12 @@ undo_released exit 1 "Undo released"
 
 request_template_differs exit 1 "Request template differs"
 
+copper_dangling exit 1 "Copper dangling"
+  net str The net the copper claims.
+  at arr Where it lies, [x, y] nm: a via's centre, else a track's first point.
+  layers arr The copper layers it lies on.
+  connections arr The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`.
+
 sim_model_not_found exit 1 "Sim model not found"
   file str The SPICE file, as the binding or an include names it.
   name str The model or subcircuit looked for.
@@ -860,9 +1083,3 @@ sim_value_invalid exit 1 "Sim value invalid"
   value str The text read.
   builtin str The built-in model.
   unit str The unit it must be in.
-
-import_sim_model_dropped exit 1 "Import sim model dropped"
-  item str The source's item (a symbol's name).
-  field str The field that couldn't be mapped.
-  reason str Why.
-  source str The source file.

@@ -146,6 +146,15 @@ macro_rules! details {
 }
 
 details! {
+    MeasureNotFound => [
+        key("measure", Str, "The saved measurement's ID asked for."),
+    ],
+    MeasureCheckFailed => [
+        key("measure", Str, "The saved measurement given as evidence."),
+        key("value", Any, "Its checked value now, as its listing gives it (null when it doesn't measure)."),
+        key("range", Any, "Its range as written (null without one)."),
+        key("status", Str, "Its status now: fail, failed, measured or outdated."),
+    ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
         alias("parameter", "param"),
@@ -167,6 +176,7 @@ details! {
         key("first", Str, "Where the clashing value was first given."),
         key("rev", Str, "The revision asked for."),
         key("annotation", Str, "The annotation at fault."),
+        key("measure", Str, "The saved measurement at fault."),
         key("participant", Str, "The participant at fault."),
         key("role", Str, "The role the value plays in its feature (`axis`, `on`)."),
         key("seed", Any, "The reference's seed."),
@@ -438,6 +448,16 @@ details! {
         key("point", Str, "The point at fault."),
         key("annotation", Str, "The annotation that would change nothing."),
     ],
+    FeatureNoEffect => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The feature whose tool changed nothing."),
+        key("target", Str, "The solid that tool left unchanged."),
+        key("operation", Str, "The operation (`join`, `cut`, `intersect`)."),
+        key("tool", Str, "The tool that touched nothing."),
+        key("point", Str, "A hole's point or place whose tool it was."),
+        key("seed", Str, "A pattern's seed whose instance it was."),
+        key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
+    ],
     LabelNotFound => [
         key("part", Str, "The part whose label is missing."),
         key("label", Str, "The label asked for."),
@@ -526,9 +546,11 @@ details! {
         key("key", Str, "The item's key in the source."),
         key("row", Num, "The source's row."),
         key("field", Str, "The field that changed."),
-        key("base", Any, "The value the last import wrote."),
+        key("base", Any, "The value the last import wrote (ryueda: the file's BLAKE3 the record held)."),
         key("catalogue", Any, "The value in the catalogue."),
-        key("source", Any, "The value in the source."),
+        key("source", Any, "The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file)."),
+        key("ours", Any, "ryueda: the BLAKE3 of the project's file now; null when it was deleted."),
+        key("taken", Bool, "ryueda: whether `--take source` took the source's version."),
     ],
     ImportMissing => [
         key("item", Str, "The item the source no longer has, or whose line it lost."),
@@ -630,6 +652,93 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
     ],
     BoardContourInvalid => [],
+    BoardEdgeCutOutside => [
+        key("occurrence", Str, "The part whose edge cut lies outside, as `<board>:<designator>`."),
+    ],
+    McadStale => [
+        key("differs", Arr, "The JSON pointers that differ, at most 16."),
+    ],
+    ModelProjectMissing => [
+        key("occurrence", Str, "The placed part whose model it is (`board mcad`)."),
+        key("project", Str, "The project path the model names."),
+        key("reason", Str, "`absolute`, `outside` or `missing`."),
+    ],
+    PcbaUnreadable => [
+        key("reason", Str, "Why."),
+    ],
+    PcbaFormatTooNew => [
+        key("format", Num, "The document's format."),
+    ],
+    PcbaModelMissing => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("file", Str, "The file the document names."),
+    ],
+    PcbaModelChanged => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("file", Str, "The file the document names."),
+        key("expected", Str, "The BLAKE3 the document names."),
+        key("found", Str, "The file's BLAKE3."),
+    ],
+    PcbaModelScaled => [
+        key("occurrence", Str, "The part whose model is scaled."),
+        key("footprint", Str, "Its footprint."),
+    ],
+    PcbaPartNotFound => [
+        key("occurrence", Str, "The part whose model it is."),
+        key("project", Str, "The ryucad project the model names."),
+        key("part", Str, "The part it names."),
+    ],
+    PcbaModelEmpty => [
+        key("blake3", Str, "The model file's BLAKE3, as the document names it."),
+        key("occurrences", Arr, "The parts whose model it is."),
+    ],
+    EnvelopeFaceNotPlanar => [
+        key("face", Str, "The face's reference."),
+        key("surface", Str, "The face's surface kind."),
+    ],
+    EnvelopeSketchNotParallel => [
+        key("sketch", Str, "The sketch."),
+        key("angle_deg", Num, "The angle between the sketch and the face, in degrees."),
+    ],
+    EnvelopeLoopOpen => [
+        key("face", Str, "The face's reference."),
+        key("loop", Num, "Which of the face's loops, from 0."),
+    ],
+    EnvelopeKeepoutOpen => [
+        key("sketch", Str, "The sketch."),
+        key("entities", Arr, "The open chain's entities."),
+    ],
+    EnvelopeStale => [
+        key("differs", Arr, "The JSON pointers that differ, at most 16."),
+    ],
+    EnvelopeUnreadable => [
+        key("reason", Str, "Why."),
+    ],
+    EnvelopeFormatTooNew => [
+        key("format", Num, "The document's format."),
+    ],
+    McadOwned => [
+        key("board", Str, "The board's ID."),
+        key("envelope", Str, "The envelope's file name."),
+        key("item", Str, "The envelope item, or `outline` or `cutouts`."),
+    ],
+    EnvelopeUnapplied => [
+        key("differs", Arr, "The envelope items that would change, at most 16."),
+    ],
+    DrcKeepoutHeight => [
+        key("keepout", Str, "The keepout's reference."),
+        key("occurrence", Str, "The part, as `<board>:<designator>`."),
+        key("height_nm", Num, "The part's footprint height."),
+        key("max_height_nm", Num, "The keepout's height."),
+    ],
+    KeepoutHeightUnknown => [
+        key("keepout", Str, "The keepout's reference."),
+        key("occurrence", Str, "The part, as `<board>:<designator>`."),
+    ],
+    BoardReferenceNotFound => [
+        key("board", Str, "The board's ID."),
+        key("reference", Str, "The reference, which nothing on the board answers to."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
@@ -662,6 +771,23 @@ details! {
     ],
     BoardLayerEmpty => [
         key("layer", Str, "The empty copper layer."),
+    ],
+    BoardClash => [
+        key("board", Str, "The board, by ID."),
+        key("finding", Obj, "The merged board's DRC finding neither side had."),
+        key("objects", Arr, "Each object file a side changed since the base: `file` and `side`."),
+    ],
+    BoardUnchecked => [
+        key("board", Str, "The board, by ID."),
+        key("error", Obj, "Why the merged board can't be checked."),
+    ],
+    BoardNotReleased => [
+        key("board", Str, "The board, by ID."),
+        key("status", Str, "The board's release status now: in_work, modified, obsolete or unknown."),
+    ],
+    BoardDrcError => [
+        key("board", Str, "The board, by ID."),
+        key("finding", Obj, "The DRC finding, as `board drc` lists it."),
     ],
     PairCrossed => [
         key("nets", Arr, "The pair's two nets."),
@@ -979,6 +1105,107 @@ details! {
     // ryuplm's change requests (design 1063).
     // `path` (a common key) names the form's file.
     RequestTemplateDiffers => [],
+    // ryueda DRC (#1388): copper reaching none of its net's pads.
+    CopperDangling => [
+        key("net", Str, "The net the copper claims."),
+        key("at", Arr, "Where it lies, [x, y] nm: a via's centre, else a track's first point."),
+        key("layers", Arr, "The copper layers it lies on."),
+        key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
+    ],
+    // ryueda's design import (design 1145). Shared with ryueda 12, which
+    // raises it for library fields it can't map: whichever lands second
+    // reuses it.
+    ImportExists => [
+        key("name", Str, "The import's name, as `imports/<name>.json` records it."),
+    ],
+    ImportNotFound => [
+        key("name", Str, "The import's name asked for."),
+        key("known", Arr, "The project's imports."),
+    ],
+    ImportIdTaken => [
+        key("id", Str, "The ID derived."),
+        key("kind", Str, "The kind of object it would name (`net`, `component`)."),
+        key("key", Str, "The source item's own identity the ID derives from."),
+    ],
+    ImportUnsupported => [
+        key("format", Str, "The source format asked for or found."),
+        key("extension", Str, "The file's extension."),
+        key("item", Str, "The source item at fault, when one is."),
+        key("files", Arr, "The source files concerned."),
+        key("reason", Str, "What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint)."),
+    ],
+    ImportDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The source item left out."),
+        key("reason", Str, "Why, as a word agents branch on."),
+    ],
+    ImportRuleDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The rule's name."),
+        key("condition", Str, "Its condition as written, when that is what ryueda can't say."),
+        key("constraint", Str, "Its constraint, when that is what ryueda can't say."),
+    ],
+    ImportSymbolDiffers => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The library item, as `<library> <name>`."),
+        key("id", Str, "The ID it was imported under."),
+    ],
+    ImportPartMoved => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The part's designator (with its unit)."),
+        key("block", Str, "The block it is in."),
+        key("rule", Str, "The hard rule its source place breaks."),
+    ],
+    ImportFootprintMissing => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The component's designator."),
+        key("footprint", Str, "The footprint it names."),
+    ],
+    ImportImplicitPower => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The pin, as `<designator>.<number>`."),
+        key("rail", Str, "The rail it joins."),
+    ],
+    ImportRenamed => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "What was renamed, as the source names it."),
+        key("to", Str, "The name ryueda writes."),
+        key("names", Arr, "Every name the source gives it, when it gives several."),
+    ],
+    ImportStackupGuessed => [
+        key("source", Str, "The source file, as the import names it."),
+        key("copper", Num, "Its copper layers."),
+    ],
+    ImportNetlistDiffers => [
+        key("pins", Arr, "The pins (`<designator>.<pin>`) on another net than the source's."),
+        key("source", Arr, "The source's net they were on: its pins."),
+        key("now", Arr, "The project's net the first of them is on now: its pins; null when it is on none."),
+    ],
+    ImportUnreadable => [
+        key("stream", Str, "The stream inside a compound file (`Comp/Data`); empty for the file itself."),
+        key("offset", Num, "Where in the stream, or the file, the fault is, in bytes."),
+        key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`."),
+    ],
+    ImportCodepageAssumed => [
+        key("count", Num, "How many values held bytes outside ASCII."),
+    ],
+    ImportConnectionAmbiguous => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The record or object (`record 412`, `R7`)."),
+        key("reason", Str, "Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`)."),
+    ],
+    ImportShapeAsPour => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The shape (`Fills6 3`, `Regions6 12`)."),
+        key("net", Str, "The net the pour takes."),
+        key("layer", Str, "Its copper layer (`top`, `in2`)."),
+    ],
+    ImportSimModelDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The source item the model or field belongs to."),
+        key("field", Str, "The field or model dropped (`Sim.Device`)."),
+        key("reason", Str, "Why, as a word agents branch on (`no_binding`, `unmapped`)."),
+    ],
     // Simulation models (ryueda 12.A, design 1144). `path` and `pointer`
     // (common keys) name the component's file and the binding's field.
     SimModelNotFound => [
@@ -1016,12 +1243,6 @@ details! {
         key("value", Str, "The text read."),
         key("builtin", Str, "The built-in model."),
         key("unit", Str, "The unit it must be in."),
-    ],
-    ImportSimModelDropped => [
-        key("item", Str, "The source's item (a symbol's name)."),
-        key("field", Str, "The field that couldn't be mapped."),
-        key("reason", Str, "Why."),
-        key("source", Str, "The source file."),
     ],
 }
 
@@ -1503,6 +1724,28 @@ mod tests {
             Code::BomCycle,
             Code::BoardStackupInvalid,
             Code::BoardLayerNotFound,
+            Code::BoardReferenceNotFound,
+            Code::BoardEdgeCutOutside,
+            Code::McadStale,
+            Code::ModelProjectMissing,
+            Code::PcbaUnreadable,
+            Code::PcbaFormatTooNew,
+            Code::PcbaModelMissing,
+            Code::PcbaModelChanged,
+            Code::PcbaModelScaled,
+            Code::PcbaPartNotFound,
+            Code::PcbaModelEmpty,
+            Code::EnvelopeFaceNotPlanar,
+            Code::EnvelopeSketchNotParallel,
+            Code::EnvelopeLoopOpen,
+            Code::EnvelopeKeepoutOpen,
+            Code::EnvelopeStale,
+            Code::EnvelopeUnreadable,
+            Code::EnvelopeFormatTooNew,
+            Code::McadOwned,
+            Code::EnvelopeUnapplied,
+            Code::DrcKeepoutHeight,
+            Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,
@@ -1539,6 +1782,7 @@ mod tests {
             Code::ReviewEcoNotAuthor,
             Code::ReviewSelfNotAllowed,
             Code::RequestTemplateDiffers,
+            Code::CopperDangling,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

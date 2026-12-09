@@ -1,6 +1,9 @@
 #!/bin/sh
-# Prepares one board round session: `sh session.sh <round dir> <project>
-# <name> <ryueda> [<brief>]`. Copies a corpus project (from
+# Prepares one board round session: `[ROUND_RYUCAD=<ryucad>
+# ROUND_RYUCAD_PROJECT=<project>] sh session.sh <round dir> <project>
+# <name> <ryueda> [<brief>]`. With ROUND_RYUCAD (the enclosure round,
+# ryueda 9.D) the ryucad project is copied to <name>/enclosure and a
+# logging ryucad goes on the PATH too. Copies a corpus project (from
 # schematic_corpus's round_projects) into <round dir>/<name>/project, puts
 # the logging wrapper on a PATH of its own, and writes the session's brief
 # (brief.md, the breakout's, unless another is named: brief-buck.md for
@@ -15,7 +18,13 @@ cp -R "$project" "$dir/project"
 rm -f "$dir/project/baseline.json"
 cp "$here/ryueda" "$dir/bin/ryueda"
 chmod +x "$dir/bin/ryueda"
+if [ -n "${ROUND_RYUCAD:-}" ]; then
+    cp -R "$ROUND_RYUCAD_PROJECT" "$dir/enclosure"
+    cp "$here/ryueda" "$dir/bin/ryucad"
+    chmod +x "$dir/bin/ryucad"
+fi
 sed -e "s|{{PROJECT}}|$dir/project|g" -e "s|{{NOTES}}|$dir/notes.md|g" \
+    -e "s|{{ENCLOSURE}}|$dir/enclosure|g" \
     "$here/$brief" > "$dir/brief.txt"
 cat > "$dir/env.sh" <<ENV
 export PATH="$dir/bin:\$PATH"
@@ -25,4 +34,14 @@ export RYUEDA_CONFIG_DIR="$dir/config"
 export RYUEDA_RUNTIME_DIR="$dir/run"
 export RYUEDA_PARTICIPANT=round
 ENV
+if [ -n "${ROUND_RYUCAD:-}" ]; then
+    cat >> "$dir/env.sh" <<ENV
+export ROUND_RYUCAD="$ROUND_RYUCAD"
+export ROUND_RYUCAD_LOG="$dir/calls-ryucad.jsonl"
+export RYUCAD_CONFIG_DIR="$dir/ryucad-config"
+export RYUCAD_RUNTIME_DIR="$dir/ryucad-run"
+export RYUCAD_CACHE_DIR="$dir/ryucad-cache"
+export RYUCAD_PARTICIPANT=round
+ENV
+fi
 echo "$dir"

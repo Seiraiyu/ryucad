@@ -1774,3 +1774,149 @@ mod tweak_error_tests {
         );
     }
 }
+
+impl Error {
+    /// This error with every name a heal's or a re-trim's refusal holds
+    /// renamed by `f` (plan 25.C: a refusal made under neutral names
+    /// answers in the caller's), a pair of faces sorted again. Every
+    /// other error is as it is.
+    pub(crate) fn renamed(self, f: &dyn Fn(Name) -> Name) -> Error {
+        match self {
+            Error::InvalidTweak(t) => Error::InvalidTweak(t.renamed(f)),
+            Error::InvalidHeal(h) => Error::InvalidHeal(h.renamed(f)),
+            e => e,
+        }
+    }
+}
+
+impl TweakError {
+    fn renamed(self, f: &dyn Fn(Name) -> Name) -> TweakError {
+        use TweakError as T;
+        match self {
+            T::NoFaces => T::NoFaces,
+            T::NoSuchFace { face } => T::NoSuchFace { face: f(face) },
+            T::DuplicateFace { face } => T::DuplicateFace { face: f(face) },
+            T::NotFinite => T::NotFinite,
+            T::BadDistance => T::BadDistance,
+            T::TangencyBroken { edge } => T::TangencyBroken { edge: f(edge) },
+            T::EdgeVanishes { edge } => T::EdgeVanishes { edge: f(edge) },
+            T::VertexSplits { vertex } => T::VertexSplits { vertex: f(vertex) },
+            T::FaceCollapses { face } => T::FaceCollapses { face: f(face) },
+            T::ExtensionUnsupported { face } => T::ExtensionUnsupported { face: f(face) },
+            T::Ambiguous { face } => T::Ambiguous { face: f(face) },
+            T::LaminarFace { face } => T::LaminarFace { face: f(face) },
+            T::BadAngle => T::BadAngle,
+            T::NoHinge { face } => T::NoHinge { face: f(face) },
+            T::HingeAmbiguous { face } => T::HingeAmbiguous { face: f(face) },
+            T::HingeNotOnFace { face } => T::HingeNotOnFace { face: f(face) },
+            T::HingeAlongPull { face } => T::HingeAlongPull { face: f(face) },
+            T::GapNotHealed { face } => T::GapNotHealed { face: f(face) },
+            T::HealAmbiguous { face } => T::HealAmbiguous { face: f(face) },
+            T::RegionTooSmall { face } => T::RegionTooSmall { face: f(face) },
+            T::CapNotOnFace { face } => T::CapNotOnFace { face: f(face) },
+            T::GrowWouldCap { face } => T::GrowWouldCap { face: f(face) },
+            T::NoFeature { face } => T::NoFeature { face: f(face) },
+            T::NotABlend { face } => T::NotABlend { face: f(face) },
+            T::BlendLost { face, reason } => T::BlendLost {
+                face: f(face),
+                reason,
+            },
+            T::BadTolerance => T::BadTolerance,
+            T::SelfIntersecting { faces } => {
+                let mut faces = faces.map(f);
+                faces.sort();
+                T::SelfIntersecting { faces }
+            }
+            T::Uncertain { at } => T::Uncertain { at: f(at) },
+            T::ToleranceTooLarge { at, needed } => T::ToleranceTooLarge { at: f(at), needed },
+            T::Unsupported { at, case } => T::Unsupported { at: f(at), case },
+        }
+    }
+}
+
+impl HealError {
+    fn renamed(self, f: &dyn Fn(Name) -> Name) -> HealError {
+        use HealError as H;
+        match self {
+            H::Malformed { what } => H::Malformed { what },
+            H::OpenShell { free_edges } => {
+                let mut free_edges: Vec<Name> = free_edges.into_iter().map(f).collect();
+                free_edges.sort();
+                H::OpenShell { free_edges }
+            }
+            H::NonManifold { at } => H::NonManifold { at: f(at) },
+            H::Misoriented { at } => H::Misoriented { at: f(at) },
+            H::ShellsCross { a, b } => H::ShellsCross { a: f(a), b: f(b) },
+            H::FacesOverlap { a, b } => H::FacesOverlap { a: f(a), b: f(b) },
+            H::BadSeam { face } => H::BadSeam { face: f(face) },
+            H::BadDomain { face } => H::BadDomain { face: f(face) },
+            H::NoPcurve { edge, face } => H::NoPcurve {
+                edge: f(edge),
+                face: f(face),
+            },
+            H::SelfCrossingLoop { face } => H::SelfCrossingLoop { face: f(face) },
+            H::SliverTooWide { face } => H::SliverTooWide { face: f(face) },
+            H::GapTooLarge { entity, gap } => H::GapTooLarge {
+                entity: f(entity),
+                gap,
+            },
+            H::Uncertain { at } => H::Uncertain { at: f(at) },
+            H::MixedShape { solid, sheet } => H::MixedShape {
+                solid: f(solid),
+                sheet: f(sheet),
+            },
+            H::PiecesTouch { a, b, at, faces } => {
+                let mut faces: Vec<Name> = faces.into_iter().map(f).collect();
+                faces.sort();
+                H::PiecesTouch {
+                    a: f(a),
+                    b: f(b),
+                    at,
+                    faces,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod renamed_tests {
+    use super::*;
+
+    /// Plan 25.C: a heal's and a re-trim's refusals answer in the caller's
+    /// names; a pair and a list are sorted again; other errors are as they
+    /// are.
+    #[test]
+    fn a_refusals_names_are_renamed() {
+        let (a, b, c) = (Name::from_u128(1), Name::from_u128(2), Name::from_u128(3));
+        // Neutral to caller: 1 -> 30, 2 -> 20, others as they are.
+        let f = |n: Name| match n.to_u128() {
+            1 => Name::from_u128(30),
+            2 => Name::from_u128(20),
+            _ => n,
+        };
+        let tweak = |t: TweakError| Error::InvalidTweak(t).renamed(&f);
+        assert_eq!(
+            tweak(TweakError::HealAmbiguous { face: a }),
+            Error::InvalidTweak(TweakError::HealAmbiguous {
+                face: Name::from_u128(30)
+            })
+        );
+        assert_eq!(
+            tweak(TweakError::SelfIntersecting { faces: [a, b] }),
+            Error::InvalidTweak(TweakError::SelfIntersecting {
+                faces: [Name::from_u128(20), Name::from_u128(30)]
+            })
+        );
+        assert_eq!(
+            Error::InvalidHeal(HealError::OpenShell {
+                free_edges: vec![a, c]
+            })
+            .renamed(&f),
+            Error::InvalidHeal(HealError::OpenShell {
+                free_edges: vec![c, Name::from_u128(30)]
+            })
+        );
+        assert_eq!(Error::Cancelled.renamed(&f), Error::Cancelled);
+    }
+}

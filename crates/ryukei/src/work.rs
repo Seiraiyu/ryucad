@@ -150,11 +150,14 @@ pub(crate) enum Scope {
     /// One deleted set's whole re-trim ladder (design 919, plan 23.B):
     /// every rung and build of it, their own caps nested inside.
     Gap,
+    /// One face pair a re-trim's table meets (design 1170, plan 25.D):
+    /// `face_face`, its traces and searches, and a held pair's seams.
+    Meet,
 }
 
 impl Scope {
     #[cfg_attr(not(feature = "work-stats"), allow(dead_code))]
-    pub(crate) const ALL: [Scope; 7] = [
+    pub(crate) const ALL: [Scope; 8] = [
         Scope::Trace,
         Scope::Search,
         Scope::Fit,
@@ -162,6 +165,7 @@ impl Scope {
         Scope::Union,
         Scope::Rung,
         Scope::Gap,
+        Scope::Meet,
     ];
 
     pub(crate) fn limit(self) -> u64 {
@@ -173,6 +177,7 @@ impl Scope {
             Scope::Union => UNION,
             Scope::Rung => RUNG,
             Scope::Gap => GAP,
+            Scope::Meet => MEET,
         }
     }
 
@@ -186,6 +191,7 @@ impl Scope {
             Scope::Union => "union",
             Scope::Rung => "rung",
             Scope::Gap => "gap",
+            Scope::Meet => "meet",
         }
     }
 }
@@ -222,19 +228,43 @@ const UNION: u64 = 1 << 24;
 /// `work`, `fuzz_regressions`, `tweak_props` and ryustep's `defeature`
 /// with its pinned bodies). Every rung past it refused: FTC 07's spent
 /// 95,573,843. Under design 669's ordered sum it bounds the rung's
-/// parallel pairs together, not each alone.
+/// parallel pairs together, not each alone. Measured again in plan 25.D
+/// (census XV, cox-worker-2, 2026-12-05): largest 1,002,740, a pinned
+/// body's rung 0; unchanged. And in plan 26.A (census XVI, 2026-12-06):
+/// 1,002,740 again; unchanged. Inside a delete's gap of `1 << 22` it no
+/// longer binds; moves, offsets, replaces and drafts have no gap and
+/// keep it. Measured again in plan 26.B: unchanged.
 const RUNG: u64 = 1 << 24;
 /// One deleted set's ladder (design 919, plan 23.B): four times the
 /// largest ladder that builds across ryukei's suites, `edit_props`,
 /// ryustep's committed and pinned corpora and ryucad's `direct_edits`,
-/// rounded up to a power of two (census VIII on cox-worker-2, 2026-11-18,
-/// main `ede45371`: largest 9,871,261 units, the bent rod's rim of plan
-/// 19.A, whose rung-0 first build spends 9,606,924 refusing `Uncertain`
-/// before its narrowed retry builds). Every refused set spent less: up to
-/// 27,459,995 (linkrods #11), so today the gap refuses nothing sooner:
-/// the owner chose the rule's figure (2026-11-18) over a margin under
-/// four. A work bound, not a tolerance.
-const GAP: u64 = 1 << 26;
+/// rounded up to a power of two (census XVII on cox-worker-2, 2026-12-06,
+/// plan 26.B: 1,036,455 units, the bent rod's rim of plan 19.A, its rails
+/// searches charged five units a part; the pinned corpus's 1,002,740; the
+/// committed corpus's and `direct_edits`' 938,759). Four times the
+/// largest is 4,145,820, 1.2% under this power: a larger ladder there
+/// sends it to `1 << 23` by this rule. Plan 26.A set it over the pinned
+/// corpus's 1,002,740, once the rod's smooth seam withheld was no longer
+/// traced whole; plan 23.B set `1 << 26` over census VIII's 9,871,261,
+/// and plan 25.D `1 << 25` (question 1662, under the rule's figure of its
+/// day). A work bound, not a tolerance.
+const GAP: u64 = 1 << 22;
+/// One face pair of a re-trim's table (design 1170, plan 25.D): 16 times
+/// the largest pair met in a build that builds, rounded up to a power of
+/// two (census XV on cox-worker-2, 2026-12-04, main `c842d1dab`: largest
+/// 264,071 units, a plane/extrusion pair in ryukei's `retrim` suite; the
+/// largest certified pair of any build of a ladder that builds is
+/// 304,032; the committed corpus's 14,617, the pinned corpus's 70,537,
+/// ryucad's `direct_edits`' 14,617). Past it the pair answers
+/// `Uncertain`, as at any cap: linkrods' held NURBS/plane pair spent
+/// 11,861,125 and the bent rod's rim's first build 9,606,922 (its
+/// narrowed build builds). Plan 26.A: a pair whose seams are all
+/// tangent all along, withheld, is no longer traced whole and never
+/// reaches it (the bent rod's rim's); no pair's work grew, so it is
+/// unchanged. Measured again in plan 26.B: unchanged (no pair in a
+/// build that builds past 264,071 runs a rails search). A work bound,
+/// not a tolerance.
+const MEET: u64 = 1 << 23;
 
 static FREE: Work<'static> = Work::unlimited();
 
@@ -421,23 +451,36 @@ impl<'a> Meter<'a> {
         let scope = self.scope.get();
         let cap = self.cap.get();
         let first_build = self.first_build.get();
-        // One task on a fresh meter given `room`: its result, count and halt.
+        // Whether the caller records names (plan 25.C): each task is then
+        // recorded where it runs, and what it saw merged here in order.
+        let recorded = crate::name::record::active();
+        // One task on a fresh meter given `room`: its result and what it
+        // recorded, its count and halt.
         let one = |t: &T, room: u64| {
             let m = Meter::with_enclosures(work, enclosures);
             m.halted.set(halted);
             m.cap.set(room);
             m.scope.set(scope);
             m.first_build.set(first_build);
-            let r = f(&m, t);
+            let r = if recorded {
+                let (r, seen) = crate::name::record::recording(|| f(&m, t));
+                (r, Some(seen))
+            } else {
+                (f(&m, t), None)
+            };
             (r, m.spent.get(), m.halted.get())
         };
-        let done: Vec<(R, u64, bool)> = if cap == u64::MAX {
-            items.par_iter().map(|t| one(t, u64::MAX)).collect()
-        } else {
-            in_order(items, cap.saturating_sub(self.spent.get()), scope, &one)
-        };
+        let done: Vec<((R, Option<crate::name::record::Derivations>), u64, bool)> =
+            if cap == u64::MAX {
+                items.par_iter().map(|t| one(t, u64::MAX)).collect()
+            } else {
+                in_order(items, cap.saturating_sub(self.spent.get()), scope, &one)
+            };
         let mut out = Vec::with_capacity(done.len());
-        for (r, s, h) in done {
+        for ((r, seen), s, h) in done {
+            if let Some(seen) = seen {
+                crate::name::record::merge(seen);
+            }
             self.spent.set(self.spent.get().saturating_add(s));
             if h {
                 self.halted.set(true);
@@ -670,6 +713,17 @@ pub mod stats {
 
 #[cfg(test)]
 mod tests {
+    /// A face pair of a re-trim's table is capped by its own scope (plan
+    /// 25.D): 16 times the largest pair of a build that builds, inside a
+    /// rung's cap.
+    #[test]
+    fn a_meets_cap_is_its_scopes() {
+        assert_eq!(Scope::Meet.limit(), 1 << 23);
+        assert_eq!(Scope::Meet.name(), "meet");
+        assert!(Scope::ALL.contains(&Scope::Meet));
+        assert!(Scope::Meet.limit() < Scope::Rung.limit());
+    }
+
     use super::*;
 
     fn pool(threads: usize) -> rayon::ThreadPool {
@@ -1030,7 +1084,13 @@ mod tests {
         assert!(Scope::ALL.contains(&Scope::Gap));
         assert_eq!(Scope::Gap.name(), "gap");
         assert_eq!(Scope::Gap.limit(), GAP);
-        assert!(GAP.is_power_of_two() && GAP >= 4 * 9_871_261, "{GAP}");
+        // Four times the largest ladder that builds (plan 26.B): the
+        // bent rod's rim, 1,036,455, its rails searches charged five
+        // units a part; a pinned body's 1,002,740 before (plan 26.A).
+        assert!(
+            GAP.is_power_of_two() && (4 * 1_036_455..8 * 1_036_455).contains(&GAP),
+            "{GAP}"
+        );
         let w = Work::unlimited();
         let m = Meter::new(&w);
         // A gap of 10 units: two rungs of 6 each get 10 between them.
@@ -1084,5 +1144,32 @@ mod tests {
         let m = Meter::new(&w);
         let _ = m.charge(5);
         assert!(m.halted() && !m.exhausted());
+    }
+
+    /// Plan 25.C: names derived in a parallel map's tasks are recorded for
+    /// the caller, on any number of threads, and alike on all of them; a
+    /// map outside any recording records nothing.
+    #[test]
+    fn a_parallel_maps_names_are_recorded_for_its_caller() {
+        use crate::name::record::recording;
+        use crate::name::{Name, OpKey, Role};
+        let items: Vec<u128> = (0..64).collect();
+        let derive =
+            |_: &Meter, i: &u128| Name::derive(OpKey(7), Role::NewFace, &[Name::from_u128(*i)]);
+        let mut seen = Vec::new();
+        for threads in [1, 2, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            // unmetered: a unit test
+            let (names, d) = pool.install(|| recording(|| Meter::free().par_map(&items, derive)));
+            assert!(names.iter().all(|n| d.has(*n)), "{threads} threads");
+            seen.push(d);
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]));
+        let (_, empty) = recording(|| ());
+        let _ = Meter::free().par_map(&items, derive); // unmetered: a unit test
+        assert!(empty.names.is_empty());
     }
 }

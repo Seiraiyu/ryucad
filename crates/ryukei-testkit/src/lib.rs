@@ -216,6 +216,7 @@ pub mod partial_deletes;
 pub mod pinned_faces;
 pub mod projection;
 pub mod race;
+pub mod rekeyed;
 pub mod released_pin;
 pub mod rings;
 pub mod ruled_pin;

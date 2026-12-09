@@ -203,6 +203,11 @@ run custom "$good" RYUEDA_HOME="$work/elsewhere" RYUEDA_NO_MODIFY_PATH=1
 check "RYUEDA_HOME is honoured" '[ -x "$work/elsewhere/bin/ryueda" ]'
 check "RYUEDA_NO_MODIFY_PATH leaves profiles alone" '[ ! -e "$work/home-custom/.profile" ]'
 check "RYUEDA_NO_MODIFY_PATH leaves Git's global config alone" '[ ! -e "$work/home-custom/.gitconfig" ] && grep -q "Git.s global config left alone" "$work/out"'
+# #1332 (as ryuplm's #1326): nor the desktop's registration, which would
+# point at this home.
+check "RYUEDA_NO_MODIFY_PATH leaves the desktop registration alone" '[ ! -e "$work/home-custom/.local/share/applications" ] && [ ! -e "$work/home-custom/Applications" ]'
+check "RYUEDA_NO_MODIFY_PATH says the registration was left" 'grep -q "RYUEDA_NO_MODIFY_PATH=1: the desktop registration is left as it was" "$work/out"'
+check "RYUEDA_NO_MODIFY_PATH still installs the app" '[ -x "$work/elsewhere/bin/ryueda-app" ]'
 run nogit "$good" RYUEDA_NO_GIT_CONFIG=1
 check "RYUEDA_NO_GIT_CONFIG leaves Git's config alone, profiles still edited" '[ "$status" -eq 0 ] && [ ! -e "$work/home-nogit/.gitconfig" ] && [ "$(markers "$work/home-nogit/.profile")" = 1 ]'
 run onpath "$good" PATH="$work/home-onpath/.ryueda/bin:/usr/bin:/bin"

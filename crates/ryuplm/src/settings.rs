@@ -153,23 +153,29 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
                     "ryupdm.json has a single part_number pattern: remove it before adding schemes",
                 ));
             }
-            let pattern = Pattern::new(
-                change
-                    .pattern
-                    .as_deref()
-                    .ok_or_else(|| bad("a scheme needs --pattern"))?,
-            )?;
-            let next = change
-                .next_template
-                .as_deref()
-                .map(Template::new)
-                .transpose()
-                .map_err(|w| bad(&w))?;
+            // #1315: a change keeps what it doesn't name, as a regulation's
+            // edit does; only a new scheme needs --pattern.
+            let old = config.schemes.iter().find(|x| &x.name == name).cloned();
+            let pattern = match (change.pattern.as_deref(), &old) {
+                (Some(p), _) => Pattern::new(p)?,
+                (None, Some(o)) => o.pattern.clone(),
+                (None, None) => return Err(bad("a new scheme needs --pattern")),
+            };
+            let next = match change.next_template.as_deref() {
+                Some(t) => Some(Template::new(t).map_err(|w| bad(&w))?),
+                None => old.as_ref().and_then(|o| o.next.clone()),
+            };
             let s = NumberScheme {
                 name: name.clone(),
-                class: change.scheme_class.clone(),
+                class: change
+                    .scheme_class
+                    .clone()
+                    .or_else(|| old.as_ref().and_then(|o| o.class.clone())),
                 kind: match change.scheme_kind.as_deref() {
-                    None | Some("item") => ryupdm::config::SchemeKind::Item,
+                    None => old
+                        .as_ref()
+                        .map_or(ryupdm::config::SchemeKind::Item, |o| o.kind),
+                    Some("item") => ryupdm::config::SchemeKind::Item,
                     Some("document") => ryupdm::config::SchemeKind::Document,
                     Some("eco") => ryupdm::config::SchemeKind::Eco,
                     Some(o) => {
@@ -431,6 +437,72 @@ mod tests {
         )
         .unwrap();
         assert!(v["ryupdm"].get("approvals").is_none(), "{v}");
+    }
+
+    /// #1315: changing a scheme keeps what the change doesn't name, as a
+    /// regulation's edit does; only a new scheme needs --pattern.
+    #[test]
+    fn a_scheme_edit_keeps_what_it_doesnt_name() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = Session::open(d.path()).unwrap();
+        let class = Change {
+            class: Some("part".into()),
+            ..Default::default()
+        };
+        edit(&mut s, class, None).unwrap();
+        let new = Change {
+            scheme: Some("p".into()),
+            pattern: Some("P-\\d+".into()),
+            next_template: Some("P-{seq:3}".into()),
+            ..Default::default()
+        };
+        edit(&mut s, new, None).unwrap();
+        let v = edit(
+            &mut s,
+            Change {
+                scheme: Some("p".into()),
+                scheme_class: Some("part".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            v["ryupdm"]["part_number"]["schemes"][0],
+            json!({"name": "p", "class": "part", "pattern": "P-\\d+", "next": "P-{seq:3}"}),
+            "{v}"
+        );
+        let v = edit(
+            &mut s,
+            Change {
+                scheme: Some("p".into()),
+                next_template: Some("P-{seq:5}".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            v["ryupdm"]["part_number"]["schemes"][0],
+            json!({"name": "p", "class": "part", "pattern": "P-\\d+", "next": "P-{seq:5}"}),
+            "{v}"
+        );
+        let e = edit(
+            &mut s,
+            Change {
+                scheme: Some("q".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert!(
+            e.message.contains("a new scheme needs --pattern"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]

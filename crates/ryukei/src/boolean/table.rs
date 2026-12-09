@@ -299,7 +299,9 @@ pub(crate) fn build_in(ops: &[Body], scope: Scope, m: &Meter) -> Result<Table, F
 
 /// [`build_in`] for one body whose pairs in `seams` are known to meet
 /// along those curves (the re-trim's kept faces tangent along an edge of
-/// its input, design 551, #652).
+/// its input, design 551, #652). Only the tests call it: the re-trim
+/// builds its table through [`build_capped`] (plan 25.D).
+#[cfg(test)]
 pub(crate) fn build_seamed(
     ops: &[Body],
     scope: Scope,
@@ -314,8 +316,10 @@ pub(crate) fn build_seamed(
 const SEAM_TRACE_FIRST: u64 = 1 << 16;
 
 /// [`build_in`], each face pair met under `pair`'s cap when given (a
-/// file's union, #550), and the pairs in `seams` met along them where
-/// their first trace fails.
+/// file's union, #550; a re-trim's table, plan 25.D), and the pairs in `seams` met along them where
+/// their first trace fails. A pair withheld there is traced whole, unless
+/// every one of its seams is tangent all along (`Seam::smooth`, plan
+/// 26.A): it answers `Uncertain` as its meeting along them did.
 pub(crate) fn build_capped(
     ops: &[Body],
     scope: Scope,
@@ -355,7 +359,8 @@ pub(crate) fn build_capped(
                 };
                 // Traced first under a small cap, so a pair that settles
                 // there settles as before; then along its seams; then
-                // traced whole (#652).
+                // traced whole (#652), unless every seam is tangent all
+                // along (plan 26.A).
                 if let Ok(meet) = m.capped_by(SEAM_TRACE_FIRST, || trace(m)) {
                     return Ok(meet);
                 }
@@ -368,6 +373,11 @@ pub(crate) fn build_capped(
                 ) {
                     Ok(meet) if x.face == a.face => Ok(meet),
                     Ok(meet) => Ok(meet.swapped()),
+                    // Tangent all along every seam, and withheld: the
+                    // faces cross through a curve of tangency, which no
+                    // trace certifies, and the first trace has tried
+                    // (design 1213, plan 26.A).
+                    Err(e) if known.iter().all(|s| s.smooth) => Err(e),
                     Err(_) => trace(m),
                 }
             };

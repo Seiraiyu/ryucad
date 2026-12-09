@@ -162,6 +162,8 @@ impl Workspace {
             with_view: false,
             marks: None,
             view: None,
+            ty: None,
+            confirm: None,
             author: None,
         };
         self.send(req, Route::Annotations(annotations::Asked::AnnotationWrite));
@@ -204,6 +206,43 @@ impl Workspace {
         let req = Request::AnnotationApply {
             id: id.to_owned(),
             keep_open: false,
+            expect: None,
+            author: None,
+        };
+        self.send(req, Route::Annotations(annotations::Asked::AnnotationWrite));
+    }
+
+    /// Claims an annotation or a mark: in progress, this window's person's.
+    pub fn claim_annotation(&mut self, id: &str) {
+        let req = Request::AnnotationClaim {
+            id: id.to_owned(),
+            expect: None,
+            author: None,
+        };
+        self.send(req, Route::Annotations(annotations::Asked::AnnotationWrite));
+    }
+
+    /// Closes an uncertainty mark done with `verdict` (`confirmed` or
+    /// `corrected`) and the evidence typed: `measure:<id>`,
+    /// `activity:<n>`, `commit:<sha>`, a URL, or words. The daemon checks
+    /// a saved measurement and refuses one that fails.
+    pub fn resolve_assumption(&mut self, id: &str, verdict: &str, evidence: &str) {
+        let req = Request::AnnotationResolve {
+            id: id.to_owned(),
+            note: None,
+            verdict: Some(verdict.to_owned()),
+            evidence: Some(ryucad::doc::annotation::Evidence::of_text(evidence)),
+            expect: None,
+            author: None,
+        };
+        self.send(req, Route::Annotations(annotations::Asked::AnnotationWrite));
+    }
+
+    /// Rejects an annotation or a mark, saying why.
+    pub fn reject_annotation(&mut self, id: &str, reason: String) {
+        let req = Request::AnnotationReject {
+            id: id.to_owned(),
+            reason,
             expect: None,
             author: None,
         };

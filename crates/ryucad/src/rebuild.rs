@@ -174,6 +174,9 @@ pub struct Made {
     pub encoded: std::sync::OnceLock<u64>,
     /// What an insert inserted (design 521).
     pub inserted: Option<Arc<crate::insert::Inserted>>,
+    /// Its warnings: `feature_no_effect` for each tool that changed
+    /// nothing of its target (ryucad 36, #816). Empty for most.
+    pub warnings: Vec<Value>,
 }
 
 /// What a join, cut or hole applied to its targets: its own body, its
@@ -299,6 +302,7 @@ impl Made {
             flat: None,
             encoded: Default::default(),
             inserted: None,
+            warnings: Vec::new(),
         }
     }
 }
@@ -323,6 +327,15 @@ pub enum Output {
 
 impl Output {
     /// What an insert inserted, if the feature is one that built.
+    /// A body-making feature's own warnings (`feature_no_effect`); none
+    /// for anything else.
+    pub fn own_warnings(&self) -> &[Value] {
+        match self {
+            Output::Solids(m) => &m.warnings,
+            _ => &[],
+        }
+    }
+
     pub fn inserted(&self) -> Option<&crate::insert::Inserted> {
         match self {
             Output::Solids(m) => m.inserted.as_deref(),
@@ -630,11 +643,12 @@ impl PartResult {
                         .into_iter()
                         .collect();
                 }
-                if let Output::Solids(m) = o
-                    && let Some(rep) = &m.report
-                {
-                    let mut w = crate::import::reference_warnings(part, id, rep);
-                    w.extend(crate::tweak::draft_warnings(part, id, rep));
+                if let Output::Solids(m) = o {
+                    let mut w = m.warnings.clone();
+                    if let Some(rep) = &m.report {
+                        w.extend(crate::import::reference_warnings(part, id, rep));
+                        w.extend(crate::tweak::draft_warnings(part, id, rep));
+                    }
                     return w;
                 }
                 o.instance()
@@ -1238,8 +1252,12 @@ fn build_body(
     let exit_dependent = matches!(f, Feature::Hole(h) if crate::hole::needs_exits(h));
     let mut others: Vec<(usize, Arc<Built>)> = Vec::new();
     let mut place_motions: Option<Vec<(Option<Id>, Rigid)>> = None;
+    // Places whose axis meets none of the targets: skipped (#816).
+    let mut missed: Vec<Error> = Vec::new();
     let own = match tool {
-        Some((h, Some((c, b)))) if *c == h && !exit_dependent && !at_places => Ok(Arc::clone(b)),
+        Some((h, Some((c, b)))) if *c == h && !exit_dependent && !at_places => {
+            Ok(Some(Arc::clone(b)))
+        }
         // A hole's tools are its body at each of its points (one per
         // distinct exit for a far side or through_next, never from or to
         // the tool cache); a hole at places has one per shape of tool
@@ -1252,6 +1270,7 @@ fn build_body(
             .map(|t| {
                 others = t.others;
                 place_motions = Some(t.places);
+                missed = t.missed;
                 t.body
             }),
             Some((h, (Spots::Sketch(solved, points), sizes))) if crate::hole::needs_exits(h) => {
@@ -1260,10 +1279,19 @@ fn build_body(
                         crate::hole::ExitTools::new(part, id, h, sizes, drill, &bodies, before)
                     })
                     .and_then(|mut t| {
+                        let origin = solved.frame.apply_point(Point3::ORIGIN);
+                        let mut hit: Vec<(Option<Id>, Rigid)> = Vec::new();
                         let mut index = Vec::with_capacity(points.len());
                         for (p, at) in points.iter() {
-                            let e = t.exit(id, p.as_str(), *at, t.down(), &work)?;
-                            index.push(t.tool(e)?);
+                            match t.exit(id, p.as_str(), *at, t.down(), &work) {
+                                Ok(e) => {
+                                    index.push(t.tool(e)?);
+                                    hit.push((Some(p.clone()), Rigid::translation(*at - origin)));
+                                }
+                                // Its axis meets nothing: skipped (#816).
+                                Err(e) if e.code == Code::OperationNoEffect => missed.push(e),
+                                Err(e) => return Err(e),
+                            }
                         }
                         let first = index.first().copied().unwrap_or(0);
                         for (i, k) in index.iter().enumerate() {
@@ -1271,8 +1299,10 @@ fn build_body(
                                 others.push((i, Arc::clone(&t.tools[*k].1)));
                             }
                         }
+                        place_motions = Some(hit);
                         match t.tools.get(first) {
-                            Some((_, b)) => Ok(Arc::clone(b)),
+                            Some((_, b)) => Ok(Some(Arc::clone(b))),
+                            None if !missed.is_empty() => Ok(None),
                             None => Err(Error::new(
                                 Code::OperationNoEffect,
                                 format!("hole {id}: it has no places"),
@@ -1283,15 +1313,34 @@ fn build_body(
             }
             Some((h, (Spots::Sketch(solved, _), sizes))) => {
                 crate::hole::tool(part, id, h, sizes, solved, &bodies, before)
-                    .map(|(b, _)| Arc::new(b))
+                    .map(|(b, _)| Some(Arc::new(b)))
             }
             None => crate::feature::kind_of(f)
                 .own_body(cx, f, &bodies)
-                .map(Arc::new),
+                .map(|b| Some(Arc::new(b))),
         },
     };
     let own = match own {
-        Ok(own) => own,
+        Ok(Some(own)) => own,
+        // Every place's axis missed its targets: nothing is applied, and
+        // each target passes through (#816).
+        Ok(None) => {
+            let solids = targets
+                .iter()
+                .map(|(t, b)| ((*t).clone(), passed_through(b)))
+                .collect();
+            let warnings = missed
+                .iter()
+                .map(|e| no_effect_warning(&part.id, e))
+                .collect();
+            return (
+                Ok(Made {
+                    warnings,
+                    ..Made::new(solids)
+                }),
+                None,
+            );
+        }
         Err(e) => return (Err(e), None),
     };
     if operation == Operation::New {
@@ -1334,17 +1383,26 @@ fn build_body(
         .collect();
     // The body is kept however applying it goes: moving what it misses
     // needs it again.
-    let made: Result<Vec<(Id, Arc<Built>)>> = targets
-        .par_iter()
-        .map(|(t, b)| {
-            let r = apply(part, id, ty, (kop, operation.as_str()), t, b, &tools, run)?;
-            Ok(((*t).clone(), Arc::new(r)))
-        })
-        .collect();
+    let made = apply_all(
+        part,
+        id,
+        ty,
+        (kop, operation.as_str()),
+        &targets,
+        &tools,
+        run,
+    );
+    // A tool that changed nothing still applied its body: a pattern of
+    // it may reach what it missed (#816).
     let applied = Arc::new(Applied::new(Arc::clone(&own), operation, places, others));
-    let made = made.map(|m| Made {
+    let made = made.map(|(solids, warnings)| Made {
         applied: Some(applied),
-        ..Made::new(m)
+        warnings: missed
+            .iter()
+            .map(|e| no_effect_warning(&part.id, e))
+            .chain(warnings)
+            .collect(),
+        ..Made::new(solids)
     });
     // An exit-dependent hole's tools are as many as its exits, and a hole
     // at places' depend on its references: none goes to the tool cache.
@@ -1405,13 +1463,21 @@ impl<'a> ToolBody<'a> {
     }
 }
 
+/// What applying `tools` to a target left ([`combine`]): the solid the
+/// operation made, or `None` where no tool changed the target, and an
+/// `operation_no_effect` for each tool that changed nothing.
+pub(crate) struct Combined {
+    pub(crate) built: Option<Built>,
+    pub(crate) idle: Vec<Error>,
+}
+
 /// Unites solid `t` with `tools`, subtracts them from it or intersects
 /// it with them, for feature `id` (`what` names the operation in
-/// messages). Fails as `operation_no_effect` when a tool leaves nothing
-/// of itself and nothing of the target changes, `body_emptied` when
-/// nothing is left.
+/// messages). A tool that leaves nothing of itself while nothing of the
+/// target changes is idle: listed, not applied (#816). `built` is `None`
+/// when every tool is idle. `body_emptied` when nothing is left.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn apply(
+pub(crate) fn combine(
     part: &Part,
     id: &Id,
     ty: &str,
@@ -1420,7 +1486,7 @@ pub(crate) fn apply(
     target: &Built,
     tools: &[ToolBody],
     run: &crate::rebuild::Run,
-) -> Result<Built> {
+) -> Result<Combined> {
     let placed: Vec<Tool> = tools
         .iter()
         .map(|x| Tool {
@@ -1469,6 +1535,7 @@ pub(crate) fn apply(
         Event::Modified(n) => sheet && target_faces.contains(n),
         _ => false,
     });
+    let mut idle = Vec::new();
     for x in tools {
         // What is left of a tool may be pieces of its faces or edges, or
         // merged into others: its names are followed through the journal.
@@ -1515,11 +1582,116 @@ pub(crate) fn apply(
                     e = e.with(k, v);
                 }
             }
-            return Err(e);
+            idle.push(e);
         }
     }
+    if !tools.is_empty() && idle.len() == tools.len() {
+        return Ok(Combined { built: None, idle });
+    }
     let origins = boolean_origins(id, target, tools, &body, &journal);
-    finish(id, ty, (body, journal), origins)
+    Ok(Combined {
+        built: Some(finish(id, ty, (body, journal), origins)?),
+        idle,
+    })
+}
+
+/// [`combine`] for a split's side, where a tool that changes nothing
+/// means a side is empty: the first idle tool's `operation_no_effect`,
+/// as before ryucad 36.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply(
+    part: &Part,
+    id: &Id,
+    ty: &str,
+    op: (BooleanOp, &str),
+    t: &Id,
+    target: &Built,
+    tools: &[ToolBody],
+    run: &crate::rebuild::Run,
+) -> Result<Built> {
+    let c = combine(part, id, ty, op, t, target, tools, run)?;
+    match (c.idle.into_iter().next(), c.built) {
+        (Some(e), _) => Err(e),
+        (None, Some(b)) => Ok(b),
+        (None, None) => Err(Error::new(
+            Code::Internal,
+            format!("{ty} {id}: applied no tool"),
+        )),
+    }
+}
+
+/// Solid `b` passed through a feature that changed nothing of it: the
+/// same body, names, origins and hash, with an empty journal (nothing
+/// was split, merged or deleted here).
+pub(crate) fn passed_through(b: &Built) -> Arc<Built> {
+    Arc::new(Built {
+        journal: ryukei::name::Journal::new(),
+        ..b.clone()
+    })
+}
+
+/// The `feature_no_effect` warning (ryucad 36, #816) for `e`, an
+/// `operation_no_effect` naming a tool that changed nothing: its details
+/// and message, said as a skip.
+pub(crate) fn no_effect_warning(part: &Id, e: &Error) -> Value {
+    let mut w = json!({"code": Code::FeatureNoEffect, "part": part});
+    if let Value::Object(d) = &e.details {
+        for (k, v) in d {
+            w[k] = v.clone();
+        }
+    }
+    w["message"] = json!(format!(
+        "{}: skipped, the feature builds without it",
+        e.message
+    ));
+    w
+}
+
+/// Each target as [`apply_all`] left it, and the warnings of the tools
+/// that changed nothing.
+pub(crate) type Applying = (Vec<(Id, Arc<Built>)>, Vec<Value>);
+
+/// One target as [`apply_all`] left it, with its warnings.
+type Each = (Id, Arc<Built>, Vec<Value>);
+
+/// Applies `tools` to each of `targets` for feature `id` ([`combine`]),
+/// side by side, reporting the first failure in order: each target as
+/// the operation left it, or passed through where no tool changed it,
+/// and a `feature_no_effect` warning for each tool that changed nothing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_all(
+    part: &Part,
+    id: &Id,
+    ty: &str,
+    op: (BooleanOp, &str),
+    targets: &[(&Id, &Built)],
+    tools: &[ToolBody],
+    run: &crate::rebuild::Run,
+) -> Result<Applying> {
+    let each: Vec<Result<Each>> = targets
+        .par_iter()
+        .map(|(t, b)| {
+            let c = combine(part, id, ty, op, t, b, tools, run)?;
+            let w = c
+                .idle
+                .iter()
+                .map(|e| no_effect_warning(&part.id, e))
+                .collect();
+            let built = match c.built {
+                Some(x) => Arc::new(x),
+                None => passed_through(b),
+            };
+            Ok(((*t).clone(), built, w))
+        })
+        .collect();
+    let mut made = Vec::with_capacity(each.len());
+    let mut warnings = Vec::new();
+    for r in each {
+        let (t, b, w) = r?;
+        made.push((t, b));
+        warnings.extend(w);
+    }
+    Ok((made, warnings))
 }
 
 /// Origins of what a boolean or a division of `target` by `tools` left
@@ -3173,7 +3345,7 @@ mod tests {
         // A cut that misses keeps its body, for when the target comes to
         // it.
         let (miss, cache) = rebuild_part_with(&at("0.2", "5"), &cache);
-        assert_eq!(miss.failed(), 1);
+        assert_eq!(miss.failed(), 0);
         assert_eq!(miss.tools, [id("c")]);
         let p = at("4.8", "5");
         let (hit, _) = rebuild_part_with(&p, &cache);
@@ -3186,8 +3358,7 @@ mod tests {
     fn operations_that_do_nothing_or_everything() {
         use crate::doc::solid::Operation::*;
         use crate::solid::tests::{boxed, part};
-        // Each on a solid of its own: a failure fails the rest of its
-        // solid's chain.
+        // Each on a solid of its own.
         let p = part(vec![
             ("a", boxed("0", New, &[])),
             ("b", boxed("0", New, &[])),
@@ -3204,21 +3375,40 @@ mod tests {
             let (_, r) = r.features.iter().find(|(i, _)| *i == id(f)).unwrap();
             r.as_ref().unwrap_err().clone()
         };
-        for (f, target, want) in [
-            ("miss", "a", Code::OperationNoEffect),
-            ("inside", "b", Code::OperationNoEffect),
-            ("all", "c", Code::BodyEmptied),
-            ("apart", "d", Code::BodyEmptied),
-        ] {
+        // One that changes nothing passes its solid through (#816): the
+        // same body and hash, nothing split or merged, and a warning.
+        for (f, target) in [("miss", "a"), ("inside", "b")] {
+            let passed = state(&r, f, target);
+            assert_eq!(passed.hash, state(&r, target, target).hash, "{f}");
+            assert!(passed.journal.events().is_empty(), "{f}");
+        }
+        let w = r.warnings(&p.id);
+        let named: Vec<(&str, &str, &str)> = w
+            .iter()
+            .map(|x| {
+                (
+                    x["code"].as_str().unwrap(),
+                    x["feature"].as_str().unwrap(),
+                    x["target"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("feature_no_effect", "miss", "a"),
+                ("feature_no_effect", "inside", "b")
+            ]
+        );
+        // One that leaves nothing still fails.
+        for (f, target) in [("all", "c"), ("apart", "d")] {
             let e = err(f);
-            assert_eq!(e.code, want, "{f}: {e}");
+            assert_eq!(e.code, Code::BodyEmptied, "{f}: {e}");
             assert_eq!(e.details["target"], target, "{f}");
         }
-        let e = err("then");
-        assert_eq!(
-            (e.code, e.details["dependency"].as_str()),
-            (Code::DependencyFailed, Some("miss"))
-        );
+        // What comes after the cut that missed applies.
+        assert_eq!(r.failed(), 2);
+        assert_ne!(state(&r, "then", "a").hash, state(&r, "a", "a").hash);
     }
 
     /// A primitive of type `ty` with `params` (mm) at `origin` (mm).
@@ -3285,9 +3475,8 @@ mod tests {
             ("t", primitive(Box, &small, ["3", "3", "-4"], Cut, &["a"])),
         ]);
         let r = rebuild_part(&p);
-        let (_, t) = r.features.iter().find(|(i, _)| *i == id("t")).unwrap();
-        let e = t.as_ref().unwrap_err();
-        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        assert_eq!(state(&r, "t", "a").hash, state(&r, "a", "a").hash);
+        assert_eq!(r.warnings(&p.id)[0]["code"], "feature_no_effect");
     }
 
     #[test]
@@ -3359,9 +3548,15 @@ mod tests {
         let o = &state(&r, "cut", "a").origins;
         assert!(o.values().any(|o| o["feature"] == "u"));
         assert!(!o.values().any(|o| o["feature"] == "t"));
-        let e = err("miss");
-        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
-        assert_eq!(e.details["tool"], "x");
+        // A tool that misses its target is skipped (#816): the target
+        // passes through, with a warning naming the tool.
+        assert_eq!(state(&r, "miss", "y").hash, state(&r, "y", "y").hash);
+        let w = r.warnings(&p.id);
+        let miss = w.iter().find(|w| w["feature"] == "miss").unwrap();
+        assert_eq!(
+            (&miss["code"], &miss["tool"]),
+            (&json!("feature_no_effect"), &json!("x"))
+        );
         // Nothing acts on a consumed solid.
         let e = err("late");
         assert_eq!(e.code, Code::BodyConsumed, "{e}");

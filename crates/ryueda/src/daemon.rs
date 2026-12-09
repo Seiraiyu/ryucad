@@ -25,7 +25,8 @@ impl ryu_session::Serve for Eda {
     type Session = Session;
     type Request = Request;
     type Version = VersionInfo;
-    /// Part catalogues' downloads and distributors' calls, and fetches of
+    /// Part catalogues' downloads and distributors' calls, release
+    /// packages (phase `package`), and fetches of
     /// libraries in other repositories: progress in phase `fetch`,
     /// cancelled between files, calls and repositories, their work done
     /// with the lock released.
@@ -37,6 +38,11 @@ impl ryu_session::Serve for Eda {
         "lib.add",
         "lib.fetch",
         "lib.update",
+        "import.design",
+        "import.update",
+        "import.check",
+        "release.package",
+        "release.package.verify",
     ];
 
     fn version() -> VersionInfo {

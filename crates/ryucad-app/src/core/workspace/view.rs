@@ -33,6 +33,14 @@ pub struct View {
     pub sections: crate::core::section::Sections,
     /// Tools > Measure: on or off, its picks and what they measured.
     pub measure: Tool,
+    /// Saved measurements (35.E): the Measures tile's rows.
+    pub measures: crate::core::measures::Measures,
+    /// Other participants' shown measurements (35.D): by participant, the
+    /// spec they show and, once measured here, its reading.
+    pub shown: std::collections::BTreeMap<
+        String,
+        (serde_json::Value, Option<crate::core::measure::Reading>),
+    >,
     /// Tools > Mass properties, once asked for.
     pub mass: Option<Mass>,
     /// Following the agents' work (#812): their changes of the last 5 s,
@@ -280,27 +288,186 @@ impl Workspace {
         self.refresh_looks();
     }
 
-    /// Takes a pick of the Measure tool and measures what it now holds.
-    pub fn measure_pick(&mut self, entity: &str) {
-        let picks = self.view.measure.pick(entity);
-        let req = Request::Measure {
-            entities: picks.clone(),
-            rev: None,
-        };
-        self.send(req, Route::View(view::Asked::Measure(picks)));
-    }
-
-    /// Measures the Measure tool's picks again: what they name changed.
-    pub(super) fn measure_again(&mut self) {
-        let picks = self.view.measure.picks.clone();
+    /// Takes a pick of the Measure tool (added, or taken away when picked
+    /// already) and measures the picks with its options, shown to
+    /// everyone (design 1087); with none left, nothing is shown.
+    pub fn measure_pick(&mut self, pick: serde_json::Value) {
+        let picks = self.view.measure.pick(pick);
         if picks.is_empty() {
+            self.measure_hide();
             return;
         }
-        let req = Request::Measure {
-            entities: picks.clone(),
+        self.measure_now();
+    }
+
+    /// Measures the picks as they are (an option changed, a part
+    /// rebuilt).
+    pub fn measure_now(&mut self) {
+        if self.view.measure.picks.is_empty() {
+            return;
+        }
+        let mut args = self.view.measure.args();
+        args.rev = self.model_rev();
+        let picks = args.picks.clone();
+        self.send(
+            Request::Measure(args),
+            Route::View(view::Asked::Measure(picks)),
+        );
+    }
+
+    /// Measures `picks` (the tool's and the hovered entity) for a hover
+    /// preview: its options, closed forms only, shown to nobody.
+    pub fn measure_preview(&mut self, picks: Vec<serde_json::Value>) {
+        let mut args = self.view.measure.args();
+        args.picks = picks.clone();
+        args.show = false;
+        args.preview = true;
+        args.rev = self.model_rev();
+        self.send(
+            Request::Measure(args),
+            Route::View(view::Asked::Preview(picks)),
+        );
+    }
+
+    /// Opens the snap chooser for `reference` at `at` (screen points):
+    /// the daemon says its shape, and with it the snap points.
+    pub fn measure_snaps(&mut self, reference: String, kind: ryucad::entity::Target, at: [f32; 2]) {
+        self.view.measure.snaps = Some(crate::core::measure::Snaps {
+            reference: reference.clone(),
+            kind,
+            at,
+            offered: None,
+        });
+        let args = ryucad::proto::MeasureArgs {
+            entities: vec![reference.clone()],
             rev: self.model_rev(),
+            ..Default::default()
         };
-        self.send(req, Route::View(view::Asked::Measure(picks)));
+        self.send(
+            Request::Measure(args),
+            Route::View(view::Asked::Snaps(reference)),
+        );
+    }
+
+    /// Measures what other participants show (35.D), when it changes: a
+    /// spec run here, shown to nobody; one no longer shown is dropped.
+    pub fn others_measured(&mut self) {
+        let wanted: std::collections::BTreeMap<String, serde_json::Value> = self
+            .session
+            .people
+            .others(self.me())
+            .filter_map(|p| Some((p.id.clone(), p.measure.clone()?)))
+            .collect();
+        self.view.shown.retain(|id, _| wanted.contains_key(id));
+        for (id, spec) in wanted {
+            if self.view.shown.get(&id).is_some_and(|(s, _)| *s == spec) {
+                continue;
+            }
+            self.view.shown.insert(id.clone(), (spec.clone(), None));
+            let Ok(mut args) = serde_json::from_value::<ryucad::proto::MeasureArgs>(spec.clone())
+            else {
+                continue;
+            };
+            args.show = false;
+            args.rev = self.model_rev();
+            self.send(
+                Request::Measure(args),
+                Route::View(view::Asked::Shown(id, spec)),
+            );
+        }
+    }
+
+    /// Reads the saved measurements (the tile opening, the window
+    /// opening on a project).
+    pub fn list_measures(&mut self) {
+        self.send(
+            Request::MeasureList { rev: None },
+            Route::View(view::Asked::MeasuresListed),
+        );
+    }
+
+    /// Saves the Measure tool's current result as `name`.
+    pub fn save_measure(&mut self, name: String) {
+        let Some(spec) = self.view.measure.answer.as_ref().map(|a| a["spec"].clone()) else {
+            return;
+        };
+        let req = Request::MeasureSave {
+            spec: Some(spec),
+            name: Some(name),
+            range: None,
+            quantity: None,
+            author: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
+    /// A saved measurement's name or range changed in the tile.
+    pub fn edit_measure(
+        &mut self,
+        id: String,
+        name: Option<String>,
+        range: Option<Option<serde_json::Value>>,
+    ) {
+        let req = Request::MeasureEdit {
+            id,
+            name,
+            range,
+            quantity: None,
+            expect: None,
+            author: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
+    pub fn delete_measure(&mut self, id: String) {
+        let req = Request::MeasureDelete {
+            id,
+            expect: None,
+            author: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
+    /// Show: the spec opened in the Measure tool (its lines drawn) and its
+    /// picks' references selected.
+    pub fn show_measure(&mut self, spec: &serde_json::Value) {
+        self.view.measure.set(true);
+        self.view.measure.open_spec(spec);
+        self.measure_now();
+        let refs: Vec<String> = spec["picks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().or_else(|| p["ref"].as_str()).map(str::to_owned))
+            .collect();
+        if !refs.is_empty() {
+            self.select(refs, ryucad::live::SelectMode::Replace);
+        }
+    }
+
+    /// Adds saved measurement `id` to view `view` of `drawing` as a
+    /// dimension (`drawing.edit`, expanded by the daemon).
+    pub fn measure_to_drawing(&mut self, part: String, drawing: String, view: String, id: String) {
+        let ops = serde_json::json!([{"op": "add", "kind": "annotation",
+                                      "value": {"measure": id, "view": view}}]);
+        let req = Request::DrawingEdit {
+            part,
+            drawing,
+            ops,
+            expected_revision: None,
+        };
+        self.send(req, Route::View(view::Asked::MeasureWrite));
+    }
+
+    /// Takes down what this window shows (`measure.hide`).
+    pub fn measure_hide(&mut self) {
+        self.send(Request::MeasureHide {}, Route::Quiet);
+    }
+
+    /// The tool left: nothing shown any more.
+    pub fn measure_off(&mut self) {
+        self.view.measure.set(false);
+        self.measure_hide();
     }
 
     /// What Tools > Mass properties weighs: the solid or occurrence of the
@@ -334,7 +501,17 @@ impl Workspace {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Asked {
     /// The Measure tool's picks (`measure`).
-    Measure(Vec<String>),
+    Measure(Vec<serde_json::Value>),
+    /// Another participant's shown measurement (35.D).
+    Shown(String, serde_json::Value),
+    /// An entity's shape, for its snap points (35.D).
+    Snaps(String),
+    /// The saved measurements' list (35.E).
+    MeasuresListed,
+    /// A saved measurement written: the list is read again.
+    MeasureWrite,
+    /// A hover preview of these picks (35.D).
+    Preview(Vec<serde_json::Value>),
     /// What the Mass properties panel weighs (`mass`).
     Mass(String),
     /// A part's named views (`view.list`).
@@ -404,6 +581,49 @@ impl View {
             }
             (Asked::NormalTo, Ok(a)) => {
                 self.looked = serde_json::from_value(a.result["camera"].clone()).ok();
+            }
+            (Asked::Shown(id, spec), a) => {
+                if let Some(held) = self.shown.get_mut(&id).filter(|(s, _)| *s == spec)
+                    && let Ok(a) = a
+                {
+                    held.1 = Some(crate::core::measure::Reading::of(&a.result));
+                }
+                fx.redraw();
+            }
+            (Asked::Snaps(reference), a) => {
+                if let Some(s) = self
+                    .measure
+                    .snaps
+                    .as_mut()
+                    .filter(|s| s.reference == reference)
+                {
+                    let shape = a
+                        .as_ref()
+                        .ok()
+                        .and_then(|a| a.result["shape"]["type"].as_str());
+                    s.offered = Some(crate::core::measure::snaps(&reference, s.kind, shape));
+                }
+                fx.redraw();
+            }
+            (Asked::MeasuresListed, a) => {
+                match a {
+                    Ok(a) => {
+                        self.measures.reset(&a.result);
+                    }
+                    Err(e) => self.measures.error = Some(e),
+                }
+                fx.redraw();
+            }
+            (Asked::MeasureWrite, a) => match a {
+                Ok(_) => fx.then(Then::ListMeasures),
+                Err(e) => fx.fail(e),
+            },
+            (Asked::Preview(picks), a) => {
+                let answer = a.map(|a| a.result).map_err(|e| e.message);
+                if let Some(next) = self.measure.preview.answered(&picks, answer) {
+                    fx.then(Then::MeasurePreview(next));
+                }
+                fx.redraw();
             }
             (Asked::Measure(picks), a) => {
                 match a {

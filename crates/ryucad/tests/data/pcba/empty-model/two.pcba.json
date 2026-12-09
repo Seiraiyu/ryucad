@@ -1,0 +1,138 @@
+{
+  "board": {
+    "holes": [
+      {
+        "at": [
+          10000000,
+          5000000
+        ],
+        "drill_nm": 300000,
+        "key": "via/v1",
+        "kind": "via",
+        "plated": true
+      }
+    ],
+    "outline": {
+      "edges": [
+        {
+          "to": [
+            20000000,
+            0
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            20000000,
+            10000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            0,
+            10000000
+          ],
+          "type": "line"
+        },
+        {
+          "to": [
+            0,
+            0
+          ],
+          "type": "line"
+        }
+      ],
+      "start": [
+        0,
+        0
+      ]
+    },
+    "thickness_nm": 1600000,
+    "vias": true
+  },
+  "format": 1,
+  "kind": "ryu.pcba",
+  "parts": {
+    "r1": {
+      "at": [
+        15000000,
+        5000000
+      ],
+      "designator": "R1",
+      "footprint": "lib/self/footprint/r0402",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "556211f5cf1e514f29e94a5d579297e4cc18ec21efe3a88bf464972307d10ba3",
+              "file": "models/556211f5cf1e514f29e94a5d579297e4cc18ec21efe3a88bf464972307d10ba3.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            0
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "side": "bottom",
+      "value": "10k"
+    },
+    "s1/u1": {
+      "at": [
+        5000000,
+        5000000
+      ],
+      "designator": "U1",
+      "footprint": "lib/self/footprint/soic8",
+      "models": [
+        {
+          "model": {
+            "step": {
+              "blake3": "39ad7c40b51f1189440fac7efb5305859ed5d45382b9f3f9cfcd229e2afc4a8b",
+              "file": "models/39ad7c40b51f1189440fac7efb5305859ed5d45382b9f3f9cfcd229e2afc4a8b.step"
+            }
+          },
+          "offset_nm": [
+            0,
+            0,
+            100000
+          ],
+          "rotation_mdeg": [
+            0,
+            0,
+            90000
+          ],
+          "scale_ppm": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        }
+      ],
+      "rotation_mdeg": 0,
+      "value": "TPS54331"
+    }
+  },
+  "source": {
+    "board": "b",
+    "board_revision": "br",
+    "libraries": {},
+    "name": "two",
+    "project": "0123456789abcdef0123456789abcdef",
+    "project_revision": "pr",
+    "ryueda": "0.0.0"
+  }
+}

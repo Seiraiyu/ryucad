@@ -1,0 +1,1643 @@
+//! A KiCad board in the import model. Each footprint joins the component
+//! of the symbol its path names and is placed where KiCad placed it; its
+//! body, in library form, joins the library (one per distinct body, its
+//! designator's and value's places apart, kept on the placement). A
+//! footprint with no symbol is a part of the root block, a box symbol
+//! generated for it (`board_only` ones are drawings and holes). Tracks,
+//! arcs, vias and pours name their nets by a pad the net reaches, or a
+//! rail; rule areas are keepouts; graphics on drawing layers are
+//! drawings. Fills are never taken: ryueda fills.
+
+use super::embedded::library_form;
+use super::footprint::{self as kfp, field, one_layer, shape};
+use super::hier::{Built, Files};
+use super::libgroup::item_key;
+use super::pcb::{Pcb, Point, Zone};
+use super::project::ProjectFile;
+use super::{Notes, dru, names, rules};
+use crate::board::file::{
+    Contour, CopperLayer, FieldPlace, Hole, Op, PartFields, Placement, PlacementSide, Track, Via,
+};
+use crate::board::keepout::Keepout;
+use crate::board::pour::{Connect, Islands, Pour, ThermalRule};
+use crate::conn::{refdes_ok, refdes_placeholder};
+use crate::error::{Code, Error, Result};
+use crate::footprint::{Footprint, Keep, Shape};
+use crate::import::model::{self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To};
+use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the mapping reads besides the board.
+pub struct Ctx<'a> {
+    pub source: &'a str,
+    pub files: &'a Files,
+    pub built: &'a Built,
+    pub pf: Option<&'a ProjectFile>,
+    pub dru: Option<&'a dru::Dru>,
+}
+
+/// A copper layer by KiCad's name.
+pub fn copper(name: &str, n: usize) -> Option<CopperLayer> {
+    match name {
+        "F.Cu" => Some(CopperLayer::Top),
+        "B.Cu" => Some(CopperLayer::Bottom),
+        _ => {
+            let k: u8 = name.strip_prefix("In")?.strip_suffix(".Cu")?.parse().ok()?;
+            (usize::from(k) + 1 < n).then_some(CopperLayer::Inner(k))
+        }
+    }
+}
+
+fn pts_contour(points: &[(Point, Option<Point>)]) -> Option<Contour> {
+    let mut pts: Vec<(Point, Option<Point>)> = points.to_vec();
+    if pts.len() < 3 {
+        return None;
+    }
+    if pts.last().map(|x| x.0) == Some(pts[0].0) && pts.last().is_some_and(|x| x.1.is_none()) {
+        pts.pop();
+    }
+    let start = pts[0].0;
+    let n = pts.len();
+    let edges = (1..=n)
+        .map(|i| {
+            let (to, mid) = (pts[i % n].0, if i < n { pts[i].1 } else { None });
+            match mid {
+                Some(mid) => Op::Arc { mid, to },
+                None => Op::Line { to },
+            }
+        })
+        .collect();
+    Some(Contour { start, edges })
+}
+
+/// A box symbol with a pin per pad number, on its left a grid step apart.
+pub(crate) fn generated_symbol(name: &str, numbers: &[String]) -> Symbol {
+    let step = 2_540_000;
+    let h = step * (numbers.len() as i64 + 1);
+    let pins = numbers
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            (
+                n.clone(),
+                Pin {
+                    name: n.clone(),
+                    ty: PinType::Passive,
+                    unit: None,
+                    at: [-2 * step, h / 2 - step * (i as i64 + 1)],
+                    side: Side::Left,
+                    length_nm: step,
+                    shape: PinShape::default(),
+                    alternates: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    Symbol {
+        name: name.to_owned(),
+        units: 1,
+        class: None,
+        pins,
+        graphics: [(
+            crate::id::Id::parse("g1", "graphic").expect("an ID"),
+            SymGraphic::Rect {
+                start: [-step, h / 2],
+                end: [step, -h / 2],
+                fill: Fill::Body,
+                unit: None,
+            },
+        )]
+        .into(),
+    }
+}
+
+/// The occurrence a footprint's path names: its instances' keys from the
+/// root, then its component's; `None` when it names no symbol.
+fn occurrence(
+    path: &str,
+    ctx: &Ctx,
+    by_symbol: &BTreeMap<(String, String), Key>,
+) -> Option<Vec<Key>> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let (last, sheets) = segs.split_last()?;
+    let mut file = ctx.files.root.clone();
+    let mut out = Vec::new();
+    for seg in sheets {
+        let sh = ctx
+            .files
+            .sheets
+            .get(&file)?
+            .sheets
+            .iter()
+            .find(|s| s.uuid == *seg)?;
+        out.push(Key::new("instance", format!("{file}:{seg}")));
+        file = sh.file.clone();
+    }
+    let ck = by_symbol.get(&(file.clone(), (*last).to_owned()))?.clone();
+    // A part whose units are on several sheets lives in its home's file
+    // (its lowest unit's); the footprint may name another unit's symbol,
+    // under another sheet. Such files are placed once (11.A refuses
+    // otherwise), so the home's one path is the occurrence.
+    let home = ck.key.rsplit_once(':').map(|(f, _)| f.to_owned())?;
+    if home != file {
+        out = path_to(ctx, &home)?;
+    }
+    out.push(ck);
+    Some(out)
+}
+
+/// The instances from the root to the one placement of `target` (the
+/// first found, depth first by the sheets' order).
+fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
+    fn walk(ctx: &Ctx, file: &str, target: &str, path: &mut Vec<Key>, depth: usize) -> bool {
+        if file == target {
+            return true;
+        }
+        if depth > 64 {
+            return false;
+        }
+        let Some(s) = ctx.files.sheets.get(file) else {
+            return false;
+        };
+        for sh in &s.sheets {
+            path.push(Key::new("instance", format!("{file}:{}", sh.uuid)));
+            if walk(ctx, &sh.file, target, path, depth + 1) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    walk(ctx, &ctx.files.root, target, &mut path, 0).then_some(path)
+}
+
+fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
+    f.as_ref().map(|f| FieldPlace {
+        at: Some(f.at),
+        rotation_mdeg: Some(f.rotation_mdeg),
+        hidden: Some(f.hidden),
+        size_nm: Some(f.size_nm),
+    })
+}
+
+/// The board, mapped; the library and the design gain its footprints and
+/// its parts with no symbol.
+pub fn map(
+    b: &Pcb,
+    ctx: &Ctx,
+    library: &mut Library,
+    design: &mut model::Design,
+    notes: &mut Vec<Note>,
+) -> Result<model::Board> {
+    let src = ctx.source;
+    let mut kn = Notes::default();
+    let stackup = rules::stackup(b, notes, src);
+    let n = stackup.as_ref().map_or(
+        b.copper.len().max(2),
+        crate::board::stackup::Stackup::copper,
+    );
+    // Footprints' edge lines and arcs, placed: KiCad chains them with the
+    // board's own, and those the outline takes leave the footprint.
+    let mut edge_owners: Vec<(String, crate::id::Id)> = Vec::new();
+    let mut extras: Vec<super::outline::Extra> = Vec::new();
+    for node in &b.footprints {
+        let r = kfp::read_node(node, &mut Notes::default(), true)?;
+        let (f, ob, rotation) = library_form(&r);
+        let place = ryu_board::geom::Place {
+            at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
+            rot: ryu_board::geom::Mdeg::new(rotation),
+            mirror: ob.bottom,
+            scale: None,
+        };
+        let pt = |p: Point| {
+            let q = place.point(ryu_board::geom::Point::new(p[0], p[1]));
+            [q.x, q.y]
+        };
+        for (gid, g) in &f.graphics {
+            if g.layer != "edge" {
+                continue;
+            }
+            let piece = match &g.shape {
+                Shape::Line { start, end, .. } => {
+                    super::outline::Piece::new(pt(*start), pt(*end), None)
+                }
+                Shape::Arc {
+                    start, mid, end, ..
+                } => super::outline::Piece::new(pt(*start), pt(*end), Some(pt(*mid))),
+                _ => continue,
+            };
+            extras.push(super::outline::Extra {
+                owner: edge_owners.len(),
+                piece,
+            });
+            edge_owners.push((ob.uuid.clone(), gid.clone()));
+        }
+    }
+    let (outline, cutouts, taken) = super::outline::outline_with(b, &extras, &mut kn)?;
+    let mut in_outline: BTreeMap<String, BTreeSet<crate::id::Id>> = BTreeMap::new();
+    for k in taken {
+        let (uuid, gid) = &edge_owners[k];
+        in_outline
+            .entry(uuid.clone())
+            .or_default()
+            .insert(gid.clone());
+    }
+    // Symbols by their file and UUID.
+    let mut by_symbol: BTreeMap<(String, String), Key> = BTreeMap::new();
+    for (file, list) in &ctx.built.placed {
+        for (ck, _, i) in list {
+            let s = &ctx.files.sheets[file].symbols[*i];
+            by_symbol.insert((file.clone(), s.uuid.clone()), ck.clone());
+        }
+    }
+    let rail_names: BTreeSet<String> = design.rails.clone();
+    let mut board = model::Board {
+        name: src.trim_end_matches(".kicad_pcb").to_owned(),
+        outline,
+        cutouts,
+        stackup: stackup.clone(),
+        preset: crate::board::preset::base_for(2),
+        rules: Default::default(),
+        class_rules: BTreeMap::new(),
+        placements: BTreeMap::new(),
+        tracks: BTreeMap::new(),
+        vias: BTreeMap::new(),
+        holes: BTreeMap::new(),
+        pours: BTreeMap::new(),
+        keepouts: BTreeMap::new(),
+        drawings: BTreeMap::new(),
+    };
+    // Footprints: bodies by key, distinct ones apart.
+    let mut bodies: BTreeMap<String, Vec<Footprint>> = BTreeMap::new();
+    let mut net_pads: BTreeMap<String, BTreeSet<(Vec<Key>, String)>> = BTreeMap::new();
+    let mut chosen: BTreeMap<Key, String> = BTreeMap::new();
+    let mut generated: Vec<(String, Vec<Key>, kfp::OnBoard, Footprint)> = Vec::new();
+    for node in &b.footprints {
+        let r = kfp::read_node(node, &mut kn, true)?;
+        let (mut f, ob, rotation) = library_form(&r);
+        // Texts of no characters (KiCad keeps `fp_text user ""`): nothing
+        // drawn, and no text ryueda holds.
+        let empty: Vec<crate::id::Id> = f
+            .graphics
+            .iter()
+            .filter(|(_, g)| matches!(&g.shape, Shape::Text { text, .. } if text.trim().is_empty()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !empty.is_empty() {
+            f.graphics.retain(|id, _| !empty.contains(id));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.uuid,
+                    &format!("{} text(s) of no characters", empty.len()),
+                )
+                .with("reason", "empty_text"),
+            );
+        }
+        for pad in f.pads.values_mut() {
+            if let crate::footprint::PadShape::Custom { primitives, .. } = &mut pad.shape {
+                for pr in primitives {
+                    if let Shape::Polygon { points, .. } = pr {
+                        *points = tidy(points);
+                    }
+                }
+            }
+        }
+        if let Some(gone) = in_outline.get(&ob.uuid) {
+            f.graphics.retain(|id, _| !gone.contains(id));
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.uuid,
+                    "its edge cuts are part of the board's outline",
+                )
+                .with("reason", "edge_in_outline"),
+            );
+        }
+        let attrs = &ob.attributes;
+        if attrs.iter().any(|a| a == "board_only") {
+            // Mounting holes and logos: holes for their pads' round
+            // drills, nothing else (no part, no library footprint). A
+            // plated one's copper ring has no place on a board without a
+            // part (lpddr4-test-board's mounting holes): its hole is kept
+            // and its copper noted; anything else of it is noted too.
+            let place = ryu_board::geom::Place {
+                at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
+                rot: ryu_board::geom::Mdeg::new(rotation),
+                mirror: ob.bottom,
+                scale: None,
+            };
+            for (id, p) in &f.pads {
+                let round = match &p.drill {
+                    Some(crate::footprint::Drill::Round { diameter_nm, .. }) => Some(*diameter_nm),
+                    _ => None,
+                };
+                if let Some(d) = round {
+                    let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
+                    board.holes.insert(
+                        Key::new("hole", format!("{}:{id}", ob.uuid)),
+                        Hole {
+                            mcad: None,
+                            at: [at.x, at.y],
+                            drill_nm: d,
+                        },
+                    );
+                }
+                let copper = !crate::board::pad::drilled_away(p)
+                    && crate::board::pad::copper_sides(p) != (false, false, false);
+                if round.is_none() || copper {
+                    let what = if round.is_none() {
+                        "a pad of a board-only footprint with no round hole: left out"
+                    } else {
+                        "a board-only footprint's pad copper: its hole is kept, its copper left out"
+                    };
+                    notes.push(
+                        Note::warning(
+                            Code::ImportDropped,
+                            src,
+                            &format!("{}:{}", ob.uuid, p.number.as_deref().unwrap_or("")),
+                            what,
+                        )
+                        .with("reason", "board_only_pad"),
+                    );
+                }
+            }
+            continue;
+        }
+        let fp_name = node.arg(0, "the footprint's name").unwrap_or("").to_owned();
+        let base = item_key(&fp_name);
+        let fields = std::mem::take(&mut f.fields);
+        let list = bodies.entry(base.clone()).or_default();
+        let idx = match list.iter().position(|x| {
+            let mut y = x.clone();
+            y.fields = Default::default();
+            y == f
+        }) {
+            Some(i) => i,
+            None => {
+                let mut g = f.clone();
+                g.fields = fields.clone();
+                list.push(g);
+                list.len() - 1
+            }
+        };
+        let key = if idx == 0 {
+            base.clone()
+        } else {
+            format!("{base} {}", idx + 1)
+        };
+        let held = &list[idx].fields;
+        let mut pf = PartFields::default();
+        if held.reference != fields.reference {
+            pf.reference = field_place(&fields.reference);
+        }
+        if held.value != fields.value {
+            pf.value = field_place(&fields.value);
+        }
+        let occ = ob
+            .path
+            .as_deref()
+            .and_then(|p| occurrence(p, ctx, &by_symbol));
+        let occ = match occ {
+            Some(o) => o,
+            None => {
+                generated.push((key.clone(), Vec::new(), ob.clone(), f.clone()));
+                let ck = Key::new("component", format!("board:{}", ob.uuid));
+                vec![ck]
+            }
+        };
+        for (id, net) in &ob.pad_nets {
+            if let (Some(name), Some(num)) = (
+                b.net_name(net),
+                f.pads
+                    .get(&crate::id::Id::parse(id, "pad").expect("pad IDs"))
+                    .and_then(|p| p.number.clone()),
+            ) {
+                net_pads.entry(name).or_default().insert((occ.clone(), num));
+            }
+        }
+        let ck = occ.last().expect("a component").clone();
+        match chosen.get(&ck) {
+            Some(k) if *k != key => notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &ob.reference,
+                    &format!("placed twice with different footprints ({k}, {key}): the first is its library component's"),
+                )
+                .with("reason", "footprint_per_occurrence"),
+            ),
+            _ => {
+                chosen.insert(ck, key.clone());
+            }
+        }
+        board.placements.insert(
+            occ,
+            Placement {
+                at: ob.at,
+                rotation_mdeg: rotation,
+                side: if ob.bottom {
+                    PlacementSide::Bottom
+                } else {
+                    PlacementSide::Top
+                },
+                fields: pf,
+                ..Placement::default()
+            },
+        );
+    }
+    for (base, list) in &bodies {
+        for (i, f) in list.iter().enumerate() {
+            let key = if i == 0 {
+                base.clone()
+            } else {
+                format!("{base} {}", i + 1)
+            };
+            if i > 0 {
+                notes.push(
+                    Note::warning(
+                        Code::ImportSymbolDiffers,
+                        src,
+                        base,
+                        "placed with different bodies: each is a footprint of its own",
+                    )
+                    .with("id", &key),
+                );
+            }
+            library.footprints.insert(
+                key,
+                LibFootprint {
+                    footprint: f.clone(),
+                    models: Vec::new(),
+                },
+            );
+        }
+    }
+    // Each placed component's library component lists its footprint.
+    for block in design.blocks.values_mut() {
+        for (ck, c) in block.components.iter_mut() {
+            let Some(fk) = chosen.get(ck) else { continue };
+            if let Some(spec) = library.components.get_mut(&c.of) {
+                spec.footprints
+                    .retain(|f| library.footprints.contains_key(f));
+                if !spec.footprints.contains(fk) {
+                    spec.footprints.push(fk.clone());
+                }
+                if spec.footprints.first() != Some(fk) {
+                    c.footprint = Some(fk.clone());
+                }
+            }
+        }
+    }
+    // Parts with no symbol: a generated symbol and component each, in the
+    // root block, their pins on the board's nets.
+    let root = design.root.clone();
+    for (fk, _, ob, f) in &generated {
+        let mut numbers: Vec<String> = f.pads.values().filter_map(|p| p.number.clone()).collect();
+        numbers.sort_by(|a, b| {
+            names::by_designator(&(String::new(), a.clone()), &(String::new(), b.clone()))
+        });
+        numbers.dedup();
+        let sk = format!("{fk} generated");
+        library
+            .symbols
+            .entry(sk.clone())
+            .or_insert_with(|| generated_symbol(&sk, &numbers));
+        let mut fields = super::import::component(
+            &[
+                ("Reference".into(), ob.reference.clone()),
+                ("Value".into(), ob.value.clone()),
+            ],
+            crate::libcomp::LibRef::local(crate::id::Id::parse("x", "x").expect("an ID")),
+            Vec::new(),
+        );
+        fields
+            .parameters
+            .insert("generated".into(), "kicad-board".into());
+        library.components.entry(sk.clone()).or_insert(LibCompSpec {
+            symbol: sk.clone(),
+            footprints: vec![fk.clone()],
+            fields,
+        });
+        let block = design.blocks.get_mut(&root).expect("the root");
+        let mut pins = BTreeMap::new();
+        for (id, net) in &ob.pad_nets {
+            let Some(name) = b.net_name(net) else {
+                continue;
+            };
+            let Some(num) = f
+                .pads
+                .get(&crate::id::Id::parse(id, "pad").expect("pad IDs"))
+                .and_then(|p| p.number.clone())
+            else {
+                continue;
+            };
+            let to = if rail_names.contains(&name) {
+                To::Rail(name)
+            } else if let Some((k, _)) = block.nets.iter().find(|(_, n)| n.name == name) {
+                To::Net(k.clone())
+            } else {
+                let k = Key::new("net", format!("/:board:{name}"));
+                block.nets.entry(k.clone()).or_insert(model::Net {
+                    name: names::sanitize(&name),
+                    ..Default::default()
+                });
+                To::Net(k)
+            };
+            pins.insert(num, to);
+        }
+        let refdes = if refdes_ok(&ob.reference) || refdes_placeholder(&ob.reference) {
+            ob.reference.clone()
+        } else {
+            "U?".into()
+        };
+        block.components.insert(
+            Key::new("component", format!("board:{}", ob.uuid)),
+            model::Component {
+                of: sk.clone(),
+                refdes,
+                footprint: None,
+                value: None,
+                parameters: BTreeMap::new(),
+                tags: BTreeSet::new(),
+                pins,
+            },
+        );
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &ob.reference,
+                "a footprint with no symbol: a part of the root block with a generated symbol",
+            )
+            .with("reason", "generated_symbol"),
+        );
+    }
+    let mut names_in = Vec::new();
+    if let Some(block) = design.blocks.get_mut(&root) {
+        names::unique(src, block, &mut names_in);
+    }
+    notes.extend(names_in);
+    // Nets by a pad they reach, or a rail.
+    let net_ref = |name: &str| -> Option<NetRef> {
+        if let Some((occ, pad)) = net_pads.get(name).and_then(|s| s.iter().next()) {
+            return Some(NetRef::Pad(occ.clone(), pad.clone()));
+        }
+        rail_names
+            .contains(name)
+            .then(|| NetRef::Rail(name.to_owned()))
+    };
+    // Each kept track's net, width and UUID, for the rule sets' widths.
+    let mut drawn: Vec<(String, i64, String)> = Vec::new();
+    for s in &b.segments {
+        let Some(layer) = copper(&s.layer, n) else {
+            return Err(Error::new(
+                Code::KicadUnreadable,
+                format!(
+                    "{src}: a track on {}, which the board's stackup lacks",
+                    s.layer
+                ),
+            ));
+        };
+        let Some(name) = b.net_name(&s.net) else {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &s.uuid,
+                    "copper of no net: a track names one",
+                )
+                .with("reason", "no_net"),
+            );
+            continue;
+        };
+        let Some(r) = net_ref(&name) else {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &s.uuid,
+                    &format!("a track on {name}, which no pad or rail is on"),
+                )
+                .with("reason", "no_net"),
+            );
+            continue;
+        };
+        let t = match s.mid {
+            Some(mid) => Track {
+                net: String::new(),
+                layer,
+                width_nm: s.width,
+                points: Vec::new(),
+                path: Some(Contour {
+                    start: s.start,
+                    edges: vec![Op::Arc { mid, to: s.end }],
+                }),
+                locked: false,
+            },
+            None => Track::straight(String::new(), layer, s.width, vec![s.start, s.end]),
+        };
+        drawn.push((name.clone(), s.width, s.uuid.clone()));
+        board
+            .tracks
+            .insert(Key::new("track", s.uuid.clone()), (r, t));
+    }
+    for v in &b.vias {
+        let Some(r) = b.net_name(&v.net).and_then(|nm| net_ref(&nm)) else {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &v.uuid,
+                    "a via on no net a pad or rail is on",
+                )
+                .with("reason", "no_net"),
+            );
+            continue;
+        };
+        let from = copper(&v.layers.0, n).filter(|l| *l != CopperLayer::Top);
+        let to = copper(&v.layers.1, n).filter(|l| *l != CopperLayer::Bottom);
+        if from.is_none() && v.layers.0 != "F.Cu" || to.is_none() && v.layers.1 != "B.Cu" {
+            return Err(Error::new(
+                Code::KicadUnreadable,
+                format!(
+                    "{src}: a via spanning {}-{}, which the board's stackup lacks",
+                    v.layers.0, v.layers.1
+                ),
+            ));
+        }
+        board.vias.insert(
+            Key::new("via", v.uuid.clone()),
+            (
+                r,
+                Via {
+                    net: String::new(),
+                    at: v.at,
+                    drill_nm: v.drill,
+                    diameter_nm: v.size,
+                    from,
+                    to,
+                    locked: false,
+                },
+            ),
+        );
+    }
+    let mut written = rules::Written::default();
+    for z in &b.zones {
+        zone(z, n, src, &net_ref, b, &mut board, &mut written, notes);
+    }
+    // Drawings: graphics on drawing layers.
+    for (layer, g) in &b.graphics {
+        if layer == "Edge.Cuts" || layer.ends_with(".Cu") {
+            if layer.ends_with(".Cu") {
+                notes.push(
+                    Note::warning(
+                        Code::ImportDropped,
+                        src,
+                        g.head().unwrap_or(""),
+                        "copper drawn as a graphic carries no net in ryueda",
+                    )
+                    .with("reason", "copper_graphic"),
+                );
+            }
+            continue;
+        }
+        let head = g.head().unwrap_or("");
+        let empty = head == "gr_text" && g.arg(0, "the text").unwrap_or("").trim().is_empty();
+        if empty {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    g.child("uuid")
+                        .and_then(|u| u.arg(0, "").ok())
+                        .unwrap_or("gr_text"),
+                    "a text of no characters",
+                )
+                .with("reason", "empty_text"),
+            );
+            continue;
+        }
+        let drawn = if head == "gr_text" {
+            field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
+                layer: fl.layer,
+                shape: Shape::Text {
+                    text: g.arg(0, "the text").unwrap_or("").to_owned(),
+                    at: fl.at,
+                    rotation_mdeg: fl.rotation_mdeg,
+                    size_nm: fl.size_nm,
+                    thickness_nm: fl.thickness_nm,
+                    hidden: fl.hidden,
+                },
+            })
+        } else {
+            match (shape(g, &head[3..], &mut kn)?, one_layer(g, &mut kn)?) {
+                (Some(s), Some(l)) => Some(crate::footprint::Graphic {
+                    layer: l.to_owned(),
+                    shape: s,
+                }),
+                _ => None,
+            }
+        };
+        match drawn {
+            Some(d) if crate::board::drawing::layer_ok(&d.layer) => {
+                let k = Key::new(
+                    "drawing",
+                    format!(
+                        "{}:{}",
+                        head,
+                        g.child("uuid")
+                            .and_then(|u| u.arg(0, "").ok())
+                            .unwrap_or("")
+                    ),
+                );
+                let k = if board.drawings.contains_key(&k) {
+                    Key::new("drawing", format!("{}:{}", k.key, board.drawings.len()))
+                } else {
+                    k
+                };
+                board.drawings.insert(k, d);
+            }
+            _ => {}
+        }
+    }
+    for (what, count) in &b.dropped {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                what,
+                &format!("{count} left out: ryueda's boards don't hold them"),
+            )
+            .with("reason", "not_held"),
+        );
+    }
+    // Rules and the preset.
+    let (mut defaults, mut classes) = rules::rules(ctx.pf);
+    if let Some(d) = ctx.dru {
+        defaults = dru::over(&defaults, &d.defaults);
+        for (c, r) in &d.classes {
+            let merged = dru::over(classes.get(c).unwrap_or(&Default::default()), r);
+            classes.insert(c.clone(), merged);
+            design.classes.entry(c.clone()).or_default();
+        }
+    }
+    narrower_tracks(
+        design,
+        &drawn,
+        ctx.pf,
+        &mut defaults,
+        &mut classes,
+        src,
+        notes,
+    );
+    // The preset's largest drill holds every drill written: holes, and
+    // every footprint pad's.
+    written
+        .drills
+        .extend(board.holes.values().map(|h| h.drill_nm));
+    for lf in library.footprints.values() {
+        for p in lf.footprint.pads.values() {
+            match &p.drill {
+                Some(crate::footprint::Drill::Round { diameter_nm, .. }) => {
+                    written.drills.push(*diameter_nm);
+                }
+                Some(crate::footprint::Drill::Slot { size, .. }) => {
+                    written.drills.push(size[0].max(size[1]));
+                }
+                None => {}
+            }
+        }
+    }
+    written.of_rules(&defaults);
+    for r in classes.values() {
+        written.of_rules(r);
+    }
+    let mut preset = rules::preset(b, ctx.pf, stackup.as_ref(), &written);
+    if let Some(h) = ctx.dru.and_then(|d| d.hole_min) {
+        preset.drill_min_nm = preset.drill_min_nm.min(h);
+    }
+    board.preset = preset;
+    board.rules = defaults;
+    board.class_rules = classes;
+    notes.extend(kn.faults(src).into_iter().map(Note));
+    Ok(board)
+}
+
+/// A custom pad's primitive polygon as KiCad writes them, tidied: a last
+/// point repeating the first, points repeated in a row, and points where
+/// the outline turns straight back on its own line (a spike of no area)
+/// are left out. KiCad draws them the same; ryueda's pads judge such
+/// touching edges a crossing (osm-l-bmc-som's QFN pads).
+pub(crate) fn tidy(points: &[Point]) -> Vec<Point> {
+    let mut p: Vec<Point> = points.to_vec();
+    loop {
+        let n = p.len();
+        if n < 3 {
+            return p;
+        }
+        // A point equal to the next (cyclically).
+        if let Some(i) = (0..n).find(|&i| p[i] == p[(i + 1) % n]) {
+            p.remove(i);
+            continue;
+        }
+        // A point between two neighbours on its line, the outline turning
+        // back there (not running on through it).
+        let spike = (0..n).find(|&i| {
+            let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            let cross = i128::from(b[0] - a[0]) * i128::from(c[1] - a[1])
+                - i128::from(b[1] - a[1]) * i128::from(c[0] - a[0]);
+            let dot = i128::from(b[0] - a[0]) * i128::from(c[0] - b[0])
+                + i128::from(b[1] - a[1]) * i128::from(c[1] - b[1]);
+            cross == 0 && dot < 0
+        });
+        match spike {
+            Some(i) => {
+                p.remove(i);
+            }
+            None => return p,
+        }
+    }
+}
+
+/// A rule set's track width as KiCad's DRC judges it (question 1661):
+/// ryueda's `track_width_nm` is both the least width and the width a new
+/// track takes, where KiCad's class width is only the router's. A rule set
+/// keeps KiCad's width where no track on its nets is narrower; else it
+/// takes the narrowest such track's width, never below KiCad's
+/// `min_track_width`, noted `import_rule_dropped` (`narrower_tracks`).
+/// Nets of a class with no width of its own are the defaults'.
+fn narrower_tracks(
+    design: &model::Design,
+    drawn: &[(String, i64, String)],
+    pf: Option<&super::project::ProjectFile>,
+    defaults: &mut crate::board::rules::RuleSet,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let class_of: BTreeMap<&str, &str> = design
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.values())
+        .filter_map(|n| Some((n.name.as_str(), n.class.as_deref()?)))
+        .collect();
+    let floor = rules::min_track_width(pf).unwrap_or(0);
+    // The narrowest track per rule set: None is the defaults'.
+    let mut least: BTreeMap<Option<&str>, (i64, &str)> = BTreeMap::new();
+    for (net, width, uuid) in drawn {
+        let set = class_of
+            .get(net.as_str())
+            .copied()
+            .filter(|c| classes.get(*c).is_some_and(|r| r.track_width_nm.is_some()));
+        let e = least.entry(set).or_insert((*width, uuid.as_str()));
+        if (*width, uuid.as_str()) < *e {
+            *e = (*width, uuid.as_str());
+        }
+    }
+    for (set, (width, uuid)) in least {
+        let rs = match set {
+            None => &mut *defaults,
+            Some(c) => classes.get_mut(c).expect("filtered above"),
+        };
+        let Some(kicad) = rs.track_width_nm else {
+            continue;
+        };
+        if width >= kicad {
+            continue;
+        }
+        let taken = width.max(floor);
+        rs.track_width_nm = Some(taken);
+        let class = set.unwrap_or("Default");
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                class,
+                &format!(
+                    "class {class}'s track width of {kicad} nm is the router's: track {uuid} is {width} nm, so its rule is {taken} nm"
+                ),
+            )
+            .with("reason", "narrower_tracks")
+            .with("class", class)
+            .with("kicad_nm", kicad)
+            .with("taken_nm", taken)
+            .with("track", uuid),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn zone(
+    z: &Zone,
+    n: usize,
+    src: &str,
+    net_ref: &dyn Fn(&str) -> Option<NetRef>,
+    b: &Pcb,
+    board: &mut model::Board,
+    written: &mut rules::Written,
+    notes: &mut Vec<Note>,
+) {
+    if z.teardrop {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                "a teardrop: ryueda's boards don't hold them",
+            )
+            .with("reason", "teardrop"),
+        );
+        return;
+    }
+    let Some(contour) = pts_contour(&z.polygon) else {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                "a zone of fewer than three points",
+            )
+            .with("reason", "degenerate"),
+        );
+        return;
+    };
+    let mut layers: Vec<CopperLayer> = Vec::new();
+    for l in &z.layers {
+        match l.as_str() {
+            "*.Cu" => layers.extend((0..n).map(|i| CopperLayer::at(i, n))),
+            "F&B.Cu" => layers.extend([CopperLayer::Top, CopperLayer::Bottom]),
+            _ => layers.extend(copper(l, n)),
+        }
+    }
+    layers.sort();
+    layers.dedup();
+    if let Some(keeps) = &z.keepout {
+        let all = layers.len() == n;
+        let keeps: Vec<Keep> = keeps
+            .iter()
+            .filter_map(|k| match k.as_str() {
+                "tracks" => Some(Keep::Tracks),
+                "vias" => Some(Keep::Vias),
+                "pads" => Some(Keep::Pads),
+                "copperpour" => Some(Keep::Pours),
+                "footprints" => Some(Keep::Placements),
+                _ => None,
+            })
+            .collect();
+        if keeps.is_empty() || layers.is_empty() {
+            return;
+        }
+        board.keepouts.insert(
+            Key::new("keepout", z.uuid.clone()),
+            Keepout {
+                max_height_nm: None,
+                mcad: None,
+                side: None,
+                contour,
+                layers: if all {
+                    vec!["all".into()]
+                } else {
+                    layers.iter().map(|l| l.short()).collect()
+                },
+                keeps,
+            },
+        );
+        return;
+    }
+    let Some(name) = b.net_name(&z.net) else {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                "a zone of no net: ryueda's pours are a net's",
+            )
+            .with("reason", "no_net"),
+        );
+        return;
+    };
+    let Some(r) = net_ref(&name) else {
+        notes.push(
+            Note::warning(
+                Code::ImportDropped,
+                src,
+                &z.uuid,
+                &format!("a zone of {name}, which no pad or rail is on"),
+            )
+            .with("reason", "no_net"),
+        );
+        return;
+    };
+    let connect = match z.connect.as_deref() {
+        Some("yes") => Connect::Solid,
+        Some(other @ ("no" | "thru_hole_only")) => {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &z.uuid,
+                    &format!("pads connect {other}: ryueda's pour connects every pad by spokes"),
+                )
+                .with("reason", "connect_pads"),
+            );
+            Connect::Thermal
+        }
+        _ => Connect::Thermal,
+    };
+    let thermal = match (connect, z.thermal_gap, z.thermal_bridge) {
+        (Connect::Thermal, Some(gap_nm), Some(spoke_nm)) => Some(ThermalRule { gap_nm, spoke_nm }),
+        _ => None,
+    };
+    written.clearances.extend(z.clearance);
+    written.widths.extend(z.min_thickness);
+    if let Some(t) = &thermal {
+        written.clearances.push(t.gap_nm);
+        written.widths.push(t.spoke_nm);
+    }
+    for l in layers {
+        board.pours.insert(
+            Key::new("pour", format!("{}:{}", z.uuid, l.short())),
+            (
+                r.clone(),
+                Pour {
+                    net: String::new(),
+                    layer: l,
+                    contour: Some(contour.clone()),
+                    cutouts: Vec::new(),
+                    whole: false,
+                    priority: z.priority,
+                    clearance_nm: z.clearance,
+                    min_width_nm: z.min_thickness,
+                    connect,
+                    thermal,
+                    islands: if z.island_removal == Some(1) {
+                        Islands::Keep
+                    } else {
+                        Islands::Remove
+                    },
+                },
+            ),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kicad::hier::tests::{LIB, files, res};
+    use crate::kicad::pcb;
+
+    #[test]
+    fn copper_layers_by_kicads_names() {
+        assert_eq!(copper("F.Cu", 4), Some(CopperLayer::Top));
+        assert_eq!(copper("B.Cu", 4), Some(CopperLayer::Bottom));
+        assert_eq!(copper("In2.Cu", 4), Some(CopperLayer::Inner(2)));
+        assert_eq!(
+            copper("In3.Cu", 4),
+            None,
+            "a four-layer board has two inner layers"
+        );
+        assert_eq!(copper("F.SilkS", 4), None);
+    }
+
+    #[test]
+    fn zone_points_close_into_a_contour_arcs_kept() {
+        let c = pts_contour(&[
+            ([0, 0], None),
+            ([10, 0], None),
+            ([10, 10], Some([12, 5])),
+            ([0, 10], None),
+            ([0, 0], None),
+        ])
+        .unwrap();
+        assert_eq!(c.start, [0, 0]);
+        assert_eq!(c.edges.len(), 4, "the repeated first point dropped");
+        assert_eq!(
+            c.edges[1],
+            Op::Arc {
+                mid: [12, 5],
+                to: [10, 10]
+            }
+        );
+        assert_eq!(c.edges[3], Op::Line { to: [0, 0] });
+        assert!(pts_contour(&[([0, 0], None), ([1, 0], None)]).is_none());
+    }
+
+    #[test]
+    fn a_generated_symbol_has_a_pin_per_number_and_checks_clean() {
+        let s = generated_symbol("X", &["1".into(), "2".into(), "10".into()]);
+        assert_eq!(s.pins.len(), 3);
+        let errors: Vec<_> = s.check().into_iter().filter(|f| f.is_error()).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// A one-sheet demo and a board placing R1 by its path, a footprint
+    /// with no symbol, a track on R1's net, one on a net nothing is on,
+    /// a pour and a rule area on every copper layer.
+    fn mapped() -> (model::Board, model::Design, Library, Vec<Note>) {
+        let sch = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {r1})"#,
+            r1 = res("R1", "u1", 50.0, 50.0, &[("/r", "R1")])
+        );
+        let f = files(&[("demo.kicad_sch", sch)]);
+        let built = crate::kicad::hier::build(&f).unwrap();
+        let fp = |r: &str, path: &str, x: f64| {
+            format!(
+                r#"(footprint "Lib:R" (layer "F.Cu") (uuid "{r}") (at {x} 10 0)
+                  (property "Reference" "{r}" (at 0 -1 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+                  (property "Value" "v" (at 0 1 0) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.15))))
+                  {path} (attr smd)
+                  (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "A"))
+                  (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "B")))"#
+            )
+        };
+        let text = format!(
+            r#"(kicad_pcb (version 20241229)
+              (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+              (net 0 "") (net 1 "A") (net 2 "B") (net 3 "LOST")
+              {r1} {tp}
+              (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+              (segment (start 1 1) (end 2 1) (width 0.25) (layer "F.Cu") (net 1) (uuid "t1"))
+              (segment (start 1 2) (end 2 2) (width 0.25) (layer "F.Cu") (net 3) (uuid "t2"))
+              (zone (net 2) (net_name "B") (layers "*.Cu") (uuid "z1") (priority 1)
+                (connect_pads yes (clearance 0.3)) (min_thickness 0.2)
+                (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.4) (island_removal_mode 1))
+                (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))
+              (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "k1")
+                (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+                (polygon (pts (xy 20 2) (xy 25 2) (xy 25 6)))))"#,
+            r1 = fp("R1", "(path \"/u1\")", 10.0),
+            tp = fp("TP1", "", 30.0),
+        );
+        let (pcb, _) = pcb::read(&text).unwrap();
+        let mut library = Library::default();
+        let mut design = built.design.clone();
+        let mut notes = Vec::new();
+        let ctx = Ctx {
+            source: "demo.kicad_pcb",
+            files: &f,
+            built: &built,
+            pf: None,
+            dru: None,
+        };
+        let b = map(&pcb, &ctx, &mut library, &mut design, &mut notes).unwrap();
+        (b, design, library, notes)
+    }
+
+    #[test]
+    fn footprints_join_their_symbols_or_become_parts_of_their_own() {
+        let (b, design, library, notes) = mapped();
+        assert_eq!(b.placements.len(), 2);
+        let r1 = vec![Key::new("component", "demo.kicad_sch:u1")];
+        assert!(b.placements.contains_key(&r1), "R1 joined by its path");
+        let root = &design.blocks[&design.root];
+        let tp = root
+            .components
+            .values()
+            .find(|c| c.refdes == "TP1")
+            .unwrap();
+        assert_eq!(tp.pins.len(), 2);
+        assert!(library.symbols.contains_key("Lib R generated"));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "generated_symbol")
+        );
+        assert!(library.footprints.contains_key("Lib R"));
+    }
+
+    #[test]
+    fn copper_names_its_net_by_a_pad_or_is_left_out() {
+        let (b, _, _, notes) = mapped();
+        let t = &b.tracks[&Key::new("track", "t1")];
+        assert!(matches!(&t.0, NetRef::Pad(_, n) if n == "1"));
+        assert!(!b.tracks.contains_key(&Key::new("track", "t2")));
+        assert!(notes.iter().any(|n| n.0.error.details["item"] == "t2"));
+    }
+
+    #[test]
+    fn zones_are_pours_per_layer_and_rule_areas_keepouts() {
+        let (b, _, _, _) = mapped();
+        assert_eq!(b.pours.len(), 2, "*.Cu on two layers");
+        let (_, p) = b.pours.values().next().unwrap();
+        assert_eq!(p.connect, Connect::Solid);
+        assert_eq!(p.islands, Islands::Keep);
+        assert_eq!(
+            (p.clearance_nm, p.min_width_nm, p.priority),
+            (Some(300_000), Some(200_000), 1)
+        );
+        let k = &b.keepouts[&Key::new("keepout", "k1")];
+        assert_eq!(k.layers, ["all"]);
+        assert_eq!(k.keeps, [Keep::Tracks, Keep::Pours]);
+    }
+
+    type Mapped = (model::Board, model::Design, Library, Vec<Note>);
+
+    /// A footprint `r` of `Lib:R` at (`x`, 10) turned `angle`° on `side`
+    /// (`F.Cu` or `B.Cu`), with `path` (empty for none), attributes
+    /// `attrs` and pads `size` mm square on nets A and B.
+    fn fp_on(
+        r: &str,
+        path: &str,
+        x: f64,
+        angle: f64,
+        side: &str,
+        attrs: &str,
+        size: f64,
+    ) -> String {
+        format!(
+            r#"(footprint "Lib:R" (layer "{side}") (uuid "{r}") (at {x} 10 {angle})
+              (property "Reference" "{r}" (at 0 -1 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (property "Value" "v" (at 0 1 0) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.15))))
+              {path} (attr smd {attrs})
+              (pad "1" smd rect (at -0.5 0) (size {size} {size}) (layers "{side}") (net 1 "A"))
+              (pad "2" smd rect (at 0.5 0) (size {size} {size}) (layers "{side}") (net 2 "B")))"#
+        )
+    }
+
+    /// `items` on a two-layer 40 × 20 mm board over `f`'s design.
+    fn map_items(f: &crate::kicad::hier::Files, items: &str) -> Result<Mapped> {
+        map_edged(
+            f,
+            r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#,
+            items,
+        )
+    }
+
+    /// `items` on a two-layer board whose `Edge.Cuts` are `edges`.
+    fn map_edged(f: &crate::kicad::hier::Files, edges: &str, items: &str) -> Result<Mapped> {
+        map_with(f, edges, items, None)
+    }
+
+    /// [`map_edged`] with a project file.
+    fn map_with(
+        f: &crate::kicad::hier::Files,
+        edges: &str,
+        items: &str,
+        pf: Option<&super::super::project::ProjectFile>,
+    ) -> Result<Mapped> {
+        let built = crate::kicad::hier::build(f).unwrap();
+        let text = format!(
+            r#"(kicad_pcb (version 20241229)
+              (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.SilkS" user))
+              (net 0 "") (net 1 "A") (net 2 "B")
+              {edges}
+              {items})"#
+        );
+        let (pcb, _) = pcb::read(&text)?;
+        let mut library = Library::default();
+        let mut design = built.design.clone();
+        let mut notes = Vec::new();
+        let ctx = Ctx {
+            source: "demo.kicad_pcb",
+            files: f,
+            built: &built,
+            pf,
+            dru: None,
+        };
+        let b = map(&pcb, &ctx, &mut library, &mut design, &mut notes)?;
+        Ok((b, design, library, notes))
+    }
+
+    /// The one-sheet design: R1 alone.
+    fn one_sheet() -> crate::kicad::hier::Files {
+        files(&[(
+            "demo.kicad_sch",
+            format!(
+                r#"(kicad_sch (version 20250114) (uuid "r") {LIB} {r1})"#,
+                r1 = res("R1", "u1", 50.0, 50.0, &[("/r", "R1")])
+            ),
+        )])
+    }
+
+    fn reasons<'a>(notes: &'a [Note], item: &str) -> Vec<&'a serde_json::Value> {
+        notes
+            .iter()
+            .filter(|n| n.0.error.details["item"] == item)
+            .map(|n| &n.0.error.details["reason"])
+            .collect()
+    }
+
+    #[test]
+    fn pads_connect_by_spokes_unless_solid_and_islands_go_but_in_mode_1() {
+        let zone = |uuid: &str, connect: &str, mode: u8| {
+            format!(
+                r#"(zone (net 2) (net_name "B") (layer "F.Cu") (uuid "{uuid}")
+                  {connect} (min_thickness 0.2) (fill yes (island_removal_mode {mode}))
+                  (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))"#
+            )
+        };
+        let items = [
+            fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5),
+            zone("absent", "", 0),
+            zone("thru", "(connect_pads thru_hole_only (clearance 0.3))", 2),
+            zone("none", "(connect_pads no (clearance 0.3))", 1),
+            zone("solid", "(connect_pads yes (clearance 0.3))", 0),
+        ]
+        .join("\n");
+        let (b, _, _, notes) = map_items(&one_sheet(), &items).unwrap();
+        let pour = |uuid: &str| {
+            &b.pours
+                .iter()
+                .find(|(k, _)| k.key.starts_with(&format!("{uuid}:")))
+                .unwrap_or_else(|| panic!("{uuid}: {:?}", b.pours.keys()))
+                .1
+                .1
+        };
+        assert_eq!(pour("absent").connect, Connect::Thermal, "KiCad's default");
+        assert!(reasons(&notes, "absent").is_empty());
+        for z in ["thru", "none"] {
+            assert_eq!(pour(z).connect, Connect::Thermal, "{z}");
+            assert_eq!(reasons(&notes, z), ["connect_pads"], "{z}: {notes:?}");
+        }
+        assert_eq!(pour("solid").connect, Connect::Solid);
+        // Mode 0 removes islands, 1 keeps them, 2 removes those under an
+        // area (ryueda removes them all).
+        assert_eq!(pour("absent").islands, Islands::Remove);
+        assert_eq!(pour("thru").islands, Islands::Remove);
+        assert_eq!(pour("none").islands, Islands::Keep);
+    }
+
+    #[test]
+    fn a_board_only_footprint_is_holes_for_its_unplated_pads_and_no_part() {
+        let items = format!(
+            r#"{r1}
+            (footprint "Lib:Hole" (layer "F.Cu") (uuid "h1") (at 30 10 0)
+              (property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (attr board_only exclude_from_pos_files exclude_from_bom)
+              (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers "*.Cu" "*.Mask")))"#,
+            r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+        );
+        let (b, design, library, _) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(b.holes.len(), 1, "{:?}", b.holes);
+        let h = b.holes.values().next().unwrap();
+        assert_eq!(h.drill_nm, 3_200_000);
+        assert_eq!(h.at, [30_000_000, -10_000_000]);
+        assert_eq!(b.placements.len(), 1, "R1 alone is placed");
+        assert!(!library.footprints.contains_key("Lib Hole"));
+        let root = &design.blocks[&design.root];
+        assert!(root.components.values().all(|c| c.refdes != "H1"));
+    }
+
+    #[test]
+    fn a_board_only_plated_pad_keeps_its_hole_and_says_its_copper_is_gone() {
+        // lpddr4-test-board's mounting holes: plated, on no net.
+        let items = format!(
+            r#"{r1}
+            (footprint "Lib:Hole" (layer "F.Cu") (uuid "h1") (at 30 10 0)
+              (property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (attr through_hole board_only exclude_from_bom)
+              (pad "1" thru_hole circle (at 0 0) (size 6 6) (drill 3.2) (layers "*.Cu" "*.Mask")))"#,
+            r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+        );
+        let (b, _, _, notes) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(b.holes.len(), 1, "{:?}", b.holes);
+        assert_eq!(b.holes.values().next().unwrap().drill_nm, 3_200_000);
+        let said: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "board_only_pad")
+            .map(|n| n.0.error.details["item"].as_str().unwrap())
+            .collect();
+        assert_eq!(said, ["h1:1"]);
+    }
+
+    #[test]
+    fn copper_graphics_and_dimensions_are_left_out_and_said() {
+        let items = r#"
+            (gr_text "HI" (at 5 5 0) (layer "F.Cu") (uuid "gt") (effects (font (size 1 1) (thickness 0.15))))
+            (gr_line (start 1 1) (end 3 3) (layer "B.Cu") (stroke (width 0.2) (type solid)) (uuid "gl"))
+            (gr_text "OK" (at 5 15 0) (layer "F.SilkS") (uuid "st") (effects (font (size 1 1) (thickness 0.15))))
+            (dimension (type aligned) (layer "F.SilkS"))
+            (dimension (type aligned) (layer "F.SilkS"))"#;
+        let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
+        assert_eq!(b.drawings.len(), 1, "the silk text alone: {:?}", b.drawings);
+        let copper = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "copper_graphic")
+            .count();
+        assert_eq!(copper, 2, "{notes:?}");
+        let dims: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["item"] == "dimension")
+            .collect();
+        assert_eq!(dims.len(), 1, "one note for both: {notes:?}");
+        assert_eq!(dims[0].0.error.details["reason"], "not_held");
+        assert!(dims[0].0.error.message.contains("2 left out"), "{dims:?}");
+    }
+
+    #[test]
+    fn each_occurrence_is_placed_bottom_and_turned_ones_too_a_second_body_noted() {
+        // R10 in `chan`, placed under sheet A on top and under B on the
+        // bottom, turned and with larger pads: two placements, two
+        // footprints, and the component's library footprint the first.
+        let items = [
+            fp_on("R10", "(path \"/sa/u10\")", 10.0, 0.0, "F.Cu", "", 0.5),
+            fp_on("R11", "(path \"/sb/u10\")", 20.0, 90.0, "B.Cu", "", 0.6),
+        ]
+        .join("\n");
+        let (b, _, library, notes) = map_items(&crate::kicad::hier::tests::demo(), &items).unwrap();
+        assert_eq!(b.placements.len(), 2, "{:?}", b.placements.keys());
+        let sb = b
+            .placements
+            .iter()
+            .find(|(k, _)| k[0].key.ends_with(":sb"))
+            .unwrap()
+            .1;
+        assert_eq!(sb.side, PlacementSide::Bottom);
+        assert_eq!(sb.at, [20_000_000, -10_000_000]);
+        // KiCad's angle on the bottom is seen from the top; ryueda's
+        // placement turns the part as seen from its own side.
+        assert_eq!(sb.rotation_mdeg, 270_000);
+        let sa = b
+            .placements
+            .iter()
+            .find(|(k, _)| k[0].key.ends_with(":sa"))
+            .unwrap()
+            .1;
+        assert_eq!((sa.side, sa.rotation_mdeg), (PlacementSide::Top, 0));
+        assert!(library.footprints.contains_key("Lib R"));
+        assert!(library.footprints.contains_key("Lib R 2"));
+        let why: Vec<_> = notes
+            .iter()
+            .map(|n| n.0.error.details["reason"].clone())
+            .collect();
+        assert!(
+            why.contains(&serde_json::json!("footprint_per_occurrence")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn copper_on_a_layer_the_stackup_lacks_is_refused() {
+        let track =
+            r#"(segment (start 1 1) (end 2 1) (width 0.25) (layer "In1.Cu") (net 1) (uuid "t"))"#;
+        let e = map_items(&one_sheet(), track).unwrap_err();
+        assert_eq!(e.code, Code::KicadUnreadable, "{e:?}");
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5);
+        let via = r#"(via blind (at 5 5) (size 0.6) (drill 0.3) (layers "In1.Cu" "B.Cu") (net 1) (uuid "v"))"#;
+        let e = map_items(&one_sheet(), &format!("{r1}{via}")).unwrap_err();
+        assert_eq!(e.code, Code::KicadUnreadable, "{e:?}");
+    }
+
+    #[test]
+    fn a_footprints_edge_cut_closing_the_outline_leaves_the_footprint() {
+        // The board's left side has a gap at y 9..11 (KiCad's y down); R1,
+        // at (10, 10), draws the line at local x -10 that closes it, as an
+        // edge-launch connector does.
+        let edges = r#"(gr_line (start 0 0) (end 40 0) (layer "Edge.Cuts"))
+          (gr_line (start 40 0) (end 40 20) (layer "Edge.Cuts"))
+          (gr_line (start 40 20) (end 0 20) (layer "Edge.Cuts"))
+          (gr_line (start 0 20) (end 0 11) (layer "Edge.Cuts"))
+          (gr_line (start 0 9) (end 0 0) (layer "Edge.Cuts"))"#;
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5).replace(
+            "(attr smd )",
+            r#"(attr smd ) (fp_line (start -10 -1) (end -10 1) (stroke (width 0.05) (type solid)) (layer "Edge.Cuts") (uuid "e1"))"#,
+        );
+        assert!(r1.contains("Edge.Cuts"), "{r1}");
+        let (b, _, library, notes) = map_edged(&one_sheet(), edges, &r1).unwrap();
+        assert_eq!(b.outline.edges.len(), 6, "{:?}", b.outline);
+        let fp = &library.footprints["Lib R"].footprint;
+        assert!(fp.graphics.values().all(|g| g.layer != "edge"), "{fp:?}");
+        assert_eq!(reasons(&notes, "R1"), ["edge_in_outline"], "{notes:?}");
+    }
+
+    #[test]
+    fn a_rule_sets_width_is_no_stricter_than_the_tracks_kicad_accepted() {
+        // GB-CART256K-A: Default's router width 0.32 mm, KiCad's minimum
+        // 0.2 mm, tracks of 0.2 mm on nets of no class.
+        let pf = super::super::project::read(
+            r#"{"board": {"design_settings": {"rules": {"min_track_width": 0.2}}},
+                "net_settings": {"classes": [{"name": "Default", "clearance": 0.2, "track_width": 0.32}]}}"#,
+        )
+        .unwrap();
+        let edges = r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#;
+        let track = |w: &str| {
+            format!(
+                r#"{r1} (segment (start 9.5 10) (end 5 10) (width {w}) (layer "F.Cu") (net 1) (uuid "t1"))"#,
+                r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
+            )
+        };
+        let (b, _, _, notes) = map_with(&one_sheet(), edges, &track("0.2"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(200_000));
+        let n: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "narrower_tracks")
+            .collect();
+        assert_eq!(n.len(), 1, "{notes:?}");
+        assert_eq!(n[0].0.error.details["track"], "t1");
+        assert_eq!(n[0].0.error.details["kicad_nm"], 320_000);
+        let (b, _, _, notes) = map_with(&one_sheet(), edges, &track("0.32"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(320_000));
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.details["reason"] != "narrower_tracks")
+        );
+        // A track under KiCad's own minimum doesn't take the rule below it.
+        let (b, _, _, _) = map_with(&one_sheet(), edges, &track("0.15"), Some(&pf)).unwrap();
+        assert_eq!(b.rules.track_width_nm, Some(200_000));
+    }
+
+    #[test]
+    fn teardrops_and_empty_texts_are_left_out_and_said() {
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5).replace(
+            "(attr smd )",
+            r#"(attr smd ) (fp_text user "" (at 0 2 0) (layer "F.Fab") (uuid "x1") (effects (font (size 1 1) (thickness 0.15))))"#,
+        );
+        let items = format!(
+            r#"{r1}
+            (zone (net 2) (net_name "B") (layer "F.Cu") (uuid "td") (attr (teardrop (type padvia)))
+              (connect_pads yes (clearance 0)) (min_thickness 0.0254)
+              (polygon (pts (xy 9 9) (xy 11 9) (xy 11 11))))
+            (zone (net 2) (net_name "B") (layer "F.Cu") (uuid "z0")
+              (connect_pads yes (clearance 0)) (min_thickness 0.2)
+              (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))"#
+        );
+        let (b, _, library, notes) = map_items(&one_sheet(), &items).unwrap();
+        assert_eq!(reasons(&notes, "td"), ["teardrop"]);
+        assert_eq!(b.pours.len(), 1, "the teardrop isn't a pour");
+        let (_, p) = b.pours.values().next().unwrap();
+        assert_eq!(p.clearance_nm, None, "a clearance of 0 is the net's");
+        let fp = &library.footprints["Lib R"].footprint;
+        assert!(
+            fp.graphics
+                .values()
+                .all(|g| !matches!(&g.shape, Shape::Text { text, .. } if text.is_empty())),
+            "{fp:?}"
+        );
+        assert_eq!(reasons(&notes, "R1"), ["empty_text"]);
+    }
+
+    #[test]
+    fn a_footprint_naming_a_unit_away_from_its_parts_sheet_is_placed_at_the_part() {
+        // U1's unit 1 (its home) on sheet A, unit 2 on sheet B; KiCad's
+        // footprint path names unit 2's symbol, under B (osm-l-bmc-som's
+        // U2, lpddr4-test-board's).
+        use crate::kicad::hier::tests::{LIB2, unit};
+        let root = format!(
+            r#"(kicad_sch (version 20250114) (uuid "r") {LIB2}
+              (sheet (at 100 40) (size 20 10) (uuid "sa")
+                (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "a.kicad_sch" (at 0 0 0)))
+              (sheet (at 100 60) (size 20 10) (uuid "sb")
+                (property "Sheetname" "B" (at 0 0 0)) (property "Sheetfile" "b.kicad_sch" (at 0 0 0))))"#
+        );
+        let a = format!(
+            r#"(kicad_sch (version 20250114) (uuid "a") {LIB2} {u})"#,
+            u = unit("U1", "q1", 1, 50.0, 50.0, &[("/r/sa", "U1")])
+        );
+        let b = format!(
+            r#"(kicad_sch (version 20250114) (uuid "b") {LIB2} {u})"#,
+            u = unit("U1", "q2", 2, 80.0, 50.0, &[("/r/sb", "U1")])
+        );
+        let f = files(&[
+            ("demo.kicad_sch", root),
+            ("a.kicad_sch", a),
+            ("b.kicad_sch", b),
+        ]);
+        let fp = fp_on("U1", "(path \"/sb/q2\")", 10.0, 0.0, "F.Cu", "", 0.5);
+        let (b, _, _, _) = map_items(&f, &fp).unwrap();
+        let keys: Vec<&Vec<Key>> = b.placements.keys().collect();
+        assert_eq!(
+            keys,
+            [&vec![
+                Key::new("instance", "demo.kicad_sch:sa"),
+                Key::new("component", "a.kicad_sch:q1"),
+            ]],
+            "U1 lives on A, its home"
+        );
+    }
+
+    #[test]
+    fn a_pads_polygon_is_tidied_of_kicads_repeats_and_spikes() {
+        // p12: closed by repeating its first point.
+        let p = tidy(&[[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]]);
+        assert_eq!(p, [[0, 0], [10, 0], [10, 5], [0, 5]]);
+        assert!(crate::footprint::simple(&p));
+        // p5: and running back over its first edge before closing.
+        let p = tidy(&[
+            [432_210, 0],
+            [-436_000, 0],
+            [-436_000, 270_000],
+            [540_000, 108_000],
+            [432_000, 0],
+            [432_210, 0],
+        ]);
+        assert!(crate::footprint::simple(&p), "{p:?}");
+        assert_eq!(p.len(), 4, "{p:?}");
+        // A point on a straight run stays (the outline runs on through it).
+        let p = tidy(&[[0, 0], [5, 0], [10, 0], [10, 5], [0, 5]]);
+        assert_eq!(p.len(), 5);
+    }
+
+    #[test]
+    fn a_boards_empty_text_is_left_out_and_said() {
+        let items = r#"(gr_text "" (at 5 5 0) (layer "F.SilkS") (uuid "e0") (effects (font (size 1 1) (thickness 0.15))))"#;
+        let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
+        assert!(b.drawings.is_empty());
+        assert_eq!(reasons(&notes, "e0"), ["empty_text"]);
+    }
+}

@@ -581,6 +581,7 @@ pub fn footprint_create(
     name: &str,
     id: Option<&str>,
     mount: Option<&str>,
+    height: Option<&str>,
     ops: &[Value],
     expected: Option<&str>,
 ) -> Result<Value> {
@@ -606,6 +607,9 @@ pub fn footprint_create(
     if let Some(m) = mount {
         f.mount = mount_param(m)?;
     }
+    if let Some(h) = height {
+        f.height_nm = height_param(h, p.manifest.default_unit)?;
+    }
     let root = session.root().to_path_buf();
     let applied = crate::fpedit::apply(&mut f, ops, p.manifest.default_unit, &|path| {
         model_hash(&root, path)
@@ -620,7 +624,7 @@ pub fn footprint_create(
         &path,
         &f,
         crate::footprint::KIND,
-        crate::footprint::FORMAT,
+        crate::footprint::format_of(&f),
     )?;
     let mut v = footprint_json(session.project().library(SELF)?, &id)?;
     v["added"] = json!(applied.added);
@@ -673,6 +677,25 @@ pub struct FootprintFields {
     pub tags: Option<Vec<String>>,
     pub mount: Option<String>,
     pub flags: Option<Vec<String>>,
+    /// A length, or `none` to take it off (ryueda 9.C).
+    pub height: Option<String>,
+}
+
+/// A footprint's height from its parameter: a length not below 0, or
+/// `none`.
+fn height_param(text: &str, unit: crate::units::Unit) -> Result<Option<i64>> {
+    if text == "none" {
+        return Ok(None);
+    }
+    let nm = crate::coord::nm(&json!(text), unit)?;
+    if nm < 0 {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("a footprint's height {text} is below 0"),
+        )
+        .with("param", "height"));
+    }
+    Ok(Some(nm))
 }
 
 /// `footprint.edit` (ryueda 7.F): its fields and a batch of ops, all or
@@ -706,6 +729,9 @@ pub fn footprint_edit(
     }
     if let Some(m) = &e.mount {
         f.mount = mount_param(m)?;
+    }
+    if let Some(h) = &e.height {
+        f.height_nm = height_param(h, p.manifest.default_unit)?;
     }
     if let Some(list) = &e.flags {
         f.flags = list
@@ -761,7 +787,7 @@ pub fn footprint_edit(
         &path,
         &f,
         crate::footprint::KIND,
-        crate::footprint::FORMAT,
+        crate::footprint::format_of(&f),
     )?;
     let mut v = footprint_json(session.project().library(SELF)?, &id)?;
     v["added"] = json!(applied.added);
@@ -848,6 +874,7 @@ pub fn footprint_render(
         svg: crate::board::cmd::svg_param(format)?,
         ratsnest: &[],
         findings: &[],
+        compare: None,
     };
     let (mut v, mime, bytes) = crate::board::render::render("footprint", &s, &ask)?;
     if let Some(o) = v.as_object_mut() {
@@ -1629,6 +1656,44 @@ mod part_data_tests {
         .unwrap();
         let s = Session::open(&board).unwrap();
         (dir, s)
+    }
+
+    /// A footprint's height (ryueda 9.C): set on create and edit, taken off
+    /// with `none`, written at format 2 only while it has one.
+    #[test]
+    fn a_footprints_height_is_set_changed_and_taken_off() {
+        let (dir, mut s) = session_with_capacitor();
+        footprint_create(&mut s, "Tall", Some("tall"), None, Some("1.2mm"), &[], None).unwrap();
+        let path = dir.path().join("board/library/footprints/tall.json");
+        let read = |p: &std::path::Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        let v = read(&path);
+        assert_eq!(
+            (v["height_nm"].clone(), v["format"].clone()),
+            (json!(1_200_000), json!(2)),
+            "{v}"
+        );
+        let edit = |s: &mut Session, h: &str| {
+            footprint_edit(
+                s,
+                "tall",
+                &FootprintFields {
+                    height: Some(h.into()),
+                    ..Default::default()
+                },
+                &[],
+                None,
+            )
+        };
+        edit(&mut s, "3mm").unwrap();
+        assert_eq!(read(&path)["height_nm"], 3_000_000);
+        edit(&mut s, "none").unwrap();
+        let v = read(&path);
+        assert!(v.get("height_nm").is_none(), "{v}");
+        assert_eq!(v["format"], 1);
+        let e = edit(&mut s, "-1mm").unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
     }
 
     /// The fixture catalogue synced into a cache of its own.

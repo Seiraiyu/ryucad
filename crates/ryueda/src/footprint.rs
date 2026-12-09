@@ -14,7 +14,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.footprint";
-pub const FORMAT: u64 = 1;
+/// The newest format read; a footprint is written in [`format_of`]'s.
+pub const FORMAT: u64 = 2;
+
+/// The format a footprint is written in: 2 when a model is a ryucad part
+/// (ryueda 9.B), else 1, so an older ryueda reads every footprint written
+/// without one.
+pub fn format_of(f: &Footprint) -> u64 {
+    // A stated height is format 2 as well (ryueda 9.C, question 1656).
+    if f.height_nm.is_some() || f.models.iter().any(|m| matches!(m.model, Model::Ryucad(_))) {
+        2
+    } else {
+        1
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +55,10 @@ pub struct Footprint {
     pub fields: Fields,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<Placed>,
+    /// Its tallest point above the board placed on top (ryueda 9.C):
+    /// what height keepouts judge; ryucad's PCBA import measures it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_nm: Option<i64>,
 }
 
 /// How the footprint is mounted, as a placement file reads it.
@@ -418,11 +435,24 @@ fn unit_scale() -> [i64; 3] {
     [1_000_000; 3]
 }
 
-/// What a 3D model is. Stage 9 adds ryucad parts beside STEP files.
+/// What a 3D model is: a STEP file, or a ryucad part (ryueda 9.B).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Model {
     Step(StepModel),
+    /// A ryucad project's part (ryueda 9.B, design 1037): `project`
+    /// relative to this project's root, `rev` as ryucad's instances take
+    /// it (`working`, a Git revision, `label:<L>`). Written at format 2.
+    Ryucad(RyucadModel),
+}
+
+/// A part of a ryucad project in the same repository.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RyucadModel {
+    pub project: String,
+    pub part: String,
+    pub rev: String,
 }
 
 /// A STEP file committed under `library/models/`, by its bytes.

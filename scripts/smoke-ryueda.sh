@@ -5,10 +5,12 @@
 # net of its own), its netlist, ERC and check, a library component
 # released (PDM) in a repository of its own, undo and redo through the
 # daemon, the activity log, a board placed, routed, checked, rendered and
-# exported, made four layers with a track on in1 and exported again, a
+# exported (IPC-2581 too, and its PCBA written and checked), made four
+# layers with a track on in1 and exported again, a
 # part turned over to the bottom and back, a ground plane poured and
 # deleted, a track deleted and undone through the ratsnest, a footprint
-# drawn by ops, rendered, linted and deleted, the daemon's
+# drawn by ops, rendered, linted and deleted, the board released and
+# packaged from its official commit and the package verified, the daemon's
 # status and stop, and a run in process.
 #
 #   scripts/smoke-ryueda.sh path/to/ryueda [path/to/kicad] [path/to/ryueda-app]
@@ -22,6 +24,13 @@ set -eu
 exe=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 kicad=${2:-$(dirname "$0")/../crates/ryueda/tests/data/kicad}
 kicad=$(cd "$kicad" && pwd)
+# Where the small board's PCBA is copied for ryucad's smoke test
+# (full.yml), made absolute before the session's cd.
+mcad_out=""
+if [ -n "${RYUEDA_SMOKE_MCAD:-}" ]; then
+    mkdir -p "$RYUEDA_SMOKE_MCAD"
+    mcad_out=$(cd "$RYUEDA_SMOKE_MCAD" && pwd)
+fi
 app=""
 if [ -n "${3:-}" ]; then
     app=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
@@ -146,6 +155,25 @@ n=$(find fab -type f | wc -l | tr -d ' ')
 # Nine Gerber layers, two BOMs, two pick and place files, the manifest;
 # no drill file, since nothing is drilled.
 [ "$n" = 14 ] || { echo "FAIL the package has $n files, not 14: $(find fab -type f)" && exit 1; }
+# IPC-2581 (ryueda 9.A): the board as one file beside its manifest.
+run board export main --out ipc --format ipc2581 --time-stamp 2026-01-01T00:00:00Z
+has '"ipc2581"' "the board exports as IPC-2581"
+n=$(find ipc -name '*.ipc2581.xml' | wc -l | tr -d ' ')
+[ "$n" = 1 ] || { echo "FAIL no IPC-2581 file: $(find ipc -type f)" && exit 1; }
+# The PCBA (ryueda 9.B, design 1037's gate): the small board's mechanical
+# description with its models beside it, current by --check. With
+# RYUEDA_SMOKE_MCAD set, the folder is copied there for ryucad's smoke
+# test to import (full.yml).
+run board mcad main --out mcad
+has '.pcba.json"' "the board writes its PCBA"
+doc=$(find mcad -maxdepth 1 -name '*.pcba.json' | head -n 1)
+[ -s "$doc" ] || { echo "FAIL no PCBA written: $(find mcad -type f)" && exit 1; }
+[ -n "$(find mcad/models -name '*.step')" ] || { echo "FAIL no models beside the PCBA" && exit 1; }
+run board mcad main --check "$doc"
+has '"current":true' "the PCBA is current"
+if [ -n "$mcad_out" ]; then
+    cp -R mcad/. "$mcad_out/"
+fi
 # Four copper layers (ryueda 7.A): OUT down two vias to in1 and back,
 # exported again with two more copper files and the vias' drill file.
 run board edit main --layers 4
@@ -281,6 +309,24 @@ i=0
 while [ $i -lt 15 ]; do run undo; i=$((i + 1)); done
 run board status main
 has '"open":0' "undone, the board is as it was"
+# Release packages (ryueda 14.E, design 1035): the project committed, its
+# board numbered, released and committed, then packaged from the official
+# commit and verified, rebuilt byte for byte.
+gitc() { git -C "$work/project" -c user.name=smoke -c user.email=smoke@example.com -c commit.gpgsign=false "$@"; }
+gitc init -q -b main
+run pdm init
+run props set main number=PCB-0001
+gitc add -A
+gitc commit -q -m board
+run release propose main
+has '"label":"A"' "the board is proposed as A"
+gitc add -A
+gitc commit -q -m "board A"
+run release package main --out "$work/pcb.zip"
+has '"label":"A"' "the board's package is of A"
+[ -s "$work/pcb.zip" ] || { echo "FAIL release package wrote nothing" && exit 1; }
+run release package verify "$work/pcb.zip" --rebuild
+has '"rebuilt":true' "the package rebuilds byte for byte"
 if [ -n "$app" ]; then
     out=$("$app" --smoke "$work/project") || true
     case "$out" in

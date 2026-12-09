@@ -14,6 +14,8 @@ use crate::project::{Project, resolve};
 use crate::session::{Session, path_of};
 use crate::source::write_atomic;
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// The files a write changes: each path's new text, or `None` to delete
@@ -74,7 +76,20 @@ pub fn refused(what: &str, errors: &[Fault]) -> Error {
 /// The project as it would be after `writes`, read from the session's
 /// files with them applied.
 pub fn proposed(session: &Session, writes: &Writes) -> Result<Project> {
+    proposed_with(session, writes, &[])
+}
+
+/// [`proposed`] with `blobs` (files of bytes, STEP models) in place
+/// before the writes.
+pub fn proposed_with(
+    session: &Session,
+    writes: &Writes,
+    blobs: &[(String, Arc<[u8]>)],
+) -> Result<Project> {
     let mut files = session.snapshot();
+    for (path, bytes) in blobs {
+        files.insert(path.clone(), bytes.clone());
+    }
     for (path, text) in &writes.0 {
         match text {
             Some(t) => {
@@ -99,25 +114,39 @@ pub fn proposed(session: &Session, writes: &Writes) -> Result<Project> {
 
 /// Puts `writes` on disk if they add no error to the project, and takes
 /// them in; refused with the first new fault's code otherwise.
-pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<()> {
+pub fn commit(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
+    commit_with(session, what, writes, Vec::new())
+}
+
+/// [`commit`] with `blobs`, files of bytes (a design import's STEP
+/// models), judged with the writes and written before them, in the same
+/// logged change.
+pub fn commit_with(
+    session: &mut Session,
+    what: &str,
+    mut writes: Writes,
+    mut blobs: Vec<(String, Arc<[u8]>)>,
+) -> Result<()> {
+    blobs.sort_by(|a, b| a.0.cmp(&b.0));
     let t = std::time::Instant::now();
     let mut after = {
         let _s = crate::profile::stage("proposed");
-        proposed(session, &writes)?
+        proposed_with(session, &writes, &blobs)?
     };
     // Blocks laid out whose drawing this changes are laid out again, in
     // the same change, so no agent meets a stale sheet.
     let keeping = crate::profile::stage("keep_current");
+    // A block whose layout the write holds isn't laid out again (an
+    // import's every sheet: 614 s of lpddr4-test-board's 797, ryueda 11.B).
+    let written: std::collections::BTreeSet<&str> =
+        writes.0.iter().map(|(p, _)| p.as_str()).collect();
     let current: Vec<(String, Option<String>)> =
-        crate::schemcmd::keep_current(session.project(), &after)
-            .into_iter()
-            .filter(|(path, _)| !writes.0.iter().any(|(p, _)| p == path))
-            .collect();
+        crate::schemcmd::keep_current(session.project(), &after, &written);
     drop(keeping);
     if !current.is_empty() {
         writes.0.extend(current);
         let _s = crate::profile::stage("proposed");
-        after = proposed(session, &writes)?;
+        after = proposed_with(session, &writes, &blobs)?;
     }
     let judging = crate::profile::stage("faults");
     let added = added_errors(&session.project().faults(), &after.faults());
@@ -129,22 +158,28 @@ pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<(
     // A dry run (ryueda 8.A): judged as a real write, then taken as the
     // session's project without touching disk; the server restores it.
     if session.is_dry() {
+        if !blobs.is_empty() {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a dry run of a write with model files is its request's own --dry-run",
+            ));
+        }
         let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
         session.preview(after, &written, writes.0);
         return Ok(());
     }
     let t = std::time::Instant::now();
     let root = session.root().to_path_buf();
-    let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
+    let written: Vec<String> = blobs
+        .iter()
+        .map(|(p, _)| p.clone())
+        .chain(writes.paths().into_iter().map(str::to_owned))
+        .collect();
     let writing = crate::profile::stage("write_files");
-    for (path, text) in writes.0 {
-        let at = path_of(&root, &path);
-        match text {
-            Some(t) => write_atomic(&at, t)?,
-            None if at.exists() => crate::activity::remove_file(&root, &at)?,
-            None => {}
-        }
+    for (path, bytes) in &blobs {
+        write_atomic(&path_of(&root, path), bytes)?;
     }
+    put_files(&root, writes.0)?;
     drop(writing);
     session.phase("write.files", t.elapsed());
     let t = std::time::Instant::now();
@@ -155,6 +190,28 @@ pub fn commit(session: &mut Session, what: &str, mut writes: Writes) -> Result<(
     };
     session.phase("write.adopt", t.elapsed());
     adopted
+}
+
+/// Puts `writes` on disk: each path's last write (`None` deletes). Many
+/// at once are written in parallel (a design import's thousands: 6.5 s of
+/// osm-l-bmc-som's 12,000 files one after another, ryueda 11.B); the first
+/// error by path is the one given.
+fn put_files(root: &Path, writes: Vec<(String, Option<String>)>) -> Result<()> {
+    let last: BTreeMap<String, Option<String>> = writes.into_iter().collect();
+    let put = |(path, text): (&String, &Option<String>)| -> Result<()> {
+        let at = path_of(root, path);
+        match text {
+            Some(t) => write_atomic(&at, t),
+            None if at.exists() => crate::activity::remove_file(root, &at),
+            None => Ok(()),
+        }
+    };
+    if last.len() < 256 {
+        return last.iter().try_for_each(put);
+    }
+    use rayon::prelude::*;
+    let done: Vec<Result<()>> = last.par_iter().map(put).collect();
+    done.into_iter().collect()
 }
 
 /// Makes the session's dry run real (ryueda 8.A): the writes it judged
@@ -375,6 +432,44 @@ pub fn has_dependents(what: &str, dependents: &[String]) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blobs_are_judged_with_the_writes_and_written_first() {
+        use crate::footprint::Model;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        crate::project::tests::manifest(&root, crate::project::ProjectKind::Design, &[]);
+        let mut s = Session::open(&root).unwrap();
+        let step: Arc<[u8]> = Arc::from(crate::library::tests::STEP);
+        let mut fp = crate::footprint::tests::r0402();
+        let Model::Step(m) = &mut fp.models[0].model else {
+            panic!("r0402's model is a STEP model")
+        };
+        m.path = "library/models/m.step".into();
+        m.blake3 = blake3::hash(&step).to_hex().to_string();
+        let mut w = Writes::default();
+        w.put(
+            "library/footprints/m.json".into(),
+            &fp,
+            crate::footprint::KIND,
+        );
+        // Without the model, the footprint's model is missing: refused.
+        let e = commit_with(&mut s, "t", w.clone(), Vec::new()).unwrap_err();
+        assert_eq!(e.code, Code::ModelFileMissing, "{e:?}");
+        assert!(!root.join("library/footprints/m.json").exists());
+        commit_with(
+            &mut s,
+            "t",
+            w,
+            vec![("library/models/m.step".into(), step.clone())],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(root.join("library/models/m.step")).unwrap(),
+            &step[..]
+        );
+        assert!(s.project().faults().iter().all(|f| !f.is_error()));
+    }
 
     #[test]
     fn errors_are_new_by_code_file_and_place() {

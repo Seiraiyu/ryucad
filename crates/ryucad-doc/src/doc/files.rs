@@ -66,7 +66,11 @@ pub fn parse_item_key(s: &str) -> Result<Id> {
 /// drawings follow (design 417). A manifest stays at the lowest that holds
 /// it, so older builds still read projects that don't use PDM, other
 /// projects or ISO drawings.
-pub const MANIFEST_FORMAT: u64 = 4;
+pub const MANIFEST_FORMAT: u64 = 5;
+
+/// `check.thin_wall` when the manifest writes none: ten microns (design
+/// 1230, question 1716).
+pub const THIN_WALL: f64 = 1e-5;
 
 /// The newest feature format: 2 adds expressions, sketches and sweeps, 3
 /// operations on solids, 4 an assembly's instances, mates and instance
@@ -85,7 +89,8 @@ pub const MANIFEST_FORMAT: u64 = 4;
 /// pattern that follows a part's features or a sketch's points (ryucad
 /// 25.C), 25 a hole's new geometry and cosmetic threads (ryucad 28.B), 26
 /// a hole at places and a fill pattern (ryucad 28.C), 27 a partial
-/// `delete_blend` (ryukei 23.D). A
+/// `delete_blend` (ryukei 23.D), 28 a board blank and an instance's
+/// `pcba` usage (ryueda 9.B). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -101,6 +106,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::body::TOOL_FORMAT,
         super::edit::FORMAT,
         super::edit::PARTIAL_FORMAT,
+        super::blank::FORMAT,
         super::hole::INTENT_FORMAT,
         super::hole::GEOMETRY_FORMAT,
         super::hole::PLACES_FORMAT,
@@ -136,6 +142,10 @@ pub struct Manifest {
     /// The standard its drawings follow unless one says another: ASME
     /// when none is written (question 337).
     pub drawing_standard: Option<super::drawing::Standard>,
+    /// How close two faces of a solid may lie before `check` warns
+    /// (`check.thin_wall`, ryucad 36): a length as written, a bare number
+    /// in the project's unit. [`THIN_WALL`] when none is written.
+    pub thin_wall: Option<String>,
 }
 
 /// A part's ordered feature list, `parts/<part>/part.json`, whether it is
@@ -223,6 +233,8 @@ pub enum Feature {
     Mate(Box<Mate>),
     InstancePattern(Box<InstancePattern>),
     Import(Import),
+    /// The bare board of a PCBA document (ryueda 9.B), written by import.
+    BoardBlank(super::blank::BoardBlank),
     Datum(Box<Datum>),
     /// A path or a helix.
     Path(Box<PathFeature>),
@@ -384,12 +396,21 @@ impl Manifest {
             dependencies: super::deps::Dependencies::new(),
             forked_from: None,
             drawing_standard: None,
+            thin_wall: None,
         }
     }
 
     /// The standard the project's drawings follow by default.
     pub fn standard(&self) -> super::drawing::Standard {
         self.drawing_standard.unwrap_or_default()
+    }
+
+    /// `check.thin_wall` in metres: [`THIN_WALL`] when none is written.
+    pub fn thin_wall(&self) -> f64 {
+        self.thin_wall
+            .as_deref()
+            .and_then(|t| crate::units::Quantity::parse(t, self.default_unit).ok())
+            .map_or(THIN_WALL, |q| q.meters())
     }
 
     pub fn to_json(&self) -> Value {
@@ -409,6 +430,10 @@ impl Manifest {
         }
         if let Some(s) = self.drawing_standard {
             v["drawing_standard"] = json!(s.as_str());
+            v["format"] = json!(4);
+        }
+        if let Some(t) = &self.thin_wall {
+            v["check_thin_wall"] = json!(t);
             v["format"] = json!(MANIFEST_FORMAT);
         }
         v
@@ -448,6 +473,30 @@ impl Manifest {
                 "default_unit must be one of m, cm, mm, um, in, ft",
             )
         })?;
+        let thin_wall = match o.take_opt("check_thin_wall") {
+            None => None,
+            Some(t) => {
+                let text = t.as_str().map(str::to_owned);
+                let ok = text
+                    .as_deref()
+                    .and_then(|s| crate::units::Quantity::parse(s, default_unit).ok());
+                match ok {
+                    Some(q)
+                        if q.dim() == crate::units::Dim::LENGTH
+                            && q.meters().is_finite()
+                            && q.meters() >= 0.0 =>
+                    {
+                        text
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "/check_thin_wall",
+                            "expected a length such as \"10 um\"",
+                        ));
+                    }
+                }
+            }
+        };
         o.finish()?;
         Ok(Manifest {
             default_unit,
@@ -455,6 +504,7 @@ impl Manifest {
             dependencies,
             forked_from,
             drawing_standard,
+            thin_wall,
         })
     }
 }
@@ -753,11 +803,14 @@ pub fn part_format(v: &Value) -> u64 {
     }
 }
 
-/// The lowest manifest format that holds `v`: 4 with a drawing standard,
-/// 3 with dependencies or a fork's origin, 2 with a project ID, else 1.
+/// The lowest manifest format that holds `v`: 5 with a thin-wall
+/// threshold, 4 with a drawing standard, 3 with dependencies or a fork's
+/// origin, 2 with a project ID, else 1.
 pub fn manifest_format(v: &Value) -> u64 {
-    if v.get("drawing_standard").is_some() {
+    if v.get("check_thin_wall").is_some() {
         MANIFEST_FORMAT
+    } else if v.get("drawing_standard").is_some() {
+        4
     } else if v.get("dependencies").is_some() || v.get("forked_from").is_some() {
         3
     } else if v.get("project").is_some() {
@@ -775,7 +828,12 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a partial delete_blend is 27.
+    // Highest first: a board blank and an instance's pcba usage are 28
+    // (ryueda 9.B).
+    if ty == Some("board_blank") || (ty == Some("instance") && v.get("pcba").is_some()) {
+        return super::blank::FORMAT;
+    }
+    // Then a partial delete_blend is 27.
     if ty == Some("delete_blend") && v.get("partial") == Some(&Value::Bool(true)) {
         return super::edit::PARTIAL_FORMAT;
     }
@@ -1131,7 +1189,7 @@ pub fn rename_in_feature(v: &mut Value, from: &str, to: &str) -> bool {
 fn unknown_type(s: &str) -> Error {
     Error::new(
         Code::UnknownFeatureType,
-        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, insert, delete_body, plane, axis, point, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
+        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, insert, delete_body, plane, axis, point, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
     )
     .with("type", s)
 }
@@ -1156,6 +1214,7 @@ impl Feature {
             Feature::Mate(_) => "mate",
             Feature::InstancePattern(_) => "instance_pattern",
             Feature::Import(_) => "import",
+            Feature::BoardBlank(_) => "board_blank",
             Feature::Datum(d) => d.type_name(),
             Feature::Path(p) => p.type_name(),
             Feature::Sweep(_) => "sweep",
@@ -1322,10 +1381,12 @@ impl Feature {
             | Feature::Pattern(_) => 3,
             // An instance of another project's part says so in format 6,
             // an imported one in format 5.
+            Feature::Instance(i) if i.pcba.is_some() => super::blank::FORMAT,
             Feature::Instance(i) if i.rev.project().is_some() => 6,
             Feature::Instance(i) if i.import.is_some() => 5,
             Feature::Instance(_) | Feature::Mate(_) | Feature::InstancePattern(_) => 4,
             Feature::Import(i) => i.format(),
+            Feature::BoardBlank(_) => super::blank::FORMAT,
             Feature::Insert(_) | Feature::DeleteBody(_) => super::insert::FORMAT,
             Feature::CosmeticThread(_) => super::thread::FORMAT,
             Feature::Datum(_) => super::datum::FORMAT,
@@ -1373,6 +1434,7 @@ impl Feature {
             Feature::Mate(m) => m.fields(),
             Feature::InstancePattern(p) => p.fields(),
             Feature::Import(i) => i.fields(),
+            Feature::BoardBlank(b) => b.fields(),
             Feature::Datum(d) => d.fields(),
             Feature::Path(p) => p.fields(),
             Feature::Sweep(w) => w.fields(),
@@ -1453,6 +1515,7 @@ impl Feature {
                 &mut o, default, env,
             )?)),
             "import" => Feature::Import(Import::from_fields(&mut o)?),
+            "board_blank" => Feature::BoardBlank(super::blank::BoardBlank::from_fields(&mut o)?),
             "delete_body" => {
                 Feature::DeleteBody(Box::new(super::body::DeleteBody::from_fields(&mut o)?))
             }
@@ -1494,9 +1557,11 @@ impl Feature {
             Feature::Loft(l) => Some(&l.combine),
             // An import always founds its own solid, a planar face, a
             // fill and an extract their own sheet.
-            Feature::Import(_) | Feature::Planar(_) | Feature::Fill(_) | Feature::Extract(_) => {
-                Some(&NEW)
-            }
+            Feature::Import(_)
+            | Feature::BoardBlank(_)
+            | Feature::Planar(_)
+            | Feature::Fill(_)
+            | Feature::Extract(_) => Some(&NEW),
             // A sew founds the body it sews.
             Feature::Sew(_) => Some(&NEW),
             Feature::Thicken(t) => Some(&t.combine),
@@ -1692,6 +1757,16 @@ impl Feature {
     pub fn import(&self) -> Option<&Import> {
         match self {
             Feature::Import(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The file under `imports/` it reads: an import's STEP file, a board
+    /// blank's PCBA document (ryueda 9.B).
+    pub fn read_file(&self) -> Option<&super::import::FileRef> {
+        match self {
+            Feature::Import(i) => Some(&i.file),
+            Feature::BoardBlank(b) => Some(&b.file),
             _ => None,
         }
     }
@@ -2015,6 +2090,36 @@ fn vector(v: &Value, at: &str) -> Result<[f64; 3]> {
 mod tests {
     use super::*;
     use crate::doc::canonical;
+
+    #[test]
+    fn a_thin_wall_threshold_is_format_5_and_round_trips() {
+        let mut m = Manifest::new(Unit::Mm);
+        assert_eq!(m.thin_wall(), THIN_WALL);
+        assert_eq!(manifest_format(&m.to_json()), FORMAT);
+        m.thin_wall = Some("20 um".to_owned());
+        let v = m.to_json();
+        assert_eq!(
+            (&v["check_thin_wall"], &v["format"]),
+            (&json!("20 um"), &json!(5))
+        );
+        assert_eq!(manifest_format(&v), 5);
+        let back = Manifest::from_json(&v).unwrap();
+        assert_eq!(back, m);
+        assert!((back.thin_wall() - 20e-6).abs() < 1e-18);
+        // A bare number takes the project's unit; a non-length is refused.
+        m.thin_wall = Some("0.02".to_owned());
+        assert!((m.thin_wall() - 20e-6).abs() < 1e-18);
+        let mut bad = m.to_json();
+        bad["check_thin_wall"] = json!("3 deg");
+        let e = Manifest::from_json(&bad).unwrap_err();
+        assert_eq!(e.details["pointer"], "/check_thin_wall");
+        // A drawing standard alone is still format 4.
+        let iso = Manifest {
+            drawing_standard: Some(crate::doc::drawing::Standard::Iso),
+            ..Manifest::new(Unit::Mm)
+        };
+        assert_eq!(iso.to_json()["format"], 4);
+    }
 
     #[test]
     fn shells_and_offsets_are_format_9_and_act_on_their_target() {

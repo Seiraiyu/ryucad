@@ -4,8 +4,21 @@
 //! floating point); what ryueda has no place for is reported once per
 //! file, never guessed at.
 
+pub mod board;
+pub mod connect;
+pub mod dru;
+pub mod embedded;
 pub mod footprint;
+pub mod hier;
 pub mod import;
+pub mod libgroup;
+pub mod names;
+pub mod outline;
+pub mod pcb;
+pub mod place;
+pub mod project;
+pub mod rules;
+pub mod sch;
 pub mod sexpr;
 pub mod sim;
 pub mod symbol;
@@ -33,6 +46,10 @@ pub struct Notes {
     pub unmapped: BTreeSet<String>,
     /// The file's format version, past what KiCad 9 writes.
     pub newer: Option<u64>,
+    /// `Some` in a project's embedded symbols: pins of one number, unit and
+    /// place merged into one (KiCad's stacked pins), each `<symbol>
+    /// <number>`. `None` (libraries, stage 0): such pins are refused.
+    pub stacked: Option<BTreeSet<String>>,
 }
 
 impl Notes {
@@ -119,6 +136,19 @@ impl Notes {
                     ),
                 )
                 .with("layers", &self.unmapped),
+            );
+        }
+        if let Some(st) = self.stacked.as_ref().filter(|s| !s.is_empty()) {
+            out.push(
+                Fault::warning(
+                    Code::ImportDropped,
+                    format!(
+                        "{path}: stacked pins merged, one pin per number: {}",
+                        st.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                )
+                .with("reason", "stacked_pin")
+                .with("pins", st),
             );
         }
         out.into_iter().map(|f| f.with("path", path)).collect()

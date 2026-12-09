@@ -39,8 +39,9 @@ pub const KIND: &str = "ryupdm.config";
 /// (design 436), 5 `part_number.schemes` (design 734), 6
 /// `part_number.ledger` (design 936), 7 schemes' `kind` (design 937), 8
 /// `eco.required`, schemes of `kind: eco`, rules' `priority` and
-/// `approvals.self`, ryuplm's only (design 1027).
-pub const FORMAT: u64 = 8;
+/// `approvals.self`, ryuplm's only (design 1027), 9 `packages.formats`'
+/// `fab`, `assembly` and `schematic`, ryueda's (design 1035).
+pub const FORMAT: u64 = 9;
 
 /// How a part's revisions are labelled. Labels are always derived from the
 /// scheme, never typed.
@@ -591,7 +592,13 @@ impl Config {
 
     /// The lowest format that holds these settings.
     pub fn format(&self) -> u64 {
-        if self.eco_required
+        if self
+            .packages
+            .as_ref()
+            .is_some_and(|p| p.iter().any(|f| f.ryueda()))
+        {
+            9
+        } else if self.eco_required
             || self.schemes.iter().any(|s| s.kind == SchemeKind::Eco)
             || self
                 .approvals
@@ -676,6 +683,17 @@ impl Config {
         self.packages
             .clone()
             .unwrap_or_else(|| crate::package::Format::DEFAULT.to_vec())
+    }
+
+    /// The formats a release's package holds when `product` builds it:
+    /// the project's, else that product's defaults
+    /// ([`crate::package::Format::defaults`]); `None` when the project
+    /// names none and the product builds no packages.
+    pub fn package_formats_for(&self, product: &str) -> Option<Vec<crate::package::Format>> {
+        match &self.packages {
+            Some(f) => Some(f.clone()),
+            None => crate::package::Format::defaults(product).map(<[_]>::to_vec),
+        }
     }
 
     pub fn from_json(v: &Value) -> Result<Config> {
@@ -846,6 +864,16 @@ impl Config {
                 "/packages/formats",
             )?);
             po.finish()?;
+            if declared < 9
+                && c.packages
+                    .as_ref()
+                    .is_some_and(|p| p.iter().any(|f| f.ryueda()))
+            {
+                return Err(invalid(
+                    "/packages",
+                    "fab, assembly and schematic need format 9: write the file at format 9 (pdm configure does)",
+                ));
+            }
         }
         o.finish()?;
         Ok(c)
@@ -886,6 +914,33 @@ pub fn branch_name(b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_formats_default_by_product() {
+        use crate::package::Format;
+        let none = Config::default();
+        assert_eq!(
+            none.package_formats_for("ryucad"),
+            Some(none.package_formats())
+        );
+        assert_eq!(
+            none.package_formats_for("ryueda"),
+            Some(Format::DEFAULT_EDA.to_vec())
+        );
+        assert_eq!(none.package_formats_for("ryuplm"), None);
+        let named = Config {
+            packages: Some(vec![Format::Bom, Format::Fab]),
+            ..Config::default()
+        };
+        assert_eq!(
+            named.package_formats_for("ryueda"),
+            Some(vec![Format::Bom, Format::Fab])
+        );
+        assert_eq!(
+            named.package_formats_for("ryuplm"),
+            Some(vec![Format::Bom, Format::Fab])
+        );
+    }
 
     fn full() -> Value {
         json!({
@@ -1105,6 +1160,29 @@ mod tests {
         assert!(c.decl("number").unwrap().required);
         assert!(!c.decl("description").unwrap().revising);
         assert_eq!(c.decl("nothing"), None);
+    }
+
+    #[test]
+    fn ryuedas_package_formats_need_format_9() {
+        use crate::package::Format;
+        let c = Config {
+            packages: Some(vec![Format::Bom, Format::Fab]),
+            ..Config::default()
+        };
+        assert_eq!(c.format(), 9);
+        let v = c.to_json();
+        assert_eq!(v["packages"]["formats"], json!(["bom", "fab"]));
+        assert_eq!(Config::from_json(&v).unwrap().packages, c.packages);
+        let mut old = v.clone();
+        old["format"] = json!(8);
+        let e = Config::from_json(&old).unwrap_err();
+        assert_eq!(e.details["pointer"], "/packages");
+        // The plain formats stay at 4.
+        let plain = Config {
+            packages: Some(vec![Format::Bom]),
+            ..Config::default()
+        };
+        assert_eq!(plain.format(), 4);
     }
 
     #[test]

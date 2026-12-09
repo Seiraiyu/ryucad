@@ -370,6 +370,7 @@ fn ftc_07s_seam_pair_is_met_once_its_run_stops() {
         edge: e,
         faces: [ia, ib],
         kind: SeamKind::Frontier,
+        smooth: false,
     };
     let wr = working(run);
     let surface = work.surfaces[work.faces[wr].surface].clone();
@@ -962,6 +963,7 @@ fn the_held_seams_past_the_cap_are_named_by_the_result() {
             edge: e,
             faces: [fs[0], fs[1]],
             kind: SeamKind::Fixed,
+            smooth: false,
         }
     };
     let (e0, e1, e2) = (edges[0], edges[1], edges[2]);
@@ -2643,4 +2645,399 @@ fn ftc_07s_nurbs_cannot_be_kept_off_its_pin() {
         ),
         None
     );
+}
+
+/// Plan 25.B (#1176): an ambiguous walk retries with the held seams the
+/// table met past the cap, once, and from a build that capped nothing;
+/// no other walk failure does, and no build with nothing to cap.
+#[test]
+fn an_ambiguous_walk_retries_once_with_its_seams_past_the_cap() {
+    use super::ambiguous_retry;
+    use super::walk::WalkError;
+    use std::collections::BTreeSet;
+    let b = block();
+    let e: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let none = BTreeSet::new();
+    let some = BTreeSet::from([e[0]]);
+    let ambiguous = WalkError::Ambiguous { piece: 3 };
+    assert_eq!(
+        ambiguous_retry(ambiguous, &none, some.clone()),
+        Some(some.clone())
+    );
+    // Nothing past the cap there: no retry.
+    assert_eq!(ambiguous_retry(ambiguous, &none, BTreeSet::new()), None);
+    // A build that capped seams never retries again.
+    assert_eq!(
+        ambiguous_retry(ambiguous, &some, BTreeSet::from([e[1]])),
+        None
+    );
+    // Other walk failures don't.
+    for other in [
+        WalkError::Open { piece: 3 },
+        WalkError::Clipped { piece: 3 },
+        WalkError::Halted { piece: 3 },
+    ] {
+        assert_eq!(
+            ambiguous_retry(other, &none, some.clone()),
+            None,
+            "{other:?}"
+        );
+    }
+}
+
+/// Plan 25.B: a retry answers only if it built; anything else leaves the
+/// first failure.
+#[test]
+fn only_a_retry_that_builds_answers() {
+    use super::built;
+    assert!(built(built_rung()).is_some());
+    assert!(built(walked_rung()).is_none());
+    assert!(built(refused_rung()).is_none());
+    assert!(built(super::Rung::Unchanged).is_none());
+}
+
+/// Plan 25.B: the pairs whose stretches the table met past the cap, at a
+/// piece's own face or a face its arcs lie in; a stretch within the cap,
+/// an edge of an operand, or a pair touching neither face is not named.
+#[test]
+fn the_pairs_met_past_the_cap_at_a_piece_are_named() {
+    use super::seams_past_cap_at;
+    use crate::boolean::FaceRef;
+    use crate::boolean::table::{Ge, Member, Table};
+    use crate::geom::{Curve, Curve2, Line, Line2, Point2, Point3, Vector2};
+    use crate::topo::Sense;
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = block();
+    let fs: Vec<FaceId> = b.faces().collect();
+    let (own, lies, x, y) = (fs[0], fs[1], fs[2], fs[3]);
+    let fr = |face| FaceRef { op: 0, face };
+    let cap = crate::tol::TOLERANCE_CAP;
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap());
+    let line2 = Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+    let ge = |tolerance: f64, member: Member, on: &[FaceId]| Ge {
+        start: 0,
+        end: 0,
+        curve: line.clone(),
+        interval: [0.0, 1.0],
+        tolerance,
+        members: vec![member],
+        pcurves: on
+            .iter()
+            .map(|&f| (fr(f), (line2.clone(), [0.0, 1.0])))
+            .collect::<BTreeMap<_, _>>(),
+    };
+    let stretch = |pair| Member::Stretch { pair, index: 0 };
+    let table = Table {
+        // Pair 0: own and x; pair 1: lies and y; pair 2: x and y.
+        pairs: vec![(fr(own), fr(x)), (fr(y), fr(lies)), (fr(x), fr(y))],
+        edges: vec![
+            // The piece's arc: it lies in `lies`.
+            ge(1e-8, stretch(2), &[lies]),
+            // Past the cap on pair 0 (own) and pair 1 (lies): named.
+            ge(2.0 * cap, stretch(0), &[]),
+            ge(2.0 * cap, stretch(1), &[]),
+            // Past the cap on pair 2 (x and y): neither face is at the piece.
+            ge(2.0 * cap, stretch(2), &[]),
+        ],
+        ..Default::default()
+    };
+    let arcs = [(0usize, Sense::Forward)];
+    let named = seams_past_cap_at(&table, own, &arcs);
+    let pair = |a: FaceId, b: FaceId| (a.min(b), a.max(b));
+    assert_eq!(named, BTreeSet::from([pair(own, x), pair(lies, y)]));
+    // Within the cap: nothing.
+    let mut within = table.clone();
+    for g in &mut within.edges {
+        g.tolerance = cap;
+    }
+    assert!(seams_past_cap_at(&within, own, &arcs).is_empty());
+}
+
+/// Plan 25.B: the held seams whose two faces stand, in the working body,
+/// for a named pair; a held seam on another pair, or a face with no
+/// working face, is not named.
+#[test]
+fn the_held_seams_of_named_pairs_are_named() {
+    use super::held::{Held, seams_of_pairs};
+    use crate::intersect::SeamKind;
+    use std::collections::{BTreeMap, BTreeSet};
+    let b = block();
+    let edges: Vec<crate::topo::EdgeId> = b.edges().collect();
+    let held_of = |e: crate::topo::EdgeId| {
+        let fs: Vec<FaceId> = b
+            .edge_fins(e)
+            .map(|fin| b.loops[b.fins[fin].loop_].face)
+            .collect();
+        Held {
+            edge: e,
+            faces: [fs[0], fs[1]],
+            kind: SeamKind::Fixed,
+            smooth: false,
+        }
+    };
+    let held = vec![held_of(edges[0]), held_of(edges[1])];
+    // The working body as the input, face for face.
+    let origin: BTreeMap<FaceId, FaceId> = b.faces().map(|f| (f, f)).collect();
+    let [a, c] = held[0].faces;
+    let pairs = BTreeSet::from([(a.min(c), a.max(c))]);
+    assert_eq!(
+        seams_of_pairs(&origin, &held, &pairs),
+        BTreeSet::from([edges[0]])
+    );
+    assert!(seams_of_pairs(&origin, &held, &BTreeSet::new()).is_empty());
+    // A face with no working face: not named.
+    let mut partial = origin.clone();
+    partial.remove(&a);
+    assert!(!seams_of_pairs(&partial, &held, &pairs).contains(&edges[0]));
+}
+
+/// Plan 25.C: a re-trim under two keys is one body after renaming: it runs
+/// under the neutral key, and its made names are derived again under the
+/// caller's, sorted stretches sorted again there.
+#[test]
+fn a_retrim_under_two_keys_is_one_body_after_renaming() {
+    use crate::name::record::recording;
+    use std::cell::RefCell;
+    let b = block();
+    let changes = raised(&b, 0.25);
+    let m = crate::work::Meter::free(); // unmetered: a unit test
+    let run =
+        |k: OpKey| super::retrim_with(k, &b, &changes, super::Narrow::AfterUncertain, &m).unwrap();
+    let from = OpKey(0x25c0);
+    let ((a, ja), d) = recording(|| run(from));
+    for to in (1..8).map(|i| OpKey(0x25c0 + i)) {
+        let (o, jo) = run(to);
+        let memo = RefCell::new(BTreeMap::new());
+        let f = |n| d.rekey(from, to, n, &mut memo.borrow_mut());
+        assert_eq!(a.renamed(f).unwrap().dump(), o.dump(), "{to:?}");
+        let mut x: Vec<String> = ja
+            .renamed(f)
+            .events()
+            .iter()
+            .map(|e| format!("{e:?}"))
+            .collect();
+        let mut y: Vec<String> = jo.events().iter().map(|e| format!("{e:?}")).collect();
+        x.sort();
+        y.sort();
+        assert_eq!(x, y, "{to:?}");
+    }
+}
+
+/// Plan 26.A: FTC 07's torus/cylinder pair, tangent all along its seam
+/// and withheld (the guard above), is not traced whole: the table
+/// answers `Uncertain` having spent little more than the first trace's
+/// cap. Marked not smooth, or with a second seam that isn't, the same
+/// pair is traced on, as before.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn ftc_07s_smooth_seam_withheld_is_not_traced_whole() {
+    use crate::boolean::table::{Scope, build_capped};
+    use crate::codec::decode_body;
+    let input = decode_body(include_bytes!(
+        "../../../tests/data/nist_ftc_07_seam_input.body"
+    ))
+    .unwrap();
+    let work = decode_body(include_bytes!(
+        "../../../tests/data/nist_ftc_07_seam_work.body"
+    ))
+    .unwrap();
+    let e = input
+        .edges()
+        .find(|&e| input.edge_fins(e).count() == 2)
+        .expect("the seam edge");
+    assert_eq!(super::held::held_class(&input, e), Some(true));
+    let fins: Vec<_> = input.edge_fins(e).collect();
+    let face = |fin| input.loops[input.fins[fin].loop_].face;
+    let working = |f: FaceId| match work.by_name(input.faces[f].name) {
+        Some(EntityId::Face(w)) => w,
+        _ => panic!("no working face for {f:?}"),
+    };
+    let (wa, wb) = (working(face(fins[0])), working(face(fins[1])));
+    let spent = |smooth: &[bool]| {
+        let mut seam = super::body::seam_for(
+            &input,
+            e,
+            (&work, wa),
+            (&work, wb),
+            crate::intersect::SeamKind::Running,
+        )
+        .expect("with pcurves");
+        let key = if wa < wb {
+            (wa, wb)
+        } else {
+            seam.pcurves.swap(0, 1);
+            (wb, wa)
+        };
+        let pairs: std::collections::BTreeSet<(FaceId, FaceId)> = [key].into();
+        // The seam once for each flag.
+        let list = smooth
+            .iter()
+            .map(|&smooth| crate::intersect::Seam {
+                smooth,
+                ..seam.clone()
+            })
+            .collect();
+        let seams: crate::intersect::Seams = [(key, list)].into();
+        let w = crate::work::Work::unlimited();
+        let m = crate::work::Meter::new(&w);
+        let ops = [work.clone()];
+        // Under a cap of its own, so the whole trace stops soon.
+        let r = m.capped_by(1 << 20, || {
+            build_capped(
+                &ops,
+                Scope::Pairs(&pairs),
+                Some(crate::work::Scope::Meet),
+                Some(&seams),
+                &m,
+            )
+        });
+        assert!(r.is_err(), "the pair never certifies");
+        m.spent()
+    };
+    let (smooth, traced) = (spent(&[true]), spent(&[false]));
+    eprintln!("ftc 07's smooth pair: {smooth} units");
+    // The first trace's cap and both faces' rails searches, at five units
+    // a part since plan 26.B: 441,693 units (about 141,000, under
+    // `1 << 18`, at one).
+    assert!(smooth < 1 << 19, "{smooth}");
+    assert!(traced > 1 << 20, "{traced}");
+    // One seam of two not smooth: every seam must be, so it is traced.
+    let mixed = spent(&[true, false]);
+    assert!(mixed > 1 << 20, "{mixed}");
+}
+
+/// The bent rod with its far cap (the plane at y = 3) and the seam where
+/// that end's cylinder leaves the bend, a circle of radius 0.3 the two
+/// are tangent along, given `tolerance`: the cap, the cylinder, the bend
+/// and the seam (#1186, plan 27.A). Moving the cap re-trims the cylinder
+/// alone, so the seam is held at the frontier, and its pair's first trace
+/// fails, so the table meets the pair along the seam.
+fn loose_rod(tolerance: f64) -> (Body, FaceId, [FaceId; 2], crate::topo::EdgeId) {
+    use crate::geom::Surface;
+    use crate::intersect::face_box;
+    use crate::tol::Tolerance;
+    let (mut b, _) = crate::testing::bent_rod();
+    let faces_of = |b: &Body, e: crate::topo::EdgeId| -> Vec<FaceId> {
+        b.edge_fins(e)
+            .map(|fin| b.loops[b.fins[fin].loop_].face)
+            .collect()
+    };
+    let cap = b
+        .faces()
+        .find(|&f| {
+            matches!(b.surfaces[b.faces[f].surface], Surface::Plane(_))
+                && face_box(&b, f).min().y > 2.9
+        })
+        .expect("the far cap");
+    let side = b
+        .faces()
+        .find(|&f| {
+            matches!(b.surfaces[b.faces[f].surface], Surface::Cylinder(_))
+                && b.edges().any(|e| {
+                    let fs = faces_of(&b, e);
+                    fs.contains(&f) && fs.contains(&cap)
+                })
+        })
+        .expect("the far cylinder");
+    let (seam, bend) = b
+        .edges()
+        .find_map(|e| {
+            let fs = faces_of(&b, e);
+            let other = *fs.iter().find(|&&g| g != side)?;
+            (fs.len() == 2
+                && fs.contains(&side)
+                && matches!(b.surfaces[b.faces[other].surface], Surface::Torus(_)))
+            .then_some((e, other))
+        })
+        .expect("the seam");
+    let loose = Tolerance::new(tolerance).unwrap();
+    let (start, end) = (b.edges[seam].start, b.edges[seam].end);
+    b.edges[seam].tolerance = loose;
+    b.vertices[start].tolerance = loose;
+    b.vertices[end].tolerance = loose;
+    assert_eq!(crate::check::check(&b), []);
+    (b, cap, [side, bend], seam)
+}
+
+/// #1186 (plan 27.A): the cap's retry hands the seams it names to the
+/// build. The bent rod's far cap moved 0.2 out, its cylinder's seam with
+/// the bend at a tolerance of 5e-5 (slack 5e-4): held as it is, the seam
+/// is certified within 1.81e-4, past the cap; certified to the cap, within
+/// 4.52e-5. So the rung's build is refused past the cap, built once more
+/// with that seam capped, and answers a body within the cap. A retry that
+/// handed the build no seam, or a build that ignored them, would answer
+/// `ToleranceTooLarge`, or run out of the room the test gives it.
+#[test]
+fn the_caps_retry_builds_with_its_seams_capped() {
+    use super::{Build, Rung, attempt};
+    use crate::intersect::{SeamKind, pcurve_certified};
+    use crate::tol::TOLERANCE_CAP;
+    const ROOM: u64 = 1 << 22;
+    let (b, cap, [side, bend], seam) = loose_rod(5e-5);
+    // unmetered: a unit test.
+    let free = crate::work::Meter::free();
+    // The twin is the shape it claims: each of the seam's pcurves is
+    // certified past the cap against the slack, and within it against
+    // the cap, as `known::branch` asks of them.
+    let known = super::body::seam_for(&b, seam, (&b, side), (&b, bend), SeamKind::Frontier)
+        .expect("the held seam");
+    for (k, f) in [side, bend].into_iter().enumerate() {
+        let surface = &b.surfaces[b.faces[f].surface];
+        let (c2, map) = &known.pcurves[k];
+        let bound = |target: f64| {
+            pcurve_certified(
+                surface,
+                &known.curve,
+                known.interval,
+                c2,
+                *map,
+                target,
+                &free,
+            )
+            .expect("a line pcurve is certified")
+        };
+        let slack = bound(10.0 * known.tolerance);
+        assert!(slack > TOLERANCE_CAP, "{slack}");
+        let capped = bound(TOLERANCE_CAP);
+        assert!(capped <= TOLERANCE_CAP, "{capped}");
+    }
+    // The build, through its retry.
+    let out = Rigid::translation(Vector3::new(0.0, 0.2, 0.0));
+    let changes = Changes {
+        motion: BTreeMap::from([(cap, Motion::Rigid(out))]),
+        surface: BTreeMap::from([(cap, b.surfaces[b.faces[cap].surface].transformed(&out))]),
+        ..Changes::default()
+    };
+    let changed = changes.motion.keys().copied().collect();
+    let region = super::region::region(&b, &changed);
+    // Rung 0's region: the cap and its cylinder. The bend is outside.
+    assert!(region.faces.contains(&side) && !region.faces.contains(&bend));
+    let bx = super::body::region_box(&b, &region, super::reach(&b, &changes));
+    // The two builds spend 1,066,882 units. Under ROOM, a retry that
+    // never capped its seam, and so retried without end, stops and fails.
+    let w = crate::work::Work::unlimited();
+    let m = crate::work::Meter::new(&w);
+    let rung = m.capped_by(ROOM, || {
+        attempt(K, &b, &changes, &region, &bx, 0, Build::Only, &m)
+    });
+    let built = match rung {
+        Rung::Done(r) => r.expect("the capped build builds").0,
+        other => panic!("{}", what(&other)),
+    };
+    assert_eq!(crate::check::check(&built), []);
+    assert_eq!(built.faces().count(), b.faces().count());
+    let worst = built
+        .edges()
+        .map(|e| built.edges[e].tolerance.get())
+        .chain(built.vertices().map(|v| built.vertices[v].tolerance.get()))
+        .fold(0.0, f64::max);
+    assert!(worst <= TOLERANCE_CAP, "{worst}");
+    // The seam keeps its edge, at no more than the cap's certificate.
+    let Some(EntityId::Edge(kept)) = built.by_name(b.edges[seam].name) else {
+        panic!("the seam's edge is gone");
+    };
+    assert!(built.edges[kept].tolerance.get() <= TOLERANCE_CAP);
 }

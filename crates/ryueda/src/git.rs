@@ -57,6 +57,7 @@ pub fn project_file(rel: &str) -> bool {
             library::DIR,
             crate::pdm::PROPERTIES,
             crate::board::preset::PRESETS,
+            crate::import::record::IMPORTS,
         ]
         .contains(d),
         [d, _, f] if *d == crate::board::BOARDS => {

@@ -212,3 +212,52 @@ fn holes_answer_within_50_ms_warm_on_the_1000_hole_plate() {
     );
     assert!(warm <= 0.05 * slack(), "{warm:.4} s");
 }
+
+/// ryucad 36.B (#1293): `check` of the plain 1,000-hole plate with
+/// `check.thin_wall` at its 10 µm default takes at most 1.1 times what it
+/// takes with it off. Where nothing is thin, the thin query costs a tenth
+/// at most, and finds nothing.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn thin_walls_add_at_most_a_tenth_to_check_of_the_1000_hole_plate() {
+    let (_d, mut s) = plate(json!({"diameter": 5, "depth": "through_all"}));
+    let time = |s: &mut Session| {
+        let mut fastest = f64::INFINITY;
+        let mut last = Value::Null;
+        for _ in 0..2 {
+            let t = Instant::now();
+            last = must(s, "check", json!({}));
+            fastest = fastest.min(t.elapsed().as_secs_f64());
+        }
+        (fastest, last)
+    };
+    let close = |v: &Value| {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "faces_too_close")
+            .count()
+    };
+    must(
+        &mut s,
+        "config.set",
+        json!({"key": "check.thin_wall", "value": 0}),
+    );
+    let (off_s, off) = time(&mut s);
+    must(
+        &mut s,
+        "config.set",
+        json!({"key": "check.thin_wall", "value": "10 um"}),
+    );
+    let (on_s, on) = time(&mut s);
+    assert_eq!((close(&off), close(&on)), (0, 0));
+    eprintln!(
+        "check of the 1,000-hole plate on {}: thin walls off {off_s:.2} s, on {on_s:.2} s",
+        machine()
+    );
+    assert!(
+        on_s <= 1.1 * slack() * off_s,
+        "thin walls cost {on_s:.2} s against {off_s:.2} s"
+    );
+}

@@ -16,6 +16,8 @@ pub fn parameters(ui: &mut egui::Ui, ws: &mut Workspace, view: &View) {
     let part = ws.model.followed_part(view.chosen.as_ref());
     ws.show_params(part.as_deref());
     let gate = ws.control("param.set");
+    // Open uncertainty marks on the part's parameters (design 1087).
+    let marks = ws.annotations.assumed();
     let Some(p) = &mut ws.parameters.params else {
         return;
     };
@@ -42,6 +44,7 @@ pub fn parameters(ui: &mut egui::Ui, ws: &mut Workspace, view: &View) {
     if p.params.is_empty() {
         ui.weak("No parameters yet: add one below, or `ryucad param set`.");
     }
+    let part = p.part.clone();
     let keys = form::grid(ui, "parameters", |rows| {
         for row in &mut p.params {
             // The value beside what was written, when it isn't the same.
@@ -57,6 +60,10 @@ pub fn parameters(ui: &mut egui::Ui, ws: &mut Workspace, view: &View) {
                     "unused",
                     "Nothing reads it, directly or through other parameters: changing it moves no result. `ryucad param delete` removes it.",
                 );
+            }
+            let key = crate::core::annotations::param_key(Some(&part), &name);
+            if let Some(c) = marks.get(&key) {
+                rows.mark("unconfirmed", &c.join("\n"));
             }
             if let Some(e) = &row.error {
                 rows.note(&format!("fails: {e}"));

@@ -172,6 +172,11 @@ fn model_map(
             json!({"step": {"path": path, "blake3": blake3}}),
         );
     }
+    // A ryucad part (ryueda 9.B): `{project, part, rev}`, read as the
+    // footprint reads it.
+    if let Some(r) = o.get("ryucad") {
+        into.insert("model".into(), json!({"ryucad": r}));
+    }
     Ok(into)
 }
 
@@ -509,7 +514,7 @@ fn apply_to(
                 }
             }
             (Some("add"), "model") => {
-                let mut fields = vec!["op", "model", "path"];
+                let mut fields = vec!["op", "model", "path", "ryucad"];
                 fields.extend(names(MODEL));
                 only(o, i, &fields)?;
                 if !v.is_null() {
@@ -519,8 +524,22 @@ fn apply_to(
                         "a new model's index is null: it goes last",
                     ));
                 }
-                if !o.contains_key("path") {
-                    return Err(op_error(i, "path", "a model names its file: path"));
+                match (o.contains_key("path"), o.contains_key("ryucad")) {
+                    (false, false) => {
+                        return Err(op_error(
+                            i,
+                            "path",
+                            "a model names its file (path) or a ryucad part (ryucad)",
+                        ));
+                    }
+                    (true, true) => {
+                        return Err(op_error(
+                            i,
+                            "ryucad",
+                            "a model is a file (path) or a ryucad part (ryucad), not both",
+                        ));
+                    }
+                    _ => {}
                 }
                 let mut into = Map::new();
                 fields_into(o, MODEL, unit, &ptr, &mut into)?;
@@ -779,7 +798,9 @@ pub(crate) mod tests {
             (f.models[0].rotation_mdeg, f.models[0].offset_nm),
             ([0, 0, 90_000], [0, 0, 100_000])
         );
-        let crate::footprint::Model::Step(s) = &f.models[0].model;
+        let crate::footprint::Model::Step(s) = &f.models[0].model else {
+            unreachable!()
+        };
         assert_eq!(
             (s.path.as_str(), s.blake3.len()),
             ("library/models/r.step", 64)
@@ -815,6 +836,37 @@ pub(crate) mod tests {
             )
             .0,
             Code::NotFound
+        );
+    }
+
+    #[test]
+    fn a_ryucad_part_is_added_as_a_model() {
+        let mut f = empty();
+        let hash = |_: &str| -> Result<String> { Err(Error::new(Code::NotFound, "no files")) };
+        let ops = json!([
+            {"op": "add", "model": null,
+             "ryucad": {"project": "../mech", "part": "heatsink", "rev": "label:A"},
+             "offset": [0, 0, "1"]}
+        ]);
+        apply(&mut f, ops.as_array().unwrap(), Unit::Mm, &hash).unwrap();
+        assert_eq!(
+            f.models[0].model,
+            crate::footprint::Model::Ryucad(crate::footprint::RyucadModel {
+                project: "../mech".into(),
+                part: "heatsink".into(),
+                rev: "label:A".into(),
+            })
+        );
+        assert_eq!(f.models[0].offset_nm, [0, 0, 1_000_000]);
+        assert_eq!(crate::footprint::format_of(&f), 2);
+        // A model is a file or a part, never both, and needs one.
+        let both = json!([{"op": "add", "model": null, "path": "library/models/r.step",
+            "ryucad": {"project": "../mech", "part": "p", "rev": "working"}}]);
+        assert_eq!(fails(&f, both).0, Code::InvalidParam);
+        let neither = json!([{"op": "add", "model": null, "offset": [0, 0, 0]}]);
+        assert_eq!(
+            fails(&f, neither),
+            (Code::InvalidParam, "/ops/0/path".into())
         );
     }
 

@@ -4,6 +4,10 @@
 //! (`RYUEDA_NO_DAEMON=1`) and once through the project's daemon. Both must
 //! give the same JSON and the same exit code.
 
+#[path = "support/altium_gen.rs"]
+mod altium_gen;
+#[path = "support/altium_project.rs"]
+mod altium_project;
 #[path = "support/breakout.rs"]
 mod breakout;
 #[path = "support/breakout_board.rs"]
@@ -12,10 +16,16 @@ mod breakout_board;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_bodies.rs"]
+mod buck_bodies;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/enclosure_board.rs"]
+mod enclosure_board;
+#[path = "support/notch_board.rs"]
+mod notch_board;
 #[path = "support/rp2040.rs"]
 mod rp2040;
 #[path = "support/rp2040_board.rs"]
@@ -74,8 +84,12 @@ fn ryueda(run: &Path) -> Command {
 
 fn parse(out: std::process::Output, root: &Path) -> (i32, Value) {
     let text = String::from_utf8(out.stdout).unwrap();
-    let mut json =
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {text}"));
+    let mut json = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {text}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
     let root = root.to_str().unwrap();
     let plain = root.strip_prefix(r"\\?\").unwrap_or(root);
     replace_root(&mut json, &[root, plain]);
@@ -882,6 +896,13 @@ fn every_protocol_method_has_a_command() {
         ("parts.show", &["parts", "show"]),
         ("parts.configure", &["parts", "configure"]),
         ("import.kicad", &["import", "kicad"]),
+        ("import.altium", &["import", "altium"]),
+        ("import.design", &["import", "design"]),
+        ("import.list", &["import", "list"]),
+        ("import.show", &["import", "show"]),
+        ("import.forget", &["import", "forget"]),
+        ("import.update", &["import", "update"]),
+        ("import.check", &["import", "check"]),
         ("rail.add", &["rail", "add"]),
         ("rail.edit", &["rail", "edit"]),
         ("tag", &["tag"]),
@@ -935,6 +956,7 @@ fn every_protocol_method_has_a_command() {
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
+        ("board.scene", &["board", "scene"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
         ("board.text.add", &["board", "text", "add"]),
@@ -948,6 +970,9 @@ fn every_protocol_method_has_a_command() {
         ("board.pour.delete", &["board", "pour", "delete"]),
         ("board.group.move", &["board", "group", "move"]),
         ("board.group.flip", &["board", "group", "flip"]),
+        ("board.mcad", &["board", "mcad"]),
+        ("board.envelope.apply", &["board", "envelope", "apply"]),
+        ("board.envelope.detach", &["board", "envelope", "detach"]),
         ("board.export", &["board", "export"]),
         ("block.create", &["block", "create"]),
         ("block.edit", &["block", "edit"]),
@@ -995,6 +1020,8 @@ fn every_protocol_method_has_a_command() {
         ("release.list", &["release", "list"]),
         ("release.check", &["release", "check"]),
         ("release.sync", &["release", "sync"]),
+        ("release.package", &["release", "package"]),
+        ("release.package.verify", &["release", "package", "verify"]),
         ("bom.get", &["bom"]),
         ("bom.diff", &["bom", "diff"]),
         ("bom.where_used", &["where-used"]),
@@ -2390,6 +2417,20 @@ impl Pair {
         p
     }
 
+    /// The breakout's project with the notch board's footprints
+    /// (`support/notch_board.rs`, ryueda 9.A).
+    fn notch() -> Pair {
+        let p = Pair::projects();
+        for (path, text) in notch_board::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in breakout::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
     /// The RP2040 (`support/rp2040.rs`) made ready for a board
     /// (`support/rp2040_parts.rs`): footprints, the USB pairs at 90 Ω and
     /// the qspi class.
@@ -2413,6 +2454,28 @@ impl Pair {
             p.write(&format!("board/{path}"), &text);
         }
         for args in buck::script().into_iter().chain(buck_parts::script()) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The buck with its parts' bodies (`support/buck_bodies.rs`, ryueda
+    /// 9.D): footprints with heights and models, the models' files, and
+    /// 7.G's board replayed.
+    fn buck_bodies() -> Pair {
+        let p = Pair::buck();
+        for (path, text) in buck_bodies::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for (path, bytes) in buck_bodies::models() {
+            for top in [&p.direct, &p.daemon] {
+                let at = top.join("board").join(&path);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, &bytes).unwrap();
+            }
+        }
+        for args in buck_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             p.ok(&args);
         }
@@ -2746,6 +2809,135 @@ fn kicad_import_from_the_cli() {
     let mut nowhere = args.to_vec();
     nowhere.extend(["--into", "nowhere"]);
     p.fails(&nowhere, "library_missing", 1);
+}
+
+/// Altium libraries (ryueda 11.C), written by our own writer: a dry run,
+/// into a library project guarded by its revision, one undoable entry
+/// through the daemon, into this project, again nothing, the IntLib
+/// finding the same objects, and --mechanical naming a layer.
+#[test]
+fn altium_import_from_the_cli() {
+    let p = Pair::projects();
+    for top in [&p.direct, &p.daemon] {
+        altium_gen::write(&top.join("altium"));
+    }
+    let args = [
+        "import",
+        "altium",
+        "../altium/Ryu_Test.SchLib",
+        "../altium/Ryu_Test.PcbLib",
+    ];
+    let mut dry = args.to_vec();
+    dry.push("--dry-run");
+    let r = p.ok(&dry);
+    assert_eq!(r["dry_run"], true);
+    assert_eq!(
+        r["footprints"]["added"],
+        json!([
+            "lib/self/footprint/ryu_test_npth",
+            "lib/self/footprint/ryu_test_r0402",
+            "lib/self/footprint/ryu_test_soic-14",
+            "lib/self/footprint/ryu_test_to-220"
+        ])
+    );
+    assert_eq!(r["refused"], json!([]));
+    let codes: Vec<&str> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "import_rounded",
+            "import_codepage_assumed",
+            "import_dropped",
+            "import_sim_model_dropped"
+        ]
+    );
+    assert!(!p.daemon.join("board/library").exists());
+
+    // Into the library project, guarded by its revision.
+    let rev = p.ok(&["lib", "list"])["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["alias"] == "passives")
+        .unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut into = args.to_vec();
+    into.extend(["--into", "passives", "--expect", "stale"]);
+    p.fails(&into, "conflict", 1);
+    let n = into.len();
+    into[n - 1] = &rev;
+    let r = p.ok(&into);
+    assert_eq!(r["library"], "passives");
+    assert_eq!(r["files"].as_array().unwrap().len(), 12, "{r}");
+    assert!(
+        r["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f.as_str().unwrap().starts_with("../passives/library/")),
+        "{r}"
+    );
+    p.ok(&["libcomp", "show", "lib/passives/libcomp/ryu_test_r_alt"]);
+    let c = p.ok(&["libcomp", "show", "lib/passives/libcomp/ryu_test_r"]);
+    assert_eq!(c["libcomp"]["value"], "10k", "{c}");
+    assert_eq!(c["libcomp"]["mpn"], "RC0402FR-0710KL", "{c}");
+
+    // Through the daemon: one entry with exactly the files it wrote,
+    // undone and redone whole.
+    let passives = p.daemon.join("passives");
+    let written = files_under(&passives);
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    let (_, h) = run(&["history"]);
+    let entry = h["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "import.altium")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["files"].as_array().unwrap().len(), 12, "{entry}");
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(files_under(&passives), [".gitattributes", "ryueda.json"]);
+    let (code, r) = run(&["redo"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(files_under(&passives), written);
+
+    // Into this project's own library; again, nothing.
+    let r = p.ok(&args);
+    assert_eq!(r["library"], "self");
+    assert_eq!(r["models"]["added"], json!(["box_1x2x3.step"]));
+    p.ok(&["check"]);
+    assert_eq!(p.ok(&args)["files"], json!([]));
+    // The IntLib holds the same libraries: the same objects, unchanged.
+    let r = p.ok(&["import", "altium", "../altium/Ryu_Test.IntLib"]);
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert_eq!(r["footprints"]["unchanged"], 4);
+    // A mechanical layer named moves what is on it.
+    let mut fab = args.to_vec();
+    fab.extend(["--mechanical", "13=fab"]);
+    let r = p.ok(&fab);
+    assert_eq!(
+        r["footprints"]["updated"],
+        json!(["lib/self/footprint/ryu_test_soic-14"])
+    );
+    let f = p.ok(&["footprint", "show", "lib/self/footprint/ryu_test_soic-14"]);
+    assert!(f.to_string().contains("fab.top"), "{f}");
+    let mut wrong = args.to_vec();
+    wrong.extend(["--mechanical", "20=fab"]);
+    p.fails(&wrong, "invalid_param", 1);
+    p.fails(
+        &["import", "altium", "../altium/missing.SchLib"],
+        "not_found",
+        1,
+    );
 }
 
 #[test]
@@ -6377,6 +6569,40 @@ fn brief_answers_count_by_code_and_show_five() {
     assert_eq!(short["counts"], full["counts"]);
 }
 
+/// #1363: a brief write's `by_code` counts every finding its totals count,
+/// those it didn't add too (`board_unplaced` while parts wait), and a
+/// failed `board drc`'s report carries `by_code`, brief or not.
+#[test]
+fn brief_by_code_counts_what_the_totals_count() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    // R1 placed: its own board_unplaced goes, the other seven stay, and
+    // the write adds none of them.
+    let d = p.ok(&["board", "place", "main", "R1", "--at", "10,10", "--brief"])["drc"].clone();
+    let errors = d["errors"].as_u64().unwrap();
+    assert!(errors >= 7, "{d}");
+    assert_eq!(d["by_code"]["board_unplaced"], 7, "{d}");
+    let counted: u64 = d["by_code"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, errors + d["warnings"].as_u64().unwrap(), "{d}");
+    // A failed drc's report, full and brief.
+    for brief in [false, true] {
+        let mut args = vec!["board", "drc", "main"];
+        if brief {
+            args.push("--brief");
+        }
+        let r = p.fails(&args, "check_failed", 1)["details"]["report"].clone();
+        assert_eq!(r["by_code"]["board_unplaced"], 7, "{r}");
+        assert_eq!(r["by_code"], r["counts"], "{r}");
+    }
+}
+
 #[test]
 fn a_boards_drc_and_status_say_what_is_left() {
     let p = Pair::breakout();
@@ -6693,6 +6919,220 @@ fn the_breakout_board_is_clean_and_exports() {
     }
 }
 
+/// The notch board (ryueda 9.A): the breakout's round replayed with a pin
+/// header that notches the board, both ways. Nothing is refused, the
+/// notch is 0.45 mm clear of J1's pads so DRC finds no new error, and the
+/// profile Gerber draws the outline with its notch: 8 corners.
+#[test]
+fn the_notch_board_cuts_its_outline() {
+    let p = Pair::notch();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = notch_board::BOARD;
+    let show = p.ok(&["board", "show", id]);
+    assert!(
+        !show.to_string().contains("board_footprint_unsupported"),
+        "{show}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["errors"], 0, "{d}");
+    assert!(!d.to_string().contains("drc_edge_clearance"), "{d}");
+    p.ok(&["board", "export", id, "--out", "fab"]);
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let profile = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with("-profile.gm1"))
+            .unwrap();
+        let text = fs::read_to_string(profile.path()).unwrap();
+        // A region's or stroke's every corner is one D01 draw.
+        assert_eq!(text.matches("D01*").count(), 8, "{text}");
+    }
+}
+
+/// `board export --format` (ryueda 9.A): IPC-2581 alone, beside the
+/// Gerber package, or refused as an unknown format; the default still
+/// writes the Gerber package alone, its manifest saying no `formats`.
+/// Both ways, with a fixed time stamp.
+#[test]
+fn a_board_exports_as_ipc2581_alone_or_beside_gerber() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let t = "2026-11-30T00:00:00Z";
+    let a = p.ok(&[
+        "board",
+        "export",
+        id,
+        "--out",
+        "x",
+        "--format",
+        "ipc2581",
+        "--time-stamp",
+        t,
+    ]);
+    let names: Vec<&str> = a["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["breakout.ipc2581.xml", "manifest.json"], "{a}");
+    let g = p.ok(&["board", "export", id, "--out", "g"]);
+    let gerbers = g["files"].as_array().unwrap().len();
+    let both = p.ok(&[
+        "board",
+        "export",
+        id,
+        "--out",
+        "y",
+        "--format",
+        "gerber",
+        "--format",
+        "ipc2581",
+        "--time-stamp",
+        t,
+    ]);
+    assert_eq!(
+        both["files"].as_array().unwrap().len(),
+        gerbers + 1,
+        "{both}"
+    );
+    p.fails(
+        &["board", "export", id, "--out", "z", "--format", "odb"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board",
+            "export",
+            id,
+            "--out",
+            "z",
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-11-30",
+        ],
+        "invalid_param",
+        1,
+    );
+    for top in [&p.direct, &p.daemon] {
+        let read = |d: &str| -> Value {
+            serde_json::from_str(
+                &fs::read_to_string(top.join("board").join(d).join("manifest.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(read("x")["formats"], json!(["ipc2581"]));
+        assert!(read("g").get("formats").is_none());
+        let xml = fs::read_to_string(top.join("board/x/breakout.ipc2581.xml")).unwrap();
+        assert!(xml.contains(&format!("origination=\"{t}\"")));
+        let back = ryu_ipc2581::read::read(&xml).unwrap();
+        assert!(
+            back.components.iter().any(|c| c.0 == "U1"),
+            "{:?}",
+            back.components
+        );
+    }
+}
+
+/// `board mcad` (ryueda 9.B): the breakout's PCBA document and its one
+/// model, both ways; `--check` holds until a part moves, then names it;
+/// `--vias` adds the vias' holes.
+#[test]
+fn a_ryucad_model_leaving_the_repository_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "add", "model": null, "ryucad": {"project": "../../../../../../../../../../../../elsewhere", "part": "x", "rev": "working"}}]"#,
+    ]);
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let e = p.fails(
+        &["board", "mcad", breakout_board::BOARD, "--out", "m"],
+        "model_project_missing",
+        1,
+    );
+    assert_eq!(e["details"]["reason"], "outside", "{e}");
+}
+
+#[test]
+fn the_breakout_writes_its_pcba() {
+    let p = Pair::breakout();
+    let model =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"))
+            .unwrap();
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/library/models");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("box_1x2x3.step"), &model).unwrap();
+    }
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "add", "model": null, "path": "library/models/box_1x2x3.step", "rotation": [0, 0, "90 deg"]}]"#,
+    ]);
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&["board", "mcad", id, "--out", "m"]);
+    assert_eq!(a["counts"]["models"], 1, "{a}");
+    assert!(
+        a.get("document").is_none(),
+        "the text goes to the file: {a}"
+    );
+    let b3 = blake3::hash(&model).to_hex().to_string();
+    for top in [&p.direct, &p.daemon] {
+        let m = top.join("board/m");
+        let doc = fs::read(m.join("breakout.pcba.json")).unwrap();
+        let d = ryu_mcad::read(&doc).unwrap();
+        assert!(d.parts.values().any(|x| !x.models.is_empty()));
+        assert!(!d.board.vias);
+        assert_eq!(
+            fs::read(m.join(format!("models/{b3}.step"))).unwrap(),
+            model
+        );
+    }
+    let c = p.ok(&["board", "mcad", id, "--check", "m/breakout.pcba.json"]);
+    assert_eq!(c["current"], true, "{c}");
+    p.ok(&["board", "place", id, "R1", "--at", "9,8"]);
+    let e = p.fails(
+        &["board", "mcad", id, "--check", "m/breakout.pcba.json"],
+        "mcad_stale",
+        1,
+    );
+    assert!(
+        e["details"]["differs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d.as_str().unwrap().starts_with("/parts/")),
+        "{e}"
+    );
+    let v = p.ok(&["board", "mcad", id, "--out", "v", "--vias"]);
+    assert!(
+        v["counts"]["holes"].as_u64().unwrap() > a["counts"]["holes"].as_u64().unwrap(),
+        "{v}"
+    );
+}
+
 /// The buck made ready for its board (ryueda 7.G): every part has a
 /// footprint whose pads all have a pin, every pad has a net, the lint
 /// finds no unmapped pad, and +5V, +3V3, GND and PH are in `power`.
@@ -6917,6 +7357,213 @@ fn the_buck_is_ready_for_its_board() {
     p.ok(&["board", "delete", "b"]);
 }
 
+/// `view.show` of a board reference moves a person's window to the board
+/// (design 1035): the side the pad is on, a camera framing it, the pad
+/// selected. A sheet shown afterwards stops showing the board.
+#[test]
+fn an_agent_shows_a_person_a_pad_on_the_board() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    // A second participant, looking at a sheet.
+    let (code, v) = run(&["--as", "person", "view", "set", "--design", "supply"]);
+    assert_eq!(code, 0, "{v}");
+    let person = v["result"]["participant"].as_str().unwrap().to_owned();
+    let view = || run(&["view", "--of", &person]).1["result"]["view"].clone();
+    assert!(view()["board"].is_null());
+    // By the board's name; the view and selection name it by ID.
+    let (code, shown) = run(&["view", "show", "buck:U1/1", "--for", &person]);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown["result"]["shown"], json!([person]));
+    let v = view();
+    assert_eq!(v["board"]["id"], buck_board::BOARD, "{v}");
+    assert_eq!(v["board"]["side"], "top");
+    assert!(v["board"]["camera"]["zoom_nm_per_pt"].as_i64().unwrap() > 0);
+    // The sheet stays, for when the board is left.
+    assert_eq!(v["design"], "supply", "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(
+        sel["result"]["selection"],
+        json!([format!("{}:U1/1", buck_board::BOARD)])
+    );
+    // A part: its own box, or its pads'.
+    let (code, part) = run(&[
+        "view",
+        "show",
+        &format!("{}:U1", buck_board::BOARD),
+        "--for",
+        &person,
+    ]);
+    assert_eq!(code, 0, "{part}");
+    let pad = &shown["result"]["box"];
+    let whole = &part["result"]["box"];
+    assert!(whole[0][0].as_i64() <= pad[0][0].as_i64(), "{whole} {pad}");
+    assert!(whole[1][0].as_i64() >= pad[1][0].as_i64(), "{whole} {pad}");
+    let (code, gone) = run(&[
+        "view",
+        "show",
+        &format!("{}:Q99", buck_board::BOARD),
+        "--for",
+        &person,
+    ]);
+    assert_eq!(code, 1, "{gone}");
+    assert_eq!(gone["error"]["code"], "board_reference_not_found");
+    assert_eq!(gone["error"]["details"]["board"], buck_board::BOARD);
+    // A prefix that is no board is a sheet reference.
+    assert_eq!(
+        run(&["view", "show", "nope:U1"]).1["error"]["code"],
+        "ref_unresolved"
+    );
+    // A person's pick on the board: selected by the board's ID, kept
+    // over a write that leaves it drawn; a reference the board doesn't
+    // draw is refused.
+    let (code, v) = run(&["--as", "person", "select", "buck:U1/1"]);
+    assert_eq!(code, 0, "{v}");
+    let pad = format!("{}:U1/1", buck_board::BOARD);
+    assert_eq!(v["result"]["selection"], json!([pad]), "{v}");
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.7"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(sel["result"]["selection"], json!([pad]), "{sel}");
+    let (code, v) = run(&[
+        "--as",
+        "person",
+        "select",
+        &format!("{}:Q99", buck_board::BOARD),
+    ]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
+    // A net picked on the board (Alt): `<board>:net:<name>`, selectable
+    // while something on the board claims the net, kept over a write,
+    // and shown by every owner on it.
+    let (code, v) = run(&["--as", "person", "select", "buck:net:rail:gnd"]);
+    assert_eq!(code, 0, "{v}");
+    let gnd = format!("{}:net:rail:gnd", buck_board::BOARD);
+    assert_eq!(v["result"]["selection"], json!([gnd]), "{v}");
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.8"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, sel) = run(&["selection", "--of", &person]);
+    assert_eq!(sel["result"]["selection"], json!([gnd]), "{sel}");
+    let (code, net) = run(&["view", "show", &gnd, "--for", &person]);
+    assert_eq!(code, 0, "{net}");
+    let (b, u1) = (&net["result"]["box"], &shown["result"]["box"]);
+    assert!(
+        b[0][0].as_i64() <= u1[0][0].as_i64() && b[1][0].as_i64() >= u1[1][0].as_i64(),
+        "gnd's pours cover U1/1: {b} {u1}"
+    );
+    let (code, v) = run(&["--as", "person", "select", "buck:net:nope"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
+    // A sheet shown afterwards clears the board.
+    let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
+    assert_eq!(code, 0, "{v}");
+    assert!(view()["board"].is_null());
+}
+
+/// The buck's board as ryueda-app draws it, alike in process and through
+/// the daemon: its four copper layers, and owners sent without polygons
+/// once their hashes are held.
+#[test]
+fn the_buck_boards_scene_both_ways() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let sc = p.ok(&["board", "scene", "buck"]);
+    assert_eq!(sc["name"], "buck", "{sc}");
+    assert_eq!(sc["copper"].as_array().unwrap().len(), 4, "{sc}");
+    let owners = sc["owners"].as_array().unwrap();
+    assert!(!owners.is_empty());
+    assert!(owners.iter().all(|o| o.get("layers").is_some()));
+    let mut args = vec!["board".to_string(), "scene".into(), "buck".into()];
+    for o in owners {
+        args.push("--have".into());
+        args.push(o["hash"].as_str().unwrap().to_owned());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let lean = p.ok(&args);
+    let lean_owners = lean["owners"].as_array().unwrap();
+    assert_eq!(lean_owners.len(), owners.len());
+    assert!(
+        lean_owners.iter().all(|o| o.get("layers").is_none()),
+        "{lean}"
+    );
+    let top = p.ok(&["board", "scene", "buck", "--layer", "copper.top"]);
+    assert!(
+        top["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["name"] == "copper.top"),
+        "{top}"
+    );
+    // Binary planes, both ways: the same bytes, read back to the JSON
+    // answer's polygons.
+    let bin = p.ok(&[
+        "board",
+        "scene",
+        "buck",
+        "--planes",
+        "binary",
+        "--out",
+        "planes.bin",
+    ]);
+    assert_eq!(
+        bin["binary"]["encoding"],
+        ryueda::board::scene::PLANES,
+        "{bin}"
+    );
+    assert_eq!(bin["token"], sc["token"]);
+    let bytes = fs::read(p.daemon.join("board/planes.bin")).unwrap();
+    assert_eq!(bytes, fs::read(p.direct.join("board/planes.bin")).unwrap());
+    let names: Vec<Vec<String>> = bin["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| serde_json::from_value(o["layers"].clone()).unwrap())
+        .collect();
+    let got = ryueda::board::scene::decode_planes(&bytes, &names).expect("every byte read");
+    let want: Vec<ryueda::board::scene::OwnerPlanes> = owners
+        .iter()
+        .map(|o| {
+            o["layers"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(l, ps)| (l.clone(), serde_json::from_value(ps.clone()).unwrap()))
+                .collect()
+        })
+        .collect();
+    assert_eq!(got, want);
+    p.fails(
+        &["board", "scene", "buck", "--planes", "binary"],
+        "usage",
+        2,
+    );
+    // Since the first answer's token, through the warm daemon: nothing
+    // moved, nothing sent; with --have too, refused.
+    let token = sc["token"].as_str().unwrap();
+    let (code, delta) = p.run_in(
+        &p.daemon,
+        "board",
+        &["board", "scene", "buck", "--since", token],
+    );
+    assert_eq!(code, 0, "{delta}");
+    let delta = &delta["result"];
+    assert_eq!(delta["since"], token, "{delta}");
+    assert_eq!(delta["owners"], json!([]), "{delta}");
+    assert_eq!(delta["removed"], json!([]), "{delta}");
+    let have = owners[0]["hash"].as_str().unwrap();
+    p.fails(
+        &["board", "scene", "buck", "--since", token, "--have", have],
+        "invalid_param",
+        1,
+    );
+}
 /// The buck's board as agent round 7.G laid it out
 /// (`support/buck_board.rs`), replayed both ways: four layers on
 /// `jlc-4l`, a GND plane on `in1`, pours of +5V, PH and +3V3 on an outer
@@ -7027,10 +7674,17 @@ fn a_route_that_shorts_two_nets_is_refused() {
     let (_, v) = p.both_in("board", &args);
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
-    let s = p.ok(&["board", "drc", id]);
+    // The stub itself is copper reaching none of ss's pads (#1388): the
+    // board's one error, and nothing the refused route wrote.
+    let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
     }
+    assert_eq!(
+        s["error"]["details"]["report"]["by_code"],
+        json!({"copper_dangling": 1}),
+        "{s}"
+    );
 }
 
 /// `keepout add --ops` refuses a key it doesn't know rather than drop it
@@ -7362,6 +8016,81 @@ fn routed_ids_are_numbered_without_gaps() {
     assert_eq!(vias, want, "{v}");
 }
 
+/// A via step onto an inner layer on a preset that makes only through
+/// vias places a through via, and the route goes on on that layer
+/// (#1264: round rp2040-2 was refused "would be blind or buried" and
+/// added each via and leg by hand).
+#[test]
+fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    let pads = p.ok(&["board", "show", id, "--pads"]);
+    let centre = |pad: &str| {
+        let at = pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{id}:{pad}"))
+            .map(|x| x["at"].clone())
+            .unwrap_or_else(|| panic!("{pad}: {pads}"));
+        let mm = |v: &Value| v.as_i64().unwrap() as f64 / 1e6;
+        format!("{},{}", mm(&at[0]), mm(&at[1]))
+    };
+    let (down, up) = (centre("R8/2"), centre("R7/1"));
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "n_r7_1",
+        "--from",
+        "R8/2",
+        "--to",
+        "R7/1",
+        "--layer",
+        "top",
+        "--via",
+        &down,
+        "--to-layer",
+        "in2",
+        "--via",
+        &up,
+        "--to-layer",
+        "top",
+        "--mode",
+        "walkaround",
+        "--id",
+        "rin",
+    ]);
+    let vias = v["vias"].as_array().unwrap();
+    assert_eq!(vias.len(), 2, "{v}");
+    for x in vias {
+        // A through via's file names no span.
+        assert!(x["via"].get("from").is_none(), "{v}");
+        assert!(x["via"].get("to").is_none(), "{v}");
+    }
+    let layers: Vec<&str> = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["track"]["layer"].as_str().unwrap())
+        .collect();
+    assert!(layers.contains(&"in2"), "the route goes on on in2: {v}");
+    assert!(
+        !v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_span"),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_pair_is_routed_coupled_with_its_fan_outs() {
     let p = Pair::buck_paired();
@@ -7517,6 +8246,51 @@ fn board_length_answers_routed_lengths_and_their_rules() {
         .clone();
     assert_eq!(rail["rule"]["max_nm"]["value"], 1_000_000, "{c}");
     assert!(c.get("longest_nm").is_some(), "{c}");
+}
+
+/// #1364: a pad a track passes through mid-path (the buck's vsns runs
+/// U1/5, R9/2, R8/1) is a node of its path, so the net has a length.
+#[test]
+fn a_pad_met_mid_track_counts_in_board_length() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let check = |p: &Pair| {
+        let v = p.ok(&["board", "length", id, "--net", "vsns"]);
+        let n = &v["nets"][0];
+        let len = n["length_nm"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("vsns has no length: {v}"));
+        // One track from U1/5 to R8/1: the longest path is all of it.
+        let top = n["per_layer_nm"]["top"].as_i64().unwrap();
+        assert!((len - top).abs() <= 1, "{len} against {top}: {v}");
+        let pairs = n["pairs"].as_array().unwrap();
+        assert!(pairs.iter().all(|x| x["length_nm"].is_i64()), "{v}");
+        assert!(
+            pairs
+                .iter()
+                .any(|x| x["a"].as_str().unwrap().ends_with("R9/2")
+                    || x["b"].as_str().unwrap().ends_with("R9/2")),
+            "{v}"
+        );
+    };
+    check(&p);
+    // As the merge round had it: straight through R9/2.
+    p.ok(&[
+        "board",
+        "track",
+        "edit",
+        id,
+        "oi325vewri",
+        "--path",
+        "U1/5",
+        "R9/2",
+        "R8/1",
+    ]);
+    check(&p);
 }
 
 #[test]
@@ -8719,6 +9493,64 @@ fn parts_placed_by_constraint_from_the_cli() {
     assert!(placement_of(&p, "main", "R1").get("side").is_none());
 }
 
+/// A placed part given a constraint it already meets stays where it is;
+/// one that must move says from where, in the brief answer too (#1263:
+/// round rp2040-2's R2 moved 3 mm onto a lane without a word).
+#[test]
+fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let first = p.ok(&[
+        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm",
+    ]);
+    let at = first["placed"][0]["at"].clone();
+    assert!(first["placed"][0].get("legalised").is_some(), "{first}");
+    assert!(
+        first["placed"][0].get("moved_from").is_none(),
+        "a first place moves nothing: {first}"
+    );
+    // The same constraint again, no --at: it holds where R2 is, so R2 stays.
+    let ops =
+        json!([{"ref": "R2", "constraints": [{"near": "R1/2", "within": "1mm"}]}]).to_string();
+    let again = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert!(
+        again["placed"][0].get("legalised").is_none(),
+        "a placed part whose constraint holds stays: {again}"
+    );
+    assert!(again["placed"][0].get("moved_from").is_none(), "{again}");
+    assert!(again.get("moved").is_none(), "{again}");
+    assert_eq!(again["placed"][0]["at"], at, "{again}");
+    assert_eq!(placement_of(&p, "main", "R2")["at"], at);
+    // Moved 5 mm off by hand, then asked again: it must move, and the
+    // answer, brief too, says from where.
+    let off = json!([at[0].as_i64().unwrap() + 5_000_000, at[1].clone()]);
+    let hand = json!([{"ref": "R2", "at": off.clone()}]).to_string();
+    p.ok(&["board", "place", "main", "--ops", &hand]);
+    let m = p.ok(&["board", "place", "main", "--ops", &ops, "--brief"]);
+    assert!(m["drc"]["by_code"].is_object(), "a brief answer: {m}");
+    let e = &m["placed"][0];
+    assert!(e.get("legalised").is_some(), "{m}");
+    assert_eq!(e["moved_from"], off, "{m}");
+    assert_eq!(e["at"], at, "back where the legaliser puts it: {m}");
+    let mv = &m["moved"][0];
+    assert_eq!(mv["refdes"], "R2", "{m}");
+    assert_eq!(mv["from"], off, "{m}");
+    assert_eq!(mv["to"], at, "{m}");
+    let msg = mv["message"].as_str().unwrap();
+    assert!(msg.starts_with("moved R2 from ("), "{msg}");
+    assert!(msg.ends_with("to meet near R1/2"), "{msg}");
+}
+
+/// `board place --help` says a part a constraint moves says so (#1263).
+#[test]
+fn board_place_help_says_a_moved_part_says_so() {
+    let place = board_help(&["place"]);
+    assert!(place.contains("moved_from"), "{place}");
+}
+
 /// #1095: two parts' designators on one another are a warning naming both,
 /// with `--ref-at` as its fix; moving one clears it.
 #[test]
@@ -8858,6 +9690,41 @@ fn keepouts_from_the_cli() {
     p.fails(&["board", "keepout", "delete", id, "k1"], "not_found", 1);
 }
 
+/// `board delete` removes the whole board: its keepouts, pours, drawings
+/// and rules too (#1411: an envelope board's keepouts were left behind,
+/// and the delete was refused for the fault they made, "has placements
+/// but no board.json").
+#[test]
+fn a_board_with_keepouts_pours_drawings_and_rules_deletes_whole() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&[
+        "board", "keepout", "add", id, "--rect", "4,1,6,3", "--keep", "vias", "--id", "k1",
+    ]);
+    p.ok(&[
+        "board", "pour", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--whole", "--id",
+        "gnd",
+    ]);
+    let line = json!([{"layer": "fab.top", "type": "line", "start": ["1mm", "1mm"], "end": ["3mm", "1mm"], "width_nm": 100_000}]);
+    p.ok(&["board", "drawing", "add", id, "--ops", &line.to_string()]);
+    p.ok(&["board", "rules", "set", id, "clearance=0.2mm"]);
+    p.ok(&["board", "delete", id]);
+    assert_eq!(p.ok(&["board", "list"])["boards"], json!([]));
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board").join("boards").join(id);
+        let left: Vec<String> = if dir.exists() {
+            tree(&dir).into_keys().collect()
+        } else {
+            Vec::new()
+        };
+        assert!(left.is_empty(), "{} keeps {left:?}", dir.display());
+    }
+}
+
 /// Text and drawings from the CLI (ryueda 7.C): text on the top and the
 /// bottom silk, in the silk Gerbers; a line on fab; copper refused;
 /// edited and deleted.
@@ -8969,6 +9836,47 @@ fn pours_from_the_cli() {
     );
     assert!(!gnd["regions"].as_array().unwrap().is_empty());
     assert_eq!(gnd["rules"]["clearance_nm"]["source"], "preset:jlc-2l");
+    assert_eq!(gnd["priority"], 0, "{gnd}");
+    assert!(
+        s.get("tracks").is_none() && s.get("vias").is_none(),
+        "asked only"
+    );
+    // Tracks and vias, asked (the Properties of ryueda-app's board owners).
+    let s = p.ok(&["board", "show", id, "--tracks", "--vias"]);
+    let track = s["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "gnd_bus")
+        .unwrap();
+    assert_eq!(track["reference"], format!("{id}:track/gnd_bus"), "{track}");
+    assert_eq!(
+        (&track["net"], &track["layer"]),
+        (&json!("rail:gnd"), &json!("copper.bottom")),
+        "{track}"
+    );
+    assert!(track["width_nm"].as_i64().unwrap() > 0, "{track}");
+    let via = s["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "g_u2")
+        .unwrap();
+    assert_eq!(via["reference"], format!("{id}:via/g_u2"), "{via}");
+    assert_eq!(
+        (&via["net"], &via["from"], &via["to"]),
+        (
+            &json!("rail:gnd"),
+            &json!("copper.top"),
+            &json!("copper.bottom")
+        ),
+        "{via}"
+    );
+    assert!(
+        via["drill_nm"].as_i64().unwrap() > 0
+            && via["diameter_nm"].as_i64().unwrap() > via["drill_nm"].as_i64().unwrap(),
+        "{via}"
+    );
     let e = p.ok(&[
         "board",
         "pour",
@@ -9613,4 +10521,1049 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
         r#"[{"op": "set", "pad": "p1", "rotation": 0}, {"op": "set", "pad": "p2", "rotation": 0}]"#,
     ]);
     assert_eq!(fixed["faults"], json!([]), "{fixed}");
+}
+
+/// Design imports' records (design 1145): listed, shown, checked against
+/// their sources and forgotten, both ways.
+#[test]
+fn imports_are_listed_shown_and_forgotten() {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    p.write("src/demo.kicad_pro", "{}");
+    let hash = blake3::hash(b"{}").to_hex().to_string();
+    p.write(
+        "board/imports/demo.json",
+        &format!(
+            "{{\"files\": {{\"../src/demo.kicad_pro\": \"{hash}\"}}, \"format\": 1, \
+             \"kind\": \"ryueda.import\", \"options\": {{\"layout\": \"keep\"}}, \
+             \"ryueda\": \"0.0.0\", \"source\": \"kicad\", \"written\": {{}}}}\n"
+        ),
+    );
+    let l = p.ok(&["import", "list"]);
+    assert_eq!(
+        l["imports"],
+        json!([{"name": "demo", "source": "kicad", "files": 1, "written": 0, "moved": false}])
+    );
+    assert_eq!(p.ok(&["import", "show", "demo", "--check"])["moved"], false);
+    p.write("src/demo.kicad_pro", "{\"moved\": true}");
+    let e = p.fails(&["import", "show", "demo", "--check"], "check_failed", 1);
+    assert_eq!(e["details"]["report"]["moved"], true);
+    p.fails(&["import", "show", "nope"], "import_not_found", 1);
+    p.ok(&["import", "forget", "demo"]);
+    assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
+    assert!(!p.direct.join("board/imports/demo.json").exists());
+}
+
+/// A board project `board` in both folders, and the KiCad demo project
+/// (`tests/data/kicad/project`, ours) beside it in `src/`.
+fn with_kicad_demo() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project");
+    for e in fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("ryu_demo") || name.ends_with(".kicad_sch") {
+            p.write(
+                &format!("src/{name}"),
+                &fs::read_to_string(e.path()).unwrap(),
+            );
+        }
+    }
+    p
+}
+
+/// A pair of projects at `board`, the Altium fixture project copied into
+/// each's `src/` (ryueda 11.D).
+fn with_altium_fixture() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/altium/project");
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        for e in fs::read_dir(&src).unwrap() {
+            let e = e.unwrap();
+            fs::copy(e.path(), top.join("src").join(e.file_name())).unwrap();
+        }
+    }
+    p
+}
+
+#[test]
+fn importing_an_altium_project_from_the_cli() {
+    let p = with_altium_fixture();
+    let dry = p.ok(&["import", "design", "../src/gen.PrjPcb", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["source"], "altium");
+    assert!(!p.direct.join("board/imports").exists());
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    assert_eq!(a["written"], dry["written"]);
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    assert!(
+        a["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["severity"] != "error"),
+        "{a}"
+    );
+    // The project's own netlist: the chain's six resistors, channel
+    // designators.
+    let design = a["design"].as_str().unwrap().to_owned();
+    let n = p.ok(&["netlist", &design]);
+    let text = n.to_string();
+    for d in ["R1_S1", "R3_S1", "R1_S2", "R3_S2"] {
+        assert!(text.contains(d), "{d}: {n}");
+    }
+    // Undo takes it all back; a second import of the name is refused.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/gen.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["import", "design", "../src/gen.PrjPcb"],
+        "import_exists",
+        1,
+    );
+    // A wrong --format is refused.
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/gen.PrjPcb",
+            "--name",
+            "x",
+            "--format",
+            "kicad",
+        ],
+        "import_unsupported",
+        1,
+    );
+}
+
+#[test]
+fn an_altium_schdoc_alone_and_a_pcbdoc_alone_import() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/top.SchDoc", "--name", "sheet"]);
+    assert_eq!(a["boards"], json!([]), "{a}");
+    assert!(a["design"].is_string(), "{a}");
+    let p = with_altium_fixture();
+    let b = p.ok(&["import", "design", "../src/gen.PcbDoc", "--name", "pcb"]);
+    assert_eq!(b["boards"].as_array().unwrap().len(), 1, "{b}");
+    assert!(
+        b["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["details"]["reason"] == "generated_symbol"),
+        "{b}"
+    );
+}
+
+/// The Altium fixture's source written again with `value` and the
+/// board's tracks `track_mil` wide, both ways.
+fn altium_src_again(p: &Pair, value: &'static str, track_mil: i64) {
+    for top in [&p.direct, &p.daemon] {
+        altium_project::write(
+            &top.join("src"),
+            &altium_project::Spec {
+                channels: 2,
+                parts: 3,
+                scope: 2,
+                board: true,
+                value,
+                track_mil,
+            },
+        );
+    }
+}
+
+#[test]
+fn an_altium_import_updates_keeping_our_edits() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let u = p.ok(&["import", "update", "gen"]);
+    assert_eq!(
+        u["revision"], a["revision"],
+        "nothing moved: nothing written"
+    );
+    for k in ["added", "changed", "deleted", "kept", "conflicts"] {
+        assert_eq!(u[k], json!([]), "{k}: {u}");
+    }
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let ids: Vec<String> = tracks["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 4, "{tracks}");
+    let ours = ids[0].clone();
+    // We widen a track; the source changes every resistor's value.
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    altium_src_again(&p, "2k2", 10);
+    let u = p.ok(&["import", "update", "gen"]);
+    assert!(
+        !listed(&u["changed"]).is_empty() || !listed(&u["added"]).is_empty(),
+        "{u}"
+    );
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // The source widens every track: their keys are their contents, so
+    // the untouched ones are deleted and added anew; ours, edited, stays.
+    altium_src_again(&p, "2k2", 12);
+    let u = p.ok(&["import", "update", "gen"]);
+    let deleted = listed(&u["deleted"]);
+    assert_eq!(
+        deleted.iter().filter(|x| x.contains("/tracks/")).count(),
+        3,
+        "{u}"
+    );
+    assert!(!deleted.iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(
+        listed(&u["added"])
+            .iter()
+            .filter(|x| x.contains("/tracks/"))
+            .count(),
+        4,
+        "{u}"
+    );
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // Nothing new: nothing written.
+    let again = p.ok(&["import", "update", "gen"]);
+    assert_eq!(again["added"], json!([]), "{again}");
+}
+
+#[test]
+fn import_check_compares_an_altium_import_with_its_source() {
+    let p = with_altium_fixture();
+    let a = p.ok(&["import", "design", "../src/gen.PrjPcb"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let c = p.ok(&["import", "check", "gen"]);
+    assert_eq!(c["ok"], true, "{c}");
+    // A track deleted: its net opens.
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let t = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "delete", &board, &t]);
+    let e = p.fails(&["import", "check", "gen"], "check_failed", 1);
+    let opens = e["details"]["report"]["copper"]["opens"]
+        .as_array()
+        .unwrap();
+    assert_eq!(opens.len(), 1, "{e}");
+    assert_eq!(e["details"]["report"]["netlist"]["differs"], json!([]));
+}
+
+/// Replaces `from` with `to` once in the copied source file `rel` (under
+/// `src/`), both ways; `from` must be there.
+fn edit_src(p: &Pair, rel: &str, from: &str, to: &str) {
+    for top in [&p.direct, &p.daemon] {
+        let path = top.join("src").join(rel);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{rel}: no {from:?}");
+        fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    }
+}
+
+/// A board's track's width, by the track's ID.
+fn track_width(p: &Pair, board: &str, track: &str) -> i64 {
+    let t = p.ok(&["board", "show", board, "--tracks"]);
+    t["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == track)
+        .unwrap_or_else(|| panic!("no track {track}: {t}"))["width_nm"]
+        .as_i64()
+        .unwrap()
+}
+
+/// The names in an update's list.
+fn listed(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `import update` (ryueda 11.B), in process and through the daemon: the
+/// source unchanged writes nothing; a value and a track changed in the
+/// source come in; a track we edited stays ours; both edited is a
+/// conflict, said once and kept, then taken with --take source; undo takes
+/// the update back; a dry run writes nothing.
+#[test]
+fn a_kicad_import_updates_keeping_our_edits() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(
+        u["revision"], a["revision"],
+        "nothing moved: nothing written"
+    );
+    for k in ["added", "changed", "deleted", "kept", "conflicts"] {
+        assert_eq!(u[k], json!([]), "{k}: {u}");
+    }
+    let id = |uuid: &str| ryueda::import::ident::derived("ryu_demo", "track", uuid).to_string();
+    let ours = id("31444489-cd5d-5534-bb10-d6076e8cf545");
+    let theirs = id("f4c33d43-780f-54ca-acd4-449148c06426");
+    // The source changes a value and a track's width; we edit another
+    // track first.
+    edit_src(
+        &p,
+        "ryu_demo.kicad_sch",
+        "(property \"Value\" \"1k\"",
+        "(property \"Value\" \"2k2\"",
+    );
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        "(width 0.25) (layer \"F.Cu\") (net 4) (uuid \"f4c33d43",
+        "(width 0.3) (layer \"F.Cu\") (net 4) (uuid \"f4c33d43",
+    );
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    let changed = listed(&u["changed"]);
+    assert!(
+        changed
+            .iter()
+            .any(|x| x.ends_with(&format!("/tracks/{theirs}.json"))),
+        "{u}"
+    );
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]));
+    assert_eq!(track_width(&p, &board, &theirs), 300_000);
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    // Both sides edit our track: a conflict, ours kept, said once.
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        "(width 0.25) (layer \"F.Cu\") (net 10) (uuid \"31444489",
+        "(width 0.35) (layer \"F.Cu\") (net 10) (uuid \"31444489",
+    );
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["conflicts"].as_array().unwrap().len(), 1, "{u}");
+    assert_eq!(u["conflicts"][0]["code"], "import_conflict");
+    let path = u["conflicts"][0]["details"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(path.contains(&ours), "{path}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+    let again = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(
+        again["conflicts"],
+        json!([]),
+        "a conflict is said once per source change"
+    );
+    // The source moves again, and we take it.
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        "(width 0.35) (layer \"F.Cu\") (net 10)",
+        "(width 0.4) (layer \"F.Cu\") (net 10)",
+    );
+    let d = p.ok(&[
+        "import",
+        "update",
+        "ryu_demo",
+        "--dry-run",
+        "--take",
+        "source",
+    ]);
+    assert_eq!(d["dry_run"], true);
+    assert_eq!(
+        track_width(&p, &board, &ours),
+        300_000,
+        "a dry run writes nothing"
+    );
+    let u = p.ok(&["import", "update", "ryu_demo", "--take", "source", &path]);
+    assert_eq!(u["conflicts"][0]["details"]["taken"], true, "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 400_000);
+    // Undo (the daemon's: it keeps the activity) takes the update back.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, t) = p.run_in(&p.daemon, "board", &["board", "show", &board, "--tracks"]);
+    let w = t["result"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == ours.as_str())
+        .unwrap()["width_nm"]
+        .clone();
+    assert_eq!(w, 300_000, "{t}");
+}
+
+/// `import check` (ryueda 11.B), both ways: clean straight after the
+/// import; a pin moved off its net is `import_netlist_differs`; a track
+/// deleted opens its net, named under `copper.opens`.
+#[test]
+fn import_check_compares_the_project_with_its_source() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let c = p.ok(&["import", "check", "ryu_demo"]);
+    assert_eq!(c["ok"], true, "{c}");
+    // A track deleted: its net opens.
+    let t =
+        ryueda::import::ident::derived("ryu_demo", "track", "f4c33d43-780f-54ca-acd4-449148c06426");
+    p.ok(&["board", "track", "delete", &board, t.as_str()]);
+    let e = p.fails(&["import", "check", "ryu_demo"], "check_failed", 1);
+    let opens = e["details"]["report"]["copper"]["opens"]
+        .as_array()
+        .unwrap();
+    assert_eq!(opens.len(), 1, "{e}");
+    assert_eq!(opens[0]["code"], "net_open");
+    assert_eq!(e["details"]["report"]["netlist"]["differs"], json!([]));
+    // R3's pin 2 (in the root block) off its net.
+    let design = a["design"].as_str().unwrap().to_owned();
+    let d = p.ok(&["design", "list"]);
+    let root = d["designs"][0]["root"].as_str().unwrap().to_owned();
+    let nl = p.ok(&["netlist", &design]);
+    let pin = nl["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|n| n["members"].as_array().unwrap().iter())
+        .find(|m| m["refdes"] == "R3" && m["number"] == "2")
+        .unwrap()["pin"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let comp_pin = pin.split_once(':').unwrap().1.to_owned();
+    p.ok(&["disconnect", &format!("{root}/{comp_pin}")]);
+    let e = p.fails(&["import", "check", "ryu_demo"], "check_failed", 1);
+    let differs = e["details"]["report"]["netlist"]["differs"]
+        .as_array()
+        .unwrap();
+    assert!(!differs.is_empty(), "{e}");
+    assert_eq!(differs[0]["code"], "import_netlist_differs");
+    assert!(
+        differs.iter().any(|f| f["details"]["pins"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("R3.2"))),
+        "{e}"
+    );
+}
+
+/// A netlist's nets of two pins or more, each `REF.PIN …` sorted.
+fn nets_of(netlist: &Value) -> Vec<String> {
+    let mut out: Vec<String> = netlist["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| {
+            let mut pins: Vec<String> = n["members"]
+                .as_array()?
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap_or("?"),
+                        m["number"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            pins.sort();
+            (pins.len() >= 2).then(|| pins.join(" "))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Design import (design 1145): the demo KiCad project imported both
+/// ways, its nets KiCad's as drawn, the project checking clean.
+#[test]
+fn the_kicad_demo_project_imports_with_its_nets_kept() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert_eq!(a["name"], "ryu_demo");
+    assert_eq!(a["record"], "imports/ryu_demo.json");
+    let files: Vec<&str> = a["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "../src/chan.kicad_sch",
+            "../src/power.kicad_sch",
+            "../src/ryu_demo.kicad_dru",
+            "../src/ryu_demo.kicad_pcb",
+            "../src/ryu_demo.kicad_pro",
+            "../src/ryu_demo.kicad_sch"
+        ]
+    );
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    // What the board holds: every net routed (25 segments and an arc),
+    // eleven vias (one blind), the GND plane, the rule area, the
+    // mounting hole, the silk text, every footprint but the mounting
+    // hole placed, and a preset of the project's own.
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    let count = |folder: &str| {
+        written
+            .iter()
+            .filter(|x| x.starts_with(&format!("boards/{board}/{folder}/")))
+            .count()
+    };
+    assert_eq!(
+        [
+            count("tracks"),
+            count("vias"),
+            count("pours"),
+            count("keepouts"),
+            count("holes"),
+            count("drawings"),
+            count("placements")
+        ],
+        [26, 11, 1, 1, 1, 1, 14],
+        "{written:?}"
+    );
+    assert!(written.contains(&"presets/ryu_demo.json"));
+    // Every pad where KiCad's own numbers put it: the footprint's place
+    // plus its pad turned by its angle (counterclockwise on KiCad's y-down
+    // page), y up; bottom parts' pads already flipped in the file.
+    let show = p.ok(&["board", "show", &board, "--pads"]);
+    let ours: std::collections::BTreeMap<String, (i64, i64)> = show["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pd| {
+            let r = pd["reference"].as_str().unwrap();
+            let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
+            (
+                r,
+                (pd["at"][0].as_i64().unwrap(), pd["at"][1].as_i64().unwrap()),
+            )
+        })
+        .collect();
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad/project/ryu_demo.kicad_pcb"),
+    )
+    .unwrap();
+    let (pcb, _) = ryueda::kicad::pcb::read(&text).unwrap();
+    let num = |n: &ryueda::kicad::sexpr::Sexpr, i: usize| -> f64 {
+        n.items()
+            .get(i)
+            .and_then(|x| x.text())
+            .map_or(0.0, |t| t.parse().unwrap())
+    };
+    let mut checked = 0;
+    for f in &pcb.footprints {
+        let at = f.child("at").unwrap();
+        let (fx, fy, th) = (num(at, 0), num(at, 1), num(at, 2).to_radians());
+        let reference = f
+            .children("property")
+            .find(|x| x.arg(0, "").ok() == Some("Reference"))
+            .unwrap()
+            .arg(1, "")
+            .unwrap()
+            .to_owned();
+        for pad in f.children("pad") {
+            let number = pad.arg(0, "").unwrap();
+            if number.is_empty() {
+                continue;
+            }
+            let pa = pad.child("at").unwrap();
+            let (x, y) = (num(pa, 0), num(pa, 1));
+            let (sin, cos) = ryu_math::sin_cos(th);
+            let sx = fx + x * cos + y * sin;
+            let sy = fy - x * sin + y * cos;
+            let want = ((sx * 1e6).round() as i64, (-sy * 1e6).round() as i64);
+            assert_eq!(
+                ours.get(&format!("{reference}.{number}")),
+                Some(&want),
+                "{reference}.{number}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 30);
+    // The board is routed, every net: DRC finds no error.
+    let (code, drc) = p.run_in(&p.direct, "board", &["board", "drc", &board]);
+    assert_eq!(code, 0, "{drc}");
+    // The USB pair imports at its class's width, and its class's pair
+    // rules are the .kicad_pro's (track 0.3 mm, pair 0.2 mm at a 0.15 mm
+    // gap, 0.2 mm clearance): not floors lowered to fit what was drawn.
+    // USB_DP and USB_DN: U1's pins 1 and 2.
+    let usb_nets: Vec<&str> = show["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|pd| {
+            let r = pd["reference"].as_str().unwrap();
+            let r = r.split_once(':').map_or(r, |(_, x)| x).replace('/', ".");
+            r == "U1.1" || r == "U1.2"
+        })
+        .map(|pd| pd["net"].as_str().unwrap())
+        .collect();
+    assert_eq!(usb_nets.len(), 2, "{show}");
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let usb: Vec<&serde_json::Value> = tracks["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["net"].as_str().is_some_and(|n| usb_nets.contains(&n)))
+        .collect();
+    assert!(usb.len() >= 2, "{tracks}");
+    for t in &usb {
+        assert_eq!(t["width_nm"], 300_000, "{t}");
+    }
+    let rules = p.ok(&["board", "rules", "show", &board]);
+    let class = rules["rules"]["classes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|c| c["pair"]["gap_nm"].is_i64())
+        .unwrap_or_else(|| panic!("no class with a pair rule: {rules}"));
+    assert_eq!(class["track_width_nm"]["value"], 300_000, "{rules}");
+    assert_eq!(class["clearance_nm"]["value"], 200_000, "{rules}");
+    assert_eq!(class["pair"]["gap_nm"], 150_000, "{rules}");
+    assert_eq!(class["pair"]["width_nm"], 200_000, "{rules}");
+    let design = a["design"].as_str().unwrap().to_owned();
+    let nl = p.ok(&["netlist", &design]);
+    // The schematic's nets, and the board's test point (no symbol) on GND.
+    let want: Vec<String> = include_str!("data/kicad/project/ryu_demo.nets")
+        .lines()
+        .map(|l| {
+            if l.starts_with("R1.2 ") {
+                "R1.2 R12.2 R4.2 R5.2 R6.2 R7.2 R9.2 TP1.1".to_owned()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(nets_of(&nl), want);
+    // The pair and its class, from the project file.
+    let usb: Vec<&Value> = nl["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["name"].as_str().is_some_and(|x| x.starts_with("USB_D")))
+        .collect();
+    assert_eq!(usb.len(), 2, "{nl}");
+    assert!(
+        usb.iter()
+            .all(|n| n["class"].is_string() && n["pair"].is_object()),
+        "{usb:?}"
+    );
+    let counts = &a["notes"]["counts"];
+    assert_eq!(counts["import_sim_model_dropped"], 1, "{a}");
+    assert_eq!(counts["import_implicit_power"], 2, "{a}");
+    // Routed and drawn, the project checks clean.
+    p.ok(&["check"]);
+}
+
+/// Design import from the CLI (design 1145): a dry run writes nothing;
+/// an import is one change undo takes back whole (the daemon's); the
+/// same name again is refused until forgotten; imported again, the same
+/// files byte for byte; laid out fresh, the same nets; `--init` makes the
+/// project first.
+#[test]
+fn importing_a_kicad_project_from_the_cli() {
+    let p = with_kicad_demo();
+    let dry = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert!(!p.direct.join("board/imports").exists());
+    assert!(!p.daemon.join("board/imports").exists());
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    assert_eq!(a["written"], dry["written"]);
+    let files = |top: &Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![top.join("board")];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let path = e.unwrap().path();
+                let rel = path
+                    .strip_prefix(top)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if path.is_dir() {
+                    stack.push(path);
+                } else if !rel.ends_with("ryueda.json") {
+                    out.insert(rel, fs::read(&path).unwrap());
+                }
+            }
+        }
+        out
+    };
+    let after = files(&p.direct);
+    // Undo takes the whole import back, models and record included.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/ryu_demo.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(p.daemon.join("board/imports/ryu_demo.json").exists());
+    p.fails(
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+        "import_exists",
+        1,
+    );
+    // Forgotten, the files stay; imported again under another name they
+    // are refused (taken), and forgotten and deleted they come back the
+    // same.
+    p.ok(&["import", "forget", "ryu_demo"]);
+    assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
+    p.fails(
+        &["import", "design", "../src/ryu_demo.kicad_pro"],
+        "import_id_taken",
+        1,
+    );
+    // Fresh, into a new project made by --init (its own random project
+    // ID, so each folder's answer is its own): the same nets.
+    for top in [&p.direct, &p.daemon] {
+        let (code, fresh) = p.run_in(
+            top,
+            "board",
+            &[
+                "import",
+                "design",
+                "../src/ryu_demo.kicad_pro",
+                "--layout",
+                "fresh",
+                "--init",
+                "../fresh",
+                "--design",
+                "main",
+                "--board",
+                "pcb",
+            ],
+        );
+        assert_eq!(code, 0, "{fresh}");
+        assert_eq!(fresh["result"]["design"], "main");
+        assert_eq!(fresh["result"]["boards"], json!(["pcb"]));
+        let (code, nl_fresh) = p.run_in(
+            top,
+            "fresh",
+            &["netlist", fresh["result"]["design"].as_str().unwrap()],
+        );
+        assert_eq!(code, 0, "{nl_fresh}");
+        let nl = p.ok(&["netlist", a["design"].as_str().unwrap()]);
+        assert_eq!(nets_of(&nl_fresh["result"]), nets_of(&nl));
+    }
+    // What the first import wrote is what the files hold.
+    for (path, bytes) in &after {
+        if path.starts_with("board/imports/") {
+            continue;
+        }
+        assert_eq!(&fs::read(p.direct.join(path)).unwrap(), bytes, "{path}");
+    }
+}
+
+/// Height keepouts (ryueda 9.C): a part taller than the keepout is
+/// drc_keepout_height, one whose footprint has no height
+/// keepout_height_unknown, alike direct and through the daemon.
+#[test]
+fn a_height_keepout_judges_parts_by_their_footprints_height() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let codes = |v: &Value, code: &str| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code)
+            .map(|f| f["details"]["occurrence"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let k = p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect=-100,-100,100,100",
+        "--layer",
+        "top",
+        "--max-height",
+        "0.5mm",
+        "--side",
+        "top",
+        "--id",
+        "lid",
+    ]);
+    assert_eq!(k["keepouts"][0]["keepout"]["max_height_nm"], 500_000, "{k}");
+    let drc = p.ok(&["board", "drc", id]);
+    let unknown = codes(&drc, "keepout_height_unknown");
+    assert!(
+        !unknown.is_empty(),
+        "every top part, none with a height: {drc}"
+    );
+    assert!(codes(&drc, "drc_keepout_height").is_empty());
+    // The 0402s 1 mm tall: over the keepout.
+    p.ok(&["footprint", "edit", "r_0402", "--height", "1mm"]);
+    // An error fails the check; its report holds the findings.
+    let drc = p.fails(&["board", "drc", id], "check_failed", 1)["details"]["report"].clone();
+    let over = codes(&drc, "drc_keepout_height");
+    assert!(!over.is_empty(), "{drc}");
+    for o in &over {
+        assert!(!codes(&drc, "keepout_height_unknown").contains(o));
+    }
+    // A taller keepout clears them.
+    p.ok(&["board", "keepout", "edit", id, "lid", "--max-height", "2mm"]);
+    let drc = p.ok(&["board", "drc", id]);
+    assert!(codes(&drc, "drc_keepout_height").is_empty(), "{drc}");
+    p.fails(
+        &["board", "keepout", "edit", id, "lid", "--max-height=-1mm"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// The plate's envelope (ryueda 9.C, written by ryucad's golden as
+/// `tests/data/envelope/plate.envelope.json`) applied to the buck: four
+/// NPTH holes, the notch and the rounded corner in its outline, the lid's
+/// keepout, the DRC delta of what that breaks, and the PCBA's frame.
+#[test]
+fn the_plate_envelope_fits_the_buck() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/envelope/plate.envelope.json");
+    let file = file.to_string_lossy().into_owned();
+    let v = p.ok(&["board", "envelope", "apply", id, &file]);
+    let mut added: Vec<&str> = v["written"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    added.sort();
+    assert_eq!(added.len(), 5, "four circles and the lid: {v}");
+    assert!(v["drc"]["added"].is_array(), "{v}");
+    let check = p.ok(&["board", "envelope", "apply", id, &file, "--check"]);
+    assert_eq!(check["applied"], true);
+    let m = p.ok(&["board", "mcad", id, "--out", "m"]);
+    let doc = fs::read(
+        p.direct
+            .join("board/m")
+            .join(m["file_name"].as_str().unwrap_or("buck.pcba.json")),
+    )
+    .or_else(|_| {
+        let dir = p.direct.join("board/m");
+        let f = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+            .unwrap();
+        fs::read(f)
+    })
+    .unwrap();
+    let d = ryu_mcad::read(&doc).unwrap();
+    let e = ryu_mcad::envelope::read(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(d.frame, Some(e.frame));
+    assert_eq!(
+        d.board
+            .holes
+            .iter()
+            .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
+            .count(),
+        4
+    );
+}
+
+/// The buck with its bodies (ryueda 9.D): still DRC clean (bodies change
+/// no copper), every footprint but the test point's modelled, and the
+/// PCBA's parts each with a model but TP3.
+#[test]
+fn the_bucks_bodies_keep_it_clean_and_model_it() {
+    let p = Pair::buck_bodies();
+    let id = buck_board::BOARD;
+    let drc = p.ok(&["board", "drc", id]);
+    assert_eq!(drc["findings"], json!([]), "{drc}");
+    let m = p.ok(&["board", "mcad", id, "--out", "m"]);
+    assert_eq!(m["counts"]["parts"], 20, "{m}");
+    let dir = p.direct.join("board/m");
+    let doc = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+        .unwrap();
+    let d = ryu_mcad::read(&fs::read(doc).unwrap()).unwrap();
+    for (occ, part) in &d.parts {
+        let want = usize::from(part.designator != "TP3");
+        assert_eq!(part.models.len(), want, "{occ}: {}", part.designator);
+    }
+    assert_eq!(fs::read_dir(dir.join("models")).unwrap().count(), 8);
+}
+
+/// The enclosure round's board (ryueda 9.D, `support/enclosure_board.rs`)
+/// on the round's own envelope: DRC clean with no waiver, the envelope
+/// applied and current, and the PCBA framed as the envelope is, with a
+/// hole per circle.
+#[test]
+fn the_buck_fits_its_enclosure() {
+    let p = Pair::buck_bodies();
+    let envelope = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/enclosure.envelope.json")
+        .to_string_lossy()
+        .into_owned();
+    for args in enclosure_board::script() {
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|a| a.replace("{envelope}", &envelope))
+            .collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = enclosure_board::BOARD;
+    let drc = p.ok(&["board", "drc", id]);
+    assert_eq!(drc["findings"], json!([]), "{drc}");
+    let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
+    assert_eq!(check["applied"], true, "{check}");
+    p.ok(&["board", "mcad", id, "--out", "m"]);
+    let dir = p.direct.join("board/m");
+    let doc = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".pcba.json"))
+        .unwrap();
+    let d = ryu_mcad::read(&fs::read(doc).unwrap()).unwrap();
+    let e = ryu_mcad::envelope::read(&fs::read(&envelope).unwrap()).unwrap();
+    assert_eq!(d.frame, Some(e.frame));
+    assert_eq!(
+        d.board
+            .holes
+            .iter()
+            .filter(|h| h.kind == ryu_mcad::HoleKind::Hole)
+            .count(),
+        e.circles.len()
+    );
+}
+
+/// Height keepouts' edges (ryueda 9.C): a height equal to the keepout's
+/// gives nothing; a bottom part isn't judged by a top keepout; a height
+/// of 0 keeps out every part, height or not; a waiver clears the error.
+#[test]
+fn a_height_keepout_at_its_edges() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let of = |v: &Value, code: &str| -> Vec<(String, String)> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code && f["waived"].is_null())
+            .map(|f| {
+                (
+                    f["details"]["occurrence"].as_str().unwrap().to_owned(),
+                    f["id"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let report = |p: &Pair| -> Value {
+        let (code, v) = p.both_in("board", &["board", "drc", id]);
+        if code == 0 {
+            v["result"].clone()
+        } else {
+            v["error"]["details"]["report"].clone()
+        }
+    };
+    let r = |s: &str| format!("{id}:{s}");
+    p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect=-100,-100,100,100",
+        "--layer",
+        "top",
+        "--max-height",
+        "1mm",
+        "--side",
+        "top",
+        "--id",
+        "lid",
+    ]);
+    // Equal to the keepout's height: nothing.
+    p.ok(&["footprint", "edit", "r_0402", "--height", "1mm"]);
+    let v = report(&p);
+    assert!(of(&v, "drc_keepout_height").is_empty(), "{v}");
+    // R1 on the bottom isn't judged by a top keepout; R2 on top is.
+    p.ok(&[
+        "board", "place", id, "R1", "--at", "9,8", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board",
+        "keepout",
+        "edit",
+        id,
+        "lid",
+        "--max-height",
+        "0.5mm",
+    ]);
+    let v = report(&p);
+    let over: Vec<String> = of(&v, "drc_keepout_height")
+        .into_iter()
+        .map(|(o, _)| o)
+        .collect();
+    assert!(over.contains(&r("R2")), "{v}");
+    assert!(!over.contains(&r("R1")), "a bottom part: {v}");
+    assert!(
+        !of(&v, "keepout_height_unknown")
+            .iter()
+            .any(|(o, _)| *o == r("R1")),
+        "{v}"
+    );
+    // A height of 0: every top part there, with a height or not.
+    p.ok(&["board", "keepout", "edit", id, "lid", "--max-height", "0"]);
+    let v = report(&p);
+    let over: Vec<String> = of(&v, "drc_keepout_height")
+        .into_iter()
+        .map(|(o, _)| o)
+        .collect();
+    assert!(over.contains(&r("R2")) && over.contains(&r("C1")), "{v}");
+    assert!(of(&v, "keepout_height_unknown").is_empty(), "{v}");
+    // A waiver clears R2's.
+    let fid = of(&v, "drc_keepout_height")
+        .into_iter()
+        .find(|(o, _)| *o == r("R2"))
+        .unwrap()
+        .1;
+    p.ok(&["board", "waive", id, &fid, "--reason", "the lid clears it"]);
+    let v = report(&p);
+    assert!(
+        !of(&v, "drc_keepout_height")
+            .iter()
+            .any(|(o, _)| *o == r("R2")),
+        "{v}"
+    );
 }

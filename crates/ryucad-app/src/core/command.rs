@@ -394,16 +394,15 @@ pub const COMMANDS: &[Command] = &[
         .toolbar(),
     cmd("view.compare_with", "Compare with…", View),
     cmd("view.compare_stop", "Stop comparing", View),
-    // A compare's blink (design 447): the window's own view. Not in the
-    // View menu, which has no room left (its last items would fall off a
-    // 1000-point window): `B` over the viewport, the compare bar, a
+    // A compare's blink (design 447): the window's own view. In the View
+    // menu after the compares (ryucad 38, #670: the menu's columns give
+    // it room, #728), on `B` over the viewport, the compare bar, a
     // ghost's context menu and the palette.
     cmd("view.compare_swap", "Swap compared sides", View)
         .icon("arrows-left-right")
         .keys(&["B"])
         .viewport()
         .toggle()
-        .hidden()
         .context(&[Context::Ghost]),
     cmd(
         "view.compare_only_rev",
@@ -411,7 +410,6 @@ pub const COMMANDS: &[Command] = &[
         View,
     )
     .toggle()
-    .hidden()
     .context(&[Context::Ghost]),
     cmd(
         "view.compare_only_working",
@@ -419,7 +417,6 @@ pub const COMMANDS: &[Command] = &[
         View,
     )
     .toggle()
-    .hidden()
     .context(&[Context::Ghost]),
     cmd("section.edit", "Section view", View).icon("knife"),
     cmd("section.clear", "Remove section planes", View),
@@ -494,12 +491,21 @@ pub const COMMANDS: &[Command] = &[
         .hidden(),
     cmd("view.reset_layout", "Reset layout", View).context(&[Context::Tab]),
     cmd("measure.tool", "Measure", Tools).icon("ruler").toggle(),
+    cmd("measure.points", "Points only", Tools)
+        .icon("dot-outline")
+        .toggle(),
     cmd("measure.mass", "Mass properties", Tools).icon("scales"),
     cmd("appearance.edit", "Appearance", Tools).icon("palette"),
     cmd("params.equations", "Equations", Tools).icon("function"),
     cmd("measure.clearance", "Clearance", Tools).icon("arrows-left-right"),
     cmd("annotations.show", "Annotations", Tools).icon("chat-circle-text"),
     cmd("view.annotations", "Annotations' pins", View).toggle(),
+    cmd("annotations.assumptions", "Assumptions", Tools).icon("question"),
+    // #1370: the saved measurements' tile, besides View > Panels.
+    cmd("measures.show", "Measures", Tools),
+    cmd("view.assumptions", "Uncertainty marks", View).toggle(),
+    cmd("assumption.next", "Next uncertainty mark", Tools),
+    cmd("assumption.previous", "Previous uncertainty mark", Tools),
     // #812: keep what agents change in frame (`view.follow_work`).
     cmd("view.follow_work", "Follow agents' work", View).toggle(),
     cmd("annotation.add", "Annotate…", Edit)
@@ -658,6 +664,8 @@ pub struct State {
     /// View > Follow agents' work is on (`view.follow_work`).
     pub follow_work: bool,
     pub measuring: bool,
+    /// Measure keeps to vertices and snap points (`measure.points`).
+    pub points_only: bool,
     /// A rotation centre or axis is chosen (#1275): Esc clears it.
     pub rotating: bool,
     /// The view selector, or Select other's list, is open.
@@ -676,6 +684,10 @@ pub struct State {
     pub mode: crate::core::modes::Mode,
     /// Annotations' pins are drawn (`display.annotations`).
     pub annotations: bool,
+    /// Uncertainty marks are drawn (`display.assumptions`).
+    pub assumptions: bool,
+    /// How many marks are open: Next and Previous walk them.
+    pub open_assumptions: usize,
     /// The flat view is on, and whether there is a solid to lay flat (the
     /// chosen feature's, or the one part shown).
     pub flat: bool,
@@ -822,6 +834,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
         "motion.edit" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
         "motion.stop" => need(s.motion_shown, "No motion is shown."),
         "drawing.show" => need(s.one_shown, "Show one part first (View > Show)."),
+        "measure.points" => need(s.measuring, "Turn Measure on first (Tools > Measure)."),
         "measure.mass" => need(s.weighable, "Show one part or assembly, or select a solid."),
         "measure.clearance" | "tools.interference" => {
             need(s.assembly_shown, "Show an assembly first (View > Show).")
@@ -843,6 +856,9 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
             None => Err("Select one instance of the shown assembly."),
         },
         "edit.mate" => need(s.assembly_shown, "Show an assembly first (View > Show)."),
+        "assumption.next" | "assumption.previous" => {
+            need(s.open_assumptions > 0, "No open uncertainty marks.")
+        }
         "view.scale_up" => need(
             s.scale < ryucad::config::MAX_SCALE,
             "The window is as large as it goes.",
@@ -904,6 +920,7 @@ pub fn checked(id: &str, s: &State) -> Option<bool> {
         "view.origin" => s.origin,
         "view.follow_work" => s.follow_work,
         "measure.tool" => s.measuring,
+        "measure.points" => s.points_only,
         "select.faces" => s.filter.faces,
         "select.edges" => s.filter.edges,
         "select.vertices" => s.filter.vertices,
@@ -914,6 +931,7 @@ pub fn checked(id: &str, s: &State) -> Option<bool> {
         "mode.annotate" => s.mode == crate::core::modes::Mode::Annotate,
         "mode.edit" => s.mode == crate::core::modes::Mode::Edit,
         "view.annotations" => s.annotations,
+        "view.assumptions" => s.assumptions,
         "view.flat" => s.flat,
         "edit.move" => s.moving,
         "annotation.markup" => s.marking.is_some(),
@@ -951,6 +969,25 @@ pub fn toolbar() -> impl Iterator<Item = &'static Command> {
 mod tests {
     use super::*;
     use crate::core::keys::Chord;
+
+    #[test]
+    fn uncertainty_marks_have_their_commands() {
+        assert!(menu(Category::Tools).any(|c| c.id == "annotations.assumptions"));
+        assert!(menu(Category::Tools).any(|c| c.id == "measures.show"));
+        assert!(menu(Category::View).any(|c| c.id == "view.assumptions"));
+        let s = State {
+            assumptions: true,
+            ..State::default()
+        };
+        assert_eq!(checked("view.assumptions", &s), Some(true));
+        assert!(enabled("assumption.next", &s).is_err());
+        let s = State {
+            open_assumptions: 2,
+            ..s
+        };
+        assert!(enabled("assumption.next", &s).is_ok());
+        assert!(enabled("assumption.previous", &s).is_ok());
+    }
 
     #[test]
     fn rotate_about_is_an_entity_s_and_orbit_axis_a_choice() {
@@ -1022,6 +1059,28 @@ mod tests {
         s.blink.alone = true;
         assert_eq!(checked("view.compare_only_rev", &s), Some(true));
         assert_eq!(checked("view.compare_only_working", &s), Some(false));
+    }
+
+    #[test]
+    fn the_blink_is_in_the_view_menu_after_the_compares() {
+        // #670, ryucad 38: design 447's View > Swap compared sides, with
+        // the one-side toggles, right after Stop comparing.
+        let ids: Vec<&str> = menu(Category::View).map(|c| c.id).collect();
+        let at = ids
+            .iter()
+            .position(|&i| i == "view.compare_stop")
+            .expect("Stop comparing is in the View menu");
+        assert_eq!(
+            ids[at + 1..at + 4],
+            [
+                "view.compare_swap",
+                "view.compare_only_rev",
+                "view.compare_only_working"
+            ]
+        );
+        for id in &ids[at + 1..at + 4] {
+            assert_eq!(get(id).unwrap().kind, Kind::Toggle, "{id}");
+        }
     }
 
     #[test]
@@ -1256,6 +1315,8 @@ mod tests {
             mode: crate::core::modes::Mode::Edit,
             flattenable: true,
             movable: Some(Ok(("frame".into(), "b2".into()))),
+            measuring: true,
+            open_assumptions: 1,
             ..State::default()
         };
         // The Markup bar's own need it open, and are judged apart.

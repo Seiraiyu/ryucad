@@ -113,6 +113,10 @@ pub fn answer_live(
     me: Option<&str>,
     req: Request,
 ) -> Result<Answer> {
+    // A write starts from the disk as it is, events late or not (#1373).
+    if live.is_some() && req.mutates() {
+        ryu_session::fresh::next_check_writes();
+    }
     let external = session.refresh_changes()?;
     let changed = !external.is_empty();
     let epoch = session.epoch();
@@ -138,7 +142,11 @@ pub fn answer_live(
     let refused = mode_refusal(live.as_deref(), me, &req);
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
     let files_before = match (&live, mutates && !logs_itself && refused.is_none()) {
-        (Some(_), true) => Some(session.files()),
+        (Some(_), true) => {
+            // What the disk holds as the request writes, kept (#1373).
+            activity::keep_found_under(session.root());
+            Some(session.files())
+        }
         _ => None,
     };
     let mut refused = refused;
@@ -629,8 +637,18 @@ pub fn answer_live(
     // batch wrote nothing, so logs nothing.
     // So is an ensure, which is one batch.
     let logged = result.is_ok() || method == "batch" || method == "part.ensure";
+    let found = files_before
+        .as_ref()
+        .map(|_| activity::take_found(session.root()));
     if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, logged) {
-        let files = activity::diff(&files_before, &session.files());
+        let after = session.files();
+        let before = activity::as_found(
+            files_before,
+            &after,
+            session.root(),
+            found.unwrap_or_default(),
+        );
+        let files = activity::diff(&before, &after);
         let who = l.caller(me);
         if !files.is_empty() {
             activity::record(l, EntryKind::Change, &who, &method, params, None, files);
@@ -954,6 +972,7 @@ pub fn publish(live: &mut Live, session: &mut Session) {
         // Noted only: a subscriber hears of what changes from now on.
         live.seen.pdm = None;
         live.seen.annotations = None;
+        live.seen.measures = None;
         live.seen.at = None;
         live.seen.parts = session
             .project()
@@ -1015,6 +1034,34 @@ pub fn publish(live: &mut Live, session: &mut Session) {
         }
     }
     live.seen.annotations = Some(now);
+    // Saved measurements (35.E): worked out only while someone watches
+    // `measures`; each whose entry changed is sent.
+    if live.hub.watches_topic(Topic::Measures) {
+        let mut now: BTreeMap<String, Value> = BTreeMap::new();
+        for (id, m) in crate::measures::read_all(&session.snapshot()) {
+            if let Ok(m) = m {
+                now.insert(id.to_string(), crate::measures::entry(session, &m, None));
+            }
+        }
+        if let Some(before) = &live.seen.measures {
+            let changed: Vec<&Value> = now
+                .iter()
+                .filter(|(id, v)| before.get(*id) != Some(*v))
+                .map(|(_, v)| v)
+                .collect();
+            let removed: Vec<&String> = before.keys().filter(|id| !now.contains_key(*id)).collect();
+            if !changed.is_empty() || !removed.is_empty() {
+                live.hub.send(
+                    Topic::Measures,
+                    "measure.changed",
+                    &json!({"measures": changed, "removed": removed}),
+                );
+            }
+        }
+        live.seen.measures = Some(now);
+    } else {
+        live.seen.measures = None;
+    }
     let mut revisions: BTreeMap<Id, String> = session
         .project()
         .parts

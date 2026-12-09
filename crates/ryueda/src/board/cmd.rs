@@ -109,11 +109,13 @@ pub fn create(
     design: &str,
     rect: Option<&[String; 2]>,
     outline: Option<&Value>,
+    envelope: Option<&str>,
     layers: Option<u32>,
     preset: Option<&str>,
     id: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
+    let envelope = envelope.map(super::envelope::read).transpose()?;
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
     let preset_name = preset.unwrap_or(&super::preset::DEFAULT.name).to_owned();
@@ -146,15 +148,17 @@ pub fn create(
         )
         .with("board", asked));
     }
-    let outline = match (rect, outline) {
-        (Some([w, h]), None) => {
+    let outline = match (rect, outline, &envelope) {
+        (Some([w, h]), None, None) => {
             Contour::rect(coord::nm(&json!(w), unit)?, coord::nm(&json!(h), unit)?)
         }
-        (None, Some(o)) => contour_from(o, unit)?,
+        (None, Some(o), None) => contour_from(o, unit)?,
+        // A stand-in: the envelope's plan below writes its outline.
+        (None, None, Some(_)) => Contour::rect(1, 1),
         _ => {
             return Err(Error::new(
                 Code::InvalidParam,
-                "give the outline as --rect W,H or --outline OPS, one of them",
+                "give the outline as --rect W,H, --outline OPS or --envelope FILE, one of them",
             ));
         }
     };
@@ -166,6 +170,7 @@ pub fn create(
         Id::parse(s, "board").is_ok_and(|i| p.boards.contains_key(&i))
     })?;
     let board = Board {
+        mcad: None,
         name: name.to_owned(),
         design,
         preset: preset_name,
@@ -173,8 +178,16 @@ pub fn create(
         cutouts: Vec::new(),
         stackup,
     };
-    let mut w = Writes::default();
-    w.put(board_path(&id), &board, BOARD_KIND);
+    let w = match &envelope {
+        // One change: the board as the envelope shapes it, its holes and
+        // keepouts (ryueda 9.C).
+        Some((d, file, b3)) => super::envelope::plan(p, &id, &board, d, file, b3)?.writes,
+        None => {
+            let mut w = Writes::default();
+            w.put(board_path(&id), &board, BOARD_KIND);
+            w
+        }
+    };
     commit(session, &format!("board {name}"), w)?;
     let mut v = answer(session.project(), &id);
     v["drc"] = super::drc::delta(session, &id, Some(Vec::new()));
@@ -206,6 +219,15 @@ pub fn edit(
             );
         }
         file.name = n.to_owned();
+    }
+    // An envelope's outline and cutouts are MCAD's until detached.
+    if file.mcad.is_some() {
+        if outline.is_some() {
+            return Err(super::envelope::owned(&id, &file, "outline"));
+        }
+        if cutouts.is_some() {
+            return Err(super::envelope::owned(&id, &file, "cutouts"));
+        }
     }
     if let Some(o) = outline {
         file.outline = contour_from(o, unit)?;
@@ -285,6 +307,20 @@ pub fn delete(session: &mut Session, board: &str, expected: Option<&str>) -> Res
     for h in b.holes.keys() {
         w.delete(route_path(&id, HOLES, h));
     }
+    // Every other file the board's folder holds (#1411): what's left
+    // would be a folder of keepouts with no board.json, a fault.
+    for k in b.keepouts.keys() {
+        w.delete(route_path(&id, KEEPOUTS, k));
+    }
+    for d in b.drawings.keys() {
+        w.delete(route_path(&id, DRAWINGS, d));
+    }
+    for p in b.pours.keys() {
+        w.delete(route_path(&id, POURS, p));
+    }
+    if b.rules.is_some() {
+        w.delete(crate::source::join(&board_dir(&id), RULES_FILE));
+    }
     w.delete(board_path(&id));
     commit(session, &format!("board {id}"), w)?;
     Ok(json!({"deleted": format!("board/{id}")}))
@@ -304,6 +340,20 @@ pub(crate) fn counts(f: &[super::drc::Finding]) -> Value {
 /// with `check_failed`, the answer in its details, when one is an error.
 pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
+    let c = session.board_check(&id)?;
+    drc_of(&session.project().boards[&id], &c, codes, session.brief)
+}
+
+/// `board drc`'s answer for `b` (in the working files or a revision's
+/// project), from its check `c`; counts and the first five when `brief`
+/// (ryueda 8.A, #1170).
+pub fn drc_of(
+    b: &BoardFiles,
+    c: &super::drc::BoardCheck,
+    codes: &[String],
+    brief: bool,
+) -> Result<Value> {
+    let id = &b.id;
     let wanted: Vec<Code> = codes
         .iter()
         .map(|c| {
@@ -313,7 +363,6 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
             })
         })
         .collect::<Result<_>>()?;
-    let c = session.board_check(&id)?;
     let findings: Vec<&super::drc::Finding> = c
         .findings
         .iter()
@@ -321,12 +370,16 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();
     let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    // #1363: `by_code` in every report, brief or not, failed or not; the
+    // same counts as `counts`.
+    let by_code = counts(&owned);
     let mut v = json!({
         "board": format!("board/{id}"),
-        "revision": session.project().boards[&id].revision,
+        "revision": b.revision,
         "rules": c.preset.rules_json(),
         "findings": owned,
-        "counts": counts(&owned),
+        "counts": by_code.clone(),
+        "by_code": by_code,
         "errors": errors,
         "warnings": owned
             .iter()
@@ -342,15 +395,15 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value
     }
     // ryueda 7.A's rules, shown for boards with a stackup of their own:
     // added to `rules` they would move every stage 5 answer.
-    if board_of(&session.project().boards[&id]).is_ok_and(|f| f.stackup.is_some()) {
+    if board_of(b).is_ok_and(|f| f.stackup.is_some()) {
         v["layer_rules"] = c.preset.layer_rules_json();
     }
     // ryueda 7.B: the board's own rules, resolved, when it has them.
-    if session.project().boards[&id].rules.is_some() {
+    if b.rules.is_some() {
         v["board_rules"] = c.rules.to_json();
     }
     // ryueda 8.A (#1170): counts and the first five, when asked.
-    if session.brief {
+    if brief {
         let counts = v["counts"].clone();
         let incomplete = v["incomplete"].clone();
         v = super::drc::brief(&v);
@@ -422,23 +475,19 @@ pub fn ratsnest(
         }
         None => None,
     };
-    let mut out = Vec::new();
-    for o in &c.conn.report.opens {
-        if net.as_ref().is_some_and(|n| *n != o.net) {
-            continue;
-        }
-        for x in super::connect::connections(&c.conn, o) {
-            let mut v = super::connect::connection_json(&c.conn, &x);
-            if let Some(pre) = &prefix
-                && !(v["a"].as_str().is_some_and(|a| a.starts_with(pre.as_str()))
-                    || v["b"].as_str().is_some_and(|b| b.starts_with(pre.as_str())))
-            {
-                continue;
-            }
-            v["net"] = json!(o.net);
-            out.push(v);
-        }
-    }
+    let out: Vec<Value> = connections(&c)
+        .into_iter()
+        .filter(|v| {
+            net.as_ref()
+                .is_none_or(|n| v["net"].as_str() == Some(n.as_str()))
+        })
+        .filter(|v| {
+            prefix.as_ref().is_none_or(|pre| {
+                v["a"].as_str().is_some_and(|a| a.starts_with(pre.as_str()))
+                    || v["b"].as_str().is_some_and(|b| b.starts_with(pre.as_str()))
+            })
+        })
+        .collect();
     let unplaced = occs
         .iter()
         .filter(|o| o.footprint_ref.is_some() && !b.placements.contains_key(&o.reference))
@@ -449,6 +498,30 @@ pub fn ratsnest(
         "connections": out,
         "unplaced": unplaced,
     }))
+}
+
+/// Every open net's unrouted connections, as `board ratsnest` lists
+/// them, each with its net.
+pub(crate) fn connections(c: &super::drc::BoardCheck) -> Vec<Value> {
+    let mut out = Vec::new();
+    for o in &c.conn.report.opens {
+        for x in super::connect::connections(&c.conn, o) {
+            let mut v = super::connect::connection_json(&c.conn, &x);
+            v["net"] = json!(o.net);
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// `<board>:<label>` of each occurrence the board doesn't place, as its
+/// `board_unplaced` findings name them.
+pub(crate) fn unplaced_refs(c: &super::drc::BoardCheck) -> Vec<String> {
+    c.findings
+        .iter()
+        .filter(|f| f.code == Code::BoardUnplaced)
+        .flat_map(|f| f.refs.iter().cloned())
+        .collect()
 }
 
 /// `board status`: placed and unplaced parts, nets routed and open, and
@@ -607,6 +680,25 @@ fn field_of(v: &Value, unit: Unit) -> Result<FieldPlace> {
     })
 }
 
+/// What a constraint asks, for a message: `near U3/56`, `the left edge`.
+fn constraint_text(c: &Constraint) -> String {
+    match c {
+        Constraint::Near { near, .. } => format!("near {near}"),
+        Constraint::Edge {
+            edge: EdgeSide::Any,
+            ..
+        } => "an edge".to_owned(),
+        Constraint::Edge { edge, .. } => format!("the {} edge", edge.name()),
+        Constraint::Side { side } => format!("the {}", side.name()),
+    }
+}
+
+/// A point in millimetres for a message: `(20, 5.6) mm`.
+fn mm_point(p: [i64; 2]) -> String {
+    let mm = |nm: i64| crate::textconv::mm(nm).trim_end_matches(" mm").to_owned();
+    format!("({}, {}) mm", mm(p[0]), mm(p[1]))
+}
+
 /// A placement as answers print it: what stage 5 printed, and the side,
 /// constraints, group and field places only when set.
 pub fn placement_json(pl: &Placement) -> Value {
@@ -629,8 +721,11 @@ pub fn placement_json(pl: &Placement) -> Value {
 /// `board place`: one part, or several all or nothing. A placed part
 /// keeps its constraints, group and field places unless the ask changes
 /// them, and its side unless the ask moves it (`at`: top unless `side`
-/// says bottom); without `at` it is placed by the legaliser when the ask gives a
-/// near or edge constraint, else it stays where it is. Parts placed by
+/// says bottom); without `at` it stays where it is when every constraint
+/// asked holds there (and the ask neither turns nor flips it), else the
+/// legaliser places it (`legalised`; a placed part that moves says
+/// `moved_from`, and the answer lists it in `moved`, #1263); with no near
+/// or edge constraint it stays where it is. Parts placed by
 /// one request don't see each other's new places: place such parts in
 /// turn.
 pub fn place(
@@ -659,6 +754,7 @@ pub fn place(
     let (_, occs) = occ::occurrences(p, &design)?;
     let mut w = Writes::default();
     let mut placed = Vec::new();
+    let mut moved = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let r_text = a.get("ref").and_then(Value::as_str).ok_or_else(|| {
@@ -765,8 +861,10 @@ pub fn place(
                 pl.fields.reference = None;
             }
         }
-        // Where: asked, else found, else kept.
+        // Where: asked; else kept where every constraint holds (#1263);
+        // else found by the legaliser; else kept.
         let mut legalised = None;
+        let mut moved_from = None;
         if let Some(at) = given(a, "at") {
             pl.at = coord::point(at, unit)?;
         } else if constrained
@@ -781,16 +879,38 @@ pub fn place(
                     format!("board {id} doesn't check, so the legaliser can't run; give --at"),
                 )
             })?;
-            let ask = super::place::Ask {
-                occ: o,
-                rotation_mdeg: pl.rotation_mdeg,
-                side: pl.side,
-                constraints: &pl.constraints,
-                now: had.as_ref().map(|h| h.at),
-            };
-            let found = super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
-            pl.at = coord::point(&found["at"], unit)?;
-            legalised = Some(json!({"searched_nm": found["searched_nm"], "tried": found["tried"]}));
+            // A placed part the ask neither turns nor flips keeps its place
+            // when every constraint holds there, judged as DRC judges it.
+            let holds = had.as_ref().is_some_and(|h| {
+                h.side == pl.side
+                    && h.rotation_mdeg == pl.rotation_mdeg
+                    && pl.constraints.iter().all(|k| {
+                        super::place::judge_one(
+                            id.as_str(),
+                            o.label(),
+                            &o.reference,
+                            &c.shapes,
+                            &pl,
+                            k,
+                        )
+                        .is_none()
+                    })
+            });
+            if !holds {
+                let ask = super::place::Ask {
+                    occ: o,
+                    rotation_mdeg: pl.rotation_mdeg,
+                    side: pl.side,
+                    constraints: &pl.constraints,
+                    now: had.as_ref().map(|h| h.at),
+                };
+                let found =
+                    super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
+                pl.at = coord::point(&found["at"], unit)?;
+                legalised =
+                    Some(json!({"searched_nm": found["searched_nm"], "tried": found["tried"]}));
+                moved_from = had.as_ref().map(|h| h.at).filter(|from| *from != pl.at);
+            }
         } else if had.is_none() {
             return Err(Error::new(
                 Code::InvalidParam,
@@ -808,6 +928,28 @@ pub fn place(
         if let Some(l) = legalised {
             entry["legalised"] = l;
         }
+        if let Some(from) = moved_from {
+            entry["moved_from"] = json!(from);
+            let meets: Vec<String> = pl
+                .constraints
+                .iter()
+                .filter(|c| !matches!(c, Constraint::Side { .. }))
+                .map(constraint_text)
+                .collect();
+            moved.push(json!({
+                "occurrence": o.reference,
+                "refdes": o.refdes,
+                "from": from,
+                "to": pl.at,
+                "message": format!(
+                    "moved {} from {} to {} to meet {}",
+                    o.label(),
+                    mm_point(from),
+                    mm_point(pl.at),
+                    meets.join(" and ")
+                ),
+            }));
+        }
         placed.push(entry);
     }
     // The legaliser's check is let go before the write: the board's kept
@@ -817,6 +959,9 @@ pub fn place(
     commit(session, &format!("board {id} place"), w)?;
     let b = &session.project().boards[&id];
     let mut v = json!({"board": format!("board/{id}"), "revision": b.revision, "placed": placed});
+    if !moved.is_empty() {
+        v["moved"] = json!(moved);
+    }
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
 }
@@ -860,10 +1005,24 @@ pub fn unplace(
 
 /// `board show`: the board's file and, per occurrence of its design with a
 /// footprint, its placement or none; how many are unplaced, and the
-/// placements whose occurrence is gone.
-pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> {
+/// placements whose occurrence is gone. Asked, its pads, pours, tracks
+/// and vias.
+pub fn show(
+    p: &Project,
+    board: &str,
+    pads: bool,
+    pours: bool,
+    tracks: bool,
+    vias: bool,
+) -> Result<Value> {
     let b = find(p, board)?;
     let mut v = answer(p, &b.id);
+    if tracks {
+        v["tracks"] = tracks_json(b);
+    }
+    if vias {
+        v["vias"] = vias_json(b);
+    }
     let Ok(file) = board_of(b) else {
         return Ok(v);
     };
@@ -916,7 +1075,7 @@ pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> 
                         v["pads"] = super::shapes::pads_json(&s);
                     }
                     if pours {
-                        v["pours"] = pours_json(&s, &b.id);
+                        v["pours"] = pours_json(&s, b);
                     }
                 }
                 Err(e) => v["shapes_error"] = json!(e),
@@ -926,16 +1085,74 @@ pub fn show(p: &Project, board: &str, pads: bool, pours: bool) -> Result<Value> 
     Ok(v)
 }
 
-/// `board show --pours`' list: each fill's net, layer, regions, area,
-/// islands removed, thermals and resolved rules. The area is a string:
-/// it can pass 2^53.
-pub fn pours_json(s: &super::shapes::BoardShapes, id: &crate::id::Id) -> Value {
+/// `board show --tracks`' list: each track's reference, net, layer,
+/// width and points; a track file that doesn't read, its error.
+pub fn tracks_json(b: &BoardFiles) -> Value {
+    let id = &b.id;
+    json!(
+        b.tracks
+            .iter()
+            .map(|(t, l)| {
+                let mut v = json!({"id": t, "reference": format!("{id}:track/{t}")});
+                match &l.item {
+                    Ok(x) => {
+                        v["net"] = json!(x.net);
+                        v["layer"] = json!(x.layer.name());
+                        v["width_nm"] = json!(x.width_nm);
+                        v["points"] = json!(x.points.len());
+                    }
+                    Err(e) => v["error"] = json!(e),
+                }
+                v
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// `board show --vias`' list: each via's reference, net, place, span
+/// (its first and last copper layers), drill and diameter; a via file
+/// that doesn't read, its error.
+pub fn vias_json(b: &BoardFiles) -> Value {
+    let id = &b.id;
+    json!(
+        b.vias
+            .iter()
+            .map(|(t, l)| {
+                let mut v = json!({"id": t, "reference": format!("{id}:via/{t}")});
+                match &l.item {
+                    Ok(x) => {
+                        v["net"] = json!(x.net);
+                        v["at"] = json!(x.at);
+                        v["from"] = json!(x.from.unwrap_or(CopperLayer::Top).name());
+                        v["to"] = json!(x.to.unwrap_or(CopperLayer::Bottom).name());
+                        v["drill_nm"] = json!(x.drill_nm);
+                        v["diameter_nm"] = json!(x.diameter_nm);
+                    }
+                    Err(e) => v["error"] = json!(e),
+                }
+                v
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// `board show --pours`' list: each fill's net, layer, priority,
+/// regions, area, islands removed, thermals and resolved rules. The
+/// area is a string: it can pass 2^53.
+pub fn pours_json(s: &super::shapes::BoardShapes, b: &BoardFiles) -> Value {
+    let id = &b.id;
     let names = super::stackup::names(s.n());
+    let priority = |f: &crate::id::Id| {
+        b.pours
+            .get(f)
+            .and_then(|l| l.item.as_ref().ok())
+            .map_or(0, |p| p.priority)
+    };
     json!(s
         .pours
         .iter()
         .map(|f| json!({"id": f.id, "reference": format!("{id}:pour/{}", f.id), "net": f.net,
-            "layer": names[f.layer],
+            "layer": names[f.layer], "priority": priority(&f.id),
             "regions": (0..f.regions.len()).map(|k| format!("{id}:pour/{}#{k}", f.id)).collect::<Vec<_>>(),
             "area_nm2": (f.polygons.area2() / 2).to_string(),
             "islands_removed": f.islands_removed,
@@ -957,7 +1174,7 @@ type Point = ryu_board::geom::Point;
 /// Where a finding is: the centre of the bounds of the shapes its refs
 /// name (pads, tracks, vias, holes, pours, courtyards by owner); none
 /// when it names no shape.
-fn place_of(s: &super::shapes::BoardShapes, refs: &[String]) -> Option<Point> {
+pub(crate) fn place_of(s: &super::shapes::BoardShapes, refs: &[String]) -> Option<Point> {
     let mut b: Option<ryu_board::geom::Rect> = None;
     let mut take = |r: Option<ryu_board::geom::Rect>| {
         if let Some(r) = r {
@@ -1007,25 +1224,109 @@ pub(crate) fn svg_param(format: &str) -> Result<bool> {
     }
 }
 
+/// What `board render` is asked to draw, apart from the board.
+pub struct RenderAsk<'a> {
+    pub layers: &'a [String],
+    pub side: Option<&'a str>,
+    pub net: Option<&'a str>,
+    pub window: Option<&'a [String; 4]>,
+    pub size: Option<u32>,
+    pub format: &'a str,
+    pub marks: Marks,
+    /// The working board marked against this Git revision (plan 14.B).
+    pub compare: Option<&'a str>,
+    /// `--frame`: the union of the board's default windows at the other
+    /// revisions named (ryupdm 9.A); the view is its union with the
+    /// drawn board's.
+    pub frame: Option<ryu_board::geom::Rect>,
+}
+
+/// `board render --frame`'s window (ryupdm 9.A): the union of board
+/// `id`'s default windows in `projects`. A project that hasn't the
+/// board, or where it doesn't build, adds nothing: the picture of that
+/// revision says why itself.
+pub fn frame_window(projects: &[&Project], id: &crate::id::Id) -> Option<ryu_board::geom::Rect> {
+    projects
+        .iter()
+        .filter_map(|p| {
+            let b = p.boards.get(id)?;
+            super::shapes::build(p, b).ok()
+        })
+        .map(|s| super::render::default_window(&s))
+        .reduce(|a, b| a.union(b))
+}
+
 /// `board render`: the board's shapes (kept by the session) drawn.
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     session: &mut Session,
     board: &str,
-    layers: &[String],
-    side: Option<&str>,
-    net: Option<&str>,
-    window: Option<&[String; 4]>,
-    size: Option<u32>,
-    format: &str,
-    marks: Marks,
+    ask: &RenderAsk,
 ) -> Result<ryu_session::rpc::Answer> {
-    let p = session.project();
+    let id = find(session.project(), board)?.id.clone();
+    let shapes = session.board_shapes(&id)?;
+    let check = if ask.marks.ratsnest || ask.marks.findings {
+        Some(session.board_check(&id)?)
+    } else {
+        None
+    };
+    let Some(rev) = ask.compare else {
+        return render_of(
+            session.project(),
+            &session.project().boards[&id],
+            &shapes,
+            check.as_deref(),
+            ask,
+            None,
+        );
+    };
+    if ask.net.is_some() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--compare colours what changed; a highlighted --net would hide it: ask one or the other",
+        )
+        .with("param", "compare"));
+    }
+    let owners = session.board_scene_owners(&id)?;
+    let against = super::scene::compared(session, &id, rev, &owners, !ask.layers.is_empty())?;
+    let drawn = super::render::Compared {
+        now: &owners,
+        then: &against.then,
+        compare: &against.compare,
+        diff: against.diff,
+    };
+    let mut a = render_of(
+        session.project(),
+        &session.project().boards[&id],
+        &shapes,
+        check.as_deref(),
+        ask,
+        Some(&drawn),
+    )?;
+    let mut c =
+        json!({"rev": against.rev, "commit": against.commit, "counts": against.compare.counts});
+    if let Some(e) = &against.invalid {
+        c["invalid"] = json!(e);
+    }
+    a.result["compare"] = c;
+    Ok(a)
+}
+
+/// `board render`'s picture of `b`, a board of `p` (the working files or
+/// a revision's), from its shapes; `check` is needed only for marks.
+pub fn render_of(
+    p: &Project,
+    b: &BoardFiles,
+    shapes: &super::shapes::BoardShapes,
+    check: Option<&super::drc::BoardCheck>,
+    ask: &RenderAsk,
+    compare: Option<&super::render::Compared>,
+) -> Result<ryu_session::rpc::Answer> {
     let unit = p.manifest.default_unit;
-    let id = find(p, board)?.id.clone();
-    let bottom = side_param(side)?;
-    let svg = svg_param(format)?;
-    let window = match window {
+    let id = &b.id;
+    let marks = ask.marks;
+    let bottom = side_param(ask.side)?;
+    let svg = svg_param(ask.format)?;
+    let window = match ask.window {
         None => None,
         Some(w) => {
             let v: Vec<i64> = w
@@ -1045,44 +1346,55 @@ pub fn render(
             ))
         }
     };
-    let shapes = session.board_shapes(&id)?;
-    let (lines, points) = if marks.ratsnest || marks.findings {
-        let c = session.board_check(&id)?;
-        let lines: Vec<(Point, Point)> = if marks.ratsnest {
-            c.conn
-                .report
-                .opens
-                .iter()
-                .flat_map(|o| super::connect::connections(&c.conn, o))
-                .map(|x| (x.distance.a, x.distance.b))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let points: Vec<Point> = if marks.findings {
-            c.findings
-                .iter()
-                .filter_map(|f| place_of(&shapes, &f.refs))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        (lines, points)
-    } else {
-        (Vec::new(), Vec::new())
+    let window = match (window, ask.frame) {
+        (Some(_), Some(_)) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "--frame fits the board at several revisions and --window names the view itself: ask one or the other",
+            )
+            .with("param", "frame"));
+        }
+        (None, Some(f)) => Some(f.union(super::render::default_window(shapes))),
+        (w, None) => w,
+    };
+    let (lines, points) = match check {
+        Some(c) if marks.ratsnest || marks.findings => {
+            let lines: Vec<(Point, Point)> = if marks.ratsnest {
+                c.conn
+                    .report
+                    .opens
+                    .iter()
+                    .flat_map(|o| super::connect::connections(&c.conn, o))
+                    .map(|x| (x.distance.a, x.distance.b))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let points: Vec<Point> = if marks.findings {
+                c.findings
+                    .iter()
+                    .filter_map(|f| place_of(shapes, &f.refs))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (lines, points)
+        }
+        _ => (Vec::new(), Vec::new()),
     };
     let ask = super::render::Ask {
-        layers,
+        layers: ask.layers,
         bottom,
-        net,
+        net: ask.net,
         window,
-        size: size.unwrap_or(super::render::DEFAULT_SIZE),
+        size: ask.size.unwrap_or(super::render::DEFAULT_SIZE),
         svg,
         ratsnest: &lines,
         findings: &points,
+        compare,
     };
-    let (mut v, mime, bytes) = super::render::render(id.as_str(), &shapes, &ask)?;
+    let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;
     v["notices"] = fault::list(&shapes.notices);
-    v["revision"] = json!(session.project().boards[&id].revision);
+    v["revision"] = json!(b.revision);
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
 }

@@ -10,7 +10,13 @@
 //! checkouts in 1 s. Design 732's bars: a generated board of 1,000 parts
 //! and 2,000 tracks checked from nothing in 1 s, and a track write with
 //! its DRC delta through a warm daemon in 250 ms (50 ms on the breakout).
+//! Design 1145's Altium bars (ryueda 11.D): a generated project of 1,000
+//! placed parts read and mapped in 5 s, the same model on one thread and
+//! eight, and imported through a warm daemon in 10 s and updated after one
+//! value changed in 2 s.
 
+#[path = "support/altium_project.rs"]
+mod altium_project;
 #[path = "support/board_gen.rs"]
 mod board_gen;
 #[path = "support/breakout.rs"]
@@ -25,6 +31,8 @@ mod buck_board;
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/kicad_gen.rs"]
+mod kicad_gen;
 #[path = "support/parts.rs"]
 mod parts;
 #[path = "support/rp2040.rs"]
@@ -777,6 +785,132 @@ fn warm<'a>(
     }
 }
 
+/// The KiCad generator's project imports whole (ryueda 11.B): one block
+/// placed twice, every occurrence placed on the board, every link of
+/// every chain a track, and `import check` clean.
+#[test]
+fn the_kicad_generators_project_imports_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = kicad_gen::write(&dir.path().join("src"), 2, 20);
+    let board = dir.path().join("p");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    let a = ryueda(&["import", "design", pro.to_str().unwrap()]);
+    let count = |part: &str| {
+        a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x.as_str().unwrap().contains(part))
+            .count()
+    };
+    let in_blocks = |part: &str| {
+        a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| {
+                let x = x.as_str().unwrap();
+                x.starts_with("blocks/") && x.contains(part)
+            })
+            .count()
+    };
+    assert_eq!(in_blocks("/components/"), 20, "one cell block: {a}");
+    assert_eq!(in_blocks("/instances/"), 2, "placed twice");
+    assert_eq!(count("/placements/"), 40, "every occurrence");
+    assert_eq!(count("/tracks/"), 38, "every link");
+    let notes = &a["notes"]["counts"];
+    assert!(
+        notes.get("import_dropped").is_none() && notes.get("import_rounded").is_none(),
+        "{notes}"
+    );
+    let c = ryueda(&["import", "check", "gen"]);
+    assert_eq!(c["ok"], true, "{c}");
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1145's bars (ryueda 11.B): a generated KiCad project of 3,000
+/// parts (one 300-part sheet placed ten times, with its board) imported
+/// from nothing through a warm daemon within 10 s, and updated after one
+/// value changed within 2 s: the worst of three with RYUEDA_BARS=1, else
+/// the median, ten times looser. The import writes the source's places as
+/// seeds and lays nothing out (the owner's choice, 2026-12-05): the sheet's
+/// first layout, when it is first shown, is printed beside them, not
+/// asserted.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_kicad_project_imports_and_updates_within_its_bars() {
+    let mut imports = Vec::new();
+    let mut updates = Vec::new();
+    let mut first_view = Vec::new();
+    for round in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let pro = kicad_gen::write(&src, 10, 300);
+        let board = dir.path().join("p");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = dir.path().join("run");
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["init"]);
+        ryueda(&["info"]);
+        let t = Instant::now();
+        let a = ryueda(&["import", "design", pro.to_str().unwrap()]);
+        imports.push(t.elapsed());
+        let placed = a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x.as_str().unwrap().contains("/placements/"))
+            .count();
+        assert_eq!(placed, 3_000, "every occurrence placed");
+        let cell = src.join("cell.kicad_sch");
+        let text = std::fs::read_to_string(&cell).unwrap();
+        std::fs::write(
+            &cell,
+            text.replacen(kicad_gen::FIRST_VALUE, "(property \"Value\" \"22k\"", 1),
+        )
+        .unwrap();
+        let t = Instant::now();
+        let u = ryueda(&["import", "update", "gen"]);
+        updates.push(t.elapsed());
+        assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+        if round == 0 {
+            // The cell's first layout over its seed: its sheet first shown.
+            let d = ryueda(&["design", "list"]);
+            let root = d["designs"][0]["root"].as_str().unwrap().to_owned();
+            let blocks = ryueda(&["block", "list"]);
+            let cell_block = blocks["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["id"].as_str().unwrap().to_owned())
+                .find(|b| *b != root)
+                .unwrap();
+            let t = Instant::now();
+            ryueda(&["layout", "--block", &cell_block]);
+            first_view.push(t.elapsed());
+        }
+        ryueda(&["daemon", "stop"]);
+    }
+    println!("a 3,000-part KiCad project imported through a warm daemon: {imports:?}");
+    println!("updated after one value changed: {updates:?}");
+    println!("its 300-part sheet first laid out (recorded, not a bar): {first_view:?}");
+    let strict = strict();
+    assert!(
+        judged(&imports, strict) < bar(Duration::from_secs(10)),
+        "{imports:?}"
+    );
+    assert!(
+        judged(&updates, strict) < bar(Duration::from_secs(2)),
+        "{updates:?}"
+    );
+}
+
 /// Design 688's bar: a compare scene of the RP2040's largest sheet
 /// against HEAD through a warm daemon, under 100 ms with the revision's
 /// lay-out kept (another sheet of the block asked first: the working
@@ -978,14 +1112,19 @@ fn boms_releases_and_where_used_are_within_their_bars() {
     let board = dir.path().join("board");
     generated::write(&board, 100, 100);
     at(&board, &["bom"]);
-    let mut worst = Duration::ZERO;
+    let mut rounds = Vec::new();
     for _ in 0..5 {
         let start = Instant::now();
         at(&board, &["bom"]);
-        worst = worst.max(start.elapsed());
+        rounds.push(start.elapsed());
     }
-    println!("a 10,000-occurrence BOM through a warm daemon: {worst:?} at worst of five");
-    assert!(worst < bar(Duration::from_millis(50)), "{worst:?}");
+    // The worst of five with RYUEDA_BARS=1; loose, the median (#1200,
+    // #1347): v0.11.0's dry run on windows-latest had one round of
+    // 817 ms where every other runner's worst was 19 to 37 ms, and the
+    // same job's `diff --layout` ran faster than on main.
+    let got = judged(&rounds, strict());
+    println!("a 10,000-occurrence BOM through a warm daemon: {got:?} judged of five, {rounds:?}");
+    assert!(got < bar(Duration::from_millis(50)), "{rounds:?}");
     // 10,000 components released at once, then listed.
     let repo = dir.path().join("repo");
     let lib = repo.join("lib");
@@ -1175,7 +1314,9 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
             &format!("x{i}"),
         ]);
         let took = t.elapsed();
-        assert_eq!(v["drc"]["errors"], 0, "{v}");
+        // Each timed track reaches no pad: copper_dangling (#1388), one a
+        // round, and nothing else.
+        assert_eq!(v["drc"]["errors"], i + 1, "{v}");
         worst = worst.max(took);
         each.push(took);
     }
@@ -1657,6 +1798,309 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// One JSON-RPC connection to the daemon `warm` started in `run` (its
+/// only socket), as ryueda-app's window holds one: a scene's `have` of
+/// tens of thousands of hashes is too long for a command line.
+#[cfg(unix)]
+struct Rpc {
+    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    writer: std::os::unix::net::UnixStream,
+    next: u64,
+}
+
+#[cfg(unix)]
+impl Rpc {
+    fn open(run: &Path) -> Rpc {
+        let sock = std::fs::read_dir(run)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "sock"))
+            .expect("the daemon's socket");
+        let writer = std::os::unix::net::UnixStream::connect(sock).unwrap();
+        let reader = std::io::BufReader::new(writer.try_clone().unwrap());
+        let mut rpc = Rpc {
+            reader,
+            writer,
+            next: 1,
+        };
+        rpc.request("session.hello", serde_json::json!({"kind": "agent"}));
+        rpc
+    }
+
+    /// `method` with `params`, its result; it must succeed.
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        self.request_bytes(method, params).0
+    }
+
+    /// [`Rpc::request`], with the bytes a bytes answer carries after its
+    /// line.
+    fn request_bytes(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> (serde_json::Value, Vec<u8>) {
+        use std::io::{BufRead, Read, Write};
+        let id = self.next;
+        self.next += 1;
+        let line =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.writer, "{line}").unwrap();
+        self.writer.flush().unwrap();
+        loop {
+            let mut got = String::new();
+            assert!(
+                self.reader.read_line(&mut got).unwrap() > 0,
+                "the daemon hung up"
+            );
+            let v: serde_json::Value = serde_json::from_str(&got).unwrap();
+            if v["id"] == id {
+                assert!(v.get("error").is_none(), "{method}: {v}");
+                let mut bytes =
+                    vec![0; v["result"]["binary"]["length"].as_u64().unwrap_or(0) as usize];
+                self.reader.read_exact(&mut bytes).unwrap();
+                return (v["result"].clone(), bytes);
+            }
+        }
+    }
+}
+
+/// Design 1035's scene bar (ryueda 14.A): the buck's board scene, every
+/// layer, through a warm daemon in 50 ms, worst of five after a first,
+/// its planes as the window asks them (bytes, the owner's choice (a)).
+/// The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_scene_through_a_warm_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let scene = [
+        "board",
+        "scene",
+        "buck",
+        "--planes",
+        "binary",
+        "--out",
+        "planes.bin",
+    ];
+    let first = ryueda(&scene);
+    let owners = first["owners"].as_array().unwrap().len();
+    let mut rounds = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&scene);
+        rounds.push(t.elapsed());
+        assert_eq!(v["owners"].as_array().unwrap().len(), owners);
+    }
+    println!(
+        "the buck's scene ({owners} owners) through a warm daemon: worst {:?}, rounds {rounds:?}",
+        rounds.iter().max().unwrap()
+    );
+    ryueda(&["daemon", "stop"]);
+    // The worst round with RYUEDA_BARS=1, else the median (#1406: one
+    // stalled round on a shared runner, 759.6 ms on windows-latest, where
+    // a quiet Linux box takes 4.7 ms).
+    let judged = judged(&rounds, strict());
+    assert!(judged <= bar(Duration::from_millis(50)), "{rounds:?}");
+}
+
+/// Design 1035's scale bars (ryueda 14.A) on `Spec::scale()`, through a
+/// warm daemon that has checked the board: its scene from nothing
+/// flattened in 2 s, and after a top track write (as 7.E's bar writes
+/// one), the scene again since the token the window held in 150 ms. The
+/// scenes go over one connection, as the window's do, their planes as
+/// bytes (the owner's choice (a), 2026-11-30).
+#[test]
+#[cfg(unix)]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_scene_cold_and_after_a_write() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut rpc = Rpc::open(&run);
+    let t = Instant::now();
+    let (sc, planes) =
+        rpc.request_bytes("board.scene", json!({"board": "main", "planes": "binary"}));
+    let cold = t.elapsed();
+    let owners = sc["owners"].as_array().unwrap().len();
+    let token = sc["token"].as_str().unwrap().to_owned();
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let p1 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1).as_str() && x["number"] == "2")
+        .cloned()
+        .unwrap();
+    let net = p1["net"].as_str().unwrap().to_owned();
+    let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    ryueda(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        &net,
+        "--layer",
+        "top",
+        "--path",
+        &format!("{},{}", mm(x), mm(y + 100_000)),
+        &format!("{},{}", mm(x + 300_000), mm(y + 100_000)),
+        "--id",
+        "x0",
+    ]);
+    let t = Instant::now();
+    let (again, _) = rpc.request_bytes(
+        "board.scene",
+        json!({"board": "main", "planes": "binary", "since": token}),
+    );
+    let after = t.elapsed();
+    assert_eq!(again["since"], token.as_str(), "a delta, not whole");
+    let sent = again["owners"].as_array().unwrap().len();
+    println!(
+        "scale board's scene: {owners} owners, {} bytes of JSON and {} of planes, from nothing in {cold:?}; after a top track write, {sent} owners sent again in {after:?}",
+        sc.to_string().len(),
+        planes.len()
+    );
+    assert!(sent > 0 && sent < owners / 10, "{sent} of {owners}");
+    drop(rpc);
+    ryueda(&["daemon", "stop"]);
+    assert!(cold <= bar(Duration::from_secs(2)), "{cold:?}");
+    assert!(after <= bar(Duration::from_millis(150)), "{after:?}");
+}
+
+/// Design 1035's bars for plan 14.B on `Spec::scale()`'s board, through
+/// a warm daemon: `diff --boards --drc` between two committed revisions (a
+/// top track added between them) in 3 s, best of three after one
+/// untimed (the revisions' boards checked once and kept); and a compare
+/// scene against HEAD since the window's token, after a working write,
+/// in 250 ms (the plain scene's 150 ms and 100 ms for the compare).
+#[test]
+#[cfg(unix)]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_diff_and_compare() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "scale"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let p1 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1).as_str() && x["number"] == "2")
+        .cloned()
+        .unwrap();
+    let net = p1["net"].as_str().unwrap().to_owned();
+    let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    let track = |id: &str, dy: i64| {
+        ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--layer",
+            "top",
+            "--path",
+            &format!("{},{}", mm(x), mm(y + dy)),
+            &format!("{},{}", mm(x + 300_000), mm(y + dy)),
+            "--id",
+            id,
+        ]);
+    };
+    track("x0", 100_000);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "a track"]);
+    let diff = || {
+        let t = Instant::now();
+        let v = ryueda(&[
+            "diff", "--from", "HEAD~1", "--to", "HEAD", "--boards", "--drc",
+        ]);
+        (t.elapsed(), v)
+    };
+    let (first, v) = diff();
+    assert_eq!(
+        v["boards"][0]["counts"]["tracks"]["added"], 1,
+        "{}",
+        v["boards"]
+    );
+    let best = (0..3).map(|_| diff().0).min().unwrap();
+    // The compare scene: whole once, then since its token after a write.
+    let mut rpc = Rpc::open(&run);
+    let ask = |since: Option<&str>| {
+        let mut p = json!({"board": "main", "planes": "binary", "compare": "HEAD"});
+        if let Some(t) = since {
+            p["since"] = json!(t);
+        }
+        p
+    };
+    let (sc, _) = rpc.request_bytes("board.scene", ask(None));
+    let token = sc["token"].as_str().unwrap().to_owned();
+    track("x1", 200_000);
+    let (sc, _) = rpc.request_bytes("board.scene", ask(Some(&token)));
+    let token = sc["token"].as_str().unwrap().to_owned();
+    track("x2", 300_000);
+    let t = Instant::now();
+    let (again, _) = rpc.request_bytes("board.scene", ask(Some(&token)));
+    let compare = t.elapsed();
+    assert_eq!(again["since"], token.as_str(), "a delta, not whole");
+    assert_eq!(
+        again["marks"]["main:track/x2"], "added",
+        "{}",
+        again["marks"]
+    );
+    println!(
+        "scale board: diff --boards --drc between two revisions first {first:?}, best of three after {best:?}; a compare scene after a write {compare:?} ({} marks)",
+        again["marks"].as_object().unwrap().len()
+    );
+    drop(rpc);
+    ryueda(&["daemon", "stop"]);
+    assert!(best <= bar(Duration::from_secs(3)), "{best:?}");
+    assert!(compare <= bar(Duration::from_millis(250)), "{compare:?}");
+}
+
 /// Design 1036's bars (ryueda 8.A) on the buck through a warm daemon: a
 /// `board route` of one leg (R8/2 to R7/1, its track deleted) in
 /// walkaround, with its DRC delta, in 50 ms; and a dry run of a track
@@ -1945,8 +2389,11 @@ fn the_rp2040s_pair_and_route_are_within_their_bars() {
             // recorded as 7.E's misses are (#1277).
             recorded_over(reals, want, "#1277");
         } else {
-            let worst = *reals.iter().max().unwrap();
-            assert!(worst < bar(want), "{what}: {worst:?}");
+            // The worst round with RYUEDA_BARS=1, else the median (#1406:
+            // one stalled `pair` round of 1.62 s on windows-latest among
+            // four of 80 to 254 ms).
+            let got = judged(reals, strict());
+            assert!(got < bar(want), "{what}: {got:?} of {reals:?}");
         }
         let (r, d) = (judged(reals, false), judged(drys, false));
         assert!(
@@ -2149,4 +2596,433 @@ fn the_router_alone_is_within_its_bar() {
     }
     println!("the shove alone on Spec::bar()'s board, {pushed} moved: worst {worst:?}");
     assert!(worst < bar(Duration::from_millis(20)), "{worst:?}");
+}
+
+/// IPC-2581 of the scale board (ryueda 9.A, design 1037): its 5,000
+/// parts, four layers, planes and pours written as one file through a
+/// warm daemon, worst of five within 2 s with `RYUEDA_BARS=1` (the median
+/// recorded, loose). Its time is the writer's and the XML's size: the
+/// check is warm.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_ipc2581_through_a_warm_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let t = Instant::now();
+        let a = ryueda(&[
+            "board",
+            "export",
+            "main",
+            "--out",
+            &format!("ipc{i}"),
+            "--format",
+            "ipc2581",
+            "--time-stamp",
+            "2026-01-01T00:00:00Z",
+            "--allow-errors",
+        ]);
+        each.push(t.elapsed());
+        if i == 0 {
+            let bytes: u64 = a["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["bytes"].as_u64().unwrap_or(0))
+                .sum();
+            println!("scale board: IPC-2581 of {bytes} bytes");
+        }
+    }
+    println!(
+        "scale board: IPC-2581 through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_secs(2), "ryueda 9.A");
+}
+
+/// The scale board's PCBA document (ryueda 9.B, design 1037): its 5,000
+/// parts, outline and holes written for ryucad through a warm daemon,
+/// worst of five recorded over 250 ms with `RYUEDA_BARS=1` (loose
+/// otherwise). The board has no models: the time is the document's.
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_pcba() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let t = Instant::now();
+        let a = ryueda(&["board", "mcad", "main", "--out", &format!("mcad{i}")]);
+        each.push(t.elapsed());
+        if i == 0 {
+            println!("scale board: PCBA counts {}", a["counts"]);
+        }
+    }
+    println!(
+        "scale board: board mcad through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_millis(250), "ryueda 9.B");
+}
+
+/// Design 1035's merge bar (ryueda 14.C): the buck's board merged on two
+/// branches (`buck_board::sides`: two board clashes), `merge status`
+/// through a warm daemon after a hand edit of the board's name (so the
+/// kept status is judged again: the merged board's check, ours' and
+/// theirs', and each repair's `leaves`), best of three, within 2 s. The
+/// times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_board_merge_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let script = |cmds: Vec<Vec<String>>| {
+        for args in cmds {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+    };
+    script(
+        buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+            .collect(),
+    );
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "buck"]);
+    let (ours, theirs) = buck_board::sides();
+    git(&board, &["checkout", "-q", "-b", "theirs"]);
+    script(theirs);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "theirs"]);
+    git(&board, &["checkout", "-q", "main"]);
+    script(ours);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "ours"]);
+    // The board files merge cleanly: what they break is the status's.
+    git(&board, &["merge", "--no-commit", "-q", "theirs"]);
+    let first = ryueda(&["merge", "status"]);
+    let clashes = |v: &serde_json::Value| {
+        v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "board_clash")
+            .count()
+    };
+    assert!(clashes(&first) >= 2, "{}", first["conflicts"]);
+    let path = board.join(format!("boards/{}/board.json", buck_board::BOARD));
+    let mut best = Duration::MAX;
+    for round in 0..3 {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["name"] = serde_json::json!(format!("buck {round}"));
+        std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+        let t = Instant::now();
+        let v = ryueda(&["merge", "status"]);
+        best = best.min(t.elapsed());
+        assert_eq!(clashes(&v), clashes(&first));
+    }
+    println!("the buck's board merge status through a warm daemon: best of three {best:?}");
+    ryueda(&["daemon", "stop"]);
+    assert!(best <= bar(Duration::from_secs(2)), "{best:?}");
+}
+
+/// Design 1035's package bar (ryueda 14.E): the buck's board released,
+/// then its design (its parts given maker part numbers), and each
+/// packaged to a zip through a warm daemon, best of three each; their
+/// sum within 5 s. The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let b = buck_board::BOARD;
+    ryueda(&["pdm", "init"]);
+    ryueda(&["props", "set", b, "number=PCB-0001"]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "buck"]);
+    ryueda(&["release", "propose", b]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "board A"]);
+    ryueda(&["props", "set", "supply", "number=PCBA-0001"]);
+    let list = ryueda(&["libcomp", "list"]);
+    for c in list["libcomps"].as_array().unwrap() {
+        if c["mpn"].as_str().unwrap_or_default().is_empty() {
+            let id = c["id"].as_str().unwrap();
+            let mpn = format!("TEST-{id}");
+            ryueda(&[
+                "libcomp",
+                "edit",
+                id,
+                "--manufacturer",
+                "Yageo",
+                "--mpn",
+                &mpn,
+            ]);
+        }
+    }
+    ryueda(&["release", "propose", "supply"]);
+    git(&board, &["add", "-A"]);
+    git(&board, &["commit", "-q", "-m", "supply A"]);
+    let mut total = Duration::ZERO;
+    for part in [b, "supply"] {
+        let out = dir.path().join(format!("{part}.zip"));
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let t = Instant::now();
+            let v = ryueda(&["release", "package", part, "--out", out.to_str().unwrap()]);
+            best = best.min(t.elapsed());
+            assert_eq!(v["label"], "A", "{v}");
+        }
+        println!("the buck's {part} package through a warm daemon: best of three {best:?}");
+        total += best;
+    }
+    println!("the buck's packages, board and design: {total:?}");
+    ryueda(&["daemon", "stop"]);
+    assert!(total <= bar(Duration::from_secs(5)), "{total:?}");
+}
+
+/// The buck's envelope applied (ryueda 9.C, design 1037): the plate's
+/// envelope (`tests/data/envelope/plate.envelope.json`, written by
+/// ryucad) and a variant with one circle moved, applied alternately
+/// through a warm daemon with their DRC deltas, five rounds each; the
+/// worst recorded over 50 ms with `RYUEDA_BARS=1` (loose otherwise).
+#[test]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_bucks_envelope_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    let plate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/plate.envelope.json");
+    let mut moved = ryu_mcad::envelope::read(&std::fs::read(&plate).unwrap()).unwrap();
+    moved.circles[0].at[0] += 500_000;
+    let other = dir.path().join("moved.envelope.json");
+    std::fs::write(&other, ryu_mcad::envelope::to_text(&moved)).unwrap();
+    let (a, b) = (
+        plate.to_string_lossy().into_owned(),
+        other.to_string_lossy().into_owned(),
+    );
+    ryueda(&["board", "envelope", "apply", id, &a]);
+    let mut each = Vec::new();
+    for i in 0..10 {
+        let file = if i % 2 == 0 { &b } else { &a };
+        let t = Instant::now();
+        let v = ryueda(&["board", "envelope", "apply", id, file]);
+        each.push(t.elapsed());
+        assert!(v.get("drc").is_some(), "{v}");
+    }
+    println!(
+        "the buck's envelope applied through a warm daemon: worst {:?}, median {:?}, rounds {each:?}",
+        each.iter().max().unwrap(),
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_millis(50), "ryueda 9.C");
+}
+
+/// The Altium bars' project: 100 channels of ten resistors, 1,000 placed
+/// parts with their board.
+fn altium_spec(value: &'static str) -> altium_project::Spec {
+    altium_project::Spec {
+        channels: 100,
+        parts: 10,
+        scope: 2,
+        board: true,
+        value,
+        track_mil: 10,
+    }
+}
+
+/// What this machine is, for the bars' PR: its load and CPU.
+fn machine() -> String {
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("model name")
+                .map(|m| m.trim_start_matches([' ', '\t', ':']).to_owned())
+        })
+        .unwrap_or_else(|| std::env::consts::ARCH.to_owned());
+    format!(
+        "{cpu}, {} threads, load {}",
+        std::thread::available_parallelism().map_or(0, usize::from),
+        load.split_whitespace()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
+}
+
+/// Design 1145's bar (ryueda 11.D): a generated Altium project of 1,000
+/// placed parts (its PcbDoc and sheets) read and mapped to the import
+/// model within 5 s, the worst of three with RYUEDA_BARS=1, else the
+/// median, ten times looser; on one thread and on eight, the same model.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn an_altium_pcbdoc_of_1000_parts_reads_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (prj, _) = altium_project::write(dir.path(), &altium_spec("1k"));
+    let read = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let t = Instant::now();
+            let (m, _) =
+                ryueda::altium::project::read(&prj, &ryu_session::job::Job::default()).unwrap();
+            (t.elapsed(), m)
+        })
+    };
+    let mut rounds = Vec::new();
+    let (_, one) = read(1);
+    for _ in 0..3 {
+        let (t, m) = read(8);
+        assert!(m == one, "eight threads read another model than one");
+        rounds.push(t);
+    }
+    let b = one.boards.values().next().expect("a board");
+    assert_eq!(b.placements.len(), 1_000, "every part placed");
+    println!(
+        "a 1,000-part Altium project read and mapped: {rounds:?} ({})",
+        machine()
+    );
+    assert!(
+        judged(&rounds, strict()) < bar(Duration::from_secs(5)),
+        "{rounds:?}"
+    );
+}
+
+/// Design 1145's bars held for Altium (ryueda 11.D): the same project
+/// imported from nothing through a warm daemon within 10 s, and updated
+/// after one value changed within 2 s: the worst of three with
+/// RYUEDA_BARS=1, else the median, ten times looser.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn an_altium_project_imports_and_updates_within_its_bars() {
+    let mut imports = Vec::new();
+    let mut updates = Vec::new();
+    for _ in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let (prj, _) = altium_project::write(&src, &altium_spec("1k"));
+        let board = dir.path().join("p");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = dir.path().join("run");
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["init"]);
+        ryueda(&["info"]);
+        let t = Instant::now();
+        let a = ryueda(&["import", "design", prj.to_str().unwrap()]);
+        imports.push(t.elapsed());
+        let placed = a["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x.as_str().unwrap().contains("/placements/"))
+            .count();
+        assert_eq!(placed, 1_000, "every part placed");
+        let name = a["name"].as_str().unwrap().to_owned();
+        // Every resistor's value changed, the generator's one knob.
+        altium_project::write(&src, &altium_spec("22k"));
+        let t = Instant::now();
+        let u = ryueda(&["import", "update", &name]);
+        updates.push(t.elapsed());
+        assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+        ryueda(&["daemon", "stop"]);
+    }
+    println!(
+        "a 1,000-part Altium project imported through a warm daemon: {imports:?} ({})",
+        machine()
+    );
+    println!("updated after its values changed: {updates:?}");
+    let strict = strict();
+    assert!(
+        judged(&imports, strict) < bar(Duration::from_secs(10)),
+        "{imports:?}"
+    );
+    assert!(
+        judged(&updates, strict) < bar(Duration::from_secs(2)),
+        "{updates:?}"
+    );
 }

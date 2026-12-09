@@ -233,7 +233,9 @@ fn kicads_files_import_exactly() {
     assert_eq!(every.models.len(), 1);
     assert_eq!(every.models[0].rotation_mdeg, [0, 0, -90_000]);
     for (f, step) in [(&r0402, "R_0402.step"), (&every, "Every_Pad.step")] {
-        let Model::Step(m) = &f.models[0].model;
+        let Model::Step(m) = &f.models[0].model else {
+            unreachable!()
+        };
         let bytes = std::fs::read(root.join(&m.path)).unwrap();
         assert_eq!(
             bytes,

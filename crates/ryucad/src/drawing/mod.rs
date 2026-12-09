@@ -1341,6 +1341,41 @@ fn view_failed(plan: &Plan, e: &ryukei::Error) -> Error {
     .with("kernel", e.to_string())
 }
 
+/// The model directions view `view` of drawing `id` draws as its image's
+/// x (right) and y (up): what a dimension along it measures.
+pub(crate) fn view_axes(
+    session: &mut Session,
+    part: &Id,
+    id: &Id,
+    view: &str,
+) -> Result<([f64; 3], [f64; 3])> {
+    let p = session.project().part(part)?;
+    let file = match p.drawings.get(id) {
+        Some(Ok(f)) => f.clone(),
+        Some(Err(e)) => return Err(e.clone()),
+        None => {
+            return Err(
+                Error::new(Code::DrawingNotFound, format!("{part} has no drawing {id}"))
+                    .with("part", part),
+            );
+        }
+    };
+    let standard = file.standard_in(session.project().manifest.standard());
+    let angle = file.projection.unwrap_or_else(|| standard.projection());
+    let plans = plans(session, part, &file, angle)?;
+    plans
+        .iter()
+        .find(|(plan, _)| plan.key.to_string() == view)
+        .map(|(plan, _)| (plan.frame.x, plan.frame.y))
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!("drawing {id} has no view {view}"),
+            )
+            .with("view", view)
+        })
+}
+
 /// Builds drawing `id` of `part` against the session's model.
 pub fn build(session: &mut Session, part: &Id, id: &Id) -> Result<Built> {
     let p = session.project().part(part)?;
@@ -2171,6 +2206,22 @@ pub(crate) mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "x").unwrap()
+    }
+
+    #[test]
+    fn a_front_views_image_runs_along_x_and_up_z() {
+        let views =
+            json!({"v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"}});
+        let (_d, mut s) = drawn(4.0, 2.0, 1.0, views);
+        let (x, y) = view_axes(&mut s, &id("p"), &id("d"), "v1").unwrap();
+        assert_eq!(x.map(|c| c.round() + 0.0), [1.0, 0.0, 0.0]);
+        assert_eq!(y.map(|c| c.round() + 0.0), [0.0, 0.0, 1.0]);
+        assert_eq!(
+            view_axes(&mut s, &id("p"), &id("d"), "v99")
+                .unwrap_err()
+                .code,
+            Code::InvalidParam
+        );
     }
 
     /// The length of a path made of lines, in its unit.

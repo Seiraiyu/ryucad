@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         # Every target the nightly runs; a dispatch may name fewer.
-        target: ${{ fromJSON(inputs.targets || '["predicates", "interval", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "step", "measure", "eda", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "copper", "plm"]') }}
+        target: ${{ fromJSON(inputs.targets || '["predicates", "interval", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "step", "measure", "eda", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "copper", "plm", "pcba", "envelope"]') }}
     steps:
       - uses: actions/checkout@v4
       # cargo-fuzz needs nightly; the pinned stable toolchain stays the
@@ -53,21 +53,30 @@ jobs:
           sudo swapon $f
           free -m; df -h / /mnt || true
       # Built apart from the run, so a build failure is told from a find.
-      # Two jobs, not the runner's four: 30.A's dispatches lost 4 of about
-      # 38 jobs mid-build, with no log ("lost communication"), and every
-      # one hung in this step, which looks like memory starvation on the
-      # 16 GB runner under ASan. 30.B measured the cap (see its PR).
+      # One job, not the runner's four (release 11.A, plan 1171): every
+      # target links ryucad and ryueda, and under ASan their rustc
+      # processes hold about 7.6 GB and 7.2 GB each. At two jobs they ran
+      # side by side, so every build peaked at 15.1-15.7 GB of the
+      # runner's 16 GB with 2-4 GB swapped, and the last ten nightlies
+      # lost 20 jobs in this step with no log ("lost communication").
+      # One at a time the peak is one of them: 10.1-11.5 GB with nothing
+      # swapped over all 41 targets (run 47168148512), and builds of 29-46
+      # minutes rather than 16-24, the run still about an hour since every
+      # target builds at once. (cargo-fuzz sets the release profile's debug
+      # to line-tables-only by --config, which no environment overrides.)
       - name: Build
         id: build
         working-directory: fuzz
         shell: bash
         env:
-          CARGO_BUILD_JOBS: 2
-        # A line a minute of memory, swap and disk, so a build that starves
-        # says how far it got.
+          CARGO_BUILD_JOBS: 1
+        # A line a minute of memory, swap and disk, and the crates rustc is
+        # compiling with their RSS, so a build that starves says how far it
+        # got and which crate took the memory.
         run: |
           (while sleep 60; do
-            echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free"
+            echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free," \
+              "rustc $(ps -C rustc -o rss=,args= | awk '{n="?"; for (i = 2; i < NF; i++) if ($i == "--crate-name") n = $(i+1); printf "%s:%dMB ", n, $1/1024}')"
           done) &
           s=$!
           trap 'kill $s' EXIT
@@ -139,10 +148,17 @@ jobs:
           ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000
           RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096}')[matrix.target] || 2048 }}
           TIMEOUT_S: ${{ fromJSON('{"feature":600,"sweep":600,"offset":600,"tweak":600,"edit":600,"projection":600,"self_union":600,"tolerant":600}')[matrix.target] || 1200 }}
-        run: >-
-          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600
-          -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S
-          2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+        # The same line a minute as Build's, so a run near the runner's
+        # edge says so.
+        run: |
+          (while sleep 60; do
+            echo "resources $(date -u +%H:%M:%S) mem $(free -m | awk '/^Mem/{print $3"/"$2}') MB, swap $(free -m | awk '/^Swap/{print $3}') MB, disk $(df -m --output=avail / | tail -1) MB free"
+          done) &
+          s=$!
+          trap 'kill $s' EXIT
+          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600 \
+            -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S \
+            2>&1 | tee "$RUNNER_TEMP/fuzz.log"
       - name: Upload crashes
         if: failure()
         uses: actions/upload-artifact@v4

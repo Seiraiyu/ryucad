@@ -104,3 +104,38 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Goldens.** ryucad's `trims` section moved (its usda holds its sheets' BrepArrays, its warnings no `export_sheet_brep_skipped`); nothing else.
 - **Testing.** `tests/common/brep.rs` takes a sheet's faceuses both in one void shell and a laminar edgeuse its own next with `topEntry` (`Summary::laminar`); `tests/usd.rs`' `sheets_as_breparrays` (a square, a quarter wall, a whole band, a dome to its pole, a whole ball, an open box, a closed box, in mm and m); the stage's `a_sheet_has_its_breparray_and_only_a_meshed_sheet_stands_in_for_one`; ryucad's `a_sheet_is_written_to_usd_with_its_breparray` and `a_sheet_whose_breparray_is_refused_is_warned_of_by_face`; the `export` fuzz target's sheet with its BrepArray; `ryukei-bench`'s `sheets_read_through_openusd_as_breparrays` (a planar square, an extruded arc, a dome and CTC 04's surface model through ryucad, a sewn open box and a whole ball through the stage in usda, usdc and usdz: usd-brep's validator passes each, SMLib imports each sheet of ryukei's area to a millionth, an open one never a manifold solid; `reference.py` reports each brep's area and faces where usd-brep can say). The devcontainer's usd-brep 1.0.1 refused no kind of sheet: it has `Brep.area`, which works on sheets, and the sewn open box imported as 2000 mm² of five faces, the whole ball as 1256.64 mm².
 - **Limits.** A mixed body has no form here (ryukei never finishes one). A reference import keeps `export_reference_mesh_only`. No colours in USD (design 448's scope).
+
+## Envelopes (decided in ryueda 9.C)
+
+The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; this is its phase 6, plan 9.C (doc 1188). ryueda's side is in `ryueda-board.md`.
+
+- **The command.** `ryucad envelope <part> --face REF [--x-axis REF] [--keepout SKETCH[:top|bottom|both][@HEIGHT]]… [--rev REV] --out FILE` (the read-only request `envelope`, `crate::envelope`) writes a board's shape for ryueda as `ryu.envelope` (`ryu_mcad::envelope`).
+  - `--check FILE` answers `{current: true}`, or `envelope_stale` with `differs` (JSON pointers, `source.ryucad` ignored).
+  - `--again FILE` writes what a document's `source` makes now.
+  - The client makes `again` and `check` absolute.
+- **The face and frame.** The face is one planar face of a part's own solid, by its text reference (`measure::locate_at`):
+  - a curved face is `envelope_face_not_planar`, with its `surface`;
+  - a reference body's face is `reference_body`.
+  The board frame:
+  - z is the face's outward normal;
+  - x is `--x-axis` (a datum axis or a straight edge) projected into the plane, else the default frame's;
+  - the origin is the face's vertex least in (y, x).
+  The document's `frame` is that pose in the part (`ryu_mcad::frame_of`, a q30 quaternion, exact for quarter turns).
+- **Loops and curves.** Each loop's fins are walked into the frame, every edge ending at its vertex, so loops close exactly:
+  - lines are lines;
+  - circular arcs are arcs through their midpoint, and a whole circle is two;
+  - any other curve is bisected until each chord's midpoint is within 1 µm of the curve, and the shape says `approximate_nm: 1000`.
+  A loop that doesn't close is `envelope_loop_open`. The outline is the loop of greatest area, turned counterclockwise; every other loop that is one whole circle is a `circle` (ryueda drills or routes it by its preset), and the rest are cutouts.
+- **IDs** come from stable names:
+  - `loop/<least edge name>`;
+  - `circle/<its edge's name>`;
+  - `keepout/<sketch>/<profile::entity_key of its anchor>`.
+  A rebuild that keeps the edges keeps them.
+- **Keepouts.**
+  - **Arguments:** `--keepout SKETCH[:top|bottom|both][@HEIGHT]`, with both sides when unsaid (question 1655). No height keeps placements out; `@0` keeps out every part.
+  - **Shapes:** a sketch's closed loops are mapped from its frame into the board's.
+  - **Refusals:** a sketch more than 1e-9 rad off the face's plane is `envelope_sketch_not_parallel` (`angle_deg`); one with no closed loop warns `envelope_keepout_open`.
+- **`--rev`.** A Git revision is read through `Session::at`; `label:<L>` reads the face through `Rev::Label`.
+- **The golden.** The `envelope` section builds the enclosure plate (32 × 26 × 1.6 mm, four ⌀3.2 holes, a 3 × 6 mm notch, one corner rounded 2 mm, the `lid` keepout), on one thread and four alike. It adds one line, and it writes ryueda's fixture `crates/ryueda/tests/data/envelope/plate.envelope.json` under `UPDATE_GOLDEN=1` (held to it otherwise). Neither product's tests can run the other's CLI.
+- **The enclosure's envelope (9.D).** `crates/ryueda/tests/data/envelope/enclosure.envelope.json` is the envelope the enclosure round wrote from a copy of the corpus project `enclosure`, by `--face blank/b/<top> --keepout lid:top@2mm`. Its `source.project` is the committed project's own, so `the_enclosures_envelope_is_current` (tests/corpus.rs) checks it with `envelope --check` against the committed project. It also checks that the envelope has the plate's shape, everything but its sources and IDs, which hash the part's name. The envelope carries no thickness yet (issue #1380).
+- **The pcba fuzz harness** (9.B's follow-up) copies a template project made once outside any lock, and caps a run's added holes at 1,084.

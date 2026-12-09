@@ -1,0 +1,230 @@
+//! `imports/<name>.json` (kind `ryueda.import`, format 1): what an import
+//! read (each source file by its path from the project and its BLAKE3)
+//! and wrote (each file by its path and the BLAKE3 of what it wrote), so
+//! an update (ryueda 11.B) can tell the project's edits from the
+//! source's. Small: no source content.
+
+use crate::error::{Code, Result};
+use crate::fault::Fault;
+use crate::id::Id;
+use crate::library::Loaded;
+use crate::source::{Kind, Source, join};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub use super::model::SourceKind;
+
+pub const IMPORTS: &str = "imports";
+pub const KIND: &str = "ryueda.import";
+pub const FORMAT: u64 = 1;
+
+/// How the source's schematic drawing was taken.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    /// The source's places as the formatter's starting layout.
+    #[default]
+    Keep,
+    /// Laid out from nothing.
+    Fresh,
+}
+
+impl Layout {
+    pub fn is_keep(&self) -> bool {
+        *self == Layout::Keep
+    }
+}
+
+/// What the import was asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Options {
+    pub layout: Layout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub source: SourceKind,
+    /// Each source file: its path relative to the project (with `..`
+    /// where it lies outside it; absolute only where no relative path
+    /// exists) and its BLAKE3.
+    pub files: BTreeMap<String, String>,
+    pub options: Options,
+    /// The ryueda version that wrote it.
+    pub ryueda: String,
+    /// Each file the import owns: its path and the BLAKE3 of the source's
+    /// version of it as last read (what was written, or, where an update
+    /// kept the project's own, what would have been: ryueda 11.B).
+    pub written: BTreeMap<String, String>,
+}
+
+impl Record {
+    /// The file an update reads again: the recorded project file, else
+    /// its first schematic, else its first board (sorted paths).
+    pub fn entry(&self) -> Option<&str> {
+        let exts: &[&str] = match self.source {
+            SourceKind::Kicad => &["kicad_pro", "kicad_sch", "kicad_pcb"],
+            SourceKind::Altium => &["prjpcb", "schdoc", "pcbdoc"],
+        };
+        exts.iter().find_map(|ext| {
+            self.files
+                .keys()
+                .find(|p| {
+                    p.rsplit_once('.')
+                        .is_some_and(|(_, x)| x.eq_ignore_ascii_case(ext))
+                })
+                .map(String::as_str)
+        })
+    }
+}
+
+/// An import's record's path.
+pub fn path_of(name: &Id) -> String {
+    join(IMPORTS, &format!("{name}.json"))
+}
+
+pub fn read(bytes: &[u8], path: &str) -> Result<Record> {
+    crate::doc::read::<Record>(bytes, path, KIND, FORMAT)
+}
+
+/// A project's import records, by name, each its record or why it can't
+/// be read; and what doesn't belong in `imports/`.
+#[allow(clippy::type_complexity)]
+pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, Loaded<Record>>, Vec<Fault>)> {
+    let mut out = BTreeMap::new();
+    let mut faults = Vec::new();
+    for (file, kind) in src.list(IMPORTS)? {
+        let path = join(IMPORTS, &file);
+        let id = file
+            .strip_suffix(".json")
+            .and_then(|s| Id::parse(s, "import").ok());
+        let (Kind::File, Some(id)) = (kind, id) else {
+            faults.push(
+                Fault::warning(
+                    Code::UnknownFile,
+                    format!("{path} isn't an import record (imports/<name>.json)"),
+                )
+                .with("path", &path),
+            );
+            continue;
+        };
+        let Some(bytes) = src.read(&path)? else {
+            continue;
+        };
+        let loaded = match read(&bytes, &path) {
+            Ok(r) => Loaded {
+                item: Ok(r),
+                faults: Vec::new(),
+            },
+            Err(e) => {
+                let e = e.with("path", &path);
+                faults.push(Fault {
+                    severity: crate::fault::Severity::Error,
+                    error: e.clone(),
+                });
+                Loaded {
+                    item: Err(e),
+                    faults: Vec::new(),
+                }
+            }
+        };
+        out.insert(id, loaded);
+    }
+    Ok((out, faults))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> Record {
+        Record {
+            source: SourceKind::Kicad,
+            files: [("../src/demo.kicad_pro".to_owned(), "ab".repeat(32))].into(),
+            options: Options {
+                layout: Layout::Keep,
+                design: None,
+                board: None,
+            },
+            ryueda: "0.0.0".into(),
+            written: [("designs/x.json".to_owned(), "cd".repeat(32))].into(),
+        }
+    }
+
+    #[test]
+    fn an_altium_record_reads_again_from_its_project() {
+        let mut r = record();
+        r.source = SourceKind::Altium;
+        r.files = [
+            ("../src/a/s1.SchDoc".to_owned(), "ab".repeat(32)),
+            ("../src/a/b.PrjPcb".to_owned(), "ab".repeat(32)),
+            ("../src/a/b.PcbDoc".to_owned(), "ab".repeat(32)),
+        ]
+        .into();
+        assert_eq!(r.entry(), Some("../src/a/b.PrjPcb"));
+        assert_eq!(serde_json::to_value(SourceKind::Altium).unwrap(), "altium");
+        r.files.remove("../src/a/b.PrjPcb");
+        assert_eq!(r.entry(), Some("../src/a/s1.SchDoc"));
+    }
+
+    #[test]
+    fn a_record_reads_back_and_refuses_what_it_doesnt_know() {
+        let r = record();
+        let text = crate::doc::to_string(&r, KIND, FORMAT);
+        assert_eq!(read(text.as_bytes(), "imports/demo.json").unwrap(), r);
+        let bad = text.replace("\"source\"", "\"sauce\"");
+        assert_eq!(
+            read(bad.as_bytes(), "imports/demo.json").unwrap_err().code,
+            Code::InvalidDocument
+        );
+    }
+
+    #[test]
+    fn a_project_loads_its_records_and_names_strays() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        crate::project::tests::manifest(&root, crate::project::ProjectKind::Design, &[]);
+        std::fs::create_dir_all(root.join(IMPORTS)).unwrap();
+        std::fs::write(
+            root.join("imports/demo.json"),
+            crate::doc::to_string(&record(), KIND, FORMAT),
+        )
+        .unwrap();
+        std::fs::write(root.join("imports/notes.txt"), "x").unwrap();
+        let p = crate::project::Project::load(&root).unwrap();
+        assert!(
+            p.imports[&Id::parse("demo", "import").unwrap()]
+                .item
+                .is_ok()
+        );
+        assert!(
+            p.faults().iter().any(|f| f.error.code == Code::UnknownFile
+                && f.error.details["path"] == "imports/notes.txt")
+        );
+        assert!(crate::git::project_file("imports/demo.json"));
+        assert!(crate::session::tracks("imports/demo.json"));
+    }
+
+    #[test]
+    fn the_entry_is_the_project_file_else_the_schematic_else_the_board() {
+        let mut r = record();
+        r.files = [
+            ("../src/a.kicad_sch".to_owned(), String::new()),
+            ("../src/demo.kicad_pcb".to_owned(), String::new()),
+            ("../src/demo.kicad_pro".to_owned(), String::new()),
+        ]
+        .into();
+        assert_eq!(r.entry(), Some("../src/demo.kicad_pro"));
+        r.files.remove("../src/demo.kicad_pro");
+        assert_eq!(r.entry(), Some("../src/a.kicad_sch"));
+        r.files.remove("../src/a.kicad_sch");
+        assert_eq!(r.entry(), Some("../src/demo.kicad_pcb"));
+        r.files.clear();
+        assert_eq!(r.entry(), None);
+    }
+}

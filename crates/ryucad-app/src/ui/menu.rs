@@ -130,10 +130,15 @@ fn items(
                     }
                     // Down to the window's bottom, then scrolled: a project
                     // may have more parts than the screen has rows (#209).
-                    let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0;
+                    // At least `room` tall when it scrolls: a popup's first
+                    // frame is egui's default area size (400 pt), and the
+                    // list would otherwise keep that height, cut off (#1370).
+                    let room =
+                        (ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0).max(120.0);
                     egui::ScrollArea::vertical()
                         .id_salt(c.id)
-                        .max_height(room.max(120.0))
+                        .max_height(room)
+                        .min_scrolled_height(room)
                         .show(ui, |ui| {
                             for ch in list {
                                 let b = egui::Button::selectable(ch.on, &ch.label);
@@ -208,10 +213,32 @@ fn group_of(id: &str) -> u8 {
         "view.fit" | "view.fit_selection" | "view.quality" | "view.edges" | "view.sketches"
         | "view.datums" | "view.threads" | "view.nav_cube" | "view.triad" | "view.origin"
         | "view.show" | "view.orbit_axis" | "view.show_all" => 1,
-        "view.compare_head" | "view.compare_with" | "view.compare_stop" => 2,
+        "view.compare_head"
+        | "view.compare_with"
+        | "view.compare_stop"
+        | "view.compare_swap"
+        | "view.compare_only_rev"
+        | "view.compare_only_working" => 2,
         "view.panels" | "view.reset_layout" => 3,
         "measure.clearance" | "tools.interference" => 1,
         "palette.open" => 2,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_of;
+
+    /// The blink sits with the compares, no separator between them (#670).
+    #[test]
+    fn the_blink_groups_with_the_compares() {
+        for id in [
+            "view.compare_swap",
+            "view.compare_only_rev",
+            "view.compare_only_working",
+        ] {
+            assert_eq!(group_of(id), group_of("view.compare_stop"), "{id}");
+        }
     }
 }

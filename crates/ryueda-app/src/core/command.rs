@@ -47,6 +47,9 @@ pub static COMMANDS: &[Command<Here>] = &[
     cmd("view.blink", "Flip compared sides", Category::View)
         .keys(&["B"])
         .viewport(),
+    // `B` too, through `view.blink` (`Window::flip_key`): two commands
+    // can't share a viewport key.
+    cmd("view.flip_board", "Flip board side", Category::View),
     cmd("edit.copy_ref", "Copy reference", Category::Edit)
         .keys(&["Mod+Shift+C"])
         .context(&[Here::Canvas, Here::Row]),

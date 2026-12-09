@@ -1019,3 +1019,489 @@ fn what_the_merge_broke_blocks_the_commit_until_fixed() {
     let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
     assert!(committed, "{said}");
 }
+
+/// The breakout with board `main` (30 x 20 mm), every part placed and
+/// `base` run, all committed, then branch `theirs` and `main` (ours)
+/// each running their commands, and `git merge --no-commit theirs` begun
+/// (plan 14.C).
+fn board_branches(
+    top: &Path,
+    run: &Path,
+    base: &[Vec<&str>],
+    ours: &[Vec<&str>],
+    theirs: &[Vec<&str>],
+) -> std::path::PathBuf {
+    let board = breakout_in_git(top, run);
+    script(
+        &board,
+        run,
+        &[
+            vec![
+                "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+            ],
+            vec![
+                "board",
+                "place",
+                "main",
+                "--ops",
+                r#"[{"ref":"R1","at":["5mm","5mm"]},{"ref":"R2","at":["10mm","5mm"]},{"ref":"C2","at":["15mm","5mm"]},{"ref":"C3","at":["20mm","5mm"]},{"ref":"J1","at":["25mm","10mm"]},{"ref":"U2","at":["10mm","12mm"]},{"ref":"C1","at":["5mm","15mm"]},{"ref":"U1","at":["20mm","15mm"]}]"#,
+            ],
+        ],
+    );
+    script(&board, run, base);
+    commit_all(top, "board");
+    git(top, &["checkout", "-q", "-b", "theirs"]);
+    script(&board, run, theirs);
+    commit_all(top, "theirs");
+    git(top, &["checkout", "-q", "main"]);
+    script(&board, run, ours);
+    commit_all(top, "ours");
+    let _ = git_try(top, &[], &["merge", "--no-commit", "-q", "theirs"]);
+    board
+}
+
+/// A track's `--ops` across the board at height `y` mm, 0.2 mm wide:
+/// theirs' `tscl` at 2 mm and ours' `tsda` at 2.25 mm are 0.05 mm apart.
+fn track(net: &str, id: &str, y: &str) -> String {
+    format!(
+        r#"[{{"net":"{net}","layer":"top","width":"0.2mm","path":[["2mm","{y}mm"],["28mm","{y}mm"]],"id":"{id}"}}]"#
+    )
+}
+
+#[test]
+fn two_branches_tracks_too_close_are_a_board_clash() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let (o, t) = (track("sda", "tsda", "2.25"), track("scl", "tscl", "2"));
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "track", "add", "main", "--ops", &o]],
+        &[vec!["board", "track", "add", "main", "--ops", &t]],
+    );
+    let v = ok(&board, &run, false, &["merge", "status"]);
+    assert_eq!(v["clean"], false, "{v}");
+    let list = v["conflicts"].as_array().unwrap();
+    let c = list
+        .iter()
+        .find(|c| c["kind"] == "board_clash")
+        .unwrap_or_else(|| panic!("a board clash: {v}"));
+    assert_eq!(c["finding"]["code"], "drc_clearance", "{c}");
+    assert_eq!(c["id"], "board:main/71fe55cf69247988");
+    assert_eq!(c["cause"], "both");
+    assert_eq!(c["concerns"]["board"], "main");
+    assert_eq!(
+        c["concerns"]["refs"],
+        json!(["main:track/tscl", "main:track/tsda"])
+    );
+    assert_eq!(
+        c["files"],
+        json!([
+            "boards/main/tracks/tscl.json",
+            "boards/main/tracks/tsda.json"
+        ])
+    );
+    assert_eq!(
+        c["objects"],
+        json!([
+            {"file": "boards/main/tracks/tscl.json", "side": "theirs"},
+            {"file": "boards/main/tracks/tsda.json", "side": "ours"}
+        ])
+    );
+    let ids: Vec<&str> = c["repairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["keep_ours", "keep_theirs"],
+        "one file each: ours' kept first"
+    );
+    for r in c["repairs"].as_array().unwrap() {
+        assert_eq!(r["leaves"], json!([]), "each repair settles it: {r}");
+    }
+    // A stale revision is refused: the board's guards a board item.
+    let info = ok(&board, &run, false, &["info"]);
+    let rev = info["boards"]["main"]
+        .as_str()
+        .expect("the board's revision")
+        .to_owned();
+    let (code, refused) = ryueda(
+        &board,
+        &run,
+        false,
+        &[
+            "merge",
+            "resolve",
+            c["id"].as_str().unwrap(),
+            "--repair",
+            "keep_ours",
+            "--expect",
+            "0000",
+        ],
+    );
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(refused["error"]["code"], "conflict");
+    assert_eq!(
+        refused["error"]["details"]["actual"],
+        rev.as_str(),
+        "guarded by the board's revision"
+    );
+    // The breakout's open nets are on both sides: listed, not blocking.
+    assert!(
+        v["already_failing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "net_open"),
+        "{v}"
+    );
+}
+
+/// Theirs adds two SCL tracks either side of ours' SDA track: two clashes,
+/// and keeping ours in one leaves the other (plan 14.C).
+#[test]
+fn a_repair_says_what_it_would_leave() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let o = track("sda", "tsda", "2.25");
+    let (t, t2) = (track("scl", "tscl", "2"), track("scl", "tscl2", "2.5"));
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "track", "add", "main", "--ops", &o]],
+        &[
+            vec!["board", "track", "add", "main", "--ops", &t],
+            vec!["board", "track", "add", "main", "--ops", &t2],
+        ],
+    );
+    let list = items(&board, &run, false);
+    let clashes: Vec<&Value> = list.iter().filter(|c| c["kind"] == "board_clash").collect();
+    assert_eq!(clashes.len(), 2, "tsda against each scl track: {list:?}");
+    for c in &clashes {
+        let repair = |id: &str| {
+            c["repairs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        // One scl track taken back leaves the other's clash.
+        let keep_ours = repair("keep_ours");
+        assert_eq!(
+            keep_ours["leaves"].as_array().unwrap().len(),
+            1,
+            "{keep_ours}"
+        );
+        assert_eq!(keep_ours["leaves"][0]["code"], "drc_clearance");
+        assert_eq!(repair("keep_theirs")["leaves"], json!([]));
+    }
+}
+
+/// A merged board that doesn't check, though each side's did, is listed
+/// and blocks (plan 14.C): here its design named as one the project
+/// hasn't got, by hand, after a clean merge.
+#[test]
+fn a_merged_board_that_doesnt_check_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "place", "main", "C1", "--at", "5,16"]],
+        &[vec!["board", "place", "main", "R1", "--at", "5,6"]],
+    );
+    let path = board.join("boards/main/board.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["design"] = json!("nope");
+    std::fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+    let list = items(&board, &run, false);
+    let c = list
+        .iter()
+        .find(|c| c["kind"] == "board_unchecked")
+        .unwrap_or_else(|| panic!("{list:?}"));
+    assert_eq!(c["id"], "board:main#unchecked");
+    assert_eq!(c["concerns"]["board"], "main");
+    assert_eq!(c["files"], json!(["boards/main/board.json"]));
+    assert_eq!(c["repairs"], json!([]));
+}
+
+/// Theirs deletes net SPARE; ours runs a track on it: a `delete_edit`
+/// with `restore` and `remove` (plan 14.C), not a fault blamed on ours.
+#[test]
+fn a_track_on_a_net_the_other_side_removed_restores_or_goes() {
+    for (daemon, repair) in [(false, "restore"), (true, "remove")] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let o = track("spare", "tspare", "18");
+        let board = board_branches(
+            &top,
+            &run,
+            &[vec!["net", "add", "breakout", "SPARE", "--id", "spare"]],
+            &[vec!["board", "track", "add", "main", "--ops", &o]],
+            &[vec!["net", "delete", "breakout/spare"]],
+        );
+        let list = items(&board, &run, daemon);
+        let c = list
+            .iter()
+            .find(|c| c["kind"] == "delete_edit")
+            .unwrap_or_else(|| panic!("{list:?}"));
+        assert_eq!(c["id"], "boards/main/tracks/tspare.json#/net");
+        assert_eq!(
+            (c["removed_by"].clone(), c["edited_by"].clone()),
+            (json!("theirs"), json!("ours"))
+        );
+        assert_eq!(c["concerns"]["board"], "main");
+        let ids: Vec<&str> = c["repairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["restore", "remove"]);
+        assert!(
+            !list.iter().any(|c| c["kind"] == "merge_faults"),
+            "covered: {list:?}"
+        );
+        ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "merge",
+                "resolve",
+                c["id"].as_str().unwrap(),
+                "--repair",
+                repair,
+            ],
+        );
+        match repair {
+            "restore" => assert!(board.join("blocks/breakout/nets/spare.json").exists()),
+            _ => assert!(!board.join("boards/main/tracks/tspare.json").exists()),
+        }
+        let after = items(&board, &run, daemon);
+        assert!(
+            after.iter().all(|c| c["kind"] != "delete_edit"),
+            "{after:?}"
+        );
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// A board clash settled by either repair, in process and through the
+/// daemon; the answer says what it did to the board's DRC, and undo
+/// brings the clash back (plan 14.C).
+#[test]
+fn a_board_clash_settles_by_either_repair_and_says_what_it_did_to_drc() {
+    for (daemon, repair, gone) in [(false, "keep_ours", "tscl"), (true, "keep_theirs", "tsda")] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let (o, t) = (track("sda", "tsda", "2.25"), track("scl", "tscl", "2"));
+        let board = board_branches(
+            &top,
+            &run,
+            &[],
+            &[vec!["board", "track", "add", "main", "--ops", &o]],
+            &[vec!["board", "track", "add", "main", "--ops", &t]],
+        );
+        let list = items(&board, &run, daemon);
+        let c = list.iter().find(|c| c["kind"] == "board_clash").unwrap();
+        let fid = c["finding"]["id"].as_str().unwrap().to_owned();
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "merge",
+                "resolve",
+                c["id"].as_str().unwrap(),
+                "--repair",
+                repair,
+            ],
+        );
+        assert!(
+            !board
+                .join(format!("boards/main/tracks/{gone}.json"))
+                .exists()
+        );
+        // The clash, and the deleted track's own copper_dangling: the
+        // test's tracks reach no pad (#1388).
+        let removed = v["boards"]["main"]["removed"].as_array().unwrap();
+        assert!(removed.contains(&json!(fid)), "{v}");
+        assert_eq!(removed.len(), 2, "{v}");
+        assert!(items(&board, &run, daemon).is_empty());
+        if daemon {
+            // Undone through the daemon: the clash is back.
+            ok(&board, &run, true, &["undo"]);
+            assert!(
+                items(&board, &run, true)
+                    .iter()
+                    .any(|c| c["kind"] == "board_clash")
+            );
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// The hook refuses the merge commit while a board clash is listed, and
+/// lets it through once settled; the same with the sides swapped (plan
+/// 14.C).
+#[test]
+fn the_hook_holds_a_board_clash_back_until_settled() {
+    for swap in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let (o, t) = (track("sda", "tsda", "2.25"), track("scl", "tscl", "2"));
+        let (ours, theirs) = if swap { (&t, &o) } else { (&o, &t) };
+        let board = board_branches(
+            &top,
+            &run,
+            &[],
+            &[vec!["board", "track", "add", "main", "--ops", ours]],
+            &[vec!["board", "track", "add", "main", "--ops", theirs]],
+        );
+        git(&top, &["add", "-A"]);
+        let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
+        assert!(!committed, "the hook holds it back");
+        assert!(said.contains("board_clash"), "{said}");
+        let c = items(&board, &run, false)
+            .into_iter()
+            .find(|c| c["kind"] == "board_clash")
+            .unwrap();
+        let first = c["repairs"][0]["id"].as_str().unwrap().to_owned();
+        ok(
+            &board,
+            &run,
+            false,
+            &[
+                "merge",
+                "resolve",
+                c["id"].as_str().unwrap(),
+                "--repair",
+                &first,
+            ],
+        );
+        git(&top, &["add", "-A"]);
+        let (committed, said) = git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
+        assert!(committed, "{said}");
+    }
+}
+
+/// Ours moves R2 onto theirs' new SCL track: a clash of a placement and a
+/// track, whose keep_ours takes the track back (plan 14.C).
+#[test]
+fn a_part_moved_under_the_other_sides_track_clashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let t = track("scl", "tscl", "2");
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "place", "main", "R2", "--at", "10,2"]],
+        &[vec!["board", "track", "add", "main", "--ops", &t]],
+    );
+    let list = items(&board, &run, false);
+    let c = list
+        .iter()
+        .find(|c| {
+            c["kind"] == "board_clash"
+                && c["files"]
+                    == json!([
+                        "boards/main/placements/r2.json",
+                        "boards/main/tracks/tscl.json"
+                    ])
+        })
+        .unwrap_or_else(|| panic!("{list:?}"));
+    let keep = c["repairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "keep_ours")
+        .unwrap();
+    assert_eq!(
+        keep["writes"],
+        json!([{"path": "boards/main/tracks/tscl.json", "change": "removed"}])
+    );
+}
+
+/// Theirs unplaces R2 and deletes it from the design; ours moves R2. Git
+/// stops on the placement (modify/delete); kept as ours, the placement is
+/// an orphan neither side had, settled by unplace (plan 14.C).
+#[test]
+fn a_placement_kept_for_a_deleted_part_is_unplaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec!["board", "place", "main", "R2", "--at", "11,5"]],
+        &[
+            vec!["board", "unplace", "main", "R2"],
+            vec!["component", "delete", "breakout/r2"],
+        ],
+    );
+    let list = items(&board, &run, false);
+    let md = list
+        .iter()
+        .find(|c| c["kind"] == "modify_delete")
+        .unwrap_or_else(|| panic!("{list:?}"));
+    ok(
+        &board,
+        &run,
+        false,
+        &["merge", "resolve", md["id"].as_str().unwrap(), "--ours"],
+    );
+    // Settled files wait for `git add`; staged, the merge is judged.
+    git(&top, &["add", "-A"]);
+    let list = items(&board, &run, false);
+    let c = list
+        .iter()
+        .find(|c| c["kind"] == "board_clash" && c["finding"]["code"] == "board_placement_orphan")
+        .unwrap_or_else(|| panic!("{list:?}"));
+    assert_eq!(c["repairs"][0]["id"], "unplace");
+    ok(
+        &board,
+        &run,
+        false,
+        &[
+            "merge",
+            "resolve",
+            c["id"].as_str().unwrap(),
+            "--repair",
+            "unplace",
+        ],
+    );
+    assert!(!board.join("boards/main/placements/r2.json").exists());
+    let after = items(&board, &run, false);
+    assert!(
+        after.iter().all(|c| c["kind"] != "board_clash"),
+        "{after:?}"
+    );
+}

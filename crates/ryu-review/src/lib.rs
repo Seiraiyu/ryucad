@@ -21,6 +21,8 @@ pub const DEFAULT_URL: &str = "https://review.seiraiyu.com";
 pub const URL_PREF: &str = "review.url";
 /// The largest artifact downloaded (renders are well under it).
 const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+/// The largest package downloaded: a large assembly's is tens of MB.
+pub const MAX_PACKAGE: u64 = 4 << 30;
 
 /// A product as the client names it: its binary, version, variables and
 /// where its preferences keep `review.url`.
@@ -421,6 +423,9 @@ pub enum Action {
         text: String,
         pr: Option<u64>,
         commit: Option<String>,
+        /// The project's path in the repository, when two projects of the
+        /// head have the part (#1300); the service refuses without it then.
+        project: Option<String>,
     },
     Reply {
         thread: String,
@@ -522,6 +527,62 @@ impl<L: ryu_git::Layout> Session<L> {
         v
     }
 
+    /// The service's path of a release's package.
+    fn package_path(&self, part: &str, label: &str) -> String {
+        format!(
+            "/repos/{}/releases/{}/{}/package",
+            self.slug,
+            escape(part),
+            escape(label)
+        )
+    }
+
+    /// A release's package (design 436) downloaded to `out`; the caller
+    /// verifies it against the clone. `review_not_found` with the
+    /// package's `state` when it isn't built.
+    pub fn package_get(&self, part: &str, label: &str, out: &std::path::Path) -> Result<Value> {
+        let row = self.client.get(&self.package_path(part, label))?;
+        let url = row["url"].as_str().ok_or_else(|| {
+            Error::new(
+                Code::ReviewNotFound,
+                format!(
+                    "{part} {label}'s package isn't built: it is {}",
+                    row["state"].as_str().unwrap_or("unknown")
+                ),
+            )
+            .with("state", &row["state"])
+        })?;
+        let bytes = self.client.download_up_to(url, MAX_PACKAGE)?;
+        ryu_doc::source::write_atomic(out, &bytes)?;
+        Ok(
+            json!({"repo": self.slug, "part": part, "label": label, "out": out,
+                  "bytes": bytes.len(), "service": row}),
+        )
+    }
+
+    /// Has the service build (or retry) a release's package.
+    pub fn package_build(&self, part: &str, label: &str) -> Result<Value> {
+        Ok(self.with(
+            self.client
+                .post(&self.package_path(part, label), &json!({}))?,
+            None,
+        ))
+    }
+
+    /// An expiring link to a release's package for someone without
+    /// access, for `days` (the service's default when `None`).
+    pub fn package_share(&self, part: &str, label: &str, days: Option<u64>) -> Result<Value> {
+        let mut body = json!({});
+        if let Some(d) = days {
+            body["days"] = json!(d);
+        }
+        Ok(self.with(
+            self.client
+                .post(&format!("{}/share", self.package_path(part, label)), &body)?,
+            None,
+        ))
+    }
+
     /// Runs `action`.
     pub fn act(&self, action: Action) -> Result<Value> {
         let (client, slug) = (&self.client, &self.slug);
@@ -543,11 +604,15 @@ impl<L: ryu_git::Layout> Session<L> {
                 text,
                 pr,
                 commit,
+                project,
             } => {
                 let n = self.pull(pr)?;
                 let mut body = json!({"ref": reference, "body": text});
                 if let Some(c) = commit {
                     body["commit"] = json!(c);
+                }
+                if let Some(p) = project {
+                    body["project"] = json!(p);
                 }
                 Ok(self.with(
                     client.post(&format!("/repos/{slug}/pulls/{n}/threads"), &body)?,
@@ -585,12 +650,19 @@ impl<L: ryu_git::Layout> Session<L> {
                     let (Some(url), Some(side)) = (r["url"].as_str(), r["side"].as_str()) else {
                         continue;
                     };
-                    // A part (ryucad's rows), or a block's sheet (ryueda's).
-                    let name = match (r["part"].as_str(), r["block"].as_str(), r["sheet"].as_str())
-                    {
+                    // A part (ryucad's rows), a block's sheet (ryueda's), or
+                    // a board's view (ryueda's, design 1220).
+                    let name = match (
+                        r["part"].as_str(),
+                        r["block"].as_str(),
+                        r["sheet"].as_str(),
+                        r["board"].as_str(),
+                        r["view"].as_str(),
+                    ) {
                         (Some(part), ..) => part.to_owned(),
-                        (None, Some(block), Some(sheet)) => format!("{block}-{sheet}"),
-                        (None, None, Some(sheet)) => sheet.to_owned(),
+                        (None, Some(block), Some(sheet), ..) => format!("{block}-{sheet}"),
+                        (None, None, Some(sheet), ..) => sheet.to_owned(),
+                        (None, None, None, Some(board), Some(view)) => format!("{board}-{view}"),
                         _ => continue,
                     };
                     let project = match r["project"].as_str().unwrap_or("") {

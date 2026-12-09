@@ -1,7 +1,8 @@
 //! The Changes tab (design 688, The compare view): `diff --layout` from
-//! the compared revision to the working files, by block, and `diff
-//! --netlist` as its Electrical section. Read from the daemon's answers,
-//! keyed by the same reference paths as the scene.
+//! the compared revision to the working files, by block, `diff
+//! --netlist` as its Electrical section, and `diff --boards` by board
+//! (plan 14.B). Read from the daemon's answers, keyed by the same
+//! references as the scenes.
 
 use serde_json::Value;
 
@@ -14,7 +15,10 @@ pub struct Row {
     pub lines: Vec<String>,
     /// The sheet its layout entry draws on.
     pub sheet: Option<String>,
+    /// The block, or a board row's board ID.
     pub block: String,
+    /// A board's object (plan 14.B), not a sheet's.
+    pub board: bool,
 }
 
 /// An electrical change, with what Show frames.
@@ -33,6 +37,12 @@ pub enum Show {
         sheet: String,
         reference: String,
     },
+    /// A board's removed object: its ghost on the board, compared
+    /// (plan 14.B).
+    BoardGhost {
+        board: String,
+        reference: String,
+    },
     Nowhere,
 }
 
@@ -41,8 +51,13 @@ pub struct Changes {
     pub rev: String,
     pub blocks: Vec<(String, Vec<Row>)>,
     pub electrical: Vec<Electrical>,
+    /// Each board's objects (`diff --boards`), by its name (plan 14.B).
+    pub boards: Vec<(String, Vec<Row>)>,
     got_layout: bool,
     got_netlist: bool,
+    got_boards: bool,
+    /// Whether the boards are asked for: the project has a board.
+    pub wants_boards: bool,
 }
 
 /// A JSON value as a change line shows it: a string bare, else its JSON;
@@ -72,7 +87,85 @@ impl Changes {
     }
 
     pub fn loaded(&self) -> bool {
-        self.got_layout && self.got_netlist
+        self.got_layout && self.got_netlist && (self.got_boards || !self.wants_boards)
+    }
+
+    /// `diff --boards`' answer (plan 14.B): per board, a row per object
+    /// (moved, rotated and flipped as words, other members by pointer),
+    /// then the occurrences it left unplaced and the placements orphaned.
+    pub fn boards(&mut self, v: &Value) {
+        self.boards.clear();
+        let mm = |nm: i64| {
+            let s = format!("{:.3}", nm as f64 / 1e6);
+            let s = s.trim_end_matches('0').trim_end_matches('.').to_owned();
+            if s == "-0" { "0".to_owned() } else { s }
+        };
+        for b in v["boards"].as_array().into_iter().flatten() {
+            let id = b["board"].as_str().unwrap_or_default().to_owned();
+            let name = b["name"].as_str().map_or_else(|| id.clone(), str::to_owned);
+            let mut rows = Vec::new();
+            for o in b["objects"].as_array().into_iter().flatten() {
+                let mut lines = Vec::new();
+                if let Some(by) = o["moved"]["by"].as_array() {
+                    let n = |i: usize| by.get(i).and_then(Value::as_i64).unwrap_or(0);
+                    lines.push(format!("moved by {} mm, {} mm", mm(n(0)), mm(n(1))));
+                }
+                if o.get("rotated").is_some() {
+                    let d = |k: &str| o["rotated"][k].as_i64().unwrap_or(0) as f64 / 1000.0;
+                    lines.push(format!("rotated {} → {} deg", d("from"), d("to")));
+                }
+                if o.get("flipped").is_some() {
+                    lines.push(format!(
+                        "flipped {} → {}",
+                        shown(&o["flipped"]["from"]),
+                        shown(&o["flipped"]["to"])
+                    ));
+                }
+                for c in o["changes"].as_array().into_iter().flatten() {
+                    lines.push(format!(
+                        "{}: {} → {}",
+                        c["at"].as_str().unwrap_or_default(),
+                        shown(&c["from"]),
+                        shown(&c["to"])
+                    ));
+                }
+                let status = o["status"].as_str().unwrap_or_default();
+                let only_moved = o.get("changes").is_none()
+                    && (o.get("moved").is_some()
+                        || o.get("rotated").is_some()
+                        || o.get("flipped").is_some());
+                rows.push(Row {
+                    verb: if only_moved { "moved" } else { status }.to_owned(),
+                    reference: o["ref"].as_str().unwrap_or_default().to_owned(),
+                    name: o["kind"].as_str().map(str::to_owned),
+                    lines,
+                    sheet: None,
+                    block: id.clone(),
+                    board: true,
+                });
+            }
+            for (key, verb) in [("unplaced", "unplaced"), ("orphaned", "orphaned")] {
+                for u in b[key].as_array().into_iter().flatten() {
+                    let (occ, label) = match u {
+                        Value::String(o) => (o.clone(), o.clone()),
+                        other => (shown(&other["occurrence"]), shown(&other["label"])),
+                    };
+                    rows.push(Row {
+                        verb: verb.to_owned(),
+                        reference: format!("{id}:{label}"),
+                        name: Some(occ),
+                        lines: Vec::new(),
+                        sheet: None,
+                        block: id.clone(),
+                        board: true,
+                    });
+                }
+            }
+            if !rows.is_empty() {
+                self.boards.push((name, rows));
+            }
+        }
+        self.got_boards = true;
     }
 
     /// `diff --layout`'s answer.
@@ -97,6 +190,7 @@ impl Changes {
                         ));
                     }
                     rows.push(Row {
+                        board: false,
                         verb: o["status"].as_str().unwrap_or("changed").to_owned(),
                         reference: reference.to_owned(),
                         name: o["name"].as_str().map(str::to_owned),
@@ -121,6 +215,7 @@ impl Changes {
                         r.sheet = r.sheet.take().or(sheet);
                     }
                     None => rows.push(Row {
+                        board: false,
                         verb: change.to_owned(),
                         reference: reference.to_owned(),
                         name: None,
@@ -210,6 +305,16 @@ impl Changes {
     /// Where a row's Show goes: a removed object to its ghost on the
     /// sheet its layout entry names, anything else to itself.
     pub fn show(row: &Row) -> Show {
+        if row.board {
+            return match row.verb.as_str() {
+                "removed" => Show::BoardGhost {
+                    board: row.block.clone(),
+                    reference: row.reference.clone(),
+                },
+                "orphaned" => Show::Nowhere,
+                _ => Show::Working(row.reference.clone()),
+            };
+        }
         match (row.verb.as_str(), &row.sheet) {
             ("removed", Some(s)) => Show::Removed {
                 block: row.block.clone(),
@@ -225,6 +330,7 @@ impl Changes {
     pub fn lines_of(&self, reference: &str) -> Vec<String> {
         self.blocks
             .iter()
+            .chain(&self.boards)
             .flat_map(|(_, rows)| rows)
             .find(|r| r.reference == reference)
             .map(|r| {
@@ -318,5 +424,46 @@ mod tests {
             c.electrical[2].reference, None,
             "ERC findings in the diff carry no references"
         );
+    }
+
+    #[test]
+    fn a_boards_diff_reads_as_rows_by_board() {
+        let mut c = Changes::new("HEAD");
+        c.wants_boards = true;
+        assert!(!c.loaded());
+        c.boards(
+            &serde_json::json!({"boards": [{"board": "b", "name": "buck", "objects": [
+            {"kind": "placement", "ref": "b:C7", "status": "changed",
+             "moved": {"from": [0, 0], "to": [2000000, 0], "by": [2000000, 0]}},
+            {"kind": "via", "ref": "b:via/v9", "status": "removed", "net": "gnd"},
+            {"kind": "track", "ref": "b:track/t1", "status": "changed",
+             "changes": [{"at": "/width_nm", "from": 250000, "to": 300000}]}
+        ], "unplaced": [{"occurrence": "s1/r9", "label": "R9"}], "orphaned": ["s1/c3"]}]}),
+        );
+        let (name, rows) = &c.boards[0];
+        assert_eq!(name, "buck");
+        assert_eq!(rows[0].verb, "moved");
+        assert_eq!(rows[0].lines, ["moved by 2 mm, 0 mm"]);
+        assert_eq!(rows[2].verb, "changed");
+        assert_eq!(rows[2].lines, ["/width_nm: 250000 → 300000"]);
+        assert_eq!(rows[3].verb, "unplaced");
+        assert_eq!(rows[3].reference, "b:R9");
+        assert_eq!(rows[4].verb, "orphaned");
+        assert_eq!(
+            Changes::show(&rows[1]),
+            Show::BoardGhost {
+                board: "b".into(),
+                reference: "b:via/v9".into()
+            }
+        );
+        assert_eq!(Changes::show(&rows[0]), Show::Working("b:C7".into()));
+        assert_eq!(Changes::show(&rows[4]), Show::Nowhere);
+        assert_eq!(
+            c.lines_of("b:track/t1"),
+            ["changed", "/width_nm: 250000 → 300000"]
+        );
+        c.layout(&serde_json::json!({"blocks": []}));
+        c.netlist(&serde_json::json!({"netlist": []}));
+        assert!(c.loaded());
     }
 }

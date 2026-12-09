@@ -11,6 +11,13 @@
 //! - Files ryucad exports (design 120, plan 6.C): parts and an assembly
 //!   of a project, each read by OCCT as a solid per lump and occurrence,
 //!   of the volumes ryucad's solids have.
+//! - The buck's PCBA (ryueda 9.B): ryucad's import of the document
+//!   ryueda writes (`crates/ryucad/tests/data/pcba/buck.pcba.json`),
+//!   exported, read by OCCT as a solid per placed model and the board's,
+//!   each of a ryucad solid's volume.
+//! - The buck in its enclosure (ryueda 9.D): the round's ryucad writes
+//!   replayed on the corpus's `enclosure` through the ryucad binary
+//!   `RYUCAD_EXE` names, exported, read by OCCT solid for solid.
 //! - The pinned corpus `scripts/fetch-corpus.sh` downloads: no file heals
 //!   fewer bodies than `crates/ryustep/tests/corpus/pinned.txt` records,
 //!   and every body builds as a reference (design 364).
@@ -19,6 +26,11 @@
 //!   fixing and writing it: ryukei must be faster.
 //!
 //! Prints a report (run with `--nocapture`).
+
+#[path = "../../ryucad/tests/common/enclosure.rs"]
+mod enclosure;
+#[path = "../../ryucad/tests/common/enclosure_round.rs"]
+mod enclosure_round;
 
 use ryukei::geom::{Rigid, Vector3};
 use ryukei::heal::HealOptions;
@@ -299,6 +311,154 @@ fn occt_reads_what_ryucad_exports() {
 }
 
 /// Where `scripts/fetch-corpus.sh` keeps the pinned corpus.
+#[test]
+fn occt_reads_ryucads_pcba() {
+    use ryucad::doc::assembly::Rev;
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let text = std::fs::read(here.join("ryucad/tests/data/pcba/buck.pcba.json")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(out.path().join("models")).unwrap();
+    for e in std::fs::read_dir(here.join("ryueda/tests/data/models")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "step") {
+            let b = std::fs::read(&p).unwrap();
+            let b3 = blake3::hash(&b).to_hex().to_string();
+            std::fs::write(out.path().join(format!("models/{b3}.step")), b).unwrap();
+        }
+    }
+    let doc = out.path().join("buck.pcba.json");
+    std::fs::write(&doc, &text).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = ryucad::session::Session::open(dir.path()).unwrap();
+    let req = ryucad::proto::Request::from_rpc(
+        "import",
+        Some(serde_json::json!({"path": doc, "solid": true})),
+    )
+    .unwrap();
+    let v = ryucad::server::handle(&mut s, req).unwrap();
+    let asm = ryucad::doc::id::Id::parse(v["pcba"]["assembly"].as_str().unwrap(), "part").unwrap();
+    // ryucad's solids, each occurrence once, in mm³.
+    let model = s.model(&asm, &Rev::Working).unwrap();
+    let mut ours: Vec<f64> = model
+        .occurrences
+        .iter()
+        .flat_map(|o| o.solids.iter())
+        .map(|sd| {
+            ryukei::measure::mass(
+                &sd.built.body,
+                1.0,
+                &ryukei::measure::MassOptions::default(),
+            )
+            .unwrap()
+            .volume
+            .value()
+                * 1e9
+        })
+        .collect();
+    let params = serde_json::json!({"part": asm, "schema": "ap214", "unit": "mm",
+                                    "time_stamp": "2026-01-01T00:00:00"});
+    let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+    let a = ryucad::server::answer_live(&mut s, None, None, req).unwrap();
+    let path = out.path().join("buck.stp");
+    std::fs::write(&path, a.binary.unwrap()).unwrap();
+    let mut theirs: Vec<f64> = occt::Solid::read_step(&path, false)
+        .map(|x| x.solids())
+        .unwrap()
+        .iter()
+        .map(|y| y.volume)
+        .collect();
+    ours.sort_by(f64::total_cmp);
+    theirs.sort_by(f64::total_cmp);
+    println!("buck PCBA: {} solids, OCCT {}", ours.len(), theirs.len());
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{ours:?} against OCCT's {theirs:?}"
+    );
+    for (o, t) in ours.iter().zip(&theirs) {
+        assert!(
+            (o - t).abs() <= 1e-6 * o.abs(),
+            "{o} mm³ against OCCT's {t}"
+        );
+    }
+}
+
+/// The buck in its enclosure (ryueda 9.D): the round's ryucad writes
+/// replayed through the ryucad binary `RYUCAD_EXE` names, the assembly
+/// exported as AP214 in mm, and OCCT's solids against ryucad's, volume
+/// for volume. Without `RYUCAD_EXE` it skips with a note, unless
+/// `RYUCAD_REQUIRE_EXE` is set (full.yml sets both).
+#[test]
+fn occt_reads_ryucads_enclosure() {
+    use ryucad::doc::assembly::Rev;
+    let Some(exe) = std::env::var_os("RYUCAD_EXE") else {
+        assert!(
+            std::env::var_os("RYUCAD_REQUIRE_EXE").is_none(),
+            "RYUCAD_EXE unset"
+        );
+        eprintln!("skipped: RYUCAD_EXE names no ryucad");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // A relative path is the workspace's (full.yml's `target/release/ryucad`):
+    // tests run in their crate's folder.
+    let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(exe);
+    let exe = std::fs::canonicalize(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+    let root = enclosure::replay(&exe, dir.path(), enclosure_round::script());
+    let mut s = ryucad::session::Session::open(&root).unwrap();
+    let asm = ryucad::doc::id::Id::parse("enclosure", "part").unwrap();
+    let model = s.model(&asm, &Rev::Working).unwrap();
+    let mut ours: Vec<f64> = model
+        .occurrences
+        .iter()
+        .flat_map(|o| o.solids.iter())
+        .map(|sd| {
+            ryukei::measure::mass(
+                &sd.built.body,
+                1.0,
+                &ryukei::measure::MassOptions::default(),
+            )
+            .unwrap()
+            .volume
+            .value()
+                * 1e9
+        })
+        .collect();
+    let params = serde_json::json!({"part": asm, "schema": "ap214", "unit": "mm",
+                                    "time_stamp": "2026-01-01T00:00:00"});
+    let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+    let a = ryucad::server::answer_live(&mut s, None, None, req).unwrap();
+    let path = dir.path().join("enclosure.stp");
+    std::fs::write(&path, a.binary.unwrap()).unwrap();
+    let mut theirs: Vec<f64> = occt::Solid::read_step(&path, false)
+        .map(|x| x.solids())
+        .unwrap()
+        .iter()
+        .map(|y| y.volume)
+        .collect();
+    ours.sort_by(f64::total_cmp);
+    theirs.sort_by(f64::total_cmp);
+    println!(
+        "the enclosure: {} solids, OCCT {}",
+        ours.len(),
+        theirs.len()
+    );
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{ours:?} against OCCT's {theirs:?}"
+    );
+    for (o, t) in ours.iter().zip(&theirs) {
+        assert!(
+            (o - t).abs() <= 1e-6 * o.abs(),
+            "{o} mm³ against OCCT's {t}"
+        );
+    }
+}
+
 fn pinned_dir() -> PathBuf {
     match std::env::var_os("RYUCAD_CORPUS") {
         Some(d) => PathBuf::from(d),
@@ -1314,6 +1474,121 @@ fn occt_reads_ryucads_colours() {
             println!(
                 "{schema} {unit}: OCCT reads the plate, the pins and the face as ryucad draws them"
             );
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// OCCT 7.8.1's XDE does not read an occurrence override two usages deep
+/// (ryucad 37.A, design 1229, #591; a known limit, Q1713). `top` places
+/// `frame` twice; the pin part is magenta, `frame` paints its `p2` blue
+/// and `top` paints `s2/p2` yellow. In `top`'s file both `p2` pins are
+/// two usages deep, written as CAx-IF's context-dependent over-riding
+/// styled item over the usages (outermost first), and the bytes carry
+/// both overrides (ryustep reads the blue and the yellow back).
+///
+/// Two controls show the shim reads what XDE gives: in `frame`'s own
+/// file `p2`'s blue is one usage deep, which XDE reads; and in both files
+/// the `p1` pins take the pin part's magenta. With those read, XDE gives
+/// the `p2` pins of `top` their part's magenta: neither override.
+#[test]
+fn occt_reads_ryucads_deep_overrides() {
+    use serde_json::json;
+    let (dir, mut s) = exported_project();
+    {
+        let mut call = |m: &str, p: serde_json::Value| {
+            let req = ryucad::proto::Request::from_rpc(m, Some(p)).unwrap();
+            ryucad::server::handle(&mut s, req).unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        call("part.create", json!({"part": "top", "kind": "assembly"}));
+        for (id, origin) in [("s1", json!([0, 0, 0])), ("s2", json!([0, 200, 0]))] {
+            call(
+                "feature.add",
+                json!({"part": "top", "type": "instance", "id": id, "of": "frame",
+                       "placement": {"origin": origin}}),
+            );
+        }
+        for (entity, colour) in [
+            ("pin", "#ff00ff"),
+            ("frame/p2", "#0000ff"),
+            ("top/s2/p2", "#ffff00"),
+        ] {
+            call(
+                "appearance.set",
+                json!({"entities": [entity], "colour": colour}),
+            );
+        }
+    }
+    const MAGENTA: Option<[f64; 4]> = Some([1.0, 0.0, 1.0, 1.0]);
+    const BLUE: Option<[f64; 4]> = Some([0.0, 0.0, 1.0, 1.0]);
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    let round = |c: Option<[f64; 4]>| c.map(|c| c.map(|x| (x * 1000.0).round() / 1000.0));
+    let mut wrong = Vec::new();
+    for (schema, unit) in [("ap242", "mm"), ("ap214", "m")] {
+        let mut export = |part: &str| -> Vec<u8> {
+            let params = json!({"part": part, "schema": schema, "unit": unit,
+                                "time_stamp": "2026-12-07T00:00:00"});
+            let req = ryucad::proto::Request::from_rpc("export", Some(params)).unwrap();
+            let a = ryucad::server::answer_live(&mut s, None, None, req).unwrap();
+            let bytes = a.binary.unwrap();
+            let path = dir.path().join(format!("deep-{part}-{schema}.stp"));
+            std::fs::write(&path, &bytes).unwrap();
+            bytes
+        };
+        // Every solid XDE gives `file`, printed.
+        let read = |file: &str| {
+            let got = occt::xde_instance_colours(&dir.path().join(file)).unwrap();
+            for x in got.iter().filter(|x| !x.face) {
+                println!("{file}: XDE solid at {:?}: {:?}", x.centre, x.rgba);
+            }
+            got
+        };
+        // The colour XDE gives the solid at `x` mm, past y = 100 mm when
+        // `far`: None when no solid is there, Some(None) when uncoloured.
+        let at = |got: &[occt::XdeColour], x: f64, far: bool| {
+            got.iter()
+                .find(|c| !c.face && near(c.centre[0], x) && (c.centre[1] > 100.0) == far)
+                .map(|c| round(c.rgba))
+        };
+        // The control: frame's own file, p2's blue one usage deep.
+        export("frame");
+        let got = read(&format!("deep-frame-{schema}.stp"));
+        let have = (
+            at(got.as_slice(), 20.0, false),
+            at(got.as_slice(), 45.0, false),
+        );
+        let want = (Some(MAGENTA), Some(BLUE));
+        println!(
+            "{schema} {unit} frame: XDE reads p1 {:?}, p2 {:?}",
+            have.0, have.1
+        );
+        if have != want {
+            wrong.push(format!("{schema} {unit} frame: {have:?}, want {want:?}"));
+        }
+        // top: both p2 overrides two usages deep, in the bytes.
+        let bytes = export("top");
+        let styles = ryustep::open(&bytes).unwrap().occurrence_styles();
+        for colour in [[0, 0, 255], [255, 255, 0]] {
+            assert!(
+                styles
+                    .iter()
+                    .any(|o| o.path.len() == 2 && o.style.colour == Some(colour)),
+                "{schema}: the file doesn't carry the override {colour:?}"
+            );
+        }
+        let got = read(&format!("deep-top-{schema}.stp"));
+        let have = [
+            at(got.as_slice(), 20.0, false),
+            at(got.as_slice(), 20.0, true),
+            at(got.as_slice(), 45.0, false),
+            at(got.as_slice(), 45.0, true),
+        ];
+        // The p1 pins: the part's magenta (the control). The p2 pins: XDE
+        // reads neither override (Q1713), so their part's magenta too.
+        let want = [Some(MAGENTA); 4];
+        println!("{schema} {unit} top: XDE reads s1/p1, s2/p1, s1/p2, s2/p2 {have:?}");
+        if have != want {
+            wrong.push(format!("{schema} {unit} top: {have:?}, want {want:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

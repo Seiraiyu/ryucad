@@ -1,0 +1,7 @@
+# The IPC-2581 revision C schema, the IPC-2581 Consortium's, as KiCad's
+# source carries it for its own xmllint check (qa/data/pcbnew/ipc2581):
+# fetched by scripts/fetch-ipc2581.sh and never committed (design 1037,
+# questions 1399 and 1419). webstds.ipc.org/2581/ refuses scripts (403).
+# Read 2026-11-30: 133,915 bytes, header "Schema File for IPC-2581
+# revision C", namespace http://webstds.ipc.org/2581.
+fetch IPC-2581C.xsd 17dd88489762b733a22fd235ccb0183126324c156903056d725d11fb4c996602 https://gitlab.com/kicad/code/kicad/-/raw/10.0.0/qa/data/pcbnew/ipc2581/IPC-2581C.xsd

@@ -8,6 +8,12 @@
 
 #[path = "../../../ryueda/tests/support/breakout.rs"]
 pub mod breakout;
+#[path = "../../../ryueda/tests/support/buck.rs"]
+pub mod buck;
+#[path = "../../../ryueda/tests/support/buck_board.rs"]
+pub mod buck_board;
+#[path = "../../../ryueda/tests/support/buck_parts.rs"]
+pub mod buck_parts;
 #[path = "../../../ryueda/tests/support/draw.rs"]
 pub mod draw;
 #[path = "../../../ryueda/tests/support/rp2040.rs"]
@@ -228,6 +234,29 @@ pub fn breakout(name: &str) -> PathBuf {
     std::fs::canonicalize(board).unwrap()
 }
 
+/// The buck supply (ryueda 7.G) entered by its scripts, its footprints
+/// assigned, and its four-layer board `buck` laid out by agent round
+/// `buck-1`, in a folder of its own.
+pub fn buck_board(name: &str) -> PathBuf {
+    let board = shared().join(name);
+    let _ = std::fs::remove_dir_all(&board);
+    std::fs::create_dir_all(&board).unwrap();
+    cli(&board, &["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        cli(&board, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    std::fs::canonicalize(board).unwrap()
+}
+
 /// The breakout committed, then edited as `ryueda/tests/git.rs`'s
 /// `edited_breakout` edits it: r1's value, r3 added and connected, c3
 /// deleted, scl renamed, J1 moved.
@@ -265,6 +294,21 @@ pub fn breakout_in_git(name: &str) -> PathBuf {
     board
 }
 
+/// The buck's board committed, then edited as `ryueda`'s compare goldens
+/// edit it (plan 14.B): TP3 moved 2 mm right, the boot track widened, a
+/// ground via added, the enable via removed, `v3v3_top`'s net changed.
+pub fn buck_board_in_git(name: &str) -> PathBuf {
+    let board = buck_board(name);
+    git(&board, &["init", "-q"]);
+    git(&board, &["add", "."]);
+    git(&board, &["commit", "-q", "-m", "buck"]);
+    for args in buck_board::edits() {
+        cli(&board, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    buck_board::pour_net_edit(&board);
+    board
+}
+
 /// The agent's request through the project's daemon.
 ///
 /// Through the tests' [`daemon`] (the real `ryueda`), never
@@ -297,10 +341,7 @@ pub fn gpu() -> bool {
 }
 
 /// Lavapipe segfaults with draws in parallel (#230): one at a time.
-pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
-}
+pub use ryueda_app::ui::smoke::one_at_a_time;
 
 /// Ours: R5 (r8) on the rails and C98 on SCL.
 pub const OURS: &[&[&str]] = &[
@@ -371,6 +412,38 @@ pub const THEIRS: &[&[&str]] = &[
 /// repository its folder is in. It runs here only after asserting that
 /// this is the test's own; no test runs `ryueda git install`.
 pub fn merging(name: &str, ours: &[&[&str]], theirs: &[&[&str]]) -> (PathBuf, PathBuf) {
+    merging_from(name, &[], ours, theirs)
+}
+
+/// The breakout's board `main` (30 x 20 mm) with every part placed: a
+/// board merge's base (plan 14.C).
+pub const BOARD_BASE: &[&[&str]] = &[
+    &[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ],
+    &[
+        "board",
+        "place",
+        "main",
+        "--ops",
+        r#"[{"ref":"R1","at":["5mm","5mm"]},{"ref":"R2","at":["10mm","5mm"]},{"ref":"C2","at":["15mm","5mm"]},{"ref":"C3","at":["20mm","5mm"]},{"ref":"J1","at":["25mm","10mm"]},{"ref":"U2","at":["10mm","12mm"]},{"ref":"C1","at":["5mm","15mm"]},{"ref":"U1","at":["20mm","15mm"]}]"#,
+    ],
+];
+
+/// A track's `--ops` across board `main` at height `y` mm, 0.2 mm wide.
+pub fn track_ops(net: &str, id: &str, y: &str) -> String {
+    format!(
+        r#"[{{"net":"{net}","layer":"top","width":"0.2mm","path":[["2mm","{y}mm"],["28mm","{y}mm"]],"id":"{id}"}}]"#
+    )
+}
+
+/// [`merging`], with `base`'s commands run before the base's commit.
+pub fn merging_from(
+    name: &str,
+    base: &[&[&str]],
+    ours: &[&[&str]],
+    theirs: &[&[&str]],
+) -> (PathBuf, PathBuf) {
     let top = shared().join(name);
     let _ = std::fs::remove_dir_all(&top);
     std::fs::create_dir_all(&top).unwrap();
@@ -384,6 +457,9 @@ pub fn merging(name: &str, ours: &[&[&str]], theirs: &[&[&str]]) -> (PathBuf, Pa
         "#920: the board's repository must be the test's own"
     );
     breakout_files(&board);
+    for args in base {
+        cli(&board, args);
+    }
     let commit = |m: &str| {
         git(&top, &["add", "-A"]);
         git(&top, &["commit", "-q", "-m", m]);

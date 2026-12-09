@@ -166,11 +166,19 @@ pub fn check_mesh(body: &Body, mesh: &BodyMesh) -> Result<(), Vec<MeshCheckFault
             _ => out.push(MeshCheckFault::InconsistentEdge { a, b }),
         }
     }
-    let vertex_at: BTreeMap<_, u32> = body
+    let mut vertex_at: BTreeMap<_, u32> = body
         .vertices()
         .enumerate()
         .map(|(i, v)| (v, i as u32))
         .collect();
+    // Coincident vertices share the position of the one standing for
+    // them (`super::coincident`, #1253).
+    if let Some(w) = super::coincident(body) {
+        let at = vertex_at.clone();
+        for v in body.vertices() {
+            vertex_at.insert(v, at[&w[v.index()]]);
+        }
+    }
     for p in &mesh.edges {
         let Some(e) = body.edge(p.edge) else {
             out.push(MeshCheckFault::EdgeEnds { edge: p.edge });

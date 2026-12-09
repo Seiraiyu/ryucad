@@ -42,11 +42,17 @@ pub struct DistanceOptions {
     /// The bound to reach, relative to the size of the box holding both
     /// entities.
     pub tolerance: f64,
+    /// Closed forms only: anything that would be meshed is `Unsupported`
+    /// (the app's hover preview, design 1087).
+    pub closed_only: bool,
 }
 
 impl Default for DistanceOptions {
     fn default() -> Self {
-        Self { tolerance: 1e-4 }
+        Self {
+            tolerance: 1e-4,
+            closed_only: false,
+        }
     }
 }
 
@@ -59,24 +65,24 @@ pub struct Distance {
 }
 
 /// Rounds of meshing at a finer chord before the bound is taken as it is.
-const ROUNDS: usize = 4;
+pub(super) const ROUNDS: usize = 4;
 
 /// The most triangles a measuring mesh may have.
 const MAX_TRIANGLES: u64 = 4_000_000;
 
 /// One side of a measure: an entity of a body, placed.
 #[derive(Clone, Copy)]
-struct Side<'a> {
-    body: &'a Body,
-    entity: Entity,
-    place: Rigid,
-    inverse: Rigid,
+pub(super) struct Side<'a> {
+    pub(super) body: &'a Body,
+    pub(super) entity: Entity,
+    pub(super) place: Rigid,
+    pub(super) inverse: Rigid,
 }
 
 /// Where a mesh piece came from, to lift its points onto the exact
 /// entity.
 #[derive(Clone, Copy, Debug)]
-enum Hint {
+pub(super) enum Hint {
     Vertex(VertexId),
     Edge(EdgeId, [f64; 2], [Point3; 2]),
     Face(FaceId, [Point2; 3], [Point3; 3]),
@@ -85,14 +91,14 @@ enum Hint {
 /// A point on an entity and where it is in its geometry's parameters:
 /// what refinement moves.
 #[derive(Clone, Copy, Debug)]
-enum At {
+pub(super) enum At {
     Fixed,
     Edge(EdgeId, f64),
     Face(FaceId, Point2),
 }
 
 impl<'a> Side<'a> {
-    fn new((body, entity, place): (&'a Body, Entity, &Rigid)) -> Result<Self, Error> {
+    pub(super) fn new((body, entity, place): (&'a Body, Entity, &Rigid)) -> Result<Self, Error> {
         let live = match entity {
             Entity::Vertex(v) => body.vertex(v).is_some(),
             Entity::Edge(e) => body.edge(e).is_some(),
@@ -110,11 +116,11 @@ impl<'a> Side<'a> {
         })
     }
 
-    fn world(&self, p: Point3) -> Point3 {
+    pub(super) fn world(&self, p: Point3) -> Point3 {
         self.place.apply_point(p)
     }
 
-    fn local(&self, p: Point3) -> Point3 {
+    pub(super) fn local(&self, p: Point3) -> Point3 {
         self.inverse.apply_point(p)
     }
 
@@ -128,7 +134,7 @@ impl<'a> Side<'a> {
     }
 
     /// A box holding the entity, placed.
-    fn bbox(&self) -> crate::geom::Box3 {
+    pub(super) fn bbox(&self) -> crate::geom::Box3 {
         let b = self.body;
         let local = match self.entity {
             Entity::Vertex(v) => crate::geom::Box3::from_point(b.vertices[v].point),
@@ -148,7 +154,7 @@ impl<'a> Side<'a> {
 
     /// The most a mesh piece may lie from the entity beyond the chord:
     /// the largest tolerance of what it touches.
-    fn tolerance(&self) -> f64 {
+    pub(super) fn tolerance(&self) -> f64 {
         let b = self.body;
         match self.entity {
             Entity::Vertex(v) => b.vertices[v].tolerance.get(),
@@ -168,7 +174,7 @@ impl<'a> Side<'a> {
     }
 
     /// The mesh pieces of the entity, placed, and their hints.
-    fn pieces(&self, mesh: Option<&BodyMesh>) -> (Vec<Piece>, Vec<Hint>) {
+    pub(super) fn pieces(&self, mesh: Option<&BodyMesh>) -> (Vec<Piece>, Vec<Hint>) {
         let (mut pieces, mut hints) = (Vec::new(), Vec::new());
         let mut push = |prim: Prim, hint: Hint| {
             pieces.push(Piece {
@@ -217,7 +223,7 @@ impl<'a> Side<'a> {
 
     /// A point of the entity near the mesh point `x` (placed) of the piece
     /// `hint` describes.
-    fn lift(&self, x: Point3, hint: Hint) -> (Point3, At) {
+    pub(super) fn lift(&self, x: Point3, hint: Hint) -> (Point3, At) {
         let b = self.body;
         let q = self.local(x);
         match hint {
@@ -410,18 +416,24 @@ pub fn distance_with(
     opts: &DistanceOptions,
     work: &Work,
 ) -> Result<Distance, Error> {
-    crate::work::run(work, |m| distance_in(a, b, opts, m))
+    crate::work::run(work, |m| distance_in(a, b, opts, None, m))
 }
 
-fn distance_in(
+/// [`distance`] with a meter. Past `clear_of`, a mesh round whose lower
+/// bound is already beyond it ends the measure there ([`super::thin`]).
+pub(super) fn distance_in(
     a: (&Body, Entity, &Rigid),
     b: (&Body, Entity, &Rigid),
     opts: &DistanceOptions,
+    clear_of: Option<f64>,
     meter: &Meter,
 ) -> Result<Distance, Error> {
     let (a, b) = (Side::new(a)?, Side::new(b)?);
     if let Some(d) = closed_form(&a, &b) {
         return Ok(d);
+    }
+    if opts.closed_only {
+        return Err(MeasureError::Unsupported.into());
     }
     let (ba, bb) = (a.bbox(), b.bbox());
     let all = ba.union(&bb);
@@ -465,6 +477,19 @@ fn distance_in(
         let (mut xa, mut at_a) = a.lift(near.a.0, ha[near.a.1 as usize]);
         let (mut xb, mut at_b) = b.lift(near.b.0, hb[near.b.1 as usize]);
         let mut upper = xa.distance(xb);
+        // Surely clear of `clear_of` already: no finer round can matter
+        // to [`super::thin`].
+        if let Some(c) = clear_of
+            && lower > c
+        {
+            return Ok(Distance {
+                distance: Value::Bounded {
+                    value: upper,
+                    bound: upper - lower,
+                },
+                points: [xa, xb],
+            });
+        }
         for _ in 0..40 {
             // A pair of Newton projections.
             meter.charge(1).map_err(|_| Error::Cancelled)?;
@@ -513,7 +538,7 @@ fn distance_in(
 
 /// The entity's body meshed at `chord`, unless it is a vertex. A mesh
 /// that would be too large or leaves faces out is `Unsupported`.
-fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<BodyMesh>, Error> {
+pub(super) fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<BodyMesh>, Error> {
     if matches!(s.entity, Entity::Vertex(_)) {
         return Ok(None);
     }

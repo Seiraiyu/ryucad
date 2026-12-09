@@ -9,10 +9,11 @@ use crate::doc::solid::Operation;
 use crate::error::{Code, Error, Result};
 use crate::expr::Env;
 use crate::geometry::geom_json;
-use crate::rebuild::{Applied, Built, Made, Results, ToolBody, apply, finish, instance_json, read};
+use crate::rebuild::{
+    Applied, Built, Made, Results, ToolBody, apply_all, finish, instance_json, read,
+};
 use crate::solid::Solids;
 use crate::units::Unit;
-use rayon::prelude::*;
 use ryukei::boolean::BooleanOp;
 use ryukei::geom::Rigid;
 use serde_json::{Value, json};
@@ -414,11 +415,15 @@ pub(crate) fn build_pattern(
     // Each instance's own tool where its exit gives it one, in the order
     // of motions, seeds and places: measured where the instance puts the
     // seed's axis (a mirror's along the reflected axis).
+    // Instances whose axis meets none of the targets: skipped (#816), by
+    // their index in `by_exit`, with what to warn of.
+    let mut missed_at: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut missed: Vec<Error> = Vec::new();
     let mut by_exit: Vec<Option<Arc<Built>>> = Vec::new();
     for ([i, j], m) in &motions {
         let instance = instance_json(p, [*i, *j]);
         for (seed, a) in &seeds {
-            for (_, place) in &a.places {
+            for (point, place) in &a.places {
                 let Some(t) = exit_tools.get_mut(*seed) else {
                     by_exit.push(None);
                     continue;
@@ -437,9 +442,31 @@ pub(crate) fn build_pattern(
                     }
                 };
                 let label = format!("{id}[{instance}]");
-                let e = t.exit(id, &label, at, axis, &work)?;
-                let k = t.tool(e)?;
-                by_exit.push(Some(Arc::clone(&t.tools[k].1)));
+                match t.exit(id, &label, at, axis, &work) {
+                    Ok(e) => {
+                        let k = t.tool(e)?;
+                        by_exit.push(Some(Arc::clone(&t.tools[k].1)));
+                    }
+                    Err(e) if e.code == Code::OperationNoEffect => {
+                        let mut e = Error::new(
+                            Code::OperationNoEffect,
+                            format!(
+                                "pattern {id}: the axis of {seed} at instance {instance} meets none of its targets"
+                            ),
+                        )
+                        .with("feature", id)
+                        .with("tool", id)
+                        .with("seed", *seed)
+                        .with("instance", &instance);
+                        if let Some(pt) = point {
+                            e = e.with("point", pt);
+                        }
+                        missed_at.insert(by_exit.len());
+                        missed.push(e);
+                        by_exit.push(None);
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         }
     }
@@ -460,6 +487,10 @@ pub(crate) fn build_pattern(
         };
         for (seed, a) in &seeds {
             for (k, (_, place)) in a.places.iter().enumerate() {
+                if missed_at.contains(&n) {
+                    n += 1;
+                    continue;
+                }
                 let own = tool_of(n, a, k);
                 n += 1;
                 let body = own
@@ -488,6 +519,10 @@ pub(crate) fn build_pattern(
         let instance = instance_json(p, [*i, *j]);
         for (seed, a) in &seeds {
             for (k, (point, place)) in a.places.iter().enumerate() {
+                if missed_at.contains(&n) {
+                    n += 1;
+                    continue;
+                }
                 let mut label = json!({"feature": id, "seed": seed, "instance": instance});
                 if let Some(pt) = point {
                     label["point"] = json!(pt);
@@ -513,28 +548,37 @@ pub(crate) fn build_pattern(
             }
         }
     }
+    let mut warnings: Vec<Value> = missed
+        .iter()
+        .map(|e| crate::rebuild::no_effect_warning(&part.id, e))
+        .collect();
+    if tools.is_empty() {
+        // Every instance missed: each target passes through.
+        let solids = targets
+            .iter()
+            .map(|(t, b)| ((*t).clone(), crate::rebuild::passed_through(b)))
+            .collect();
+        return Ok(Made {
+            warnings,
+            ..Made::new(solids)
+        });
+    }
     let kop = match operation {
         Operation::Join => BooleanOp::Unite,
         _ => BooleanOp::Subtract,
     };
-    let made: Vec<(Id, Arc<Built>)> = targets
-        .par_iter()
-        .map(|(t, b)| {
-            let r = apply(
-                part,
-                id,
-                "pattern",
-                (kop, operation.as_str()),
-                t,
-                b,
-                &tools,
-                run,
-            )?;
-            Ok(((*t).clone(), Arc::new(r)))
-        })
-        // The first failure in order, not the first a thread found.
-        .collect::<Vec<_>>()
-        .into_iter()
-        .collect::<Result<_>>()?;
-    Ok(Made::new(made))
+    let (solids, applied) = apply_all(
+        part,
+        id,
+        "pattern",
+        (kop, operation.as_str()),
+        &targets,
+        &tools,
+        run,
+    )?;
+    warnings.extend(applied);
+    Ok(Made {
+        warnings,
+        ..Made::new(solids)
+    })
 }

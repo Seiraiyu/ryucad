@@ -52,6 +52,16 @@ pub struct Options {
     /// Each design's sheets that changed (`--netlist` from the CLI and
     /// the protocol; `check --against` leaves it off).
     pub sheets: bool,
+    /// Each board's objects by key (`--boards`), not only their counts
+    /// (plan 14.B).
+    pub boards: bool,
+    /// Only this board (by ID or name), its objects listed.
+    pub board: Option<String>,
+    /// Each board's DRC on both sides (`--drc`).
+    pub drc: bool,
+    /// With `drc`, the layers each board's change shows on (`layers`:
+    /// from the CLI and the protocol; `check --against` leaves it off).
+    pub layers: bool,
 }
 
 /// A file's JSON, or `None` when it is missing or doesn't parse.
@@ -203,6 +213,17 @@ pub(crate) fn root(from: &Files, to: &Files, all: bool, out: &mut Map<String, Va
 /// (Task 2), its layout (Task 3), the library (Task 5) and with
 /// `opts.netlist` each design's netlist (Task 4).
 pub fn diff(from: &Side, to: &Side, opts: &Options) -> Result<Value> {
+    diff_with(from, to, opts, &Default::default())
+}
+
+/// [`diff`], each board's DRC on each side as `checks` hold it (plan
+/// 14.B: [`between`] checks them through the session).
+pub fn diff_with(
+    from: &Side,
+    to: &Side,
+    opts: &Options,
+    checks: &crate::board::diff::Checks,
+) -> Result<Value> {
     let mut out = Map::new();
     out.insert("from".into(), from.to_json());
     out.insert("to".into(), to.to_json());
@@ -218,6 +239,12 @@ pub fn diff(from: &Side, to: &Side, opts: &Options) -> Result<Value> {
             opts.all,
         ),
     );
+    if let Some(b) = crate::board::diff::section(from, to, opts, checks) {
+        out.insert("boards".into(), b);
+    }
+    if let Some(p) = crate::board::diff::presets(from.files, to.files, opts.all) {
+        out.insert("presets".into(), p);
+    }
     if opts.netlist {
         out.insert("netlist".into(), json!(netlist(from, to, opts)?));
     }
@@ -912,13 +939,15 @@ fn counts(list: &[Value]) -> Value {
     json!({"added": n("added"), "removed": n("removed"), "changed": n("changed")})
 }
 
-/// One side as read: the working files, or a revision's.
+/// One side as read: the working files, or a revision's (with the key
+/// the session keeps it by).
 enum Read {
     Working,
     At {
         commit: String,
+        key: String,
         project: std::sync::Arc<Project>,
-        files: Files,
+        files: std::sync::Arc<Files>,
     },
 }
 
@@ -927,10 +956,10 @@ impl Read {
         if rev == "working" {
             return Ok(Read::Working);
         }
-        let (commit, project) = session.at(rev)?;
-        let (_, files) = session.files_at(&commit)?;
+        let (commit, key, project, files) = session.at_files(rev)?;
         Ok(Read::At {
             commit,
+            key,
             project,
             files,
         })
@@ -948,6 +977,7 @@ impl Read {
                 commit,
                 project,
                 files,
+                ..
             } => Side {
                 rev,
                 commit: Some(commit.as_str()),
@@ -955,6 +985,72 @@ impl Read {
                 project,
             },
         }
+    }
+
+    /// Each of `ids`' boards as this side checks it (plan 14.B): the
+    /// working board's kept check, a revision's from
+    /// [`crate::session::Session::board_at`].
+    fn checks(
+        &self,
+        session: &mut crate::session::Session,
+        ids: &BTreeSet<String>,
+    ) -> BTreeMap<String, crate::board::diff::Checked> {
+        let mut out = BTreeMap::new();
+        for b in ids {
+            let Ok(id) = Id::parse(b, "board") else {
+                out.insert(b.clone(), None);
+                continue;
+            };
+            let c = match self {
+                Read::Working => session
+                    .project()
+                    .boards
+                    .contains_key(&id)
+                    .then(|| session.board_check(&id)),
+                Read::At { key, project, .. } => match session.board_at(key, project, &id) {
+                    Ok(None) => None,
+                    Ok(Some(at)) => Some(Ok(at.check.clone())),
+                    Err(e) => Some(Err(e)),
+                },
+            };
+            out.insert(b.clone(), c);
+        }
+        out
+    }
+
+    /// Each of `ids`' boards' scene owners on this side (ryupdm 9.A): a
+    /// board the side hasn't, or that doesn't build there, has none.
+    fn owners(
+        &self,
+        session: &mut crate::session::Session,
+        ids: &BTreeSet<String>,
+    ) -> BTreeMap<String, std::sync::Arc<Vec<crate::board::scene::Owner>>> {
+        let mut out = BTreeMap::new();
+        for b in ids {
+            let Ok(id) = Id::parse(b, "board") else {
+                continue;
+            };
+            let owners = match self {
+                Read::Working => {
+                    if !session.project().boards.contains_key(&id) {
+                        continue;
+                    }
+                    session
+                        .board_scene_owners(&id)
+                        .ok()
+                        .map(std::sync::Arc::new)
+                }
+                Read::At { key, project, .. } => session
+                    .board_at(key, project, &id)
+                    .ok()
+                    .flatten()
+                    .map(|at| at.owners.clone()),
+            };
+            if let Some(o) = owners {
+                out.insert(b.clone(), o);
+            }
+        }
+        out
     }
 }
 
@@ -967,11 +1063,32 @@ pub fn between(
     opts: &Options,
 ) -> Result<Value> {
     let (a, b) = (Read::of(session, from)?, Read::of(session, to)?);
+    let checks = if opts.drc {
+        let snap = session.snapshot();
+        let files = |r: &Read| match r {
+            Read::Working => snap.clone(),
+            Read::At { files, .. } => Files::clone(files),
+        };
+        let ids = crate::board::diff::board_ids(&files(&a), &files(&b));
+        let (from_owners, to_owners) = if opts.layers {
+            (a.owners(session, &ids), b.owners(session, &ids))
+        } else {
+            Default::default()
+        };
+        crate::board::diff::Checks {
+            from: a.checks(session, &ids),
+            to: b.checks(session, &ids),
+            from_owners,
+            to_owners,
+        }
+    } else {
+        Default::default()
+    };
     let files = session.snapshot();
     let releases = crate::pdm::releases_or_none(session);
     let p = session.project();
     let (sa, sb) = (a.side(from, &files, p), b.side(to, &files, p));
-    let mut v = diff(&sa, &sb, opts)?;
+    let mut v = diff_with(&sa, &sb, opts, &checks)?;
     // ryupdm's files, only when something there moved: a project without
     // PDM diffs as it always has.
     if let Some(d) = crate::pdm::diff::pdm(sa.files, sb.files, &releases) {
@@ -1306,5 +1423,81 @@ mod tests {
             counts["self"]["models"],
             json!({"added": 0, "removed": 0, "changed": 1})
         );
+    }
+
+    /// The board files of `p`'s board `b` as written, with `edit` applied
+    /// to the first placement's JSON.
+    fn board_files_of(p: &Project, b: &Id, edit: &dyn Fn(&mut Value)) -> Files {
+        let bf = &p.boards[b];
+        let mut out = Files::new();
+        let board = bf.board.item.as_ref().unwrap();
+        out.insert(
+            crate::board::file::board_path(b),
+            crate::doc::to_string(board, crate::board::file::BOARD_KIND, 1)
+                .into_bytes()
+                .into(),
+        );
+        for (i, (occ, l)) in bf.placements.iter().enumerate() {
+            let mut v = crate::board::file::value(
+                l.item.as_ref().unwrap(),
+                crate::board::file::PLACEMENT_KIND,
+            );
+            if i == 0 {
+                edit(&mut v);
+            }
+            out.insert(
+                crate::board::file::placement_path(b, occ),
+                crate::canonical::to_string(&v).into_bytes().into(),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn a_board_changed_is_counted_and_listed_by_object() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let fa = board_files_of(&p, &id, &|_| {});
+        let fb = board_files_of(&p, &id, &|v| {
+            v["at"][0] = json!(v["at"][0].as_i64().unwrap() + 1_000_000);
+        });
+        let side = |files| Side {
+            rev: "x",
+            commit: None,
+            files,
+            project: &p,
+        };
+        let (a, b) = (side(&fa), side(&fb));
+        let plain = diff(&a, &b, &Options::default()).unwrap();
+        assert_eq!(plain["boards"][0]["board"], json!(id.to_string()));
+        assert_eq!(plain["boards"][0]["counts"]["placements"]["changed"], 1);
+        assert!(plain["boards"][0].get("objects").is_none());
+        let listed = diff(
+            &a,
+            &b,
+            &Options {
+                boards: true,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let o = &listed["boards"][0]["objects"][0];
+        assert_eq!(o["kind"], "placement");
+        assert_eq!(o["moved"]["by"], json!([1_000_000, 0]));
+        assert!(o["ref"].as_str().unwrap().starts_with("b:"));
+        // One board by name, and nothing changed: listed all the same.
+        let one = diff(
+            &a,
+            &a,
+            &Options {
+                board: Some("B".into()),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(one["boards"][0]["status"], "same");
+        assert_eq!(one["boards"][0]["objects"], json!([]));
+        // Nothing changed and nothing asked: no boards key at all.
+        let none = diff(&a, &a, &Options::default()).unwrap();
+        assert!(none.get("boards").is_none());
     }
 }

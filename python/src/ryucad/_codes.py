@@ -69,6 +69,7 @@ class Code(str, Enum):
     PART_ID_RETIRED = "part_id_retired"
     REVISION_SCHEME_LOCKED = "revision_scheme_locked"
     OPERATION_NO_EFFECT = "operation_no_effect"
+    FEATURE_NO_EFFECT = "feature_no_effect"
     BODY_EMPTIED = "body_emptied"
     BOOLEAN_FAILED = "boolean_failed"
     BODY_CONSUMED = "body_consumed"
@@ -181,6 +182,24 @@ class Code(str, Enum):
     IMPORT_MODEL_SKIPPED = "import_model_skipped"
     IMPORT_UNRESOLVED = "import_unresolved"
     IMPORT_VERSION_NEWER = "import_version_newer"
+    IMPORT_EXISTS = "import_exists"
+    IMPORT_NOT_FOUND = "import_not_found"
+    IMPORT_ID_TAKEN = "import_id_taken"
+    IMPORT_UNSUPPORTED = "import_unsupported"
+    IMPORT_DROPPED = "import_dropped"
+    IMPORT_RULE_DROPPED = "import_rule_dropped"
+    IMPORT_SYMBOL_DIFFERS = "import_symbol_differs"
+    IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
+    IMPORT_PART_MOVED = "import_part_moved"
+    IMPORT_FOOTPRINT_MISSING = "import_footprint_missing"
+    IMPORT_IMPLICIT_POWER = "import_implicit_power"
+    IMPORT_RENAMED = "import_renamed"
+    IMPORT_STACKUP_GUESSED = "import_stackup_guessed"
+    IMPORT_NETLIST_DIFFERS = "import_netlist_differs"
+    IMPORT_UNREADABLE = "import_unreadable"
+    IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
+    IMPORT_CONNECTION_AMBIGUOUS = "import_connection_ambiguous"
+    IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -315,6 +334,8 @@ class Code(str, Enum):
     ANNOTATION_NOT_FOUND = "annotation_not_found"
     ANNOTATION_STALE = "annotation_stale"
     ANNOTATION_CLAIMED = "annotation_claimed"
+    MEASURE_NOT_FOUND = "measure_not_found"
+    MEASURE_CHECK_FAILED = "measure_check_failed"
     PARTICIPANT_MODE = "participant_mode"
     REFERENCE_BODY = "reference_body"
     REFERENCE_NOT_SOLID = "reference_not_solid"
@@ -367,6 +388,10 @@ class Code(str, Enum):
     REFDES_CLASH = "refdes_clash"
     NAME_CLASH = "name_clash"
     MERGE_FAULTS = "merge_faults"
+    BOARD_CLASH = "board_clash"
+    BOARD_UNCHECKED = "board_unchecked"
+    BOARD_NOT_RELEASED = "board_not_released"
+    BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
     COMPONENT_OBSOLETE = "component_obsolete"
     COMPONENT_OUTDATED = "component_outdated"
@@ -378,7 +403,29 @@ class Code(str, Enum):
     BOARD_OUTLINE_INVALID = "board_outline_invalid"
     BOARD_OUT_OF_RANGE = "board_out_of_range"
     BOARD_REF_AMBIGUOUS = "board_ref_ambiguous"
+    BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
+    BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
+    MCAD_STALE = "mcad_stale"
+    MODEL_PROJECT_MISSING = "model_project_missing"
+    PCBA_UNREADABLE = "pcba_unreadable"
+    PCBA_FORMAT_TOO_NEW = "pcba_format_too_new"
+    PCBA_MODEL_MISSING = "pcba_model_missing"
+    PCBA_MODEL_CHANGED = "pcba_model_changed"
+    PCBA_MODEL_SCALED = "pcba_model_scaled"
+    PCBA_PART_NOT_FOUND = "pcba_part_not_found"
+    PCBA_MODEL_EMPTY = "pcba_model_empty"
+    ENVELOPE_FACE_NOT_PLANAR = "envelope_face_not_planar"
+    ENVELOPE_SKETCH_NOT_PARALLEL = "envelope_sketch_not_parallel"
+    ENVELOPE_LOOP_OPEN = "envelope_loop_open"
+    ENVELOPE_KEEPOUT_OPEN = "envelope_keepout_open"
+    ENVELOPE_STALE = "envelope_stale"
+    ENVELOPE_UNREADABLE = "envelope_unreadable"
+    ENVELOPE_FORMAT_TOO_NEW = "envelope_format_too_new"
+    MCAD_OWNED = "mcad_owned"
+    ENVELOPE_UNAPPLIED = "envelope_unapplied"
+    DRC_KEEPOUT_HEIGHT = "drc_keepout_height"
+    KEEPOUT_HEIGHT_UNKNOWN = "keepout_height_unknown"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
     BOARD_NET_NOT_FOUND = "board_net_not_found"
     BOARD_UNPLACED = "board_unplaced"
@@ -492,6 +539,7 @@ class Code(str, Enum):
     REVIEW_SELF_NOT_ALLOWED = "review_self_not_allowed"
     UNDO_RELEASED = "undo_released"
     REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
+    COPPER_DANGLING = "copper_dangling"
     SIM_MODEL_NOT_FOUND = "sim_model_not_found"
     SIM_MODEL_AMBIGUOUS = "sim_model_ambiguous"
     SIM_MODEL_PATH = "sim_model_path"
@@ -499,7 +547,6 @@ class Code(str, Enum):
     SIM_MODEL_UNSUPPORTED = "sim_model_unsupported"
     SIM_PIN_MAP = "sim_pin_map"
     SIM_VALUE_INVALID = "sim_value_invalid"
-    IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
 
 
 #: Each code's exit class.
@@ -562,6 +609,7 @@ EXIT: dict[Code, int] = {
     Code.PART_ID_RETIRED: 1,
     Code.REVISION_SCHEME_LOCKED: 1,
     Code.OPERATION_NO_EFFECT: 1,
+    Code.FEATURE_NO_EFFECT: 1,
     Code.BODY_EMPTIED: 1,
     Code.BOOLEAN_FAILED: 1,
     Code.BODY_CONSUMED: 1,
@@ -674,6 +722,24 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_MODEL_SKIPPED: 1,
     Code.IMPORT_UNRESOLVED: 1,
     Code.IMPORT_VERSION_NEWER: 1,
+    Code.IMPORT_EXISTS: 1,
+    Code.IMPORT_NOT_FOUND: 1,
+    Code.IMPORT_ID_TAKEN: 1,
+    Code.IMPORT_UNSUPPORTED: 1,
+    Code.IMPORT_DROPPED: 1,
+    Code.IMPORT_RULE_DROPPED: 1,
+    Code.IMPORT_SYMBOL_DIFFERS: 1,
+    Code.IMPORT_SIM_MODEL_DROPPED: 1,
+    Code.IMPORT_PART_MOVED: 1,
+    Code.IMPORT_FOOTPRINT_MISSING: 1,
+    Code.IMPORT_IMPLICIT_POWER: 1,
+    Code.IMPORT_RENAMED: 1,
+    Code.IMPORT_STACKUP_GUESSED: 1,
+    Code.IMPORT_NETLIST_DIFFERS: 1,
+    Code.IMPORT_UNREADABLE: 1,
+    Code.IMPORT_CODEPAGE_ASSUMED: 1,
+    Code.IMPORT_CONNECTION_AMBIGUOUS: 1,
+    Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,
@@ -808,6 +874,8 @@ EXIT: dict[Code, int] = {
     Code.ANNOTATION_NOT_FOUND: 1,
     Code.ANNOTATION_STALE: 1,
     Code.ANNOTATION_CLAIMED: 1,
+    Code.MEASURE_NOT_FOUND: 1,
+    Code.MEASURE_CHECK_FAILED: 1,
     Code.PARTICIPANT_MODE: 1,
     Code.REFERENCE_BODY: 1,
     Code.REFERENCE_NOT_SOLID: 1,
@@ -860,6 +928,10 @@ EXIT: dict[Code, int] = {
     Code.REFDES_CLASH: 1,
     Code.NAME_CLASH: 1,
     Code.MERGE_FAULTS: 1,
+    Code.BOARD_CLASH: 1,
+    Code.BOARD_UNCHECKED: 1,
+    Code.BOARD_NOT_RELEASED: 1,
+    Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
     Code.COMPONENT_OBSOLETE: 1,
     Code.COMPONENT_OUTDATED: 1,
@@ -871,7 +943,29 @@ EXIT: dict[Code, int] = {
     Code.BOARD_OUTLINE_INVALID: 1,
     Code.BOARD_OUT_OF_RANGE: 1,
     Code.BOARD_REF_AMBIGUOUS: 1,
+    Code.BOARD_REFERENCE_NOT_FOUND: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
+    Code.BOARD_EDGE_CUT_OUTSIDE: 1,
+    Code.MCAD_STALE: 1,
+    Code.MODEL_PROJECT_MISSING: 1,
+    Code.PCBA_UNREADABLE: 1,
+    Code.PCBA_FORMAT_TOO_NEW: 1,
+    Code.PCBA_MODEL_MISSING: 1,
+    Code.PCBA_MODEL_CHANGED: 1,
+    Code.PCBA_MODEL_SCALED: 1,
+    Code.PCBA_PART_NOT_FOUND: 1,
+    Code.PCBA_MODEL_EMPTY: 1,
+    Code.ENVELOPE_FACE_NOT_PLANAR: 1,
+    Code.ENVELOPE_SKETCH_NOT_PARALLEL: 1,
+    Code.ENVELOPE_LOOP_OPEN: 1,
+    Code.ENVELOPE_KEEPOUT_OPEN: 1,
+    Code.ENVELOPE_STALE: 1,
+    Code.ENVELOPE_UNREADABLE: 1,
+    Code.ENVELOPE_FORMAT_TOO_NEW: 1,
+    Code.MCAD_OWNED: 1,
+    Code.ENVELOPE_UNAPPLIED: 1,
+    Code.DRC_KEEPOUT_HEIGHT: 1,
+    Code.KEEPOUT_HEIGHT_UNKNOWN: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
     Code.BOARD_NET_NOT_FOUND: 1,
     Code.BOARD_UNPLACED: 1,
@@ -985,6 +1079,7 @@ EXIT: dict[Code, int] = {
     Code.REVIEW_SELF_NOT_ALLOWED: 1,
     Code.UNDO_RELEASED: 1,
     Code.REQUEST_TEMPLATE_DIFFERS: 1,
+    Code.COPPER_DANGLING: 1,
     Code.SIM_MODEL_NOT_FOUND: 1,
     Code.SIM_MODEL_AMBIGUOUS: 1,
     Code.SIM_MODEL_PATH: 1,
@@ -992,5 +1087,4 @@ EXIT: dict[Code, int] = {
     Code.SIM_MODEL_UNSUPPORTED: 1,
     Code.SIM_PIN_MAP: 1,
     Code.SIM_VALUE_INVALID: 1,
-    Code.IMPORT_SIM_MODEL_DROPPED: 1,
 }

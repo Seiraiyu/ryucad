@@ -97,6 +97,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::doc::explode::KIND => Some(crate::doc::explode::FORMAT),
         crate::doc::motion::KIND => Some(crate::doc::motion::FORMAT),
         crate::doc::annotation::KIND => Some(crate::doc::annotation::FORMAT),
+        crate::doc::measure::KIND => Some(crate::doc::measure::FORMAT),
         crate::doc::drawing::KIND => Some(crate::doc::drawing::FORMAT),
         crate::doc::drawing_template::KIND => Some(crate::doc::drawing_template::FORMAT),
         _ => None,
@@ -140,6 +141,7 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
         crate::doc::files::PROJECT_KIND => Some(manifest_atom as fn(&str) -> bool),
         crate::doc::lock::KIND => Some(ryupdm::git::lock_atom),
         crate::doc::annotation::KIND => Some(annotation_atom),
+        crate::doc::measure::KIND => Some(measure_atom),
         crate::doc::drawing::KIND => Some(drawing_atom),
         crate::doc::files::FEATURE_KIND => Some(feature_atom),
         _ => None,
@@ -353,6 +355,12 @@ fn drawing(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) 
     Value::Object(out)
 }
 
+/// A saved measurement (35.E) merges per key, each key one value: its
+/// `spec` changed differently on both sides is one conflict at `/spec`.
+fn measure_atom(at: &str) -> bool {
+    at.matches('/').count() == 1
+}
+
 /// An annotation's `by`, `view`, `change`, pins and marks are one value
 /// each: only an annotation's author edits its marks, so two sides
 /// changing them is one person on two branches (design 423).
@@ -364,6 +372,8 @@ fn annotation_atom(at: &str) -> bool {
 /// together (changed differently on both sides they are one conflict at
 /// `/status`), and replies merge per reply, theirs' new reply under an ID
 /// ours took (both number one past the largest) given the next free one.
+/// A mark's `type` and `confirm` are one value each, and its trail is the
+/// union of both sides' steps.
 fn annotation(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) -> Value {
     let Some(base) = base else {
         return walk.whole(None, ours, theirs);
@@ -376,7 +386,7 @@ fn annotation(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Valu
         &b,
         &o,
         &t,
-        &["status", "claimed_by", "resolution", "replies"],
+        &["status", "claimed_by", "resolution", "replies", "trail"],
     );
     let state = |m: &Map<String, Value>| -> Value {
         json!(together.map(|k| m.get(k).cloned().unwrap_or(Value::Null)))
@@ -433,6 +443,34 @@ fn annotation(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Valu
             .max()
             .unwrap_or(0);
         merged.insert(format!("r{}", n + 1), y);
+    }
+    // A mark's trail is append-only (design 1087): both sides' steps, a
+    // step both hold once, ordered by when, then who, then the status.
+    if o.contains_key("trail") || t.contains_key("trail") {
+        let list = |m: &Map<String, Value>| {
+            m.get("trail")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mut all: Vec<Value> = Vec::new();
+        for s in list(&o).into_iter().chain(list(&t)) {
+            if !all.contains(&s) {
+                all.push(s);
+            }
+        }
+        let key = |s: &Value| {
+            (
+                s["at"].as_str().unwrap_or_default().to_owned(),
+                s["by"]["participant"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                s["status"].as_str().unwrap_or_default().to_owned(),
+            )
+        };
+        all.sort_by_key(key);
+        out.insert("trail".to_owned(), Value::Array(all));
     }
     out.insert("replies".to_owned(), Value::Object(merged));
     Value::Object(out)
@@ -952,6 +990,7 @@ pub fn driven(path: &str) -> bool {
             | crate::doc::lock::LOCK
     ) || (path.ends_with(".json") && (path.starts_with("parts/") || path.starts_with("releases/")))
         || crate::doc::annotation::is_annotation_path(path)
+        || crate::doc::measure::is_measure_path(path)
         || (path.starts_with("templates/")
             && path.ends_with(".json")
             && path.matches('/').count() == 1)
@@ -1088,6 +1127,64 @@ mod tests {
                "at": "2026-11-05T14:30:00Z", "text": text})
     }
 
+    fn marked(trail: Value, status: &str) -> Value {
+        let mut v = note(json!({}), status);
+        v["format"] = json!(3);
+        v["type"] = json!("assumption");
+        v["confirm"] = json!("the drawing");
+        v["trail"] = trail;
+        v
+    }
+
+    fn step(status: &str, by: &str, at: &str) -> Value {
+        json!({"status": status, "by": {"participant": by, "kind": "agent"}, "at": at})
+    }
+
+    #[test]
+    fn a_marks_trail_merges_as_the_union_of_both_sides() {
+        let open = step("open", "a", "2026-11-05T14:00:00Z");
+        let base = marked(json!([open]), "open");
+        let ours = marked(
+            json!([open, step("in_progress", "agent", "2026-11-05T15:00:00Z")]),
+            "in_progress",
+        );
+        let theirs = marked(
+            json!([open, step("done", "b", "2026-11-05T14:30:00Z")]),
+            "done",
+        );
+        // A status changed both ways is one conflict; both sides' steps stay,
+        // by when they were made.
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/status"]);
+        let ats: Vec<&str> = m.value["trail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["at"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ats,
+            [
+                "2026-11-05T14:00:00Z",
+                "2026-11-05T14:30:00Z",
+                "2026-11-05T15:00:00Z"
+            ]
+        );
+        // One side alone: its steps; a step both sides hold, once.
+        let m = merge(Some(&base), &base, &ours);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(m.value["trail"], ours["trail"]);
+        let m = merge(Some(&base), &ours, &ours);
+        assert_eq!(m.value["trail"].as_array().unwrap().len(), 2);
+        // What would confirm it, changed both ways: one conflict there.
+        let mut o = base.clone();
+        o["confirm"] = json!("ours");
+        let mut t = base.clone();
+        t["confirm"] = json!("theirs");
+        let m = merge(Some(&base), &o, &t);
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/confirm"]);
+    }
+
     #[test]
     fn replies_on_two_branches_both_stay() {
         let base = note(json!({"r1": reply("one")}), "open");
@@ -1122,7 +1219,7 @@ mod tests {
     fn annotations_are_driven_and_their_format_known() {
         assert!(driven("annotations/aaaaaaaaaa.json"));
         assert!(!driven("annotations/notes.txt"));
-        assert_eq!(newest("ryucad.annotation"), Some(2));
+        assert_eq!(newest("ryucad.annotation"), Some(3));
     }
 
     #[test]
@@ -3396,5 +3493,36 @@ mod tests {
             (&m.value["depth"], &m.value["faces"]),
             (&json!("12 mm"), &json!([face(1), face(2)]))
         );
+    }
+
+    #[test]
+    fn saved_measurements_merge_per_key() {
+        let base = json!({"kind": "ryucad.measure", "format": 1, "id": "abcdefgh23", "name": "Wall",
+                          "by": {"participant": "agent", "kind": "agent"}, "at": "2026-12-02T10:00:00Z",
+                          "part": "p", "spec": {"picks": ["p/b/1", "p/b/2"]}});
+        let mut ours = base.clone();
+        ours["name"] = json!("Wall thickness");
+        let mut theirs = base.clone();
+        theirs["range"] = json!({"max": "3 mm"});
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(
+            (m.value["name"].as_str(), &m.value["range"]),
+            (Some("Wall thickness"), &json!({"max": "3 mm"}))
+        );
+        // The spec is one value: changed differently on both sides, it
+        // conflicts there, not inside it.
+        let mut ours = base.clone();
+        ours["spec"] = json!({"picks": ["p/b/1", "p/b/3"], "mode": "max"});
+        let mut theirs = base.clone();
+        theirs["spec"] = json!({"picks": ["p/b/4", "p/b/2"]});
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(
+            m.conflicts.keys().collect::<Vec<_>>(),
+            ["/spec"],
+            "{:?}",
+            m.conflicts
+        );
+        assert!(driven("measures/abcdefgh23.json"));
     }
 }

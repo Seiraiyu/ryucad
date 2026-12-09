@@ -1368,3 +1368,56 @@ pub(crate) fn mesh_get_request(
         commit,
     ))
 }
+
+/// `measure`: run with the caller's camera (for `onto: screen`), and with
+/// `show` its spec put on the caller's participant.
+pub(crate) fn measure(
+    session: &mut Session,
+    live: Option<&mut Live>,
+    me: Option<&str>,
+    args: crate::proto::MeasureArgs,
+) -> Result<Value> {
+    let Some(live) = live else {
+        if args.show {
+            return Err(live::no_live_session("measure --show"));
+        }
+        return crate::measure::run(session, &args, None);
+    };
+    let id = live.caller(me);
+    let camera = live.get(&id)?.view.camera.clone();
+    let v = crate::measure::run(session, &args, camera.as_ref())?;
+    if args.show {
+        live.get_mut(&id)?.view.measure = Some(v["spec"].clone());
+    }
+    Ok(v)
+}
+
+/// `measure.hide`.
+pub(crate) fn measure_hide(live: Option<&mut Live>, me: Option<&str>) -> Result<Value> {
+    let live = live.ok_or_else(|| live::no_live_session("measure.hide"))?;
+    let id = live.caller(me);
+    live.get_mut(&id)?.view.measure = None;
+    Ok(json!({"participant": id}))
+}
+
+/// `measure.save`: what the caller shows when no spec is given; the
+/// author as an annotation's is found.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_save(
+    session: &mut Session,
+    live: Option<&mut Live>,
+    me: Option<&str>,
+    spec: Option<Value>,
+    name: Option<String>,
+    range: Option<Value>,
+    quantity: Option<String>,
+    author: Option<String>,
+) -> Result<Value> {
+    let live = live.map(|l| &*l);
+    let by = crate::annotation::author(live, me, author.as_deref());
+    let shown = live
+        .zip(me)
+        .and_then(|(l, me)| l.get(me).ok())
+        .and_then(|p| p.view.measure.clone());
+    crate::measures::save(session, shown, spec, name, range, quantity, by)
+}

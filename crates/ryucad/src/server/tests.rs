@@ -249,6 +249,7 @@ fn an_annotation_rendered_beside_the_open_ones_is_drawn_once() {
             reference: None,
             part: Some("plate".into()),
             point: Some([x, 0.02, 0.005].map(|v| json!(format!("{v} m")))),
+            ..Default::default()
         }]
     };
     crate::annotation::create(
@@ -1421,6 +1422,57 @@ fn a_deleted_part_is_gone_without_file_events() {
     assert_eq!(w["watching"], true, "{w}");
 }
 
+/// #1373: another process's write just before a request, which the
+/// watch never names (as FSEvents may hand it over after the request's
+/// marker), is what undo puts back: the write records the disk's bytes as
+/// it found them, not the session's stale ones.
+#[test]
+fn undo_puts_back_an_outside_write_the_watch_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path(), None).unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let marks = tempfile::tempdir().unwrap();
+    // Every event dropped: only this process's own writes are named.
+    let watch = ryu_session::fresh::Watch::start(&root, &marks.path().join("m"), |_| false);
+    let mut s = Session::open(&root).unwrap().watched(watch);
+    let mut live = Live::new();
+    let radius = |s: &mut Session| {
+        call(s, "feature.show", json!({"part": "p", "id": "s"}))
+            .map(|v| v["params"]["radius"]["value"].clone())
+            .unwrap()
+    };
+    call_live(&mut s, &mut live, None, "part.create", json!({"part": "p"})).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.add",
+        json!({"part": "p", "type": "sphere", "id": "s", "params": {"radius": 1}}),
+    )
+    .unwrap();
+    assert_eq!(radius(&mut s), "1 mm");
+    // Another process sets the radius to 5 mm (a plain write: no note of
+    // this process's), and no event names it.
+    let path = root.join("parts/p/features/s.json");
+    let text = fs::read_to_string(&path).unwrap();
+    let outside = text.replace("\"1 mm\"", "\"5 mm\"");
+    assert_ne!(outside, text);
+    fs::write(&path, &outside).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.edit",
+        json!({"part": "p", "id": "s", "params": {"radius": 2}}),
+    )
+    .unwrap();
+    assert_eq!(radius(&mut s), "2 mm");
+    // Undone: the 5 mm the disk held, not the 1 mm the session last saw.
+    call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+    assert_eq!(radius(&mut s), "5 mm");
+}
+
 #[test]
 fn assemblies_are_parts_of_their_own_kind() {
     let (dir, mut s) = fresh();
@@ -1736,10 +1788,11 @@ fn features_that_fail_to_build_are_listed_failed() {
                "placement": {"origin": [x, 0, 0]}})
     };
     call(&mut s, "feature.add", unit("a", 0)).unwrap();
-    // A cut far from the box takes nothing: its file loads, but it
-    // fails to build.
-    let mut cut = unit("c", 100);
-    cut["operation"] = json!("cut");
+    // A cut that leaves nothing of the box: its file loads, but it
+    // fails to build. (A cut that misses builds since #816.)
+    let cut = json!({"part": "p", "type": "box", "id": "c", "operation": "cut",
+                     "params": {"x": 20, "y": 20, "z": 20},
+                     "placement": {"origin": [-5, -5, -5]}});
     call(&mut s, "feature.add", cut).unwrap();
     // One after it on the same solid is blocked by it.
     let mut d = unit("d", 5);
@@ -1749,7 +1802,7 @@ fn features_that_fail_to_build_are_listed_failed() {
     let f = &list["features"];
     assert_eq!(f[0]["ok"], true);
     assert_eq!(f[1]["ok"], false);
-    assert_eq!(f[1]["error"]["code"], "operation_no_effect");
+    assert_eq!(f[1]["error"]["code"], "body_emptied");
     assert!(f[1].get("blocked").is_none());
     assert_eq!(f[2]["ok"], false);
     assert_eq!(f[2]["blocked"], true);
@@ -2426,7 +2479,8 @@ fn the_model_is_its_solids() {
     add(
         &mut s,
         json!({"type": "box", "id": "miss", "operation": "cut", "targets": ["a"],
-               "params": {"x": 1, "y": 1, "z": 1}, "placement": {"origin": [50, 0, 0]}}),
+               "params": {"x": 100, "y": 100, "z": 100},
+               "placement": {"origin": [-50, -50, -50]}}),
     );
     let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
     let solid = &e.details["parts"][0]["solids"][0];
@@ -2434,7 +2488,7 @@ fn the_model_is_its_solids() {
         (&solid["ok"], &solid["shown"]),
         (&json!(false), &json!("c"))
     );
-    assert_eq!(solid["error"]["code"], "operation_no_effect");
+    assert_eq!(solid["error"]["code"], "body_emptied");
     let m = call(&mut s, "mesh.get", json!({"part": "p"})).unwrap();
     assert_eq!(m["bodies"][0]["hash"], solid["hash"]);
 }
@@ -3390,6 +3444,7 @@ fn an_export_never_writes_over_a_project_file_whoever_asks() {
         "releases/p",
         "imports",
         "annotations",
+        "measures",
         ".git",
         "out",
         "Parts/p",
@@ -3416,6 +3471,7 @@ fn an_export_never_writes_over_a_project_file_whoever_asks() {
         "releases/p/A.json",
         "imports/x.step",
         "annotations/x.json",
+        "measures/x.json",
         ".git/config",
         // Windows and macOS fold case, and Windows drops trailing dots
         // and spaces: refused on every platform.
@@ -3614,7 +3670,7 @@ fn hello_registers_a_participant() {
         json!([{"id": id, "kind": "human", "name": "Dana", "status": null, "selection": [],
                 "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
-                "following": null, "orbit_about": null}])
+                "following": null, "orbit_about": null, "measure": null}])
     );
     let list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
     assert_eq!(list, r["session"]);
@@ -5226,4 +5282,483 @@ fn only_a_windows_own_write_is_told_on_its_path() {
             .iter()
             .any(|v| v["method"] == "model.changed")
     );
+}
+
+/// 35.D: a measurement shown is the caller's for everyone to see, until
+/// hidden; a preview keeps to closed forms; `onto: screen` reads the
+/// caller's camera.
+#[test]
+fn a_measurement_is_shown_hidden_and_previewed() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sphere", "id": "s", "params": {"radius": 1},
+        "placement": {"origin": [10, 0, 0]}}),
+    )
+    .unwrap();
+    let mut live = Live::new();
+    let me = call_live(
+        &mut s,
+        &mut live,
+        None,
+        "session.hello",
+        json!({"kind": "agent"}),
+    )
+    .unwrap()["participant"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [top.clone(), "p/s"], "show": true}),
+    )
+    .unwrap();
+    let list = call_live(&mut s, &mut live, None, "participant.list", json!({})).unwrap();
+    let mine = list["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == me.as_str())
+        .unwrap();
+    assert_eq!(mine["measure"], r["spec"], "{list}");
+    call_live(&mut s, &mut live, Some(&me), "measure.hide", json!({})).unwrap();
+    let list = call_live(&mut s, &mut live, None, "participant.list", json!({})).unwrap();
+    let mine = list["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == me.as_str())
+        .unwrap();
+    assert_eq!(mine["measure"], Value::Null);
+    // A face against a ball would mesh: a preview says so.
+    let e = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [top.clone(), "p/s"], "preview": true}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["reason"].as_str()),
+        (Code::MeasureFailed, Some("preview")),
+        "{e:?}"
+    );
+    // The screen: the caller's view direction, recorded.
+    let camera = json!({"eye": [0, 0, "100 mm"], "target": [0, 0, 0], "up": [0, 1, 0],
+                        "projection": {"perspective": {"fov_deg": 30}}});
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "camera.set",
+        json!({"camera": camera}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [{"point": [0, 0, 0]}, {"point": ["3 mm", "4 mm", "12 mm"]}],
+        "mode": "projected", "onto": "screen"}),
+    )
+    .unwrap();
+    assert_eq!(
+        r["spec"]["onto"],
+        json!({"direction": [0.0, 0.0, -1.0], "from": "screen"})
+    );
+    assert_eq!(r["distance"]["value"], "12 mm");
+    // With no session there is nobody to show it to.
+    assert_eq!(
+        call(&mut s, "measure", json!({"picks": [top], "show": true}))
+            .unwrap_err()
+            .code,
+        Code::NoLiveSession
+    );
+}
+
+/// 35.E: a measurement shown is saved by name; saved ones are listed and
+/// deleted (a viewer can't save: `a_viewer_cant_save_a_measurement`).
+#[test]
+fn a_shown_measurement_is_saved_listed_and_deleted() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let mut live = Live::new();
+    let me = call_live(
+        &mut s,
+        &mut live,
+        None,
+        "session.hello",
+        json!({"kind": "agent"}),
+    )
+    .unwrap()["participant"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure",
+        json!({"picks": [top, {"point": [0, 0, 0]}], "show": true}),
+    )
+    .unwrap();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure.save",
+        json!({"name": "Top", "range": {"max": "4 mm"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            r["measure"]["name"].as_str(),
+            r["measure"]["status"].as_str()
+        ),
+        (Some("Top"), Some("pass")),
+        "{r}"
+    );
+    let id = r["measure"]["id"].as_str().unwrap().to_owned();
+    let l = call_live(&mut s, &mut live, Some(&me), "measure.list", json!({})).unwrap();
+    assert_eq!(l["measures"].as_array().unwrap().len(), 1);
+    // The write is logged: one undo takes it back.
+    call_live(&mut s, &mut live, Some(&me), "undo", json!({})).unwrap();
+    assert!(
+        call(&mut s, "measure.list", json!({})).unwrap()["measures"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    call_live(&mut s, &mut live, Some(&me), "redo", json!({})).unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "measure.delete",
+        json!({"id": id}),
+    )
+    .unwrap();
+    let e = call(&mut s, "measure.get", json!({"id": id})).unwrap_err();
+    assert_eq!(e.code, Code::MeasureNotFound);
+    // Nothing shown, no spec: refused.
+    let e = call(&mut s, "measure.save", json!({})).unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam);
+}
+
+/// #1312's review: a person in View can't save a measurement; in
+/// Annotate they can, as they annotate.
+#[test]
+fn a_viewer_cant_save_a_measurement() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    let mut live = Live::new();
+    let h = live.hello(live::Kind::Human, Some("Dana"), None).unwrap();
+    let save = json!({"spec": {"picks": [top, {"point": [0, 0, 0]}]}, "name": "Top"});
+    let e = call_live(&mut s, &mut live, Some(&h), "measure.save", save.clone()).unwrap_err();
+    assert_eq!(
+        (e.code, e.details["needs"].clone()),
+        (Code::ParticipantMode, json!(["annotate", "edit"]))
+    );
+    assert!(!s.root().join("measures").exists());
+    call_live(
+        &mut s,
+        &mut live,
+        Some(&h),
+        "participant.mode",
+        json!({"mode": "annotate"}),
+    )
+    .unwrap();
+    call_live(&mut s, &mut live, Some(&h), "measure.save", save).unwrap();
+}
+
+/// 35.E: a saved measurement whose result changes after a write reaches
+/// whoever watches `measures`; nobody watching, nothing is worked out.
+#[test]
+fn a_saved_measurement_that_starts_failing_is_announced() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let top = face_facing(&mut s, [0.0, 0.0, 1.0]);
+    let mut live = Live::new();
+    // Nobody watching: nothing is kept.
+    crate::server::publish(&mut live, &mut s);
+    assert!(live.seen.measures.is_none());
+    let sub = live.hub.subscribe("p-x", &[Topic::Measures]);
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "measure.save",
+        json!({"spec": {"picks": [top, {"point": [0, 0, 0]}]}, "range": {"max": "4 mm"}}),
+    )
+    .unwrap();
+    crate::server::publish(&mut live, &mut s);
+    assert!(live.seen.measures.is_some());
+    drained(&sub);
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "feature.edit",
+        json!({"part": "p", "id": "b", "params": {"z": 5}}),
+    )
+    .unwrap();
+    crate::server::flush(&mut live, &mut s);
+    let notes = drained(&sub);
+    let n = notes
+        .iter()
+        .find(|v| v["method"] == "measure.changed")
+        .expect("told");
+    assert_eq!(n["params"]["measures"][0]["status"], "fail", "{n}");
+}
+
+/// 35.F: a write's `assume` makes its marks in the same logged change, so
+/// one undo takes both; each write pins what it touched; what pins
+/// nothing refuses it before anything is written; a failing write makes
+/// no mark.
+#[test]
+fn a_writes_assumptions_are_marks_in_the_same_change() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let file = s.root().join("parts/p/features/b.json");
+    let before = fs::read(&file).unwrap();
+    let mut live = Live::new();
+    let me = call_live(
+        &mut s,
+        &mut live,
+        None,
+        "session.hello",
+        json!({"kind": "agent"}),
+    )
+    .unwrap()["participant"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = call_live(
+        &mut s,
+        &mut live,
+        Some(&me),
+        "feature.edit",
+        json!({"part": "p", "id": "b", "params": {"x": 2},
+               "assume": [{"comment": "2 mm is a guess", "confirm": "the supplier's drawing",
+                           "field": "/params/x"}]}),
+    )
+    .unwrap();
+    let id = r["assumed"][0].as_str().unwrap().to_owned();
+    let marks = call(&mut s, "annotation.list", json!({"type": "assumption"})).unwrap();
+    let m = &marks["annotations"][0];
+    assert_eq!(m["id"], id.as_str());
+    assert_eq!(m["pins"], json!([{"feature": "p/b", "field": "/params/x"}]));
+    assert_eq!(
+        (m["outdated"].clone(), m["confirm"].clone()),
+        (json!(false), json!("the supplier's drawing"))
+    );
+    // One undo takes the edit and its mark.
+    call_live(&mut s, &mut live, Some(&me), "undo", json!({})).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), before);
+    let all = call(&mut s, "annotation.list", json!({})).unwrap();
+    assert!(all["annotations"].as_array().unwrap().is_empty(), "{all}");
+    // A feature added without an ID, and parameters: each pins its own.
+    let r = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "cylinder", "params": {"radius": 1, "height": 2},
+               "assume": [{"comment": "a 1 mm pin", "confirm": "the fixture's drawing",
+                           "field": "/params/radius"}]}),
+    )
+    .unwrap();
+    let fid = r["feature"]["id"].as_str().unwrap().to_owned();
+    call(
+        &mut s,
+        "param.set",
+        json!({"part": "p", "parameters": {"gap": "1 mm", "lip": "2 mm"},
+               "assume": [{"comment": "both guessed", "confirm": "ask the molder"}]}),
+    )
+    .unwrap();
+    let list = call(&mut s, "annotation.list", json!({"type": "assumption"})).unwrap();
+    let pins: Vec<Value> = list["annotations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["pins"].clone())
+        .collect();
+    assert!(
+        pins.contains(&json!([{"feature": format!("p/{fid}"), "field": "/params/radius"}])),
+        "{pins:?}"
+    );
+    assert!(
+        pins.contains(&json!([{"param": "gap", "part": "p"}, {"param": "lip", "part": "p"}])),
+        "{pins:?}"
+    );
+    // Refused before anything is written.
+    for (m, p) in [
+        (
+            "part.create",
+            json!({"part": "q", "assume": [{"comment": "a", "confirm": "b"}]}),
+        ),
+        (
+            "feature.edit",
+            json!({"part": "p", "id": "b", "dry_run": true, "params": {"x": 3},
+                   "assume": [{"comment": "a", "confirm": "b"}]}),
+        ),
+        (
+            "param.set",
+            json!({"part": "p", "parameters": {"w": "2 mm"},
+                   "assume": [{"comment": "a", "confirm": "b", "field": "/x"}]}),
+        ),
+        (
+            "feature.edit",
+            json!({"part": "p", "id": "b", "params": {"x": 3},
+                   "assume": [{"comment": "a", "confirm": " "}]}),
+        ),
+    ] {
+        let e = call(&mut s, m, p.clone()).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{m} {p}");
+    }
+    assert!(!s.root().join("parts/q").exists());
+    // A write that fails makes no mark.
+    let n = list["annotations"].as_array().unwrap().len();
+    call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "nothing", "params": {"x": 2},
+               "assume": [{"comment": "a", "confirm": "b"}]}),
+    )
+    .unwrap_err();
+    let after = call(&mut s, "annotation.list", json!({})).unwrap();
+    assert_eq!(after["annotations"].as_array().unwrap().len(), n);
+}
+
+/// 35.F: a batch carries `assume` per op, its marks written in the
+/// batch's one pass; a proposal refuses it (a change that isn't written
+/// can't be marked, and a proposal never writes an annotation).
+#[test]
+fn a_batch_marks_per_op_and_a_proposal_refuses_assume() {
+    let (_dir, mut s) = with_part();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 1, "y": 2, "z": 3}}),
+    )
+    .unwrap();
+    let r = call(
+        &mut s,
+        "batch",
+        json!({"ops": [
+            {"method": "param.set", "params": {"part": "p", "parameters": {"w": "3 mm"},
+              "assume": [{"comment": "w guessed", "confirm": "ask"}]}},
+            {"method": "feature.edit", "params": {"part": "p", "id": "b", "params": {"x": 2},
+              "assume": [{"comment": "x guessed", "confirm": "measure", "field": "/params/x"}]}}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        r["ops"][0]["result"]["assumed"].as_array().unwrap().len(),
+        1,
+        "{r}"
+    );
+    let marks = call(&mut s, "annotation.list", json!({"type": "assumption"})).unwrap();
+    assert_eq!(marks["annotations"].as_array().unwrap().len(), 2);
+    let e = call(
+        &mut s,
+        "annotation.propose",
+        json!({"request": {"method": "feature.edit",
+                           "params": {"part": "p", "id": "b", "params": {"x": 4},
+                                      "assume": [{"comment": "a", "confirm": "b"}]}}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["pointer"].as_str()),
+        (Code::InvalidParam, Some("/request/params/assume"))
+    );
+}
+
+/// #816: a cut that changes nothing (inside a bore) is a warning in
+/// feature.add's and feature.edit's answers and under its feature in the
+/// rebuild, and the join after it builds.
+#[test]
+fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
+    let (_dir, mut s) = fresh();
+    call(&mut s, "part.create", json!({"part": "demo"})).unwrap();
+    let add = |s: &mut Session, f: Value| {
+        let mut f = f;
+        f["part"] = json!("demo");
+        call(s, "feature.add", f).unwrap()
+    };
+    let cylinder = |id: &str, op: &str, r: f64, h: f64, at: [f64; 3]| {
+        json!({"type": "cylinder", "id": id, "operation": op, "targets": ["base"],
+               "params": {"radius": r, "height": h}, "placement": {"origin": at}})
+    };
+    add(
+        &mut s,
+        json!({"type": "cylinder", "id": "base", "params": {"radius": 20, "height": 10}}),
+    );
+    add(&mut s, cylinder("bore", "cut", 6.0, 14.0, [0.0, 0.0, -2.0]));
+    let v = add(
+        &mut s,
+        cylinder("redundant", "cut", 5.0, 14.0, [0.0, 0.0, -2.0]),
+    );
+    let w = &v["warnings"][0];
+    assert_eq!(
+        (&w["code"], &w["feature"], &w["target"], &w["tool"]),
+        (
+            &json!("feature_no_effect"),
+            &json!("redundant"),
+            &json!("base"),
+            &json!("redundant")
+        ),
+        "{v}"
+    );
+    let v = add(&mut s, cylinder("boss", "join", 4.0, 6.0, [12.0, 0.0, 8.0]));
+    assert!(v.get("warnings").is_none(), "{v}");
+    let rb = call(&mut s, "rebuild", json!({"part": "demo"})).unwrap();
+    assert_eq!(rb["parts"][0]["failed"], 0, "{rb}");
+    let features = rb["parts"][0]["features"].as_array().unwrap();
+    let redundant = features.iter().find(|f| f["id"] == "redundant").unwrap();
+    assert_eq!(redundant["ok"], true, "{redundant}");
+    assert_eq!(
+        redundant["warnings"][0]["code"], "feature_no_effect",
+        "{redundant}"
+    );
+    // An edit that makes it cut takes the warning away.
+    let v = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "demo", "id": "redundant", "params": {"radius": 8}}),
+    )
+    .unwrap();
+    assert!(v.get("warnings").is_none(), "{v}");
 }

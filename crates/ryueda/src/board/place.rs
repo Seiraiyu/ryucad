@@ -635,6 +635,42 @@ mod tests {
     }
 
     #[test]
+    fn the_legaliser_keeps_off_a_parts_edge_cut() {
+        // On the whole board the nearest clear point to u1/7 is below it;
+        // with a part's edge cut taking the bottom 4.2 mm away (ryueda
+        // 9.A) the part goes elsewhere, inside what is left.
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: MM,
+        }];
+        let ask = Ask {
+            occ: &o,
+            rotation_mdeg: 0,
+            side: PlacementSide::Top,
+            constraints: &c,
+            now: None,
+        };
+        let at = |mut s: BoardShapes| {
+            s.smd("u1", "7", (9 * MM, 5 * MM), (MM, MM), Some("a"))
+                .courtyard("u1", (9 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+            let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
+            (v["at"][0].as_i64().unwrap(), v["at"][1].as_i64().unwrap())
+        };
+        let whole = at(board(20 * MM, 10 * MM));
+        assert!(whole.1 < 4_200 * UM, "{whole:?}: below the pad");
+        let cut = at(crate::board::testing::cut_board(
+            20 * MM,
+            10 * MM,
+            &[(-MM, -MM, 21 * MM, 4_200 * UM)],
+        ));
+        assert_ne!(cut, whole);
+        // The 0402's body reaches 0.5 mm below its centre.
+        assert!(cut.1 > 4_700 * UM, "{cut:?}: clear of the cut");
+    }
+
+    #[test]
     fn the_legaliser_keeps_out_of_placement_keepouts() {
         let fp = crate::footprint::tests::r0402();
         let o = r(&fp);
@@ -657,6 +693,8 @@ mod tests {
         let y = first["at"][1].as_i64().unwrap();
         let keep = crate::board::testing::rect(ryu_board::geom::Point::new(x, y), MM / 2, MM / 2);
         s.keepouts.push(crate::board::shapes::KeepoutInfo {
+            max_height_nm: None,
+            side: None,
             reference: "b:keepout/k1".into(),
             part: None,
             layers: vec![0],

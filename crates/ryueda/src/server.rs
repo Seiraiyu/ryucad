@@ -71,9 +71,10 @@ pub fn handle_safely(
 }
 
 /// Whether `req`'s answer is one the hosted review service reads
-/// (design 667): it says its schema, [`crate::OUTPUT_SCHEMA`]. `check`'s
-/// report and `scene`'s head say it where they are built; `bom`, `bom
-/// diff`, `where-used` and `release check` give ryupdm's.
+/// (designs 667 and 1220): it says its schema, [`crate::OUTPUT_SCHEMA`].
+/// `check`'s report and both scenes' heads say it where they are built;
+/// `bom`, `bom diff`, `where-used`, `release check` and `release
+/// package` give ryupdm's.
 fn versioned(req: &Request) -> bool {
     matches!(
         req,
@@ -84,6 +85,8 @@ fn versioned(req: &Request) -> bool {
             | Request::LibUpdate { .. }
             | Request::Render { .. }
             | Request::Resolve { .. }
+            | Request::BoardRender { .. }
+            | Request::BoardList { .. }
     )
 }
 
@@ -232,6 +235,10 @@ pub fn answer(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
+    // A write starts from the disk as it is, events late or not (#1373).
+    if live.is_some() && req.mutates() {
+        ryu_session::fresh::next_check_writes();
+    }
     let refreshing = std::time::Instant::now();
     let external = {
         let _s = crate::profile::stage("refresh");
@@ -253,7 +260,10 @@ pub fn answer(
             // What a change from outside took away leaves every
             // selection, highlight and status before the request reads
             // them (plan 3.B).
-            l.prune(|r| crate::refs::resolve(session.project(), r).is_ok());
+            {
+                let mut kept = Kept::default();
+                l.prune(|r| kept.names(session, r));
+            }
         }
         if let Some(me) = me {
             l.touch(me);
@@ -271,6 +281,8 @@ pub fn answer(
     let files_before = match (&live, writes && !logs_itself) {
         (Some(_), true) => {
             let _s = crate::profile::stage("files_before");
+            // What the disk holds as the request writes, kept (#1373).
+            ryu_session::activity::keep_found_under(session.root());
             Some(session.files())
         }
         _ => None,
@@ -278,7 +290,8 @@ pub fn answer(
     // An import into a library project writes that project's library:
     // its entry keeps exactly the files under it, so undo reverts them.
     let into = match &req {
-        Request::ImportKicad { into: Some(a), .. } => session
+        Request::ImportKicad { into: Some(a), .. }
+        | Request::ImportAltium { into: Some(a), .. } => session
             .project()
             .library(a)
             .ok()
@@ -321,14 +334,24 @@ pub fn answer(
             l.timings.request(name, std::time::Duration::ZERO, took);
         }
     }
+    let found = files_before
+        .as_ref()
+        .map(|_| ryu_session::activity::take_found(session.root()));
     if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, result.is_ok())
     {
         let _s = crate::profile::stage("record");
+        let after = session.files();
+        let files_before = ryu_session::activity::as_found(
+            files_before,
+            &after,
+            session.root(),
+            found.unwrap_or_default(),
+        );
         // Only this project's own files: an alias's library project comes
         // into view when it is named, and undoing that must never delete
         // it. Only an import into a library project writes another
         // project's files, and its entry keeps those.
-        let files: Vec<_> = ryu_session::activity::diff(&files_before, &session.files())
+        let files: Vec<_> = ryu_session::activity::diff(&files_before, &after)
             .into_iter()
             .filter(|f| {
                 !f.path.starts_with("../") || into.as_deref().is_some_and(|i| f.path.starts_with(i))
@@ -343,7 +366,10 @@ pub fn answer(
         // References a write took away drop out of every selection,
         // highlight and status (plan 3.B).
         if writes {
-            l.prune(|r| crate::refs::resolve(session.project(), r).is_ok());
+            {
+                let mut kept = Kept::default();
+                l.prune(|r| kept.names(session, r));
+            }
         }
         let _s = crate::profile::stage("publish");
         l.announce(&before);
@@ -370,6 +396,32 @@ fn frame_projects(
         .collect()
 }
 
+/// `board render --frame`'s window: board `id` at each revision named
+/// (ryupdm 9.A); `invalid_param` with `window`, which names the view.
+fn board_frame(
+    session: &mut Session,
+    id: &crate::id::Id,
+    revs: &[String],
+    window: bool,
+) -> Result<Option<ryu_board::geom::Rect>> {
+    if revs.is_empty() {
+        return Ok(None);
+    }
+    if window {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--frame fits the board at several revisions and --window names the view itself: ask one or the other",
+        )
+        .with("param", "frame"));
+    }
+    let at = frame_projects(session, revs)?;
+    let projects: Vec<&Project> = at
+        .iter()
+        .map(|p| p.as_deref().unwrap_or(session.project()))
+        .collect();
+    Ok(crate::board::cmd::frame_window(&projects, id))
+}
+
 /// A request answered from the working files.
 fn working(
     session: &mut Session,
@@ -393,6 +445,52 @@ fn working(
             size,
             &format,
         ),
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            compare: Some(rev),
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::reply_compare(
+                session,
+                &id,
+                &crate::board::scene::Ask {
+                    layers,
+                    have,
+                    since,
+                    planes,
+                },
+                &rev,
+            )
+        }
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            crate::board::scene::reply(
+                session,
+                &id,
+                &crate::board::scene::Ask {
+                    layers,
+                    have,
+                    since,
+                    planes,
+                },
+            )
+        }
         Request::BoardRender {
             board,
             layers,
@@ -403,17 +501,30 @@ fn working(
             format,
             ratsnest,
             findings,
-        } => crate::board::cmd::render(
-            session,
-            &board,
-            &layers,
-            side.as_deref(),
-            net.as_deref(),
-            window.as_ref(),
-            size,
-            &format,
-            crate::board::cmd::Marks { ratsnest, findings },
-        ),
+            compare,
+            frame,
+            ..
+        } => {
+            let id = crate::board::cmd::find(session.project(), &board)?
+                .id
+                .clone();
+            let frame = board_frame(session, &id, &frame, window.is_some())?;
+            crate::board::cmd::render(
+                session,
+                &board,
+                &crate::board::cmd::RenderAsk {
+                    layers: &layers,
+                    side: side.as_deref(),
+                    net: net.as_deref(),
+                    window: window.as_ref(),
+                    size,
+                    format: &format,
+                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                    compare: compare.as_deref(),
+                    frame,
+                },
+            )
+        }
         Request::Render {
             design,
             block,
@@ -587,6 +698,19 @@ fn working(
                 theme: theme.unwrap_or_default(),
             },
         ),
+        Request::ReleasePackage {
+            part,
+            label,
+            formats,
+            with_children,
+        } => crate::pdm::package::package(
+            session,
+            &part,
+            label.as_deref(),
+            formats.as_deref(),
+            with_children,
+            job,
+        ),
         req => dispatch(session, live, me, req, job).map(Answer::json),
     }
 }
@@ -624,6 +748,12 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             compare: Some(_), ..
         }
         | Request::Scene {
+            compare: Some(_), ..
+        }
+        | Request::BoardScene {
+            compare: Some(_), ..
+        }
+        | Request::BoardRender {
             compare: Some(_), ..
         } => Err(Error::new(
             Code::InvalidParam,
@@ -671,8 +801,88 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         Request::NetShow { net, .. } => partcmd::net_show(p, &net).map(Answer::json),
         Request::BoardList { .. } => Ok(Answer::json(crate::board::cmd::list(p))),
         Request::BoardShow {
-            board, pads, pours, ..
-        } => crate::board::cmd::show(p, &board, pads, pours).map(Answer::json),
+            board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            ..
+        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias).map(Answer::json),
+        Request::BoardScene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            ..
+        } => {
+            let ask = crate::board::scene::Ask {
+                layers,
+                have,
+                since,
+                planes,
+            };
+            crate::board::scene::check(&ask)?;
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            let owners = std::sync::Arc::new(crate::board::scene::owners(
+                &c.shapes,
+                &mut Default::default(),
+            ));
+            Ok(crate::board::scene::assemble(
+                &b.id,
+                &c,
+                &owners,
+                &ask,
+                b.revision.clone(),
+                session.board_scene_tokens(&b.id),
+            ))
+        }
+        Request::BoardDrc {
+            board,
+            codes,
+            brief,
+            ..
+        } => {
+            let b = crate::board::cmd::find(p, &board)?;
+            let c = crate::board::drc::check(p, b)?;
+            crate::board::cmd::drc_of(b, &c, &codes, brief).map(Answer::json)
+        }
+        Request::BoardRender {
+            board,
+            layers,
+            side,
+            net,
+            window,
+            size,
+            format,
+            ratsnest,
+            findings,
+            frame,
+            ..
+        } => {
+            let b = crate::board::cmd::find(p, &board)?;
+            let frame = board_frame(session, &b.id, &frame, window.is_some())?;
+            let c = crate::board::drc::check(p, b)?;
+            crate::board::cmd::render_of(
+                p,
+                b,
+                &c.shapes,
+                Some(&c),
+                &crate::board::cmd::RenderAsk {
+                    layers: &layers,
+                    side: side.as_deref(),
+                    net: net.as_deref(),
+                    window: window.as_ref(),
+                    size,
+                    format: &format,
+                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                    compare: None,
+                    frame,
+                },
+                None,
+            )
+        }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(p, &libcomp).map(Answer::json),
         Request::LibcompSimShow { libcomp, .. } => {
@@ -968,6 +1178,71 @@ fn dispatch(
         Request::SymbolList { library } => {
             libcmd::symbol_list(session.project(), library.as_deref())
         }
+        Request::ImportDesign {
+            path,
+            format,
+            name,
+            layout,
+            design,
+            board,
+            dry_run,
+            expected_revision,
+        } => {
+            let path = std::path::PathBuf::from(&path);
+            if !path.is_absolute() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{} isn't an absolute path; the daemon has no folder of yours",
+                        path.display()
+                    ),
+                )
+                .with("path", path.to_string_lossy()));
+            }
+            crate::import::request::design(
+                session,
+                &crate::import::request::Ask {
+                    path,
+                    format,
+                    name,
+                    layout,
+                    design,
+                    board,
+                    dry_run,
+                },
+                expected_revision.as_deref(),
+                job,
+            )
+        }
+        Request::ImportUpdate {
+            name,
+            take_all,
+            take_source,
+            dry_run,
+            expected_revision,
+        } => crate::import::request::update(
+            session,
+            &crate::import::request::UpdateAsk {
+                name,
+                take: if take_all {
+                    crate::import::update::Take::All
+                } else if take_source.is_empty() {
+                    crate::import::update::Take::None
+                } else {
+                    crate::import::update::Take::Paths(take_source.into_iter().collect())
+                },
+                dry_run,
+            },
+            expected_revision.as_deref(),
+            job,
+        ),
+        Request::ImportCheck { name } => crate::import::request::check(session, &name, job),
+        Request::ImportList {} => Ok(crate::import::request::list(session)),
+        Request::ImportShow { name, check } => crate::import::request::show(session, &name, check),
+        Request::ImportForget {
+            name,
+            expected_revision,
+        } => crate::import::request::forget(session, &name, expected_revision.as_deref()),
         Request::ImportKicad {
             paths,
             footprints,
@@ -1005,6 +1280,58 @@ fn dispatch(
             };
             crate::kicad::import::import(session, &opts, expected_revision.as_deref())
         }
+        Request::ImportAltium {
+            paths,
+            mechanical,
+            into,
+            dry_run,
+            expected_revision,
+        } => {
+            let paths = paths
+                .into_iter()
+                .map(|p| {
+                    let path = std::path::PathBuf::from(&p);
+                    if path.is_absolute() {
+                        Ok(path)
+                    } else {
+                        Err(Error::new(
+                            Code::InvalidParam,
+                            format!(
+                                "{p} isn't an absolute path; the daemon has no folder of yours"
+                            ),
+                        )
+                        .with("path", p))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut mech = crate::altium::pcblib::Mechanical::new();
+            for (n, layer) in mechanical {
+                let k = n.trim().parse::<u8>().ok().filter(|k| (1..=16).contains(k));
+                let ok = matches!(layer.as_str(), "courtyard" | "fab" | "edge");
+                match k {
+                    Some(k) if ok => {
+                        mech.insert(k, layer);
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            Code::InvalidParam,
+                            format!(
+                                "mechanical {n}={layer}: a mechanical layer is 1 to 16, named courtyard, fab or edge"
+                            ),
+                        )
+                        .with("param", "mechanical")
+                        .with("value", format!("{n}={layer}")));
+                    }
+                }
+            }
+            let opts = crate::altium::import::Options {
+                paths,
+                into,
+                mechanical: mech,
+                dry_run,
+            };
+            crate::altium::import::import(session, &opts, expected_revision.as_deref())
+        }
         Request::FootprintShow { footprint } => {
             libcmd::footprint_show(session.project(), &footprint)
         }
@@ -1015,6 +1342,7 @@ fn dispatch(
             name,
             id,
             mount,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_create(
@@ -1022,6 +1350,7 @@ fn dispatch(
             &name,
             id.as_deref(),
             mount.as_deref(),
+            height.as_deref(),
             &ops,
             expected_revision.as_deref(),
         ),
@@ -1032,6 +1361,7 @@ fn dispatch(
             tags,
             mount,
             flags,
+            height,
             ops,
             expected_revision,
         } => libcmd::footprint_edit(
@@ -1043,6 +1373,7 @@ fn dispatch(
                 tags,
                 mount,
                 flags,
+                height,
             },
             &ops,
             expected_revision.as_deref(),
@@ -1152,6 +1483,13 @@ fn dispatch(
         }
         Request::ReleaseList { part } => crate::pdm::release::list(session, part.as_deref()),
         Request::ReleaseCheck { results } => crate::pdm::release::check(session, results),
+        Request::ReleasePackage { .. } => Err(Error::new(
+            Code::Internal,
+            "release.package answers with bytes",
+        )),
+        Request::ReleasePackageVerify { file, rebuild } => {
+            crate::pdm::package::verify(session, &file, rebuild, job)
+        }
         Request::ReleaseSync {} => crate::pdm::release::sync(session),
         Request::PdmInit {} => crate::pdm::cmd::init(session),
         Request::PdmNewId { expected_revision } => {
@@ -1395,6 +1733,7 @@ fn dispatch(
             design,
             rect,
             outline,
+            envelope,
             layers,
             preset,
             id,
@@ -1405,11 +1744,30 @@ fn dispatch(
             &design,
             rect.as_ref(),
             outline.as_ref(),
+            envelope.as_deref(),
             layers,
             preset.as_deref(),
             id.as_deref(),
             expected_revision.as_deref(),
         ),
+        Request::BoardEnvelopeApply {
+            board,
+            file,
+            check,
+            expected_revision,
+            ..
+        } => crate::board::envelope::apply(
+            session,
+            &board,
+            &file,
+            check,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardEnvelopeDetach {
+            board,
+            expected_revision,
+            ..
+        } => crate::board::envelope::detach(session, &board, expected_revision.as_deref()),
         Request::BoardEdit {
             dry_run: _,
             brief: _,
@@ -1748,12 +2106,14 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             id,
             ops,
             expected_revision,
         } => {
-            let one =
-                json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep, "id": id});
+            let one = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                             "max_height": max_height, "side": side, "id": id});
             crate::board::keepcmd::add(
                 session,
                 &board,
@@ -1770,9 +2130,12 @@ fn dispatch(
             rect,
             layer,
             keep,
+            max_height,
+            side,
             expected_revision,
         } => {
-            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep});
+            let a = json!({"contour": contour, "rect": rect, "layer": layer, "keep": keep,
+                           "max_height": max_height, "side": side});
             crate::board::keepcmd::edit(session, &board, &keepout, &a, expected_revision.as_deref())
         }
         Request::BoardKeepoutDelete {
@@ -1915,16 +2278,37 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
+            session,
+            &board,
+            vias,
+            check.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        ),
         Request::BoardExport {
             board,
             allow_errors,
-        } => {
-            crate::board::export::package(session, &board, allow_errors, env!("CARGO_PKG_VERSION"))
-        }
+            formats,
+            time_stamp,
+        } => crate::board::export::package(
+            session,
+            &board,
+            &crate::board::export::Ask {
+                allow_errors,
+                formats: &formats,
+                time_stamp: time_stamp.as_deref(),
+            },
+            env!("CARGO_PKG_VERSION"),
+        ),
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
-            board, pads, pours, ..
-        } => crate::board::cmd::show(session.project(), &board, pads, pours),
+            board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            ..
+        } => crate::board::cmd::show(session.project(), &board, pads, pours, tracks, vias),
         Request::BlockCreate {
             name,
             id,
@@ -2118,6 +2502,9 @@ fn dispatch(
             layout,
             library,
             all,
+            boards,
+            board,
+            drc,
         } => crate::diff::between(
             session,
             from.as_deref().unwrap_or("HEAD"),
@@ -2130,6 +2517,10 @@ fn dispatch(
                 library,
                 all,
                 sheets: netlist,
+                boards,
+                board,
+                drc,
+                layers: drc,
             },
         ),
         Request::Check { against, .. } => {
@@ -2140,11 +2531,20 @@ fn dispatch(
                     "working",
                     &crate::diff::Options {
                         netlist: true,
+                        drc: true,
                         ..crate::diff::Options::default()
                     },
                 )?),
                 None => None,
             };
+            // Each board's DRC change alone (plan 14.B): a project without
+            // boards has no `boards` and answers as before.
+            let diff = diff.map(|mut d| {
+                if let Some(b) = d.get("boards").cloned() {
+                    d["boards"] = crate::board::diff::brief_section(&b);
+                }
+                d
+            });
             let cats = session.catalogues()?;
             // A revision's release findings need its history: `release
             // check` is the command for them; the working files' are here.
@@ -2273,6 +2673,7 @@ fn dispatch(
         ),
         Request::Render { .. }
         | Request::BoardRender { .. }
+        | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
         | Request::Output { .. }
         | Request::Scene { .. }
@@ -2368,9 +2769,11 @@ fn dispatch(
         Request::SelectionSet { refs, mode } => {
             let live = live.ok_or_else(|| live::no_live_session("selection.set"))?;
             // What is taken out may be gone already.
-            if mode != SelectMode::Remove {
-                crate::refs::resolve_all(session.project(), &refs)?;
-            }
+            let refs = if mode == SelectMode::Remove {
+                refs
+            } else {
+                selectable(session, &refs)?
+            };
             let id = live.caller(me);
             let selection = live.select(&id, refs, mode)?.to_vec();
             Ok(json!({"participant": id, "selection": selection}))
@@ -2408,8 +2811,34 @@ fn dispatch(
             sheet,
             layer,
             camera,
+            board,
         } => {
             let live = live.ok_or_else(|| live::no_live_session("view.set"))?;
+            if let Some(b) = board {
+                if design.is_some()
+                    || block.is_some()
+                    || sheet.is_some()
+                    || layer.is_some()
+                    || camera.is_some()
+                {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        "a board is shown with its own camera: give board alone, or the sheet's params",
+                    )
+                    .with("param", "board"));
+                }
+                b.check()?;
+                let found = crate::board::cmd::find(session.project(), &b.id)?;
+                let shown = crate::view::BoardView {
+                    id: found.id.to_string(),
+                    ..b
+                };
+                let id = live.caller(me);
+                let v = &mut live.get_mut(&id)?.view;
+                v.board = Some(shown);
+                v.shown_by = Some(id.clone());
+                return Ok(json!({"participant": id, "view": crate::view::to_json(v)}));
+            }
             if let Some(c) = &camera {
                 c.check()?;
             }
@@ -2444,6 +2873,7 @@ fn dispatch(
             v.sheet = Some(shown.sheet);
             v.layer = shown.layer;
             v.camera = camera;
+            v.board = None;
             v.shown_by = Some(id.clone());
             Ok(json!({"participant": id, "view": crate::view::to_json(v)}))
         }
@@ -2452,13 +2882,16 @@ fn dispatch(
             participant,
         } => {
             let live = live.ok_or_else(|| live::no_live_session("view.show"))?;
-            let p = session.project();
-            let r = crate::refs::resolve(p, &reference)?;
             let by = live.caller(me);
             let who: Vec<String> = match &participant {
                 Some(id) => vec![live.get(id)?.id.clone()],
                 None => live.humans().map(|h| h.id.clone()).collect(),
             };
+            if let Some((board, reference)) = board_reference(session.project(), &reference)? {
+                return show_on_board(session, live, &board, &reference, &who, &by);
+            }
+            let p = session.project();
+            let r = crate::refs::resolve(p, &reference)?;
             // Where it is for no one in particular: the answer's, and a
             // refusal before anyone's view moves if it is drawn nowhere.
             let at = crate::scene::locate(p, &r, &reference, &crate::view::View::default())?;
@@ -2499,6 +2932,7 @@ fn dispatch(
                 v.sheet = Some(f.shown.sheet);
                 v.layer = f.shown.layer;
                 v.camera = Some(f.camera);
+                v.board = None;
                 v.shown_by = Some(by.clone());
             }
             Ok(json!({
@@ -2522,6 +2956,119 @@ fn dispatch(
             "only a running daemon answers daemon requests",
         )),
     }
+}
+
+/// `reference` as a board reference (`<board>:U1/1`, the board by ID or
+/// by name), with the board's ID before the colon; `None` when what is
+/// before the colon names no board (a sheet's reference). Design and
+/// board IDs share the project's ID space, so a prefix is at most one.
+fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
+    let Some((prefix, rest)) = reference.split_once(':') else {
+        return Ok(None);
+    };
+    match crate::board::cmd::find(p, prefix) {
+        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
+        Err(e) if e.code == Code::BoardNotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `refs` as a selection holds them: a sheet's reference resolved, a
+/// board's (design 1035) naming something the board draws, by its
+/// board's ID.
+fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        match board_reference(session.project(), r)? {
+            Some((board, r)) => {
+                let owners = session.board_scene_owners(&board)?;
+                if crate::board::scene::locate(&owners, &r).is_none() {
+                    return Err(Error::new(
+                        Code::BoardReferenceNotFound,
+                        format!(
+                            "nothing on the board answers to {r}; `ryueda board scene` lists its owners"
+                        ),
+                    )
+                    .with("board", board.to_string())
+                    .with("reference", r));
+                }
+                out.push(r);
+            }
+            None => {
+                crate::refs::resolve(session.project(), r)?;
+                out.push(r.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Which references a write left naming something, for pruning
+/// selections: a sheet's that resolve, and a board's whose board still
+/// draws it, each board's owners asked once.
+#[derive(Default)]
+struct Kept {
+    owners: BTreeMap<String, Option<Vec<crate::board::scene::Owner>>>,
+}
+
+impl Kept {
+    fn names(&mut self, session: &mut Session, r: &str) -> bool {
+        match board_reference(session.project(), r) {
+            Ok(Some((board, r))) => self
+                .owners
+                .entry(board.to_string())
+                .or_insert_with(|| session.board_scene_owners(&board).ok())
+                .as_deref()
+                .is_some_and(|o| crate::board::scene::locate(o, &r).is_some()),
+            Ok(None) => crate::refs::resolve(session.project(), r).is_ok(),
+            Err(_) => false,
+        }
+    }
+}
+
+/// `view.show` of a board reference: each of `who` shows the board on
+/// the side the reference is on, framing it, and selects it.
+fn show_on_board(
+    session: &mut Session,
+    live: &mut Live<Eda>,
+    board: &Id,
+    reference: &str,
+    who: &[String],
+    by: &str,
+) -> Result<Value> {
+    let owners = session.board_scene_owners(board)?;
+    let Some(at) = crate::board::scene::locate(&owners, reference) else {
+        return Err(Error::new(
+            Code::BoardReferenceNotFound,
+            format!(
+                "nothing on the board answers to {reference}; `ryueda board scene` lists its owners"
+            ),
+        )
+        .with("board", board.to_string())
+        .with("reference", reference));
+    };
+    let [x0, y0, x1, y1] = at.bbox;
+    let camera = crate::view::Camera::framing(ryusch::geom::Rect::new([x0, y0], [x1, y1]));
+    let shown = crate::view::BoardView {
+        id: board.to_string(),
+        side: at.side.to_owned(),
+        layers: Vec::new(),
+        camera: Some(camera),
+    };
+    for id in who {
+        live.select(id, vec![reference.to_owned()], SelectMode::Replace)?;
+        let v = &mut live.get_mut(id)?.view;
+        v.board = Some(shown.clone());
+        v.shown_by = Some(by.to_owned());
+    }
+    Ok(json!({
+        "ref": reference,
+        "shown": who,
+        "board": board.to_string(),
+        "side": at.side,
+        "box": [[x0, y0], [x1, y1]],
+        "camera": camera,
+    }))
 }
 
 /// The name of the participant asking: through the daemon, the attached
@@ -2654,6 +3201,12 @@ fn info(p: &Project) -> Value {
         "blocks": p
             .conn
             .blocks
+            .iter()
+            .map(|(id, b)| (id.to_string(), json!(b.revision)))
+            .collect::<Map<String, Value>>(),
+        // Each board's revision, which guards its writes (plan 14.C).
+        "boards": p
+            .boards
             .iter()
             .map(|(id, b)| (id.to_string(), json!(b.revision)))
             .collect::<Map<String, Value>>(),
@@ -2902,7 +3455,8 @@ pub fn settle(slot: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {
         let external = s.refresh_changes()?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
-            live.prune(|r| crate::refs::resolve(s.project(), r).is_ok());
+            let mut kept = Kept::default();
+            live.prune(|r| kept.names(s, r));
         }
         live.announce(&before);
         publish(live, s);

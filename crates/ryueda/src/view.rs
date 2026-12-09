@@ -1,7 +1,8 @@
 //! What a participant's window shows besides its selection (ryu-session's
 //! `Product::View` for ryueda): a compare against a Git revision (plan
 //! 4.B), and a block's sheet as one of its layers through a camera (plan
-//! 3.B). Session state, never written to the project.
+//! 3.B), or a board (design 1035). Session state, never written to the
+//! project.
 
 use crate::error::{Code, Error, Result};
 use ryusch::geom::Rect;
@@ -23,10 +24,52 @@ pub struct View {
     /// The layer drawn (an instance or stack path) when one was asked.
     pub layer: Option<String>,
     pub camera: Option<Camera>,
+    /// The board shown, when one is: a participant shows its board when
+    /// this is set, else its sheet (which is kept meanwhile).
+    pub board: Option<BoardView>,
     /// Who set the view last: the participant itself (`view.set`), or
     /// the one whose `view.show` moved it. A window that doesn't follow
     /// (plan 3.D) may leave another's change.
     pub shown_by: Option<String>,
+}
+
+/// A board as a participant shows it (design 1035).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardView {
+    /// The board's ID.
+    pub id: String,
+    /// `top` or `bottom`: the side looked at.
+    #[serde(default = "top")]
+    pub side: String,
+    /// The layers shown; empty for the window's preset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
+    /// Where the window looks, in the board's frame (nanometres, y up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
+}
+
+fn top() -> String {
+    "top".into()
+}
+
+impl BoardView {
+    /// Refuses a side that isn't `top` or `bottom`, and a camera
+    /// [`Camera::check`] refuses.
+    pub fn check(&self) -> Result<()> {
+        if self.side != "top" && self.side != "bottom" {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("a board's side is top or bottom, not {:?}", self.side),
+            )
+            .with("param", "board.side"));
+        }
+        match &self.camera {
+            Some(c) => c.check(),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Where a window looks, in the sheet's frame (nanometres, y up): the
@@ -73,8 +116,8 @@ impl Camera {
 }
 
 /// What a participant's JSON says of its view besides its compare:
-/// `design`, `block`, `sheet`, `layer`, `camera` and `shown_by`, null
-/// where unset.
+/// `design`, `block`, `sheet`, `layer`, `camera`, `board` and
+/// `shown_by`, null where unset.
 pub fn to_json(v: &View) -> Value {
     json!({
         "design": v.design,
@@ -82,6 +125,7 @@ pub fn to_json(v: &View) -> Value {
         "sheet": v.sheet,
         "layer": v.layer,
         "camera": v.camera,
+        "board": v.board,
         "shown_by": v.shown_by,
     })
 }
@@ -121,7 +165,7 @@ mod tests {
         let id = live.hello(Kind::Human, Some("Dana"), None).unwrap();
         let v = live.get(&id).unwrap().to_json();
         for k in [
-            "compare", "design", "block", "sheet", "layer", "camera", "shown_by",
+            "compare", "design", "block", "sheet", "layer", "camera", "board", "shown_by",
         ] {
             assert_eq!(v[k], serde_json::Value::Null, "{k}");
         }
@@ -142,5 +186,46 @@ mod tests {
             json!({"centre_nm": [1, 2], "zoom_nm_per_pt": 10_000})
         );
         assert_eq!(v["shown_by"], json!(id));
+    }
+
+    #[test]
+    fn a_board_view_is_in_its_json_and_checked() {
+        let b: BoardView = serde_json::from_value(json!({"id": "b1"})).unwrap();
+        assert_eq!(b.side, "top");
+        assert!(b.check().is_ok());
+        let v = to_json(&View {
+            board: Some(b.clone()),
+            ..View::default()
+        });
+        assert_eq!(v["board"], json!({"id": "b1", "side": "top"}));
+        let bottom = BoardView {
+            side: "bottom".into(),
+            layers: vec!["copper.bottom".into()],
+            camera: Some(Camera {
+                centre_nm: [1, 2],
+                zoom_nm_per_pt: 10_000,
+            }),
+            ..b.clone()
+        };
+        assert!(bottom.check().is_ok());
+        let back: BoardView =
+            serde_json::from_value(serde_json::to_value(&bottom).unwrap()).unwrap();
+        assert_eq!(back, bottom);
+        for bad in [
+            BoardView {
+                side: "left".into(),
+                ..b.clone()
+            },
+            BoardView {
+                camera: Some(Camera {
+                    centre_nm: [0, 0],
+                    zoom_nm_per_pt: 0,
+                }),
+                ..b.clone()
+            },
+        ] {
+            assert_eq!(bad.check().unwrap_err().code, Code::InvalidParam);
+        }
+        assert!(serde_json::from_value::<BoardView>(json!({"id": "b", "x": 1})).is_err());
     }
 }

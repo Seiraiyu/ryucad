@@ -560,6 +560,8 @@ pub struct Project {
     pub board_faults: Vec<Fault>,
     /// A project's own fab presets (design 924), by ID; in the revision.
     pub presets: BTreeMap<Id, Loaded<crate::board::preset::Preset>>,
+    /// Design imports' records (design 1145), by name; in the revision.
+    pub imports: BTreeMap<Id, Loaded<crate::import::record::Record>>,
 }
 
 /// The organisation's style: the library project `schematic.style_from`
@@ -638,6 +640,10 @@ impl Project {
         let _stage = crate::profile::stage("load.rest");
         let (presets, preset_faults) = crate::board::preset::load(src)?;
         board_faults.extend(preset_faults);
+        // Design imports' records (design 1145): their faults beside the
+        // boards' as the presets' are.
+        let (imports, import_faults) = crate::import::record::load(src)?;
+        board_faults.extend(import_faults);
         let mut h = blake3::Hasher::new();
         h.update(b"ryueda.project.1");
         design::piece(&mut h, &bytes);
@@ -669,6 +675,15 @@ impl Project {
             h.update(b"ryueda.presets");
             for id in presets.keys() {
                 let path = join(crate::board::preset::PRESETS, &format!("{id}.json"));
+                design::piece(&mut h, id.as_str().as_bytes());
+                design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
+            }
+        }
+        // And its imports' records (design 1145), when it has any.
+        if !imports.is_empty() {
+            h.update(b"ryueda.imports");
+            for id in imports.keys() {
+                let path = crate::import::record::path_of(id);
                 design::piece(&mut h, id.as_str().as_bytes());
                 design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
             }
@@ -829,6 +844,7 @@ impl Project {
             boards,
             board_faults: Vec::new(),
             presets,
+            imports,
         };
         let builtin = crate::style::builtin();
         let org_palette: Vec<String> = p
@@ -1346,6 +1362,7 @@ impl Project {
             crate::conn::RAILS,
             crate::conn::CLASSES,
             crate::board::preset::PRESETS,
+            crate::import::record::IMPORTS,
         ] {
             out.extend(files_of(root, folder));
         }

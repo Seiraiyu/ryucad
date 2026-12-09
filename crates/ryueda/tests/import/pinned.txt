@@ -1,0 +1,118 @@
+# ryueda's design-import corpus (design 1145, ryueda 11.B): open KiCad
+# projects, each pinned to a commit and the SHA-256 of its KiCad files,
+# fetched by scripts/fetch-import-corpus.sh and never committed.
+# tests/import_corpus.rs checks them against manifest.txt.
+#
+#   cli <version>        the `kicad-cli version` every export is made with
+#   kicad <name> <repo> <commit> <project> <licence> <sha256>
+#       <repo> a GitHub owner/name; <project> the .kicad_pro's path in the
+#       repo at <commit> (no spaces); <licence> an SPDX id from the repo's
+#       LICENSE; <sha256> of `sha256sum`'s lines for the project folder's
+#       *.kicad_pro, *.kicad_sch, *.kicad_pcb and *.kicad_dru, sorted by
+#       name (LC_ALL=C), as the script computes it.
+#
+# The boards are ryudfm's pinned ones (crates/ryudfm/tests/corpus/pinned.txt),
+# with their schematics.
+cli 9.0.8
+kicad gb-cart256k-a Gekkio/gb-hardware b5ade559bd988fd6c4f5941615d4d6d79dec9098 GB-CART256K-A/GB-CART256K-A.kicad_pro CC-BY-4.0 6af6affdeda0e80cd2ff31e43b4fb2604d8f8e40171630d58dfd7dcf970ddbca
+kicad vna-se-probe antmicro/vna-se-probe 96d6af354c2ff3c1c5f82fabbc4676161fc8804b vna-se-probe.kicad_pro Apache-2.0 5dec7c31f39b5b99d9448f054da414bb8ced50d6f283eaecea8baa6a1b4fbe09
+kicad osm-l-bmc-som antmicro/osm-l-bmc-som 241e7d299ee2facb4149a8df5f21f0102b09e6a9 bmc-reference-osm.kicad_pro Apache-2.0 c1936f2896e183e1beb9a4e3a00d24f476d9d50d5a1d806b62d59baf795b5c5b
+kicad lpddr4-test-board antmicro/lpddr4-test-board 5c8b5d3c27d6f3e802dc2d9022a1b1e87b725e5b lpddr4-test-board.kicad_pro Apache-2.0 6ce55d52fa9ea9786ddaea5516ee32ed7ddebe1fb3f7d170f5e9aab3d17e3a76
+#
+# Altium libraries (ryueda 11.C), one file a line, fetched from
+# raw.githubusercontent.com at the commit and checked by its SHA-256;
+# tests/import_corpus.rs imports each set's files together (footprints
+# resolve within a set) against tests/import/altium-manifest.txt:
+#
+#   altium <set> <repo> <commit> <path> <licence> <sha256>
+#       <path> the file's path in the repo, spaces as %20.
+altium francescosacco francescosacco/HardwareLibrary 31097d05fb3b5fdec9da9a591bcab2ef481f2d5a Abracon/ASV.SchLib CC0-1.0 7cd5355f812bf9b65ad4ce417a09c9d32498cc8c168cc03ae46a98ef7d8fc76e
+altium francescosacco francescosacco/HardwareLibrary 31097d05fb3b5fdec9da9a591bcab2ef481f2d5a TDK/SPM6530T.PcbLib CC0-1.0 c8b29080a2b12287205912377c96e8e144be291ee7b69d738ed28d299ca884c2
+altium francescosacco-intlib francescosacco/HardwareLibrary 31097d05fb3b5fdec9da9a591bcab2ef481f2d5a Chyao%20Shiunn%20Electronics.IntLib CC0-1.0 a1af853fe28d8135d44d20d0dd3f9d0fa4abdf4f734125b227c43952b8b1a2ff
+altium raphaelchang raphaelchang/altium-libraries 2431161a9e026f412cb6db0d4c569faae047662b ICs/ICs-LevelShifters.SchLib MIT c053ec2093d7bf44242ea62e00915119392a9b66c1ded6480e1f508e47a1165e
+altium raphaelchang raphaelchang/altium-libraries 2431161a9e026f412cb6db0d4c569faae047662b Inductors/Inductors.PcbLib MIT ed0f1306b3ce643af488baff910448dbb748698081d7099ded87ffe07ace6ef4
+altium raphaelchang-intlib raphaelchang/altium-libraries 2431161a9e026f412cb6db0d4c569faae047662b Inductors/Project%20Outputs%20for%20Inductors/Inductors.IntLib MIT 289403f95a67885e621c4b9b9b35ebc42686922f40a88c3809e5869f1ef6f06f
+altium krgouveia krgouveia/altium-library e803200d1ebd334b15475e56487a7070bccf59fa lib/Antenna.SchLib BSD-3-Clause 0e18019d25ea4b0609aea6417e52523e23f6c619c6eca74b7accd729689170d4
+altium krgouveia krgouveia/altium-library e803200d1ebd334b15475e56487a7070bccf59fa lib/Antenna.PcbLib BSD-3-Clause 19f022e283f8d3c55a0329528d01ff7404e53b40d3a35254a0f630e0bcb3e1f2
+altium celeron Celeron/altium-CeleronLib 22984b181c9d147ce31048de194639ef42d62c46 CeleronLib_Module.SchLib MIT d1a3950042201d65c1285682e3c71d6580ecb7686162c531921f73fb5a9ab64a
+altium celeron Celeron/altium-CeleronLib 22984b181c9d147ce31048de194639ef42d62c46 CeleronLib_Module.PcbLib MIT 881a3d4bcf6d24c8e959505edc258238be38e3c73f8ba48a2ccde0c44756292b
+altium blinkinlabs Blinkinlabs/BlinkinlabsAltiumLibrary df9fc27848bc623e45d8622ea5d962f9bdb04b39 libraries/dblib_cap_murata/capacitor_dblib.SchLib MIT f8e5ddb9791468385e2a996b7177b397f0e876002331c7097ae0c2e6549cce0a
+altium blinkinlabs Blinkinlabs/BlinkinlabsAltiumLibrary df9fc27848bc623e45d8622ea5d962f9bdb04b39 libraries/dblib_cap_murata/cap_footprints.PcbLib MIT 5d0ef2c7aa2407cd2f741a434f31a9f84d7cf926a3a323ae6ab20aac72271142
+altium qwave QWaveSystems/QWAVE_Raspberry-Pi-CM4-Altium-Library e77d0a0a6500644cf0d62da4505071a2aa2a33fb CM4.SchLib MIT 2bc2d72af5247400f4252d2a82a580ecbef707fd2bc1c159ae339b65300fb66c
+#
+# Altium projects (ryueda 11.D), one file a line (the .PrjPcb and every
+# document it names), kept at <dir>/altium-projects/<set>/<path> so a
+# project finds its documents; tests/import_corpus.rs imports each set's
+# .PrjPcb against tests/import/altium-projects.txt:
+#
+#   altium-project <set> <repo> <commit> <path> <licence> <sha256>
+#   altium-ref <set> <repo> <commit> <path> <licence> <sha256> <kind>
+#       a fabrication output the repository commits (gerber-zip, pnp),
+#       kept likewise (zips unzipped beside themselves).
+altium-project sniffy-bug tudelft/sniffy-bug d7e823579d7e8086302ef31e50eacda069f54454 PCB/cf2loco.PrjPCB MIT acd2d4b886ea9939ae71f82d987f2b8d9da2bc576623b70ba49a70fe3666d21d
+altium-project sniffy-bug tudelft/sniffy-bug d7e823579d7e8086302ef31e50eacda069f54454 PCB/cf2loco.SchDoc MIT e6f4457f65c03229c9eaa2ec941320bfa72b6d1239cecc7f90c031270410f8d5
+altium-project sniffy-bug tudelft/sniffy-bug d7e823579d7e8086302ef31e50eacda069f54454 PCB/cf2loco.PcbDoc MIT 2e2ad91cc359b2d144309947c32c27a50eca1ecd3191a32ea02250ed440c99d8
+altium-project gbpp marshallh/gbpp 2aa972bf83e98fc7a51883871083fc8d2f710924 001/gbpp.PrjPcb MIT da6b2078ea201c124d86fda1480efb66ad9162ac2c959d2f9b9ee46bbb4b58ab
+altium-project gbpp marshallh/gbpp 2aa972bf83e98fc7a51883871083fc8d2f710924 001/main.PcbDoc MIT 21bd7673159293f3342139db65a7f427ed2908f77d1cbae38cef59b17823207e
+altium-project gbpp marshallh/gbpp 2aa972bf83e98fc7a51883871083fc8d2f710924 001/main.SchDoc MIT c94976d2ab654608cb0a93d634bfa856cb874cf69f4c6fdb5bec3f8155baabdd
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/MiroCard.PrjPcb BSD-3-Clause 0fbe0ce8d63f5503c0c3cd49b83a9fa622c92c064c9de7c01440187692486afa
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/pcb/MiroCard.PcbDoc BSD-3-Clause 48dfa6c8ba6f9865923165142b20983b5910e5f0a9f05a849b28a41d05460b3c
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/sch/00%20-%20Overview.SchDoc BSD-3-Clause 17d09969986a55547d20b90c338a02296dc2d05130fe76f9af123f8e61352105
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/sch/01%20-%20CC2650.SchDoc BSD-3-Clause 97b0b54ceb5329822f7c44e63eb8249e44ed099d4e202d7d5f388914fb28649c
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/sch/02%20-%20EnergyManagementUnit.SchDoc BSD-3-Clause 7c5cbe6adb4a7d9fb6ea21a2382b22dc9a064e91257b4ec7b3b16caf518c3afc
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/sch/03%20-%20AEM10941.SchDoc BSD-3-Clause 3b5f25d6d133808fa04cec3e7babc8677edbee2c303ee8c36b41a03a13a3359b
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/sch/04%20-%20Sensors.SchDoc BSD-3-Clause 0615fa5f367ddb37bdfcc97b763f7d2b0b84859e8d86bb03e8729f25500eb8bd
+altium-project mirocard ansgomez/mirocard-hardware 6e85cf7797dfc10967045d3333d37ff171d3841d MiroCard_V2.0/Altium_Files_MiroCard_V2/pcb/MiroCard_Panel.PcbDoc BSD-3-Clause 550be6184d7f716628d903c1d9646f04e240638d20698d707b4d07d655f648a6
+altium-project mems-instrumentation IanGlass/mems-instrumentation d9e9e1822e25042eddad3812e8728a661c90713f Circuit-Schematics/MEMS_Instrumentation.PrjPCB Apache-2.0 973fbbe9f251925ede9aeccf16858193c6e48b00e9a96471bf17c174f3d4db6d
+altium-project mems-instrumentation IanGlass/mems-instrumentation d9e9e1822e25042eddad3812e8728a661c90713f Circuit-Schematics/Stub_Tester.SchDoc Apache-2.0 d37999355b00d8dc2087788209bd5ea4f7cc25769a3a56b95f5d4cac1200ee27
+altium-project mems-instrumentation IanGlass/mems-instrumentation d9e9e1822e25042eddad3812e8728a661c90713f Circuit-Schematics/MEMS_Instrumentation.PcbDoc Apache-2.0 264aa820d3c07ce723242bdb7c01a3df56631e56f03d8a548a003b5957d68f59
+altium-project mems-instrumentation IanGlass/mems-instrumentation d9e9e1822e25042eddad3812e8728a661c90713f Circuit-Schematics/Standard_Bridge.SchDoc Apache-2.0 b50322797fc13f65885e494956485e911591bafb7674432f019defa4be404d58
+altium-project mems-instrumentation IanGlass/mems-instrumentation d9e9e1822e25042eddad3812e8728a661c90713f Circuit-Schematics/Amplifier.SchDoc Apache-2.0 8a233e4375329f45886425d3631b6a319354187b8a62201c4ec97c8a62d6a7ce
+altium-project mems-instrumentation IanGlass/mems-instrumentation d9e9e1822e25042eddad3812e8728a661c90713f Circuit-Schematics/Main.SchDoc Apache-2.0 79188a7bd40f6ff3b7781477f081bc7047c17ff05d0db0479f7e160572dcffe8
+altium-project odrive-v3 odriverobotics/ODriveHardware 079f30ac58f193226fcc552e4d6ba24553027ee1 v3/two_ax_PCB.PrjPcb MIT 1ae9c15c5fc5f9cbce403a7c5bdbe0dda1ab99901744cc3525eba00febed2e74
+altium-project odrive-v3 odriverobotics/ODriveHardware 079f30ac58f193226fcc552e4d6ba24553027ee1 v3/MotorCell.SchDoc MIT bc41a4c24e3b255111786a9f40cc6356698c5c1cd5ace293515844b8a3e09b52
+altium-project odrive-v3 odriverobotics/ODriveHardware 079f30ac58f193226fcc552e4d6ba24553027ee1 v3/MotorCell_noPow.SchDoc MIT 7d245ebd415bafe61bbde8a13835a785b02085d00f01f9c796bdc7562f7e675e
+altium-project odrive-v3 odriverobotics/ODriveHardware 079f30ac58f193226fcc552e4d6ba24553027ee1 v3/Top.SchDoc MIT a5aef6f5110d21523598d4dc85a8eeaa620d3b0a157b034ce84bf44c94c8090f
+altium-project odrive-v3 odriverobotics/ODriveHardware 079f30ac58f193226fcc552e4d6ba24553027ee1 v3/AuxHalfH.SchDoc MIT b95a2ffe542cdecc03c19f931429f4fd2c084ef6efb34cca42fb77ebbbb730ba
+altium-project odrive-v3 odriverobotics/ODriveHardware 079f30ac58f193226fcc552e4d6ba24553027ee1 v3/PCB.PcbDoc MIT 1b48867544751a9cf908056efe6c2180d86b6ebc7f2a715f8c1368a5a239d37f
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e 003-00004.PrjPcb CC-BY-4.0 eb8d416c7caadce4e4d58a8a2cc935630871047caea36942542e6d0d0d977dca
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e 003-00004.SchDoc CC-BY-4.0 49590261093cc4f3f50fc73895e099f4e19cf78f72a7632d74d1556bc49ec530
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e 003-00004.PcbDoc CC-BY-4.0 e9a11a64f5514e2ea71239b1bd45a1355430e28db466993d3e971ba641609b62
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e Lattice_ECP5.SchDoc CC-BY-4.0 0de5662f9b8aa7fdd74e760a86df758f847826845ebf9ac90eac597c87078360
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e Lattice_ECP5_power.SchDoc CC-BY-4.0 fa6a3a9e9bd255d01776da005cbb19aec090387b84c0b6cf00e51a87a802cb54
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e MEC8_Expansion.SchDoc CC-BY-4.0 3b8abdf9551347c2e7d7e602d1b9d007121faf8e579b6b9072ebba3c113d32e8
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e PCIe_x1_edge.SchDoc CC-BY-4.0 e812d0d700a04d05f0e589af517f6f9611b0b86883c02e2deff2c43925227128
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e FT2232HQ_LATTICE_JTAG.SchDoc CC-BY-4.0 9620d849555c217b32492be38a31eb015fc9166cfa848bcd5d42599d83f4c60e
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e MIC24085.SchDoc CC-BY-4.0 0c35df52d675adec3f30ce67fe189eaf19d3eaa26903defffd2b4590b5ada70e
+altium-project titan jsloan256/titan 015399f62680a524f9cd8b7144e4a87863364a6e Micron_DDR3_64Mx16.SchDoc CC-BY-4.0 cdfb4ede8ea6d3efbbced662018d6ab75cb608ddd6e5ebd5040a36b6a51cbb3c
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 US-Plus-CPM.PrjPcb Apache-2.0 d2603708abbca08663c02ba31c6c525ddb0650b3d922b9e2cade8d9a97f51a70
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/PCB.PcbDoc Apache-2.0 ff214325379f14ffa4d1b3666f03523af7dee9c994c9d9d638f3dc6c142eaf7a
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Supplies.SchDoc Apache-2.0 e97b5df9b589440f5e66fc756d9cc1ee15092d36fb7c8d76a2a7a314ce7c64f1
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/SoM-Connectors.SchDoc Apache-2.0 ef35fcab45b0154f6896882ffd86ed7da0ce63caa2ad1e17a73555237925dbb6
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Backplane-Connector.SchDoc Apache-2.0 db640d60729069cfc8640ad716d2deb43a82c0250904836cf0a2dfdc6a713438
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/SoM-MGTH.SchDoc Apache-2.0 7a546d7555697c558f981268bc717c54f5057fbb141d45dfaf2210d3467a6cfe
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Sensor-Connector.SchDoc Apache-2.0 ec3182eaf599974fc264f55a44f0437a2578e541da98cf4caed4ae863ec7ed94
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Display-Port.SchDoc Apache-2.0 f86d814745cc8bcfbeb331691b5b443c382daea2ee739afc515192304bd0b2cf
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Debug.SchDoc Apache-2.0 5f9cdf198a3e1a85ecc2f82ef6a8c820691917f72be6523d8f5d60789e43a136
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Interfaces.SchDoc Apache-2.0 f257d9e9d881efb5c95fab4a3bbf15c587380d15c60bbb08374a8dbe2488cbc4
+altium-project us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/HDMI.SchDoc Apache-2.0 bb11b8005ac0e14adb0df8c6c26d09ae02707f9e704e357e97027cab9ee385b4
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/LimeSDR-USB_1v4.PrjPcb CC-BY-3.0 92b365402019eec5b7d5dc6be86474ebc87de6c29bfef7721ac3bdbeacbb0ef1
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/01_BlockDiagram.SchDoc CC-BY-3.0 39f1f15fb10eb832cfe4b49a99357ad07810c2fdaadbebac63957c237c51085d
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/02_PowerDiagram.SchDoc CC-BY-3.0 f9e7da146e4967163b0fb173fae6740f6776fcec0a2489c211540c62c3ea8a70
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/03_ClockDiagram.SchDoc CC-BY-3.0 97c95ccd9d175601df461f05d05a3cf6e8b3273d9f5c30e797b786488113a061
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/04_LMS7002M_Misc.SchDoc CC-BY-3.0 4a9e9424efb231c3680027a3cd25809e8a728f9b9740bd02b159cc65160e8ef7
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/05_LMS7002M_RF1.SchDoc CC-BY-3.0 cc6aef7c626bcaf4c2038ce1c3f55c4be4d87c22c67d0a75910e794e449ea9a4
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/06_LMS7002M_RF2.SchDoc CC-BY-3.0 30420a4ec1ae516e2363bcafbc8e8b870719b8807a90b82d46a755fdf34ee219
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/07_LMS7002M_Power.SchDoc CC-BY-3.0 4a2452763955bc4341f922c3d31bfe8be79391f68f6ef5b05f269992683c2748
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/08_FPGA_banks_1_2_3_4.SchDoc CC-BY-3.0 4981260816bd12b0e5594f2d43a358d60e033e4754ea6a1d13e7bad01d1bdec9
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/09_FPGA_banks_5_6_7_8.SchDoc CC-BY-3.0 39eb8c0fe22e110a8a5a1c577b508971f9b1ef302d3cd9bc3d46a50231b0f7a0
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/10_FPGA_misc.SchDoc CC-BY-3.0 3695ceacb8a9c3454416e7ecbf08d295651052183292645269ef32c9d72b51ee
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/11_DDR2.SchDoc CC-BY-3.0 f263d5218c673da057474e06e5d09395ea2dcd6486e2158b747f8184c1554868
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/12_USB3_0_device.SchDoc CC-BY-3.0 f8e4fcf21ed2315729899856b698c0644537c52ee0a7b1388b0b837601aaad7b
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/13_USB3_0_power.SchDoc CC-BY-3.0 5793ffa2e07a0d705fd6401451a355dc07ace473eaa3568645d92f62d26598c4
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/14_Clocks.SchDoc CC-BY-3.0 2d62907a6cd06c16545cfdcc445d774082c6317901a48ba1476f8a3df3169369
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/Schematics/15_BoardPowerSupply.SchDoc CC-BY-3.0 6e76194edde1ffe131c1cf094488c10d8459d9f523786ea22f8abf2c15b0a222
+altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/PCB/LimeSDR-USB_1v4.PcbDoc CC-BY-3.0 3c6ea277bd5c1f2e77a91805f8f3057561df09b751b9e519754697cff063bacb
+altium-ref gbpp marshallh/gbpp 2aa972bf83e98fc7a51883871083fc8d2f710924 gbpp-001_rev0_20210808_gerber.zip MIT 954dc41299b4e7ed590279ee50b902ee7aae1de876012ca4d1d900abe9f47d55 gerber-zip
+altium-ref limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/LimeSDR-USB_1v4_DB_DFMr9_LMS031pad.zip CC-BY-3.0 95062e8e92ed5117ac70d90a41c51524a59ec91e36108a4c4b4b45ea7d3bc20c gerber-zip
+altium-ref us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Documentation/US-Plus-CPM-pnp.csv Apache-2.0 7630bb57904ba4108e9a23c181a200f63c34f0c189be1c2391f7b85dfe56ba99 pnp

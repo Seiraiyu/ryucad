@@ -1,6 +1,7 @@
 //! A board's fabrication layers and drills as `ryu-gerber`'s input
 //! (design 732): copper per side with each pad's, track's and via's X2
-//! attributes, mask, paste and silk per side, the profile, and plated and
+//! attributes, and footprints' copper graphics as `NonConductor` (#1381),
+//! mask, paste and silk per side, the profile, and plated and
 //! unplated drills. Gerber writes no region with a hole, so one (a custom
 //! pad's opening) is cut into pieces without one first.
 
@@ -46,8 +47,9 @@ pub const LAYERS: [(&str, &str, &str, &str, bool); 9] = [
 ];
 
 /// A copper layer's items: each pad on it (`.P`, `.N`, `.C`), then its
-/// tracks and the vias whose span holds it (`.N`).
-fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
+/// tracks and the vias whose span holds it (`.N`), its pours, then its
+/// footprints' copper graphics (`NonConductor`, `.C`; #1381).
+pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
     let n = s.n();
     let prefix = format!("{board}:");
     let mut out = Vec::new();
@@ -102,11 +104,21 @@ fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
             });
         }
     }
+    // Footprints' copper graphics (#1381): logos, antennas, net-tie copper,
+    // copper that claims no net, as KiCad writes them, with their part.
+    for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
+        out.push(Item {
+            shape: g.shape.clone(),
+            function: Some("NonConductor".into()),
+            component: Some(g.refdes.clone()),
+            ..Item::default()
+        });
+    }
     out
 }
 
 /// A layer drawn as it is, with no attributes.
-fn plain(s: &BoardShapes, name: &str) -> Vec<Item> {
+pub(crate) fn plain(s: &BoardShapes, name: &str) -> Vec<Item> {
     s.layers
         .get(name)
         .map(|v| {
@@ -337,6 +349,28 @@ pub fn drills(s: &BoardShapes) -> Vec<(String, Drills)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_profile_and_renders_draw_a_parts_notch() {
+        use crate::board::testing::{MM, cut_board};
+        let s = cut_board(20 * MM, 10 * MM, &[(9 * MM, 9 * MM, 11 * MM, 11 * MM)]);
+        let profile = layers("b", &s)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.function == "profile")
+            .unwrap();
+        let edges: usize = profile
+            .layer
+            .items
+            .iter()
+            .flat_map(|i| &i.shape.parts)
+            .map(|p| match &p.piece {
+                ryu_board::shape::Piece::Stroke(st) => st.path.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(edges, 8, "the board's rectangle with a notch in its top");
+    }
     use crate::board::shapes::{build, tests::a_net, tests::placed_with};
 
     fn routed() -> BoardShapes {
@@ -582,6 +616,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("pth", "Plated,1,2,PTH"), ("npth", "NonPlated,1,2,NPTH")]
         );
+    }
+
+    #[test]
+    fn a_footprints_copper_graphic_is_non_conductor_copper_on_its_layer() {
+        let (_d, mut p, id) = crate::board::shapes::tests::placed();
+        // A 0.2 mm square between the 0402's pads (their inner edges 0.24 mm
+        // from its origin): clear of both.
+        crate::board::shapes::tests::with_graphic(
+            &mut p,
+            "copper.top",
+            serde_json::json!({"type": "rect", "start": [-100_000, -100_000], "end": [100_000, 100_000], "width_nm": 0, "fill": true}),
+        );
+        let s = crate::board::shapes::build(&p, &p.boards[&id]).unwrap();
+        let placed: std::collections::BTreeSet<&str> =
+            s.pads.iter().map(|x| x.occurrence.as_str()).collect();
+        assert_eq!(s.copper_graphics.len(), placed.len());
+        let files = layers("b", &s).unwrap();
+        let top = &files[0].layer;
+        let logos: Vec<&Item> = top
+            .items
+            .iter()
+            .filter(|i| i.function.as_deref() == Some("NonConductor"))
+            .collect();
+        assert_eq!(logos.len(), placed.len());
+        assert!(
+            logos
+                .iter()
+                .all(|i| i.net.is_none() && i.pad.is_none() && i.component.is_some())
+        );
+        assert!(
+            files[1]
+                .layer
+                .items
+                .iter()
+                .all(|i| i.function.as_deref() != Some("NonConductor")),
+            "top copper only"
+        );
+        let sw = ryu_gerber::Software {
+            vendor: "v".into(),
+            application: "a".into(),
+            version: "0".into(),
+        };
+        let g = ryu_gerber::gerber::write(top, &sw).unwrap();
+        assert!(g.contains("%TA.AperFunction,NonConductor*%"), "{g}");
     }
 
     #[test]

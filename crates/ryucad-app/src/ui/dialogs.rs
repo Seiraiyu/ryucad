@@ -369,6 +369,7 @@ pub fn preferences(ctx: &egui::Context, ws: &mut Workspace, open: &mut bool, vie
                     toggle(ui, ws, "display.datums", "Draw datums, paths and helices");
                     toggle(ui, ws, "display.threads", "Draw cosmetic threads");
                     toggle(ui, ws, "display.annotations", "Draw annotations' pins");
+                    toggle(ui, ws, "display.assumptions", "Draw uncertainty marks");
                     toggle(ui, ws, "display.nav_cube", "Navigation cube");
                     toggle(ui, ws, "display.triad", "Axis triad");
                     toggle(ui, ws, "display.origin", "Origin axes and planes");
@@ -505,42 +506,256 @@ fn line_grid(ui: &mut egui::Ui, id: &str, lines: &[(String, String)]) {
 /// Tools > Measure, while on: what the picks measured, with Copy. Esc or
 /// closing it leaves the tool.
 pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
+    use crate::core::measure::{Options, pick_text};
     let mut open = ws.view.measure.on;
     if !open {
         return;
     }
-    let mut copy = None;
+    /// What the window asks for, done once it is drawn.
+    enum Do {
+        Unpick(serde_json::Value),
+        Keep,
+        Save(String),
+        Copy(String),
+        Remeasure(Options),
+        Forget(usize),
+        Open(serde_json::Value),
+    }
+    let mut todo = Vec::new();
     window("Measure", view)
         .open(&mut open)
-        .default_width(360.0)
+        .default_width(380.0)
         .show(ctx, |ui| {
             let t = &ws.view.measure;
+            // The picks, each with Remove.
             if t.picks.is_empty() {
-                ui.label("Pick a face, edge or vertex: its properties. Pick a second: the distance and angle between them. Two holes' edges or bores: the distance between their centres too.");
-                return;
+                ui.label("Click faces, edges, vertices or points to measure (up to 8). Alt+click offers an entity's snap points; Tools > Points only keeps to points.");
             }
             for p in &t.picks {
-                ui.monospace(p);
+                ui.horizontal(|ui| {
+                    ui.monospace(pick_text(p));
+                    if ui.small_button("Remove").clicked() {
+                        todo.push(Do::Unpick(p.clone()));
+                    }
+                });
             }
-            ui.separator();
-            if let Some(e) = &t.error {
-                ui.colored_label(ui.visuals().error_fg_color, &e.message);
-                return;
+            // The current result, or the preview.
+            if !t.picks.is_empty() {
+                ui.separator();
+                if let Some(e) = &t.error {
+                    ui.colored_label(ui.visuals().error_fg_color, &e.message);
+                } else if let Some(r) = &t.reading {
+                    line_grid(ui, "measure lines", &r.lines);
+                    ui.horizontal(|ui| {
+                        if ui.button("Keep").clicked() {
+                            todo.push(Do::Keep);
+                        }
+                        if ui.button("Copy").clicked() {
+                            todo.push(Do::Copy(t.text()));
+                        }
+                    });
+                    // Saved as measures/<id>.json, updated with the model
+                    // (35.E).
+                    ui.horizontal(|ui| {
+                        let key = ui.scope_id().with("measure save name");
+                        let mut name = ui
+                            .data_mut(|d| d.get_temp::<String>(key))
+                            .unwrap_or_else(|| r.label.clone().unwrap_or_default());
+                        ui.add(
+                            egui::TextEdit::singleline(&mut name)
+                                .desired_width(140.0)
+                                .hint_text("name"),
+                        );
+                        if crate::ui::modes::button(ui, ws, "measure.save", "Save")
+                            .on_hover_text("Keep it with the project, updated with the model")
+                            .clicked()
+                        {
+                            todo.push(Do::Save(name.clone()));
+                        }
+                        ui.data_mut(|d| d.insert_temp(key, name));
+                    });
+                } else {
+                    ui.spinner();
+                }
             }
-            let Some(r) = &t.reading else {
-                ui.spinner();
-                return;
-            };
-            line_grid(ui, "measure lines", &r.lines);
-            if ui.button("Copy").clicked() {
-                copy = Some(t.text());
+            if t.reading.is_none() {
+                match &t.preview.shown {
+                    Some((_, Ok(r))) => {
+                        for (l, v) in &r.lines {
+                            ui.weak(format!("{l}: {v}"));
+                        }
+                    }
+                    _ => {
+                        if let Some(n) = t.preview.note() {
+                            ui.weak(n);
+                        }
+                    }
+                }
+            }
+            // Options, on demand.
+            let mut o = t.options.clone();
+            let before = o.clone();
+            let header = egui::CollapsingHeader::new("Options")
+                .id_salt("measure options")
+                .open(Some(o.open))
+                .show(ui, |ui| {
+                    egui::Grid::new("measure options grid").num_columns(2).show(ui, |ui| {
+                        ui.label("Mode");
+                        let modes = ["auto", "min", "max", "centre", "min_arc", "max_arc", "projected", "along", "clearance"];
+                        let shown = o.mode.clone().unwrap_or_else(|| "auto".into());
+                        egui::ComboBox::from_id_salt("measure mode")
+                            .selected_text(shown.clone())
+                            .show_ui(ui, |ui| {
+                                for m in modes {
+                                    if ui.selectable_label(shown == m, m).clicked() {
+                                        o.mode = (m != "auto").then(|| m.to_owned());
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Direction");
+                        match o.onto.clone() {
+                            // A direction given (an opened spec's): kept
+                            // as it is until cleared.
+                            Some(v @ serde_json::Value::Object(_)) => {
+                                ui.horizontal(|ui| {
+                                    ui.weak(if v["from"] == "screen" {
+                                        "the screen, as it was".to_owned()
+                                    } else {
+                                        v["direction"].to_string()
+                                    });
+                                    if ui.small_button("Clear").clicked() {
+                                        o.onto = None;
+                                    }
+                                });
+                            }
+                            other => {
+                                let mut d = other
+                                    .as_ref()
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                ui.horizontal(|ui| {
+                                    for axis in ["x", "y", "z", "screen"] {
+                                        if ui.selectable_label(d == axis, axis).clicked() {
+                                            d = axis.to_owned();
+                                        }
+                                    }
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut d)
+                                            .desired_width(90.0)
+                                            .hint_text("a reference"),
+                                    );
+                                });
+                                o.onto = (!d.is_empty()).then(|| serde_json::json!(d));
+                            }
+                        }
+                        ui.end_row();
+                        ui.label("In plane");
+                        ui.checkbox(&mut o.in_plane, "");
+                        ui.end_row();
+                        ui.label("Frame");
+                        let mut f = o.frame.clone().unwrap_or_default();
+                        ui.add(egui::TextEdit::singleline(&mut f).hint_text("world"));
+                        o.frame = (!f.is_empty() && f != "world").then_some(f);
+                        ui.end_row();
+                        ui.label("Unit");
+                        let shown = o.unit.clone().unwrap_or_else(|| "default".into());
+                        egui::ComboBox::from_id_salt("measure unit")
+                            .selected_text(shown.clone())
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(o.unit.is_none(), "default").clicked() {
+                                    o.unit = None;
+                                }
+                                for u in ryucad::units::Unit::ALL {
+                                    if ui.selectable_label(shown == u.as_str(), u.as_str()).clicked() {
+                                        o.unit = Some(u.as_str().to_owned());
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Precision");
+                        ui.horizontal(|ui| {
+                            let mut on = o.precision.is_some();
+                            ui.checkbox(&mut on, "");
+                            let mut p = o.precision.unwrap_or(3);
+                            ui.add_enabled(on, egui::DragValue::new(&mut p).range(0..=9));
+                            o.precision = on.then_some(p);
+                        });
+                        ui.end_row();
+                    });
+                });
+            if header.header_response.clicked() {
+                o.open = !o.open;
+            }
+            if o != before {
+                todo.push(Do::Remeasure(o));
+            }
+            // Results kept, newest first.
+            if !t.results.is_empty() {
+                ui.separator();
+                ui.strong("Results");
+                for (i, k) in t.results.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(k.reading.label.clone().unwrap_or_else(|| k.command()));
+                        if ui.small_button("Copy").clicked() {
+                            todo.push(Do::Copy(k.text()));
+                        }
+                        if ui.small_button("Remove").clicked() {
+                            todo.push(Do::Forget(i));
+                        }
+                    });
+                }
+            }
+            // The session's history, reopened.
+            if !t.history.is_empty() {
+                egui::CollapsingHeader::new("History")
+                    .id_salt("measure history")
+                    .show(ui, |ui| {
+                        for (i, k) in t.history.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(k.reading.label.clone().unwrap_or_default());
+                                ui.weak(k.command());
+                                if ui.small_button("Open").on_hover_text("Measure it again").clicked() {
+                                    todo.push(Do::Open(k.spec.clone()));
+                                }
+                            });
+                            let _ = i;
+                        }
+                    });
             }
         });
-    if let Some(text) = copy {
-        ctx.copy_text(text);
+    for d in todo {
+        match d {
+            Do::Unpick(p) => ws.measure_pick(p),
+            Do::Keep => ws.view.measure.keep(),
+            Do::Save(name) => ws.save_measure(name),
+            Do::Copy(text) => ctx.copy_text(text),
+            Do::Remeasure(o) => {
+                let changed = o.mode != ws.view.measure.options.mode
+                    || o.onto != ws.view.measure.options.onto
+                    || o.in_plane != ws.view.measure.options.in_plane
+                    || o.frame != ws.view.measure.options.frame
+                    || o.unit != ws.view.measure.options.unit
+                    || o.precision != ws.view.measure.options.precision;
+                ws.view.measure.options = o;
+                if changed {
+                    ws.measure_now();
+                }
+            }
+            Do::Forget(i) => {
+                if i < ws.view.measure.results.len() {
+                    ws.view.measure.results.remove(i);
+                }
+            }
+            Do::Open(spec) => {
+                ws.view.measure.open_spec(&spec);
+                ws.measure_now();
+            }
+        }
     }
     if !open {
-        ws.view.measure.set(false);
+        ws.measure_off();
     }
 }
 

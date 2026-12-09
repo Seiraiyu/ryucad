@@ -298,7 +298,8 @@ enum Command {
         #[arg(long)]
         offline: bool,
         /// Also say what changed electrically since this revision
-        /// (diff --netlist from it to the working files).
+        /// (diff --netlist from it to the working files, and each board's
+        /// DRC change).
         #[arg(long, value_name = "REV")]
         against: Option<String>,
         #[command(flatten)]
@@ -308,7 +309,8 @@ enum Command {
     /// working files by default): files by JSON pointer, each block's
     /// components, nets, instances, ports and buses by reference path,
     /// layouts and the library counted (--layout, --library for each
-    /// key), and with --netlist each design flattened and compared.
+    /// key), with --netlist each design flattened and compared, and
+    /// boards counted (--boards for each object, --drc for their DRC).
     Diff {
         /// The older revision (HEAD by default; `working` is the files on disk).
         #[arg(long, value_name = "REV")]
@@ -331,6 +333,17 @@ enum Command {
         /// List what is the same too.
         #[arg(long)]
         all: bool,
+        /// Each board's objects by key: placements moved, rotated, flipped;
+        /// tracks, vias, pours… by member.
+        #[arg(long)]
+        boards: bool,
+        /// Only this board (by ID or name), its objects listed.
+        #[arg(long)]
+        board: Option<String>,
+        /// Each board's DRC on both sides: findings appeared and gone, nets
+        /// opened and closed.
+        #[arg(long)]
+        drc: bool,
     },
     /// Lay out a design's schematics (the project's one design, or
     /// --design), or one --block, over their layout files, writing those
@@ -513,6 +526,10 @@ enum Command {
     /// (a component, net, pin, port or instance as scene names it) or
     /// `<design>:<block>/sheet:<id>`, with the sheet and box that draw it,
     /// or what took it away (removed_in: design or block; gone).
+    ///
+    /// A board anchor is board/<board>:<owner>, the owner as board scene
+    /// names it (U1, U1/3, track/<id>, via/<id>, pour/<id>, outline): its
+    /// side, layers and box on the board, or removed_in: board, or gone.
     Resolve {
         #[arg(required = true, value_name = "REF")]
         refs: Vec<String>,
@@ -534,7 +551,7 @@ enum Command {
     /// Fab presets: the built-in ones and the project's own (presets/<id>.json).
     #[command(subcommand)]
     Preset(PresetCmd),
-    /// Import libraries from other tools: KiCad's for now.
+    /// Import from other tools: KiCad libraries, and design imports' records.
     #[command(subcommand)]
     Import(ImportCmd),
     /// The daemon's activity log: every change it made or saw, newest
@@ -741,6 +758,113 @@ enum ImportCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Altium Designer libraries (.SchLib, .PcbLib, .IntLib), with their
+    /// embedded STEP models, into this project's library (or --into a
+    /// library project it names). Importing again updates what changed
+    /// and deletes nothing.
+    Altium {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Name an Altium mechanical layer: N=courtyard, N=fab or N=edge
+        /// (N 1 to 16; repeatable). Each other mechanical layer becomes
+        /// user.N.
+        #[arg(long = "mechanical", value_name = "N=LAYER")]
+        mechanical: Vec<String>,
+        /// A library project's alias to write instead of this project's
+        /// library.
+        #[arg(long, value_name = "ALIAS")]
+        into: Option<String>,
+        /// Read and check everything, write nothing, and say what would
+        /// change.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Another tool's design: a KiCad project (.kicad_pro, or a folder
+    /// holding one), schematic or board, or an Altium project (.PrjPcb),
+    /// schematic (.SchDoc) or board (.PcbDoc). Its symbols and footprints join
+    /// this project's library; its schematic becomes a design, drawn from
+    /// the source's places (--layout fresh lays it out anew); its board a
+    /// board of that design. One logged change, recorded in
+    /// imports/<name>.json.
+    Design {
+        path: PathBuf,
+        /// kicad or altium (the extension says it when left out).
+        #[arg(long)]
+        format: Option<String>,
+        /// The import's name (the project file's name when left out).
+        #[arg(long)]
+        name: Option<String>,
+        /// The design's ID (derived from the import's name when left out).
+        #[arg(long, value_name = "ID")]
+        design: Option<String>,
+        /// The board's ID (derived from the import's name when left out).
+        #[arg(long, value_name = "ID")]
+        board: Option<String>,
+        /// keep: the source's places as the starting layout; fresh: laid
+        /// out from nothing.
+        #[arg(long, value_parser = ["keep", "fresh"])]
+        layout: Option<String>,
+        /// Make a ryueda project in DIR first (as `ryueda init` there), and
+        /// import into it.
+        #[arg(long, value_name = "DIR")]
+        init: Option<PathBuf>,
+        /// Read, plan and check everything, write nothing, and say what
+        /// would be written.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        long: LongArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Read a design import's source again. Files untouched here take the
+    /// source's changes; files edited here keep their edits; files changed
+    /// on both sides are conflicts, kept as ours unless --take source names
+    /// them (every one when no FILE is named). One logged change.
+    Update {
+        name: String,
+        /// `source`: take the source's version of the conflicting FILEs.
+        #[arg(long, value_parser = ["source"])]
+        take: Option<String>,
+        /// Project files (as the conflicts name them) --take source covers.
+        #[arg(value_name = "FILE", requires = "take")]
+        files: Vec<String>,
+        /// Read, plan and check everything, write nothing, and say what
+        /// would change.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        long: LongArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Compare the project with its source as ryueda reads it: the same
+    /// pins on the same nets, and no copper open or joined that the source
+    /// has whole. Fails when they differ.
+    Check {
+        name: String,
+        #[command(flatten)]
+        long: LongArgs,
+    },
+    /// The project's design imports, each with whether its source has
+    /// moved since it was imported.
+    List,
+    /// One design import's record: its source files then and now. With
+    /// --check, fail when the source has moved.
+    Show {
+        name: String,
+        #[arg(long)]
+        check: bool,
+    },
+    /// Delete a design import's record; the files it wrote stay, as the
+    /// project's own.
+    Forget {
+        name: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
 }
 
 #[derive(Subcommand)]
@@ -931,6 +1055,10 @@ enum FootprintCmd {
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
+        /// Its tallest point above the board, placed on top (a length): what
+        /// height keepouts judge.
+        #[arg(long)]
+        height: Option<String>,
         /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
@@ -960,6 +1088,10 @@ enum FootprintCmd {
         /// for more (the whole list).
         #[arg(long = "flag")]
         flags: Vec<String>,
+        /// Its tallest point above the board, placed on top (a length), or
+        /// none: what height keepouts judge.
+        #[arg(long)]
+        height: Option<String>,
         /// No flags.
         #[arg(long)]
         no_flags: bool,
@@ -1301,6 +1433,62 @@ enum ReleaseCmd {
     /// release that has none, and move those that point elsewhere.
     /// Nothing is pushed or deleted.
     Sync,
+    /// Build a board's or a design's official release's package (design
+    /// 1035) from its official commit alone: a board's fab files and
+    /// renders, a design's BOM, assembly files and schematic, with the
+    /// record and a manifest of every file's hash, as one deterministic
+    /// zip. `release package verify` checks one someone was sent.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Package {
+        #[command(subcommand)]
+        cmd: Option<PackageCmd>,
+        #[command(flatten)]
+        args: PackageArgs,
+    },
+}
+
+#[derive(clap::Args)]
+struct PackageArgs {
+    /// The board or design.
+    #[arg(required = true)]
+    part: Option<String>,
+    /// The release; the part's latest official one if left out.
+    #[arg(long)]
+    label: Option<String>,
+    /// The zip to write, or a folder (one that exists, or a path ending
+    /// in /) to write the package's files into, outside the project;
+    /// <number>-<label>.zip here if left out.
+    #[arg(long, value_name = "FILE.zip|DIR/", conflicts_with = "into")]
+    out: Option<std::path::PathBuf>,
+    /// A folder to write the zip into, under its own name.
+    #[arg(long, value_name = "DIR")]
+    into: Option<std::path::PathBuf>,
+    /// The formats, comma-separated (bom, render, fab, assembly,
+    /// schematic), instead of the project's packages.formats.
+    #[arg(long, value_delimiter = ',')]
+    formats: Option<Vec<String>>,
+    /// Build each of a design's boards' packages too, for their hashes.
+    #[arg(long)]
+    with_children: bool,
+    #[command(flatten)]
+    long: LongArgs,
+}
+
+#[derive(Subcommand)]
+enum PackageCmd {
+    /// Check a package someone was sent against this clone, offline:
+    /// every file against the manifest, the manifest against the
+    /// release, and the package tag ryupdm/<part>/<label>.package when
+    /// fetched. Fails (exit 1) when it doesn't verify.
+    Verify {
+        file: std::path::PathBuf,
+        /// Also build it again and compare the bytes (needs the ryueda
+        /// that built it).
+        #[arg(long)]
+        rebuild: bool,
+        #[command(flatten)]
+        long: LongArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1810,8 +1998,12 @@ enum BoardCmd {
         /// {type: arc, mid: [x, y], to: [x, y]}]}; integers are nanometres, strings
         /// lengths ("10 mm", or "10" in the project's unit).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "OPS", conflicts_with = "envelope")]
         outline: Option<String>,
+        /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
+        /// its outline, cutouts, holes and keepouts, MCAD's until detached.
+        #[arg(long, value_name = "FILE", conflicts_with = "rect")]
+        envelope: Option<PathBuf>,
         /// Copper layers (the preset's by default): N of the preset's copper
         /// with equal FR-4 between, filling its board thickness.
         #[arg(long, value_name = "N")]
@@ -1870,9 +2062,11 @@ enum BoardCmd {
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
         /// request changes them; --at puts it on the top unless --side says
-        /// bottom; without --at or a constraint a placed part stays where it
-        /// is, on its side. Parts placed by one request don't see each
-        /// other's new places: place them in turn.
+        /// bottom; without --at a placed part stays where it is, on its
+        /// side, unless a constraint given doesn't hold there: then the
+        /// legaliser moves it, its entry says moved_from and the answer's
+        /// moved says from where to where. Parts placed by one request don't
+        /// see each other's new places: place them in turn.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         /// Degrees counterclockwise.
@@ -1964,6 +2158,17 @@ enum BoardCmd {
         /// Mark each finding's place.
         #[arg(long)]
         findings: bool,
+        /// Draw the working board marked against this Git revision: what
+        /// changed in the diff colours, gone and old places dashed.
+        #[arg(long, value_name = "REV")]
+        compare: Option<String>,
+        /// Fit the board at this revision too (repeatable; working for the
+        /// files on disk), so a before and an after line up. Not with
+        /// --window.
+        #[arg(long, value_name = "REV")]
+        frame: Vec<String>,
+        #[command(flatten)]
+        rev: Rev,
     },
     /// Remove a part's placement.
     Unplace {
@@ -1980,13 +2185,48 @@ enum BoardCmd {
         rev: Rev,
     },
     /// A board: its file, each occurrence's placement, with --pads every
-    /// pad, with --pours every pour as filled.
+    /// pad, with --pours every pour as filled, with --tracks every track
+    /// and with --vias every via.
     Show {
         board: String,
         #[arg(long)]
         pads: bool,
         #[arg(long)]
         pours: bool,
+        #[arg(long)]
+        tracks: bool,
+        #[arg(long)]
+        vias: bool,
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A board's layers as polygons by owner, as ryueda-app draws them,
+    /// with the ratsnest and findings.
+    Scene {
+        board: String,
+        /// Only these layers (`copper.top`, `mask.bottom`); every layer by
+        /// default.
+        #[arg(long = "layer")]
+        layers: Vec<String>,
+        /// Owner hashes already held: those owners come without polygons.
+        #[arg(long = "have")]
+        have: Vec<String>,
+        /// A token an earlier scene gave: only the owners changed since,
+        /// and `removed` (never with --have).
+        #[arg(long)]
+        since: Option<String>,
+        /// json (the default), binary (the polygons as
+        /// `ryueda.board-planes.1` bytes, written to --out) or none (each
+        /// owner's layers named, no polygons).
+        #[arg(long)]
+        planes: Option<String>,
+        /// Where binary planes go.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Mark the working board against this Git revision: owners added,
+        /// changed or moved, the revision's ghosts and moved parts' leaders.
+        #[arg(long, value_name = "REV")]
+        compare: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -2039,7 +2279,9 @@ enum BoardCmd {
         /// A via: X,Y or near:REF; repeat, each with its --to-layer.
         #[arg(long, value_name = "AT")]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// A length; the rules' width when left out.
@@ -2109,7 +2351,9 @@ enum BoardCmd {
         /// A via pair at X,Y on the centreline; repeat, each with its --to-layer.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         via: Vec<String>,
-        /// The layer each --via goes on to, in order.
+        /// The layer each --via goes on to, in order. On a preset that makes
+        /// only through vias (jlc-2l, jlc-4l) every via is a through via, an
+        /// inner layer's too.
         #[arg(long = "to-layer", value_name = "L")]
         to_layer: Vec<String>,
         /// 45 (the default), 90 or arc.
@@ -2196,6 +2440,8 @@ enum BoardCmd {
         /// Only findings of this code; repeat for more.
         #[arg(long = "code")]
         codes: Vec<String>,
+        #[command(flatten)]
+        rev: Rev,
     },
     /// The board's rules: defaults and per net class over its preset's floor.
     #[command(subcommand)]
@@ -2207,6 +2453,11 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
+    /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
+    /// drill, keepouts, all MCAD's until detached), or `detach` it.
+    #[command(subcommand)]
+    Envelope(EnvelopeCmd),
     /// Pours: copper of one net filled over an area or the whole board,
     /// clear of other nets, with thermal spokes to its pads; refilled on
     /// every write.
@@ -2295,6 +2546,24 @@ enum BoardCmd {
     },
     /// Parts placed, nets routed and open, findings by code.
     Status { board: String },
+    /// The board's mechanical description into --out (ryueda 9.B): its
+    /// PCBA document `<board>.pcba.json`, for `ryucad import`, and the
+    /// STEP models it names as `models/<blake3>.step`. The outline is the
+    /// effective one (parts' edge cuts included); vias' holes only with
+    /// --vias. With --check FILE nothing is written: it answers whether
+    /// FILE is what would be written now (mcad_stale names what differs).
+    Mcad {
+        board: String,
+        /// The folder to write into; required unless --check.
+        #[arg(long, required_unless_present = "check")]
+        out: Option<PathBuf>,
+        /// Vias' holes in the bare board too.
+        #[arg(long)]
+        vias: bool,
+        /// A PCBA document to compare with what would be written now.
+        #[arg(long, conflicts_with = "out")]
+        check: Option<PathBuf>,
+    },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
     /// drills, the BOM and pick and place, and manifest.json. Refused
     /// (drc_failed) while the board has a DRC error, unless
@@ -2312,6 +2581,16 @@ enum BoardCmd {
         out: PathBuf,
         #[arg(long)]
         allow_errors: bool,
+        /// What to write: `gerber` (the fabrication package: Gerbers,
+        /// drills, BOM and pick and place; the default) or `ipc2581`
+        /// (`<board>.ipc2581.xml`, IPC-2581 revision C); give it twice
+        /// for both.
+        #[arg(long = "format")]
+        formats: Vec<String>,
+        /// The IPC-2581 file's time (`2026-11-30T12:00:00Z`); else the
+        /// last commit's when the board is as committed, else now.
+        #[arg(long)]
+        time_stamp: Option<String>,
     },
 }
 
@@ -2580,6 +2859,30 @@ enum DrawingCmd {
 }
 
 #[derive(Subcommand)]
+enum EnvelopeCmd {
+    /// Apply an envelope: the board's outline and cutouts, its circles as
+    /// NPTH holes (larger than the preset's largest drill: routed cutouts) and
+    /// its keepouts. Applied again, it replaces what the last one wrote and
+    /// nothing else. --check answers envelope_unapplied when it isn't applied.
+    Apply {
+        board: String,
+        /// The envelope's file.
+        file: PathBuf,
+        #[arg(long)]
+        check: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Take the envelope's marks off: the shapes stay, and ryueda's commands
+    /// edit them again.
+    Detach {
+        board: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum KeepoutCmd {
     /// A keepout by --rect X0,Y0,X1,Y1 or --contour JSON, keeping --keep
     /// kinds (copper, tracks, vias, pads, pours, placements, holes; repeat)
@@ -2598,6 +2901,14 @@ enum KeepoutCmd {
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
+        /// Keep out parts taller than this (a length; 0 keeps out every part):
+        /// judged against footprints' heights (ryueda 9.C).
+        #[arg(long)]
+        max_height: Option<String>,
+        /// The side a height keepout judges parts on: top or bottom (both by
+        /// default).
+        #[arg(long)]
+        side: Option<String>,
         #[arg(long)]
         id: Option<String>,
         /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..], id?}].
@@ -2621,6 +2932,12 @@ enum KeepoutCmd {
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
+        /// A height keepout's height (a length), or none.
+        #[arg(long)]
+        max_height: Option<String>,
+        /// top, bottom, or both.
+        #[arg(long)]
+        side: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3440,6 +3757,10 @@ enum ReviewCmd {
         /// default).
         #[arg(long)]
         commit: Option<String>,
+        /// The project's folder in the repository, when two projects have
+        /// the part (the service asks for it then).
+        #[arg(long, value_name = "PATH")]
+        project: Option<String>,
     },
     /// Reply in a thread.
     Reply { thread: String, text: String },
@@ -3450,7 +3771,7 @@ enum ReviewCmd {
     /// Merge the base into the pull request's head with ryueda's driver
     /// (Merge in), when GitHub's line merge conflicts and ryueda's doesn't.
     Update { pr: Option<u64> },
-    /// Download the sheets before and after into a folder.
+    /// Download the sheets and boards before and after into a folder.
     Renders {
         pr: Option<u64>,
         #[arg(long, value_name = "DIR")]
@@ -3459,6 +3780,35 @@ enum ReviewCmd {
     /// What the release records the pull request proposes still need,
     /// and what blocks them.
     Approvals { pr: Option<u64> },
+    /// A board's or a design's release package on the service: get it
+    /// (download and verify it against this clone), have it built, or
+    /// share it.
+    #[command(subcommand)]
+    Package(ReviewPackageCmd),
+}
+
+#[derive(Subcommand)]
+enum ReviewPackageCmd {
+    /// Download a release's package and verify it against this clone, offline.
+    Get {
+        part: String,
+        label: String,
+        /// The zip to write; <part>-<label>.zip here if left out.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Have the service build a release's package that has none, or retry
+    /// one that hit a limit (repo admin).
+    Build { part: String, label: String },
+    /// An expiring link to a release's package for someone without access
+    /// (repo write): a fabricator gets the board's files this way.
+    Share {
+        part: String,
+        label: String,
+        /// How long it lasts, 1 to 30 days (7 if left out).
+        #[arg(long)]
+        days: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3493,8 +3843,9 @@ enum MergeCmd {
         /// A planned repair's ID.
         #[arg(long, group = "how", value_name = "ID")]
         repair: Option<String>,
-        /// Fail with `conflict` unless the first conflict's block (or the
-        /// project, for a file outside blocks) is still at this revision.
+        /// Fail with `conflict` unless the first conflict's board (for a
+        /// board item or a file under boards/), block, or the project (for
+        /// any other file) is still at this revision.
         /// Refused (`invalid_param`) while ryueda.json holds a conflict
         /// record: the project has no revision until it is settled.
         #[arg(long = "expect", value_name = "REVISION")]
@@ -3600,6 +3951,72 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             spice: all(spice),
             into: into.clone(),
             dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::Altium {
+            paths,
+            mechanical,
+            into,
+            dry_run,
+            expect,
+        }) => Request::ImportAltium {
+            paths: all(paths),
+            mechanical: mechanical
+                .iter()
+                .map(|m| match m.split_once('=') {
+                    Some((n, l)) => (n.trim().to_owned(), l.trim().to_owned()),
+                    None => (m.clone(), String::new()),
+                })
+                .collect(),
+            into: into.clone(),
+            dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::Design {
+            path,
+            format,
+            name,
+            layout,
+            design,
+            board,
+            dry_run,
+            expect,
+            ..
+        }) => Request::ImportDesign {
+            design: design.clone(),
+            board: board.clone(),
+            path: absolute(here, path),
+            format: format.clone(),
+            name: name.clone(),
+            layout: match layout.as_deref() {
+                Some("fresh") => ryueda::import::record::Layout::Fresh,
+                _ => ryueda::import::record::Layout::Keep,
+            },
+            dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::Update {
+            name,
+            take,
+            files,
+            dry_run,
+            expect,
+            ..
+        }) => Request::ImportUpdate {
+            name: name.clone(),
+            take_all: take.is_some() && files.is_empty(),
+            take_source: if take.is_some() { files.clone() } else { Vec::new() },
+            dry_run: *dry_run,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Import(ImportCmd::Check { name, .. }) => Request::ImportCheck { name: name.clone() },
+        Command::Import(ImportCmd::List) => Request::ImportList {},
+        Command::Import(ImportCmd::Show { name, check }) => Request::ImportShow {
+            name: name.clone(),
+            check: *check,
+        },
+        Command::Import(ImportCmd::Forget { name, expect }) => Request::ImportForget {
+            name: name.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Info => Request::ProjectInfo {},
@@ -3845,6 +4262,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             block: block.clone(),
             sheet: sheet.clone(),
             layer: layer.clone(),
+            board: None,
             camera: match (centre, zoom) {
                 (Some(c), Some(z)) => Some(ryueda::view::Camera {
                     centre_nm: point_nm(c)?,
@@ -3869,17 +4287,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
             footprint: footprint.clone(),
         },
-        Command::Footprint(FootprintCmd::Create { name, id, mount, ops, expect }) => {
+        Command::Footprint(FootprintCmd::Create { name, id, mount, height, ops, expect }) => {
             Request::FootprintCreate {
                 name: name.clone(),
                 id: id.clone(),
                 mount: mount.clone(),
+                height: height.clone(),
                 ops: ops.0.clone(),
                 expected_revision: expect.expect.clone(),
             }
         }
         Command::Footprint(FootprintCmd::Edit {
-            footprint, name, description, tags, no_tags, mount, flags, no_flags, ops, expect,
+            footprint, name, description, tags, no_tags, mount, flags, no_flags, height, ops, expect,
         }) => {
             let list = |none: bool, v: &Vec<String>| match (none, v.is_empty()) {
                 (true, _) => Some(Vec::new()),
@@ -3893,6 +4312,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 tags: list(*no_tags, tags),
                 mount: mount.clone(),
                 flags: list(*no_flags, flags),
+                height: height.clone(),
                 ops: ops.0.clone(),
                 expected_revision: expect.expect.clone(),
             }
@@ -4023,6 +4443,22 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             Request::ReleaseCheck { results: *results }
         }
         Command::Release(ReleaseCmd::Sync) => Request::ReleaseSync {},
+        Command::Release(ReleaseCmd::Package {
+            cmd: Some(PackageCmd::Verify { file, rebuild, .. }),
+            ..
+        }) => Request::ReleasePackageVerify {
+            file: here.join(file).to_string_lossy().into_owned(),
+            rebuild: *rebuild,
+        },
+        Command::Release(ReleaseCmd::Package {
+            cmd: None,
+            args,
+        }) => Request::ReleasePackage {
+            part: args.part.clone().unwrap_or_default(),
+            label: args.label.clone(),
+            formats: args.formats.clone(),
+            with_children: args.with_children,
+        },
         Command::Bom { cmd: None, show } => Request::BomGet {
             design: show.design.clone(),
             rev: show.rev.clone(),
@@ -4609,7 +5045,19 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             against: against.clone(),
             rev: rev.rev.clone(),
         },
-        Command::Diff { from, to, design, block, netlist, layout, library, all } => Request::Diff {
+        Command::Diff {
+            from,
+            to,
+            design,
+            block,
+            netlist,
+            layout,
+            library,
+            all,
+            boards,
+            board,
+            drc,
+        } => Request::Diff {
             from: from.clone(),
             to: to.clone(),
             design: design.clone(),
@@ -4618,6 +5066,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layout: *layout,
             library: *library,
             all: *all,
+            boards: *boards,
+            board: board.clone(),
+            drc: *drc,
         },
         Command::Layout {
             design,
@@ -4943,6 +5394,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             design,
             rect,
             outline,
+            envelope,
             layers,
             preset,
             id,
@@ -4955,6 +5407,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .as_deref()
                 .map(|o| json_arg("--outline", o))
                 .transpose()?,
+            envelope: envelope.as_ref().map(|e| absolute(here, e)),
             layers: *layers,
             preset: preset.clone(),
             id: id.clone(),
@@ -5043,7 +5496,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             ratsnest,
             findings,
+            compare,
+            frame,
+            rev,
         }) => Request::BoardRender {
+            rev: rev.rev.clone(),
+            compare: compare.clone(),
+            frame: frame.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
             board: board.clone(),
@@ -5083,11 +5542,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board,
             pads,
             pours,
+            tracks,
+            vias,
             rev,
         }) => Request::BoardShow {
             board: board.clone(),
             pads: *pads,
             pours: *pours,
+            tracks: *tracks,
+            vias: *vias,
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
@@ -5259,10 +5722,49 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Drc { board, codes }) => Request::BoardDrc { brief: false,
+        Command::Board(BoardCmd::Drc { board, codes, rev }) => Request::BoardDrc {
+            brief: false,
             board: board.clone(),
             codes: codes.clone(),
+            rev: rev.rev.clone(),
         },
+        Command::Board(BoardCmd::Scene {
+            board,
+            layers,
+            have,
+            since,
+            planes,
+            out,
+            compare,
+            rev,
+        }) => {
+            let planes = match planes.as_deref() {
+                None | Some("json") => ryueda::board::scene::Planes::Json,
+                Some("binary") => ryueda::board::scene::Planes::Binary,
+                Some("none") => ryueda::board::scene::Planes::None,
+                Some(p) => {
+                    return Err(Error::new(
+                        Code::Usage,
+                        format!("{p:?} isn't a form of planes: json, binary or none"),
+                    ));
+                }
+            };
+            if (planes == ryueda::board::scene::Planes::Binary) != out.is_some() {
+                return Err(Error::new(
+                    Code::Usage,
+                    "--planes binary writes its bytes to --out, and --out needs --planes binary",
+                ));
+            }
+            Request::BoardScene {
+                board: board.clone(),
+                layers: layers.clone(),
+                have: have.clone(),
+                since: since.clone(),
+                planes,
+                compare: compare.clone(),
+                rev: rev.rev.clone(),
+            }
+        }
         Command::Board(BoardCmd::Ratsnest {
             board,
             net,
@@ -5341,10 +5843,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect,
             layers,
             keeps,
+            max_height,
+            side,
             id,
             ops,
             expect,
         })) => Request::BoardKeepoutAdd { dry_run: false, brief: false,
+            max_height: max_height.clone(),
+            side: side.clone(),
             board: board.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
@@ -5361,8 +5867,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect,
             layers,
             keeps,
+            max_height,
+            side,
             expect,
         })) => Request::BoardKeepoutEdit { dry_run: false, brief: false,
+            max_height: max_height.clone(),
+            side: side.clone(),
             board: board.clone(),
             keepout: keepout.clone(),
             contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
@@ -5531,13 +6041,45 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs: refs.clone(),
             }
         }
+        Command::Board(BoardCmd::Envelope(EnvelopeCmd::Apply {
+            board,
+            file,
+            check,
+            expect,
+        })) => Request::BoardEnvelopeApply {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            file: absolute(here, file),
+            check: *check,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Envelope(EnvelopeCmd::Detach { board, expect })) => {
+            Request::BoardEnvelopeDetach {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Mcad {
+            board, vias, check, ..
+        }) => Request::BoardMcad {
+            board: board.clone(),
+            vias: *vias,
+            check: check.as_ref().map(|c| absolute(here, c)),
+        },
         Command::Board(BoardCmd::Export {
             board,
             allow_errors,
+            formats,
+            time_stamp,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
             allow_errors: *allow_errors,
+            formats: formats.clone(),
+            time_stamp: time_stamp.clone(),
         },
         Command::Doctor { repairs } if repairs.is_empty() => Request::Doctor {},
         Command::Merge(MergeCmd::Status { .. }) => Request::MergeStatus {},
@@ -5653,6 +6195,39 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         } => ryueda::review::where_used_org(&find_root(&here)?, part, label.as_deref(), *direct),
         Command::Review(cmd) => {
             use ryu_review::Action;
+            if let ReviewCmd::Package(p) = cmd {
+                let s = ryueda::review::session(&here)?;
+                return match p {
+                    ReviewPackageCmd::Get { part, label, out } => {
+                        let out = here.join(
+                            out.clone()
+                                .unwrap_or_else(|| PathBuf::from(format!("{part}-{label}.zip"))),
+                        );
+                        let mut got = s.package_get(part, label, &out)?;
+                        // Verified here, against this clone, whatever the
+                        // service said.
+                        let root = find_root(&here)?;
+                        let req = Request::ReleasePackageVerify {
+                            file: out.to_string_lossy().into_owned(),
+                            rebuild: false,
+                        };
+                        got["verify"] = server::handle_job(
+                            &mut None,
+                            None,
+                            None,
+                            &root,
+                            req,
+                            &ryu_session::job::Job::default(),
+                        )?
+                        .result;
+                        Ok(got)
+                    }
+                    ReviewPackageCmd::Build { part, label } => s.package_build(part, label),
+                    ReviewPackageCmd::Share { part, label, days } => {
+                        s.package_share(part, label, *days)
+                    }
+                };
+            }
             let action = match cmd {
                 ReviewCmd::Status { pr } => Action::Status { pr: *pr },
                 ReviewCmd::Threads { pr, open } => Action::Threads {
@@ -5664,11 +6239,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                     text,
                     pr,
                     commit,
+                    project,
                 } => Action::Comment {
                     reference: reference.clone(),
                     text: text.clone(),
                     pr: *pr,
                     commit: commit.clone(),
+                    project: project.clone(),
                 },
                 ReviewCmd::Reply { thread, text } => Action::Reply {
                     thread: thread.clone(),
@@ -5686,6 +6263,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                     out: here.join(out),
                 },
                 ReviewCmd::Approvals { pr } => Action::Approvals { pr: *pr },
+                ReviewCmd::Package(_) => unreachable!("answered above"),
             };
             ryueda::review::run(&here, action)
         }
@@ -5744,7 +6322,22 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             if let Request::RequestCancel { name, .. } = &mut req {
                 *name = participant(cli);
             }
-            let root = find_root(&here)?;
+            // `import design --init DIR`: the project made first, as
+            // `ryueda init` makes it, and the import sent there (the CLI's
+            // alone: a project must be before a daemon can serve it).
+            let root = match cmd {
+                Command::Import(ImportCmd::Design {
+                    init: Some(dir), ..
+                }) => {
+                    let dir = here.join(dir);
+                    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
+                    let root =
+                        ryueda::source::plain(dir.canonicalize().map_err(|e| Error::io(&dir, &e))?);
+                    server::init(&root, None, false)?;
+                    root
+                }
+                _ => find_root(&here)?,
+            };
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
             if !no_daemon(cli) {
@@ -5801,6 +6394,19 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             | PartsCmd::Search { long, .. }
             | PartsCmd::Show { long, .. },
         ) => long,
+        Command::Import(
+            ImportCmd::Design { long, .. }
+            | ImportCmd::Update { long, .. }
+            | ImportCmd::Check { long, .. },
+        ) => long,
+        Command::Release(ReleaseCmd::Package {
+            cmd: Some(PackageCmd::Verify { long, .. }),
+            ..
+        }) => long,
+        Command::Release(ReleaseCmd::Package {
+            cmd: None,
+            args: PackageArgs { long, .. },
+        }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {
@@ -5848,6 +6454,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
     let a = a.into_json()?;
+    if let Command::Board(BoardCmd::Mcad { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        write_mcad(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
     if let Command::Board(BoardCmd::Export { out, .. }) = cmd {
         let mut result = a.result;
         write_package(&here.join(out), &mut result)?;
@@ -5875,11 +6487,54 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         result["out"] = json!(out);
         return Ok(result);
     }
+    if let Command::Release(ReleaseCmd::Package {
+        cmd: None,
+        args: PackageArgs { out, into, .. },
+    }) = cmd
+    {
+        let mut result = a.result;
+        let zip = a
+            .binary
+            .ok_or_else(|| Error::new(Code::Internal, "release.package answered with no zip"))?;
+        let name = result["file_name"]
+            .as_str()
+            .unwrap_or("package.zip")
+            .to_owned();
+        let folder = out.as_ref().is_some_and(|o| {
+            let t = o.to_string_lossy();
+            t.ends_with('/') || t.ends_with('\\') || here.join(o).is_dir()
+        });
+        let target = match (out, into) {
+            (Some(o), _) => here.join(o),
+            (None, Some(i)) => here.join(i).join(&name),
+            (None, None) => here.join(&name),
+        };
+        if folder {
+            refuse_inside(&target, &find_root(here)?)?;
+            let files = ryupdm::package::zip::read(&zip, u64::MAX, &[])
+                .map_err(|u| Error::new(Code::Internal, format!("the package {}", u.text())))?;
+            for (p, d) in &files {
+                let at = target.join(p);
+                if let Some(parent) = at.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
+                }
+                ryueda::source::write_atomic(&at, d)?;
+            }
+        } else {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
+            }
+            ryueda::source::write_atomic(&target, &zip)?;
+        }
+        result["out"] = json!(target);
+        return Ok(result);
+    }
     let Some(bytes) = a.binary else {
         return Ok(a.result);
     };
     let (Command::Render { out, .. }
     | Command::Board(BoardCmd::Render { out, .. })
+    | Command::Board(BoardCmd::Scene { out: Some(out), .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Output { out, .. }
     | Command::Place {
@@ -5898,6 +6553,91 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     let mut result = a.result;
     result["out"] = json!(out);
     Ok(result)
+}
+
+/// Refuses a package folder in the project: its files would be left
+/// there untracked, beside the project's own (ryucad's rule).
+fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
+    // Folded to ASCII lower case: Windows and macOS find `<project>` and
+    // `<PROJECT>` the same folder.
+    let fold = |p: &std::path::Path| {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let canon = |p: &std::path::Path| {
+        // The folder may not exist yet: its nearest existing ancestor.
+        let mut base = p.to_path_buf();
+        let mut rest = Vec::new();
+        while !base.exists() {
+            match (base.file_name().map(ToOwned::to_owned), base.parent()) {
+                (Some(n), Some(parent)) => {
+                    rest.push(n);
+                    base = parent.to_path_buf();
+                }
+                _ => break,
+            }
+        }
+        let mut c = base.canonicalize().unwrap_or(base);
+        for n in rest.into_iter().rev() {
+            c.push(n);
+        }
+        c
+    };
+    if fold(&canon(dir)).starts_with(&fold(&canon(root))) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "out {} is inside the project: a package folder is written outside it (or ask for a zip)",
+                dir.display()
+            ),
+        )
+        .with("param", "out")
+        .with("path", dir.to_string_lossy()));
+    }
+    Ok(())
+}
+
+/// `board mcad`'s answer into `dir` (ryueda 9.B): the document as its
+/// `file_name`, each model copied from its `source` to
+/// `models/<blake3>.step`, model files an earlier run left that aren't
+/// named removed. The document's text leaves the printed answer.
+fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+    let name = result["file_name"]
+        .as_str()
+        .unwrap_or("board.pcba.json")
+        .to_owned();
+    let text = result
+        .as_object_mut()
+        .and_then(|o| o.remove("document"))
+        .and_then(|t| t.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).map_err(|e| Error::io(&models, &e))?;
+    let mut named = std::collections::BTreeSet::new();
+    for m in result["models"].as_array().into_iter().flatten() {
+        let (Some(src), Some(b3)) = (m["source"].as_str(), m["blake3"].as_str()) else {
+            continue;
+        };
+        let to = format!("{b3}.step");
+        let bytes = std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?;
+        ryueda::source::write_atomic(&models.join(&to), &bytes)?;
+        named.insert(to);
+    }
+    if let Ok(entries) = std::fs::read_dir(&models) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let stale = n.len() == 64 + 5
+                && n.ends_with(".step")
+                && n[..64].bytes().all(|b| b.is_ascii_hexdigit())
+                && !named.contains(&n);
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    ryueda::source::write_atomic(&dir.join(&name), text.as_bytes())?;
+    Ok(())
 }
 
 /// Writes an export's files into `dir` (made when missing), each
@@ -6016,7 +6756,7 @@ pub fn main() -> ExitCode {
         return match std::fs::read(file) {
             Ok(bytes) => {
                 use std::io::Write;
-                let text = ryueda::textconv::textconv(&bytes);
+                let text = ryueda::textconv::textconv_named(&bytes, file.to_str());
                 match std::io::stdout().lock().write_all(&text) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(_) => ExitCode::from(Code::Io.exit_code()),

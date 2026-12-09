@@ -1,0 +1,412 @@
+//! Altium projects written by our own writer (ryueda 11.D), in the
+//! layouts plan 1215 reads (AltiumSharp, MIT; python-altium, WTFPL;
+//! observed): no third-party Altium file is committed. A top sheet places
+//! `channels` sheet symbols of one child sheet in a chain, each child a
+//! series string of `parts` resistors between ports `IN` and `OUT`; the
+//! chain runs from a power port `+3V3` to `GND`; a net class directive
+//! sits on each child's `IN` wire. The board places every resistor
+//! (their pads on their nets), tracks between them, a via, a GND plane,
+//! a GND pour, rules and one embedded model.
+
+use ryu_cfb::testing::Builder;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// What to write.
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    pub channels: u32,
+    pub parts: u32,
+    /// `HierarchyMode`: 0, 2 or 3.
+    pub scope: u8,
+    pub board: bool,
+    /// Every resistor's value (`1k` in the fixture).
+    pub value: &'static str,
+    /// The board's tracks' width, mil (10 in the fixture).
+    pub track_mil: i64,
+}
+
+/// A text record framed: its payload and a NUL.
+fn rec(s: &str) -> Vec<u8> {
+    let mut out = ((s.len() + 1) as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(s.as_bytes());
+    out.push(0);
+    out
+}
+
+/// A SchDoc of `recs` (after its header).
+fn schdoc(recs: &[String]) -> Vec<u8> {
+    let mut b = Builder::default();
+    let mut data = rec(&format!(
+        "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|Weight={}",
+        recs.len()
+    ));
+    for r in recs {
+        data.extend(rec(r));
+    }
+    b.stream("FileHeader", &data);
+    b.build()
+}
+
+/// The designator of resistor `j` of channel `k`.
+pub fn des(j: u32, k: u32) -> String {
+    format!("R{j}_S{k}")
+}
+
+/// The child sheet: `IN` port, `parts` resistors in series, `OUT` port.
+fn chan(parts: u32, value: &str) -> Vec<u8> {
+    let mut r: Vec<String> = vec!["|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into()];
+    let last = 200 + (i64::from(parts) - 1) * 100 + 40;
+    r.push("|RECORD=18|Location.X=100|Location.Y=500|Width=50|Name=IN|IOType=2".into());
+    r.push("|RECORD=27|LocationCount=2|X1=150|Y1=500|X2=200|Y2=500".into());
+    for j in 1..=parts {
+        let x0 = 200 + (i64::from(j) - 1) * 100;
+        let i = r.len();
+        r.push(format!(
+            "|RECORD=1|LibReference=R|SourceLibraryName=Gen.SchLib|UniqueID=R{j:07}|PartCount=2|CurrentPartId=1|Location.X={}|Location.Y=500",
+            x0 + 20
+        ));
+        r.push(format!("|RECORD=2|OwnerIndex={i}|OwnerPartId=1|Location.X={}|Location.Y=500|PinLength=10|PinConglomerate=2|Designator=1|Name=1|Electrical=4", x0 + 10));
+        r.push(format!("|RECORD=2|OwnerIndex={i}|OwnerPartId=1|Location.X={}|Location.Y=500|PinLength=10|PinConglomerate=0|Designator=2|Name=2|Electrical=4", x0 + 30));
+        r.push(format!("|RECORD=14|OwnerIndex={i}|OwnerPartId=1|Location.X={}|Location.Y=495|Corner.X={}|Corner.Y=505", x0 + 10, x0 + 30));
+        r.push(format!(
+            "|RECORD=34|OwnerIndex={i}|Text=R{j}|Name=Designator"
+        ));
+        r.push(format!("|RECORD=41|OwnerIndex={i}|Name=Value|Text={value}"));
+        let list = r.len();
+        r.push(format!("|RECORD=44|OwnerIndex={i}"));
+        r.push(format!(
+            "|RECORD=45|OwnerIndex={list}|ModelName=R0402|ModelType=PCBLIB|IsCurrent=T"
+        ));
+        if j < parts {
+            r.push(format!(
+                "|RECORD=27|LocationCount=2|X1={}|Y1=500|X2={}|Y2=500",
+                x0 + 40,
+                x0 + 100
+            ));
+        }
+    }
+    r.push(format!(
+        "|RECORD=27|LocationCount=2|X1={last}|Y1=500|X2={}|Y2=500",
+        last + 60
+    ));
+    r.push(format!(
+        "|RECORD=18|Location.X={}|Location.Y=500|Width=50|Name=OUT|IOType=1",
+        last + 60
+    ));
+    // A class directive on IN's wire.
+    let i = r.len();
+    r.push("|RECORD=43|Location.X=175|Location.Y=500".into());
+    r.push(format!("|RECORD=41|OwnerIndex={i}|Name=ClassName|Text=SIG"));
+    schdoc(&r)
+}
+
+/// The top sheet: the channels' sheet symbols chained from `+3V3` to
+/// `GND`.
+fn top(channels: u32) -> Vec<u8> {
+    let mut r: Vec<String> = vec!["|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into()];
+    for k in 1..=channels {
+        let x = 200 * i64::from(k);
+        let i = r.len();
+        r.push(format!(
+            "|RECORD=15|Location.X={x}|Location.Y=1000|XSize=100|YSize=60|UniqueID=S{k:07}"
+        ));
+        r.push(format!("|RECORD=32|OwnerIndex={i}|Text=S{k}"));
+        r.push(format!("|RECORD=33|OwnerIndex={i}|Text=chan.SchDoc"));
+        r.push(format!(
+            "|RECORD=16|OwnerIndex={i}|Name=IN|DistanceFromTop=2|IOType=2"
+        ));
+        r.push(format!(
+            "|RECORD=16|OwnerIndex={i}|Name=OUT|Side=1|DistanceFromTop=2|IOType=1"
+        ));
+        let from = if k == 1 { x - 50 } else { x - 100 };
+        r.push(format!(
+            "|RECORD=27|LocationCount=2|X1={from}|Y1=980|X2={x}|Y2=980"
+        ));
+    }
+    r.push("|RECORD=17|Location.X=150|Location.Y=980|Text=+3V3".into());
+    let end = 200 * i64::from(channels) + 100;
+    r.push(format!(
+        "|RECORD=27|LocationCount=2|X1={end}|Y1=980|X2={}|Y2=980",
+        end + 50
+    ));
+    r.push(format!(
+        "|RECORD=17|Location.X={}|Location.Y=980|Text=GND",
+        end + 50
+    ));
+    schdoc(&r)
+}
+
+/// The netlist Altium compiles: each net's pins, `designator.pin`.
+pub fn netlist(spec: &Spec) -> BTreeSet<BTreeSet<String>> {
+    let (n, p) = (spec.channels, spec.parts);
+    let mut out = BTreeSet::new();
+    let pin = |j: u32, k: u32, x: u32| format!("{}.{x}", des(j, k));
+    out.insert([pin(1, 1, 1)].into());
+    for k in 1..=n {
+        for j in 1..p {
+            out.insert([pin(j, k, 2), pin(j + 1, k, 1)].into());
+        }
+        if k < n {
+            out.insert([pin(p, k, 2), pin(1, k + 1, 1)].into());
+        }
+    }
+    out.insert([pin(p, n, 2)].into());
+    out
+}
+
+// The board's binary records.
+
+fn block(b: &[u8]) -> Vec<u8> {
+    let mut out = (b.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(b);
+    out
+}
+
+fn string_block(s: &str) -> Vec<u8> {
+    let mut v = vec![s.len() as u8];
+    v.extend_from_slice(s.as_bytes());
+    block(&v)
+}
+
+fn prefix(layer: u8, net: u16, comp: u16, len: usize) -> Vec<u8> {
+    let mut b = vec![0u8; len];
+    b[0] = layer;
+    b[1..3].copy_from_slice(&0x000Cu16.to_le_bytes());
+    b[3..5].copy_from_slice(&net.to_le_bytes());
+    b[5..7].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    b[7..9].copy_from_slice(&comp.to_le_bytes());
+    b[9..13].copy_from_slice(&[0xFF; 4]);
+    b
+}
+
+fn put(b: &mut [u8], at: usize, v: &[i32]) {
+    for (k, x) in v.iter().enumerate() {
+        b[at + 4 * k..at + 4 * k + 4].copy_from_slice(&x.to_le_bytes());
+    }
+}
+
+/// An SMD pad on the top, of `comp`, on `net`.
+fn pad(name: &str, at: [i32; 2], comp: u16, net: u16) -> Vec<u8> {
+    let mut m = prefix(1, net, comp, 120);
+    put(
+        &mut m,
+        13,
+        &[
+            at[0], at[1], 200_000, 240_000, 200_000, 240_000, 200_000, 240_000, 0,
+        ],
+    );
+    m[49..52].copy_from_slice(&[2, 2, 2]);
+    let mut out = vec![2];
+    out.extend(string_block(name));
+    out.extend(string_block(""));
+    out.extend(string_block("|&|0"));
+    out.extend(block(&[0]));
+    out.extend(block(&m));
+    out.extend(block(&[]));
+    out
+}
+
+fn track(layer: u8, net: u16, comp: u16, a: [i32; 2], b: [i32; 2], w: i32) -> Vec<u8> {
+    let mut m = prefix(layer, net, comp, 49);
+    put(&mut m, 13, &[a[0], a[1], b[0], b[1], w]);
+    let mut out = vec![4];
+    out.extend(block(&m));
+    out
+}
+
+fn via(net: u16, c: [i32; 2]) -> Vec<u8> {
+    let mut m = prefix(74, net, 0xFFFF, 209);
+    put(&mut m, 13, &[c[0], c[1], 240_000, 120_000]);
+    m[29] = 1;
+    m[30] = 32;
+    let mut out = vec![3];
+    out.extend(block(&m));
+    out
+}
+
+fn designator(comp: u16, at: [i32; 2], s: &str) -> Vec<u8> {
+    let mut m = prefix(33, 0xFFFF, comp, 252);
+    put(&mut m, 13, &[at[0], at[1], 600_000]);
+    m[41] = 1;
+    m[115..119].copy_from_slice(&(-1i32).to_le_bytes());
+    let mut out = vec![5];
+    out.extend(block(&m));
+    out.extend(string_block(s));
+    out
+}
+
+fn body(comp: u16, params: &str) -> Vec<u8> {
+    let mut m = prefix(57, 0xFFFF, comp, 18);
+    let mut p = params.as_bytes().to_vec();
+    p.push(0);
+    m.extend(block(&p));
+    m.extend(0u32.to_le_bytes());
+    let mut out = vec![12];
+    out.extend(block(&m));
+    out
+}
+
+fn props(recs: &[String]) -> Vec<u8> {
+    recs.iter().flat_map(|r| rec(r)).collect()
+}
+
+/// Altium's model checksum (as `altium::board::model_checksum`).
+fn checksum(b: &[u8]) -> u32 {
+    let mut s: u32 = 0;
+    for (i, &x) in b.iter().enumerate() {
+        s = s.wrapping_add(u32::from(x).wrapping_mul(if i == 0 { 1 } else { i as u32 }));
+    }
+    s
+}
+
+/// The board: a resistor every 200 mil, rows of `parts`.
+fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
+    let nets: Vec<BTreeSet<String>> = netlist(spec).into_iter().collect();
+    let net_of = |pin: &str| {
+        nets.iter()
+            .position(|n| n.contains(pin))
+            .expect("every pin") as u16
+    };
+    let net_name = |i: usize| -> String {
+        let n = &nets[i];
+        if n.contains(&format!("{}.1", des(1, 1))) {
+            "+3V3".into()
+        } else if n.contains(&format!("{}.2", des(spec.parts, spec.channels))) {
+            "GND".into()
+        } else {
+            format!("NET{}", n.iter().next().expect("a pin").replace('.', "_"))
+        }
+    };
+    let gnd = nets
+        .iter()
+        .position(|n| n.contains(&format!("{}.2", des(spec.parts, spec.channels))))
+        .expect("GND") as u16;
+    let (w, h) = (
+        200 * i64::from(spec.parts) + 400,
+        200 * i64::from(spec.channels) + 400,
+    );
+    let mut b = Builder::default();
+    b.stream(
+        "Board6/Data",
+        &props(&[format!(
+            "|LAYER1NEXT=39|LAYER39NEXT=32|PLANE1NETNAME=GND|LAYER1DIELHEIGHT=5mil|LAYER39DIELHEIGHT=50mil|LAYER1COPTHICK=1.4mil|LAYER39COPTHICK=1.4mil|LAYER32COPTHICK=1.4mil|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1={w}mil|VY1=0mil|KIND2=0|VX2={w}mil|VY2={h}mil|KIND3=0|VX3=0mil|VY3={h}mil"
+        )]),
+    );
+    b.stream(
+        "Nets6/Data",
+        &props(
+            &(0..nets.len())
+                .map(|i| format!("|NAME={}", net_name(i)))
+                .collect::<Vec<_>>(),
+        ),
+    );
+    let mut comps = Vec::new();
+    let (mut pads, mut tracks, mut texts) = (Vec::new(), Vec::new(), Vec::new());
+    let mil = |v: i64| (v * 10_000) as i32;
+    let mut ci: u16 = 0;
+    for k in 1..=spec.channels {
+        for j in 1..=spec.parts {
+            let (x, y) = (200 * i64::from(j), 200 * i64::from(k));
+            comps.push(format!(
+                "|PATTERN=R0402|SOURCEDESIGNATOR=R{j}|SOURCEUNIQUEID=\\S{k:07}\\R{j:07}|SOURCEHIERARCHICALPATH=Top\\S{k}|X={x}mil|Y={y}mil|ROTATION= 0.00000000000000E+0000|LAYER=TOP|NAMEON=TRUE|HEIGHT=20mil"
+            ));
+            let d = des(j, k);
+            pads.extend(pad(
+                "1",
+                [mil(x - 20), mil(y)],
+                ci,
+                net_of(&format!("{d}.1")),
+            ));
+            pads.extend(pad(
+                "2",
+                [mil(x + 20), mil(y)],
+                ci,
+                net_of(&format!("{d}.2")),
+            ));
+            texts.extend(designator(ci, [mil(x - 20), mil(y + 40)], &d));
+            tracks.extend(track(
+                33,
+                0xFFFF,
+                ci,
+                [mil(x - 40), mil(y - 20)],
+                [mil(x + 40), mil(y - 20)],
+                mil(5),
+            ));
+            if j < spec.parts {
+                let n = net_of(&format!("{d}.2"));
+                tracks.extend(track(
+                    1,
+                    n,
+                    0xFFFF,
+                    [mil(x + 20), mil(y)],
+                    [mil(x + 180), mil(y)],
+                    mil(spec.track_mil),
+                ));
+            }
+            ci += 1;
+        }
+    }
+    b.stream("Components6/Data", &props(&comps));
+    b.stream("Pads6/Data", &pads);
+    b.stream("Tracks6/Data", &tracks);
+    b.stream("Texts6/Data", &texts);
+    let first = net_of(&format!("{}.2", des(1, 1)));
+    b.stream("Vias6/Data", &via(first, [mil(300), mil(200)]));
+    b.stream(
+        "Polygons6/Data",
+        &props(&[format!(
+            "|LAYER=BOTTOM|NET={gnd}|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=0|REMOVEDEAD=TRUE|UNIQUEID=GNDPOUR|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1={w}mil|VY1=0mil|KIND2=0|VX2={w}mil|VY2={h}mil|KIND3=0|VX3=0mil|VY3={h}mil"
+        )]),
+    );
+    let mut rules = Vec::new();
+    for r in [
+        "|RULEKIND=Clearance|NAME=Clearance|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=6mil",
+        "|RULEKIND=Width|NAME=Width|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|MINLIMIT=8mil|PREFEREDWIDTH=10mil|MAXLIMIT=40mil",
+        "|RULEKIND=RoutingVias|NAME=RoutingVias|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|WIDTH=24mil|HOLEWIDTH=12mil",
+        "|RULEKIND=PolygonConnect|NAME=PolygonConnect|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|AIRGAPWIDTH=10mil|RELIEFCONDUCTORWIDTH=10mil|RELIEFENTRIES=4",
+    ] {
+        rules.extend(0u16.to_le_bytes());
+        rules.extend(rec(r));
+    }
+    b.stream("Rules6/Data", &rules);
+    b.stream(
+        "Models/Data",
+        &props(&[format!(
+            "|ID={{GEN-BOX}}|NAME=box_1x2x3.step|EMBED=TRUE|ROTX=0|ROTY=0|ROTZ=0|DZ=0|CHECKSUM={}",
+            checksum(step) as i32
+        )]),
+    );
+    b.stream(
+        "Models/0",
+        &miniz_oxide::deflate::compress_to_vec_zlib(step, 6),
+    );
+    b.stream(
+        "ComponentBodies6/Data",
+        &body(0, "|V7_LAYER=MECHANICAL1|MODELID={GEN-BOX}|MODEL.EMBED=TRUE|MODEL.2D.X=200mil|MODEL.2D.Y=200mil|MODEL.3D.ROTZ=0|MODEL.3D.DZ=0mil|OVERALLHEIGHT=20mil"),
+    );
+    b.build()
+}
+
+/// Writes `<dir>/gen.PrjPcb`, `top.SchDoc`, `chan.SchDoc` and (with a
+/// board) `gen.PcbDoc`; gives the project's path and the netlist.
+pub fn write(dir: &Path, spec: &Spec) -> (PathBuf, BTreeSet<BTreeSet<String>>) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("top.SchDoc"), top(spec.channels)).unwrap();
+    std::fs::write(dir.join("chan.SchDoc"), chan(spec.parts, spec.value)).unwrap();
+    let mut prj = format!(
+        "[Design]\r\nVersion=1.0\r\nHierarchyMode={}\r\nChannelDesignatorFormatString=$Component_$RoomName\r\nChannelRoomLevelSeperator=_\r\n\r\n[Document1]\r\nDocumentPath=top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=chan.SchDoc\r\n",
+        spec.scope
+    );
+    if spec.board {
+        let step = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gen.PcbDoc"), board(spec, &step)).unwrap();
+        prj.push_str("\r\n[Document3]\r\nDocumentPath=gen.PcbDoc\r\n");
+    }
+    let p = dir.join("gen.PrjPcb");
+    std::fs::write(&p, prj).unwrap();
+    (p, netlist(spec))
+}

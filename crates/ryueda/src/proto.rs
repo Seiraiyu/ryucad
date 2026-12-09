@@ -300,6 +300,9 @@ pub enum Request {
         /// `smd`, `through` or `unspecified` (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mount: Option<String>,
+        /// Its height above the board, a length (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ops: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +325,9 @@ pub enum Request {
         /// The whole list (`board_only`, `exclude_from_pos`, …).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flags: Option<Vec<String>>,
+        /// Its height above the board, a length, or `none` (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ops: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,6 +542,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part: Option<String>,
     },
+    /// The package of a board's or a design's official release (design
+    /// 1035): built from its official commit, answered as a zip's bytes.
+    #[serde(rename = "release.package")]
+    ReleasePackage {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        formats: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        with_children: bool,
+    },
+    /// A package someone was sent, judged against this clone; `file` is
+    /// an absolute path.
+    #[serde(rename = "release.package.verify")]
+    ReleasePackageVerify {
+        file: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rebuild: bool,
+    },
     /// The release checks; with `results`, official releases' netlists
     /// and ERC are worked out again.
     #[serde(rename = "release.check")]
@@ -577,6 +603,94 @@ pub enum Request {
         into: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Altium Designer libraries (`.SchLib`, `.PcbLib`, `.IntLib`, by
+    /// absolute path; design 1145, ryueda 11.C) into this project's
+    /// library, or with `into` a library project's it names.
+    /// `mechanical` names Altium's mechanical layers (`"15": "courtyard"`;
+    /// question 1675): each else becomes `user.<n>`.
+    #[serde(rename = "import.altium")]
+    ImportAltium {
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        mechanical: std::collections::BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Another tool's design (design 1145: a KiCad project, schematic or
+    /// board, by absolute path) imported: its library, connectivity,
+    /// drawing and boards, as one logged change, recorded in
+    /// `imports/<name>.json`.
+    #[serde(rename = "import.design")]
+    ImportDesign {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::import::record::Layout::is_keep"
+        )]
+        layout: crate::import::record::Layout,
+        /// The design's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        /// The board's ID, in place of the derived one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// The project's design imports (design 1145), each with whether its
+    /// source has moved since.
+    #[serde(rename = "import.list")]
+    ImportList {},
+    /// One design import's record; with `check`, `check_failed` when its
+    /// source has moved.
+    #[serde(rename = "import.show")]
+    ImportShow {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
+    },
+    /// A design import's source read again (design 1145, ryueda 11.B):
+    /// files untouched here take the source's; files edited here and not
+    /// in the source stay; files changed on both sides are
+    /// `import_conflict`, kept unless `take_all` or `take_source` names
+    /// them. One logged change with the new record; nothing written when
+    /// nothing moved.
+    #[serde(rename = "import.update")]
+    ImportUpdate {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        take_all: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        take_source: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A design import's project against its source as ryueda reads it
+    /// (design 1145, ryueda 11.B): the same pins on the same nets, and no
+    /// copper open or joined that the source has whole; `check_failed`
+    /// with the report when they differ.
+    #[serde(rename = "import.check")]
+    ImportCheck { name: String },
+    /// A design import's record deleted; the files it wrote stay, as the
+    /// project's own.
+    #[serde(rename = "import.forget")]
+    ImportForget {
+        name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -742,6 +856,9 @@ pub enum Request {
         /// An outline as `board::file::Contour`, its coordinates lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outline: Option<Value>,
+        /// An envelope's file: the board's shape from MCAD (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        envelope: Option<String>,
         /// Copper layers: 2 (the default) or an even stackup of `n`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layers: Option<u32>,
@@ -752,6 +869,34 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         /// The project's revision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Apply an envelope `ryucad envelope` wrote to a board (ryueda 9.C):
+    /// its outline, cutouts, holes and keepouts, marked as MCAD's; with
+    /// `check`, whether it already is (`envelope_unapplied`).
+    #[serde(rename = "board.envelope.apply")]
+    BoardEnvelopeApply {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        /// The envelope's file.
+        file: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Take an envelope's marks off a board, keeping its shapes (ryueda 9.C).
+    #[serde(rename = "board.envelope.detach")]
+    BoardEnvelopeDetach {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -898,6 +1043,46 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        /// The working board marked against this Git revision (plan
+        /// 14.B): what changed in the diff colours, gone and old places
+        /// dashed, each owner's group keyed by `data-ref` (SVG).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
+        /// Fit the board at these revisions too (`working` for the files
+        /// on disk): a before and an after drawn in one window (ryupdm
+        /// 9.A). Not with `window`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        frame: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A board as the window draws it (design 1035): each owner's
+    /// polygons by layer, the ratsnest and findings. Owners whose hash is
+    /// in `have` are sent without their polygons.
+    #[serde(rename = "board.scene")]
+    BoardScene {
+        board: String,
+        /// Only these layers; every layer by default.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        /// Owner hashes the caller already holds.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        have: Vec<String>,
+        /// A token an earlier answer gave: only the owners changed since
+        /// are sent, those gone in `removed` (never with `have`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        /// `json` (the default) or `binary`: the polygons as
+        /// `ryueda.board-planes.1` bytes after the answer.
+        #[serde(default, skip_serializing_if = "crate::board::scene::Planes::is_json")]
+        planes: crate::board::scene::Planes,
+        /// The working board marked against this Git revision (plan
+        /// 14.B): `marks`, the revision's `ghosts`, moved parts' `leaders`,
+        /// `counts`, `against` and the `diff` colours.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     #[serde(rename = "board.list")]
     BoardList {
@@ -911,6 +1096,10 @@ pub enum Request {
         pads: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pours: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tracks: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vias: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -1161,6 +1350,8 @@ pub enum Request {
         /// Only findings of these codes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         codes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     #[serde(rename = "board.rules.show")]
     BoardRulesShow { board: String },
@@ -1287,6 +1478,12 @@ pub enum Request {
         /// copper, tracks, vias, pads, pours, placements, holes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep: Vec<String>,
+        /// Parts taller than this length are kept out (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_height: Option<String>,
+        /// The side a height keepout judges parts on: top or bottom.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         /// `[{contour | rect, layer?, keep, id?}]`.
@@ -1314,6 +1511,12 @@ pub enum Request {
         layer: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep: Vec<String>,
+        /// A length, or `none` (ryueda 9.C).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_height: Option<String>,
+        /// top, bottom, or `both`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1522,11 +1725,30 @@ pub enum Request {
     /// preset's assembly form) and `manifest.json`, each file's `text` in
     /// the answer. `drc_failed` while the board has a DRC error, unless
     /// `allow_errors`.
+    /// A board's mechanical description, its PCBA document (ryueda 9.B):
+    /// the document's text and the model files it names, or with `check`
+    /// (a document's absolute path) whether that file is what would be
+    /// written now.
+    #[serde(rename = "board.mcad")]
+    BoardMcad {
+        board: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vias: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+    },
     #[serde(rename = "board.export")]
     BoardExport {
         board: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_errors: bool,
+        /// `gerber`, `ipc2581`, or both; `gerber` alone when empty
+        /// (ryueda 9.A).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        formats: Vec<String>,
+        /// The IPC-2581 file's time, `YYYY-MM-DDTHH:MM:SSZ`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_stamp: Option<String>,
     },
     /// A functional block, its ID random unless given.
     #[serde(rename = "block.create")]
@@ -2046,8 +2268,10 @@ pub enum Request {
     /// What changed between two revisions (`HEAD` and the working files
     /// by default), as values: the root files, each block by object and
     /// reference path, its layout's counts (by key with `layout`), the
-    /// library's counts (by member with `library`), and with `netlist`
-    /// each design flattened and compared.
+    /// library's counts (by member with `library`), with `netlist`
+    /// each design flattened and compared, each board's objects counted
+    /// (by key with `boards`), and with `drc` its findings and open nets
+    /// compared.
     #[serde(rename = "diff")]
     Diff {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2066,6 +2290,16 @@ pub enum Request {
         library: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
+        /// Each board's objects by key, not only their counts (plan 14.B).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        boards: bool,
+        /// Only this board (by ID or name), its objects listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        /// Each board's DRC on both sides: findings appeared and gone, nets
+        /// opened and closed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        drc: bool,
     },
     /// The project loaded from nothing: every file's faults and every
     /// design's ERC; `check_failed` on any error.
@@ -2076,8 +2310,9 @@ pub enum Request {
         /// yet.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         offline: bool,
-        /// Add `diff --netlist` from this revision to the working files
-        /// (`against` in the report).
+        /// Add `diff --netlist` from this revision to the working files,
+        /// and each board's DRC diff when the project has boards (`against`
+        /// in the report).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         against: Option<String>,
         /// The revision to read (`working`, the files on disk, by
@@ -2209,7 +2444,9 @@ pub enum Request {
     },
     /// The caller's window's view as it navigates: a block (a design's
     /// root unless named), its sheet (the first unless named), the layer
-    /// and the camera. Needs the daemon.
+    /// and the camera; or, with `board`, the board shown (its sheet kept).
+    /// Sheet params without `board` stop showing a board. Needs the
+    /// daemon.
     #[serde(rename = "view.set")]
     ViewSet {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2222,10 +2459,15 @@ pub enum Request {
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<crate::view::Camera>,
+        /// The board shown, by ID or name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<crate::view::BoardView>,
     },
     /// Shows a reference to `participant`, else to every person attached:
     /// their views move to its sheet and frame it, and their selection
-    /// becomes it. Needs the daemon.
+    /// becomes it. A board reference (`<board>:U1/1`, the board by ID or
+    /// name) moves them to the board instead, framing what it names.
+    /// Needs the daemon.
     #[serde(rename = "view.show")]
     ViewShow {
         #[serde(rename = "ref")]
@@ -2303,6 +2545,9 @@ impl Request {
             | Request::NetShow { rev, .. }
             | Request::BoardList { rev }
             | Request::BoardShow { rev, .. }
+            | Request::BoardScene { rev, .. }
+            | Request::BoardDrc { rev, .. }
+            | Request::BoardRender { rev, .. }
             | Request::SymbolShow { rev, .. }
             | Request::LibcompShow { rev, .. }
             | Request::LibcompSimShow { rev, .. }
@@ -2325,6 +2570,8 @@ impl Request {
             | Request::BoardDrawingDelete { dry_run, brief, .. }
             | Request::BoardDrawingEdit { dry_run, brief, .. }
             | Request::BoardEdit { dry_run, brief, .. }
+            | Request::BoardEnvelopeApply { dry_run, brief, .. }
+            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
             | Request::BoardGroupFlip { dry_run, brief, .. }
             | Request::BoardGroupMove { dry_run, brief, .. }
             | Request::BoardHoleAdd { dry_run, brief, .. }
@@ -2373,6 +2620,8 @@ impl Request {
             | Request::BoardDrawingDelete { dry_run, brief, .. }
             | Request::BoardDrawingEdit { dry_run, brief, .. }
             | Request::BoardEdit { dry_run, brief, .. }
+            | Request::BoardEnvelopeApply { dry_run, brief, .. }
+            | Request::BoardEnvelopeDetach { dry_run, brief, .. }
             | Request::BoardGroupFlip { dry_run, brief, .. }
             | Request::BoardGroupMove { dry_run, brief, .. }
             | Request::BoardHoleAdd { dry_run, brief, .. }
@@ -2412,6 +2661,9 @@ impl Request {
             Request::LibUpdate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
+            | Request::ImportAltium { .. }
+            | Request::ImportDesign { .. }
+            | Request::ImportUpdate { .. }
             | Request::LintConfigure { .. }
             | Request::Layout { .. }
             | Request::LayoutPlace { .. }
@@ -2453,6 +2705,10 @@ impl Request {
                 | Request::LibcompSimClear { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
+                | Request::ImportAltium { dry_run: false, .. }
+                | Request::ImportForget { .. }
+                | Request::ImportDesign { dry_run: false, .. }
+                | Request::ImportUpdate { dry_run: false, .. }
                 | Request::RailAdd { .. }
                 | Request::RailEdit { .. }
                 | Request::Tag { .. }
@@ -2490,6 +2746,8 @@ impl Request {
                 | Request::BoardPourDelete { .. }
                 | Request::BoardGroupFlip { .. }
                 | Request::BoardEdit { .. }
+                | Request::BoardEnvelopeApply { .. }
+                | Request::BoardEnvelopeDetach { .. }
                 | Request::BoardDelete { .. }
                 | Request::BoardPlace { .. }
                 | Request::BoardUnplace { .. }
@@ -2568,7 +2826,12 @@ mod tests {
                 "parts.show",
                 "lib.add",
                 "lib.fetch",
-                "lib.update"
+                "lib.update",
+                "import.design",
+                "import.update",
+                "import.check",
+                "release.package",
+                "release.package.verify"
             ]
         );
         let r = Request::from_rpc(
@@ -2602,7 +2865,21 @@ mod tests {
     fn requests_round_trip_through_rpc() {
         let reqs = [
             Request::ProjectInfo {},
+            Request::Diff {
+                from: Some("HEAD~1".into()),
+                to: None,
+                design: None,
+                block: None,
+                netlist: false,
+                layout: false,
+                library: false,
+                all: false,
+                boards: true,
+                board: Some("buck".into()),
+                drc: true,
+            },
             Request::BoardCreate {
+                envelope: None,
                 name: "Main".into(),
                 design: "board".into(),
                 rect: Some(["30 mm".into(), "20 mm".into()]),
@@ -2618,6 +2895,8 @@ mod tests {
                 board: "main".into(),
                 pads: true,
                 pours: true,
+                tracks: true,
+                vias: true,
                 rev: None,
             },
             Request::BoardTrackAdd {
@@ -2684,6 +2963,16 @@ mod tests {
             },
             Request::ReleaseList { part: None },
             Request::ReleaseCheck { results: true },
+            Request::ReleasePackage {
+                part: "d".into(),
+                label: Some("A".into()),
+                formats: Some(vec!["fab".into()]),
+                with_children: true,
+            },
+            Request::ReleasePackageVerify {
+                file: "/tmp/p.zip".into(),
+                rebuild: true,
+            },
             Request::ReleaseSync {},
             Request::PropsSet {
                 part: "d".into(),

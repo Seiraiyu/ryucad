@@ -1293,7 +1293,7 @@ fn every_error_code_has_its_exit_code() {
     }
     p.write(
         "ryucad.json",
-        r#"{"default_unit":"mm","format":5,"kind":"ryucad.project"}"#,
+        r#"{"default_unit":"mm","format":6,"kind":"ryucad.project"}"#,
     );
     p.fails(&["part", "list"], "format_too_new", 3);
 }
@@ -1579,12 +1579,19 @@ fn every_protocol_method_has_a_command() {
         ("assembly.sweep", &["assembly", "sweep"]),
         ("interference", &["interference"]),
         ("measure", &["measure"]),
+        ("measure.hide", &["measure", "hide"]),
+        ("measure.save", &["measures", "save"]),
+        ("measure.list", &["measures", "list"]),
+        ("measure.get", &["measures", "get"]),
+        ("measure.edit", &["measures", "edit"]),
+        ("measure.delete", &["measures", "delete"]),
         ("hole.derive", &["hole", "derive"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
         ("holes.check", &["holes"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
+        ("envelope", &["envelope"]),
         ("feature_faces.get", &["feature-faces"]),
         ("blends.get", &["blends"]),
         ("flat.get", &["flat"]),
@@ -1856,6 +1863,83 @@ fn settings_and_preferences() {
     p.ok(&["part", "create", "q"]);
     let r = p.ok(&["feature", "add", "q", "sphere", "--param", "radius=1"]);
     assert_eq!(r["feature"]["params"]["radius"]["value"], "1 in");
+}
+
+/// #834: outside a project, user preferences are set and read; a project
+/// or local setting says it needs a project, and nothing is written where
+/// the command ran.
+#[test]
+fn user_preferences_need_no_project() {
+    let p = Pair::new();
+    let url = "https://cache.example.com";
+    let v = p.ok(&["config", "set", "cache.remote", url]);
+    assert_eq!(
+        (&v["key"], &v["scope"], &v["value"]),
+        (
+            &Value::from("cache.remote"),
+            &Value::from("user"),
+            &Value::from(url)
+        )
+    );
+    assert_eq!(p.ok(&["config", "get", "cache.remote"])["value"], url);
+    let all = p.ok(&["config", "get", "--user"]);
+    let settings = all["settings"].as_array().unwrap();
+    assert!(settings.iter().all(|s| s["scope"] == "user"), "{all}");
+    assert!(
+        settings
+            .iter()
+            .any(|s| s["key"] == "cache.remote" && s["value"] == url),
+        "{all}"
+    );
+    let tree = r#"{"format":1,"open":{"part:p":true}}"#;
+    for (args, says) in [
+        (
+            &["config", "set", "default_unit", "in"][..],
+            "default_unit is a project setting and needs a project: ",
+        ),
+        (
+            &["config", "set", "ui.tree", tree, "--local"],
+            "ui.tree is a local setting and needs a project: ",
+        ),
+        (
+            &["config", "get", "default_unit"],
+            "default_unit is a project setting and needs a project: ",
+        ),
+        (
+            &["config", "get", "--local"],
+            "local settings need a project: ",
+        ),
+        (
+            &["config", "get"],
+            "project and local settings need a project",
+        ),
+    ] {
+        let e = p.fails(args, "project_not_found", 3);
+        let message = e["message"].as_str().unwrap();
+        assert!(message.starts_with(says), "{args:?}: {e}");
+    }
+    let e = p.fails(
+        &["config", "set", "default_unit", "in"],
+        "project_not_found",
+        3,
+    );
+    assert_eq!(
+        (&e["details"]["key"], &e["details"]["scope"]),
+        (&Value::from("default_unit"), &Value::from("project"))
+    );
+    // A user key asked for in another scope is refused as in a project.
+    p.fails(
+        &["config", "set", "cache.remote", url, "--project"],
+        "invalid_setting",
+        1,
+    );
+    // Nothing was written where the commands ran.
+    for root in [&p.direct, &p.daemon] {
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0, "{}", root.display());
+    }
+    // A project made afterwards reads the same preference.
+    p.ok(&["init"]);
+    assert_eq!(p.ok(&["config", "get", "cache.remote"])["value"], url);
 }
 
 #[test]
@@ -2518,6 +2602,163 @@ fn diff_and_check_through_the_cli() {
 
 /// #672: a parameter nothing reads is a warning `check` passes with, and
 /// `diff` says a change to it reaches nothing, both ways.
+/// #1293: a cut started 3 µm inside the plate's top leaves a skin that
+/// `check` reports, naming the faces and the features that made them;
+/// `check.thin_wall` moves the line and 0 turns it off.
+#[test]
+fn a_skin_microns_thick_is_found_by_check() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    let repro =
+        serde_json::json!({"ops": [{"method": "part.ensure", "params": {"part": "p", "features": [
+            {"id": "base", "type": "box", "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}},
+            {"id": "sk", "type": "sketch",
+             "placement": {"origin": ["0 mm", "0 mm", "5.997 mm"], "x": [1, 0, 0], "z": [0, 0, 1]},
+             "ops": [{"op": "add", "type": "point", "id": "c", "at": ["10 mm", "10 mm"]},
+                     {"op": "add", "type": "circle", "id": "ci", "center": "c", "r": "3 mm"}]},
+            {"id": "cut", "type": "extrude", "sketch": "sk",
+             "extent": {"type": "blind", "length": "7 mm"}, "reverse": true, "operation": "cut"}
+        ]}}]})
+        .to_string();
+    for root in [&p.direct, &p.daemon] {
+        fs::write(root.join("repro.json"), &repro).unwrap();
+    }
+    p.ok(&["batch", "repro.json"]);
+    let close = |c: &Value| -> Vec<Value> {
+        c["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "faces_too_close")
+            .cloned()
+            .collect()
+    };
+    let c = p.ok(&["check"]);
+    assert_eq!(c["passed"], true, "{c}");
+    let found = close(&c);
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["kind"], "wall");
+    // A threshold under the skin's 3 µm finds nothing; 0 is off.
+    p.ok(&["config", "set", "check.thin_wall", "2 um"]);
+    assert!(close(&p.ok(&["check"])).is_empty());
+    p.ok(&["config", "set", "check.thin_wall", "0"]);
+    assert!(close(&p.ok(&["check"])).is_empty());
+    p.fails(
+        &["config", "set", "check.thin_wall", "3 deg"],
+        "invalid_setting",
+        1,
+    );
+}
+
+/// #1437's review: a bare number for `check.thin_wall` is in the
+/// project's unit, through `config set` itself. 5 in a metre project is
+/// 5 m, past the 10 mm cap; 20 in a micrometre project is 20 µm.
+#[test]
+fn a_bare_thin_wall_is_in_the_projects_unit() {
+    let metres = Pair::new();
+    metres.ok(&["init", "--unit", "m"]);
+    let v = metres.fails(
+        &["config", "set", "check.thin_wall", "5"],
+        "invalid_setting",
+        1,
+    );
+    assert_eq!(v["details"]["unit"], "m", "{v}");
+    let microns = Pair::new();
+    microns.ok(&["init", "--unit", "um"]);
+    microns.ok(&["config", "set", "check.thin_wall", "20"]);
+    let g = microns.ok(&["config", "get", "check.thin_wall"]);
+    assert_eq!(
+        (&g["value"], &g["default"]),
+        (&serde_json::json!("20"), &serde_json::json!(false)),
+        "{g}"
+    );
+}
+
+/// #816: a cut inside a bore changes nothing. It builds with a
+/// `feature_no_effect` warning, the join after it applies, `check`
+/// passes with the warning, and the volume is the control's.
+#[test]
+fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "demo"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "demo",
+        "cylinder",
+        "--id",
+        "base",
+        "--param",
+        "radius=20",
+        "--param",
+        "height=10",
+    ]);
+    let cut = |id: &'static str, r: &'static str| -> Vec<&'static str> {
+        vec![
+            "feature",
+            "add",
+            "demo",
+            "cylinder",
+            "--id",
+            id,
+            "--param",
+            r,
+            "--param",
+            "height=14",
+            "--origin",
+            "0,0,-2",
+            "--operation",
+            "cut",
+            "--target",
+            "base",
+        ]
+    };
+    p.ok(&cut("bore", "radius=6"));
+    let (code, v) = p.both_from("", &cut("redundant", "radius=5"));
+    assert_eq!((code, &v["ok"]), (0, &Value::Bool(true)), "{v}");
+    assert!(v.to_string().contains("feature_no_effect"), "{v}");
+    p.ok(&[
+        "feature",
+        "add",
+        "demo",
+        "cylinder",
+        "--id",
+        "boss",
+        "--param",
+        "radius=4",
+        "--param",
+        "height=6",
+        "--origin",
+        "12,0,8",
+        "--operation",
+        "join",
+        "--target",
+        "base",
+    ]);
+    let c = p.ok(&["check"]);
+    assert_eq!(c["passed"], true, "{c}");
+    let found: Vec<&Value> = c["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "feature_no_effect")
+        .collect();
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["feature"], "redundant", "{c}");
+    // The control's volume: the base less the bore, plus the boss's
+    // 4 mm above the base's top (its other 2 mm lie in the base).
+    let mass = p.ok(&["measure", "demo/base"]);
+    let volume = mass["volume"]["m3"].as_f64().unwrap();
+    let want =
+        core::f64::consts::PI * (20.0 * 20.0 * 10.0 - 6.0 * 6.0 * 10.0 + 4.0 * 4.0 * 4.0) * 1e-9;
+    assert!(
+        (volume - want).abs() < 1e-6 * want,
+        "{volume} != {want}: {mass}"
+    );
+}
+
 #[test]
 fn unused_parameters_from_the_cli() {
     let p = Pair::new();
@@ -4571,6 +4812,45 @@ fn patterns_from_the_cli() {
         1,
     );
     p.fails(&["feature", "delete", "p", "h"], "has_dependents", 1);
+}
+
+/// An instance's part changed in place (ryueda 9.D's enclosure round put
+/// a PCBA where a blank stood by deleting and adding the instance, as
+/// `feature edit --help` named no part): `feature edit --of` keeps its ID,
+/// pose and fixing, and the help says it can.
+#[test]
+fn an_instance_takes_another_part_in_place() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    for part in ["blank", "board"] {
+        p.ok(&["part", "create", part]);
+        p.ok(&[
+            "feature", "add", part, "box", "--param", "x=1", "--param", "y=1", "--param", "z=1",
+        ]);
+    }
+    p.ok(&["part", "create", "case", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "case", "instance", "--id", "b", "--of", "blank", "--origin", "4,4,6",
+        "--fixed",
+    ]);
+    let e = p.ok(&["feature", "edit", "case", "b", "--of", "board"]);
+    assert_eq!(e["feature"]["part"], "board", "{e}");
+    assert_eq!(
+        e["feature"]["pose"]["origin_m"],
+        json!([0.004, 0.004, 0.006]),
+        "{e}"
+    );
+    assert_eq!(e["feature"]["fixed"], true, "{e}");
+    let help = Command::cargo_bin("ryucad")
+        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .args(["feature", "edit", "--help"])
+        .output()
+        .unwrap();
+    // As one line: clap wraps the summary at the terminal's width.
+    let help = String::from_utf8(help.stdout).unwrap();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("an instance's part (--of)"), "{help}");
 }
 
 #[test]
@@ -8684,6 +8964,15 @@ fn exports_skip_what_fails_from_the_cli() {
         let warnings = v["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1, "{v}");
         assert!(warnings[0].as_str().unwrap().starts_with("block/"), "{v}");
+        // STEP's transfer names what was left out (ryucad 37.A, #593);
+        // STL gives no transfer.
+        if out.ends_with(".step") {
+            let omitted = v["result"]["transfer"]["omitted"].as_array().unwrap();
+            let features: Vec<&Value> =
+                omitted.iter().filter(|o| o["what"] == "features").collect();
+            assert_eq!(features.len(), 1, "{v}");
+            assert_eq!(features[0]["count"], 1, "{v}");
+        }
         let products = v["result"]["products"].as_array().unwrap();
         let bodies =
             |part: &str| products.iter().find(|x| x["part"] == part).unwrap()["bodies"].clone();
@@ -10887,4 +11176,338 @@ fn errors_lists_every_code_and_its_keys() {
     );
     let e = p.fails(&["errors", "nope"], "invalid_param", 1);
     assert_eq!(e["details"]["param"], "code");
+}
+
+/// 35.D: picks, modes and options from the CLI; a spec run again; shown
+/// and hidden in a session.
+#[test]
+fn measure_modes_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let r = p.ok(&["measure", "@0,0,0", "@3,4,12"]);
+    assert_eq!(
+        (r["rule"].as_str(), &r["distance"]["value"]),
+        (Some("points"), &Value::from("13 mm"))
+    );
+    assert_eq!(r["components"]["dz"]["value"], "12 mm");
+    let r = p.ok(&[
+        "measure",
+        "@0,0,0",
+        "@3,4,12",
+        "--mode",
+        "projected",
+        "--onto",
+        "z",
+        "--in-plane",
+    ]);
+    assert_eq!(r["distance"]["value"], "5 mm");
+    let r = p.ok(&[
+        "measure",
+        "p/b",
+        "@20,0,0",
+        "--mode",
+        "max",
+        "--precision",
+        "2",
+    ]);
+    let spec = r["spec"].clone();
+    let file = p.direct.join("spec.json");
+    fs::write(&file, spec.to_string()).unwrap();
+    let again = p.ok(&["measure", "--spec", file.to_str().unwrap()]);
+    assert_eq!(again["distance"], r["distance"]);
+    p.fails(
+        &["measure", "@0,0,0", "@1,1,1", "--mode", "widest"],
+        "usage",
+        2,
+    );
+    p.fails(&["measure", "p/b", "--mode", "along"], "invalid_param", 1);
+    // Shown, then hidden: a session's.
+    let (code, v) = p.run_in(&p.daemon, "", &["measure", "@0,0,0", "@3,4,12", "--show"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(&p.daemon, "", &["measure", "hide"]);
+    assert_eq!(code, 0, "{v}");
+}
+
+/// 35.E: a measurement saved from the CLI, listed, edited and deleted.
+#[test]
+fn saved_measurements_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let r = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Gap", "--min", "5", "--max", "15",
+    ]);
+    assert_eq!(r["measure"]["status"], "pass", "{r}");
+    let id = r["measure"]["id"].as_str().unwrap().to_owned();
+    let l = p.ok(&["measures", "list"]);
+    assert_eq!(l["measures"][0]["name"], "Gap");
+    let r = p.ok(&["measures", "edit", &id, "--max", "8"]);
+    assert_eq!(r["measure"]["status"], "fail");
+    // A limit given alone keeps the other: still at least 5.
+    let r = p.ok(&["measures", "edit", &id, "--no-max"]);
+    assert_eq!(r["measure"]["range"], json!({"min": "5"}));
+    let r = p.ok(&["measures", "edit", &id, "--max", "15"]);
+    assert_eq!(r["measure"]["range"], json!({"min": "5", "max": "15"}));
+    let r = p.ok(&["measures", "edit", &id, "--no-range"]);
+    assert_eq!(r["measure"]["status"], "measured");
+    p.ok(&["measures", "get", &id]);
+    p.ok(&["measures", "delete", &id]);
+    p.fails(&["measures", "get", &id], "measure_not_found", 1);
+    p.fails(
+        &["measures", "save", "--name", "Nothing"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// 35.F: uncertainty marks from the CLI, in process and through the
+/// daemon: made with a write and on their own, listed by kind, claimed,
+/// confirmed by a saved measurement that passes and never by one that
+/// fails, rejected; --assume refused where it can't mark.
+#[test]
+fn marks_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=10", "--param", "y=10", "--param",
+        "z=10",
+    ]);
+    let e = p.ok(&[
+        "feature",
+        "edit",
+        "p",
+        "b",
+        "--param",
+        "z=12",
+        "--assume",
+        "12 mm is a guess",
+        "--confirm",
+        "the lid's drawing",
+        "--assume-field",
+        "/params/z",
+    ]);
+    let first = e["assumed"][0].as_str().unwrap().to_owned();
+    p.ok(&["param", "set", "p", "wall=2"]);
+    let m = p.ok(&[
+        "assume",
+        "param:p/wall",
+        "feature:p/b#/params/x",
+        "--comment",
+        "2 mm walls",
+        "--confirm",
+        "a molder's rule",
+    ]);
+    let second = m["annotation"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        m["annotation"]["pins"],
+        json!([{"param": "wall", "part": "p"}, {"feature": "p/b", "field": "/params/x"}])
+    );
+    let marks = p.ok(&["annotations", "list", "--kind", "assumption", "--open"]);
+    assert_eq!(marks["annotations"].as_array().unwrap().len(), 2);
+    let notes = p.ok(&["annotations", "list", "--kind", "note"]);
+    assert!(notes["annotations"].as_array().unwrap().is_empty());
+    p.ok(&["annotations", "claim", &first]);
+    // The box's side is 10 mm from (20,0,0): Gap passes 5 to 15, Tight
+    // fails at most 8.
+    let gap = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Gap", "--min", "5", "--max", "15",
+    ])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tight = p.ok(&[
+        "measures", "save", "p/b", "@20,0,0", "--name", "Tight", "--max", "8",
+    ])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let e = p.fails(
+        &[
+            "annotations",
+            "resolve",
+            &first,
+            "--verdict",
+            "confirmed",
+            "--evidence",
+            &format!("measure:{tight}"),
+        ],
+        "measure_check_failed",
+        1,
+    );
+    assert_eq!(e["details"]["status"], "fail");
+    let r = p.ok(&[
+        "annotations",
+        "resolve",
+        &first,
+        "--verdict",
+        "confirmed",
+        "--evidence",
+        &format!("measure:{gap}"),
+    ]);
+    assert_eq!(
+        r["annotation"]["resolution"]["evidence"],
+        json!({"measure": gap})
+    );
+    let r = p.ok(&[
+        "annotations",
+        "reject",
+        &second,
+        "--reason",
+        "the walls are 3 mm",
+    ]);
+    assert_eq!(r["annotation"]["status"], "rejected");
+    p.fails(
+        &["part", "create", "q", "--assume", "x", "--confirm", "y"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "feature", "edit", "p", "b", "--param", "z=13", "--assume", "x",
+        ],
+        "usage",
+        2,
+    );
+    p.fails(&["assume", "feature:p/b", "--comment", "x"], "usage", 2);
+    p.fails(&["version", "--assume", "x", "--confirm", "y"], "usage", 2);
+}
+
+/// 35.E: a saved measurement added to a drawing as a dimension.
+#[test]
+fn a_saved_measurement_becomes_a_drawing_dimension() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=40", "--param", "y=20", "--param",
+        "z=10",
+    ]);
+    // A drawing with a front view, in both projects.
+    let file = json!({"format": 1, "kind": "ryucad.drawing", "name": "Block",
+        "sheets": {"s1": {"name": "Sheet 1", "size": "ansi_b"}},
+        "views": {"v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"}}});
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("parts/p/drawings");
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("d.json"), ryucad::doc::canonical::to_string(&file)).unwrap();
+    }
+    let body = p.ok(&["inspect", "p"])["bodies"][0].clone();
+    let xs: Vec<String> = body["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("p/b/{}", f["name"].as_str().unwrap()))
+        .filter(|f| {
+            let v = p.ok(&["measure", f]);
+            v["shape"]["normal"][0]
+                .as_f64()
+                .is_some_and(|x| x.abs() > 0.5)
+        })
+        .collect();
+    let id = p.ok(&["measures", "save", &xs[0], &xs[1]])["measure"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "drawing",
+        "dim",
+        "add",
+        "p",
+        "d",
+        "--view",
+        "v1",
+        "--measure",
+        &id,
+    ]);
+    let drawn = fs::read_to_string(p.direct.join("parts/p/drawings/d.json")).unwrap();
+    assert!(drawn.contains("\"linear\""), "{drawn}");
+    assert!(!drawn.contains("measure"), "a copy, not a link: {drawn}");
+    p.fails(
+        &[
+            "drawing",
+            "dim",
+            "add",
+            "p",
+            "d",
+            "--view",
+            "v1",
+            "--measure",
+            "zzzzzzzzzz",
+        ],
+        "measure_not_found",
+        1,
+    );
+}
+
+/// 35.F: `ryucad assume --help` and `ryucad annotations --help` give the
+/// etiquette, marks' paragraph and all.
+#[test]
+fn assume_help_gives_the_etiquette() {
+    for args in [["assume", "--help"], ["annotations", "--help"]] {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains("Uncertainty marks say what you have not confirmed"),
+            "{text}"
+        );
+    }
+}
+
+/// `ryucad envelope` (ryueda 9.C): written, checked and made again, alike
+/// in process and through the daemon.
+#[test]
+fn an_envelope_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "plate"]);
+    p.ok(&[
+        "feature", "add", "plate", "box", "--id", "b", "--param", "x=32", "--param", "y=26",
+        "--param", "z=1.6",
+    ]);
+    let body = p.ok(&["inspect", "plate", "b"])["bodies"][0].clone();
+    let top = named(&body, "faces", |f| {
+        let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+        f["surface"]["type"] == "plane"
+            && f["surface"]["frame"]["z"][2].as_f64().unwrap() * sign > 0.5
+    });
+    let face = format!("plate/b/{top}");
+    let v = p.ok(&["envelope", "plate", "--face", &face, "--out", "e.json"]);
+    assert!(
+        v.get("document").is_none(),
+        "the text goes to the file: {v}"
+    );
+    assert_eq!(v["counts"]["circles"], 0);
+    for root in [&p.direct, &p.daemon] {
+        let d = ryu_mcad::envelope::read(&fs::read(root.join("e.json")).unwrap()).unwrap();
+        assert_eq!(d.outline.contour.edges.len(), 4);
+    }
+    assert_eq!(p.ok(&["envelope", "--check", "e.json"])["current"], true);
+    p.ok(&["envelope", "--again", "e.json", "--out", "f.json"]);
+    for root in [&p.direct, &p.daemon] {
+        assert_eq!(
+            fs::read(root.join("e.json")).unwrap(),
+            fs::read(root.join("f.json")).unwrap()
+        );
+    }
+    p.ok(&["feature", "edit", "plate", "b", "--param", "y=30"]);
+    let e = p.fails(&["envelope", "--check", "e.json"], "envelope_stale", 1);
+    assert!(
+        !e["details"]["differs"].as_array().unwrap().is_empty(),
+        "{e}"
+    );
 }

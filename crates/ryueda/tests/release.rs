@@ -381,6 +381,92 @@ fn ryucads_release_asks_whether_a_tag_is_latest() {
     assert!(w.contains("--latest=\"$latest\""));
 }
 
+/// Runs `scripts/notes-start-tag.sh PREFIX TAG` with `tags` on stdin: the
+/// tag a release's notes start at, or "" for none.
+#[cfg(unix)]
+fn notes_start(prefix: &str, tag: &str, tags: &str) -> String {
+    use std::io::Write;
+    let mut c = std::process::Command::new("sh")
+        .arg(root().join("scripts/notes-start-tag.sh"))
+        .arg(prefix)
+        .arg(tag)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A script that stops early may close its stdin; its status says why.
+    let _ = c.stdin.take().unwrap().write_all(tags.as_bytes());
+    let out = c.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "notes-start-tag.sh {prefix} {tag} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// #1302: a final release's notes start at the final release before it,
+/// not at its own last pre-release; a pre-release's at the tag before it.
+#[cfg(unix)]
+#[test]
+fn a_final_releases_notes_start_at_the_final_before_it() {
+    // ryueda's tags when ryueda-v0.2.0 was published, as git lists them.
+    let tags = "ryueda-v0.1.0\nryueda-v0.1.0-pre.1\nryueda-v0.1.0-pre.2\nryueda-v0.1.0-pre.3\n\
+                ryueda-v0.2.0\nryueda-v0.2.0-pre.1\nryueda-v0.2.0-pre.2\nryueda-v0.2.0-pre.3\n";
+    let at = |tag: &str| notes_start("ryueda-v", tag, tags);
+    assert_eq!(at("ryueda-v0.2.0"), "ryueda-v0.1.0"); // not ryueda-v0.2.0-pre.3
+    assert_eq!(at("ryueda-v0.3.0"), "ryueda-v0.2.0");
+    assert_eq!(at("ryueda-v0.1.1"), "ryueda-v0.1.0"); // a patch after a newer minor
+    assert_eq!(at("ryueda-v0.1.0"), ""); // no final release before it
+    // A pre-release starts at the tag before it, pre-releases included.
+    assert_eq!(at("ryueda-v0.2.0-pre.3"), "ryueda-v0.2.0-pre.2");
+    assert_eq!(at("ryueda-v0.2.0-pre.1"), "ryueda-v0.1.0");
+    assert_eq!(at("ryueda-v0.3.0-pre.1"), "ryueda-v0.2.0");
+    assert_eq!(at("ryueda-v0.1.0-pre.1"), "");
+    // Numbers, not text; a suffix before its final version; other lines'
+    // tags, ryucad's included, and malformed ones ignored.
+    let mixed = "x-v0.9.0\nx-v0.9.10\nx-v0.10.0-pre.9\nx-v0.10.0-pre.10\nx-v0.10.0-rc.1\n\
+                 v0.10.0\ny-v0.9.11\nx-vlatest\n";
+    assert_eq!(notes_start("x-v", "x-v0.10.0", mixed), "x-v0.9.10");
+    assert_eq!(
+        notes_start("x-v", "x-v0.10.0-pre.11", mixed),
+        "x-v0.10.0-pre.10"
+    );
+    assert_eq!(
+        notes_start("x-v", "x-v0.10.0-rc.1", mixed),
+        "x-v0.10.0-pre.10"
+    );
+    assert_eq!(notes_start("x-v", "x-v0.10.0", ""), "");
+}
+
+/// #1302: ryueda's publish job asks `scripts/notes-start-tag.sh` where its
+/// notes start, and full.yml shellchecks the script.
+#[test]
+fn ryuedas_release_asks_where_its_notes_start() {
+    let publish = job(&workflow("ryueda-release.yml"), "publish");
+    let want =
+        "git tag --list 'ryueda-v*' | sh scripts/notes-start-tag.sh ryueda-v \"$GITHUB_REF_NAME\"";
+    assert!(
+        publish.contains(want),
+        "ryueda-release.yml's publish job lacks: {want}"
+    );
+    assert!(
+        publish.contains("[ -n \"$prev\" ] && since=\"--notes-start-tag $prev\""),
+        "ryueda-release.yml doesn't pass the start tag on"
+    );
+    assert!(
+        !publish.contains("grep -vx"),
+        "ryueda-release.yml still takes the newest other tag"
+    );
+    assert!(
+        workflow("full.yml")
+            .lines()
+            .any(|l| l.contains("shellcheck") && l.contains("scripts/notes-start-tag.sh")),
+        "full.yml doesn't shellcheck scripts/notes-start-tag.sh"
+    );
+}
+
 /// One job of a workflow: its `  <name>:` line and every line up to the
 /// next job's (the next line indented exactly two spaces that isn't a
 /// comment).

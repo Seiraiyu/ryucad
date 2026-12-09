@@ -3,7 +3,7 @@
 //! commit with its fault's code.
 
 use super::file::{Contour, KEEPOUT_KIND, KEEPOUTS, Op, route_path};
-use super::keepout::{Keep, Keepout};
+use super::keepout::{Keep, Keepout, Side};
 use super::route::{answer, field, start};
 use crate::coord;
 use crate::error::{Code, Error, Result};
@@ -73,7 +73,51 @@ fn keeps_of(a: &Value) -> Result<Option<Vec<Keep>>> {
 
 /// The keys a keepout's ask takes: any other is refused, never dropped
 /// (ryueda 8.D, round 1: `layers` for `layer` wrote one on every layer).
-const KEYS: [&str; 5] = ["contour", "rect", "keep", "layer", "id"];
+const KEYS: [&str; 7] = [
+    "contour",
+    "rect",
+    "keep",
+    "layer",
+    "max_height",
+    "side",
+    "id",
+];
+
+/// A height keepout's height and side from an ask (ryueda 9.C): each
+/// `None` when the ask doesn't say; `none`/`both` say "take it off".
+/// A field an ask may set (`Some(Some(v))`), clear (`Some(None)`) or
+/// leave (`None`).
+type Change<T> = Option<Option<T>>;
+
+fn height_of(a: &Value, unit: Unit) -> Result<(Change<i64>, Change<Side>)> {
+    let h = match field(a, "max_height").and_then(Value::as_str) {
+        None => None,
+        Some("none") => Some(None),
+        Some(t) => {
+            let nm = crate::coord::nm(&json!(t), unit)?;
+            if nm < 0 {
+                return Err(invalid(
+                    format!("a keepout's height {t} is below 0"),
+                    "max_height",
+                ));
+            }
+            Some(Some(nm))
+        }
+    };
+    let s = match field(a, "side").and_then(Value::as_str) {
+        None => None,
+        Some("both") => Some(None),
+        Some("top") => Some(Some(Side::Top)),
+        Some("bottom") => Some(Some(Side::Bottom)),
+        Some(x) => {
+            return Err(invalid(
+                format!("a keepout's side is top, bottom or both, not {x}"),
+                "side",
+            ));
+        }
+    };
+    Ok((h, s))
+}
 
 fn known(a: &Value, i: usize) -> Result<()> {
     if let Some(k) = a
@@ -120,9 +164,19 @@ pub fn add(
         known(a, i)?;
         let contour = contour_of(a, unit)?
             .ok_or_else(|| invalid(format!("keepout {i} needs --contour or --rect"), "contour"))?;
-        let keeps = keeps_of(a)?
-            .filter(|k| !k.is_empty())
-            .ok_or_else(|| invalid(format!("keepout {i} needs --keep"), "keep"))?;
+        let (height, side) = height_of(a, unit)?;
+        let height = height.flatten();
+        // A height keepout keeps out taller parts with no --keep.
+        let keeps = match keeps_of(a)?.filter(|k| !k.is_empty()) {
+            Some(k) => k,
+            None if height.is_some() => Vec::new(),
+            None => {
+                return Err(invalid(
+                    format!("keepout {i} needs --keep or --max-height"),
+                    "keep",
+                ));
+            }
+        };
         let layers = layers_of(a)
             .filter(|l| !l.is_empty())
             .unwrap_or_else(|| vec!["all".into()]);
@@ -131,6 +185,9 @@ pub fn add(
         })?;
         taken.insert(kid.to_string());
         let k = Keepout {
+            max_height_nm: height,
+            mcad: None,
+            side: side.flatten(),
             contour,
             layers,
             keeps,
@@ -166,6 +223,10 @@ pub fn edit(
             )
             .with("keepout", keepout)
         })?;
+    if let Some(m) = &k.mcad {
+        let file = super::cmd::board_of(&p.boards[&id])?;
+        return Err(super::envelope::owned(&id, file, &m.item));
+    }
     if let Some(c) = contour_of(a, unit)? {
         k.contour = c;
     }
@@ -174,6 +235,13 @@ pub fn edit(
     }
     if let Some(x) = keeps_of(a)?.filter(|x| !x.is_empty()) {
         k.keeps = x;
+    }
+    let (height, side) = height_of(a, unit)?;
+    if let Some(h) = height {
+        k.max_height_nm = h;
+    }
+    if let Some(s) = side {
+        k.side = s;
     }
     let mut w = Writes::default();
     w.put(route_path(&id, KEEPOUTS, &kid), &k, KEEPOUT_KIND);

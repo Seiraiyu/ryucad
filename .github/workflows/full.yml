@@ -165,6 +165,9 @@ jobs:
         name: Edit properties (release)
         run: cargo test -p ryukei --release --test edit_props -- --nocapture
       - if: matrix.part != 2
+        name: Key independence (release)
+        run: cargo test -p ryukei --release --test key_props -- --nocapture
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test work -- --nocapture
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test silhouettes
@@ -200,6 +203,8 @@ jobs:
         run: cargo test -p ryukei --release --test loft
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test measure_props
+      - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test extent_props
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test fuzz_regressions
       - if: matrix.part != 2
@@ -304,6 +309,16 @@ jobs:
       # measure each other (#1044), as bars.yml runs them.
       - if: matrix.part != 1
         run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
+      # ryucad 39 (#1389): the cross-process race at length on macOS, with
+      # FSEvents flushed after the marker and without, under its heaviest
+      # load (no pause between noise writes: the only setting that misses,
+      # about 1 round in 10,000). Each run prints its misses, their shapes
+      # and what a check took. On macOS it fails nothing: FSEvents can
+      # number an outside write after a later marker (ryucad 39.B).
+      - if: runner.os == 'macOS'
+        run: |
+          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
+          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_FLUSH=1 cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryusch --release --test layout_props
       # Plan 2.G: the schematic fuzz case over 400 seeded inputs (#664, #665).
@@ -494,6 +509,55 @@ jobs:
             gerbv --version
             RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test gerbv -- --ignored --nocapture
           push: never
+      - name: ryueda's design import read by KiCad
+        uses: devcontainers/ci@v0.3
+        with:
+          # kicad-cli (the devcontainer's pinned KiCad) exports the import
+          # fixture's nets: they are the fixture's, as ryueda reads them
+          # (design 1145).
+          runCmd: |
+            set -e
+            export CARGO_BUILD_JOBS=2
+            export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+            kicad-cli version
+            RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture
+          push: never
+      - name: ryueda's pinned KiCad projects and Altium libraries
+        uses: devcontainers/ci@v0.3
+        with:
+          # ryueda's import corpus (ryueda 11.B): four open KiCad projects,
+          # fetched pinned (never committed), each imported, checked and
+          # updated clean to tests/import/manifest.txt, and compared with
+          # the devcontainer's kicad-cli: its IPC-D-356 netlist, its DRC's
+          # opens and shorts, and its copper Gerbers read by gerbv; and the
+          # pinned Altium libraries (ryueda 11.C), each set imported to
+          # tests/import/altium-manifest.txt; and the pinned Altium projects
+          # (ryueda 11.D) to tests/import/altium-projects.txt, against their
+          # own boards' netlists, pick and place and Gerbers (gerbv).
+          runCmd: |
+            set -e
+            export CARGO_BUILD_JOBS=2
+            export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+            kicad-cli version
+            sh scripts/fetch-import-corpus.sh
+            RYUEDA_REQUIRE_KICAD_CLI=1 RYUEDA_REQUIRE_ALTIUM=1 RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture
+          push: never
+      - name: ryueda's IPC-2581 against the schema
+        uses: devcontainers/ci@v0.3
+        with:
+          # The consortium's IPC-2581C schema, fetched pinned (never
+          # committed), and xmllint (in the devcontainer only) check every
+          # IPC-2581 file `board export --format ipc2581` writes for the
+          # breakout, the buck, the notch board and a generated board
+          # (design 1037).
+          runCmd: |
+            set -e
+            export CARGO_BUILD_JOBS=2
+            export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+            sh scripts/fetch-ipc2581.sh
+            xmllint --version
+            RYUEDA_REQUIRE_XMLLINT=1 cargo test -p ryueda --release --test ipc2581 -- --ignored --nocapture
+          push: never
       - name: ryucad's pinned assemblies
         uses: devcontainers/ci@v0.3
         with:
@@ -579,7 +643,9 @@ jobs:
             RYUCAD_REQUIRE_CORPUS=1 cargo test -p ryukei-bench --features occt --release --test projection -- --nocapture --test-threads 1
             cargo test -p ryukei-bench --features occt --release --test drafts -- --nocapture
             cargo test -p ryukei-bench --features occt --release --test defeaturing -- --nocapture
-            cargo test -p ryukei-bench --features occt --release --test step occt_reads_ryucads -- --nocapture
+            # The buck in its enclosure (ryueda 9.D) replays through the ryucad binary.
+            cargo build -p ryucad --release
+            RYUCAD_EXE=target/release/ryucad RYUCAD_REQUIRE_EXE=1 cargo test -p ryukei-bench --features occt --release --test step occt_reads_ryucads -- --nocapture
             cargo test -p ryukei-bench --features usd --release --test usd -- --nocapture
             cargo test -p ryukei-bench --features dxf --release --test dxf -- --nocapture
             cargo test -p ryukei-bench --features occt,usd --release --test nurbs -- --skip race --nocapture
@@ -604,8 +670,8 @@ jobs:
       - run: cargo build --locked --release -p ryucad -p ryucad-app -p ryueda -p ryueda-app -p ryudfm -p ryuplm -p ryuplm-app
       - if: runner.os == 'Linux'
         run: |
-          shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh
-          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh
+          shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh scripts/fetch-import-corpus.sh
+          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh
           shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
           shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
       - if: runner.os == 'Linux'
@@ -627,14 +693,6 @@ jobs:
       - if: runner.os == 'Linux'
         name: a software graphics adapter for the app's smoke run
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - name: smoke test
-        shell: bash
-        run: |
-          x=""
-          [ "$RUNNER_OS" = Windows ] && x=".exe"
-          sh scripts/smoke.sh "target/release/ryucad$x" "target/release/ryucad-app$x"
-        env:
-          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
       - name: ryueda's smoke test
         shell: bash
         run: |
@@ -643,6 +701,18 @@ jobs:
           sh scripts/smoke-ryueda.sh "target/release/ryueda$x" "" "target/release/ryueda-app$x"
         env:
           RYUEDA_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+          # Its PCBA, for ryucad's smoke test to import (ryueda 9.D).
+          RYUEDA_SMOKE_MCAD: target/smoke-pcba
+      - name: smoke test
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          sh scripts/smoke.sh "target/release/ryucad$x" "target/release/ryucad-app$x"
+        env:
+          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+          # ryueda's smoke test's small board's PCBA (ryueda 9.D).
+          RYUCAD_SMOKE_PCBA: target/smoke-pcba
       - name: ryudfm's smoke test
         shell: bash
         run: |

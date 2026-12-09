@@ -4,6 +4,7 @@
 pub mod annotation;
 pub mod appearance;
 pub mod assembly;
+pub mod blank;
 pub mod blend;
 pub mod body;
 pub mod datum;
@@ -26,6 +27,7 @@ pub mod insert;
 pub mod lock;
 pub mod mate;
 pub mod materials;
+pub mod measure;
 pub mod motion;
 pub mod path;
 pub mod pattern;

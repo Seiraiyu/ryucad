@@ -40,7 +40,7 @@ pub(crate) use bound::triangle_turn;
 use crate::Error;
 use crate::geom::{Curve, Point2, Point3, UnitVector3};
 use crate::tol::LINEAR_RESOLUTION;
-use crate::topo::{Body, EdgeId, FaceId};
+use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
 use bound::Targets;
 use core::ops::Range;
@@ -163,6 +163,10 @@ struct FaceWork {
     strip: Option<strip::Strip>,
     fault: Option<MeshFaultKind>,
     requests: Vec<(EdgeId, f64)>,
+    /// Edges asked for samples matched across a cusp (see
+    /// `domain::cusp_requests`): never halved all along, which would
+    /// unmatch them.
+    cusp: Vec<EdgeId>,
     too_large: bool,
     triangles: u64,
     /// Refinement's certified turn for each triangle of the domain (see
@@ -210,6 +214,12 @@ pub(crate) fn tessellate_turns_in(
     let mut geoms: Vec<Option<FaceGeom>> = vec![None; body.faces.slot_count()];
     for (f, g) in m.par_map(&faces, |_, &f| (f, FaceGeom::new(body, f, &targets))) {
         geoms[f.index()] = Some(g);
+    }
+    let weld = coincident(body).map(std::sync::Arc::new);
+    if let Some(w) = &weld {
+        for g in geoms.iter_mut().flatten() {
+            g.weld = Some(w.clone());
+        }
     }
     let edges: Vec<EdgeId> = body.edges().collect();
     let mut samples: Vec<Option<EdgeSamples>> = vec![None; body.edges.slot_count()];
@@ -333,9 +343,13 @@ pub(crate) fn tessellate_turns_in(
         // few rounds, an edge still asked about is halved all along, so
         // its samples close in geometrically and the asking stops.
         if round + 1 >= HALVE_AFTER {
+            let cusp: Vec<EdgeId> = todo
+                .iter()
+                .flat_map(|f| work[f.index()].as_ref().expect("meshed").cusp.clone())
+                .collect();
             let mut asked: Vec<EdgeId> = requests.iter().map(|r| r.0).collect();
             asked.dedup();
-            for e in asked {
+            for e in asked.into_iter().filter(|e| !cusp.contains(e)) {
                 let params = &samples[e.index()].as_ref().expect("sampled").params;
                 let mids = params.windows(2).map(|w| 0.5 * (w[0] + w[1]));
                 extras[e.index()].extend(mids);
@@ -377,7 +391,105 @@ pub(crate) fn tessellate_turns_in(
     if too_large || total > params.max_triangles {
         return Err(Error::MeshTooLarge { triangles: total });
     }
-    Ok(assemble::assemble(body, &geoms, &samples, &work))
+    Ok(assemble::assemble(
+        body,
+        &geoms,
+        &samples,
+        &work,
+        weld.as_deref().map(|w| &w[..]),
+    ))
+}
+
+/// The body's vertices that coincide, within [`crate::tol::LINEAR_RESOLUTION`],
+/// with a lower one, share no edge with it and are used by one face, each mapped (by slot) to the lowest of its group:
+/// every other vertex to itself. `None` where no two coincide, as in
+/// almost every body. A file can leave two vertices at one point where
+/// a face's loops touch (#1253: a contact's flat face between two
+/// tangent circles, each loop through a vertex of its own there); the
+/// mesh gives them one position and each face's domain one point.
+pub(crate) fn coincident(b: &Body) -> Option<Vec<VertexId>> {
+    use crate::tol::LINEAR_RESOLUTION;
+    let ids: Vec<VertexId> = b.vertices().collect();
+    let mut by_x = ids.clone();
+    by_x.sort_by(|&p, &q| {
+        b.vertices[p]
+            .point
+            .x
+            .total_cmp(&b.vertices[q].point.x)
+            .then(p.cmp(&q))
+    });
+    // Union-find over slots, each root the lowest vertex of its group.
+    let mut parent: Vec<usize> = (0..b.vertices.slot_count()).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut any = false;
+    for (i, &v) in by_x.iter().enumerate() {
+        let p = b.vertices[v].point;
+        for &w in &by_x[i + 1..] {
+            let q = b.vertices[w].point;
+            if q.x - p.x > LINEAR_RESOLUTION {
+                break;
+            }
+            // Two ends of one edge (a file's edge shorter than the
+            // resolution) aren't a touch: welding them would leave the edge
+            // no length.
+            let joined = || {
+                b.vertex_edges(v).iter().any(|&e| {
+                    let x = &b.edges[e];
+                    (x.start == v && x.end == w) || (x.start == w && x.end == v)
+                })
+            };
+            // Only a face's own loops touching (#1253): vertices no face
+            // uses both of (copies a reference split onto shells of their
+            // own) stay apart, each sheet's mesh its own.
+            let faces = |x: VertexId| -> Vec<FaceId> {
+                let mut f: Vec<FaceId> = b
+                    .vertex_edges(x)
+                    .iter()
+                    .flat_map(|&e| b.edge_fins(e))
+                    .map(|fin| b.loops[b.fins[fin].loop_].face)
+                    .collect();
+                f.sort();
+                f.dedup();
+                f
+            };
+            let shared = || {
+                let fw = faces(w);
+                faces(v).iter().any(|f| fw.contains(f))
+            };
+            if p.distance(q) <= LINEAR_RESOLUTION && !joined() && shared() {
+                let (a, c) = (find(&mut parent, v.index()), find(&mut parent, w.index()));
+                if a != c {
+                    let (lo, hi) = (a.min(c), a.max(c));
+                    parent[hi] = lo;
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    let by_slot: std::collections::BTreeMap<usize, VertexId> =
+        ids.iter().map(|&v| (v.index(), v)).collect();
+    let mut out: Vec<VertexId> = Vec::with_capacity(parent.len());
+    for k in 0..parent.len() {
+        let r = find(&mut parent, k);
+        // A dead slot stands for the first live vertex; nothing asks.
+        out.push(
+            by_slot
+                .get(&r)
+                .or(by_slot.get(&k))
+                .copied()
+                .unwrap_or(ids[0]),
+        );
+    }
+    Some(out)
 }
 
 /// Cells per direction a face's box is cut into for the estimate.
@@ -593,6 +705,7 @@ fn mesh_face(
         strip: None,
         fault: None,
         requests: Vec::new(),
+        cusp: Vec::new(),
         too_large: false,
         triangles: 0,
         turns: Vec::new(),
@@ -622,10 +735,10 @@ fn mesh_face(
     // that built its region builds it as before.
     let gathered = gather(b, g, samples);
     let built: Result<Domain, BadDomain> =
-        Domain::with_requests(g, &gathered, &reach, &mut w.requests).or_else(|e| {
+        Domain::with_requests(g, &gathered, &reach, &mut w.requests, &mut w.cusp).or_else(|e| {
             let loops: Loops = gather_at_corners(b, g, samples).ok_or(e)?;
             let mut requests = Vec::new();
-            let d = Domain::with_requests(g, &loops, &reach, &mut requests)?;
+            let d = Domain::with_requests(g, &loops, &reach, &mut requests, &mut Vec::new())?;
             w.requests.clear();
             Ok(d)
         });
@@ -660,7 +773,9 @@ fn mesh_face(
         Anchor::Sample(e, _) if curved(e) => b.edges[e].tolerance.get(),
         Anchor::Vertex(v) => edges
             .iter()
-            .filter(|&&e| curved(e) && (b.edges[e].start == v || b.edges[e].end == v))
+            .filter(|&&e| {
+                curved(e) && (g.canon(b.edges[e].start) == v || g.canon(b.edges[e].end) == v)
+            })
             .map(|&e| {
                 b.edges[e]
                     .tolerance

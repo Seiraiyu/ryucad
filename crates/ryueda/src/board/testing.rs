@@ -46,6 +46,39 @@ pub fn board(w: i64, h: i64) -> BoardShapes {
     }
 }
 
+/// [`board`] `w` by `h` cut by parts' edge loops (ryueda 9.A): each cut
+/// a rectangle `(x0, y0, x1, y1)`, the outline as `shapes::effective`
+/// makes it.
+pub fn cut_board(w: i64, h: i64, cuts: &[(i64, i64, i64, i64)]) -> BoardShapes {
+    let file = super::file::Board {
+        mcad: None,
+        name: "B".into(),
+        design: id("d", "design"),
+        preset: super::preset::DEFAULT.name.to_string(),
+        outline: super::file::Contour::rect(w, h),
+        cutouts: vec![],
+        stackup: None,
+    };
+    let cuts: Vec<(String, Region)> = cuts
+        .iter()
+        .map(|&(x0, y0, x1, y1)| {
+            let s = rect(Point::new((x0 + x1) / 2, (y0 + y1) / 2), x1 - x0, y1 - y0);
+            let Piece::Region(r) = s.parts[0].piece.clone() else {
+                unreachable!()
+            };
+            ("b:J1".to_owned(), r)
+        })
+        .collect();
+    let e = shapes::effective(&file, &cuts);
+    assert!(e.notices.is_empty(), "{:?}", e.notices);
+    BoardShapes {
+        outline: e.region,
+        edges: e.edges,
+        copper_layers: 2,
+        ..BoardShapes::default()
+    }
+}
+
 fn id(s: &str, what: &str) -> Id {
     Id::parse(s, what).unwrap()
 }
@@ -145,6 +178,72 @@ impl BoardShapes {
             layer,
             width_nm: width,
             shape: shapes::track_shape(&t).expect("a test track has edges"),
+            locked: false,
+        });
+        self
+    }
+
+    /// A round surface pad on top, `d` across (#1451's ties).
+    pub fn round(
+        &mut self,
+        occ: &str,
+        pad: &str,
+        at: (i64, i64),
+        d: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        let copper = shapes::disc(Point::new(at.0, at.1), d);
+        self.pads.push(PadInfo {
+            reference: format!("b:{occ}/{pad}"),
+            occurrence: occ.into(),
+            number: Some(pad.into()),
+            pad: pad.into(),
+            at: Point::new(at.0, at.1),
+            rotation_mdeg: 0,
+            size: [d, d],
+            top: true,
+            bottom: false,
+            inner: false,
+            net: net.map(Into::into),
+            mask: [Some(copper.clone()), None],
+            connect: None,
+            thermal: None,
+            copper,
+        });
+        self
+    }
+
+    /// A track of one arc, `[start, mid, to]`: from `start` through
+    /// `mid` to `to`.
+    pub fn arc_track(
+        &mut self,
+        tid: &str,
+        net: &str,
+        layer: CopperLayer,
+        width: i64,
+        arc: [(i64, i64); 3],
+    ) -> &mut Self {
+        let [start, mid, to] = arc;
+        let t = Track {
+            net: net.into(),
+            layer,
+            width_nm: width,
+            points: Vec::new(),
+            path: Some(super::file::Contour {
+                start: [start.0, start.1],
+                edges: vec![super::file::Op::Arc {
+                    mid: [mid.0, mid.1],
+                    to: [to.0, to.1],
+                }],
+            }),
+            locked: false,
+        };
+        self.tracks.push(TrackInfo {
+            id: id(tid, "track"),
+            net: net.into(),
+            layer,
+            width_nm: width,
+            shape: shapes::track_shape(&t).expect("a test arc has an edge"),
             locked: false,
         });
         self
@@ -253,6 +352,27 @@ impl BoardShapes {
             refdes: refdes.into(),
             layer: layer.into(),
             shape,
+        });
+        self
+    }
+
+    /// A part's copper graphic (#1381): a filled rectangle `size` centred
+    /// on `at` on copper layer `layer`, of occurrence `occ` (its label too).
+    pub fn copper_graphic(
+        &mut self,
+        occ: &str,
+        gid: &str,
+        layer: usize,
+        at: (i64, i64),
+        size: (i64, i64),
+    ) -> &mut Self {
+        self.copper_graphics.push(shapes::CopperGraphicInfo {
+            reference: format!("b:{occ}#graphic/{gid}"),
+            occurrence: occ.into(),
+            refdes: occ.into(),
+            graphic: gid.into(),
+            layer,
+            shape: rect(Point::new(at.0, at.1), size.0, size.1),
         });
         self
     }

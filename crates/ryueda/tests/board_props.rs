@@ -176,10 +176,17 @@ fn each_seeded_layer_fault_gives_its_finding() {
             let opens: Vec<&drc::Finding> =
                 moved.iter().filter(|f| f.code == Code::NetOpen).collect();
             assert_eq!(opens.len(), 1, "seed {seed}: {moved:?}");
+            // The in2 leg meets neither blind via: copper reaching none of
+            // its net's pads (#1388).
+            let stranded = moved
+                .iter()
+                .filter(|f| f.code == Code::CopperDangling)
+                .count();
+            assert_eq!(stranded, 1, "seed {seed}: {moved:?}");
             assert_eq!(
                 moved.len(),
-                3,
-                "seed {seed}: the two spans and the open: {moved:?}"
+                4,
+                "seed {seed}: the two spans, the open and the stranded leg: {moved:?}"
             );
             inner_moves += 1;
         }
@@ -205,12 +212,18 @@ fn each_seeded_layer_fault_gives_its_finding() {
                 fault: Some(Fault::HoleGap(v)),
                 ..spec.clone()
             });
+            // The stub is another net's track on its own, so it is also
+            // copper reaching none of its net's pads (#1388).
             assert_eq!(
                 codes(&gap),
-                [Code::DrcHoleClearance],
+                [Code::CopperDangling, Code::DrcHoleClearance],
                 "seed {seed}: {gap:?}"
             );
-            assert_eq!(gap[0].details["rule_nm"], 200_000, "seed {seed}");
+            let hole = gap
+                .iter()
+                .find(|f| f.code == Code::DrcHoleClearance)
+                .unwrap();
+            assert_eq!(hole.details["rule_nm"], 200_000, "seed {seed}");
         }
         // A top part within a row turned over where it is: its nets open,
         // no courtyard overlap.
@@ -923,6 +936,18 @@ fn live_equals_a_rebuild_after_every_edit() {
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
         let mut files = board_gen::files(d.path());
+        // Every fourth seed's parts cut the board (ryueda 9.A): a small
+        // edge rect between the 0402's pads, so moved parts move holes,
+        // and parts moved onto each other join theirs.
+        if seed.is_multiple_of(4) {
+            let path = "library/footprints/r_0402.json".to_owned();
+            let mut f: serde_json::Value = serde_json::from_slice(&files[&path]).unwrap();
+            f["graphics"]["e1"] = serde_json::json!({"layer": "edge", "type": "rect",
+                "start": [-100_000, -100_000], "end": [100_000, 100_000], "width_nm": 50_000});
+            let text = ryueda::canonical::to_string(&f);
+            std::fs::write(d.path().join(&path), &text).unwrap();
+            files.insert(path, text.into_bytes());
+        }
         let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
             ryueda::project::Project::load_from(
                 d.path(),
@@ -985,6 +1010,66 @@ fn live_equals_a_rebuild_after_every_edit() {
         .unwrap_or(0);
     println!("updates: {how:?}");
     assert!(edited * 2 > 16 * 12, "{how:?}");
+}
+
+/// The same seeded multilayer boards and edits, written to disk: after
+/// every step, the scene a session kept through the edits (its flattened
+/// shapes reused) is the scene a new session over the same files answers
+/// (ryueda 14.A).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded edit sequences")]
+fn the_scene_equals_a_rebuild_after_every_edit() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let sync = |dir: &std::path::Path,
+                old: &std::collections::BTreeMap<String, Vec<u8>>,
+                new: &std::collections::BTreeMap<String, Vec<u8>>| {
+        for rel in old.keys().filter(|k| !new.contains_key(*k)) {
+            std::fs::remove_file(dir.join(rel)).unwrap();
+        }
+        for (rel, bytes) in new.iter().filter(|(k, v)| old.get(*k) != Some(*v)) {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    };
+    let mut moved = 0;
+    for seed in 0..8u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let mut kept = ryueda::session::Session::open(d.path()).unwrap();
+        let mut last = ryueda::board::scene::answer(&mut kept, &id, &Default::default()).unwrap();
+        assert!(
+            !last["owners"].as_array().unwrap().is_empty(),
+            "seed {seed}"
+        );
+        let mut history = vec![files.clone()];
+        let mut r = seed;
+        for step in 0..8 {
+            let before = files.clone();
+            match board_gen::next(&mut r) % 9 {
+                8 if history.len() > 1 => {
+                    history.pop();
+                    files = history.last().unwrap().clone();
+                }
+                k => {
+                    board_gen::edit(&mut files, &spec, k.min(7), &mut r);
+                    history.push(files.clone());
+                }
+            }
+            sync(d.path(), &before, &files);
+            kept.refresh_changes().unwrap();
+            let got = ryueda::board::scene::answer(&mut kept, &id, &Default::default()).unwrap();
+            let mut fresh = ryueda::session::Session::open(d.path()).unwrap();
+            let want = ryueda::board::scene::answer(&mut fresh, &id, &Default::default()).unwrap();
+            assert_eq!(got, want, "seed {seed} step {step}");
+            moved += usize::from(got["owners"] != last["owners"]);
+            last = got;
+        }
+    }
+    // The property is of scenes that change: most steps must move one.
+    assert!(moved * 2 > 8 * 8, "{moved} of 64 steps moved the scene");
 }
 
 /// Design 924's scale board (ryueda 7.E) at a tenth of its parts: its
@@ -1135,7 +1220,7 @@ fn routes_add_no_drc_error() {
                         .findings
                         .iter()
                         .filter(|f| f.is_error() && !before.contains(&f.id))
-                        .filter(|f| f.code != Code::NetOpen)
+                        .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
                         .collect();
                     assert!(added.is_empty(), "seed {seed} net {net}: {added:?}");
                     // The certificate's checked state, kept as the write's
@@ -1286,7 +1371,7 @@ fn shoves_drags_and_via_moves_add_no_drc_error() {
                         .findings
                         .iter()
                         .filter(|f| f.is_error() && !before.contains(&f.id))
-                        .filter(|f| f.code != Code::NetOpen)
+                        .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
                         .collect();
                     assert!(added.is_empty(), "seed {seed} {kind} {ask}: {added:?}");
                     let disk = ryueda::project::Project::load(d.path()).unwrap();
@@ -1524,6 +1609,7 @@ fn pairs_and_tunes_add_no_drc_error() {
     let id = ryueda::id::Id::parse(bid, "board").unwrap();
     let legality = [
         Code::NetOpen,
+        Code::CopperDangling,
         Code::DrcLength,
         Code::DrcPairSkew,
         Code::DrcPairUncoupled,
@@ -1663,6 +1749,51 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
             copy_tree(&a, &b);
         } else {
             std::fs::copy(&a, &b).unwrap();
+        }
+    }
+}
+
+/// `board::diff::objects` names exactly the object files an edit changed
+/// (plan 14.B): seeded edits of generated boards, every kind of edit.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test board_props"
+)]
+fn diff_matches_the_objects_changed() {
+    use std::collections::{BTreeMap, BTreeSet};
+    for seed in 0..30u64 {
+        let spec = board_gen::seeded(seed);
+        let dir = tempfile::tempdir().unwrap();
+        board_gen::write(dir.path(), &spec);
+        let before = board_gen::files(dir.path());
+        let mut after = before.clone();
+        let mut r = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        board_gen::edit(&mut after, &spec, seed % 10, &mut r);
+        let parsed = |m: &BTreeMap<String, Vec<u8>>, k: &str| {
+            m.get(k)
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+        };
+        let changed: BTreeSet<String> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|k| k.starts_with("boards/main/"))
+            .filter(|k| !k.ends_with("/board.json") && !k.ends_with("/rules.json"))
+            .filter(|k| parsed(&before, k) != parsed(&after, k))
+            .cloned()
+            .collect();
+        let to_files = |m: &BTreeMap<String, Vec<u8>>| -> ryu_session::fresh::Files {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.clone().into()))
+                .collect()
+        };
+        let objs =
+            ryueda::board::diff::objects(&to_files(&before), &to_files(&after), "main", false);
+        let named: BTreeSet<String> = objs.iter().map(|o| o.path.clone()).collect();
+        assert_eq!(named, changed, "seed {seed}, edit kind {}", seed % 10);
+        for o in &objs {
+            let e = ryueda::board::diff::entry("main", o, &Default::default());
+            assert!(e["ref"].as_str().unwrap().starts_with("main:"), "{e}");
         }
     }
 }

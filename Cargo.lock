@@ -4873,6 +4873,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-cfb"
+version = "0.0.0"
+dependencies = [
+ "ryu-cfb",
+]
+
+[[package]]
 name = "ryu-copper"
 version = "0.0.0"
 dependencies = [
@@ -4924,11 +4931,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-ipc2581"
+version = "0.0.0"
+dependencies = [
+ "ryu-board",
+ "ryu-ipc2581",
+]
+
+[[package]]
 name = "ryu-math"
 version = "0.0.0"
 dependencies = [
  "libm",
  "proptest",
+]
+
+[[package]]
+name = "ryu-mcad"
+version = "0.0.0"
+dependencies = [
+ "ryu-doc",
+ "ryu-math",
+ "ryu-mcad",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4970,6 +4996,8 @@ dependencies = [
  "interprocess",
  "libc",
  "notify",
+ "objc2-core-foundation",
+ "objc2-core-services",
  "rayon",
  "ryu-doc",
  "serde",
@@ -5013,6 +5041,7 @@ dependencies = [
  "ryu-draw",
  "ryu-git",
  "ryu-math",
+ "ryu-mcad",
  "ryu-review",
  "ryu-session",
  "ryu-standards",
@@ -5118,18 +5147,22 @@ dependencies = [
  "getrandom 0.3.4",
  "gix",
  "mimalloc",
+ "miniz_oxide 0.8.9",
  "pdf-writer",
  "png",
  "proptest",
  "rayon",
  "resvg",
  "ryu-board",
+ "ryu-cfb",
  "ryu-copper",
  "ryu-doc",
  "ryu-draw",
  "ryu-gerber",
  "ryu-git",
+ "ryu-ipc2581",
  "ryu-math",
+ "ryu-mcad",
  "ryu-part21",
  "ryu-review",
  "ryu-route",
@@ -5150,6 +5183,7 @@ dependencies = [
 name = "ryueda-app"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "eframe",
  "egui_kittest",
  "egui_tiles",
@@ -5208,6 +5242,7 @@ dependencies = [
 name = "ryukei-bench"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "cxx",
  "cxx-build",
  "divan",

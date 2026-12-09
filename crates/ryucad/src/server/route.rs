@@ -332,9 +332,29 @@ pub(crate) fn dispatch(
             instances,
             changed_since,
         } => crate::interference::run(session, &part, &instances, changed_since.as_deref()),
-        Request::Measure { entities, rev } => {
-            crate::measure::run(session, &entities, rev.as_deref())
+        Request::Measure(args) => view::measure(session, live, me, args),
+        Request::MeasureHide {} => view::measure_hide(live, me),
+        Request::MeasureSave {
+            spec,
+            name,
+            range,
+            quantity,
+            author,
+        } => view::measure_save(session, live, me, spec, name, range, quantity, author),
+        Request::MeasureList { rev } => crate::measures::list(session, rev.as_deref()),
+        Request::MeasureGet { id, rev } => crate::measures::get(session, &id, rev.as_deref()),
+        Request::MeasureEdit {
+            id,
+            name,
+            range,
+            quantity,
+            expect,
+            ..
+        } => crate::measures::edit(session, &id, name, range, quantity, expect.as_deref()),
+        Request::MeasureDelete { id, expect, .. } => {
+            crate::measures::delete(session, &id, expect.as_deref())
         }
+
         Request::Clearance {
             part,
             instances,
@@ -342,6 +362,33 @@ pub(crate) fn dispatch(
         } => crate::clearance::run(session, &part, &instances, below.as_deref()),
         Request::SheetGet { part, solid, rev } => {
             crate::sheet_metal::report::get(session, &part, solid.as_deref(), rev.as_deref())
+        }
+        Request::Envelope {
+            part,
+            face,
+            x_axis,
+            keepouts,
+            rev,
+            again,
+            check,
+        } => {
+            let ask = match (part, face) {
+                (Some(part), Some(face)) => Some(crate::envelope::Ask {
+                    part,
+                    face,
+                    x_axis,
+                    keepouts,
+                    rev,
+                }),
+                (None, None) => None,
+                _ => {
+                    return Err(Error::new(
+                        Code::Usage,
+                        "envelope takes a part and its face together",
+                    ));
+                }
+            };
+            crate::envelope::run(session, ask, again.as_deref(), check.as_deref())
         }
         Request::FeatureFacesGet { face, rev } => {
             crate::tweak::feature_faces_get(session, &face, rev.as_deref())
@@ -532,7 +579,10 @@ pub(crate) fn dispatch(
         Request::MergeResolve {
             resolutions,
             expected_revisions,
-        } => crate::validate::resolve(session, &resolutions, &expected_revisions),
+        } => {
+            let by = crate::annotation::author(live.as_deref(), me, None);
+            crate::validate::resolve(session, &resolutions, &expected_revisions, &by)
+        }
         Request::Batch {
             ops,
             expect,
@@ -551,6 +601,10 @@ pub(crate) fn dispatch(
                 prune,
             },
         ),
+        // A write and the uncertainty marks it makes (design 1087).
+        Request::Assuming { request, assume } => {
+            crate::assume::run(session, live, me, *request, assume)
+        }
         Request::DaemonStatus { .. } | Request::DaemonShutdown {} => Err(Error::new(
             Code::Usage,
             "only a running daemon answers daemon requests",
@@ -903,16 +957,26 @@ pub(crate) fn dispatch(
             with_view,
             marks,
             view: named,
+            ty,
+            confirm,
             author,
         } => annotation::annotation_create(
-            session, live, me, pins, comment, camera, with_view, marks, named, author,
+            session, live, me, pins, comment, camera, with_view, marks, named, ty, confirm, author,
         ),
         Request::AnnotationList {
             status,
             part,
             by,
             open,
-        } => crate::annotation::list(session, &status, part.as_deref(), by.as_deref(), open),
+            ty,
+        } => crate::annotation::list(
+            session,
+            &status,
+            part.as_deref(),
+            by.as_deref(),
+            open,
+            ty.as_deref(),
+        ),
         Request::AnnotationShow { id } => crate::annotation::show(session, &id),
         Request::AnnotationReply {
             id,
@@ -926,17 +990,21 @@ pub(crate) fn dispatch(
         Request::AnnotationResolve {
             id,
             note,
+            verdict,
+            evidence,
             expect,
             author,
-        } => annotation::annotation_resolve(session, live, me, id, note, expect, author),
+        } => annotation::annotation_resolve(
+            session, live, me, id, note, verdict, evidence, expect, author,
+        ),
         Request::AnnotationReject {
             id,
             reason,
             expect,
             author,
         } => annotation::annotation_reject(session, live, me, id, reason, expect, author),
-        Request::AnnotationReopen { id, expect, .. } => {
-            crate::annotation::reopen(session, &id, expect.as_deref())
+        Request::AnnotationReopen { id, expect, author } => {
+            annotation::annotation_reopen(session, live, me, id, expect, author)
         }
         Request::AnnotationEdit {
             id,

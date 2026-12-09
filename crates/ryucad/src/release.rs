@@ -623,8 +623,7 @@ fn package_of(repo: &crate::git::Repo, releases: &Releases, path: &str) -> Value
         V::Attested { attestation, key } => {
             out["hash"] = json!(attestation.hash);
             out["key"] = json!(key);
-            out["built_with"] = json!({"ryucad": attestation.built_with.ryucad,
-                                       "commit": attestation.built_with.commit});
+            out["built_with"] = attestation.built_with.to_json();
         }
         V::Invalid(c) => out["clause"] = json!(c.name()),
         V::Revoked { key, revoked } => {
@@ -1423,11 +1422,22 @@ pub(crate) mod tests {
             kinds,
             [("change", "release.propose"), ("refs", "release.sync")]
         );
-        // Undo passes over the tags to the record.
-        let r = call_live(&mut s, &mut live, me, "undo", json!({})).unwrap();
-        assert_eq!(r["entry"]["kind"], "undo");
-        assert!(!root.join("releases/p/A.json").exists());
+        // Undo refuses: the record is official, committed and tagged, and
+        // records never change once official (#1195, as ryuplm's #1165).
+        let e = call_live(&mut s, &mut live, me, "undo", json!({})).unwrap_err();
+        assert_eq!(e.code, Code::UndoReleased, "{e:?}");
+        assert_eq!(e.details["files"], json!(["releases/p/A.json"]));
+        assert_eq!(e.details["official"][0]["path"], "releases/p/A.json");
+        assert!(
+            e.message.contains("ryucad release obsolete"),
+            "{}",
+            e.message
+        );
+        assert!(root.join("releases/p/A.json").exists());
         assert_eq!(rev(root, "ryupdm/p/A").len(), 40);
+        // Nothing was written, so nothing was logged.
+        let log = call_live(&mut s, &mut live, None, "activity.log", json!({})).unwrap();
+        assert_eq!(log["entries"].as_array().unwrap().len(), 2);
     }
 
     #[test]

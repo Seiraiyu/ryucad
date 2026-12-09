@@ -1606,3 +1606,434 @@ fn constraints_and_groups_merge_by_value() {
         "{v}"
     );
 }
+
+/// `board drc`, `board render` and `board scene` read a board as a
+/// revision has it (ryueda 14.A), both ways.
+#[test]
+fn a_boards_drc_render_and_scene_read_at_a_revision() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        // The work tree's board gains a part HEAD doesn't have.
+        ok(&["board", "place", "main", "C1", "--at", "20,10"]);
+        // Every unplaced part is an error: both fail, each with its report,
+        // and HEAD's names C1 where the work tree's doesn't.
+        let report = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 1, "{args:?}: {v}");
+            assert_eq!(v["error"]["code"], "check_failed", "{v}");
+            let mut r = v["error"]["details"]["report"].clone();
+            r["commit"] = v["error"]["details"]["commit"].clone();
+            r
+        };
+        let then = report(&["board", "drc", "main", "--rev", "HEAD"]);
+        let now = report(&["board", "drc", "main"]);
+        assert_eq!(then["commit"].as_str().unwrap().len(), 40, "{then}");
+        assert!(now["commit"].is_null());
+        assert_eq!(then["counts"]["board_unplaced"], 7, "{then}");
+        assert_eq!(now["counts"]["board_unplaced"], 6, "{now}");
+        assert_ne!(then["findings"], now["findings"]);
+        // A passing DRC at the revision answers with its commit.
+        let clear = ok(&[
+            "board",
+            "drc",
+            "main",
+            "--rev",
+            "HEAD",
+            "--code",
+            "drc_clearance",
+        ]);
+        assert_eq!(clear["errors"], 0);
+        assert_eq!(clear["commit"], then["commit"]);
+        let png = ok(&[
+            "board", "render", "main", "--rev", "HEAD", "--out", "then.png",
+        ]);
+        assert_eq!(png["commit"], then["commit"]);
+        let bytes = std::fs::read(board.join("then.png")).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
+        let sc = ok(&["board", "scene", "main", "--rev", "HEAD"]);
+        assert_eq!(sc["commit"], then["commit"]);
+        let (code, refused) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["board", "scene", "main", "--rev", "nope"],
+        );
+        assert_eq!(code, 1);
+        assert_eq!(refused["error"]["code"], "rev_not_found");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
+/// `check --against` lists each board's DRC change, and only that (plan
+/// 14.B): C1 placed since the commit, its `board_unplaced` finding gone.
+#[test]
+fn check_against_lists_each_boards_drc_change() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        ok(&["board", "place", "main", "C1", "--at", "20,10"]);
+        let (_, v) = ryueda(&board, &run, daemon, &["check", "--against", "HEAD"]);
+        let report = if v["ok"] == true {
+            v["result"].clone()
+        } else {
+            v["error"]["details"]["report"].clone()
+        };
+        let b = &report["against"]["boards"][0];
+        assert_eq!(b["board"], "main", "{report}");
+        assert!(
+            b["drc"]["gone"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "board_unplaced"),
+            "{b}"
+        );
+        assert!(b.get("objects").is_none(), "check lists DRC only: {b}");
+        assert!(b.get("counts").is_none(), "{b}");
+    }
+}
+
+/// `git diff` reads a board's placement by reference (plan 14.B): the
+/// part's occurrence and place in millimetres, not raw keys.
+#[test]
+fn git_diff_reads_boards_by_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let exe = assert_cmd::cargo::cargo_bin("ryueda");
+    let exe = exe.to_string_lossy().replace('\\', "/");
+    git(
+        &top,
+        &[
+            "config",
+            "diff.ryueda.textconv",
+            &format!("'{exe}' git textconv"),
+        ],
+    );
+    let ok = |args: &[&str]| {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "board"]);
+    ok(&["board", "place", "main", "R1", "--at", "12,10"]);
+    let placements = board.join("boards/main/placements");
+    let file = std::fs::read_dir(&placements)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let stem = file.file_stem().unwrap().to_str().unwrap().to_owned();
+    let occ = stem.replace('.', "/");
+    let out = git_command(&top)
+        .args(["diff", "--no-color", "--", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        diff.contains(&format!("-placed {occ} = top at 10 mm, 10 mm, 0 deg")),
+        "{diff}"
+    );
+    assert!(
+        diff.contains(&format!("+placed {occ} = top at 12 mm, 10 mm, 0 deg")),
+        "{diff}"
+    );
+}
+
+/// `diff --boards` lists a board's objects by reference, both ways, and
+/// `--board` by name with `--drc` (plan 14.B).
+#[test]
+fn diff_lists_a_boards_objects_both_ways() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        ok(&[
+            "board",
+            "place",
+            "main",
+            "R1",
+            "--at",
+            "12,10",
+            "--rotation",
+            "90",
+        ]);
+        let v = ok(&["diff", "--boards"]);
+        let o = &v["boards"][0]["objects"][0];
+        assert_eq!(o["ref"], "main:R1", "{v}");
+        assert_eq!(o["moved"]["by"], json!([2_000_000, 0]), "{o}");
+        assert_eq!(o["rotated"]["to"], 90_000, "{o}");
+        // Back the other way: from the working files to HEAD.
+        let back = ok(&["diff", "--from", "working", "--to", "HEAD", "--boards"]);
+        assert_eq!(
+            back["boards"][0]["objects"][0]["moved"]["by"],
+            json!([-2_000_000, 0]),
+            "{back}"
+        );
+        // Plain: counted, not listed.
+        let plain = ok(&["diff"]);
+        assert_eq!(plain["boards"][0]["counts"]["placements"]["changed"], 1);
+        assert!(plain["boards"][0].get("objects").is_none());
+        // --board by name, and --drc.
+        let one = ok(&["diff", "--board", "Main", "--drc"]);
+        assert_eq!(one["boards"][0]["board"], "main", "{one}");
+        assert!(one["boards"][0]["drc"]["appeared"].is_array(), "{one}");
+    }
+}
+
+/// `board scene --compare` marks the working board against a revision,
+/// both ways (plan 14.B): R1 moved since the commit is `moved`, with its
+/// old place a ghost and a leader; `--rev` and `working` are refused.
+#[test]
+fn a_board_compare_scene_marks_both_ways() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let ok = |args: &[&str]| -> Value {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_eq!(c, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+        ]);
+        ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "board"]);
+        ok(&["board", "place", "main", "R1", "--at", "12,10"]);
+        let v = ok(&["board", "scene", "main", "--compare", "HEAD"]);
+        assert_eq!(v["against"]["rev"], "HEAD", "{}", v["against"]);
+        assert_eq!(v["against"]["commit"].as_str().unwrap().len(), 40);
+        assert_eq!(v["marks"]["main:R1"], "moved", "{}", v["marks"]);
+        assert!(
+            v["ghosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["ref"] == "main:R1"),
+            "{}",
+            v["ghosts"]
+        );
+        assert_eq!(
+            v["leaders"],
+            json!([{"ref": "main:R1", "from": [10_000_000, 10_000_000], "to": [12_000_000, 10_000_000]}])
+        );
+        assert_eq!(v["counts"]["moved"], 1);
+        let fails = |args: &[&str], code: &str| {
+            let (c, v) = ryueda(&board, &run, daemon, args);
+            assert_ne!(c, 0, "{args:?}: {v}");
+            assert_eq!(v["error"]["code"], code, "{args:?}: {v}");
+            v
+        };
+        let r = fails(
+            &[
+                "board",
+                "scene",
+                "main",
+                "--compare",
+                "HEAD",
+                "--rev",
+                "HEAD",
+            ],
+            "invalid_param",
+        );
+        assert_eq!(r["error"]["details"]["param"], "compare");
+        fails(
+            &["board", "scene", "main", "--compare", "working"],
+            "invalid_param",
+        );
+        fails(
+            &["board", "scene", "main", "--compare", "nope"],
+            "rev_not_found",
+        );
+        // The render: each marked owner's and ghost's group keyed by its
+        // reference.
+        let r = ok(&[
+            "board",
+            "render",
+            "main",
+            "--compare",
+            "HEAD",
+            "--out",
+            "compare.svg",
+        ]);
+        assert_eq!(r["compare"]["counts"]["moved"], 1, "{r}");
+        let svg = std::fs::read_to_string(board.join("compare.svg")).unwrap();
+        assert!(svg.contains("data-ref=\"main:R1\""), "a ref");
+        assert!(svg.contains(":ghost\" data-ref=\"main:R1\""), "a ghost");
+        assert!(svg.contains("data-layer=\"leader\""), "a leader");
+        fails(
+            &[
+                "board",
+                "render",
+                "main",
+                "--compare",
+                "HEAD",
+                "--rev",
+                "HEAD",
+                "--out",
+                "x.svg",
+            ],
+            "invalid_param",
+        );
+        let n = fails(
+            &[
+                "board",
+                "render",
+                "main",
+                "--compare",
+                "HEAD",
+                "--net",
+                "sda",
+                "--out",
+                "x.svg",
+            ],
+            "invalid_param",
+        );
+        assert_eq!(n["error"]["details"]["param"], "compare");
+    }
+}
+
+/// The one IPC-2581 file an export wrote into `dir`.
+fn xml_in(dir: &Path) -> String {
+    let f = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(".ipc2581.xml"))
+        .unwrap_or_else(|| panic!("no IPC-2581 file in {}", dir.display()));
+    std::fs::read_to_string(f.path()).unwrap()
+}
+
+/// IPC-2581's time (ryueda 9.A): a board as HEAD has it exports with
+/// HEAD's commit time; once the board is edited and not committed, with
+/// the time now. In process and through the daemon.
+#[test]
+fn ipc2581_takes_the_commits_time_only_while_the_board_is_committed() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &[
+                "board", "create", "B", "--design", "board", "--rect", "20,15", "--id", "gitbrd01",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        git(&top, &["add", "."]);
+        let out = git_command(&top)
+            .env("GIT_COMMITTER_DATE", "2020-01-02T03:04:05Z")
+            .args(["commit", "-q", "-m", "board"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let time = |out: &str| {
+            let (code, v) = ryueda(
+                &board,
+                &run,
+                daemon,
+                &[
+                    "board",
+                    "export",
+                    "gitbrd01",
+                    "--out",
+                    out,
+                    "--format",
+                    "ipc2581",
+                    "--allow-errors",
+                ],
+            );
+            assert_eq!(code, 0, "{v}");
+            let xml = xml_in(&board.join(out));
+            let at = xml.find("origination=\"").unwrap() + 13;
+            xml[at..at + 20].to_owned()
+        };
+        assert_eq!(time("a"), "2020-01-02T03:04:05Z");
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["board", "edit", "gitbrd01", "--name", "C"],
+        );
+        assert_eq!(code, 0, "{v}");
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &[
+                "board",
+                "export",
+                "gitbrd01",
+                "--out",
+                "b",
+                "--format",
+                "ipc2581",
+                "--allow-errors",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let xml = xml_in(&board.join("b"));
+        assert!(
+            !xml.contains("2020-01-02T03:04:05Z"),
+            "an edited board isn't HEAD's"
+        );
+    }
+}

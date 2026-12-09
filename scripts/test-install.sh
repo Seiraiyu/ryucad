@@ -210,6 +210,11 @@ check "RYUCAD_HOME is honoured" '[ -x "$work/elsewhere/bin/ryucad" ]'
 check "RYUCAD_NO_MODIFY_PATH leaves profiles alone" '[ ! -e "$work/home-custom/.profile" ]'
 # Git's global config is a user-wide file too (#1137, as ryueda's #1096).
 check "RYUCAD_NO_MODIFY_PATH leaves Git's global config alone" '[ ! -e "$work/home-custom/.gitconfig" ] && grep -q "Git.s global config left alone" "$work/out"'
+# #1331 (as ryuplm's #1326): nor the desktop's registration, which would
+# point at this home.
+check "RYUCAD_NO_MODIFY_PATH leaves the desktop registration alone" '[ ! -e "$work/home-custom/.local/share/applications" ] && [ ! -e "$work/home-custom/Applications" ]'
+check "RYUCAD_NO_MODIFY_PATH says the registration was left" 'grep -q "RYUCAD_NO_MODIFY_PATH=1: the desktop registration is left as it was" "$work/out"'
+check "RYUCAD_NO_MODIFY_PATH still installs the app" '[ -x "$work/elsewhere/bin/ryucad-app" ]'
 run nogit "$good" RYUCAD_NO_GIT_CONFIG=1
 check "RYUCAD_NO_GIT_CONFIG leaves Git's config alone, profiles still edited" '[ "$status" -eq 0 ] && [ ! -e "$work/home-nogit/.gitconfig" ] && [ "$(markers "$work/home-nogit/.profile")" = 1 ]'
 run onpath "$good" PATH="$work/home-onpath/.ryucad/bin:/usr/bin:/bin"

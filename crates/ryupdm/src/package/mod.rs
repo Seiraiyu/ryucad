@@ -39,18 +39,50 @@ pub enum Format {
     Pdf,
     Render,
     Step,
+    /// ryueda's (design 1035): a board's fabrication files.
+    Fab,
+    /// ryueda's: a design's boards' assembly files.
+    Assembly,
+    /// ryueda's: a design's schematic as PDF.
+    Schematic,
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [
+    pub const ALL: [Format; 8] = [
         Format::Bom,
         Format::Dxf,
         Format::Pdf,
         Format::Render,
         Format::Step,
+        Format::Fab,
+        Format::Assembly,
+        Format::Schematic,
     ];
     /// What a project that names none packages: every format but `dxf`.
     pub const DEFAULT: [Format; 4] = [Format::Bom, Format::Pdf, Format::Render, Format::Step];
+
+    /// What ryueda packages when the project names none (design 1035): a
+    /// board takes `fab` and `render`, a design `bom`, `assembly` and
+    /// `schematic`.
+    pub const DEFAULT_EDA: [Format; 5] = [
+        Format::Bom,
+        Format::Render,
+        Format::Fab,
+        Format::Assembly,
+        Format::Schematic,
+    ];
+
+    /// What `product` (one of [`PRODUCTS`]) packages when the project
+    /// names no formats; `None` for a product that builds no packages.
+    /// The hosted service keys a package by them before it is built
+    /// (design 1220).
+    pub fn defaults(product: &str) -> Option<&'static [Format]> {
+        match product {
+            "ryucad" => Some(&Format::DEFAULT),
+            "ryueda" => Some(&Format::DEFAULT_EDA),
+            _ => None,
+        }
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -59,7 +91,16 @@ impl Format {
             Format::Pdf => "pdf",
             Format::Render => "render",
             Format::Step => "step",
+            Format::Fab => "fab",
+            Format::Assembly => "assembly",
+            Format::Schematic => "schematic",
         }
+    }
+
+    /// Whether only ryueda builds it (design 1035): `ryupdm.json` names
+    /// it at format 9.
+    pub fn ryueda(self) -> bool {
+        matches!(self, Format::Fab | Format::Assembly | Format::Schematic)
     }
 
     pub fn parse(s: &str) -> Option<Format> {
@@ -79,7 +120,7 @@ pub fn formats_from(v: &Value, at: &str) -> Result<Vec<Format>> {
         let f = Format::parse(name).ok_or_else(|| {
             Error::new(
                 Code::PackagesFormatUnknown,
-                format!("{at}/{i}: {name:?} isn't a package format (bom, dxf, pdf, render, step)"),
+                format!("{at}/{i}: {name:?} isn't a package format (bom, dxf, pdf, render, step, fab, assembly, schematic)"),
             )
             .with("pointer", format!("{at}/{i}"))
             .with("format", name)
@@ -92,14 +133,70 @@ pub fn formats_from(v: &Value, at: &str) -> Result<Vec<Format>> {
     Ok(out)
 }
 
-/// The ryucad that built a package.
+/// The build of a ryu product that built a package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltWith {
+    /// `ryucad` or `ryueda` (design 1035, plan 14.E): the manifest's
+    /// `built_with` key for the version, so ryucad's bytes are as they were.
+    pub product: &'static str,
     /// Its version (`0.10.0`).
-    pub ryucad: String,
-    /// The commit it was built from, as `ryucad version` gives it (12 hex
-    /// in a release), `unknown` for a build from a source archive.
+    pub version: String,
+    /// The commit it was built from, as `<product> version` gives it (12
+    /// hex in a release), `unknown` for a build from a source archive.
     pub commit: String,
+}
+
+/// The products a manifest's `built_with` may name.
+pub const PRODUCTS: [&str; 2] = ["ryucad", "ryueda"];
+
+impl BuiltWith {
+    /// A ryucad build.
+    pub fn ryucad(version: impl Into<String>, commit: impl Into<String>) -> BuiltWith {
+        BuiltWith {
+            product: "ryucad",
+            version: version.into(),
+            commit: commit.into(),
+        }
+    }
+
+    /// `{<product>: version, commit}`.
+    pub fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert(self.product.to_owned(), json!(self.version));
+        m.insert("commit".to_owned(), json!(self.commit));
+        Value::Object(m)
+    }
+
+    /// Reads `built_with` at `at`: one product's version, and the commit.
+    pub fn read(b: &mut Obj, at: &str) -> Result<BuiltWith> {
+        let mut found = PRODUCTS
+            .iter()
+            .filter_map(|p| b.take_opt(p).map(|v| (*p, v)))
+            .collect::<Vec<_>>();
+        if found.len() != 1 {
+            return Err(invalid(
+                at,
+                "built_with names one product's version: ryucad or ryueda",
+            ));
+        }
+        let (product, v) = found.remove(0);
+        let version = v
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                invalid(
+                    &format!("{at}/{product}"),
+                    &format!("{product} must be a version"),
+                )
+            })?;
+        let commit = text(b, "commit", at, commit_ok, "a commit's hex, or unknown")?;
+        Ok(BuiltWith {
+            product,
+            version,
+            commit,
+        })
+    }
 }
 
 /// A part an assembly's package places directly.
@@ -227,7 +324,7 @@ impl Manifest {
 
     pub fn to_json(&self) -> Value {
         let mut v = json!({
-            "built_with": {"ryucad": self.built_with.ryucad, "commit": self.built_with.commit},
+            "built_with": self.built_with.to_json(),
             "children": self.children.iter().map(|c| json!({
                 "part": c.part, "label": c.label, "project": c.project, "package": c.package,
             })).collect::<Vec<_>>(),
@@ -288,22 +385,7 @@ impl Manifest {
         let mut o = header(v, KIND, FORMAT)?;
         let bv = o.take("built_with")?;
         let mut b = Obj::new(&bv, "/built_with")?;
-        let built_with = BuiltWith {
-            ryucad: text(
-                &mut b,
-                "ryucad",
-                "/built_with",
-                |s| !s.is_empty(),
-                "a version",
-            )?,
-            commit: text(
-                &mut b,
-                "commit",
-                "/built_with",
-                commit_ok,
-                "a commit's hex, or unknown",
-            )?,
-        };
+        let built_with = BuiltWith::read(&mut b, "/built_with")?;
         b.finish()?;
         let children = o
             .take("children")?
@@ -433,12 +515,18 @@ pub fn key(content: &str, record: &str, built: &BuiltWith, parameters: &Value) -
         KEY_DOMAIN,
         content,
         record,
-        &built.ryucad,
+        &built.version,
         &built.commit,
         &params,
     ] {
         h.update(&(piece.len() as u64).to_le_bytes());
         h.update(piece.as_bytes());
+    }
+    // Another product's build is told apart; ryucad's keys are as they
+    // were (plan 14.E).
+    if built.product != "ryucad" {
+        h.update(&(built.product.len() as u64).to_le_bytes());
+        h.update(built.product.as_bytes());
     }
     h.finalize().to_hex().to_string()
 }
@@ -463,13 +551,31 @@ pub fn archive(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> Result<Vec<u
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn each_product_has_its_default_formats() {
+        assert_eq!(Format::defaults("ryucad"), Some(&Format::DEFAULT[..]));
+        assert_eq!(
+            Format::defaults("ryueda"),
+            Some(
+                &[
+                    Format::Bom,
+                    Format::Render,
+                    Format::Fab,
+                    Format::Assembly,
+                    Format::Schematic
+                ][..]
+            )
+        );
+        assert_eq!(Format::defaults("ryuplm"), None);
+        for p in PRODUCTS {
+            assert!(Format::defaults(p).is_some(), "{p} builds packages");
+        }
+    }
+
     pub(crate) fn manifest() -> Manifest {
         let record = br#"{"kind":"ryupdm.release"}"#;
         Manifest {
-            built_with: BuiltWith {
-                ryucad: "0.10.0".into(),
-                commit: "1".repeat(12),
-            },
+            built_with: BuiltWith::ryucad("0.10.0", "1".repeat(12)),
             children: vec![Child {
                 part: Id::parse("bolt", "part").unwrap(),
                 label: Some("C".into()),
@@ -524,7 +630,7 @@ pub(crate) mod tests {
         assert_ne!(m.key(), other.key());
         assert_ne!(m.hash(), other.hash());
         let mut built = m.clone();
-        built.built_with.ryucad = "0.10.1".into();
+        built.built_with.version = "0.10.1".into();
         assert_ne!(m.key(), built.key());
     }
 
@@ -549,5 +655,27 @@ pub(crate) mod tests {
         for bad in ["", "/abs", "a//b", "../x", "a/./b", "é.pdf", "a b"] {
             assert!(!path_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn built_with_names_its_product_and_ryucads_bytes_dont_move() {
+        let mut m = manifest();
+        let ryucad_json = m.to_json();
+        assert_eq!(ryucad_json["built_with"]["ryucad"], "0.10.0");
+        let ryucad_key = m.key();
+        m.built_with.product = "ryueda";
+        let v = m.to_json();
+        assert!(v["built_with"].get("ryucad").is_none(), "{v}");
+        assert_eq!(v["built_with"]["ryueda"], "0.10.0");
+        let back = Manifest::from_json(&v).unwrap();
+        assert_eq!(back.built_with.product, "ryueda");
+        assert_ne!(
+            m.key(),
+            ryucad_key,
+            "the product is in a ryueda package's key"
+        );
+        let mut neither = v.clone();
+        neither["built_with"] = json!({"commit": "1".repeat(12)});
+        assert!(Manifest::from_json(&neither).is_err());
     }
 }

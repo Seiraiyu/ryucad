@@ -103,6 +103,27 @@ pub struct KeepoutInfo {
     pub layers: Vec<usize>,
     pub keeps: Vec<crate::footprint::Keep>,
     pub shape: Shape,
+    /// A height keepout's height and side (ryueda 9.C).
+    pub max_height_nm: Option<i64>,
+    pub side: Option<super::keepout::Side>,
+}
+
+/// A footprint's graphic on a copper layer, placed (#1381): logos,
+/// antennas, net-tie copper. It claims no net: it joins whatever copper it
+/// touches, is written as `NonConductor` copper, and DRC holds it clear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopperGraphicInfo {
+    /// `<board>:<refdes>#graphic/<id>`.
+    pub reference: String,
+    /// The placement's occurrence (`s1/u1`).
+    pub occurrence: String,
+    /// The placement's designator (its label), Gerber's `.C`.
+    pub refdes: String,
+    /// The graphic's ID in its footprint.
+    pub graphic: String,
+    /// The copper layer, by index.
+    pub layer: usize,
+    pub shape: Shape,
 }
 
 /// A track as drawn.
@@ -174,6 +195,8 @@ pub struct BoardShapes {
     pub designators: Vec<DesignatorInfo>,
     /// The board's keepouts and its parts' (ryueda 7.C).
     pub keepouts: Vec<KeepoutInfo>,
+    /// Its parts' graphics on copper (#1381).
+    pub copper_graphics: Vec<CopperGraphicInfo>,
     /// The board's pours as filled (ryueda 7.D).
     pub pours: Vec<super::pour::PourInfo>,
     /// The outline less its cutouts.
@@ -188,6 +211,9 @@ pub struct BoardShapes {
     /// The board's name, for messages (#1169); empty in shapes made by
     /// hand.
     pub name: String,
+    /// The board's id, as references start (`<id>:outline`); empty in
+    /// shapes made by hand.
+    pub id: String,
 }
 
 impl BoardShapes {
@@ -211,7 +237,7 @@ impl PadInfo {
 }
 
 /// The outline region (cutouts as holes) and its boundary.
-fn outline(b: &Board) -> (Shape, Shape) {
+fn outline_of_file(b: &Board) -> (Shape, Shape) {
     let Ok(outer) = super::outline::contour(&b.outline) else {
         return (Shape::default(), Shape::default());
     };
@@ -237,6 +263,157 @@ fn outline(b: &Board) -> (Shape, Shape) {
         holes: cuts.into_iter().map(|c| c.reversed()).collect(),
     };
     (Shape::regions(Polarity::Positive, [region]), edges)
+}
+
+/// The board's effective outline (ryueda 9.A): its file's outline and
+/// cutouts, cut by its parts' edge loops.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Effective {
+    pub region: Shape,
+    pub edges: Shape,
+    pub notices: Vec<Fault>,
+}
+
+/// A region's contours as zero-width strokes, as [`outline_of_file`]
+/// draws them.
+fn boundary(r: &Region) -> Shape {
+    let mut edges = Shape::default();
+    for c in std::iter::once(&r.outer).chain(&r.holes) {
+        edges.parts.push(Part {
+            polarity: Polarity::Positive,
+            piece: Piece::Stroke(ryu_board::geom::Stroke {
+                path: c.edges().to_vec(),
+                pen: ryu_board::geom::Pen::Round(0),
+            }),
+        });
+    }
+    edges
+}
+
+fn flatten_opts() -> ryu_copper::poly::FlattenOptions {
+    ryu_copper::poly::FlattenOptions::new(super::outline::FLATTEN_NM)
+}
+
+/// A region's polygons at [`super::outline::FLATTEN_NM`].
+fn polys_of(r: &Region) -> ryu_copper::poly::Polygons {
+    use ryu_copper::poly;
+    poly::merge_layer(
+        &poly::flatten_shape(
+            &Shape::regions(Polarity::Positive, [r.clone()]),
+            &flatten_opts(),
+        ),
+        &[],
+    )
+}
+
+/// The file's outline cut by `cuts`. A cut at least `FLATTEN_NM` inside
+/// the board and apart from every other cut is one more hole, exactly;
+/// every other cut meeting the board is taken away at `FLATTEN_NM` (the
+/// explicit tolerance rule `outline::judge` uses for cutouts), and the
+/// outline is then marked approximate to that. A cut outside is a
+/// warning; a result that isn't one piece is refused and the file's
+/// outline kept.
+pub fn effective(file: &Board, cuts: &[(String, Region)]) -> Effective {
+    use ryu_copper::poly;
+    let (region, edges) = outline_of_file(file);
+    let mut out = Effective {
+        region,
+        edges,
+        notices: Vec::new(),
+    };
+    let Some(Piece::Region(board)) = out.region.parts.first().map(|p| p.piece.clone()) else {
+        return out;
+    };
+    if cuts.is_empty() {
+        return out;
+    }
+    let whole = polys_of(&board);
+    let inner = poly::shrink(&whole, super::outline::FLATTEN_NM, &flatten_opts());
+    let flat: Vec<poly::Polygons> = cuts.iter().map(|(_, r)| polys_of(r)).collect();
+    let grown: Vec<poly::Polygons> = flat
+        .iter()
+        .map(|c| poly::grow(c, super::outline::FLATTEN_NM, &flatten_opts()))
+        .collect();
+    let mut exact = Vec::new();
+    let mut joined = Vec::new();
+    for (i, (owner, _)) in cuts.iter().enumerate() {
+        let c = &flat[i];
+        if poly::intersection(c, &whole).is_empty() {
+            out.notices.push(
+                Fault::warning(
+                    Code::BoardEdgeCutOutside,
+                    format!("{owner}'s edge cut lies outside the board and cuts nothing"),
+                )
+                .with("occurrence", owner),
+            );
+            continue;
+        }
+        let meets_other = flat
+            .iter()
+            .enumerate()
+            .any(|(j, d)| j != i && !poly::intersection(&grown[i], d).is_empty());
+        if poly::difference(c, &inner).is_empty() && !meets_other {
+            exact.push(i);
+        } else {
+            joined.push(i);
+        }
+    }
+    if exact.is_empty() && joined.is_empty() {
+        return out;
+    }
+    let mut holes = board.holes.clone();
+    holes.extend(exact.iter().map(|&i| cuts[i].1.outer.reversed()));
+    let mut result = Region {
+        outer: board.outer.clone(),
+        holes,
+    };
+    let mut approximate = None;
+    if !joined.is_empty() {
+        let taken = joined.iter().fold(poly::Polygons::default(), |acc, &i| {
+            poly::union(&acc, &flat[i])
+        });
+        let left = poly::difference(&polys_of(&result), &taken);
+        match left.polygons.as_slice() {
+            [one] => match super::pour::region_of(one) {
+                Some(r) => {
+                    result = r;
+                    approximate = Some(super::outline::FLATTEN_NM);
+                }
+                None => {
+                    out.notices.push(Fault::error(
+                        Code::BoardOutlineInvalid,
+                        "the board's edge cuts leave an outline that can't be drawn",
+                    ));
+                    return out;
+                }
+            },
+            _ => {
+                out.notices.push(
+                    Fault::error(
+                        Code::BoardOutlineInvalid,
+                        format!(
+                            "edge cuts split the board into {} pieces",
+                            left.polygons.len()
+                        ),
+                    )
+                    .with(
+                        "occurrences",
+                        joined
+                            .iter()
+                            .map(|&i| cuts[i].0.clone())
+                            .collect::<Vec<_>>(),
+                    ),
+                );
+                return out;
+            }
+        }
+    }
+    out.edges = boundary(&result);
+    out.region = Shape {
+        approximate,
+        ..Shape::regions(Polarity::Positive, [result])
+    };
+    out
 }
 
 /// A footprint's sided layer on the board: as it is for a top part,
@@ -332,6 +509,11 @@ pub struct ObjShapes {
     /// Its designators as drawn, shown ones only (#1095).
     pub designators: Vec<DesignatorInfo>,
     pub keepouts: Vec<KeepoutInfo>,
+    /// Its footprint's graphics on copper, placed (#1381).
+    pub copper_graphics: Vec<CopperGraphicInfo>,
+    /// Its footprint's closed `edge` loops, placed (ryueda 9.A), each with
+    /// its owner (`<board>:<label>`).
+    pub cuts: Vec<(String, Region)>,
     pub notices: Vec<Fault>,
 }
 
@@ -367,9 +549,24 @@ fn one(
     fields: &super::file::PartFields,
 ) -> One {
     let mut out = One::default();
-    if f.graphics.values().any(|g| g.layer == "edge") {
-        out.notices.push(unsupported(o, "draws on the edge layer"));
-        return out;
+    let edges = super::cut::edge_graphics(f);
+    if !edges.is_empty() {
+        let got = super::cut::loops(&edges);
+        if let Some(why) = got.open.first() {
+            out.notices
+                .push(unsupported(o, &format!("has {why} on the edge layer")));
+            return out;
+        }
+        let owner = format!("{board}:{}", o.label());
+        for r in got.regions {
+            let placed = Shape::regions(Polarity::Positive, [r]).placed(&place, Polarity::Positive);
+            for part in placed.parts {
+                if let Piece::Region(r) = part.piece {
+                    out.cuts
+                        .push((owner.clone(), super::outline::ccw_region(r)));
+                }
+            }
+        }
     }
     // A part is mirrored exactly when it is on the bottom.
     let flipped = place.mirror;
@@ -479,7 +676,7 @@ fn one(
     }
     let refdes = o.label().to_owned();
     let value = o.value.clone().unwrap_or_default();
-    for g in f.graphics.values() {
+    for (gid, g) in &f.graphics {
         let s = match &g.shape {
             Drawn::Text {
                 text: t,
@@ -506,7 +703,27 @@ fn one(
             other => graphic::drawn(other),
         };
         note_missing(&mut out.notices, o, &s);
-        put(&mut out, &sided(&g.layer, flipped), s);
+        let layer = sided(&g.layer, flipped);
+        // Copper on an outer layer (#1381); `copper.inner`/`copper.all`
+        // graphics stay drawn only, as before.
+        let on = match layer.as_str() {
+            "copper.top" => Some(0),
+            "copper.bottom" => Some(n - 1),
+            _ => None,
+        };
+        if let Some(l) = on
+            && !s.parts.is_empty()
+        {
+            out.copper_graphics.push(CopperGraphicInfo {
+                reference: format!("{owner}#graphic/{gid}"),
+                occurrence: o.reference.clone(),
+                refdes: refdes.clone(),
+                graphic: gid.as_str().to_owned(),
+                layer: l,
+                shape: s.placed(&place, Polarity::Positive),
+            });
+        }
+        put(&mut out, &layer, s);
     }
     for (field, over, string, designator) in [
         (
@@ -565,6 +782,8 @@ fn one(
                 layers,
                 keeps: k.keeps.clone(),
                 shape,
+                max_height_nm: None,
+                side: None,
             });
         }
     }
@@ -627,6 +846,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
     out.pads = one.pads;
     out.courtyards = one.courtyards;
     out.keepouts = one.keepouts;
+    out.copper_graphics = one.copper_graphics;
     out.notices = one.notices;
     out
 }
@@ -936,6 +1156,8 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
                 layers: ko.indices(n),
                 keeps: ko.keeps.clone(),
                 shape: Shape::regions(Polarity::Positive, [Region::solid(super::outline::ccw(c))]),
+                max_height_nm: ko.max_height_nm,
+                side: ko.side,
             }],
             ..ObjShapes::default()
         };
@@ -984,9 +1206,9 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     Ok(out)
 }
 
-/// The board's shapes from its pieces, in their order, then its pours
-/// filled over them (`prev_pours`, the last fills, for Task 17's reuse)
-/// and its outline.
+/// The board's shapes from its pieces, in their order, its pours filled
+/// around them (`prev_pours`, the last fills, for Task 17's reuse) and put
+/// first on their layers, and its outline.
 pub fn assemble(
     p: &Project,
     b: &BoardFiles,
@@ -998,6 +1220,7 @@ pub fn assemble(
     let mut out = BoardShapes {
         copper_layers: n,
         name: file.name.clone(),
+        id: board.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();
@@ -1017,9 +1240,21 @@ pub fn assemble(
         out.courtyards.extend(piece.courtyards.iter().cloned());
         out.designators.extend(piece.designators.iter().cloned());
         out.keepouts.extend(piece.keepouts.iter().cloned());
+        out.copper_graphics
+            .extend(piece.copper_graphics.iter().cloned());
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
+    // The effective outline (ryueda 9.A), before the pours that fill it.
+    let cuts: Vec<(String, Region)> = ps
+        .order
+        .iter()
+        .flat_map(|k| ps.by[k].1.cuts.iter().cloned())
+        .collect();
+    let eff = effective(file, &cuts);
+    out.outline = eff.region;
+    out.edges = eff.edges;
+    notices.extend(eff.notices);
     if !b.pours.is_empty() {
         let pours: Vec<(crate::id::Id, super::pour::Pour)> = b
             .pours
@@ -1027,26 +1262,30 @@ pub fn assemble(
             .filter(|(_, l)| fine(&l.faults))
             .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.clone())))
             .collect();
-        let (region, edges) = outline(file);
-        out.outline = region;
-        out.edges = edges;
         let rules = super::rules::of(p, b)?;
         let stage = crate::profile::stage("assemble.pours");
         out.pours = super::pour::fill_all(&pours, &out, &rules, &preset, prev_pours);
         drop(stage);
+        // Each copper layer's pours go under what is on it, so the pads
+        // and vias they connect show over them (#1174). Gerbers merge by
+        // polarity, so the order changes no file's coverage.
+        let names = super::stackup::names(n);
+        let mut under: BTreeMap<&str, Vec<(String, Shape)>> = BTreeMap::new();
         for f in &out.pours {
-            let name = &super::stackup::names(n)[f.layer];
+            let name = names[f.layer].as_str();
             for r in &f.regions {
-                out.layers
-                    .entry(name.clone())
+                under
+                    .entry(name)
                     .or_default()
                     .push((format!("{board}:pour/{}", f.id), r.clone()));
             }
         }
+        for (name, mut pours) in under {
+            let rest = out.layers.entry(name.to_owned()).or_default();
+            pours.append(rest);
+            *rest = pours;
+        }
     }
-    let (region, edges) = outline(file);
-    out.outline = region;
-    out.edges = edges;
     out.notices = notices;
     Ok(out)
 }
@@ -1109,6 +1348,7 @@ pub(crate) mod tests {
         let (_, occs) = occ::occurrences(&p, &design).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let board = super::super::file::Board {
+            mcad: None,
             name: "B".into(),
             design: design.clone(),
             preset: "jlc-2l".into(),
@@ -1145,6 +1385,109 @@ pub(crate) mod tests {
         let mut p = p;
         p.boards = boards;
         (dir, p, crate::id::Id::parse("b", "board").unwrap())
+    }
+
+    /// A 10 by 10 mm two-layer board of the netlist fixture's design with
+    /// nothing placed: one via at its centre on the design's first net, and a
+    /// whole pour of that net on top (#1174). The directory holds the project.
+    pub(crate) fn via_in_pour() -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
+        via_in_pour_at(5_000_000)
+    }
+
+    /// [`via_in_pour`] with its via a millimetre right of the centre.
+    pub(crate) fn via_in_pour_moved() -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
+        via_in_pour_at(6_000_000)
+    }
+
+    /// [`via_in_pour`] with its via at `x`, `y` the board's centre.
+    fn via_in_pour_at(
+        x: i64,
+    ) -> (
+        tempfile::TempDir,
+        crate::project::Project,
+        super::super::load::BoardFiles,
+    ) {
+        let (dir, mut p) = crate::netlist::tests::project(&[]);
+        let files = via_in_pour_files(&p, x);
+        let (boards, _) = super::super::load::load(&files).unwrap();
+        p.boards = boards;
+        let b = p.boards[&crate::id::Id::parse(BOARD, "board").unwrap()].clone();
+        (dir, p, b)
+    }
+
+    /// The board [`via_in_pour`]'s files hold.
+    pub(crate) const BOARD: &str = "b";
+
+    /// [`via_in_pour`]'s board files, relative to the project, its via at
+    /// `x`.
+    fn via_in_pour_files(p: &Project, x: i64) -> BTreeMap<String, Vec<u8>> {
+        let design = crate::netlist::one_design(p, None).unwrap();
+        let net = a_net(p);
+        let board = super::super::file::Board {
+            mcad: None,
+            name: "B".into(),
+            design,
+            preset: "jlc-2l".into(),
+            outline: super::super::file::Contour::rect(10_000_000, 10_000_000),
+            cutouts: vec![],
+            stackup: None,
+        };
+        let via = super::super::file::Via {
+            net: net.clone(),
+            at: [x, 5_000_000],
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            from: None,
+            to: None,
+            locked: false,
+        };
+        let pour = super::super::pour::Pour::whole(&net, super::super::file::CopperLayer::Top);
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        files.insert(
+            "boards/b/board.json".into(),
+            crate::doc::to_string(&board, super::super::BOARD_KIND, 1).into_bytes(),
+        );
+        files.insert(
+            "boards/b/vias/v1.json".into(),
+            crate::doc::to_string(&via, super::super::file::VIA_KIND, 1).into_bytes(),
+        );
+        files.insert(
+            "boards/b/pours/p1.json".into(),
+            crate::doc::to_string(&pour, super::super::file::POUR_KIND, 1).into_bytes(),
+        );
+        files
+    }
+
+    /// [`via_in_pour`]'s board written into its project, and a session
+    /// open on it; the project is the temporary directory's `board`.
+    pub(crate) fn session_with_via_in_pour() -> (tempfile::TempDir, crate::session::Session) {
+        let (dir, p) = crate::netlist::tests::project(&[]);
+        let root = dir.path().join("board");
+        for (rel, bytes) in via_in_pour_files(&p, 5_000_000) {
+            let path = root.join(&rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let s = crate::session::Session::open(&root).unwrap();
+        (dir, s)
+    }
+
+    /// [`session_with_via_in_pour`]'s via moved `dx` right on disk.
+    pub(crate) fn move_via(dir: &std::path::Path, dx: i64) {
+        let path = dir.join("board/boards/b/vias/v1.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let x = v["at"][0].as_i64().unwrap();
+        v["at"][0] = serde_json::json!(x + dx);
+        std::fs::write(&path, crate::canonical::to_string(&v)).unwrap();
     }
 
     /// The first net any pad of the fixture's occurrences carries.
@@ -1549,30 +1892,189 @@ pub(crate) mod tests {
         assert_eq!(run(1), run(8));
     }
 
+    fn square_board(mm: i64) -> Board {
+        Board {
+            mcad: None,
+            name: "B".into(),
+            design: crate::id::Id::parse("d", "design").unwrap(),
+            preset: "jlc-2l".into(),
+            outline: super::super::file::Contour::rect(mm * 1_000_000, mm * 1_000_000),
+            cutouts: vec![],
+            stackup: None,
+        }
+    }
+
+    fn rect_cut(x0: i64, y0: i64, x1: i64, y1: i64) -> (String, Region) {
+        let s =
+            super::super::testing::rect(Point::new((x0 + x1) / 2, (y0 + y1) / 2), x1 - x0, y1 - y0);
+        let Piece::Region(r) = s.parts[0].piece.clone() else {
+            unreachable!()
+        };
+        ("b:J1".into(), r)
+    }
+
+    fn region(e: &Effective) -> Region {
+        let Piece::Region(r) = &e.region.parts[0].piece else {
+            panic!("{:?}", e.region)
+        };
+        r.clone()
+    }
+
     #[test]
-    fn edge_graphics_are_unsupported_not_dropped() {
-        let (_dir, mut p, id) = placed();
-        // Give every footprint an edge graphic.
+    fn a_cut_well_inside_is_an_exact_hole() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, 4_000_000, 6_000_000, 6_000_000)],
+        );
+        assert!(e.notices.is_empty(), "{:?}", e.notices);
+        assert_eq!(region(&e).holes.len(), 1);
+        assert_eq!(e.region.approximate, None);
+        assert_eq!(e.edges.parts.len(), 2);
+    }
+
+    #[test]
+    fn a_cut_across_the_edge_notches_the_outline() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, 9_000_000, 6_000_000, 11_000_000)],
+        );
+        assert!(e.notices.is_empty(), "{:?}", e.notices);
+        let r = region(&e);
+        assert!(r.holes.is_empty());
+        assert_eq!(
+            r.outer.edges().len(),
+            8,
+            "the square with a notch in its top"
+        );
+        assert_eq!(e.region.approximate, Some(10));
+    }
+
+    #[test]
+    fn a_cut_touching_the_edge_from_inside_notches_it_too() {
+        // Its top edge lies on the outline's: not 10 nm inside, so not a hole.
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, 8_000_000, 6_000_000, 10_000_000)],
+        );
+        let r = region(&e);
+        assert!(r.holes.is_empty());
+        assert_eq!(r.outer.edges().len(), 8);
+    }
+
+    #[test]
+    fn a_cut_outside_is_a_warning_and_cuts_nothing() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(12_000_000, 0, 13_000_000, 1_000_000)],
+        );
+        assert_eq!(e.notices.len(), 1);
+        assert_eq!(e.notices[0].error.code, Code::BoardEdgeCutOutside);
+        assert_eq!(e.region, outline_of_file(&square_board(10)).0);
+        assert_eq!(e.edges, outline_of_file(&square_board(10)).1);
+    }
+
+    #[test]
+    fn a_cut_splitting_the_board_is_refused_and_the_file_outline_kept() {
+        let e = effective(
+            &square_board(10),
+            &[rect_cut(4_000_000, -1_000_000, 6_000_000, 11_000_000)],
+        );
+        assert_eq!(e.notices[0].error.code, Code::BoardOutlineInvalid);
+        assert_eq!(e.region, outline_of_file(&square_board(10)).0);
+    }
+
+    #[test]
+    fn two_cuts_that_meet_are_cut_together() {
+        let e = effective(
+            &square_board(10),
+            &[
+                rect_cut(3_000_000, 3_000_000, 5_000_000, 5_000_000),
+                rect_cut(4_000_000, 4_000_000, 6_000_000, 6_000_000),
+            ],
+        );
+        assert!(e.notices.is_empty(), "{:?}", e.notices);
+        assert_eq!(region(&e).holes.len(), 1, "one hole, their union");
+    }
+
+    /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).
+    pub(crate) fn with_edge(p: &mut Project, g: serde_json::Value) {
+        let mut g = g;
+        g["layer"] = json!("edge");
+        let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
         for lib in p.libraries.values_mut().flatten() {
             for f in lib.footprints.values_mut() {
-                if let Ok(f) = f.item.as_mut()
-                    && let Some(g) = f.graphics.values().next().cloned()
-                {
-                    f.graphics.insert(
-                        crate::id::Id::parse("edge1", "g").unwrap(),
-                        crate::footprint::Graphic {
-                            layer: "edge".into(),
-                            ..g
-                        },
-                    );
+                if let Ok(f) = f.item.as_mut() {
+                    f.graphics
+                        .insert(crate::id::Id::parse("edge1", "g").unwrap(), g.clone());
                 }
             }
         }
-        let s = build(&p, &p.boards[&id]).unwrap();
+    }
+
+    /// Every footprint in `p` given the graphic `g` on `layer` (#1381).
+    pub(crate) fn with_graphic(p: &mut Project, layer: &str, g: serde_json::Value) {
+        let mut g = g;
+        g["layer"] = json!(layer);
+        let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
+        for lib in p.libraries.values_mut().flatten() {
+            for f in lib.footprints.values_mut() {
+                if let Ok(f) = f.item.as_mut() {
+                    f.graphics
+                        .insert(crate::id::Id::parse("cu1", "g").unwrap(), g.clone());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_edge_graphic_is_a_cut_placed_with_its_part() {
+        let (_dir, mut p, id) = placed();
+        with_edge(
+            &mut p,
+            json!({"type": "rect", "start": [-200_000, -200_000], "end": [200_000, 200_000], "width_nm": 50_000}),
+        );
+        let ps = pieces(&p, &p.boards[&id], None).unwrap();
+        let s = assemble(&p, &p.boards[&id], &ps, &[]).unwrap();
         assert!(
-            s.notices
+            !s.notices
                 .iter()
-                .any(|n| n.error.code == Code::BoardFootprintUnsupported)
+                .any(|n| n.error.code == Code::BoardFootprintUnsupported),
+            "{:?}",
+            s.notices
+        );
+        let placed: std::collections::BTreeSet<&str> =
+            s.pads.iter().map(|p| p.occurrence.as_str()).collect();
+        let cuts: Vec<&(String, Region)> =
+            ps.by.values().flat_map(|(_, o)| o.cuts.iter()).collect();
+        assert_eq!(cuts.len(), placed.len());
+        // Each cut is the 0.4 mm square, centred on its part's place on
+        // the 5 mm grid at y = 10 mm.
+        for (_, r) in cuts {
+            let b = r.outer.bounds();
+            assert_eq!((b.max.x - b.min.x, b.max.y - b.min.y), (400_000, 400_000));
+            assert_eq!((b.min.y + b.max.y) / 2, 10_000_000);
+            assert_eq!(((b.min.x + b.max.x) / 2) % 5_000_000, 0);
+            assert!(r.outer.area2() > 0.0, "counterclockwise");
+        }
+    }
+
+    #[test]
+    fn an_open_edge_graphic_still_leaves_its_part_out() {
+        let (_dir, mut p, id) = placed();
+        with_edge(
+            &mut p,
+            json!({"type": "line", "start": [0, 0], "end": [1_000_000, 0], "width_nm": 50_000}),
+        );
+        let s = build(&p, &p.boards[&id]).unwrap();
+        let n = s
+            .notices
+            .iter()
+            .find(|n| n.error.code == Code::BoardFootprintUnsupported)
+            .unwrap();
+        assert!(
+            n.error.message.contains("doesn't close"),
+            "{}",
+            n.error.message
         );
     }
 

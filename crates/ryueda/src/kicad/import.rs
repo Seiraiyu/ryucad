@@ -16,15 +16,15 @@ use crate::fault::{self, Fault};
 use crate::footprint::{self, Footprint, Model, Placed, StepModel};
 use crate::id::Id;
 use crate::libcomp::{self, LibComp, LibRef, Offer, Use};
+pub(crate) use crate::libimport::{Planned, Stored, refusal, store_model};
 use crate::library::{self, Library, ObjKind};
 use crate::name;
-use crate::project::{Project, SELF, ref_text, resolve};
+use crate::project::SELF;
 use crate::server::check_revision;
-use crate::session::{Session, path_of};
-use crate::source::{join, write_atomic};
+use crate::session::Session;
 use crate::symbol::{self, Symbol};
 use rayon::prelude::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -210,7 +210,11 @@ fn id_for(lib: &str, item: &str, taken: &mut BTreeSet<String>) -> Id {
 
 /// What a symbol's properties give a library component; the rest are
 /// parameters, as written.
-fn component(props: &[(String, String)], symbol: LibRef, footprints: Vec<Use>) -> LibComp {
+pub(crate) fn component(
+    props: &[(String, String)],
+    symbol: LibRef,
+    footprints: Vec<Use>,
+) -> LibComp {
     let squash = |k: &str| -> String {
         k.chars()
             .filter(char::is_ascii_alphanumeric)
@@ -609,32 +613,6 @@ fn find_model(
     Err(!step)
 }
 
-/// One object an import writes.
-struct Planned {
-    kind: ObjKind,
-    id: Id,
-    text: String,
-}
-
-/// The answer's lists for one kind of object.
-#[derive(Default)]
-struct Tally {
-    added: Vec<String>,
-    updated: Vec<String>,
-    unchanged: usize,
-}
-
-impl Tally {
-    fn json(&self) -> Value {
-        let sorted = |v: &[String]| {
-            let mut v = v.to_vec();
-            v.sort();
-            v
-        };
-        json!({"added": sorted(&self.added), "updated": sorted(&self.updated), "unchanged": self.unchanged})
-    }
-}
-
 /// Every fault an import found reading, for one file.
 fn notes_for(path: &Path, notes: &Notes, power: &[String], demorgan: &[String]) -> Vec<Fault> {
     let p = shown(path);
@@ -666,11 +644,6 @@ fn notes_for(path: &Path, notes: &Notes, power: &[String], demorgan: &[String]) 
         );
     }
     out
-}
-
-/// A refusal of one item: where it came from, what it was, and why.
-fn refusal(source: &Path, item: &str, kind: ObjKind, e: &Error) -> Value {
-    json!({"source": shown(source), "item": item, "kind": kind.as_str(), "error": e})
 }
 
 /// `import.kicad`.
@@ -802,28 +775,19 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
             let bytes: Arc<[u8]> = std::fs::read(&file)
                 .map_err(|e| Error::io(&file, &e))?
                 .into();
-            let blake3 = blake3::hash(&bytes).to_hex().to_string();
-            let stored = match existing_models.get(&blake3) {
-                Some(name) => {
-                    models_reused += 1;
-                    name.clone()
-                }
-                None => match model_files.get(&blake3) {
-                    Some((name, _)) => name.clone(),
-                    None => {
-                        let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or("model");
-                        let base = name::readable(stem);
-                        let fname = std::iter::once(format!("{base}.step"))
-                            .chain((2u64..).map(|n| format!("{base}-{n}.step")))
-                            .find(|n| !model_names.contains(n))
-                            .expect("some name is free");
-                        model_names.insert(fname.clone());
-                        models_added.push(fname.clone());
-                        model_files.insert(blake3.clone(), (fname.clone(), bytes));
-                        fname
-                    }
-                },
-            };
+            let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or("model");
+            let (stored, blake3, how) = store_model(
+                &existing_models,
+                &mut model_names,
+                &mut model_files,
+                bytes,
+                stem,
+            );
+            match how {
+                Stored::Held => models_reused += 1,
+                Stored::Added => models_added.push(stored.clone()),
+                Stored::Again => {}
+            }
             f.models.push(Placed {
                 model: Model::Step(StepModel {
                     path: format!("library/models/{stored}"),
@@ -865,7 +829,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         footprint_ok.insert(id.clone());
         planned.push(Planned {
             kind: ObjKind::Footprint,
-            text: doc::to_string(&f, footprint::KIND, footprint::FORMAT),
+            text: doc::to_string(&f, footprint::KIND, footprint::format_of(&f)),
             id,
         });
     }
@@ -1078,134 +1042,25 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         );
     }
 
-    // The files that differ from what the library holds.
-    let files = session.snapshot();
-    let mut writes: Vec<(String, Arc<[u8]>)> = Vec::new();
-    let mut tallies: BTreeMap<ObjKind, Tally> = BTreeMap::new();
-    for pl in &planned {
-        let path = lib.path(pl.kind, &pl.id);
-        let at = ref_text(&alias, pl.kind, &pl.id);
-        let t = tallies.entry(pl.kind).or_default();
-        match files.get(&path) {
-            Some(b) if **b == *pl.text.as_bytes() => t.unchanged += 1,
-            Some(_) => {
-                t.updated.push(at);
-                writes.push((path, pl.text.as_bytes().into()));
-            }
-            None => {
-                t.added.push(at);
-                writes.push((path, pl.text.as_bytes().into()));
-            }
-        }
-    }
-    let models_dir = join(&join(&lib.base, library::DIR), library::MODELS);
-    for (name, bytes) in model_files.values() {
-        writes.push((join(&models_dir, name), bytes.clone()));
-    }
-    let spice_dir = join(&join(&lib.base, library::DIR), library::SPICE);
-    for (name, bytes) in spice.written.values() {
-        writes.push((join(&spice_dir, name), bytes.clone()));
-    }
-    let mut lines: Vec<&str> = Vec::new();
-    if !model_files.is_empty() {
-        lines.push(MODELS_LINE);
-    }
-    if !spice.written.is_empty() {
-        lines.push(SPICE_LINE);
-    }
-    if !lines.is_empty() {
-        let at = join(&lib.base, GITATTRIBUTES);
-        let now = std::fs::read_to_string(path_of(session.root(), &at)).unwrap_or_default();
-        let missing: Vec<&str> = lines
-            .into_iter()
-            .filter(|line| !now.lines().any(|l| l.trim() == *line))
-            .collect();
-        if !missing.is_empty() {
-            let mut text = now;
-            for line in missing {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(line);
-                text.push('\n');
-            }
-            writes.push((at, text.into_bytes().into()));
-        }
-    }
-    writes.sort_by(|a, b| a.0.cmp(&b.0));
-    models_added.sort();
-
-    // What the library holds after, judged in memory: the written
-    // objects' faults.
-    let mut after_files = files.clone();
-    for (path, bytes) in &writes {
-        after_files.insert(path.clone(), bytes.clone());
-    }
-    let aliases = resolve(session.root(), &p.manifest);
-    let after = Project::load_from(session.root(), &after_files, &aliases, &*session.pins)?;
-    let faults = written_faults(after.library(&alias)?, &planned);
-
-    let written: Vec<&str> = writes.iter().map(|(p, _)| p.as_str()).collect();
-    if !opts.dry_run {
-        for (path, bytes) in &writes {
-            write_atomic(&path_of(session.root(), path), bytes)?;
-        }
-        session.reload()?;
-    }
-    // A dry run's is the library's as it is: nothing moved.
-    let revision = session.project().library(&alias)?.revision.clone();
-    notices.sort_by(|a, b| {
-        let key = |f: &Fault| {
-            (
-                f.error.details.get("path").map(Value::to_string),
-                f.error.message.clone(),
-            )
-        };
-        key(a).cmp(&key(b))
-    });
-    let tally = |k: ObjKind| {
-        tallies
-            .get(&k)
-            .map_or_else(|| Tally::default().json(), Tally::json)
+    let plan = crate::libimport::Plan {
+        alias,
+        planned,
+        model_files,
+        models_added,
+        models_reused,
+        spice: Some(crate::libimport::SpiceWrites {
+            written: spice.written,
+            added: spice.added,
+            reused: spice.reused.len(),
+        }),
+        notices,
+        refused,
     };
-    Ok(json!({
-        "library": alias,
-        "dry_run": opts.dry_run,
-        "revision": revision,
-        "symbols": tally(ObjKind::Symbol),
-        "footprints": tally(ObjKind::Footprint),
-        "components": tally(ObjKind::Libcomp),
-        "models": {"added": models_added, "reused": models_reused},
-        "spice": {"added": spice.added, "reused": spice.reused.len()},
-        "files": written,
-        "refused": refused,
-        "notices": fault::list(&notices),
-        "faults": faults,
-    }))
-}
-
-/// Each written object's faults, by reference, as the library holds it
-/// after the import: only objects with any.
-fn written_faults(lib: &Library, planned: &[Planned]) -> Value {
-    let mut out = Vec::new();
-    for pl in planned {
-        let faults = match pl.kind {
-            ObjKind::Symbol => lib.symbols.get(&pl.id).map(|l| &l.faults),
-            ObjKind::Footprint => lib.footprints.get(&pl.id).map(|l| &l.faults),
-            ObjKind::Libcomp => lib.components.get(&pl.id).map(|l| &l.faults),
-        };
-        if let Some(f) = faults.filter(|f| !f.is_empty()) {
-            out.push(json!({
-                "reference": ref_text(&lib.alias, pl.kind, &pl.id),
-                "faults": fault::list(f),
-            }));
-        }
-    }
-    Value::Array(out)
+    crate::libimport::finish(session, plan, opts.dry_run)
 }
 
 /// A KiCad `Reference`'s letters, after any `#`: a component's prefix.
-fn prefix_letters(reference: &str) -> String {
+pub(crate) fn prefix_letters(reference: &str) -> String {
     reference
         .trim_start_matches('#')
         .chars()

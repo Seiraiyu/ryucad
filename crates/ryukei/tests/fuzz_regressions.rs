@@ -1067,3 +1067,52 @@ fn tolerant_unions_whose_meshes_opened() {
         assert!(!matches!(out, TolerantRun::NoCase), "{hex}: {out:?}");
     }
 }
+
+/// #1031's find of 2026-11-22 without its tolerances: a torus less a
+/// cone whose rim lies all along the torus's inner equator, and a block
+/// with a corner on that rim. The rim was left as an edge with the torus
+/// face on both sides, in a loop of its own and in the loop round the
+/// block's cut, pinched at the corner, and the face meshed `BadDomain`.
+#[test]
+fn a_cone_rim_along_a_torus_equator_is_merged_away() {
+    boolean_sound(concat!(
+        "ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
+        "ebebebebebebebebebebebebebebebffffffffffdf2cffffffebebebebebeb",
+    ));
+}
+
+/// #1031: the `tolerant` target's find of 2026-11-22 (run 44980312155,
+/// `crash-26669866…`), a mutation of #909's torus and cone: the result
+/// meshed with face 0's domain bad (`BadDomain`). It must refuse typed or
+/// build a sound body that meshes.
+#[test]
+fn a_tolerant_cone_on_a_torus_whose_face_meshed_with_a_bad_domain() {
+    let out = tolerant_run(&bytes(concat!(
+        "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
+        "ebebebebebebebebebebebebebebebebebffffffffffdf2cffffffebebebebebeb",
+    )));
+    assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
+}
+
+/// #1031: the find of 2026-11-29 (run 46102497959, `crash-18b72c17…`), a
+/// mutation of #1029's intersect: face 2's domain bad when meshed
+/// (`BadDomain`).
+#[test]
+fn a_tolerant_intersect_mutant_whose_face_meshed_with_a_bad_domain() {
+    let out = tolerant_run(&bytes(
+        "1a35376362326432396238343735613938616463376163613262373732663935330549",
+    ));
+    assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
+}
+
+/// #1031: the find of 2026-11-30 (run 46346969105, `crash-214c0492…`),
+/// another of #909's mutants: the result's faces 1 and 2 crossed
+/// (`check_intersections`: `FacesCross`).
+#[test]
+fn a_tolerant_cone_on_a_torus_whose_faces_crossed() {
+    let out = tolerant_run(&bytes(concat!(
+        "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb6b",
+        "ebebebebebebebebebebebebebebebebebffffffffffdfffffffebebebebebeb",
+    )));
+    assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
+}

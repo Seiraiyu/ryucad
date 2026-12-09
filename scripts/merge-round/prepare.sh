@@ -1,12 +1,13 @@
 #!/bin/sh
 # Prepares the merge round: `sh prepare.sh <round dir> <projects dir>
-# <circuit> <ryueda>`. <projects dir> is what `round_projects` wrote
+# <circuit> <ryueda> [<branch brief>]` (brief-branch.md unless named:
+# brief-branch-board.md for the board merge round, ryueda 14.C). <projects dir> is what `round_projects` wrote
 # (schematic_corpus.rs). Makes <round dir>/repo (the circuit committed on
 # main with ryueda's driver and hook), worktrees a and b on branches a
 # and b, and for each of a, b and merge a bin/ with the logging wrapper,
 # an env.sh and a brief.txt; prints the three folders.
 set -eu
-round=$1 projects=$2 circuit=$3 real=$4
+round=$1 projects=$2 circuit=$3 real=$4 branch_brief=${5:-brief-branch.md}
 here=$(cd "$(dirname "$0")" && pwd)
 [ ! -e "$round" ] || { echo "$round exists" >&2; exit 1; }
 mkdir -p "$round"
@@ -31,7 +32,7 @@ for who in a b merge; do
   cp "$here/ryueda" "$dir/bin/ryueda"
   case $who in
     merge) role=merge brief=brief-merge.md project=$round/repo/$circuit ;;
-    *) role=branch brief=brief-branch.md project=$round/$who/$circuit ;;
+    *) role=branch brief=$branch_brief project=$round/$who/$circuit ;;
   esac
   sed -e "s|{{PROJECT}}|$project|" -e "s|{{NOTES}}|$dir/notes.md|" \
       -e "s|{{BRANCH}}|$who|" -e "s|{{REPO}}|$round/repo|" "$here/$brief" > "$dir/brief.txt"

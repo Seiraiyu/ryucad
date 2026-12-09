@@ -135,13 +135,13 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
 - **#443's interim.** `import_body_missing` gains `external` (`{file, products, format?}` per file the externally defined products name), its message naming the files ryucad didn't read yet (24.D reads them: see External-reference assemblies).
 - **On export.** A STEP export's answer gives `transfer`:
   - `written`: the writer's counts by category;
-  - `omitted`: `history` always, then `sketches`, `datums`, `annotations`, `appearance` and `properties` when the written parts have them;
+  - `omitted`: `history` always, then `sketches`, `datums`, `annotations`, `appearance` and `properties` when the written parts have them, and `features` when `skip_failing` left failing features out (ryucad 37.A: its count is the answer's `skipped`, and only `export_skipped` warns of them);
   - `approximated`: bodies written within a tolerance, with `bound_m`.
 
   `export_metadata_omitted` warns for appearance and properties. Its message begins with its code, so the warning lifted into the CLI's envelope (a message alone) still names it. No byte of any export changes.
 - **The app.** The import dialog shows the summaries under "What the file holds:", the export dialog what STEP left out under "Not written to STEP:".
 - **step-hunt.** `whole_import` records `transfer_counts` per case (`Ran::transfer`) and the report sums them per source (`transfer` in report.json, a line under the counts in report.md); nothing judges them.
-- **Testing.** `import.rs` unit tests (answers, refusals, external names, `import.report`), `export.rs` (written, omitted, a colour warned, the same bytes), `tests/cli.rs`'s `transfer_reports_from_the_cli` both ways, the `transfer` golden section (one thread and four; the external refusal's fixture path replaced, as it differs between machines), the app's `core::step` and `core::export` tests and the import window test.
+- **Testing.** `import.rs` unit tests (answers, refusals, external names, `import.report`), `export.rs` (written, omitted, a colour warned, the same bytes), `tests/cli.rs`'s `transfer_reports_from_the_cli` both ways, the `transfer` golden section (one thread and four; the external refusal's fixture path replaced, as it differs between machines), the app's `core::step` and `core::export` tests and the import window test; ryucad 37.A's `export.rs` assertions, `exports_skip_what_fails_from_the_cli`'s, the app's `a_skipped_export_says_which_features_it_left_out` and the `transfer_skipped` golden section.
 
 ## Appearance exchange (decided in ryucad phase 24)
 
@@ -149,6 +149,7 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The transfer report** interprets the styles of every body an import read and every occurrence style an instance (or a flattened `place.via`) stands for, through `census::Read::instances`; the others are `unplaced` in the appearance category, each with its styled item and usages, and stay `retained`.
 - **Export writes the resolved appearance**, as renders show it (material colours included, the viewer's never), through `appearance::looks` in the session of the commit it reads: a label's official commit (the owner's answer to question 438), so ryupdm's packages stay a function of that commit. An occurrence drawn otherwise than its product is an override on that body: in OCCT's style by context one usage deep, context dependent deeper (`step.md`). Omitted, and warned once as `export_metadata_omitted`: faces drawn otherwise only in an assembly, looks with an opacity and no colour, reference solids' looks, other projects' parts; `--no-appearance` writes none and says so.
 - **The fixpoint** holds with metadata: a painted file imported and exported with its header is the same bytes.
+- **Renders (ryucad 37.A).** `appearance.rs`' `an_imported_parts_file_colours_render` and `an_imported_assemblys_occurrences_render_apart` render ryustep's painted fixtures from six views (160 × 120, leaving out the corner where every render draws its axis triad). A file's body, face and occurrence colours draw as painted, a translucent body shows the background, the layer turned off draws the viewer's colour, and a person's entry draws over it.
 
 ## Materials and properties (decided in ryucad phase 24)
 
@@ -191,3 +192,53 @@ The design is document 448 in the Coxswain planning project `ryucad-ryukei`; thi
   - **Goldens:** the `external_imports` section (one thread and four). The `transfer` section's refusal line became `import_external_missing`.
   - **Fixtures:** ryustep's `tests/data/external/set/` (a hand-written CAx-IF assembly over copies of OCCT's box and cylinder) and OCCT's `tests/data/occt/multi/` (XDE's multi-file mode, `gen.cpp`), which imports as its one-file twin.
   - **step-hunt:** #443's four owner cases rerun on cox-worker-4 (`known.txt`).
+
+## PCBA imports (decided in ryueda 9.B)
+
+The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 9.B (doc 1183). ryueda's side is in `ryueda-board.md`.
+
+- **Stored.**
+  - `import` of a `ryu.pcba` document (recognised by its `kind`, so a broken one is refused as a PCBA, never as STEP) stores it as `imports/<id>.pcba.json` (`ImportKind::Pcba`, beside STEP's `<id>.step`).
+  - It stores each distinct STEP model, found beside the document by its `models/<blake3>.step`, as an import of its own.
+  - It makes a part per model (its bodies flattened, solid), a part `<id>-board` with one `board_blank`, and an assembly `<id>` placing the board at the identity and an instance per fitted part's model at `ryu_mcad::model_pose`.
+  - All of it is one logged change, or a dry run that writes nothing.
+- **`board_blank`** (feature format 28; `ryucad-doc`'s `doc::blank`) reads its document by path and BLAKE3. It is the outline less its cutouts and holes, extruded down from z = 0 by the board's thickness:
+  - its faces are named by key (`outline`, `cutout/<i>`, `hole/<key>`), so a moved hole renames only its own wall;
+  - a slot is a stadium;
+  - `feature add` and `edit` refuse it; only an import writes it.
+- **Instances.** An instance's `pcba: { file, occurrence }` (format 28) ties it to its occurrence. Its ID is the occurrence's (`s1/u1` → `s1-u1`), and a second model of the same part gets `-2`. Every ID goes through `import::free` against `board` and the IDs already given, so occurrences that name alike (`s1/u1` and `s1-u1`, one called `board`, a second model's `u1-2` beside an occurrence `u1-2`) each keep an instance. These instances are fixed. An instance can't carry both `import` and `pcba`.
+- **A `ryucad` model.** Its `part` is looked up in the importing project; the document's `project` path isn't read (an agent imports into the ryucad project the footprint names). Its `rev` must be `working` or `label:<L>`, which instances take. Any other rev, a Git revision for one, is `pcba_unreadable` at `/parts/<occ>/models/<i>/model/ryucad/rev`, never placed as the working part.
+- **Not done here.** Instances have no `name` property holding the designator, as plan 1183's Task 16 asked: an instance file has no properties, and its occurrence already names it.
+- **Refusals and warnings.** Each refusal writes nothing:
+  - `pcba_unreadable` (with `pointer`) and `pcba_format_too_new`;
+  - `pcba_model_missing` (`occurrence`, `file`) and `pcba_model_changed` (`expected`, `found`);
+  - `pcba_part_not_found` for a `ryucad` model naming a part the project hasn't.
+  A scaled model warns `pcba_model_scaled` (`occurrence`, `footprint`) and is left out. A model file with no body to import (a stub, such as the smoke library's KiCad test model) makes no part and its placements get no instance; it warns `pcba_model_empty` (`blake3`, `occurrences`), on import and update alike (ryueda 9.D). A model that won't heal fails its own part (`import_failed`), and the board and the rest still build.
+- **Heights.** The answer's `heights` gives each model part's `above_nm` over the top face and `below_nm` under the bottom face, rounded outwards. A placement's extent along z is its turn's extent, measured once per turn, moved by its z. A body whose extent can't be bounded marks the part `uncertain`.
+- **Updates by occurrence.** `import --update imports/<id>.pcba.json` (`pcba::update`):
+  - instances matched by occurrence and model index keep their IDs and take their new poses (an instance freed by hand stays free);
+  - new occurrences get new instances;
+  - a vanished occurrence, or one now DNP, is deleted, unless a mate or pattern reads it: then it is kept and warned `import_usage_missing`;
+  - the blank reads the new bytes;
+  - new models make parts, and model parts no longer placed are kept;
+  - only changed features are written, so the same bytes write nothing.
+  The answer has `update`, `vanished` and `kept`.
+- **Doctor and diff.** Doctor counts a PCBA document as used when a blank reads it or an instance places its occurrence. Replaced by hand, it is `import_file_changed`, whose `import_update` repair plans the update from the bytes in place, finding the models among the project's imports. `diff` lists it under `imports` with its BLAKE3s, as it lists STEP files.
+- **Through both products.** `tests/pcba.rs` imports ryueda's buck document (the committed fixture `tests/data/pcba/buck.pcba.json`, which ryueda's `board.buck.mcad` golden section writes and holds), exports it as AP214 in mm and imports that file flattened. The result must be a solid per placed model plus the board's, and the board's volume must be the blank's within 1e-9.
+  - ryucad has no ryueda dependency, not even a dev-dependency (`tests/crate_deps.rs`). This departs from plan 1183, with the coxswain's agreement: ryueda's CLI is in its binary.
+  - The golden section `pcba` covers the blank's hash, every pose and the STEP.
+  - `ryukei-bench`'s `occt_reads_ryucads_pcba` checks that OCCT reads its 12 solids, each of ryucad's volume within 1e-6.
+- **Bars.** `RYUCAD_BARS=1 cargo test -p ryucad --release --test pcba_bar -- --ignored --nocapture`, on a scale document the test builds itself (5,000 parts, 2,000 holes):
+  - a cold import, 30 s;
+  - one part moved, through the warm session, 2 s;
+  - a 2,000-hole blank alone, 5 s.
+  Recorded with `RYUCAD_BARS=1` on cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 cores, load 1.5 falling): 0.59 s, 0.24 s and 0.05 s. Loose on cox-worker-4 (load 7 to 10, 8 cores) they took 24.81 s, 1.29 s and 0.36 s. That cold time is after heights measure each turn once; before that they measured every placement, and it took 40.9 s. Recorded again after ryueda 9.D's `pcba_model_empty` changed the planner's loop, at d7da047fe on cox-worker-5 (Intel Core Ultra 7 265KF, 8 cores, load 1.78): 0.56 s, 0.27 s and 0.11 s.
+- **The enclosure (ryueda 9.D).** The stage's gate puts the buck in an enclosure:
+  - **The project.** The corpus project `tests/corpus/enclosure` is made by `enclosure.py` and held by the manifest and the script test. It has a base 40 × 34 × 19 mm with four ⌀6 standoffs 4 mm high, the blank (the `envelope` golden's plate, feature for feature) on them at (4, 4, 6) mm, and a lid at z = 19 whose 6 × 4 mm boss comes down to 2.5 mm over the board's top, above the blank's `lid` sketch.
+  - **The round.** A fresh agent took the envelope, fitted the buck in ryueda, imported its PCBA, and put it in place of the blank with `feature delete` and `feature add … instance --of buck` at the same pose. (`feature edit … --of` does it in one write; its help now says so, and `import --help` names PCBA documents.)
+  - **The replay.** `tests/common/enclosure.rs` copies the project out of the repository, puts ryueda's PCBA folder `tests/data/pcba/enclosure` (written by ryueda's golden) beside it, and replays `tests/common/enclosure_round.rs` (the round's writes, `fixture.py --ryucad`) through a ryucad binary in process.
+  - **The test.** `tests/enclosure.rs` checks that nothing interferes and nothing is unchecked, that no occurrence places `blank`, that the PCBA stands at (4, 4, 6) mm, that `check` has no error, and that the assembly exports as STEP.
+  - **OCCT.** `ryukei-bench`'s `occt_reads_ryucads_enclosure` replays through `RYUCAD_EXE` (full.yml builds `ryucad --release` and sets it with `RYUCAD_REQUIRE_EXE=1`) and compares OCCT's solids with ryucad's, volume for volume.
+  - **The smoke test.** `scripts/smoke.sh` imports a PCBA as solids: in full.yml the one ryueda's smoke test wrote (`RYUCAD_SMOKE_PCBA`), elsewhere (release.yml) the committed enclosure folder.
+  - **Thickness.** The board's stackup (1.5862 mm) and the blank (1.6 mm) differ, so the board floats 13.8 µm over the standoffs; issue #1380 carries the envelope's thickness.
+- **Fuzzing.** The `pcba` target (`cd fuzz && cargo +nightly fuzz run pcba`, in the nightly's list; ASan builds go through `fuzz.yml`) imports, as a dry run, `two_parts()` mutated by its bytes: coordinates far, zero and negative, open contours, missing and scaled models, thousands of holes. Never `internal`, never a panic. `tests/pcba_props.rs` runs the same check on seeded bytes.

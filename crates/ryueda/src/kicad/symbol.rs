@@ -26,6 +26,10 @@ pub struct Item {
     pub symbol: Option<Symbol>,
     /// Every property, as written, in the file's order.
     pub properties: Vec<(String, String)>,
+    /// The numbers of its hidden pins: a hidden power input joins the
+    /// net its name gives, as KiCad joins it (a schematic's import reads
+    /// this; libraries don't).
+    pub hidden: std::collections::BTreeSet<String>,
     /// KiCad's `exclude_from_sim yes`: the component is left out of
     /// simulation (ryueda 12.A).
     pub exclude_from_sim: bool,
@@ -175,15 +179,19 @@ fn unit_style(node: &Sexpr, top: &str, name: &str) -> Result<(u32, u32)> {
             format!("sub-symbol {name:?} isn't {top}_<unit>_<style>"),
         )
     };
+    // A schematic's embedded `Lib:Name` names its sub-symbols by the
+    // name alone (`Name_1_1`).
+    let bare = top.split_once(':').map_or(top, |(_, n)| n);
     let rest = name
         .strip_prefix(top)
         .and_then(|r| r.strip_prefix('_'))
+        .or_else(|| name.strip_prefix(bare).and_then(|r| r.strip_prefix('_')))
         .ok_or_else(bad)?;
     let (u, s) = rest.split_once('_').ok_or_else(bad)?;
     Ok((u.parse().map_err(|_| bad())?, s.parse().map_err(|_| bad())?))
 }
 
-fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
+pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
     let name = node.arg(0, "the symbol's name")?;
     let mut it = Item {
         extends: None,
@@ -191,6 +199,7 @@ fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
         demorgan: false,
         symbol: None,
         properties: Vec::new(),
+        hidden: Default::default(),
         exclude_from_sim: false,
     };
     let mut pins: BTreeMap<String, Pin> = BTreeMap::new();
@@ -216,7 +225,13 @@ fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
                 units = units.max(unit);
                 let unit = (unit > 0).then_some(unit);
                 for g in child.items().iter().skip(1) {
-                    draw(g, unit, &mut pins, &mut graphics, notes)?;
+                    draw(name, g, unit, &mut pins, &mut graphics, notes)?;
+                    if g.head() == Some("pin")
+                        && hidden(g)
+                        && let Some(n) = g.child("number").and_then(|n| n.arg(0, "").ok())
+                    {
+                        it.hidden.insert(n.to_owned());
+                    }
                 }
             }
             // Look, and KiCad's bookkeeping: the style's, not data.
@@ -244,8 +259,32 @@ fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
     Ok(it)
 }
 
+/// A schematic's `lib_symbols`: each embedded symbol by its library and
+/// name (`Device:R` is `("Device", "R")`; a name with no library is
+/// `("", name)`), read as a library file's are, its drawing named by the
+/// name alone.
+pub(crate) fn embedded(node: &Sexpr, notes: &mut Notes) -> Vec<((String, String), Result<Item>)> {
+    node.children("symbol")
+        .map(|s| {
+            let full = s.arg(0, "the symbol's name").unwrap_or("").to_owned();
+            let (lib, name) = match full.split_once(':') {
+                Some((l, n)) => (l.to_owned(), n.to_owned()),
+                None => (String::new(), full.clone()),
+            };
+            let it = item(s, notes).map(|mut it| {
+                if let Some(sym) = &mut it.symbol {
+                    sym.name = name.clone();
+                }
+                it
+            });
+            ((lib, name), it)
+        })
+        .collect()
+}
+
 /// One item of a sub-symbol: a pin or a graphic, into `unit`.
 fn draw(
+    symbol: &str,
     g: &Sexpr,
     unit: Option<u32>,
     pins: &mut BTreeMap<String, Pin>,
@@ -255,6 +294,14 @@ fn draw(
     let graphic = match g.head() {
         Some("pin") => {
             let (number, p) = pin(g, unit, notes)?;
+            if let (Some(held), Some(stacked)) = (pins.get(&number), notes.stacked.as_mut())
+                && held.unit == p.unit
+                && held.at == p.at
+            {
+                // KiCad's stacked pins: one pin drawn more than once.
+                stacked.insert(format!("{symbol} {number}"));
+                return Ok(());
+            }
             if pins.insert(number.clone(), p).is_some() {
                 return Err(Error::new(
                     Code::LibraryPinInvalid,
@@ -264,12 +311,30 @@ fn draw(
             }
             return Ok(());
         }
-        Some("rectangle") => Graphic::Rect {
-            start: point_of(g, "start", notes)?,
-            end: point_of(g, "end", notes)?,
-            fill: fill(g, notes),
-            unit,
-        },
+        Some("rectangle") => {
+            let (start, end) = (point_of(g, "start", notes)?, point_of(g, "end", notes)?);
+            // A project's rectangle of no width or height is the line
+            // KiCad draws (lpddr4-test-board's S27KL0641): a polyline, or
+            // nothing for a point. A library's is still refused.
+            if notes.stacked.is_some() && (start[0] == end[0] || start[1] == end[1]) {
+                notes.ignore("symbol.rectangle (flat: drawn as a line)");
+                if start == end {
+                    return Ok(());
+                }
+                Graphic::Polyline {
+                    points: vec![start, end],
+                    fill: Default::default(),
+                    unit,
+                }
+            } else {
+                Graphic::Rect {
+                    start,
+                    end,
+                    fill: fill(g, notes),
+                    unit,
+                }
+            }
+        }
         Some("polyline") => Graphic::Polyline {
             points: points(g, notes)?,
             fill: fill(g, notes),
@@ -308,6 +373,13 @@ fn draw(
                 fill: fill(g, notes),
                 unit,
             }
+        }
+        Some("text")
+            if notes.stacked.is_some() && g.arg(0, "the text").unwrap_or("").trim().is_empty() =>
+        {
+            // A project's text of no characters draws nothing.
+            notes.ignore("symbol.text (empty)");
+            return Ok(());
         }
         Some("text") => {
             let at = g
@@ -479,6 +551,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn embedded_symbols_are_keyed_by_library_and_name() {
+        let node = sexpr::parse(
+            r##"(lib_symbols
+              (symbol "Device:R" (property "Reference" "R") (property "Value" "R")
+                (symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54)))
+                (symbol "R_1_1"
+                  (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                  (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+              (symbol "power:GND" (power) (property "Reference" "#PWR") (property "Value" "GND")
+                (symbol "GND_1_1"
+                  (pin power_in line (at 0 0 270) (length 0) hide (name "GND") (number "1"))))
+              (symbol "Local" (property "Reference" "U")
+                (symbol "Local_1_1" (pin input line (at 0 0 0) (length 2.54) (name "A") (number "1")))))"##,
+        )
+        .unwrap();
+        let mut notes = Notes::default();
+        let items = embedded(&node, &mut notes);
+        let keys: Vec<(String, String)> = items.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(
+            keys,
+            [
+                ("Device".into(), "R".into()),
+                ("power".into(), "GND".into()),
+                (String::new(), "Local".into())
+            ]
+        );
+        let r = items[0].1.as_ref().unwrap();
+        let sym = r.symbol.as_ref().unwrap();
+        assert_eq!((sym.name.as_str(), sym.pins.len()), ("R", 2));
+        assert!(items[1].1.as_ref().unwrap().power);
+    }
+
+    #[test]
     fn a_kicad_6_library_reads() {
         let lib = read(SIX).unwrap();
         assert_eq!(lib.items.len(), 3);
@@ -608,5 +713,93 @@ pub(crate) mod tests {
         );
         let newer = read("(kicad_symbol_lib (version 20260101))").unwrap();
         assert_eq!(newer.notes.newer, Some(20260101));
+    }
+
+    const STACKED: &str = r##"(lib_symbols (symbol "J:RJ" (property "Reference" "J") (property "Value" "RJ")
+        (symbol "RJ_1_1"
+          (pin passive line (at 0 -30.48 0) (length 2.54) (name "SH") (number "SH"))
+          (pin passive line (at 0 -30.48 0) (length 2.54) (name "SH") (number "SH"))
+          (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1")))))"##;
+
+    #[test]
+    fn a_projects_stacked_pins_are_one_and_a_librarys_are_refused() {
+        let node = sexpr::parse(STACKED).unwrap();
+        let mut lib = Notes::default();
+        let got = embedded(&node, &mut lib);
+        assert_eq!(got[0].1.as_ref().unwrap_err().code, Code::LibraryPinInvalid);
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        let it = got[0].1.as_ref().unwrap();
+        assert_eq!(it.symbol.as_ref().unwrap().pins.len(), 2);
+        assert_eq!(
+            project.stacked.as_ref().unwrap().iter().collect::<Vec<_>>(),
+            ["J:RJ SH"]
+        );
+        let f = project.faults("a.kicad_sch");
+        let f: Vec<_> = f
+            .iter()
+            .filter(|f| f.error.details["reason"] == "stacked_pin")
+            .collect();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].error.code, Code::ImportDropped);
+        assert!(!f[0].is_error());
+    }
+
+    #[test]
+    fn a_repeated_number_elsewhere_is_still_refused() {
+        let node =
+            sexpr::parse(&STACKED.replacen("(at 0 -30.48 0)", "(at 0 -33.02 0)", 1)).unwrap();
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        assert_eq!(got[0].1.as_ref().unwrap_err().code, Code::LibraryPinInvalid);
+    }
+
+    #[test]
+    fn a_projects_flat_rectangle_is_a_line_and_a_librarys_is_refused() {
+        let text = r##"(lib_symbols (symbol "M:F" (property "Reference" "U") (property "Value" "F")
+            (symbol "F_1_1" (rectangle (start -5 0) (end 5 0))
+              (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1")))))"##;
+        let node = sexpr::parse(text).unwrap();
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert!(matches!(
+            sym.graphics.values().next().unwrap(),
+            Graphic::Polyline { points, .. } if points.len() == 2
+        ));
+        assert!(
+            sym.check().iter().all(|f| !f.is_error()),
+            "{:?}",
+            sym.check()
+        );
+        let mut lib = Notes::default();
+        let got = embedded(&node, &mut lib);
+        let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert!(sym.check().iter().any(|f| f.is_error()));
+    }
+
+    #[test]
+    fn a_projects_empty_symbol_text_is_left_out() {
+        let text = r##"(lib_symbols (symbol "M:T" (property "Reference" "U") (property "Value" "T")
+            (symbol "T_1_1" (text "" (at 0 0 0) (effects (font (size 1.27 1.27))))
+              (pin passive line (at 0 0 0) (length 2.54) (name "1") (number "1")))))"##;
+        let node = sexpr::parse(text).unwrap();
+        let mut project = Notes {
+            stacked: Some(Default::default()),
+            ..Default::default()
+        };
+        let got = embedded(&node, &mut project);
+        let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert!(sym.graphics.is_empty());
+        assert!(project.ignored.contains("symbol.text (empty)"));
     }
 }

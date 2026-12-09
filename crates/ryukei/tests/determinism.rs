@@ -2269,6 +2269,193 @@ fn measure_section(golden: &mut Golden) {
     }
 }
 
+/// `measure::extent` (ryucad 35.D): a block, a rod, a ball and a torus
+/// along three directions in closed form, and the ball's NURBS twin's
+/// meshed path, each value, bound and point, on one thread and four.
+fn extent_section(golden: &mut Golden) {
+    use ryukei::measure::{Entity, ExtentOptions, extent};
+    let mut s = golden.section("extent");
+    let at = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z));
+    let mut bodies: Vec<ryukei::topo::Body> = vec![
+        primitive::block(OpKey(1), 4.0, 4.0, 1.0, &Rigid::IDENTITY)
+            .unwrap()
+            .0,
+        primitive::cylinder(OpKey(2), 0.5, 3.0, &at(0.2, 0.1, 0.0))
+            .unwrap()
+            .0,
+        primitive::sphere(OpKey(3), 0.5, &Rigid::IDENTITY)
+            .unwrap()
+            .0,
+        primitive::torus(OpKey(4), 2.0, 0.5, &Rigid::IDENTITY)
+            .unwrap()
+            .0,
+    ];
+    let mut twin = bodies[2].clone();
+    ryukei_testkit::nurbs::convert_body(&mut twin).unwrap();
+    bodies.push(twin);
+    let dirs = [
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.3, -0.4, 1.0),
+        Vector3::new(-1.0, 2.0, 0.5),
+    ];
+    // A hundredth of the size: a NURBS face's certified mesh at the
+    // default's chord takes minutes in a debug build.
+    let opts = ExtentOptions {
+        tolerance: 1e-2,
+        ..ExtentOptions::default()
+    };
+    let work = || {
+        let mut out = Vec::new();
+        for b in &bodies {
+            for d in dirs {
+                let e = extent(
+                    (b, Entity::Body, &Rigid::IDENTITY),
+                    d.normalize().unwrap(),
+                    &opts,
+                )
+                .unwrap();
+                out.push(e);
+            }
+        }
+        out
+    };
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    let one = pool(1).install(work);
+    assert_eq!(one, pool(4).install(work));
+    for e in one {
+        for v in [e.min, e.max] {
+            s.f64(v.value());
+            s.f64(v.bound());
+        }
+        for p in e.points {
+            for x in p.to_array() {
+                s.f64(x);
+            }
+        }
+    }
+}
+
+/// `measure::farthest` (ryucad 35.D): two blocks and a vertex against a
+/// ball (closed forms), two balls and a ball against a block (meshed),
+/// each value, bound and pair of points, on one thread and four.
+fn farthest_section(golden: &mut Golden) {
+    use ryukei::measure::{DistanceOptions, Entity, farthest};
+    let mut s = golden.section("farthest");
+    let at = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z));
+    let block = primitive::block(OpKey(1), 1.0, 2.0, 3.0, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let ball = primitive::sphere(OpKey(2), 0.5, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let v = block.vertices().next().unwrap();
+    // A thousandth of the size: the balls' meshes at the default's chord
+    // take minutes in a debug build.
+    let o = DistanceOptions {
+        tolerance: 1e-3,
+        ..DistanceOptions::default()
+    };
+    let work = || {
+        vec![
+            farthest(
+                (&block, Entity::Body, &Rigid::IDENTITY),
+                (&block, Entity::Body, &at(5.0, 0.0, 0.0)),
+                &o,
+            )
+            .unwrap(),
+            farthest(
+                (&block, Entity::Vertex(v), &at(3.0, 0.0, 0.0)),
+                (&ball, Entity::Body, &Rigid::IDENTITY),
+                &o,
+            )
+            .unwrap(),
+            farthest(
+                (&ball, Entity::Body, &Rigid::IDENTITY),
+                (&ball, Entity::Body, &at(3.0, 0.5, 0.0)),
+                &o,
+            )
+            .unwrap(),
+            farthest(
+                (&ball, Entity::Body, &at(0.0, 0.0, 4.0)),
+                (&block, Entity::Body, &Rigid::IDENTITY),
+                &o,
+            )
+            .unwrap(),
+        ]
+    };
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    let one = pool(1).install(work);
+    assert_eq!(one, pool(4).install(work));
+    for d in one {
+        s.f64(d.distance.value());
+        s.f64(d.distance.bound());
+        for p in d.points {
+            for x in p.to_array() {
+                s.f64(x);
+            }
+        }
+    }
+}
+
+/// Thin regions (`measure::thin`, ryucad 36): a skin 3 µm thick under a
+/// plate's top, found exactly, and a bore 5 µm from a side, by the mesh.
+fn thin_section(golden: &mut Golden) {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::measure::{ThinKind, ThinOptions, thin};
+    let mut s = golden.section("thin");
+    let at = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z));
+    let plate = primitive::block(OpKey(1), 0.02, 0.02, 0.006, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let cut = |r: f64, place: Rigid| {
+        let bore = primitive::cylinder(OpKey(2), r, 0.007, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place,
+        };
+        boolean(OpKey(3), BooleanOp::Subtract, &plate, &[tool])
+            .unwrap()
+            .0
+    };
+    let bodies = [
+        cut(0.003, at(0.01, 0.01, 0.006 - 3e-6 - 0.007)),
+        cut(0.004, at(0.004 + 5e-6, 0.01, -0.0005)),
+    ];
+    let opts = ThinOptions { threshold: 1e-5 };
+    for b in &bodies {
+        let r = thin(b, &opts).unwrap();
+        s.u64(r.thin.len() as u64);
+        s.u64(r.unchecked.len() as u64);
+        for t in &r.thin {
+            s.u64(match t.kind {
+                ThinKind::Wall => 0,
+                ThinKind::Gap => 1,
+                ThinKind::Narrow => 2,
+            });
+            s.f64(t.distance.value());
+            s.f64(t.distance.bound());
+            for p in t.points {
+                for x in p.to_array() {
+                    s.f64(x);
+                }
+            }
+        }
+    }
+}
+
 /// Certified lengths of curves over ranges (`measure::curve_length`, plan
 /// 13.A): lines and circles exact, an ellipse, a NURBS and a NURBS circle
 /// bounded, each value and bound, on one thread and four.
@@ -3951,6 +4138,9 @@ sections! {
     codec => codec_section,
     general_booleans => general_booleans_section,
     measure => measure_section,
+    extent => extent_section,
+    farthest => farthest_section,
+    thin => thin_section,
     curve_length => curve_length_section,
     helix => helix_section,
     path_check => path_check_section,

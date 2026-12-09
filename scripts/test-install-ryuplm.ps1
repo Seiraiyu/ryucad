@@ -169,6 +169,11 @@ try {
     $r = Invoke-Installer 'custom' $good @{ RYUPLM_HOME = $elsewhere }
     Test-Case 'RYUPLM_HOME is honoured' (Test-Path (Join-Path $elsewhere 'bin\ryuplm.exe')) $r
     Test-Case 'RYUPLM_NO_MODIFY_PATH leaves the user PATH alone' ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $before) $r
+    # #1326: nor Explorer's "Open in ryuplm", which would point at this home
+    # (the noapp case above removed the keys).
+    Test-Case 'RYUPLM_NO_MODIFY_PATH leaves "Open in ryuplm" alone' (-not (Test-Path $menuKeys[0])) $r
+    Test-Case 'RYUPLM_NO_MODIFY_PATH says the registration was left' ($r.Out -match 'the desktop registration is left as it was') $r
+    Test-Case 'RYUPLM_NO_MODIFY_PATH still installs the app' (Test-Path (Join-Path $elsewhere 'bin\ryuplm-app.exe')) $r
 
     $r = Invoke-Installer 'arm' $good @{ PROCESSOR_ARCHITECTURE = 'ARM64' }
     Test-Case 'unsupported platform fails' ((-not $r.Ok) -and $r.Out -match 'no ryuplm build for Windows ARM64') $r

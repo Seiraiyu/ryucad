@@ -1660,6 +1660,38 @@ fn settle_record(
     Ok(())
 }
 
+/// An annotation's `/status` settled (design 1087): its claim and
+/// resolution go with its status, so they are taken from the side chosen
+/// (`side`, its file there; a value given keeps them as they are), and a
+/// mark's trail gains the settling's own step, by `by`, beside both
+/// sides' steps.
+fn settle_status(
+    files: &mut crate::activity::Files,
+    path: &str,
+    side: Option<&Value>,
+    by: &crate::annotation::By,
+) -> Result<()> {
+    let v = file_json(files, path)?;
+    let record = crate::merge::record(&v);
+    let mut plain = crate::doc::project::without_conflicts(&v);
+    if let Some(s) = side {
+        for k in ["claimed_by", "resolution"] {
+            plain[k] = s.get(k).cloned().unwrap_or(Value::Null);
+        }
+    }
+    let status = plain["status"].clone();
+    if let Some(trail) = plain["trail"].as_array_mut() {
+        trail.push(json!({"status": status, "by": by.to_json(), "at": crate::annotation::now()}));
+    }
+    let v = crate::merge::Merged {
+        value: plain,
+        conflicts: record,
+    }
+    .to_json();
+    files.insert(path.to_owned(), crate::doctor::canonical_bytes(&v).into());
+    Ok(())
+}
+
 /// Sets property `name` in the properties file at `path` to `x` in
 /// `files`: `null` clears it, and the file goes with its last property.
 fn set_property(
@@ -1746,6 +1778,7 @@ pub fn resolve(
     session: &mut Session,
     resolutions: &[crate::proto::Resolution],
     expected: &BTreeMap<String, String>,
+    by: &crate::annotation::By,
 ) -> Result<Value> {
     for (part, rev) in expected {
         let id = crate::part::part_id(part)?;
@@ -1790,6 +1823,18 @@ pub fn resolve(
                 let pointer = found["pointer"].as_str().unwrap_or_default();
                 let kind = crate::merge::Kind::parse(kind).expect("a record's kind");
                 settle_record(&mut files, &path, pointer, kind, x)?;
+                if pointer == "/status" && crate::doc::annotation::is_annotation_path(&path) {
+                    let side = match r.choice.as_str() {
+                        "ours" => Some(&state.ours),
+                        "theirs" => Some(&state.theirs),
+                        _ => None,
+                    };
+                    let side = match side {
+                        Some(commit) => repo.files(commit)?.get(&path).and_then(|b| json_of(b)),
+                        None => None,
+                    };
+                    settle_status(&mut files, &path, side.as_ref(), by)?;
+                }
             }
             ("pdm_broke", "value") if found["concerns"]["property"].is_string() => {
                 let x = r
@@ -2423,12 +2468,13 @@ pub(crate) mod tests {
     fn a_failing_feature_neither_side_has_does_not_block_the_merge() {
         let mut m = boxed();
         both_edit(&mut m, json!({"x": 12}), json!({"y": 12}));
-        // Work in progress, never committed: a part whose cut misses.
+        // Work in progress, never committed: a part whose cut leaves
+        // nothing (a cut that misses builds since #816).
         m.call("part.create", json!({"part": "q"})).unwrap();
         for f in [
             json!({"type": "box", "id": "b", "params": {"x": 10, "y": 10, "z": 10}}),
             json!({"type": "cylinder", "id": "miss", "operation": "cut", "targets": ["b"],
-                   "params": {"radius": 1, "height": 1}, "placement": {"origin": [50, 50, 50]}}),
+                   "params": {"radius": 100, "height": 100}, "placement": {"origin": [-50, -50, -50]}}),
         ] {
             let mut f = f;
             f["part"] = json!("q");
@@ -2449,7 +2495,7 @@ pub(crate) mod tests {
         assert_eq!(a.as_array().unwrap().len(), 1, "{v}");
         assert_eq!(a[0]["part"], "q");
         assert_eq!(a[0]["feature"], "miss");
-        assert_eq!(a[0]["error"], "operation_no_effect");
+        assert_eq!(a[0]["error"], "body_emptied");
         assert_eq!(a[0]["failed_on"], json!([]));
         // Staging it changes nothing: the merge is clean but for it.
         m.git(&["add", "-A"]);
@@ -2758,6 +2804,95 @@ pub(crate) mod tests {
         assert_eq!(v["clean"], true, "{v}");
         let v = m.call("check", json!({})).unwrap();
         assert_eq!(v["passed"], true, "{v}");
+    }
+
+    /// 35.F (design 1087): a mark's status changed both ways is one
+    /// conflict at `/status` that keeps both sides' trail steps; settling
+    /// it takes the chosen side's claim and resolution with its status,
+    /// and its resolution adds its own step, by whoever settled it.
+    #[test]
+    fn settling_a_marks_status_adds_its_own_step_to_both_sides_trail() {
+        let mut m = boxed();
+        let id = m
+            .call(
+                "annotation.create",
+                json!({"type": "assumption", "comment": "a 10 mm side", "confirm": "the drawing",
+                       "pins": [{"feature": "p/b", "field": "/params/x"}]}),
+            )
+            .unwrap()["annotation"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        m.commit("a mark");
+        m.git(&["checkout", "-q", "-b", "theirs"]);
+        m.session.reload().unwrap();
+        m.call(
+            "annotation.reject",
+            json!({"id": id, "reason": "it is 12 mm", "as": "checker"}),
+        )
+        .unwrap();
+        m.commit("theirs: rejected");
+        m.git(&["checkout", "-q", "main"]);
+        m.session.reload().unwrap();
+        m.call("annotation.claim", json!({"id": id, "as": "worker"}))
+            .unwrap();
+        m.commit("ours: claimed");
+        m.merge("theirs");
+        m.session.reload().unwrap();
+        let v = m.call("merge.status", json!({})).unwrap();
+        let conflict = format!("annotations/{id}.json#/status");
+        let c = v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == conflict.as_str())
+            .unwrap_or_else(|| panic!("{v}"))
+            .clone();
+        assert_eq!(
+            (c["ours"].as_str(), c["theirs"].as_str()),
+            (Some("in_progress"), Some("rejected"))
+        );
+        m.call(
+            "merge.resolve",
+            json!({"resolutions": [{"conflict": conflict, "choice": "theirs"}]}),
+        )
+        .unwrap();
+        let a = m.call("annotation.show", json!({"id": id})).unwrap();
+        let a = if a["annotation"].is_object() {
+            a["annotation"].clone()
+        } else {
+            a
+        };
+        assert_eq!(a["status"], "rejected", "{a}");
+        assert!(a["claimed_by"].is_null(), "{a}");
+        assert_eq!(a["resolution"]["note"], "it is 12 mm", "{a}");
+        let trail: Vec<(String, String)> = a["trail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["status"].as_str().unwrap().to_owned(),
+                    t["by"]["participant"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        // The mark's open, both sides' steps, and the resolution's own.
+        assert_eq!(trail.len(), 4, "{trail:?}");
+        assert_eq!(trail[0], ("open".to_owned(), "agent".to_owned()));
+        assert!(
+            trail.contains(&("in_progress".to_owned(), "worker".to_owned())),
+            "{trail:?}"
+        );
+        assert!(
+            trail.contains(&("rejected".to_owned(), "checker".to_owned())),
+            "{trail:?}"
+        );
+        assert_eq!(
+            trail[3],
+            ("rejected".to_owned(), "agent".to_owned()),
+            "{trail:?}"
+        );
     }
 
     #[test]
@@ -3816,15 +3951,14 @@ pub(crate) mod tests {
         )
         .unwrap();
         m.commit("theirs: a row");
-        // Ours makes the box 6 mm long: the last of the row cuts nothing.
+        // Ours deletes the hole the row repeats, leaving it hanging. (A
+        // shorter box, whose last instance would cut nothing, is only a
+        // warning since #816.)
         m.git(&["checkout", "-q", "main"]);
         m.session.reload().unwrap();
-        m.call(
-            "feature.edit",
-            json!({"part": "p", "id": "b", "params": {"x": 6}}),
-        )
-        .unwrap();
-        m.commit("ours: a shorter box");
+        m.call("feature.delete", json!({"part": "p", "id": "h"}))
+            .unwrap();
+        m.commit("ours: no hole");
         m.merge("theirs");
         let v = m.call("merge.status", json!({})).unwrap();
         let c: Vec<&Value> = v["conflicts"]
@@ -3836,8 +3970,6 @@ pub(crate) mod tests {
         assert_eq!(c.len(), 1, "{v}");
         assert_eq!(c[0]["concerns"]["feature"], "row");
         assert_eq!(c[0]["cause"], "ours", "{v}");
-        assert_eq!(c[0]["error"]["code"], "operation_no_effect");
-        assert_eq!(c[0]["error"]["details"]["instance"], json!([2]));
     }
 
     #[test]

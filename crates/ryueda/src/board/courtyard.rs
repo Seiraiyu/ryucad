@@ -28,15 +28,13 @@ fn rect_region(r: Rect) -> Option<Region> {
     closed((0..4).map(|i| Edge::line(p[i], p[(i + 1) % 4])).collect())
 }
 
-/// The courtyard of `graphics` (all on one courtyard layer) in the
-/// footprint's frame, and whether it was open; `None` with none.
-pub fn of_graphics(graphics: &[&Graphic]) -> Option<(Shape, bool)> {
-    if graphics.is_empty() {
-        return None;
-    }
+/// The closed loops `graphics` make in the footprint's frame,
+/// counterclockwise, and a description of each graphic or chain that
+/// didn't close (ryueda 9.A shares this with edge cuts).
+pub fn loops(graphics: &[&Graphic]) -> super::cut::Loops {
     let mut regions = Vec::new();
     let mut loose: Vec<Edge> = Vec::new();
-    let mut open = false;
+    let mut open = Vec::new();
     for g in graphics {
         match &g.shape {
             Drawn::Rect { start, end, .. } => {
@@ -59,7 +57,7 @@ pub fn of_graphics(graphics: &[&Graphic]) -> Option<(Shape, bool)> {
                         .collect(),
                 ) {
                     Some(r) => regions.push(r),
-                    None => open = true,
+                    None => open.push("a polygon that doesn't close".to_owned()),
                 }
             }
             Drawn::Line { start, end, .. } if start != end => {
@@ -69,7 +67,7 @@ pub fn of_graphics(graphics: &[&Graphic]) -> Option<(Shape, bool)> {
                 start, mid, end, ..
             } => match Arc::through(pt(*start), pt(*mid), pt(*end)) {
                 Some(a) => loose.push(Edge::Arc(a)),
-                None => open = true,
+                None => open.push("an arc through three points in a line".to_owned()),
             },
             _ => {}
         }
@@ -99,17 +97,27 @@ pub fn of_graphics(graphics: &[&Graphic]) -> Option<(Shape, bool)> {
         }
         match (end == first.start()).then(|| closed(chain)).flatten() {
             Some(r) => regions.push(r),
-            None => open = true,
+            None => open.push("a chain of lines and arcs that doesn't close".to_owned()),
         }
     }
-    if open || regions.is_empty() {
+    super::cut::Loops { regions, open }
+}
+
+/// The courtyard of `graphics` (all on one courtyard layer) in the
+/// footprint's frame, and whether it was open; `None` with none.
+pub fn of_graphics(graphics: &[&Graphic]) -> Option<(Shape, bool)> {
+    if graphics.is_empty() {
+        return None;
+    }
+    let got = loops(graphics);
+    if !got.open.is_empty() || got.regions.is_empty() {
         let b = graphics
             .iter()
             .filter_map(|g| super::graphic::drawn(&g.shape).bounds())
             .reduce(Rect::union)?;
         return Some((Shape::regions(Polarity::Positive, rect_region(b)), true));
     }
-    Some((Shape::regions(Polarity::Positive, regions), false))
+    Some((Shape::regions(Polarity::Positive, got.regions), false))
 }
 
 #[cfg(test)]

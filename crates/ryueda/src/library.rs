@@ -367,13 +367,38 @@ fn read_all<T: Send>(
         .collect()
 }
 
+/// A ryucad model's project, judged without the disk (ryueda 9.B): a
+/// relative path, `/`-separated. Whether the folder is there is
+/// `board mcad`'s to find, where the disk is.
+fn ryucad_model_fault(project: &str, i: usize) -> Option<Fault> {
+    let absolute = project.is_empty()
+        || project.starts_with('/')
+        || project.contains('\\')
+        || project.as_bytes().get(1) == Some(&b':');
+    absolute.then(|| {
+        Fault::error(
+            Code::ModelProjectMissing,
+            format!("{project:?} isn't a project folder relative to this project"),
+        )
+        .with("pointer", format!("/models/{i}/model/ryucad/project"))
+        .with("project", project)
+        .with("reason", "absolute")
+    })
+}
+
 /// What a footprint's models find: a path outside `library/models/`, a
 /// file that isn't there, isn't the bytes the footprint names, or isn't
 /// STEP.
 fn model_faults(f: &Footprint, models: &BTreeMap<String, ModelFile>) -> Vec<Fault> {
     let mut out = Vec::new();
     for (i, placed) in f.models.iter().enumerate() {
-        let Model::Step(m) = &placed.model;
+        let m = match &placed.model {
+            Model::Step(m) => m,
+            Model::Ryucad(r) => {
+                out.extend(ryucad_model_fault(&r.project, i));
+                continue;
+            }
+        };
         let ptr = format!("/models/{i}/model/step");
         let file = m
             .path
@@ -537,7 +562,9 @@ pub(crate) mod tests {
     /// A library's files, as a project holds them.
     pub fn files(step: &[u8]) -> BTreeMap<String, Vec<u8>> {
         let mut f = r0402();
-        let Model::Step(m) = &mut f.models[0].model;
+        let Model::Step(m) = &mut f.models[0].model else {
+            unreachable!()
+        };
         m.blake3 = blake3::hash(step).to_hex().to_string();
         [
             (
@@ -665,6 +692,44 @@ pub(crate) mod tests {
             f.error.details["path"],
             "library/footprints/r_0402_1005metric.json"
         );
+    }
+
+    /// The library's files with the footprint's model a ryucad part at
+    /// `project` (ryueda 9.B), written at the footprint's format 2.
+    fn with_ryucad_model(project: &str) -> BTreeMap<String, Vec<u8>> {
+        let mut fs = files(STEP);
+        let mut f = r0402();
+        f.models[0].model = Model::Ryucad(crate::footprint::RyucadModel {
+            project: project.into(),
+            part: "heatsink".into(),
+            rev: "working".into(),
+        });
+        assert_eq!(footprint::format_of(&f), 2);
+        fs.insert(
+            "library/footprints/r_0402_1005metric.json".into(),
+            doc::to_string(&f, footprint::KIND, footprint::format_of(&f)).into_bytes(),
+        );
+        fs
+    }
+
+    #[test]
+    fn a_ryucad_part_is_a_model_judged_by_its_path() {
+        let lib = load(&with_ryucad_model("../mech"), "self", "").unwrap();
+        let f = lib.footprints.values().next().unwrap();
+        assert!(f.is_sound(), "{:?}", f.faults);
+        for (bad, reason) in [
+            ("/abs/mech", "absolute"),
+            ("C:\\mech", "absolute"),
+            ("", "absolute"),
+        ] {
+            let lib = load(&with_ryucad_model(bad), "self", "").unwrap();
+            let f = &lib.footprints.values().next().unwrap().faults[0];
+            assert_eq!(f.error.code, Code::ModelProjectMissing, "{bad}");
+            assert_eq!(f.error.details["reason"], reason, "{bad}");
+            assert_eq!(f.error.details["pointer"], "/models/0/model/ryucad/project");
+        }
+        // A STEP-only footprint is still written at format 1.
+        assert_eq!(footprint::format_of(&r0402()), 1);
     }
 
     #[test]

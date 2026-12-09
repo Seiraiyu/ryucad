@@ -791,7 +791,9 @@ fn ftc_07s_and_ftc_10s_blends_are_deleted() {
 /// certified within 7.51e-5 (censuses IX to XII, #1119). It deletes its
 /// three blends as one operation, 487 faces to 484, checking clean, as
 /// SolidWorks 2026 does (SolidWorks' solid was not taken for comparison:
-/// the owner's skip, 2026-11-28).
+/// the owner's skip, 2026-11-28). Since plan 25.B (#1176) it builds at
+/// rung 0, its rung 0 walk retried with held seam `2d33569a` capped:
+/// about 0.56 M units, 0.85 s (`ctc_02_with_pmi_deletes_at_its_first_rung`).
 /// The 19 defeature.
 const PINNED_DEFEATURED: &[(&str, u64)] = &[
     ("nist_ctc_01_asme1_ap203.stp", 148),
@@ -1010,6 +1012,121 @@ fn pinned_bodies_defeature() {
         "pinned corpus: {defeatured} defeatured, {refused} refused, {slow} past the deadline, {none} with no blend under 2 mm, in {:.1} s",
         start.elapsed().as_secs_f64()
     );
+}
+
+/// CTC 02 with PMI #295's volume after its blends are deleted, as 24.D
+/// measured it (m³).
+const CTC_02_VOLUME: f64 = 0.04710128908788878;
+
+/// CTC 02 with PMI #295 deletes its three blends at its first rung
+/// (#1176, design 1170, plan 25.B): its second re-trim's rung 0 walk is
+/// ambiguous where held seam `2d33569a` was met past the cap, and built
+/// again with it capped it closes. 484 faces, under a million units,
+/// 24.D's volume, under the tests' key and census XIV's eight
+/// (`ryukei_testkit::rekeyed::keys`), each healed and deleted under the
+/// key: and (plan 25.C, #1255) one body, bit for bit after renaming to
+/// the first key's names. Under ryucad's two
+/// part IDs (`ctc02` and `nist_ctc_02_asme1`, healed under `<part>/body`,
+/// deleted under `<part>/flat`), whose delete keys aren't made from the
+/// heal's, one body unnamed.
+#[test]
+#[ignore = "needs scripts/fetch-corpus.sh: run with --ignored"]
+fn ctc_02_with_pmi_deletes_at_its_first_rung() {
+    use ryukei::name::record::recording;
+    use ryukei_testkit::rekeyed::{Renaming, keys};
+    let path = pinned_dir().join("NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_02_asme1_ap203.stp");
+    let Ok(bytes) = std::fs::read(&path) else {
+        panic!("{} is missing: run scripts/fetch-corpus.sh", path.display());
+    };
+    let spec = DeleteBlends {
+        max_size: Some(MAX_SIZE),
+        faces: Vec::new(),
+        options: RecogniseOptions::default(),
+    };
+    let one = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    // Healed under `heal`, deleted under `delete`, recorded on one thread.
+    let run = |heal: OpKey, delete: OpKey| {
+        let options = ReadOptions {
+            key: heal,
+            heal: ryukei::heal::HealOptions {
+                tighten: true,
+                ..Default::default()
+            },
+        };
+        let w = Work::unlimited();
+        let t = Instant::now();
+        let (made, seen) = one.install(|| {
+            recording(|| {
+                let body = read(&bytes, &options)
+                    .unwrap()
+                    .bodies
+                    .into_iter()
+                    .find(|b| b.representation == 295)
+                    .and_then(|b| b.result.ok())
+                    .expect("#295 heals")
+                    .0;
+                let faces = body.counts().faces;
+                delete_blends_with(delete, &body, &spec, &w).map(|(o, j)| (o, j, faces))
+            })
+        });
+        let (o, j, faces) = made.unwrap_or_else(|e| panic!("{heal:?}: {e:?}"));
+        println!(
+            "{heal:?}: {faces} faces to {} in {} units, {:.2} s",
+            o.counts().faces,
+            w.spent(),
+            t.elapsed().as_secs_f64()
+        );
+        assert_eq!(o.counts().faces, 484, "{heal:?}");
+        assert_eq!(check(&o), [], "{heal:?}");
+        assert!(w.spent() < 1_000_000, "{heal:?}: {} units", w.spent());
+        // The body 24.D's delete gives (0.04710128908788878 m³, design
+        // 1170's "Expected"), within mass's bound.
+        let v = ryukei::measure::mass(&o, 1.0, &ryukei::measure::MassOptions::default())
+            .unwrap()
+            .volume;
+        assert!(
+            (v.value() - CTC_02_VOLUME).abs() <= v.bound(),
+            "{heal:?}: volume {v:?}"
+        );
+        (o, j, seen)
+    };
+    // Deleted under the heal's own key: every key the delete makes holds
+    // its bytes, so the renaming follows it (`Renaming` follows one key).
+    let delete_of = |k: OpKey| k;
+    let mut ks = vec![OpKey(7)];
+    ks.extend(keys(8));
+    let (first, rest) = ks.split_first().unwrap();
+    let (o0, j0, d0) = run(*first, delete_of(*first));
+    let events = |j: &ryukei::name::Journal| {
+        let mut v: Vec<String> = j.events().iter().map(|e| format!("{e:?}")).collect();
+        v.sort();
+        v
+    };
+    for &key in rest {
+        let (o, j, d) = run(key, delete_of(key));
+        let r = Renaming::new(&d, key, *first, &d0);
+        let renamed = o.renamed(|n| r.name(n)).expect("distinct names");
+        assert_eq!(
+            renamed.dump(),
+            o0.dump(),
+            "{key:?}: one body after renaming"
+        );
+        assert_eq!(events(&j.renamed(|n| r.name(n))), events(&j0), "{key:?}");
+    }
+    // ryucad's two part IDs (`rebuild::op_key`).
+    let op_key = |part: &str, feature: &str| {
+        OpKey::from_bytes(format!("ryucad.feature\0{part}\0{feature}").as_bytes())
+    };
+    let (a, _, _) = run(op_key("ctc02", "body"), op_key("ctc02", "flat"));
+    let (b, _, _) = run(
+        op_key("nist_ctc_02_asme1", "body"),
+        op_key("nist_ctc_02_asme1", "flat"),
+    );
+    assert_eq!(a.dump_unnamed(), b.dump_unnamed(), "ryucad's two part IDs");
+    assert_eq!(a.dump_unnamed(), o0.dump_unnamed());
 }
 
 /// SolidWorks 2026's totals (design 919: Delete Face → Delete and Patch,

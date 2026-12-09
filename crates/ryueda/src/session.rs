@@ -38,7 +38,8 @@ pub struct Session {
     catalogues: Option<crate::parts::Catalogues>,
     /// The last [`REVISIONS`] revisions read ([`Session::at`]), by what
     /// they read, most recently used first.
-    pub(crate) revisions: Vec<(String, std::sync::Arc<Project>)>,
+    #[allow(clippy::type_complexity)]
+    pub(crate) revisions: Vec<(String, std::sync::Arc<Project>, std::sync::Arc<Files>)>,
     /// The last `merge.status` answer, by the key it was read at
     /// ([`crate::validate::key`]).
     pub(crate) merge_status: Option<(String, serde_json::Value)>,
@@ -81,6 +82,22 @@ pub struct Session {
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
+    /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
+    /// 14.A): those its last scene drew, most recently used first.
+    flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
+    /// Each of the last [`BOARDS`] boards' scene tokens (ryueda 14.A, the
+    /// owner's choice (a)): the owners' hashes of the last few scenes
+    /// answered, so a window's `since` gets only what moved. At any
+    /// revision: a token names its content, not where it came from.
+    scene_tokens: Vec<(crate::id::Id, crate::board::scene::Tokens)>,
+    /// Boards checked at a revision, by `<revision key>\0<board>`, most
+    /// recently used first (plan 14.B): a compare's scenes and `diff
+    /// --drc` ask the same revision again.
+    #[allow(clippy::type_complexity)]
+    pub(crate) boards_at: Vec<(
+        String,
+        Result<Option<std::sync::Arc<crate::board::diff::BoardAt>>>,
+    )>,
 }
 
 /// Whether the manifest names a library read from a folder, which the
@@ -148,6 +165,7 @@ fn listed_at(root: &Path, rel: &str) -> Vec<(PathBuf, std::fs::Metadata)> {
 pub fn tracks(rel: &str) -> bool {
     use crate::board::{BOARDS, preset::PRESETS};
     use crate::conn::{BLOCKS, CLASSES, DESIGNS, RAILS};
+    use crate::import::record::IMPORTS;
     use crate::library::DIR as LIBRARY;
     use crate::pdm::{PROPERTIES, RELEASES};
     let p: Vec<&str> = rel.split('/').collect();
@@ -157,7 +175,7 @@ pub fn tracks(rel: &str) -> bool {
     match p.as_slice() {
         [f] => crate::project::ROOT_FILES.contains(f),
         [d, _] => [
-            DESIGNS, RAILS, CLASSES, PRESETS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
+            DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
         ]
         .contains(d),
         [d, _, _] => [RELEASES, BLOCKS, BOARDS, LIBRARY].contains(d),
@@ -186,6 +204,7 @@ impl ryu_session::fresh::Tracked for crate::Eda {
         crate::project::ROOT_FILES.contains(&rel)
             || crate::git::FOLDERS.contains(&first)
             || first == crate::board::preset::PRESETS
+            || first == crate::import::record::IMPORTS
     }
 
     fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
@@ -198,6 +217,9 @@ pub const NETLISTS: usize = 4;
 
 /// How many boards' kept states a session keeps.
 const BOARDS: usize = 4;
+
+/// How many revisions' boards a session keeps checked (plan 14.B).
+const BOARDS_AT: usize = 4;
 
 /// The refs every same-repository pinned library's release branch is
 /// read at, joined: when they move, a label may have become official or
@@ -288,6 +310,9 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            flattened: Vec::new(),
+            scene_tokens: Vec::new(),
+            boards_at: Vec::new(),
             befores: Vec::new(),
             dry: None,
             brief: false,
@@ -387,14 +412,71 @@ impl Session {
         }
     }
 
+    /// The board's scene owners from the working files, flattening only
+    /// shapes the last scene of this board didn't draw; what is kept
+    /// after is only what this scene drew.
+    pub fn board_scene_owners(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> Result<Vec<crate::board::scene::Owner>> {
+        let shapes = self.board_shapes(board)?;
+        let mut from = match self.flattened.iter().position(|(b, _)| b == board) {
+            Some(i) => self.flattened.remove(i).1,
+            None => Default::default(),
+        };
+        let mut used = crate::board::scene::Flattened::default();
+        let owners = crate::board::scene::owners_with(&shapes, &mut from, &mut used);
+        self.flattened.insert(0, (board.clone(), used));
+        self.flattened.truncate(BOARDS);
+        Ok(owners)
+    }
+
+    /// `board`'s scene tokens, made the most recently used.
+    pub fn board_scene_tokens(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> &mut crate::board::scene::Tokens {
+        let t = match self.scene_tokens.iter().position(|(b, _)| b == board) {
+            Some(i) => self.scene_tokens.remove(i).1,
+            None => Default::default(),
+        };
+        self.scene_tokens.insert(0, (board.clone(), t));
+        self.scene_tokens.truncate(BOARDS);
+        &mut self.scene_tokens[0].1
+    }
+
+    /// How many shapes the session keeps flattened for `board`.
+    #[cfg(test)]
+    pub(crate) fn flattened_len(&self, board: &crate::id::Id) -> usize {
+        self.flattened
+            .iter()
+            .find(|(b, _)| b == board)
+            .map_or(0, |(_, f)| f.shapes())
+    }
+
     /// [`Session::at`], with the key it is kept by.
     pub fn at_keyed(&mut self, rev: &str) -> Result<(String, String, std::sync::Arc<Project>)> {
+        self.at_files(rev).map(|(c, k, p, _)| (c, k, p))
+    }
+
+    /// [`Session::at_keyed`] with the revision's files as written, kept
+    /// with its project (plan 14.B): what `diff` and a board compare read.
+    #[allow(clippy::type_complexity)]
+    pub fn at_files(
+        &mut self,
+        rev: &str,
+    ) -> Result<(
+        String,
+        String,
+        std::sync::Arc<Project>,
+        std::sync::Arc<Files>,
+    )> {
         let (commit, key) = crate::git::key(&self.root, rev)?;
-        if let Some(i) = self.revisions.iter().position(|(k, _)| *k == key) {
+        if let Some(i) = self.revisions.iter().position(|(k, _, _)| *k == key) {
             let hit = self.revisions.remove(i);
-            let p = hit.1.clone();
+            let (p, f) = (hit.1.clone(), hit.2.clone());
             self.revisions.insert(0, hit);
-            return Ok((commit, key, p));
+            return Ok((commit, key, p, f));
         }
         let r = crate::git::revision(&self.root, &commit)?;
         let p = std::sync::Arc::new(Project::load_from(
@@ -403,9 +485,44 @@ impl Session {
             &r.aliases,
             &*self.pins,
         )?);
-        self.revisions.insert(0, (key.clone(), p.clone()));
+        let f = std::sync::Arc::new(r.files);
+        self.revisions
+            .insert(0, (key.clone(), p.clone(), f.clone()));
         self.revisions.truncate(REVISIONS);
-        Ok((commit, key, p))
+        Ok((commit, key, p, f))
+    }
+
+    /// Board `board` of the revision `key` names (`then`, from
+    /// [`Session::at_keyed`]), checked and its scene's owners built (plan
+    /// 14.B): kept, else built and kept, forgetting the least recently
+    /// used past [`BOARDS_AT`]. `None` when the revision hasn't the
+    /// board; its error when it doesn't check there.
+    pub fn board_at(
+        &mut self,
+        key: &str,
+        then: &Project,
+        board: &crate::id::Id,
+    ) -> Result<Option<std::sync::Arc<crate::board::diff::BoardAt>>> {
+        let k = format!("{key}\u{0}{board}");
+        if let Some(i) = self.boards_at.iter().position(|(x, _)| *x == k) {
+            let hit = self.boards_at.remove(i);
+            let r = hit.1.clone();
+            self.boards_at.insert(0, hit);
+            return r;
+        }
+        let r = match then.boards.get(board) {
+            None => Ok(None),
+            Some(b) => crate::board::drc::check(then, b).map(|c| {
+                let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
+                Some(std::sync::Arc::new(crate::board::diff::BoardAt {
+                    check: std::sync::Arc::new(c),
+                    owners: std::sync::Arc::new(owners),
+                }))
+            }),
+        };
+        self.boards_at.insert(0, (k, r.clone()));
+        self.boards_at.truncate(BOARDS_AT);
+        r
     }
 
     /// The project as `rev` has it, and the commit it names: one of the
@@ -832,6 +949,28 @@ mod tests {
     }
 
     #[test]
+    fn a_boards_flattened_shapes_are_kept_and_pruned() {
+        use crate::board::shapes::tests as fx;
+        let (dir, mut s) = fx::session_with_via_in_pour();
+        let b = crate::id::Id::parse(fx::BOARD, "board").unwrap();
+        let a = s.board_scene_owners(&b).unwrap();
+        let kept = s.flattened_len(&b);
+        assert!(kept > 0);
+        let again = s.board_scene_owners(&b).unwrap();
+        assert_eq!(a, again);
+        assert_eq!(s.flattened_len(&b), kept, "nothing new flattened");
+        fx::move_via(dir.path(), 1_000_000);
+        // As the daemon does before every request.
+        s.refresh_changes().unwrap();
+        let moved = s.board_scene_owners(&b).unwrap();
+        assert_ne!(a, moved);
+        assert!(
+            s.flattened_len(&b) <= kept + 2,
+            "the old via's shape was pruned"
+        );
+    }
+
+    #[test]
     fn a_boards_check_is_kept_until_a_revision_moves() {
         let (dir, p) = crate::netlist::tests::project(&[]);
         let design = crate::netlist::one_design(&p, None).unwrap().to_string();
@@ -842,6 +981,7 @@ mod tests {
             "B",
             &design,
             Some(&["30".into(), "20".into()]),
+            None,
             None,
             None,
             None,
@@ -878,6 +1018,7 @@ mod tests {
             "B",
             &design,
             Some(&["30".into(), "20".into()]),
+            None,
             None,
             None,
             None,
@@ -1115,5 +1256,23 @@ mod tests {
             [("blocks/top/nets/sda.json".to_owned(), "deleted")]
         );
         assert_ne!(s.project().conn.blocks[&top].revision, before);
+    }
+
+    #[test]
+    fn a_board_at_a_revision_is_checked_once_and_kept() {
+        let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let id = s.project().boards.keys().next().unwrap().clone();
+        let then = std::sync::Arc::new(s.project().clone());
+        let a = s
+            .board_at("k1", &then, &id)
+            .unwrap()
+            .expect("the revision has the board");
+        let b = s.board_at("k1", &then, &id).unwrap().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "kept by its revision's key");
+        assert!(!a.owners.is_empty());
+        let c = s.board_at("k2", &then, &id).unwrap().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&a, &c));
+        let gone = crate::id::Id::parse("nosuchboard", "board").unwrap();
+        assert!(s.board_at("k1", &then, &gone).unwrap().is_none());
     }
 }

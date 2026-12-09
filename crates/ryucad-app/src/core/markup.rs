@@ -376,6 +376,8 @@ impl Markup {
                 with_view: false,
                 marks: self.marks_arg(),
                 view: None,
+                ty: None,
+                confirm: None,
                 author: None,
             },
         })

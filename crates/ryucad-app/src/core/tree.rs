@@ -674,6 +674,10 @@ pub struct Source<'a> {
     /// Each part's drawings (`drawing.list`): ID, name, and whether its
     /// file doesn't read.
     pub drawings: &'a BTreeMap<String, Vec<(String, String, bool)>>,
+    /// The open uncertainty marks' comments by feature
+    /// (`<part>/<feature>`), as `Annotations::assumed` gives them: a "?"
+    /// badge on each.
+    pub assumed: &'a BTreeMap<String, Vec<String>>,
 }
 
 /// The parts and features a merge's conflicts concern: `(part, None)`
@@ -812,6 +816,13 @@ impl Builder<'_> {
             row.colour = Some(colour);
             row.changed = true;
             row.badges.extend(badges);
+        }
+        // An open uncertainty mark (design 1087): a "?" and the words, as
+        // a badge never says what the text doesn't.
+        if let Some(c) = self.src.assumed.get(&reference) {
+            text.push_str(" (unconfirmed)");
+            row.badges
+                .push(Badge::new("question", Tint::Warn, c.join("\n")));
         }
         row.text = text;
         row.choose = Some(key.clone());
@@ -1988,6 +1999,29 @@ mod tests {
         m
     }
 
+    #[test]
+    fn a_feature_with_an_open_mark_says_so() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let assumed: BTreeMap<String, Vec<String>> =
+            [("frame/pin".to_owned(), vec!["a 6 mm pin".to_owned()])].into();
+        let src = Source {
+            assumed: &assumed,
+            ..source(&m, &states, &pdm)
+        };
+        let rows = rows(&src);
+        let pin = rows.iter().find(|r| r.id == "feature:frame/pin").unwrap();
+        assert!(pin.text.ends_with(" (unconfirmed)"), "{}", pin.text);
+        let b = pin.badges.iter().find(|b| b.icon == "question").unwrap();
+        assert_eq!((b.tint, b.tip.as_str()), (Tint::Warn, "a 6 mm pin"));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.text.contains("unconfirmed"))
+                .count(),
+            1
+        );
+    }
+
     fn source<'a>(
         m: &'a Model,
         states: &'a States,
@@ -2002,10 +2036,12 @@ mod tests {
             pdm,
             shown: &[],
             drawings: &NO_DRAWINGS,
+            assumed: &NO_MARKS,
         }
     }
 
     static NO_DRAWINGS: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
+    static NO_MARKS: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     /// Every row opened by hand: what tests read nested rows through,
     /// since rows start closed (#1271).

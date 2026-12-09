@@ -148,6 +148,12 @@ pub enum Code {
     /// A join, cut or intersect that changes nothing of its target: the
     /// tool misses it, or a join lies inside it.
     OperationNoEffect,
+    /// A warning (ryucad 36, #816): a join's, cut's, intersect's, hole's
+    /// or pattern's tool that changed nothing of its target, skipped. The
+    /// feature builds without it, and a target no tool changed passes
+    /// through unchanged. `feature`, `target`, `operation`, `tool`, and
+    /// `point`, `seed` or `instance` for one of several tools.
+    FeatureNoEffect,
     /// A cut or intersect that leaves nothing of its target.
     BodyEmptied,
     /// The kernel refused to join, cut or intersect: faces it can't
@@ -471,6 +477,61 @@ pub enum Code {
     /// Import: a KiCad file in a format newer than KiCad 9's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
+    /// Import: an import of that name is already recorded (`import
+    /// forget` it, or update it).
+    ImportExists,
+    /// Import: no import of that name is recorded.
+    ImportNotFound,
+    /// Import: an ID an imported object derives is held by an object not
+    /// of this import.
+    ImportIdTaken,
+    /// Import: a source the design import doesn't read (yet), named.
+    ImportUnsupported,
+    /// Import: a source object ryueda has no place for, left out (a
+    /// warning).
+    ImportDropped,
+    /// Import: a source rule whose condition or constraint ryueda's rule
+    /// set can't say, left out (a warning).
+    ImportRuleDropped,
+    /// Import: an embedded symbol or footprint that differs from the one
+    /// the library holds under its name, imported under its own ID (a
+    /// warning).
+    ImportSymbolDiffers,
+    /// Import: a simulation model or field, kept nowhere until ryueda
+    /// holds simulation data (a warning).
+    ImportSimModelDropped,
+    /// Import: a part whose source place breaks a hard rule of the
+    /// schematic, placed by the engine instead (a warning).
+    ImportPartMoved,
+    /// Import: a component whose footprint nothing imported or held has
+    /// (a warning).
+    ImportFootprintMissing,
+    /// Import: a hidden power pin joined to the rail its name gives, as
+    /// KiCad joins it (a warning).
+    ImportImplicitPower,
+    /// Import: a name changed to be one ryueda takes (a warning).
+    ImportRenamed,
+    /// Import: a board with inner layers and no stackup, given an even
+    /// one (a warning).
+    ImportStackupGuessed,
+    /// Import: `import check` found pins on another net than the source
+    /// puts them on.
+    ImportNetlistDiffers,
+    /// Import: a source file ryueda can't read: not the container its
+    /// extension says, a broken chain, a record running past its stream,
+    /// or text that doesn't decode (details `path`, `stream`, `offset`,
+    /// `reason`).
+    ImportUnreadable,
+    /// Import: text outside ASCII read as Windows-1252, the file saying no
+    /// code page (a warning).
+    ImportCodepageAssumed,
+    /// Import: connectivity the source's own rules don't decide: a
+    /// connection point exactly between two grid places, or a placement
+    /// the source joins twice (details `source`, `item`, `reason`).
+    ImportConnectionAmbiguous,
+    /// Import: a copper shape taken as a pour of its net (a note; details
+    /// `source`, `item`, `net`, `layer`).
+    ImportShapeAsPour,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -908,6 +969,14 @@ pub enum Code {
     /// `delete`, that its author can no longer change): the details name
     /// who (`claimed_by`) and the annotation.
     AnnotationClaimed,
+    /// No saved measurement by that ID in `measures/` (ryucad 35.E); the
+    /// details name the ID asked for (`measure`).
+    MeasureNotFound,
+    /// A saved measurement given as an uncertainty mark's evidence that
+    /// doesn't pass now (ryucad 35.F): the details name it (`measure`),
+    /// its `value`, its `range` and its `status` (`fail`, `failed`,
+    /// `measured` without a range, `outdated`).
+    MeasureCheckFailed,
     /// A human participant's request its mode doesn't allow: writing the
     /// model outside Direct edit, or annotating in View. The details give
     /// the participant, its `mode` and the mode the request `needs`.
@@ -1078,6 +1147,21 @@ pub enum Code {
     /// ryueda: an error the merged project holds that neither side did
     /// and no other item explains, blamed on a side; `merge status`'s kind.
     MergeFaults,
+    /// ryueda: a board finding new in a merge whose objects both sides
+    /// changed since the base (design 1035); `merge status`'s kind, with
+    /// the repairs `keep_ours`, `keep_theirs` and `unplace`.
+    BoardClash,
+    /// ryueda: a merged board that can't be checked (its file doesn't
+    /// read, or its design doesn't flatten) though each side's could;
+    /// `merge status`'s kind, blocking as a record does.
+    BoardUnchecked,
+    /// ryueda: a design's board has no official release whose content is
+    /// its current content (design 1035); a problem of
+    /// `release_not_ready`, never a `check` fault.
+    BoardNotReleased,
+    /// ryueda: a board's DRC error not waived, as a release's problem
+    /// (design 1035): the finding in `details.finding`.
+    BoardDrcError,
     /// ryueda: a design places another project's library component at
     /// `working`, which a release can't pin (design 629); `ryueda lib pin`
     /// gives it a label. A problem of `release_not_ready`, never a `check`
@@ -1112,9 +1196,55 @@ pub enum Code {
     BoardOutOfRange,
     /// A designator two occurrences of the board's design share.
     BoardRefAmbiguous,
-    /// A placed footprint the board can't build yet (an `edge` graphic, a
-    /// pad on `copper.inner`).
+    /// A board reference (`<board>:U1/1`) that names nothing the board
+    /// draws.
+    BoardReferenceNotFound,
+    /// A placed footprint the board can't build yet: an `edge` graphic
+    /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
+    /// A footprint's closed `edge` graphic lies wholly outside the board's
+    /// outline, so it cuts nothing (a warning; ryueda 9.A).
+    BoardEdgeCutOutside,
+    /// A PCBA document isn't what `board mcad` would write now (`--check`, ryueda 9.B): `differs` names the keys that differ.
+    McadStale,
+    /// A footprint's ryucad model names a project folder that isn't a relative path inside the repository, or isn't there (ryueda 9.B).
+    ModelProjectMissing,
+    /// A PCBA document that doesn't read: not JSON, not `ryu.pcba`, or a rule refuses it, at its `pointer` (ryueda 9.B).
+    PcbaUnreadable,
+    /// A PCBA document newer than this build reads (ryueda 9.B).
+    PcbaFormatTooNew,
+    /// A model file a PCBA document names isn't beside it (ryueda 9.B).
+    PcbaModelMissing,
+    /// A model file beside a PCBA document isn't the bytes the document names (ryueda 9.B).
+    PcbaModelChanged,
+    /// A footprint's model is scaled, and placements are rigid: its part's instance is left out (a warning; ryueda 9.B).
+    PcbaModelScaled,
+    /// A PCBA's ryucad model names a part the project or its locked dependency hasn't (ryueda 9.B).
+    PcbaPartNotFound,
+    /// A model file beside a PCBA document holds no body to import: no part is made of it and its placements get no instance (a warning; ryueda 9.D).
+    PcbaModelEmpty,
+    /// An envelope's face isn't a plane (ryueda 9.C).
+    EnvelopeFaceNotPlanar,
+    /// An envelope's keepout sketch isn't parallel to its face (ryueda 9.C).
+    EnvelopeSketchNotParallel,
+    /// A loop of an envelope's face doesn't close (ryueda 9.C).
+    EnvelopeLoopOpen,
+    /// A keepout sketch has no closed profile, so it keeps nothing out (a warning; ryueda 9.C).
+    EnvelopeKeepoutOpen,
+    /// An envelope isn't what `ryucad envelope` would write now (`--check`, ryueda 9.C): `differs` names the keys that differ.
+    EnvelopeStale,
+    /// An envelope that doesn't read: not JSON, not `ryu.envelope`, or a rule refuses it, at its `pointer` (ryueda 9.C).
+    EnvelopeUnreadable,
+    /// An envelope newer than this build reads (ryueda 9.C).
+    EnvelopeFormatTooNew,
+    /// An edit of a board's outline, cutouts, or a hole or keepout an envelope wrote: MCAD owns them until `board envelope detach` (ryueda 9.C).
+    McadOwned,
+    /// A board isn't what applying an envelope would make it (`board envelope apply --check`, ryueda 9.C): `differs` names the items.
+    EnvelopeUnapplied,
+    /// ryueda DRC finding (an error): a part taller than a height keepout it meets, on the keepout's side (ryueda 9.C).
+    DrcKeepoutHeight,
+    /// ryueda DRC finding (a warning): a part with no footprint height meets a height keepout (ryueda 9.C).
+    KeepoutHeightUnknown,
     /// A character the board's stroke font doesn't draw, left as a gap.
     BoardTextMissingGlyph,
     /// A board's track or via names a net its design doesn't have.
@@ -1315,7 +1445,10 @@ pub enum Code {
     /// the source and in the catalogue since the last import, to different
     /// values. `details` has `item`, `key`, `row`, `field`, `base`,
     /// `catalogue` and `source`; the field is left alone until
-    /// `--prefer source|catalogue` or an edit settles it.
+    /// `--prefer source|catalogue` or an edit settles it. ryueda's design
+    /// import update gives it for a project file changed on both sides
+    /// (`path`, `base`, `ours`, `source`, `taken`), the project's kept
+    /// unless `--take source`.
     ImportConflict,
     /// ryuplm import finding (a warning): an item or a BOM line an import
     /// made before is no longer in its source. Nothing is deleted.
@@ -1462,6 +1595,10 @@ pub enum Code {
     /// `ryuplm request template --write` found a different file at
     /// `.github/ISSUE_TEMPLATE/change-request.yml`; `--force` replaces it.
     RequestTemplateDiffers,
+    /// ryueda DRC finding (an error, #1388): tracks and vias of a net on an
+    /// island holding none of its pads, while the net's pads lie elsewhere
+    /// (`details.net`, `details.at`, `details.layers`, `details.connections`).
+    CopperDangling,
     /// A simulation binding names a SPICE file that isn't in its library's
     /// `library/spice/`, or a model or subcircuit no file it reaches
     /// defines (ryueda 12.A). `details.file`, `details.name`.
@@ -1484,10 +1621,6 @@ pub enum Code {
     /// A built-in model's value doesn't read in its unit
     /// (`details.value`, `details.unit`).
     SimValueInvalid,
-    /// An import found a simulation model it couldn't map (a warning):
-    /// `details.item`, `details.field`, `details.reason`,
-    /// `details.source`. Shared with ryueda 11's importers.
-    ImportSimModelDropped,
 }
 
 impl Code {
@@ -1554,6 +1687,7 @@ impl Code {
         Code::PartIdRetired,
         Code::RevisionSchemeLocked,
         Code::OperationNoEffect,
+        Code::FeatureNoEffect,
         Code::BodyEmptied,
         Code::BooleanFailed,
         Code::BodyConsumed,
@@ -1666,6 +1800,24 @@ impl Code {
         Code::ImportModelSkipped,
         Code::ImportUnresolved,
         Code::ImportVersionNewer,
+        Code::ImportExists,
+        Code::ImportNotFound,
+        Code::ImportIdTaken,
+        Code::ImportUnsupported,
+        Code::ImportDropped,
+        Code::ImportRuleDropped,
+        Code::ImportSymbolDiffers,
+        Code::ImportSimModelDropped,
+        Code::ImportPartMoved,
+        Code::ImportFootprintMissing,
+        Code::ImportImplicitPower,
+        Code::ImportRenamed,
+        Code::ImportStackupGuessed,
+        Code::ImportNetlistDiffers,
+        Code::ImportUnreadable,
+        Code::ImportCodepageAssumed,
+        Code::ImportConnectionAmbiguous,
+        Code::ImportShapeAsPour,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -1800,6 +1952,8 @@ impl Code {
         Code::AnnotationNotFound,
         Code::AnnotationStale,
         Code::AnnotationClaimed,
+        Code::MeasureNotFound,
+        Code::MeasureCheckFailed,
         Code::ParticipantMode,
         Code::ReferenceBody,
         Code::ReferenceNotSolid,
@@ -1852,6 +2006,10 @@ impl Code {
         Code::RefdesClash,
         Code::NameClash,
         Code::MergeFaults,
+        Code::BoardClash,
+        Code::BoardUnchecked,
+        Code::BoardNotReleased,
+        Code::BoardDrcError,
         Code::ComponentNotReleased,
         Code::ComponentObsolete,
         Code::ComponentOutdated,
@@ -1863,7 +2021,29 @@ impl Code {
         Code::BoardOutlineInvalid,
         Code::BoardOutOfRange,
         Code::BoardRefAmbiguous,
+        Code::BoardReferenceNotFound,
         Code::BoardFootprintUnsupported,
+        Code::BoardEdgeCutOutside,
+        Code::McadStale,
+        Code::ModelProjectMissing,
+        Code::PcbaUnreadable,
+        Code::PcbaFormatTooNew,
+        Code::PcbaModelMissing,
+        Code::PcbaModelChanged,
+        Code::PcbaModelScaled,
+        Code::PcbaPartNotFound,
+        Code::PcbaModelEmpty,
+        Code::EnvelopeFaceNotPlanar,
+        Code::EnvelopeSketchNotParallel,
+        Code::EnvelopeLoopOpen,
+        Code::EnvelopeKeepoutOpen,
+        Code::EnvelopeStale,
+        Code::EnvelopeUnreadable,
+        Code::EnvelopeFormatTooNew,
+        Code::McadOwned,
+        Code::EnvelopeUnapplied,
+        Code::DrcKeepoutHeight,
+        Code::KeepoutHeightUnknown,
         Code::BoardTextMissingGlyph,
         Code::BoardNetNotFound,
         Code::BoardUnplaced,
@@ -1977,6 +2157,7 @@ impl Code {
         Code::ReviewSelfNotAllowed,
         Code::UndoReleased,
         Code::RequestTemplateDiffers,
+        Code::CopperDangling,
         Code::SimModelNotFound,
         Code::SimModelAmbiguous,
         Code::SimModelPath,
@@ -1984,7 +2165,6 @@ impl Code {
         Code::SimModelUnsupported,
         Code::SimPinMap,
         Code::SimValueInvalid,
-        Code::ImportSimModelDropped,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2082,11 +2262,36 @@ mod tests {
             (Code::BoardOutlineInvalid, "board_outline_invalid"),
             (Code::BoardOutOfRange, "board_out_of_range"),
             (Code::BoardRefAmbiguous, "board_ref_ambiguous"),
+            (Code::BoardReferenceNotFound, "board_reference_not_found"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",
             ),
             (Code::BoardTextMissingGlyph, "board_text_missing_glyph"),
+            (Code::BoardEdgeCutOutside, "board_edge_cut_outside"),
+            (Code::McadStale, "mcad_stale"),
+            (Code::ModelProjectMissing, "model_project_missing"),
+            (Code::PcbaUnreadable, "pcba_unreadable"),
+            (Code::PcbaFormatTooNew, "pcba_format_too_new"),
+            (Code::PcbaModelMissing, "pcba_model_missing"),
+            (Code::PcbaModelChanged, "pcba_model_changed"),
+            (Code::PcbaModelScaled, "pcba_model_scaled"),
+            (Code::PcbaPartNotFound, "pcba_part_not_found"),
+            (Code::PcbaModelEmpty, "pcba_model_empty"),
+            (Code::EnvelopeFaceNotPlanar, "envelope_face_not_planar"),
+            (
+                Code::EnvelopeSketchNotParallel,
+                "envelope_sketch_not_parallel",
+            ),
+            (Code::EnvelopeLoopOpen, "envelope_loop_open"),
+            (Code::EnvelopeKeepoutOpen, "envelope_keepout_open"),
+            (Code::EnvelopeStale, "envelope_stale"),
+            (Code::EnvelopeUnreadable, "envelope_unreadable"),
+            (Code::EnvelopeFormatTooNew, "envelope_format_too_new"),
+            (Code::McadOwned, "mcad_owned"),
+            (Code::EnvelopeUnapplied, "envelope_unapplied"),
+            (Code::DrcKeepoutHeight, "drc_keepout_height"),
+            (Code::KeepoutHeightUnknown, "keepout_height_unknown"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -2170,6 +2375,15 @@ mod tests {
     fn request_codes() {
         let c = Code::RequestTemplateDiffers;
         assert_eq!(json!(c), json!("request_template_differs"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn copper_dangling_code() {
+        let c = Code::CopperDangling;
+        assert_eq!(json!(c), json!("copper_dangling"));
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");
@@ -2483,6 +2697,25 @@ mod tests {
     }
 
     #[test]
+    fn measure_codes() {
+        for (code, name) in [
+            (Code::MeasureNotFound, "measure_not_found"),
+            (Code::MeasureCheckFailed, "measure_check_failed"),
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), name);
+            assert!(Code::ALL.contains(&code));
+            assert_eq!(code.exit_code(), 1);
+        }
+        // Declared: the measurement, its value, its range and its status.
+        for key in ["measure", "value", "range", "status"] {
+            assert!(
+                details::find(Code::MeasureCheckFailed, key).is_some(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn annotation_codes_are_the_agents_to_fix() {
         assert_eq!(
             json!(Code::AnnotationNotFound),
@@ -2561,6 +2794,31 @@ mod tests {
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn feature_no_effect_is_a_declared_warning_code() {
+        // ryucad 36 (#816): a tool that changed nothing is a warning of
+        // its own; `operation_no_effect` stays the error it was.
+        assert_eq!(json!(Code::FeatureNoEffect), json!("feature_no_effect"));
+        assert_eq!(Code::FeatureNoEffect.exit_code(), 1);
+        let keys: Vec<&str> = Code::FeatureNoEffect
+            .keys()
+            .expect("declared")
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in [
+            "feature",
+            "target",
+            "operation",
+            "tool",
+            "point",
+            "seed",
+            "instance",
+        ] {
+            assert!(keys.contains(&k), "{k}");
         }
     }
 
@@ -2867,11 +3125,26 @@ mod tests {
     }
 
     #[test]
+    fn eda_board_pdm_codes() {
+        for (c, s) in [
+            (Code::BoardNotReleased, "board_not_released"),
+            (Code::BoardDrcError, "board_drc_error"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
     fn eda_merge_codes() {
         for (c, s) in [
             (Code::RefdesClash, "refdes_clash"),
             (Code::NameClash, "name_clash"),
             (Code::MergeFaults, "merge_faults"),
+            (Code::BoardClash, "board_clash"),
+            (Code::BoardUnchecked, "board_unchecked"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -2904,6 +3177,47 @@ mod tests {
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn design_import_codes_are_known() {
+        for (c, text) in [
+            (Code::ImportExists, "import_exists"),
+            (Code::ImportNotFound, "import_not_found"),
+            (Code::ImportIdTaken, "import_id_taken"),
+            (Code::ImportUnsupported, "import_unsupported"),
+            (Code::ImportDropped, "import_dropped"),
+            (Code::ImportRuleDropped, "import_rule_dropped"),
+            (Code::ImportSymbolDiffers, "import_symbol_differs"),
+            (Code::ImportSimModelDropped, "import_sim_model_dropped"),
+            (Code::ImportPartMoved, "import_part_moved"),
+            (Code::ImportFootprintMissing, "import_footprint_missing"),
+            (Code::ImportImplicitPower, "import_implicit_power"),
+            (Code::ImportRenamed, "import_renamed"),
+            (Code::ImportStackupGuessed, "import_stackup_guessed"),
+            (Code::ImportNetlistDiffers, "import_netlist_differs"),
+            (Code::ImportUnreadable, "import_unreadable"),
+            (Code::ImportCodepageAssumed, "import_codepage_assumed"),
+            (
+                Code::ImportConnectionAmbiguous,
+                "import_connection_ambiguous",
+            ),
+            (Code::ImportShapeAsPour, "import_shape_as_pour"),
+        ] {
+            assert_eq!(serde_json::to_value(c).unwrap(), text);
+            // The agent can act on each: forget, rename, or accept.
+            assert_eq!(c.exit_code(), 1, "{text}");
+            assert!(Code::ALL.contains(&c), "{text}");
+        }
+        let keys: Vec<&str> = Code::ImportSimModelDropped
+            .keys()
+            .unwrap()
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in ["source", "item", "field", "reason"] {
+            assert!(keys.contains(&k), "{k}");
         }
     }
 

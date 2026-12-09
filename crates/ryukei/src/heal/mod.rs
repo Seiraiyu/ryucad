@@ -355,7 +355,16 @@ pub fn heal_with(
     options: &HealOptions,
     work: &Work,
 ) -> Result<(Body, Journal, HealReport), Error> {
-    crate::work::run(work, |m| heal_in(key, shape, options, m))
+    // Under the neutral key, named as `key` names it (plan 25.C): every
+    // tie the healer breaks by name is broken by the file alone.
+    let neutral = crate::name::neutral::heal_key();
+    crate::name::neutral::wrapped(
+        key,
+        neutral,
+        &BTreeMap::new(),
+        || crate::work::run(work, |m| heal_in(neutral, shape, options, m)),
+        |r, f| r.renamed(f),
+    )
 }
 
 fn heal_in(
@@ -577,6 +586,40 @@ fn report_steps(
         .collect();
     report.laminar.sort();
     (body, journal, report)
+}
+
+impl HealReport {
+    /// This report with every name renamed by `f` (plan 25.C), every list
+    /// sorted by name again, as healing sorts it.
+    pub(crate) fn renamed(self, f: &dyn Fn(Name) -> Name) -> HealReport {
+        // Healing sorts every list by name: sorted again in the new ones.
+        let names = |v: Vec<Name>| -> Vec<Name> {
+            let mut v: Vec<Name> = v.into_iter().map(f).collect();
+            v.sort();
+            v
+        };
+        let pairs = |v: Vec<(Name, f64)>| -> Vec<(Name, f64)> {
+            let mut v: Vec<(Name, f64)> = v.into_iter().map(|(n, x)| (f(n), x)).collect();
+            v.sort_by_key(|x| x.0);
+            v
+        };
+        HealReport {
+            sewn: names(self.sewn),
+            merged: names(self.merged),
+            collapsed: names(self.collapsed),
+            split: names(self.split),
+            seams: names(self.seams),
+            reversed: names(self.reversed),
+            turned: names(self.turned),
+            tightened: names(self.tightened),
+            poles: names(self.poles),
+            joined: names(self.joined),
+            tolerances: pairs(self.tolerances),
+            approximated: pairs(self.approximated),
+            repaired: names(self.repaired),
+            laminar: names(self.laminar),
+        }
+    }
 }
 
 /// The key a repair inside healing is named under.

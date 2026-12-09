@@ -232,6 +232,7 @@ pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
     let pdm = crate::core::palette::pdm_names(&ws.pdm.bom);
     let whole = ws.model.listed.len() <= crate::core::workspace::LOAD_WHOLE;
     let shown: Vec<String> = ws.model.shown().into_iter().map(str::to_owned).collect();
+    let assumed = ws.annotations.assumed();
     let src = Source {
         model: &ws.model,
         compare: ws.comparing.compare.as_ref(),
@@ -241,6 +242,7 @@ pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
         pdm: &pdm,
         shown: &shown,
         drawings: &ws.drawings.drawing_rows,
+        assumed: &assumed,
     };
     (crate::core::tree::rows(&src), whole)
 }

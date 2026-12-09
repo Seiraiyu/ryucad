@@ -144,6 +144,116 @@ pub struct Ask<'a> {
     pub ratsnest: &'a [(ryu_board::geom::Point, ryu_board::geom::Point)],
     /// Each finding's place, marked over the layers.
     pub findings: &'a [ryu_board::geom::Point],
+    /// A compare drawn over the layers (plan 14.B).
+    pub compare: Option<&'a Compared<'a>>,
+}
+
+/// A compare to draw over the layers (plan 14.B): the working owners and
+/// the revision's (each sorted by reference), the compare decided by
+/// [`super::diff::compare`], and the diff colours (added, changed,
+/// removed).
+pub struct Compared<'a> {
+    pub now: &'a [super::scene::Owner],
+    pub then: &'a [super::scene::Owner],
+    pub compare: &'a super::diff::Compare,
+    pub diff: [[u8; 3]; 3],
+}
+
+/// Flattened polygons as one shape of positive regions; a ring too
+/// small to be a contour is left out.
+fn regions_of(polys: &[ryu_copper::poly::Polygon]) -> Shape {
+    use ryu_board::geom::{Contour, Edge, Region};
+    let ring = |r: &[ryu_board::geom::Point]| -> Option<Contour> {
+        let n = r.len();
+        (n >= 3)
+            .then(|| Contour::new((0..n).map(|k| Edge::line(r[k], r[(k + 1) % n])).collect()).ok())
+            .flatten()
+    };
+    let regions: Vec<Region> = polys
+        .iter()
+        .filter_map(|p| {
+            Some(Region {
+                outer: ring(&p.outer)?,
+                holes: p.holes.iter().filter_map(|h| ring(h)).collect(),
+            })
+        })
+        .collect();
+    Shape::regions(Polarity::Positive, regions)
+}
+
+/// Dashes as round strokes [`super::diff::PEN_NM`] wide.
+fn dash_shapes(d: &[super::diff::Dash]) -> Vec<Shape> {
+    let pt = |p: [i64; 2]| ryu_board::geom::Point::new(p[0], p[1]);
+    d.iter()
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| {
+            stroke(
+                vec![ryu_board::geom::Edge::line(pt(*a), pt(*b))],
+                super::diff::PEN_NM,
+            )
+        })
+        .collect()
+}
+
+/// A compare's own layers, in drawing order, each owning its shapes, with
+/// its reference: on each of `layers`, each marked working owner filled
+/// in its mark's colour (`<layer>:<mark>`) and each ghost's dashes
+/// (`<layer>:ghost`), then each leader's dashes (`leader`).
+fn compare_layers(x: &Compared, layers: &[String]) -> Vec<(String, Ink, String, Vec<Shape>)> {
+    let mut out = Vec::new();
+    let colour = |c: [u8; 3], alpha| Ink::Paint { colour: c, alpha };
+    for l in layers {
+        for o in x
+            .now
+            .iter()
+            .filter(|o| x.compare.marks.contains_key(&o.reference))
+        {
+            let Some(polys) = o.layers.get(l) else {
+                continue;
+            };
+            let m = x.compare.marks[&o.reference];
+            let c = if m == super::diff::Mark::Added {
+                x.diff[0]
+            } else {
+                x.diff[1]
+            };
+            out.push((
+                format!("{l}:{}", m.name()),
+                colour(c, 160),
+                o.reference.clone(),
+                vec![regions_of(polys)],
+            ));
+        }
+        for o in x
+            .then
+            .iter()
+            .filter(|o| x.compare.ghosts.contains(&o.reference))
+        {
+            if !o.layers.contains_key(l) {
+                continue;
+            }
+            let dashes: Vec<super::diff::Dash> = super::diff::ghost_dashes(o)
+                .into_iter()
+                .filter(|(gl, _)| gl == l)
+                .flat_map(|(_, d)| d)
+                .collect();
+            out.push((
+                format!("{l}:ghost"),
+                colour(x.diff[2], 255),
+                o.reference.clone(),
+                dash_shapes(&dashes),
+            ));
+        }
+    }
+    for (r, a, b) in &x.compare.leaders {
+        out.push((
+            "leader".into(),
+            colour(x.diff[1], 255),
+            r.clone(),
+            dash_shapes(&super::diff::dashes(&[*a, *b], false)),
+        ));
+    }
+    out
 }
 
 /// The ratsnest's lines: thin, light yellow.
@@ -187,6 +297,80 @@ fn overlays(ask: &Ask) -> (Vec<Shape>, Vec<Shape>) {
         .map(|k| stroke(k.edges().to_vec(), 100_000))
         .collect();
     (lines, rings)
+}
+
+/// A layer's colour halfway to white: the edge round its pads and vias.
+fn lighter(c: [u8; 3]) -> [u8; 3] {
+    c.map(|v| v + (255 - v) / 2)
+}
+
+/// The narrowest edge drawn round a pad or via: 20 µm.
+const EDGE_NM: i64 = 20_000;
+
+/// The boundaries of `shape`'s positive parts, stroked `w` wide: its
+/// regions' contours, and a straight round stroke's outline. Other
+/// strokes, which no pad or via is, have no edge.
+fn edged(shape: &Shape, w: i64) -> Option<Shape> {
+    use ryu_board::geom::{Edge, Pen, Stroke};
+    let mut parts = Vec::new();
+    let mut ring = |c: &ryu_board::geom::Contour| {
+        parts.push(Part {
+            polarity: Polarity::Positive,
+            piece: Piece::Stroke(Stroke {
+                path: c.edges().to_vec(),
+                pen: Pen::Round(w),
+            }),
+        });
+    };
+    for p in shape
+        .parts
+        .iter()
+        .filter(|p| p.polarity == Polarity::Positive)
+    {
+        match &p.piece {
+            Piece::Region(r) => {
+                ring(&r.outer);
+                r.holes.iter().for_each(&mut ring);
+            }
+            Piece::Stroke(st) => {
+                if let ([Edge::Segment(sg)], Pen::Round(_)) = (st.path.as_slice(), st.pen)
+                    && let Some(r) = ryu_board::shape::line_outline(sg.a, sg.b, st.pen)
+                {
+                    ring(&r.outer);
+                }
+            }
+            Piece::Swept { .. } => {}
+        }
+    }
+    (!parts.is_empty()).then(|| Shape {
+        parts,
+        ..Shape::default()
+    })
+}
+
+/// Nanometres a pixel of `view` covers, at most, rounded up.
+fn nm_per_pixel(view: &View) -> i64 {
+    let w = i128::from(view.window.max.x) - i128::from(view.window.min.x);
+    let h = i128::from(view.window.max.y) - i128::from(view.window.min.y);
+    let per = |span: i128, px: u32| (span + i128::from(px) - 1) / i128::from(px.max(1));
+    i64::try_from(per(w, view.width).max(per(h, view.height))).unwrap_or(i64::MAX / 4)
+}
+
+/// The window a board is drawn in when none is asked: its outline's box,
+/// else what its layers draw, else a millimetre square, with the margin.
+pub fn default_window(s: &BoardShapes) -> Rect {
+    let b = s
+        .outline
+        .bounds()
+        .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
+    let b = b.unwrap_or(Rect::new(
+        ryu_board::geom::Point::ORIGIN,
+        ryu_board::geom::Point::new(1_000_000, 1_000_000),
+    ));
+    Rect {
+        min: b.min.offset(-MARGIN_NM, -MARGIN_NM),
+        max: b.max.offset(MARGIN_NM, MARGIN_NM),
+    }
 }
 
 /// The picture's bytes and the answer's fields.
@@ -251,7 +435,35 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             )
             .collect()
     };
+    let window = ask.window.unwrap_or_else(|| default_window(s));
+    let view = View::fitting(window, ask.size, ask.bottom);
     let (lines, rings) = overlays(ask);
+    // Every pad's and via's edge on copper layer `i`, in a lighter tone of
+    // its ink, so copper of one net still shows its pads (#1174).
+    let pen = EDGE_NM.max(2 * nm_per_pixel(&view));
+    let on_layer = |i: usize| -> Vec<Shape> {
+        s.pads
+            .iter()
+            .filter(|p| p.on(i, n))
+            .map(|p| &p.copper)
+            .chain(
+                s.vias
+                    .iter()
+                    .filter(|v| v.from <= i && i <= v.to)
+                    .map(|v| &v.shape),
+            )
+            .filter_map(|sh| edged(sh, pen))
+            .collect()
+    };
+    let mut edges: std::collections::BTreeMap<&String, ([u8; 3], Vec<Shape>)> =
+        std::collections::BTreeMap::new();
+    for l in &layers {
+        if let Some(i) = names.iter().position(|x| x == l)
+            && let Ink::Paint { colour, .. } = ink(l)
+        {
+            edges.insert(l, (lighter(colour), on_layer(i)));
+        }
+    }
     let mut scene_layers = Vec::new();
     for l in &layers {
         let shapes: Vec<&Shape> = match l.as_str() {
@@ -275,6 +487,16 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             ink,
             shapes,
         });
+        if let Some((colour, shapes)) = edges.get(l).filter(|e| !e.1.is_empty()) {
+            scene_layers.push(Layer {
+                name: format!("{l}:edge"),
+                ink: Ink::Paint {
+                    colour: *colour,
+                    alpha: 255,
+                },
+                shapes: shapes.iter().collect(),
+            });
+        }
         if ask.net.is_some() && copper {
             scene_layers.push(Layer {
                 name: format!("{l}:net"),
@@ -282,6 +504,21 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
                 shapes: net_copper(names.iter().position(|x| x == l)),
             });
         }
+    }
+    // The compare's layers, over the board's and under its overlays, each
+    // keyed by its owner's reference in SVG (plan 14.B).
+    let compared = ask
+        .compare
+        .map(|x| compare_layers(x, &layers))
+        .unwrap_or_default();
+    let mut refs: Vec<Option<&str>> = vec![None; scene_layers.len()];
+    for (name, ink, r, shapes) in &compared {
+        scene_layers.push(Layer {
+            name: name.clone(),
+            ink: *ink,
+            shapes: shapes.iter().collect(),
+        });
+        refs.push(Some(r.as_str()));
     }
     if !lines.is_empty() {
         scene_layers.push(Layer {
@@ -297,28 +534,16 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             shapes: rings.iter().collect(),
         });
     }
-    let window = ask.window.unwrap_or_else(|| {
-        let b = s
-            .outline
-            .bounds()
-            .or_else(|| render::bounds(s.layers.values().flatten().map(|(_, sh)| sh)));
-        let b = b.unwrap_or(Rect::new(
-            ryu_board::geom::Point::ORIGIN,
-            ryu_board::geom::Point::new(1_000_000, 1_000_000),
-        ));
-        Rect {
-            min: b.min.offset(-MARGIN_NM, -MARGIN_NM),
-            max: b.max.offset(MARGIN_NM, MARGIN_NM),
-        }
-    });
-    let view = View::fitting(window, ask.size, ask.bottom);
     let scene = Scene {
         view,
         background: BACKGROUND,
         layers: scene_layers,
     };
     let (mime, bytes) = if ask.svg {
-        ("image/svg+xml", render::svg(&scene).into_bytes())
+        (
+            "image/svg+xml",
+            render::svg_with(&scene, &refs).into_bytes(),
+        )
     } else {
         ("image/png", render::raster(&scene).png())
     };
@@ -337,6 +562,43 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `layers` of `s` drawn as SVG, the defaults otherwise.
+    fn render_svg_for_test(s: &BoardShapes, layers: &[&str]) -> String {
+        let layers: Vec<String> = layers.iter().map(|l| (*l).to_owned()).collect();
+        let (_, _, svg) = render(
+            "b",
+            s,
+            &Ask {
+                layers: &layers,
+                bottom: false,
+                net: None,
+                window: None,
+                size: 200,
+                svg: true,
+                ratsnest: &[],
+                findings: &[],
+                compare: None,
+            },
+        )
+        .unwrap();
+        String::from_utf8(svg).unwrap()
+    }
+
+    #[test]
+    fn a_via_inside_its_own_pour_can_be_seen() {
+        let (_d, p, b) = crate::board::shapes::tests::via_in_pour(); // a pour over a via of its net
+        let s = crate::board::shapes::build(&p, &b).unwrap();
+        let top = &s.layers["copper.top"];
+        let first_pour = top.iter().position(|(o, _)| o.contains(":pour/")).unwrap();
+        let via = top.iter().position(|(o, _)| o.contains(":via/")).unwrap();
+        assert!(first_pour < via, "pours are drawn under what they connect");
+        let svg = render_svg_for_test(&s, &["copper.top"]);
+        assert!(
+            svg.contains("data-layer=\"copper.top:edge\""),
+            "pads and vias are edged"
+        );
+    }
 
     #[test]
     fn inner_layers_render_and_unknown_ones_are_refused() {
@@ -367,6 +629,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    compare: None,
                 },
             )
         };
@@ -404,6 +667,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    compare: None,
                 },
             )
             .unwrap();
@@ -453,6 +717,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    compare: None,
                 },
             )
             .unwrap();
@@ -477,6 +742,8 @@ mod tests {
         use crate::board::testing::{MM, board, rect};
         let mut s = board(10 * MM, 5 * MM);
         s.keepouts.push(crate::board::shapes::KeepoutInfo {
+            max_height_nm: None,
+            side: None,
             reference: "b:keepout/k1".into(),
             part: None,
             layers: vec![0],
@@ -501,6 +768,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    compare: None,
                 },
             )
         };
@@ -546,6 +814,7 @@ mod tests {
             svg: false,
             ratsnest: &[],
             findings: &[],
+            compare: None,
         };
         let run = |n| {
             rayon::ThreadPoolBuilder::new()
@@ -585,6 +854,7 @@ mod tests {
                     svg: true,
                     ratsnest: lines,
                     findings: marks,
+                    compare: None,
                 },
             )
             .unwrap();
@@ -599,5 +869,61 @@ mod tests {
             both.matches("<path").count() >= bare.matches("<path").count() + 2,
             "{both}"
         );
+    }
+
+    #[test]
+    fn a_compare_render_draws_marks_ghosts_and_leaders_with_their_refs() {
+        let (_d, p, b) = crate::board::shapes::tests::via_in_pour();
+        let c = crate::board::drc::check(&p, &b).unwrap();
+        let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
+        let via = owners.iter().find(|o| o.kind == "via").unwrap().clone();
+        let mut cmp = crate::board::diff::Compare::default();
+        cmp.marks
+            .insert(via.reference.clone(), crate::board::diff::Mark::Added);
+        cmp.ghosts.insert(via.reference.clone());
+        cmp.leaders
+            .push((via.reference.clone(), [0, 0], [2_000_000, 0]));
+        let drawn = Compared {
+            now: &owners,
+            then: &owners,
+            compare: &cmp,
+            diff: [[0, 255, 0], [255, 200, 0], [255, 0, 0]],
+        };
+        let ask = |compare| Ask {
+            layers: &[],
+            bottom: false,
+            net: None,
+            window: None,
+            size: 400,
+            svg: true,
+            ratsnest: &[],
+            findings: &[],
+            compare,
+        };
+        let (_, _, bytes) = render("b", &c.shapes, &ask(Some(&drawn))).unwrap();
+        let svg = String::from_utf8(bytes).unwrap();
+        let r = &via.reference;
+        assert!(
+            svg.contains(&format!(r#"data-layer="copper.top:added" data-ref="{r}""#)),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(&format!(r#"data-layer="copper.top:ghost" data-ref="{r}""#)),
+            "a ghost"
+        );
+        assert!(
+            svg.contains(&format!(r#"data-layer="leader" data-ref="{r}""#)),
+            "a leader"
+        );
+        // Without a compare, no reference is drawn.
+        let (_, _, before) = render("b", &c.shapes, &ask(None)).unwrap();
+        assert!(!String::from_utf8(before).unwrap().contains("data-ref"));
+        // The PNG draws the ghost's colour too.
+        let png = Ask {
+            svg: false,
+            ..ask(Some(&drawn))
+        };
+        let (_, mime, _) = render("b", &c.shapes, &png).unwrap();
+        assert_eq!(mime, "image/png");
     }
 }

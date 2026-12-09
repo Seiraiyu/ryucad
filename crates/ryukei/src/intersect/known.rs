@@ -72,6 +72,10 @@ pub(crate) struct Seam {
     /// only [`SEAM_SLACK`] edge tolerances. Set only in the cap's one
     /// retry, for the held seams a refused result names.
     pub(crate) capped: bool,
+    /// Whether the faces are tangent all along it (plan 26.A): a pair
+    /// whose seams all are, withheld, is not traced whole
+    /// (`boolean::table::build_capped`).
+    pub(crate) smooth: bool,
 }
 
 /// Known seams by pair of one body's faces, each pair and each seam's
@@ -411,6 +415,7 @@ mod tests {
             kind: SeamKind::Running,
             stopped: false,
             capped: false,
+            smooth: false,
         };
         (a, b, seam)
     }
@@ -605,6 +610,7 @@ mod tests {
             kind: SeamKind::Running,
             stopped: false,
             capped: false,
+            smooth: false,
         };
         // Against sampling: 1 mm past the seam, the cylinder's outer
         // point lies outside the tube and its inner point inside.
@@ -692,6 +698,7 @@ mod tests {
             kind: SeamKind::Fixed,
             stopped: false,
             capped: false,
+            smooth: false,
         };
         // Against sampling: 1 mm before the seam on the run, the inner
         // point lies inside the tube carried on past u = 0, the outer

@@ -95,11 +95,12 @@ pub const ROOT_FILES: [&str; 8] = [
 ];
 
 /// The folders below the project a revision holds whole.
-pub const FOLDERS: [&str; 5] = [
+pub const FOLDERS: [&str; 6] = [
     "parts",
     RELEASES,
     IMPORTS,
     super::annotation::ANNOTATIONS,
+    super::measure::MEASURES,
     super::drawing_template::TEMPLATES,
 ];
 
@@ -117,6 +118,7 @@ pub fn project_file(rel: &str) -> bool {
         Some(RELEASES) => parts.count() == 2,
         Some(IMPORTS) => parts.count() == 1,
         Some(super::annotation::ANNOTATIONS) => parts.count() == 1,
+        Some(super::measure::MEASURES) => parts.count() == 1,
         Some(super::drawing_template::TEMPLATES) => parts.count() == 1,
         _ => false,
     }
@@ -506,7 +508,8 @@ impl Project {
                     || path == super::materials::MATERIALS
                     || path == super::drawing_lint::DRAWING_LINT
                     || path.starts_with(&format!("{RELEASES}/"))
-                    || path.starts_with(&format!("{}/", super::annotation::ANNOTATIONS)) =>
+                    || path.starts_with(&format!("{}/", super::annotation::ANNOTATIONS))
+                    || path.starts_with(&format!("{}/", super::measure::MEASURES)) =>
                 {
                     continue;
                 }
@@ -518,8 +521,8 @@ impl Project {
         }
         for (id, part) in &self.parts {
             let reads = |f: &Feature| {
-                f.import()
-                    .is_some_and(|i| imported.contains(i.file.path.as_str()))
+                f.read_file()
+                    .is_some_and(|r| imported.contains(r.path.as_str()))
             };
             if part.features.values().flatten().any(reads) {
                 ids.insert(id.clone());
@@ -920,14 +923,17 @@ fn load_part(
     let mut read = BTreeMap::new();
     if let Ok(f) = &file {
         for fid in &f.features {
-            if let Some(Ok(Feature::Import(i))) = features.get(fid) {
-                let found = imports.get(&i.file.path);
+            // An import's STEP file, a board blank's PCBA document.
+            if let Some(Ok(feature)) = features.get(fid)
+                && let Some(file) = feature.read_file()
+            {
+                let found = imports.get(&file.path);
                 if let Some(found) = found {
-                    read.insert(i.file.path.clone(), found.clone());
+                    read.insert(file.path.clone(), found.clone());
                 }
                 let now = found.map_or("missing", |f| f.blake3.as_str());
                 piece(&mut hasher, IMPORTS.as_bytes());
-                piece(&mut hasher, i.file.path.as_bytes());
+                piece(&mut hasher, file.path.as_bytes());
                 piece(&mut hasher, now.as_bytes());
             }
         }
@@ -1250,7 +1256,14 @@ mod tests {
         }
         assert_eq!(
             FOLDERS,
-            ["parts", "releases", "imports", "annotations", "templates"]
+            [
+                "parts",
+                "releases",
+                "imports",
+                "annotations",
+                "measures",
+                "templates"
+            ]
         );
     }
 
@@ -1627,6 +1640,19 @@ mod tests {
         );
         assert_eq!(project.imports.len(), 2);
         assert_eq!(rev(), r3);
+        // A PCBA document (ryueda 9.B) is an import too; near misses aren't.
+        fs::write(root.join("imports/b.pcba.json"), "{}").unwrap();
+        fs::write(root.join("imports/b.json"), "{}").unwrap();
+        fs::write(root.join("imports/b.pcba.step"), "x").unwrap();
+        let project = Project::load(root).unwrap();
+        assert!(project.imports.contains_key("imports/b.pcba.json"));
+        assert!(project.unknown.contains(&"imports/b.json".to_owned()));
+        assert_eq!(
+            project.imports.len(),
+            3,
+            "b.pcba.step is no STEP id: {:?}",
+            project.imports.keys()
+        );
     }
 
     #[test]

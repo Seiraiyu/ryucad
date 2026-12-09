@@ -13,19 +13,25 @@
 
 mod angle;
 mod distance;
+mod extent;
+mod farthest;
 mod gauss;
 mod length;
 mod mass;
 mod meshes;
 mod prims;
 mod props;
+mod thin;
 mod tree;
 
 pub use angle::{Angle, angle};
 pub use distance::{Distance, DistanceOptions, distance, distance_with};
+pub use extent::{Extent, ExtentOptions, extent, extent_with};
+pub use farthest::{farthest, farthest_with};
 pub use mass::{MassOptions, MassProperties, mass, mass_with, principal};
 pub use meshes::{MeshNear, MeshTree};
 pub use props::{DEFAULT_TOLERANCE, EdgeShape, FaceShape, Properties, properties};
+pub use thin::{Thin, ThinKind, ThinOptions, ThinReport, thin, thin_with};
 
 use crate::geom::Curve;
 use crate::topo::{EdgeId, FaceId, VertexId};
