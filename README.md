@@ -105,3 +105,18 @@ irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.0/install-r
 ```
 
 `RYUEDA_*` and `RYUPLM_*` variables (`VERSION`, `HOME`, `NO_MODIFY_PATH`, `NO_APP`) work as ryucad's do, and each product installs into its own `~/.ryueda` or `~/.ryuplm`.
+
+## How it is built
+
+| Layer | Crates | What it is |
+|---|---|---|
+| Kernel | `ryukei`, `ryu-math` | The B-rep kernel: analytic and NURBS geometry, certified intersections, booleans, blends, sweeps, lofts, offsets, healing, sheet metal, measurement, tessellation |
+| Exchange | `ryustep`, `ryu-part21`, `ryuformats` | STEP both ways, plus STL, 3MF and USD |
+| Solvers | `ryusketch`, `ryumate` | The sketch solver and the mate solver, which report freedom and redundancy |
+| Application | `ryucad`, `ryucad-doc`, `ryu-doc`, `ryu-session` | Projects, the agent CLI, the session daemon, recompute and caching, Git integration |
+| App | `ryucad-app` | The live viewer |
+| PDM and PLM | `ryupdm`, `ryuplm` | Releases, BOMs and where-used; items, numbers and ECOs |
+| Electronics | `ryueda`, `ryusch`, `ryudfm`, `ryu-board`, `ryu-copper` | Electronics CAD, schematics and board DFM |
+| Testing | `ryukei-testkit`, `ryukei-bench`, `step-hunt`, `fuzz/` | Seeded property tests, golden hashes on every platform, fuzzing, corpora of real files, and comparisons with OCCT and SMLib |
+
+The default build has no C++ dependency. OCCT and SMLib are used only behind `ryukei-bench`'s features.
