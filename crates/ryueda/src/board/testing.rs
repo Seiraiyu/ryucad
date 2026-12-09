@@ -183,6 +183,72 @@ impl BoardShapes {
         self
     }
 
+    /// A round surface pad on top, `d` across (#1451's ties).
+    pub fn round(
+        &mut self,
+        occ: &str,
+        pad: &str,
+        at: (i64, i64),
+        d: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        let copper = shapes::disc(Point::new(at.0, at.1), d);
+        self.pads.push(PadInfo {
+            reference: format!("b:{occ}/{pad}"),
+            occurrence: occ.into(),
+            number: Some(pad.into()),
+            pad: pad.into(),
+            at: Point::new(at.0, at.1),
+            rotation_mdeg: 0,
+            size: [d, d],
+            top: true,
+            bottom: false,
+            inner: false,
+            net: net.map(Into::into),
+            mask: [Some(copper.clone()), None],
+            connect: None,
+            thermal: None,
+            copper,
+        });
+        self
+    }
+
+    /// A track of one arc, `[start, mid, to]`: from `start` through
+    /// `mid` to `to`.
+    pub fn arc_track(
+        &mut self,
+        tid: &str,
+        net: &str,
+        layer: CopperLayer,
+        width: i64,
+        arc: [(i64, i64); 3],
+    ) -> &mut Self {
+        let [start, mid, to] = arc;
+        let t = Track {
+            net: net.into(),
+            layer,
+            width_nm: width,
+            points: Vec::new(),
+            path: Some(super::file::Contour {
+                start: [start.0, start.1],
+                edges: vec![super::file::Op::Arc {
+                    mid: [mid.0, mid.1],
+                    to: [to.0, to.1],
+                }],
+            }),
+            locked: false,
+        };
+        self.tracks.push(TrackInfo {
+            id: id(tid, "track"),
+            net: net.into(),
+            layer,
+            width_nm: width,
+            shape: shapes::track_shape(&t).expect("a test arc has an edge"),
+            locked: false,
+        });
+        self
+    }
+
     pub fn via(
         &mut self,
         vid: &str,
