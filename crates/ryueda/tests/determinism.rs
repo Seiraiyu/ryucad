@@ -2740,6 +2740,11 @@ fn netlists_and_erc_are_bit_exact() {
     let one = kicad_library(1);
     assert_eq!(kicad_library(8), one);
     golden.json("kicad.library", &one);
+    // KiCad's Sim.* fields imported with their SPICE files (ryueda 12.A):
+    // every file written and `sim model check`'s answer.
+    let one = kicad_sim(1);
+    assert_eq!(kicad_sim(8), one);
+    golden.json("kicad.sim", &one);
     // A KiCad project imported (design 1145): the answer, every file it
     // wrote and the design's netlist, the same on one thread and eight.
     let one = kicad_project(1);
@@ -3243,6 +3248,45 @@ fn kicad_library(threads: usize) -> Value {
         }
     }
     serde_json::to_value(files).unwrap()
+}
+
+/// Our Sim test files imported, on `threads` threads: every file written,
+/// by path, with its BLAKE3, and `sim model check`'s answer.
+fn kicad_sim(threads: usize) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ryueda(&root, threads, &["init"]);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    ryueda(
+        &root,
+        threads,
+        &[
+            "import",
+            "kicad",
+            data.join("symbols/Ryu_Sim.kicad_sym").to_str().unwrap(),
+            "--spice",
+            data.join("spice").to_str().unwrap(),
+        ],
+    );
+    let checked = ryueda(&root, threads, &["sim", "model", "check"]);
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.join("library")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = ryueda::source::relative(&root, &path);
+            let hash = blake3::hash(&std::fs::read(&path).unwrap())
+                .to_hex()
+                .to_string();
+            files.insert(rel, Value::from(hash));
+        }
+    }
+    serde_json::json!({"files": files, "check": checked})
 }
 
 /// The demo KiCad project (`tests/data/kicad/project`, ours) imported

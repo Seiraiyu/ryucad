@@ -22,6 +22,8 @@ ryu-cfb = { path = "../crates/ryu-cfb", features = ["testing"] }
 ryu-ipc2581 = { path = "../crates/ryu-ipc2581", features = ["testing"] }
 ryu-copper = { path = "../crates/ryu-copper" }
 ryu-route = { path = "../crates/ryu-route" }
+# The SPICE deck reader (ryueda 12.A).
+ryu-spice = { path = "../crates/ryu-spice" }
 ryucad = { path = "../crates/ryucad" }
 ryucad-doc = { path = "../crates/ryucad-doc", features = ["test-support"] }
 ryuformats = { path = "../crates/ryuformats" }
@@ -287,6 +289,13 @@ bench = false
 [[bin]]
 name = "kicad"
 path = "fuzz_targets/kicad.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spice"
+path = "fuzz_targets/spice.rs"
 test = false
 doc = false
 bench = false
