@@ -2513,6 +2513,8 @@ dependencies = [
  "interprocess",
  "libc",
  "notify",
+ "objc2-core-foundation",
+ "objc2-core-services",
  "rayon",
  "ryu-doc",
  "serde",
@@ -2520,6 +2522,10 @@ dependencies = [
  "widestring",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "ryu-spice"
+version = "0.0.0"
 
 [[package]]
 name = "ryu-standards"
@@ -2623,6 +2629,7 @@ dependencies = [
  "ryu-review",
  "ryu-route",
  "ryu-session",
+ "ryu-spice",
  "ryueda-parts",
  "ryupdm",
  "ryusch",
@@ -2680,6 +2687,7 @@ dependencies = [
  "ryu-mcad",
  "ryu-route",
  "ryu-session",
+ "ryu-spice",
  "ryucad",
  "ryucad-doc",
  "ryudfm",
