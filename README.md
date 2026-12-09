@@ -70,7 +70,7 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 ## What it does
 
 - **Parts:** sketches with a constraint solver, then extrudes, revolves, sweeps, lofts, holes, patterns, fillets, chamfers, shells, offsets, sheet metal, surfaces, and direct edits. Parameters and equations carry units.
-- **Assemblies:** mates solved with each body's freedom reported, along with exploded views, section planes and interference. 1,000 mates solve in 36 ms when their poses hold, and the 10,000-part benchmark (100,000 occurrences) answers through a daemon over a warm cache in 6.5 to 6.8 s (Intel Core Ultra 5 250K Plus).
+- **Assemblies:** mates with each body's freedom reported, exploded views, sections and interference. 1,000 mates in 36 ms; 10,000 parts answer in under 7 s from a warm cache (Intel Core Ultra 5 250K Plus).
 - **Measure and mass:** every value is exact or carries a certified bound.
 - **Exchange:** STEP in (AP203, AP214, AP242) and out (AP214, AP242), plus STL, 3MF and USD with the exact B-rep. Drawings export as PDF, SVG and DXF.
 - **Git:** any revision is rebuilt, `ryucad diff --model` compares face by face, and merges go by value. `ryucad worktree add` gives each agent its own branch and daemon.
@@ -136,7 +136,7 @@ The default build has no C++ dependency. OCCT and SMLib are used only behind `ry
 | [v0.7.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.0) | 2026-10-30 | Booleans and blends on every surface; STEP export, STL, 3MF and USD; the daemon at scale and agents on worktrees; measure, mass and appearance; BOMs and where-used |
 | [v0.7.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.1) – [v0.7.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.3) | 2026-10-31 – 11-03 | Fixes from v0.7.0's end-to-end tests and the first `step-hunt` campaign |
 | [v0.8.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.0) | 2026-11-04 | The new app (tiles, palette, keymaps, accessibility); sections, explodes, equations and datums; offsets, shells, sheet bodies and unfold; approval rules; the edit at scale |
-| [v0.8.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.1), [v0.8.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.2) | 2026-11-05 – 06 | Fixes from v0.8.0's end-to-end tests: healing of board STEP models, interference, export, USD BrepArrays, and the daemon's memory and frame rate at scale |
+| [v0.8.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.1) – [v0.8.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.3) | 2026-11-05 – 08 | Fixes from v0.8.0's end-to-end tests: healing of board STEP models, export, USD and the daemon at scale; v0.8.3 backported kernel and healing fixes for real-world STEP files |
 | [v0.9.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.0) | 2026-11-12 | Drawings (views, sections, DXF), annotations and redlines, sheet metal, surfaces, draft and face tweaks, direct editing, and STEP files imported as references |
 | [v0.9.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.1) | 2026-11-14 | Fixes to STEP import of boards and reference meshes, faster mass properties and in-plane booleans, mates on a hole's bore, and release tags of projects in subfolders |
 | [v0.9.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.2) | 2026-11-23 | The Python client and `ryucad session --stdio`; threads, fasteners and hole tables; inserts and deleted bodies; joint limits and motion; blend edits; materials |
