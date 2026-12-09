@@ -1865,6 +1865,83 @@ fn settings_and_preferences() {
     assert_eq!(r["feature"]["params"]["radius"]["value"], "1 in");
 }
 
+/// #834: outside a project, user preferences are set and read; a project
+/// or local setting says it needs a project, and nothing is written where
+/// the command ran.
+#[test]
+fn user_preferences_need_no_project() {
+    let p = Pair::new();
+    let url = "https://cache.example.com";
+    let v = p.ok(&["config", "set", "cache.remote", url]);
+    assert_eq!(
+        (&v["key"], &v["scope"], &v["value"]),
+        (
+            &Value::from("cache.remote"),
+            &Value::from("user"),
+            &Value::from(url)
+        )
+    );
+    assert_eq!(p.ok(&["config", "get", "cache.remote"])["value"], url);
+    let all = p.ok(&["config", "get", "--user"]);
+    let settings = all["settings"].as_array().unwrap();
+    assert!(settings.iter().all(|s| s["scope"] == "user"), "{all}");
+    assert!(
+        settings
+            .iter()
+            .any(|s| s["key"] == "cache.remote" && s["value"] == url),
+        "{all}"
+    );
+    let tree = r#"{"format":1,"open":{"part:p":true}}"#;
+    for (args, says) in [
+        (
+            &["config", "set", "default_unit", "in"][..],
+            "default_unit is a project setting and needs a project: ",
+        ),
+        (
+            &["config", "set", "ui.tree", tree, "--local"],
+            "ui.tree is a local setting and needs a project: ",
+        ),
+        (
+            &["config", "get", "default_unit"],
+            "default_unit is a project setting and needs a project: ",
+        ),
+        (
+            &["config", "get", "--local"],
+            "local settings need a project: ",
+        ),
+        (
+            &["config", "get"],
+            "project and local settings need a project",
+        ),
+    ] {
+        let e = p.fails(args, "project_not_found", 3);
+        let message = e["message"].as_str().unwrap();
+        assert!(message.starts_with(says), "{args:?}: {e}");
+    }
+    let e = p.fails(
+        &["config", "set", "default_unit", "in"],
+        "project_not_found",
+        3,
+    );
+    assert_eq!(
+        (&e["details"]["key"], &e["details"]["scope"]),
+        (&Value::from("default_unit"), &Value::from("project"))
+    );
+    // A user key asked for in another scope is refused as in a project.
+    p.fails(
+        &["config", "set", "cache.remote", url, "--project"],
+        "invalid_setting",
+        1,
+    );
+    // Nothing was written where the commands ran.
+    for root in [&p.direct, &p.daemon] {
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0, "{}", root.display());
+    }
+    // A project made afterwards reads the same preference.
+    p.ok(&["init"]);
+    assert_eq!(p.ok(&["config", "get", "cache.remote"])["value"], url);
+}
+
 #[test]
 fn local_preferences_belong_to_one_project() {
     let p = Pair::new();
