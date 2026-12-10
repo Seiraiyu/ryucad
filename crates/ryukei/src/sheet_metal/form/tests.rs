@@ -128,3 +128,14 @@ fn a_forms_faces_are_set_aside_and_it_joins_its_flange() {
     let m = recognize(&plate, &SheetOptions::default()).unwrap();
     assert!(!format!("{m:?}").contains("forms"));
 }
+
+#[test]
+fn a_form_unfolds_with_its_flange_and_its_rim_is_no_hole() {
+    let b = bossed();
+    let m = recognize_with(&b, &SheetOptions::default(), &[boss_form(&b)]).unwrap();
+    let spec = super::super::UnfoldSpec::all(super::super::Allowance::KFactor(0.5));
+    let u = super::super::unfold(OpKey(5), &b, &m, &spec).unwrap();
+    assert!(crate::check::check(&u.body).is_empty());
+    // The plate's outline only: the boss's rim isn't a hole.
+    assert_eq!(u.pattern.loops.len(), 1, "{:?}", u.pattern.loops.len());
+}

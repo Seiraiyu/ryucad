@@ -163,7 +163,15 @@ pub(super) fn pattern(
             drawn.insert(f);
         }
     }
-    let (loops, bounds) = draw(b, &frame, &drawn, &fallback)?;
+    let mut aside: BTreeSet<FaceId> = BTreeSet::new();
+    for x in &model.forms {
+        for &n in &x.faces {
+            if let Some(EntityId::Face(f)) = b.by_name(n) {
+                aside.insert(f);
+            }
+        }
+    }
+    let (loops, bounds) = draw(b, &frame, &drawn, &aside, &fallback)?;
     let bend_lines = p
         .walk
         .order
@@ -272,7 +280,7 @@ pub fn redraw(
     if drawn.is_empty() {
         return Err(fallback.into());
     }
-    let (loops, bounds) = draw(body, &frame, &drawn, &fallback)?;
+    let (loops, bounds) = draw(body, &frame, &drawn, &BTreeSet::new(), &fallback)?;
     let bend_lines = earlier
         .bend_lines
         .iter()
@@ -303,6 +311,7 @@ fn draw(
     b: &Body,
     frame: &Frame,
     drawn: &BTreeSet<FaceId>,
+    aside: &BTreeSet<FaceId>,
     fallback: &SheetMetalError,
 ) -> Result<(Vec<PatternLoop>, Box2), SheetMetalError> {
     // Boundary fins, each from its start vertex.
@@ -325,9 +334,13 @@ fn draw(
             continue;
         }
         let mut segments = Vec::new();
+        let mut rim = true;
         let mut fin = start;
         loop {
             used.insert(fin);
+            let e = b.fins[fin].edge;
+            let f = shape::face_of(b, fin);
+            rim &= shape::across(b, e, f).is_some_and(|g| aside.contains(&g));
             segments.push(segment(b, frame, fin).ok_or(fallback.clone())?);
             let next = from
                 .get(&b.end_of(fin))
@@ -339,6 +352,10 @@ fn draw(
         }
         if b.end_of(fin) != b.start_of(start) {
             return Err(fallback.clone());
+        }
+        // A form's rim (every fin bordering its faces) is no hole.
+        if rim {
+            continue;
         }
         let outer = area(&segments) > 0.0;
         loops.push(PatternLoop { outer, segments });
