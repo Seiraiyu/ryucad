@@ -4,8 +4,9 @@
 //! at each point. Each check states its tolerance and why.
 
 use ryu_spice::Error;
-use ryu_spice::analysis::Waveforms;
-use ryu_spice::core::{Limits, Method, Work};
+use ryu_spice::analysis::{Analysis, DcSweep, Waveforms};
+use ryu_spice::core::{Limits, Method, Options, Work};
+use ryu_spice::flatten::{Overrides, flatten};
 use ryu_spice::netlist::{Circuit, ParseOptions, parse};
 use ryu_spice::sim::{Simulator, run_netlist};
 
@@ -150,4 +151,111 @@ fn temp_warms_a_diode() {
     let warm = run(&net(".temp 50\n")).unwrap();
     let (ic, iw) = (-real(&cold[0], "i(v1)")[0], -real(&warm[0], "i(v1)")[0]);
     assert!(iw > 2.0 * ic && ic > 0.0, "{ic} {iw}");
+}
+
+/// A divider's lower resistor swept as a parameter: `v(out) =
+/// rv/(1k + rv)` at every point, to rounding (1e-12 relative; each point
+/// is one linear solve).
+#[test]
+fn a_parameter_sweep_flattens_the_circuit_at_each_point() {
+    let w = run(
+        "divider\n.param rv=1k\nV1 in 0 1\nR1 in out 1k\nR2 out 0 {rv}\n\
+         .dc param rv 1k 3k 500\n",
+    )
+    .unwrap();
+    assert_eq!(w.len(), 1);
+    let w = &w[0];
+    assert_eq!((w.analysis, w.scale.as_str()), ("dc", "rv"));
+    assert_eq!(w.x, [1e3, 1.5e3, 2e3, 2.5e3, 3e3]);
+    for (rv, v) in w.x.iter().zip(real(w, "v(out)")) {
+        let want = rv / (1e3 + rv);
+        assert!((v - want).abs() <= 1e-12 * want, "{rv}: {v} {want}");
+    }
+}
+
+/// A parameter inside a sweep of a source, and the other way round:
+/// `v(out) = v1·rv/(1k + rv)` at every pair, to rounding (1e-12).
+#[test]
+fn a_parameter_and_a_source_sweep_nest_either_way() {
+    let net = |dc: &str| {
+        format!("nest\n.param rv=1k\nV1 in 0 1\nR1 in out 1k\nR2 out 0 {{rv}}\n.dc {dc}\n")
+    };
+    let inner_source = run(&net("V1 1 2 1 param rv 1k 2k 1k")).unwrap();
+    let inner_param = run(&net("param rv 1k 2k 1k V1 1 2 1")).unwrap();
+    let (a, b) = (&inner_source[0], &inner_param[0]);
+    assert_eq!((a.scale.as_str(), b.scale.as_str()), ("v1", "rv"));
+    assert_eq!(a.x, [1.0, 2.0, 1.0, 2.0]);
+    assert_eq!(b.x, [1e3, 2e3, 1e3, 2e3]);
+    let pairs_a = [(1.0, 1e3), (2.0, 1e3), (1.0, 2e3), (2.0, 2e3)];
+    let pairs_b = [(1.0, 1e3), (1.0, 2e3), (2.0, 1e3), (2.0, 2e3)];
+    for (w, pairs) in [(a, pairs_a), (b, pairs_b)] {
+        for (&(v1, rv), v) in pairs.iter().zip(real(w, "v(out)")) {
+            let want = v1 * rv / (1e3 + rv);
+            assert!((v - want).abs() <= 1e-12 * want, "{v1} {rv}: {v}");
+        }
+    }
+}
+
+/// A diode's series resistance swept from 0, where the diode has no
+/// internal node, to 100 Ω, where it has: every point solves, and the
+/// internal node's vector is `NaN` where the point hasn't it.
+#[test]
+fn a_parameter_that_adds_an_unknown_reads_nan_where_it_is_absent() {
+    let w = run(
+        "rs\n.param r=0\nV1 a 0 1\nR1 a k 1k\nD1 k 0 dm\n.model dm d is=1e-14 rs={r}\n\
+         .dc param r 0 100 100\n",
+    )
+    .unwrap();
+    let w = &w[0];
+    let internal = w
+        .real
+        .iter()
+        .find(|(n, _)| n.starts_with("v(d1"))
+        .map(|(_, v)| v.clone())
+        .expect("an internal node");
+    assert!(internal[0].is_nan() && internal[1].is_finite());
+    let k = real(w, "v(k)");
+    // The series resistance carries the current, so the terminal rises.
+    assert!(k[1] > k[0] && k[0] > 0.5, "{k:?}");
+}
+
+/// A simulator made from a flat circuit has no text to flatten again.
+#[test]
+fn a_parameter_sweep_needs_the_circuits_text() {
+    let c = circuit("divider\n.param rv=1k\nV1 in 0 1\nR1 in out 1k\nR2 out 0 {rv}\n");
+    let sim = Simulator::new(
+        flatten(&c, &Overrides::default()).unwrap(),
+        Options::default(),
+    );
+    let sweep = Analysis::Dc(DcSweep {
+        what: "rv".into(),
+        param: true,
+        start: 1e3,
+        stop: 2e3,
+        step: 1e3,
+        outer: None,
+    });
+    let e = sim.run(&sweep, &Work::default()).unwrap_err();
+    assert_eq!(e.code(), "sim_model_unsupported");
+    assert!(
+        Simulator::from_circuit(&c)
+            .unwrap()
+            .run(&sweep, &Work::default())
+            .is_ok()
+    );
+}
+
+/// A parameter the text doesn't define is refused as `flatten` refuses
+/// an override of one.
+#[test]
+fn a_sweep_of_an_undefined_parameter_is_undefined() {
+    let e = run("x\nV1 in 0 1\nR1 in 0 1k\n.dc param nope 1 2 1\n").unwrap_err();
+    assert_eq!(
+        e,
+        Error::Undefined {
+            line: 0,
+            what: "param",
+            name: "nope".into()
+        }
+    );
 }

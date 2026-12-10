@@ -165,15 +165,6 @@ impl Simulator {
         }
         let mut values = Vec::new();
         for s in &sweeps {
-            if s.param {
-                return Err(Error::Unsupported {
-                    line: 0,
-                    what: format!(
-                        "a sweep of the parameter {} (a later 12.B task re-flattens the text)",
-                        s.what
-                    ),
-                });
-            }
             values.push(sweep_values(s)?);
         }
         let total = values.iter().map(|v| v.len() as u64).product::<u64>();
@@ -182,6 +173,9 @@ impl Simulator {
                 cap: "sweep_points",
                 limit: work.limits.sweep_points,
             });
+        }
+        if sweeps.iter().any(|s| s.param) {
+            return self.dc_flattened(&sweeps, &values, work);
         }
         let mut e = self.engine(work, false)?;
         let swept: Vec<Swept> = sweeps
@@ -215,6 +209,103 @@ impl Simulator {
             xs,
             &rows,
         ))
+    }
+
+    /// A DC sweep with a parameter in it: at each point the circuit is
+    /// flattened again with the point's values (parameters as
+    /// `Overrides::params`, a source as `Overrides::sources`) and its
+    /// devices built again. A point whose unknowns and states are the
+    /// last point's starts from its solution and states (`itl2`
+    /// iterations, then a full operating point); one whose aren't (a
+    /// parameter that gives a device an internal node) takes a full
+    /// operating point. The
+    /// answer has every unknown any point has, in the order first met,
+    /// and `NaN` where a point hasn't that unknown.
+    fn dc_flattened(
+        &self,
+        sweeps: &[&DcSweep],
+        values: &[Vec<f64>],
+        work: &Work,
+    ) -> Result<Waveforms, Error> {
+        let Some(c) = &self.circuit else {
+            let s = sweeps.iter().find(|s| s.param).map_or("", |s| &s.what);
+            return Err(Error::Unsupported {
+                line: 0,
+                what: format!(
+                    "a sweep of the parameter {s} without the circuit's text (Simulator::from_circuit)"
+                ),
+            });
+        };
+        let outer_values = values.get(1).cloned().unwrap_or_else(|| vec![f64::NAN]);
+        let mut log = RunLog::default();
+        let mut xs = Vec::new();
+        let mut points: Vec<(Vec<String>, Vec<f64>)> = Vec::new();
+        let mut states: Vec<f64> = Vec::new();
+        for &ov in &outer_values {
+            for &v in &values[0] {
+                let mut o = Overrides::default();
+                for (s, value) in sweeps.iter().zip([v, ov]) {
+                    let name = s.what.to_ascii_lowercase();
+                    if s.param {
+                        o.params.insert(name, value);
+                    } else {
+                        o.sources.insert(name, value);
+                    }
+                }
+                let flat = flatten_capped(c, &o, work.limits.elements)?;
+                let point = Simulator::new(flat, self.options.clone());
+                let mut e = point.engine(work, false)?;
+                e.log = std::mem::take(&mut log);
+                match points.last() {
+                    Some((unknowns, x))
+                        if *unknowns == e.unknowns && states.len() == e.states[0].len() =>
+                    {
+                        e.x.copy_from_slice(x);
+                        e.states[0].copy_from_slice(&states);
+                        let step = Step::new(Mode::Dc, Init::Float, self.options.itl2);
+                        if e.newton(&step)?.is_err() {
+                            e.operating_point(Mode::Dc, "dc")?;
+                        }
+                    }
+                    _ => e.operating_point(Mode::Dc, "dc")?,
+                }
+                log = std::mem::take(&mut e.log);
+                states = e.states[0].clone();
+                xs.push(v);
+                points.push((e.unknowns, e.x));
+            }
+        }
+        let mut names: Vec<&String> = Vec::new();
+        for (unknowns, _) in &points {
+            for u in &unknowns[1..] {
+                if !names.contains(&u) {
+                    names.push(u);
+                }
+            }
+        }
+        let real = names
+            .iter()
+            .map(|&name| {
+                let column = points
+                    .iter()
+                    .map(|(unknowns, x)| {
+                        unknowns
+                            .iter()
+                            .position(|u| u == name)
+                            .map_or(f64::NAN, |k| x[k])
+                    })
+                    .collect();
+                (name.clone(), column)
+            })
+            .collect();
+        Ok(Waveforms {
+            analysis: "dc",
+            scale: sweeps[0].what.to_ascii_lowercase(),
+            x: xs,
+            real,
+            complex: Vec::new(),
+            log,
+        })
     }
 
     fn ac(&self, spec: &AcSweep, work: &Work) -> Result<Waveforms, Error> {
