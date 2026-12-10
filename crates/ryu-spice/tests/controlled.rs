@@ -185,3 +185,72 @@ fn a_behavioural_value_that_isnt_finite_is_invalid() {
     let w = one("sqrt\nV1 a 0 4\nB1 out 0 v=sqrt(V(a))\nR1 out 0 1k\n.op\n");
     assert!(close(real(&w, "v(out)")[0], 2.0, 1e-12));
 }
+
+/// Two inductors `L1`, `L2` with `M = k·√(L1·L2)`, the primary driven
+/// through `Rs` (an ideal source straight across an inductor is a loop
+/// of voltage sources in DC), the secondary loaded by `RL`. With the
+/// branch currents `i1`, `i2` into the dotted nodes,
+/// `v1 = Rs·i1 + jωL1·i1 + jωM·i2` and `0 = jωM·i1 + (RL + jωL2)·i2`,
+/// so with `Z1 = Rs + jωL1`, `Z2 = RL + jωL2` and `v2 = −RL·i2`:
+/// `v2/v1 = jωM·RL / (Z1·Z2 + ω²M²)`.
+/// The linear solve is exact to rounding (1e-9).
+#[test]
+fn coupled_inductors_transfer_as_the_closed_form() {
+    let w = one(
+        "coupled\nV1 in 0 DC 0 AC 1\nRs in p 1\nL1 p 0 1m\nL2 s 0 4m\nK1 L1 L2 0.9\n\
+         RL s 0 100\n.ac dec 3 10 100k\n",
+    );
+    let (rs, l1, l2, rl) = (1.0, 1e-3, 4e-3, 100.0);
+    let m = 0.9 * ryu_math::sqrt(l1 * l2);
+    let s = complex(&w, "v(s)");
+    for (k, &f) in w.x.iter().enumerate() {
+        let om = 2.0 * PI * f;
+        let num = C64::imag(om * m * rl);
+        let den = C64::new(rs, om * l1) * C64::new(rl, om * l2) + C64::real(om * om * m * m);
+        assert!(
+            cclose(s[k], num / den, 1e-9),
+            "{f}: {:?} {:?}",
+            s[k],
+            num / den
+        );
+    }
+}
+
+/// A transformer of `k` = 0.999, `L2/L1` = 4, its secondary lightly
+/// loaded, driven through 1 Ω by a 1 kHz sine: the secondary follows
+/// `k·√(L2/L1)` = 1.998 times the primary winding's voltage (the
+/// load's effect, `ωL2(1 − k²)/RL`, is 5e-9). The trapezoid's error at
+/// about 50 steps a period bounds the tolerance: 1e-4 V pointwise
+/// (5e-5 of the 2 V amplitude; 1e-5 is seen), and the peaks' ratio
+/// within 1e-5. The coupled flux runs through every step's history, so
+/// a `K` that left the flux or its derivative uncoupled would miss by
+/// the whole coupling.
+#[test]
+fn a_transformer_steps_up_by_its_turns_ratio() {
+    let w = one(
+        "transformer\nV1 in 0 SIN(0 1 1k)\nRs in p 1\nL1 p 0 1m\nL2 s 0 4m\nK1 L1 L2 0.999\nRL s 0 10k\n\
+         .tran 20u 2m\n",
+    );
+    let (p, s) = (real(&w, "v(p)"), real(&w, "v(s)"));
+    let ratio = 0.999 * 2.0;
+    let (mut ps, mut pp, mut worst) = (0.0f64, 0.0f64, 0.0f64);
+    for k in 0..w.x.len() {
+        worst = worst.max((s[k] - ratio * p[k]).abs());
+        ps = ps.max(s[k].abs());
+        pp = pp.max(p[k].abs());
+    }
+    assert!(worst < 1e-4, "{worst}");
+    assert!(close(ps / pp, ratio, 1e-5), "{}", ps / pp);
+}
+
+/// In DC inductors are shorts, so a coupling changes nothing: the
+/// solutions with and without it are the same bits.
+#[test]
+fn coupled_inductors_are_shorts_in_dc() {
+    let base = "dc\nV1 in 0 1\nR1 in p 1k\nL1 p 0 1m\nL2 s 0 4m\nR2 s 0 1k\n";
+    let plain = one(&format!("{base}.op\n"));
+    let coupled = one(&format!("{base}K1 L1 L2 0.5\n.op\n"));
+    assert_eq!(plain.real, coupled.real);
+    assert!(close(real(&plain, "i(l1)")[0], 1e-3, 1e-12));
+    assert_eq!(real(&plain, "v(p)")[0], 0.0);
+}

@@ -31,6 +31,7 @@ use crate::Error;
 use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
 use controlled::{Behavioural, Cccs, Ccvs, Vccs, Vcvs};
+use coupled::Mutual;
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
@@ -284,11 +285,12 @@ fn second_pass(
             &|name| nodes.iter().position(|x| x == name),
             &|name| branches.branch(name),
         )?),
-        FlatKind::K { l1, l2, .. } => {
-            branches.inductor(e, l1)?;
-            branches.inductor(e, l2)?;
-            return Err(unsupported(e));
-        }
+        FlatKind::K { l1, l2, k } => Box::new(Mutual::new(
+            &e.name,
+            branches.inductor(e, l1)?,
+            branches.inductor(e, l2)?,
+            *k,
+        )?),
         FlatKind::W { vname, .. } => {
             branches.source(e, vname)?;
             return Err(unsupported(e));
