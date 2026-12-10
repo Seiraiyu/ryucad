@@ -26,7 +26,7 @@ pub mod source;
 use crate::Error;
 use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
-use passive::Resistor;
+use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
 
@@ -169,9 +169,15 @@ impl Builder {
     }
 }
 
-/// The devices of `flat`. More than `limits.elements` elements is
-/// `Error::CapExceeded`.
+/// The devices of `flat`, for any analysis but a transient with `uic`.
 pub fn build(flat: &Flat, limits: &Limits) -> Result<Built, Error> {
+    build_with(flat, limits, false)
+}
+
+/// The devices of `flat`; with `uic`, capacitors and inductors start a
+/// transient from their `ic` (the starting load is `Mode::TranOp`).
+/// More than `limits.elements` elements is `Error::CapExceeded`.
+pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Error> {
     if flat.elements.len() as u64 > limits.elements {
         return Err(Error::CapExceeded {
             cap: "elements",
@@ -194,6 +200,23 @@ pub fn build(flat: &Flat, limits: &Limits) -> Result<Built, Error> {
         }
         let device: Box<dyn Device> = match &e.kind {
             FlatKind::R { a, b: bb, r } => Box::new(Resistor::new(&e.name, *a, *bb, *r)?),
+            FlatKind::C { a, b: bb, c, ic } => {
+                Box::new(Capacitor::new(&e.name, *a, *bb, *c, *ic)?.with_uic(uic))
+            }
+            FlatKind::L { a, b: bb, l, ic } => {
+                let mut ind = Inductor::new(&e.name, *a, *bb, *l, *ic)?.with_uic(uic);
+                b.place(&mut ind);
+                b.branches.inductors.insert(
+                    e.name.clone(),
+                    InductorRef {
+                        branch: ind.branch_var(),
+                        flux: ind.flux_state(),
+                        inductance: ind.inductance(),
+                    },
+                );
+                b.devices.push(Box::new(ind));
+                continue;
+            }
             FlatKind::V { p, n, src } => Box::new(Vsource::new(&e.name, *p, *n, src)),
             FlatKind::I { p, n, src } => Box::new(Isource::new(&e.name, *p, *n, src)),
             _ => return Err(unsupported(e)),
@@ -232,6 +255,7 @@ fn second_pass(e: &FlatElement, branches: &Branches) -> Result<Box<dyn Device>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::circuit::SourceValues;
 
     fn el(name: &str, line: usize, kind: FlatKind) -> FlatElement {
         FlatElement {
@@ -310,5 +334,58 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn dc(v: f64) -> SourceValues {
+        SourceValues {
+            dc: v,
+            ..SourceValues::default()
+        }
+    }
+
+    #[test]
+    fn branches_and_states_follow_the_elements() {
+        let f = flat(
+            &["0", "a", "b"],
+            vec![
+                el("r1", 1, FlatKind::R { a: 1, b: 2, r: 1e3 }),
+                el(
+                    "l1",
+                    2,
+                    FlatKind::L {
+                        a: 2,
+                        b: 0,
+                        l: 1e-3,
+                        ic: None,
+                    },
+                ),
+                el(
+                    "c1",
+                    3,
+                    FlatKind::C {
+                        a: 2,
+                        b: 0,
+                        c: 1e-6,
+                        ic: None,
+                    },
+                ),
+                el(
+                    "v1",
+                    4,
+                    FlatKind::V {
+                        p: 1,
+                        n: 0,
+                        src: dc(1.0),
+                    },
+                ),
+            ],
+        );
+        let built = build(&f, &Limits::default()).unwrap();
+        assert_eq!(built.unknowns, ["0", "v(a)", "v(b)", "i(l1)", "i(v1)"]);
+        assert_eq!(built.states, 4);
+        let names: Vec<&str> = built.devices.iter().map(|d| d.name()).collect();
+        assert_eq!(names, ["r1", "l1", "c1", "v1"]);
+        assert_eq!(built.devices[1].branch(), Some(3));
+        assert_eq!(built.devices[3].branch(), Some(4));
     }
 }
