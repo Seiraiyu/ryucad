@@ -109,6 +109,36 @@ fn limit_findings(id: &Id, p: &crate::doc::project::Part) -> Vec<Value> {
         .collect()
 }
 
+/// One check's thin-wall reports by shape hash and threshold (#1496): a
+/// body identical but for its names, in any part, is measured once.
+type ThinMemo =
+    std::sync::Mutex<std::collections::HashMap<(String, u64), ryukei::measure::ThinReport>>;
+
+/// `b`'s thin-wall report at `thin` and whether `memo` already held it.
+/// Keyed by the body's shape hash (its geometry and topology bit for bit,
+/// entity ids included, names not): a report holds faces by id and points,
+/// so a body this check already measured gets its report again whatever
+/// names it carries (#1496: nineteen copies of one insert, one pass).
+fn thin_report(
+    b: &Built,
+    thin: f64,
+    memo: &ThinMemo,
+    work: &ryukei::work::Work,
+    job: &ryu_session::job::Job,
+) -> Result<(ryukei::measure::ThinReport, bool)> {
+    let key = (crate::import::shape_hash(&b.body), thin.to_bits());
+    if let Some(r) = memo.lock().expect("thin memo").get(&key).cloned() {
+        return Ok((r, true));
+    }
+    let opts = ryukei::measure::ThinOptions { threshold: thin };
+    let r = ryukei::measure::thin_with(&b.body, &opts, work).map_err(|e| {
+        crate::work::stopped(&e, job)
+            .unwrap_or_else(|| Error::new(Code::Internal, format!("check: {e}")))
+    })?;
+    memo.lock().expect("thin memo").insert(key, r.clone());
+    Ok((r, false))
+}
+
 /// What ryukei finds wrong with one built body: faces that meet where they
 /// shouldn't (or can't be checked), and its mesh at normal quality.
 fn body_findings(
@@ -117,6 +147,7 @@ fn body_findings(
     b: &Built,
     mesh: &crate::mesh::DisplayMesh,
     thin: f64,
+    memo: &ThinMemo,
     job: &ryu_session::job::Job,
 ) -> Result<Vec<Value>> {
     if b.reference {
@@ -195,13 +226,9 @@ fn body_findings(
     // Faces closer than check.thin_wall (#1293): a solid's only, a sheet
     // having no material between its faces.
     if thin > 0.0 && b.body.kind() != ryukei::topo::BodyKind::Sheet {
-        let opts = ryukei::measure::ThinOptions { threshold: thin };
         let work = crate::work::work(job);
         let started = std::time::Instant::now();
-        let r = ryukei::measure::thin_with(&b.body, &opts, &work).map_err(|e| {
-            crate::work::stopped(&e, job)
-                .unwrap_or_else(|| Error::new(Code::Internal, format!("check: {e}")))
-        })?;
+        let (r, reused) = thin_report(b, thin, memo, &work, job)?;
         // The census the thin pass's cap comes from (#1496): each solid's
         // units and time, on stderr.
         if std::env::var_os("RYUCAD_THIN_UNITS").is_some() {
@@ -210,7 +237,11 @@ fn body_findings(
                 b.body.faces().count(),
                 work.spent(),
                 started.elapsed().as_secs_f64(),
-                if r.capped { "capped" } else { "done" }
+                match (reused, r.capped) {
+                    (true, _) => "reused",
+                    (false, true) => "capped",
+                    (false, false) => "done",
+                }
             );
         }
         if r.capped {
@@ -505,6 +536,7 @@ pub fn run(
     from_nothing.heal_budget = session.heal_budget();
     from_nothing.edit_budget = session.edit_budget();
     let stage = job.begin(Phase::Check, "parts", ids.len());
+    let memo = ThinMemo::default();
     for id in &ids {
         stage.step(|| id.to_string())?;
         let p = project.part(id)?.clone();
@@ -766,7 +798,7 @@ pub fn run(
         let found: Vec<Result<Vec<Value>>> = bodies
             .par_iter()
             .zip(&meshes)
-            .map(|((solid, _, b), m)| body_findings(id, solid, b, m, thin, &job))
+            .map(|((solid, _, b), m)| body_findings(id, solid, b, m, thin, &memo, &job))
             .collect();
         for f in found {
             findings.extend(f?);
@@ -812,11 +844,16 @@ mod tests {
 
     /// #1293's plate: a cut started at `z` (3 µm under the top: a skin).
     fn skinned(s: &mut Session, z: &str) {
-        call(s, "part.create", json!({"part": "p"})).unwrap();
+        skinned_part(s, "p", z);
+    }
+
+    /// [`skinned`] as part `part`.
+    fn skinned_part(s: &mut Session, part: &str, z: &str) {
+        call(s, "part.create", json!({"part": part})).unwrap();
         call(
             s,
             "part.ensure",
-            json!({"part": "p", "features": [
+            json!({"part": part, "features": [
                 {"id": "base", "type": "box", "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}},
                 {"id": "sk", "type": "sketch",
                  "placement": {"origin": ["0 mm", "0 mm", z], "x": [1, 0, 0], "z": [0, 0, 1]},
@@ -827,6 +864,54 @@ mod tests {
             ]}),
         )
         .unwrap();
+    }
+
+    /// #1496: two parts built from the same features have bodies identical
+    /// but for their names. One check measures their thin walls once, and
+    /// reports the skin in each.
+    #[test]
+    fn an_identical_body_is_measured_once_in_a_check() {
+        let (_dir, mut s) = fresh();
+        skinned_part(&mut s, "p", "5.997 mm");
+        skinned_part(&mut s, "q", "5.997 mm");
+        let built = |s: &mut Session, part: &str| -> std::sync::Arc<Built> {
+            let r = s.rebuilt(&Id::parse(part, "part").unwrap()).unwrap();
+            match r.output(&id("cut")).expect("the cut") {
+                Output::Solids(m) => m.solids[0].1.clone(),
+                _ => panic!("the cut makes a solid"),
+            }
+        };
+        let (a, b) = (built(&mut s, "p"), built(&mut s, "q"));
+        assert_ne!(a.hash, b.hash, "named apart");
+        assert_eq!(
+            crate::import::shape_hash(&a.body),
+            crate::import::shape_hash(&b.body)
+        );
+        let (memo, job) = (ThinMemo::default(), ryu_session::job::Job::default());
+        let work = ryukei::work::Work::unlimited();
+        let (first, reused) = thin_report(&a, 1e-5, &memo, &work, &job).unwrap();
+        assert!(!reused);
+        let spent = work.spent();
+        assert!(spent > 0);
+        let (second, reused) = thin_report(&b, 1e-5, &memo, &work, &job).unwrap();
+        assert!(reused);
+        assert_eq!(work.spent(), spent, "the second body measured nothing");
+        assert_eq!(first, second);
+        assert_eq!(first.thin.len(), 1, "{first:?}");
+        // Another threshold is another pass.
+        let (_, reused) = thin_report(&b, 2e-6, &memo, &work, &job).unwrap();
+        assert!(!reused);
+        // And the check reports the skin in each part.
+        let v = call(&mut s, "check", json!({})).unwrap();
+        let mut parts: Vec<&str> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "faces_too_close")
+            .map(|f| f["part"].as_str().unwrap())
+            .collect();
+        parts.sort();
+        assert_eq!(parts, ["p", "q"], "{v}");
     }
 
     #[test]
