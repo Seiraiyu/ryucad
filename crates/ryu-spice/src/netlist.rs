@@ -584,6 +584,401 @@ fn source(n: usize, who: &str, toks: &[Tok]) -> Result<Source, Error> {
     Ok(s)
 }
 
+/// An element line: its kind by its first letter, its nodes, and its
+/// values as written.
+fn element(l: &deck::Line, toks: &[Tok], file: Option<&str>) -> Result<Element, Error> {
+    let n = l.number;
+    let name = toks[0].lower();
+    let who = toks[0].text.as_str();
+    let letter = name.chars().next().unwrap_or(' ');
+    let count = match letter {
+        'r' | 'c' | 'l' | 'v' | 'i' | 'e' | 'f' | 'g' | 'h' | 'b' | 'd' | 'w' => 2,
+        'q' => 3,
+        'm' | 's' | 't' => 4,
+        'k' | 'x' => 0,
+        _ => {
+            return Err(unsup(
+                n,
+                format!("{who} (a {} element)", letter.to_ascii_uppercase()),
+            ));
+        }
+    };
+    let rest = &toks[1..];
+    let nodes_toks: Vec<&Tok> = rest
+        .iter()
+        .filter(|t| t.text != "(" && t.text != ")")
+        .take(count)
+        .collect();
+    if nodes_toks.len() < count || nodes_toks.iter().any(|t| t.text == "=") {
+        return Err(perr(
+            n,
+            format!("{who} has {} nodes, not {count}", nodes_toks.len()),
+        ));
+    }
+    let mut nodes: Vec<String> = nodes_toks.iter().map(|t| t.lower()).collect();
+    // The words after the nodes.
+    let after = match nodes_toks.last() {
+        Some(last) => {
+            let i = rest
+                .iter()
+                .position(|t| std::ptr::eq(t, *last))
+                .unwrap_or(0);
+            &rest[i + 1..]
+        }
+        None => rest,
+    };
+    let bad = |m: String| perr(n, format!("{who}: {m}"));
+    let a = |flags: &[&str]| args(after, flags).map_err(bad);
+    let only = |a: &Args, keys: &[&str]| -> Result<(), Error> {
+        match a.kv.iter().find(|(k, _)| !keys.contains(&k.as_str())) {
+            Some((k, _)) => Err(unsup(n, format!("{who}'s parameter {k}"))),
+            None => Ok(()),
+        }
+    };
+    let kv = |a: &Args, key: &str| -> Result<Option<Expr>, Error> {
+        a.kv.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, t)| val(n, who, t))
+            .transpose()
+    };
+    let extra = |a: &Args, max: usize| -> Result<(), Error> {
+        match a.pos.get(max) {
+            Some(t) => Err(perr(n, format!("{who}: unexpected {}", t.text))),
+            None => Ok(()),
+        }
+    };
+    let kind = match letter {
+        'r' | 'c' | 'l' => {
+            let key = &name[..1];
+            let a = a(&[])?;
+            let keys: &[&str] = if letter == 'r' { &["r"] } else { &[key, "ic"] };
+            only(&a, keys)?;
+            extra(&a, 1)?;
+            let v = match a.pos.first() {
+                Some(t) => val(n, who, t)?,
+                None => kv(&a, key)?.ok_or_else(|| perr(n, format!("{who} has no value")))?,
+            };
+            let ic = kv(&a, "ic")?;
+            match letter {
+                'r' => ElementKind::R { r: v },
+                'c' => ElementKind::C { c: v, ic },
+                _ => ElementKind::L { l: v, ic },
+            }
+        }
+        'k' => {
+            let a = a(&[])?;
+            only(&a, &[])?;
+            if a.pos.len() > 3 {
+                return Err(unsup(n, format!("{who} coupling more than two inductors")));
+            }
+            let [l1, l2, k] = a.pos.as_slice() else {
+                return Err(perr(n, format!("{who} needs two inductors and a coupling")));
+            };
+            ElementKind::K {
+                l1: l1.lower(),
+                l2: l2.lower(),
+                k: val(n, who, k)?,
+            }
+        }
+        'v' | 'i' => {
+            let s = source(n, who, after)?;
+            if letter == 'v' {
+                ElementKind::V(s)
+            } else {
+                ElementKind::I(s)
+            }
+        }
+        'e' | 'g' | 'f' | 'h' => {
+            let k = controlled(l, &name, who, after)?;
+            if matches!(k, ElementKind::E { .. } | ElementKind::G { .. }) {
+                // The linear form's control nodes follow its own.
+                nodes.extend(
+                    after
+                        .iter()
+                        .filter(|t| t.text != "(" && t.text != ")")
+                        .take(2)
+                        .map(Tok::lower),
+                );
+            }
+            k
+        }
+        'b' => {
+            let ok = after.len() >= 3 && after[1].text == "=";
+            let voltage = after.first().is_some_and(|t| t.is("v"));
+            if !ok || !(voltage || after[0].is("i")) {
+                return Err(perr(n, format!("{who} has no v= or i=")));
+            }
+            let expr = value(&l.text[after[2].at..]).map_err(bad)?;
+            ElementKind::B { voltage, expr }
+        }
+        'd' => {
+            let a = a(&["off"])?;
+            only(&a, &["area", "ic"])?;
+            extra(&a, 2)?;
+            let model = a
+                .pos
+                .first()
+                .ok_or_else(|| perr(n, format!("{who} has no model")))?;
+            let area = match a.pos.get(1) {
+                Some(t) => Some(val(n, who, t)?),
+                None => kv(&a, "area")?,
+            };
+            ElementKind::D {
+                model: model.lower(),
+                area,
+                off: !a.flags.is_empty(),
+                ic: kv(&a, "ic")?,
+            }
+        }
+        'q' => {
+            let a = a(&["off"])?;
+            only(&a, &["area"])?;
+            extra(&a, 3)?;
+            if a.pos.is_empty() {
+                return Err(perr(n, format!("{who} has no model")));
+            }
+            ElementKind::Q {
+                words: a.pos.iter().map(Tok::lower).collect(),
+                area: kv(&a, "area")?,
+                off: !a.flags.is_empty(),
+            }
+        }
+        'm' => {
+            let a = a(&["off"])?;
+            only(&a, &["l", "w", "ad", "as", "pd", "ps", "nrd", "nrs", "m"])?;
+            extra(&a, 1)?;
+            let model = a
+                .pos
+                .first()
+                .ok_or_else(|| perr(n, format!("{who} has no model")))?;
+            ElementKind::M {
+                model: model.lower(),
+                values: MosValues {
+                    l: kv(&a, "l")?,
+                    w: kv(&a, "w")?,
+                    ad: kv(&a, "ad")?,
+                    as_: kv(&a, "as")?,
+                    pd: kv(&a, "pd")?,
+                    ps: kv(&a, "ps")?,
+                    nrd: kv(&a, "nrd")?,
+                    nrs: kv(&a, "nrs")?,
+                    m: kv(&a, "m")?,
+                },
+                off: !a.flags.is_empty(),
+            }
+        }
+        's' | 'w' => {
+            let a = a(&["on", "off"])?;
+            only(&a, &[])?;
+            let want = if letter == 's' { 1 } else { 2 };
+            extra(&a, want)?;
+            if a.pos.len() < want {
+                return Err(perr(n, format!("{who} has no model")));
+            }
+            let on = a.flags.last().map(|f| f == "on");
+            let model = a.pos[want - 1].lower();
+            if letter == 's' {
+                ElementKind::S { model, on }
+            } else {
+                ElementKind::W {
+                    vname: a.pos[0].lower(),
+                    model,
+                    on,
+                }
+            }
+        }
+        't' => {
+            let a = a(&[])?;
+            only(&a, &["z0", "zo", "td", "f", "nl"])?;
+            extra(&a, 0)?;
+            let z0 = match kv(&a, "z0")? {
+                Some(z) => z,
+                None => kv(&a, "zo")?.ok_or_else(|| perr(n, format!("{who} has no z0")))?,
+            };
+            ElementKind::T {
+                z0,
+                td: kv(&a, "td")?,
+                f: kv(&a, "f")?,
+                nl: kv(&a, "nl")?,
+            }
+        }
+        _ => {
+            // X: ports, the subcircuit, then `params:` or assignments.
+            let mut pos = Vec::new();
+            let mut tail = None;
+            for (i, t) in rest.iter().enumerate() {
+                let lw = t.lower();
+                if let Some(after) = lw.strip_prefix("params:") {
+                    tail = Some(t.at + t.text.len() - after.len());
+                    break;
+                }
+                if rest.get(i + 1).is_some_and(|x| x.text == "=") {
+                    tail = Some(t.at);
+                    break;
+                }
+                if t.text != "(" && t.text != ")" {
+                    pos.push(lw);
+                }
+            }
+            let subckt = pos
+                .pop()
+                .ok_or_else(|| perr(n, format!("{who} has no subcircuit")))?;
+            let params = match tail {
+                Some(at) => assignments(&l.text[at..])
+                    .map_err(bad)?
+                    .into_iter()
+                    .map(|(k, v)| value(&v).map(|e| (k, e)).map_err(bad))
+                    .collect::<Result<Vec<_>, _>>()?,
+                None => Vec::new(),
+            };
+            return Ok(Element {
+                name,
+                line: n,
+                file: file.map(str::to_owned),
+                nodes: pos,
+                kind: ElementKind::X { subckt, params },
+            });
+        }
+    };
+    Ok(Element {
+        name,
+        line: n,
+        file: file.map(str::to_owned),
+        nodes,
+        kind,
+    })
+}
+
+/// `E`, `G`, `F` and `H` in their linear, `VALUE`, `TABLE` and `POLY`
+/// forms.
+fn controlled(l: &deck::Line, name: &str, who: &str, after: &[Tok]) -> Result<ElementKind, Error> {
+    let n = l.number;
+    let bad = |m: String| perr(n, format!("{who}: {m}"));
+    let letter = &name[..1];
+    let voltage = letter == "e" || letter == "h";
+    let by_voltage = letter == "e" || letter == "g";
+    let first = after.first().map(Tok::lower).unwrap_or_default();
+    match first.as_str() {
+        "value" if by_voltage => {
+            let raw = l.text[after[0].at + after[0].text.len()..].trim();
+            let raw = raw.strip_prefix('=').unwrap_or(raw);
+            let expr = value(raw).map_err(bad)?;
+            return Ok(ElementKind::B { voltage, expr });
+        }
+        "table" if by_voltage => {
+            let raw = &l.text[after[0].at + after[0].text.len()..];
+            let eq = assignment_eq(raw).ok_or_else(|| bad("TABLE without '='".into()))?;
+            let x = value(&raw[..eq]).map_err(bad)?;
+            let points: String = raw[eq + 1..]
+                .chars()
+                .map(|c| if matches!(c, '(' | ')' | ',') { ' ' } else { c })
+                .collect();
+            let mut args = vec![x];
+            for p in points.split_whitespace() {
+                args.push(value(p).map_err(bad)?);
+            }
+            if args.len() < 3 || args.len() % 2 == 0 {
+                return Err(bad("TABLE needs (x, y) pairs".into()));
+            }
+            return Ok(ElementKind::B {
+                voltage,
+                expr: Expr::Call(Func::Table, args),
+            });
+        }
+        "poly" => {
+            let words: Vec<&Tok> = after[1..]
+                .iter()
+                .filter(|t| t.text != "(" && t.text != ")")
+                .collect();
+            let dim = words
+                .first()
+                .and_then(|t| t.text.parse::<usize>().ok())
+                .filter(|d| *d >= 1)
+                .ok_or_else(|| bad("POLY without its dimension".into()))?;
+            let per = if by_voltage { 2 } else { 1 };
+            let names = words
+                .get(1..1 + per * dim)
+                .ok_or_else(|| bad("POLY's controls missing".into()))?;
+            let vars: Vec<Expr> = if by_voltage {
+                names
+                    .chunks(2)
+                    .map(|p| Expr::V(p[0].lower(), Some(p[1].lower())))
+                    .collect()
+            } else {
+                names.iter().map(|t| Expr::I(t.lower())).collect()
+            };
+            let coefs = words[1 + per * dim..]
+                .iter()
+                .map(|t| val(n, who, t))
+                .collect::<Result<Vec<_>, _>>()?;
+            if coefs.is_empty() {
+                return Err(bad("POLY has no coefficients".into()));
+            }
+            return Ok(ElementKind::B {
+                voltage,
+                expr: polynomial(&vars, coefs),
+            });
+        }
+        "laplace" | "freq" | "chebyshev" => {
+            return Err(unsup(n, format!("{who}'s {}", first.to_ascii_uppercase())));
+        }
+        _ => {}
+    }
+    let a = args(after, &[]).map_err(bad)?;
+    if let Some((k, _)) = a.kv.first() {
+        return Err(unsup(n, format!("{who}'s parameter {k}")));
+    }
+    let want = if by_voltage { 3 } else { 2 };
+    if a.pos.len() != want {
+        return Err(perr(
+            n,
+            format!(
+                "{who} needs {} then a gain",
+                if by_voltage {
+                    "two control nodes"
+                } else {
+                    "a source"
+                }
+            ),
+        ));
+    }
+    let gain = val(n, who, &a.pos[want - 1])?;
+    Ok(match letter {
+        "e" => ElementKind::E { gain },
+        "g" => ElementKind::G { gain },
+        "f" => ElementKind::F {
+            vname: a.pos[0].lower(),
+            gain,
+        },
+        _ => ElementKind::H {
+            vname: a.pos[0].lower(),
+            gain,
+        },
+    })
+}
+
+/// The first assigning `=` of `raw` outside brackets (not part of a
+/// comparison).
+fn assignment_eq(raw: &str) -> Option<usize> {
+    let b = raw.as_bytes();
+    let mut depth = 0i32;
+    for i in 0..b.len() {
+        match b[i] {
+            b'(' | b'{' => depth += 1,
+            b')' | b'}' => depth -= 1,
+            b'=' if depth == 0 => {
+                let prev = if i > 0 { b[i - 1] } else { b' ' };
+                let next = b.get(i + 1).copied().unwrap_or(b' ');
+                if !matches!(prev, b'=' | b'!' | b'<' | b'>') && next != b'=' {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,5 +1072,286 @@ mod tests {
         assert_eq!(src("dc"), Err(perr(1, "V1's dc has no value")));
         assert_eq!(src("am(1 2 3)"), Err(unsup(1, "V1's AM")));
         assert_eq!(src("1 2"), Err(perr(1, "V1: unexpected 2")));
+    }
+
+    /// The element lines of `text` after its first (a title), each read
+    /// on its own.
+    fn elements(text: &str) -> Result<Vec<Element>, Error> {
+        deck::lines(text.as_bytes())
+            .into_iter()
+            .filter(|l| l.number > 1)
+            .map(|l| element(&l, &tokens(&l.text), None))
+            .collect()
+    }
+
+    #[test]
+    fn passives_read_with_their_values() {
+        let c = elements("t\nR1 A B 10k\nr2 b 0 r={rv}\nC1 b 0 1u ic=2\nL1 b c 1m\nK1 L1 L2 0.9\n")
+            .unwrap();
+        let e = &c;
+        assert_eq!((e[0].name.as_str(), e[0].line), ("r1", 2));
+        assert_eq!(e[0].nodes, ["a", "b"]);
+        assert_eq!(e[0].kind, ElementKind::R { r: num(10e3) });
+        assert_eq!(
+            e[1].kind,
+            ElementKind::R {
+                r: Expr::Param("rv".into())
+            }
+        );
+        assert_eq!(
+            e[2].kind,
+            ElementKind::C {
+                c: num(1e-6),
+                ic: Some(num(2.0))
+            }
+        );
+        assert_eq!(
+            e[3].kind,
+            ElementKind::L {
+                l: num(1e-3),
+                ic: None
+            }
+        );
+        assert_eq!(
+            e[4].kind,
+            ElementKind::K {
+                l1: "l1".into(),
+                l2: "l2".into(),
+                k: num(0.9)
+            }
+        );
+        assert_eq!(e[4].nodes, [] as [String; 0]);
+    }
+
+    #[test]
+    fn sources_read_dc_ac_and_waves() {
+        let c = elements(
+            "t\nV1 1 0 5\nV2 2 0 DC 1 AC 2 45\nV3 3 0 PULSE(0 5 1n 1n 1n 10n 20n)\n\
+             I1 0 4 sin 0, 1, 1k\nV4 5 0 pwl(0 0 1u 5) ac\nV5 6 0\n",
+        )
+        .unwrap();
+        let src = |i: usize| match &c[i].kind {
+            ElementKind::V(s) | ElementKind::I(s) => s.clone(),
+            k => panic!("{k:?}"),
+        };
+        assert_eq!(src(0).dc, Some(num(5.0)));
+        assert_eq!(src(1).dc, Some(num(1.0)));
+        assert_eq!(src(1).ac, Some((num(2.0), Some(num(45.0)))));
+        let p = src(2).wave.unwrap();
+        assert_eq!((p.kind, p.args.len()), (WaveKind::Pulse, 7));
+        assert_eq!(p.args[6], num(20e-9));
+        let s = src(3).wave.unwrap();
+        assert_eq!(
+            (s.kind, s.args),
+            (WaveKind::Sin, vec![num(0.0), num(1.0), num(1e3)])
+        );
+        assert!(matches!(c[3].kind, ElementKind::I(_)));
+        let w = src(4);
+        assert_eq!(w.wave.unwrap().kind, WaveKind::Pwl);
+        assert_eq!(w.ac, Some((num(1.0), None)));
+        assert_eq!(src(5), Source::default());
+    }
+
+    #[test]
+    fn controlled_sources_read_linear_and_as_behavioural() {
+        let c = elements(
+            "t\nE1 o 0 a b 10\nG1 o 0 a 0 1m\nF1 o 0 vs 2\nH1 o 0 vs 3\n\
+             E2 o 0 VALUE = {V(a)*2}\nG2 o 0 value={I(vs)}\n\
+             E3 o 0 TABLE {V(a)} = (0,0) (1, 5)\n\
+             E4 o 0 POLY(2) a 0 b 0 1 2 3 4 5 6\nF2 o 0 poly(1) vs 7\nB1 o 0 i=V(a)^2\n",
+        )
+        .unwrap();
+        let k = |i: usize| c[i].kind.clone();
+        assert_eq!(c[0].nodes, ["o", "0", "a", "b"]);
+        assert_eq!(k(0), ElementKind::E { gain: num(10.0) });
+        assert_eq!(k(1), ElementKind::G { gain: num(1e-3) });
+        assert_eq!(
+            k(2),
+            ElementKind::F {
+                vname: "vs".into(),
+                gain: num(2.0)
+            }
+        );
+        assert_eq!(
+            k(3),
+            ElementKind::H {
+                vname: "vs".into(),
+                gain: num(3.0)
+            }
+        );
+        assert_eq!(
+            k(4),
+            ElementKind::B {
+                voltage: true,
+                expr: expr::parse("V(a)*2").unwrap()
+            }
+        );
+        assert_eq!(
+            k(5),
+            ElementKind::B {
+                voltage: false,
+                expr: Expr::I("vs".into())
+            }
+        );
+        assert_eq!(
+            k(6),
+            ElementKind::B {
+                voltage: true,
+                expr: expr::parse("table(V(a), 0, 0, 1, 5)").unwrap()
+            }
+        );
+        // SPICE2's order: p0 + p1·xa + p2·xb + p3·xa² + p4·xa·xb + p5·xb².
+        assert_eq!(
+            k(7),
+            ElementKind::B {
+                voltage: true,
+                expr: expr::parse(
+                    "1 + 2*V(a,0) + 3*V(b,0) + 4*V(a,0)*V(a,0) + 5*V(a,0)*V(b,0) + 6*V(b,0)*V(b,0)"
+                )
+                .unwrap()
+            }
+        );
+        // One coefficient on a one-variable POLY is the linear one.
+        assert_eq!(
+            k(8),
+            ElementKind::B {
+                voltage: false,
+                expr: expr::parse("0 + 7*I(vs)").unwrap()
+            }
+        );
+        assert_eq!(
+            k(9),
+            ElementKind::B {
+                voltage: false,
+                expr: expr::parse("V(a)^2").unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn semiconductors_switches_and_lines_read() {
+        let c = elements(
+            "t\nD1 a k dmod 2 off ic=0.3\nQ1 c b e qmod\nQ2 c b e s qmod 3 off\n\
+             M1 d g s b nch l=1u w={wd} m=2\nS1 1 2 3 4 smod on\nW1 1 2 vs wmod\n\
+             T1 1 0 2 0 z0=50 td=1n\nT2 1 0 2 0 zo=75 f=1meg nl=0.5\n",
+        )
+        .unwrap();
+        let k = |i: usize| c[i].kind.clone();
+        assert_eq!(
+            k(0),
+            ElementKind::D {
+                model: "dmod".into(),
+                area: Some(num(2.0)),
+                off: true,
+                ic: Some(num(0.3))
+            }
+        );
+        assert_eq!(
+            k(1),
+            ElementKind::Q {
+                words: vec!["qmod".into()],
+                area: None,
+                off: false
+            }
+        );
+        assert_eq!(
+            k(2),
+            ElementKind::Q {
+                words: vec!["s".into(), "qmod".into(), "3".into()],
+                area: None,
+                off: true
+            }
+        );
+        let ElementKind::M { model, values, off } = k(3) else {
+            panic!()
+        };
+        assert_eq!((model.as_str(), off), ("nch", false));
+        assert_eq!(values.l, Some(num(1e-6)));
+        assert_eq!(values.w, Some(Expr::Param("wd".into())));
+        assert_eq!(values.m, Some(num(2.0)));
+        assert_eq!(
+            k(4),
+            ElementKind::S {
+                model: "smod".into(),
+                on: Some(true)
+            }
+        );
+        assert_eq!(
+            k(5),
+            ElementKind::W {
+                vname: "vs".into(),
+                model: "wmod".into(),
+                on: None
+            }
+        );
+        assert_eq!(
+            k(6),
+            ElementKind::T {
+                z0: num(50.0),
+                td: Some(num(1e-9)),
+                f: None,
+                nl: None
+            }
+        );
+        assert_eq!(
+            k(7),
+            ElementKind::T {
+                z0: num(75.0),
+                td: None,
+                f: Some(num(1e6)),
+                nl: Some(num(0.5))
+            }
+        );
+    }
+
+    #[test]
+    fn elements_the_engine_doesnt_take_are_unsupported() {
+        for (text, what) in [
+            ("J1 d g s jmod", "J1 (a J element)"),
+            ("Z1 d g s zmod", "Z1 (a Z element)"),
+            ("A1 1 2 amod", "A1 (a A element)"),
+            ("U1 1 2 3 x", "U1 (a U element)"),
+            ("E1 o 0 LAPLACE {V(a)} = {1/s}", "E1's LAPLACE"),
+            ("G1 o 0 FREQ {V(a)} = (0, 0, 0)", "G1's FREQ"),
+            ("R1 1 2 1k tc1=0.01", "R1's parameter tc1"),
+            ("V1 1 0 sffm(0 1 1k)", "V1's SFFM"),
+            ("K1 L1 L2 L3 0.5", "K1 coupling more than two inductors"),
+        ] {
+            let e = elements(&format!("t\n{text}\n")).unwrap_err();
+            assert_eq!(
+                e,
+                Error::Unsupported {
+                    line: 2,
+                    what: what.into()
+                },
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn element_lines_that_dont_read_are_parse_errors() {
+        for (text, message) in [
+            ("R1 1 2", "R1 has no value"),
+            ("R1 1", "R1 has 1 nodes, not 2"),
+            ("R1 1 2 {(1+2}", "R1: unbalanced parentheses"),
+            ("B1 1 0 1", "B1 has no v= or i="),
+            ("D1 1 0", "D1 has no model"),
+            ("E1 1 0 a", "E1 needs two control nodes then a gain"),
+            ("E1 1 0 POLY(2) a 0 b 0", "E1: POLY has no coefficients"),
+            ("V1 1 0 pulse(0 1 2 3 4 5 6 7)", "V1's PULSE has 8 values"),
+            ("V1 1 0 pwl(0 1 2)", "V1's PWL has 3 values"),
+            ("V1 1 0 1 2", "V1: unexpected 2"),
+        ] {
+            let e = elements(&format!("t\n{text}\n")).unwrap_err();
+            assert_eq!(
+                e,
+                Error::Parse {
+                    line: 2,
+                    message: message.into()
+                },
+                "{text}"
+            );
+        }
     }
 }
