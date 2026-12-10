@@ -31,6 +31,10 @@ mod buck_board;
 mod buck_parts;
 #[path = "support/draw.rs"]
 mod draw;
+#[path = "support/edif_gen.rs"]
+mod edif_gen;
+#[path = "support/ipc_gen.rs"]
+mod ipc_gen;
 #[path = "support/kicad_gen.rs"]
 mod kicad_gen;
 #[path = "support/parts.rs"]
@@ -3024,5 +3028,189 @@ fn an_altium_project_imports_and_updates_within_its_bars() {
     assert!(
         judged(&updates, strict) < bar(Duration::from_secs(2)),
         "{updates:?}"
+    );
+}
+
+/// The Cadence bars' board: 1,000 seeded resistors on four layers, in
+/// Allegro's shapes.
+fn ipc_spec() -> ipc_gen::Spec {
+    ipc_gen::Spec {
+        parts: 1_000,
+        layers: 4,
+        seed: 11,
+    }
+}
+
+/// The Cadence bars' design: ten pages of a hundred chained resistors,
+/// R1 to R1000, the board's designators.
+fn edif_spec() -> edif_gen::Spec {
+    edif_gen::Spec {
+        pages: 10,
+        resistors: 100,
+        split: false,
+    }
+}
+
+/// Design 1145's Altium bar held for IPC-2581 (ryueda 11.E): a generated
+/// board of 1,000 parts on four layers read and mapped to the import
+/// model within 5 s, the worst of three with RYUEDA_BARS=1, else the
+/// median, ten times looser; on one thread and on eight, the same model.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn an_ipc2581_board_of_1000_parts_reads_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (xml, _) = ipc_gen::write(dir.path(), &ipc_spec());
+    let read = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let t = Instant::now();
+            let (m, _) = ryueda::ipc2581::read(&xml, &ryu_session::job::Job::default()).unwrap();
+            (t.elapsed(), m)
+        })
+    };
+    let mut rounds = Vec::new();
+    let (_, one) = read(1);
+    for _ in 0..3 {
+        let (t, m) = read(8);
+        assert!(m == one, "eight threads read another model than one");
+        rounds.push(t);
+    }
+    let b = one.boards.values().next().expect("a board");
+    assert_eq!(b.placements.len(), 1_000, "every part placed");
+    println!(
+        "a 1,000-part IPC-2581 board read and mapped: {rounds:?} ({})",
+        machine()
+    );
+    assert!(
+        judged(&rounds, strict()) < bar(Duration::from_secs(5)),
+        "{rounds:?}"
+    );
+}
+
+/// Design 1145's bars held for Cadence (ryueda 11.E): the 1,000-part
+/// board alone, and the 1,000-part EDIF design with it (`--pcb`), each
+/// imported from nothing through a warm daemon within 10 s and updated
+/// after one value changed (a part moved on the board, a resistor's
+/// value in the design) within 2 s: the worst of three with
+/// RYUEDA_BARS=1, else the median, ten times looser.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn cadence_imports_and_updates_within_their_bars() {
+    let mut imports: BTreeMap<&str, Vec<Duration>> = BTreeMap::new();
+    let mut updates: BTreeMap<&str, Vec<Duration>> = BTreeMap::new();
+    for _ in 0..3 {
+        for what in ["board", "design"] {
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("src");
+            std::fs::create_dir_all(&src).unwrap();
+            let (xml, _) = ipc_gen::write(&src, &ipc_spec());
+            let (edf, _) = edif_gen::write(&src, &edif_spec());
+            let proj = dir.path().join("p");
+            std::fs::create_dir_all(&proj).unwrap();
+            let run = dir.path().join("run");
+            let ryueda = warm(&proj, &run, dir.path());
+            ryueda(&["init"]);
+            ryueda(&["info"]);
+            let args: Vec<&str> = match what {
+                "board" => vec!["import", "design", xml.to_str().unwrap()],
+                _ => vec![
+                    "import",
+                    "design",
+                    edf.to_str().unwrap(),
+                    "--pcb",
+                    xml.to_str().unwrap(),
+                ],
+            };
+            let t = Instant::now();
+            let a = ryueda(&args);
+            imports.entry(what).or_default().push(t.elapsed());
+            let placed = a["written"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x.as_str().unwrap().contains("/placements/"))
+                .count();
+            assert_eq!(placed, 1_000, "{what}: every part placed");
+            let name = a["name"].as_str().unwrap().to_owned();
+            // One value changed: R1 moved on the board, R1's value in the
+            // design.
+            let (file, from, to) = match what {
+                "board" => (&xml, "refDes=\"R1\" ", "refDes=\"R1\" "),
+                _ => (&edf, "(string \"1K\")", "(string \"2K2\")"),
+            };
+            let text = std::fs::read_to_string(file).unwrap();
+            let text = if what == "board" {
+                let at = text.find(from).unwrap();
+                let loc = at + text[at..].find("<Location x=\"").unwrap() + "<Location x=\"".len();
+                format!("{}1{}", &text[..loc], &text[loc..])
+            } else {
+                assert!(text.contains(from));
+                text.replacen(from, to, 1)
+            };
+            std::fs::write(file, text).unwrap();
+            let t = Instant::now();
+            let u = ryueda(&["import", "update", &name]);
+            updates.entry(what).or_default().push(t.elapsed());
+            assert!(!u["changed"].as_array().unwrap().is_empty(), "{what}: {u}");
+            ryueda(&["daemon", "stop"]);
+        }
+    }
+    let strict = strict();
+    for what in ["board", "design"] {
+        let (i, u) = (&imports[what], &updates[what]);
+        println!(
+            "a 1,000-part Cadence {what} imported through a warm daemon: {i:?}, updated after one value changed: {u:?} ({})",
+            machine()
+        );
+        assert!(
+            judged(i, strict) < bar(Duration::from_secs(10)),
+            "{what}: {i:?}"
+        );
+        assert!(
+            judged(u, strict) < bar(Duration::from_secs(2)),
+            "{what}: {u:?}"
+        );
+    }
+}
+
+/// The consortium's testcase1 (58.6 MB, 1,656 components; pinned, needs
+/// scripts/fetch-import-corpus.sh) read and mapped: timed and printed,
+/// not judged.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn testcase1_is_timed() {
+    let file = std::env::var_os("RYUEDA_IMPORT_CORPUS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/import-corpus")
+        })
+        .join("cadence/testcase1/testcase1-RevC-full.xml");
+    if !file.is_file() {
+        if std::env::var_os("RYUEDA_REQUIRE_IPC2581").is_some() {
+            panic!("no {}: run scripts/fetch-import-corpus.sh", file.display());
+        }
+        println!("testcase1: not fetched, skipped");
+        return;
+    }
+    let t = Instant::now();
+    let (m, _) = ryueda::ipc2581::read(&file, &ryu_session::job::Job::default()).unwrap();
+    let b = m.boards.values().next().expect("a board");
+    println!(
+        "testcase1 read and mapped in {:?}: {} placements, {} tracks, {} vias, {} pours ({})",
+        t.elapsed(),
+        b.placements.len(),
+        b.tracks.len(),
+        b.vias.len(),
+        b.pours.len(),
+        machine()
     );
 }
