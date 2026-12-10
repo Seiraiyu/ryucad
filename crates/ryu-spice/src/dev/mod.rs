@@ -20,6 +20,7 @@
 //! current) or `Branches::inductor` (a coupled inductor), which refuse
 //! an unknown name with `Error::Undefined`.
 
+pub mod bjt;
 pub mod controlled;
 pub mod coupled;
 pub mod diode;
