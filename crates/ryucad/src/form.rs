@@ -28,6 +28,11 @@ impl FeatureKind for Forms {
         BodyUse::SOLID
     }
 
+    fn take_given(&self, _ty: &str, given: &mut crate::feature::Given) -> Result<()> {
+        take_given(&mut given.fields);
+        Ok(())
+    }
+
     fn default_target(&self, ty: &str, cx: &mut Write<'_>) -> Result<()> {
         crate::sheet_metal::SheetMetal.default_target(ty, cx)
     }
@@ -62,6 +67,25 @@ impl FeatureKind for Forms {
     fn reads<'f>(&self, f: &'f Feature) -> Vec<crate::kind::Read<'f>> {
         use crate::kind as k;
         k::targets(f, "targets", Some(k::Want::Solid), Some(k::SHEET_METAL))
+    }
+}
+
+/// What the CLI sends a form in other fields: `--length` as an extent of
+/// only a length, `--depth` as a hole's blind depth.
+pub(crate) fn take_given(f: &mut FeatureFields) {
+    if f.length.is_none()
+        && let Some(Value::Object(e)) = &f.extent
+        && e.len() == 1
+        && let Some(l) = e.get("length")
+    {
+        f.length = Some(l.clone());
+        f.extent = None;
+    }
+    if let Some(Value::Object(d)) = &f.depth
+        && d.len() == 1
+        && let Some(b) = d.get("blind")
+    {
+        f.depth = Some(b.clone());
     }
 }
 
@@ -874,6 +898,16 @@ pub fn request(
     }
     let mut v = if csv {
         let num = |x: &Value| x.as_f64().map(|v| format!("{v}")).unwrap_or_default();
+        // A field holding a comma or a quote (a two-way instance's
+        // reference, `…/1,4`) quoted, as RFC 4180 has it.
+        let field = |x: &Value| {
+            let t = x.as_str().unwrap_or_default();
+            if t.contains([',', '"']) {
+                format!("\"{}\"", t.replace('"', "\"\""))
+            } else {
+                t.to_owned()
+            }
+        };
         let mut text = String::from(
             "ref,shape,direction,x_mm,y_mm,z_mm,flange,bend_mm,edge_mm,hole_mm,form_mm\n",
         );
@@ -882,13 +916,13 @@ pub fn request(
             let k = &r["clearances_mm"];
             text.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{}\n",
-                r["ref"].as_str().unwrap_or_default(),
-                r["shape"].as_str().unwrap_or_default(),
-                r["direction"].as_str().unwrap_or_default(),
+                field(&r["ref"]),
+                field(&r["shape"]),
+                field(&r["direction"]),
                 num(&c[0]),
                 num(&c[1]),
                 num(&c[2]),
-                r["flange"].as_str().unwrap_or_default(),
+                field(&r["flange"]),
                 num(&k["bend"]),
                 num(&k["edge"]),
                 num(&k["hole"]),
@@ -942,6 +976,19 @@ mod tests {
             })
             .collect();
         (body, faces, frame)
+    }
+
+    #[test]
+    fn the_clis_length_and_depth_become_a_forms() {
+        let mut g = FeatureFields {
+            extent: Some(json!({"length": "25mm"})),
+            depth: Some(json!({"blind": "2mm"})),
+            ..FeatureFields::default()
+        };
+        take_given(&mut g);
+        assert_eq!(g.length, Some(json!("25mm")));
+        assert_eq!(g.extent, None);
+        assert_eq!(g.depth, Some(json!("2mm")));
     }
 
     #[test]

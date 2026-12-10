@@ -293,6 +293,10 @@ fn acceptance_1_ten_bridges_and_twenty_lances() {
         .sum();
     assert_eq!(lances, 20);
     assert!(forms.iter().all(|x| x["note"] == "BRIDGE 25×6×5 UP"), "{f}");
+    // A two-way instance's reference holds a comma: CSV quotes it.
+    let csv = must(&mut s, "forms.list", json!({"part": "p", "csv": true}));
+    let text = csv["csv"].as_str().unwrap();
+    assert!(text.contains("\"p/row/b/p1/1,4\","), "{text}");
 }
 
 /// #1508 acceptance 3: a lanced bridge pressed 5 mm down clashes with a
