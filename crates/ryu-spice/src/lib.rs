@@ -4,8 +4,10 @@
 //! 12.B adds circuits and the engine.
 
 pub mod circuit;
+pub mod core;
 pub mod deck;
 pub mod error;
 pub mod expr;
+pub mod matrix;
 
 pub use error::Error;

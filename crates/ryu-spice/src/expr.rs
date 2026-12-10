@@ -1,7 +1,6 @@
 //! CONTRACT STUB (agent A replaces): expressions.
 
-/// An unknown's index, until Task 3 brings `core::Var`.
-type Var = usize;
+use crate::core::Var;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
