@@ -1,0 +1,87 @@
+//! Controlled and behavioural sources, coupled inductors, switches and
+//! the lossless line (ryueda 12.B), run from netlist text against their
+//! closed forms. Each check states its tolerance and why.
+
+use ryu_spice::Error;
+use ryu_spice::analysis::{Analysis, Waveforms};
+use ryu_spice::core::{C64, Options, Work};
+use ryu_spice::flatten::{Overrides, flatten};
+use ryu_spice::netlist::{ParseOptions, parse};
+use ryu_spice::sim::Simulator;
+use std::f64::consts::PI;
+
+/// Every analysis of `text`, run in order with the default options.
+fn run(text: &str) -> Result<Vec<Waveforms>, Error> {
+    let c = parse(
+        text.as_bytes(),
+        &ParseOptions {
+            title: true,
+            include: &|_, _| None,
+        },
+    )?;
+    let flat = flatten(&c, &Overrides::default())?;
+    let sim = Simulator::new(flat, Options::default());
+    let analyses: Vec<Analysis> = c.analyses.iter().map(|(a, _)| a.clone()).collect();
+    analyses
+        .iter()
+        .map(|a| sim.run(a, &Work::default()))
+        .collect()
+}
+
+/// The one analysis of `text`.
+fn one(text: &str) -> Waveforms {
+    let mut w = run(text).unwrap();
+    assert_eq!(w.len(), 1);
+    w.remove(0)
+}
+
+fn real<'a>(w: &'a Waveforms, name: &str) -> &'a [f64] {
+    w.real(name).unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn complex<'a>(w: &'a Waveforms, name: &str) -> &'a [C64] {
+    w.complex(name).unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn close(a: f64, b: f64, rel: f64) -> bool {
+    (a - b).abs() <= rel * a.abs().max(b.abs()).max(1e-300)
+}
+
+fn cclose(a: C64, b: C64, rel: f64) -> bool {
+    (a - b).abs() <= rel * a.abs().max(b.abs())
+}
+
+/// An inverting amplifier on an `E` of gain A: `vout/vin =
+/// −(R2/R1)/(1 + (1 + R2/R1)/A)`. The linear solve is exact to
+/// rounding (1e-12); the ideal −R2/R1 is within the loop gain's
+/// `(1 + R2/R1)/A` = 1.1e-4.
+#[test]
+fn an_inverting_amplifier_on_a_vcvs_has_gain_minus_r2_over_r1() {
+    let w = one("amp\nV1 in 0 1\nR1 in inv 1k\nR2 inv out 10k\nE1 out 0 0 inv 1e5\n.op\n");
+    let (a, ratio) = (1e5, 10.0);
+    let want = -ratio / (1.0 + (1.0 + ratio) / a);
+    let got = real(&w, "v(out)")[0];
+    assert!(close(got, want, 1e-12), "{got} {want}");
+    assert!(close(got, -ratio, 1.2e-4), "{got}");
+}
+
+/// A transconductance `gm` into a capacitor (with a 1 TΩ leak, so the
+/// operating point has a path): `vout/vin = −gm/(1/R + jωC)`, which is
+/// `−1/(jω·C/gm)`, an integrator with `RC = C/gm`, within 2e-7 above
+/// 1 Hz. Exact to rounding against the full form (1e-12).
+#[test]
+fn a_transconductance_into_a_capacitor_integrates() {
+    let w = one(
+        "integrator\nV1 in 0 DC 0 AC 1\nG1 out 0 in 0 1m\nC1 out 0 1u\nRleak out 0 1e12\n\
+         .ac dec 2 1 1k\n",
+    );
+    let (gm, c, r) = (1e-3, 1e-6, 1e12);
+    let out = complex(&w, "v(out)");
+    for (k, &f) in w.x.iter().enumerate() {
+        let omega = 2.0 * PI * f;
+        let full = C64::real(-gm) / C64::new(1.0 / r, omega * c);
+        assert!(cclose(out[k], full, 1e-12), "{f}: {:?} {full:?}", out[k]);
+        let ideal = C64::real(-1.0) / C64::imag(omega * c / gm);
+        assert!(cclose(out[k], ideal, 2e-7), "{f}");
+    }
+}

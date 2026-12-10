@@ -678,22 +678,3 @@ fn too_many_elements_pass_the_cap() {
         }
     );
 }
-
-#[test]
-fn an_element_not_yet_built_names_its_line() {
-    let net = Net::new().v("v1", "a", "0", dc(1.0)).r("r1", "a", "0", 1.0);
-    let flat = net
-        .add(
-            "e1",
-            FlatKind::E {
-                p: 1,
-                n: 0,
-                cp: 1,
-                cn: 0,
-                gain: 2.0,
-            },
-        )
-        .flat();
-    let e = run(flat, &Analysis::Op).unwrap_err();
-    assert!(matches!(e, Error::Unsupported { line: 3, .. }), "{e:?}");
-}

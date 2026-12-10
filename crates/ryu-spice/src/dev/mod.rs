@@ -30,6 +30,7 @@ pub mod switch;
 use crate::Error;
 use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
+use controlled::{Vccs, Vcvs};
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
@@ -223,6 +224,12 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
             }
             FlatKind::V { p, n, src } => Box::new(Vsource::new(&e.name, *p, *n, src)),
             FlatKind::I { p, n, src } => Box::new(Isource::new(&e.name, *p, *n, src)),
+            FlatKind::E { p, n, cp, cn, gain } => {
+                Box::new(Vcvs::new(&e.name, *p, *n, *cp, *cn, *gain)?)
+            }
+            FlatKind::G { p, n, cp, cn, gain } => {
+                Box::new(Vccs::new(&e.name, *p, *n, *cp, *cn, *gain)?)
+            }
             _ => return Err(unsupported(e)),
         };
         b.push(device);
