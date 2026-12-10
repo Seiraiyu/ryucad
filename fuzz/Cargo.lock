@@ -2526,6 +2526,10 @@ dependencies = [
 [[package]]
 name = "ryu-spice"
 version = "0.0.0"
+dependencies = [
+ "rayon",
+ "ryu-math",
+]
 
 [[package]]
 name = "ryu-standards"

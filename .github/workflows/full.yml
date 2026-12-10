@@ -337,6 +337,10 @@ jobs:
         run: cargo test -p ryucad-app --release --test open_memory -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryudfm --release --test bar -- --nocapture
+      # Design 1144's bar: a 1,000-element RC ladder's transient (ten
+      # times looser without RYUSPICE_BARS).
+      - if: matrix.part != 1
+        run: cargo test -p ryu-spice --release --test bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryudfm --release --test copper_corpus -- --nocapture
       - if: matrix.part != 1
@@ -387,9 +391,9 @@ jobs:
           # Rare runs: their caches would only evict the fast CI's.
           save-if: false
       - name: baseline release
-        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm --release --test determinism
+        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
       - name: x86-64-v3
-        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm --release --test determinism
+        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
         env:
           RUSTFLAGS: -C target-cpu=x86-64-v3
           CARGO_TARGET_DIR: target/v3
@@ -397,7 +401,7 @@ jobs:
         run: |
           if grep -qw avx512f /proc/cpuinfo; then
             RUSTFLAGS="-C target-cpu=x86-64-v4" CARGO_TARGET_DIR=target/v4 \
-              cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm --release --test determinism
+              cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
           else
             echo "::notice::runner has no AVX-512; x86-64-v4 skipped"
           fi

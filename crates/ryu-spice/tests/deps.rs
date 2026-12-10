@@ -1,5 +1,5 @@
-//! `ryu-spice` (design 1144) is product-neutral: no dependency yet (12.B
-//! adds `ryu-math`), never a product, the kernel, `ryu-doc`,
+//! `ryu-spice` (design 1144) is product-neutral: it depends on
+//! `ryu-math` and `rayon` alone, never a product, the kernel, `ryu-doc`,
 //! `ryu-session` or `serde`; and nothing below ryueda depends on it.
 
 fn names<'a>(toml: &'a str, section: &str) -> Vec<&'a str> {
