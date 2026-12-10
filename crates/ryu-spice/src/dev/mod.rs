@@ -21,6 +21,7 @@
 //! an unknown name with `Error::Undefined`.
 
 pub mod controlled;
+pub mod coupled;
 pub mod passive;
 pub mod source;
 
