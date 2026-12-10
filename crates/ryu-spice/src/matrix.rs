@@ -262,15 +262,396 @@ impl<T: Scalar> Sparse<T> {
         self.orderings
     }
 
-    /// `A x = b` solved, `b` becoming `x` (Task 3).
-    pub fn solve(&mut self, _b: &mut [T]) -> Result<(), usize> {
-        todo!()
+    /// `A x = b` solved, `b` becoming `x`.
+    ///
+    /// The matrix is factored by Gaussian elimination. At each step the
+    /// pivot is chosen among the active submatrix's candidates, the
+    /// entries `a_ij` that are non-zero and at least [`THRESHOLD`] times
+    /// the largest magnitude in their column: the one with the smallest
+    /// Markowitz count `(r_i − 1)(c_j − 1)` (`r_i` and `c_j` the entries,
+    /// zero or not, in its row and column of the active submatrix), ties
+    /// broken by the smaller row index, then the smaller column index. So
+    /// the order is a function of the pattern and the values alone. NaN is
+    /// never a candidate.
+    ///
+    /// The matrix is singular when, at some step, the active submatrix
+    /// has no candidate, which happens exactly when every one of its
+    /// entries is zero (a column's largest entry always passes the
+    /// threshold). The rule is exact, never a guess at a small pivot: a
+    /// floating node or a loop of voltage sources gives exact zeros.
+    /// Then the answer is `Err(j)`, `j` the smallest column (unknown) not
+    /// pivoted, and `b` is left unspecified.
+    pub fn solve(&mut self, b: &mut [T]) -> Result<(), usize> {
+        assert_eq!(b.len(), self.n, "a right-hand side of the wrong length");
+        self.order.clear();
+        self.orderings += 1;
+        if let Err(j) = self.factor(true) {
+            self.order.clear();
+            return Err(j);
+        }
+        self.substitute(b);
+        Ok(())
+    }
+
+    /// The matrix loaded into the active submatrix and eliminated: by a
+    /// search for each pivot (`search`, recording the order), or by the
+    /// recorded order, failing with the pivot's column when one is no
+    /// longer a candidate.
+    fn factor(&mut self, search: bool) -> Result<(), usize> {
+        self.load(search);
+        for step in 0..self.n {
+            let (p, q) = if search {
+                match self.active.pick(step) {
+                    Some(pq) => pq,
+                    None => {
+                        let j = (0..self.n).find(|&j| !self.active.col_done[j]);
+                        return Err(j.unwrap_or(0));
+                    }
+                }
+            } else {
+                let (p, q) = self.order[step];
+                if !self.active.candidate(p, q, step) {
+                    return Err(q);
+                }
+                (p, q)
+            };
+            if search {
+                self.order.push((p, q));
+            }
+            self.active.eliminate(p, q, search, &mut self.factors);
+        }
+        Ok(())
+    }
+
+    /// The matrix's values copied into the active submatrix, the factors
+    /// emptied, and (for a search) the rows and columns by their counts.
+    fn load(&mut self, search: bool) {
+        let a = &mut self.active;
+        for j in 0..self.n {
+            a.cols[j].clear();
+            a.col_done[j] = false;
+            a.colmax_at[j] = 0;
+        }
+        for i in 0..self.n {
+            let row = &mut a.rows[i];
+            row.clear();
+            for k in self.start[i]..self.start[i + 1] {
+                row.push((self.col[k], self.val[k]));
+                a.cols[self.col[k]].push(i);
+            }
+        }
+        a.by_row.clear();
+        a.by_col.clear();
+        if search {
+            for i in 0..self.n {
+                a.by_row.insert((a.rows[i].len(), i));
+                a.by_col.insert((a.cols[i].len(), i));
+            }
+        }
+        self.factors.clear();
+    }
+
+    /// Forward and back substitution through the factors, in step order.
+    fn substitute(&mut self, b: &mut [T]) {
+        let f = &self.factors;
+        for (s, &(p, _)) in self.order.iter().enumerate() {
+            let bp = b[p];
+            for &(i, l) in &f.lower[f.l_start[s]..f.l_start[s + 1]] {
+                b[i] = b[i] - l * bp;
+            }
+        }
+        for (s, &(p, q)) in self.order.iter().enumerate().rev() {
+            let mut sum = b[p];
+            for &(j, u) in &f.upper[f.u_start[s]..f.u_start[s + 1]] {
+                sum = sum - u * self.x[j];
+            }
+            self.x[q] = sum / f.pivot[s];
+        }
+        b.copy_from_slice(&self.x);
+    }
+}
+
+impl<T: Scalar> Active<T> {
+    /// The value of active entry `(i, j)`, if row `i` holds it.
+    fn value(&self, i: usize, j: usize) -> Option<T> {
+        let row = &self.rows[i];
+        row.binary_search_by_key(&j, |e| e.0).ok().map(|k| row[k].1)
+    }
+
+    /// The largest magnitude in column `j` of the active submatrix,
+    /// computed once per step. NaN is skipped.
+    fn colmax(&mut self, j: usize, step: usize) -> f64 {
+        if self.colmax_at[j] != step + 1 {
+            let mut max = 0.0f64;
+            for &i in &self.cols[j] {
+                let row = &self.rows[i];
+                if let Ok(k) = row.binary_search_by_key(&j, |e| e.0) {
+                    let m = row[k].1.magnitude();
+                    if m > max {
+                        max = m;
+                    }
+                }
+            }
+            self.colmax[j] = max;
+            self.colmax_at[j] = step + 1;
+        }
+        self.colmax[j]
+    }
+
+    /// Whether `v` in column `j` may be a pivot: non-zero, not NaN, and at
+    /// least [`THRESHOLD`] times its column's largest magnitude.
+    fn passes(&mut self, v: T, j: usize, step: usize) -> bool {
+        let m = v.magnitude();
+        m > 0.0 && m >= THRESHOLD * self.colmax(j, step)
+    }
+
+    /// Whether active entry `(i, j)` may be a pivot.
+    fn candidate(&mut self, i: usize, j: usize, step: usize) -> bool {
+        match self.value(i, j) {
+            Some(v) => self.passes(v, j, step),
+            None => false,
+        }
+    }
+
+    /// The candidate with the smallest key `(Markowitz count, row,
+    /// column)`, or `None` when there is none.
+    ///
+    /// Rows and columns are visited by increasing count `k` (Duff, Erisman
+    /// and Reid, *Direct Methods for Sparse Matrices*, §9.2): once every
+    /// row and column with fewer than `k` entries has been seen, every
+    /// unseen entry has a count of at least `(k − 1)²`, so the search
+    /// stops when the best found is below that. Equal counts are searched
+    /// on, so the tie rule is decided over every tied candidate.
+    fn pick(&mut self, step: usize) -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize, usize)> = None;
+        let mut k = 0;
+        loop {
+            let next_row = self.by_row.range((k, 0)..).next().map(|e| e.0);
+            let next_col = self.by_col.range((k, 0)..).next().map(|e| e.0);
+            k = match (next_row, next_col) {
+                (Some(r), Some(c)) => r.min(c),
+                (Some(r), None) => r,
+                (None, Some(c)) => c,
+                (None, None) => break,
+            };
+            let floor = k.saturating_sub(1).saturating_mul(k.saturating_sub(1));
+            if best.is_some_and(|b| b.0 < floor) {
+                break;
+            }
+            let rows: Vec<usize> = self.by_row.range((k, 0)..(k + 1, 0)).map(|e| e.1).collect();
+            for i in rows {
+                for e in 0..self.rows[i].len() {
+                    let (j, v) = self.rows[i][e];
+                    self.consider(i, j, v, step, &mut best);
+                }
+            }
+            let cols: Vec<usize> = self.by_col.range((k, 0)..(k + 1, 0)).map(|e| e.1).collect();
+            for j in cols {
+                for e in 0..self.cols[j].len() {
+                    let i = self.cols[j][e];
+                    if let Some(v) = self.value(i, j) {
+                        self.consider(i, j, v, step, &mut best);
+                    }
+                }
+            }
+            k += 1;
+        }
+        best.map(|b| (b.1, b.2))
+    }
+
+    /// `best` replaced by entry `(i, j)` when it is a candidate with a
+    /// smaller key.
+    fn consider(
+        &mut self,
+        i: usize,
+        j: usize,
+        v: T,
+        step: usize,
+        best: &mut Option<(usize, usize, usize)>,
+    ) {
+        let count = (self.rows[i].len() - 1).saturating_mul(self.cols[j].len() - 1);
+        let key = (count, i, j);
+        if best.is_some_and(|b| b <= key) {
+            return;
+        }
+        if self.passes(v, j, step) {
+            *best = Some(key);
+        }
+    }
+
+    /// One elimination step on pivot `(p, q)`: row `p` becomes a row of U,
+    /// column `q`'s other entries become multipliers of L, and every row
+    /// with an entry in column `q` (in increasing row order) has `l` times
+    /// the pivot's row subtracted, creating fill-in where the pivot's row
+    /// has an entry it lacks. Every structural entry is updated, zero or
+    /// not, so the structure depends on the order alone.
+    fn eliminate(&mut self, p: usize, q: usize, search: bool, f: &mut Factors<T>) {
+        let mut urow = std::mem::take(&mut self.rows[p]);
+        if search {
+            self.by_row.remove(&(urow.len(), p));
+            self.by_col.remove(&(self.cols[q].len(), q));
+        }
+        let at = urow
+            .binary_search_by_key(&q, |e| e.0)
+            .expect("the pivot is in its row");
+        let v = urow.remove(at).1;
+        f.pivot.push(v);
+        f.upper.extend_from_slice(&urow);
+        f.u_start.push(f.upper.len());
+        self.col_done[q] = true;
+        for &(j, _) in &urow {
+            if search {
+                self.by_col.remove(&(self.cols[j].len(), j));
+            }
+            let c = &mut self.cols[j];
+            let at = c
+                .iter()
+                .position(|&r| r == p)
+                .expect("the row is in its columns");
+            c.swap_remove(at);
+        }
+        let mut hit = std::mem::take(&mut self.hit);
+        hit.clear();
+        hit.extend(self.cols[q].iter().copied().filter(|&i| i != p));
+        hit.sort_unstable();
+        self.cols[q].clear();
+        for &i in &hit {
+            if search {
+                self.by_row.remove(&(self.rows[i].len(), i));
+            }
+            let row = &mut self.rows[i];
+            let at = row
+                .binary_search_by_key(&q, |e| e.0)
+                .expect("the row is in the pivot's column");
+            let l = row.remove(at).1 / v;
+            f.lower.push((i, l));
+            let merged = &mut self.merged;
+            merged.clear();
+            let (mut a, mut b) = (0, 0);
+            while a < row.len() || b < urow.len() {
+                let ja = row.get(a).map_or(usize::MAX, |e| e.0);
+                let jb = urow.get(b).map_or(usize::MAX, |e| e.0);
+                if ja < jb {
+                    merged.push(row[a]);
+                    a += 1;
+                } else if jb < ja {
+                    merged.push((jb, -(l * urow[b].1)));
+                    self.cols[jb].push(i);
+                    b += 1;
+                } else {
+                    merged.push((ja, row[a].1 - l * urow[b].1));
+                    a += 1;
+                    b += 1;
+                }
+            }
+            std::mem::swap(row, merged);
+            if search {
+                self.by_row.insert((self.rows[i].len(), i));
+            }
+        }
+        f.l_start.push(f.lower.len());
+        if search {
+            for &(j, _) in &urow {
+                self.by_col.insert((self.cols[j].len(), j));
+            }
+        }
+        urow.clear();
+        self.rows[p] = urow;
+        self.hit = hit;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn matrix(a: &[&[f64]]) -> Sparse<f64> {
+        let n = a.len();
+        let mut p = Pattern::new(n);
+        for (i, row) in a.iter().enumerate() {
+            for (j, &v) in row.iter().enumerate() {
+                if v != 0.0 {
+                    p.insert(i, j);
+                }
+            }
+        }
+        let mut m = Sparse::new(&p);
+        fill(&mut m, a);
+        m
+    }
+
+    fn fill(m: &mut Sparse<f64>, a: &[&[f64]]) {
+        m.clear();
+        for (i, row) in a.iter().enumerate() {
+            for (j, &v) in row.iter().enumerate() {
+                if v != 0.0 {
+                    m.add(i, j, v);
+                }
+            }
+        }
+    }
+
+    /// Within a few ulps of `want`: these systems are well conditioned.
+    fn close(got: &[f64], want: &[f64]) {
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g - w).abs() <= 1e-12 * w.abs().max(1.0),
+                "{got:?} != {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_diagonal_is_pivoted_off_the_diagonal() {
+        let mut m = matrix(&[&[0.0, 2.0], &[4.0, 0.0]]);
+        let mut b = [6.0, 8.0];
+        m.solve(&mut b).unwrap();
+        assert_eq!(b, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_voltage_source_and_two_resistors_divide() {
+        // Unknowns v1, v2 and the source's current; 5 V on node 1, 1 kΩ
+        // from 1 to 2 and from 2 to ground. The branch row has a zero
+        // diagonal (MNA, Vladimirescu's *The SPICE Book*, §2.4).
+        let g = 1e-3;
+        let mut m = matrix(&[&[g, -g, 1.0], &[-g, 2.0 * g, 0.0], &[1.0, 0.0, 0.0]]);
+        let mut b = [0.0, 0.0, 5.0];
+        m.solve(&mut b).unwrap();
+        close(&b, &[5.0, 2.5, -2.5e-3]);
+    }
+
+    #[test]
+    fn ties_go_to_the_smaller_row_then_column() {
+        // Every entry has Markowitz count 0 here; (0, 1) has the smallest
+        // row, and of row 0's entries the smallest column.
+        let mut m = matrix(&[&[0.0, 1.0], &[1.0, 0.0]]);
+        m.solve(&mut [1.0, 1.0]).unwrap();
+        assert_eq!(m.order(), &[(0, 1), (1, 0)]);
+        // All four entries count 1: (0, 0) first.
+        let mut m = matrix(&[&[2.0, 1.0], &[1.0, 2.0]]);
+        m.solve(&mut [1.0, 1.0]).unwrap();
+        assert_eq!(m.order(), &[(0, 0), (1, 1)]);
+    }
+
+    #[test]
+    fn the_smallest_markowitz_count_wins_over_the_index() {
+        // Row 2 is a singleton: (2, 2) counts 0 against 2 or more.
+        let mut m = matrix(&[&[4.0, 1.0, 1.0], &[1.0, 4.0, 1.0], &[0.0, 0.0, 5.0]]);
+        m.solve(&mut [1.0, 1.0, 1.0]).unwrap();
+        assert_eq!(m.order()[0], (2, 2));
+    }
+
+    #[test]
+    fn a_pivot_below_the_threshold_is_passed_over() {
+        // (0, 0) would win the tie but is 1e-4 against 1 in its column.
+        let mut m = matrix(&[&[1e-4, 1.0], &[1.0, 1.0]]);
+        let mut b = [1.0, 2.0];
+        m.solve(&mut b).unwrap();
+        assert_eq!(m.order()[0], (0, 1));
+        let x0 = 1.0 / (1.0 - 1e-4);
+        close(&b, &[x0, 1.0 - 1e-4 * x0]);
+    }
 
     #[test]
     fn a_pattern_holds_its_diagonal_and_ignores_duplicates() {
