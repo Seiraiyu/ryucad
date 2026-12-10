@@ -173,6 +173,16 @@ pub fn flatten(c: &Circuit, ov: &Overrides) -> Result<Flat, Error> {
         open: Vec::new(),
     };
     cx.expand(&[top], &inst, &scope)?;
+    cx.check()?;
+    for name in ov.sources.keys() {
+        let known = cx
+            .elements
+            .iter()
+            .any(|e| &e.name == name && matches!(e.kind, FlatKind::V { .. } | FlatKind::I { .. }));
+        if !known {
+            return Err(undefined(0, "source", name));
+        }
+    }
     Ok(Flat {
         nodes: cx.nodes,
         elements: cx.elements,
@@ -657,6 +667,55 @@ impl<'a> Ctx<'a> {
     }
 }
 
+impl Ctx<'_> {
+    /// The names elements read, now every element is known: `F`, `H`
+    /// and `W` name a voltage source; `B`'s `I()` an element with a
+    /// branch current (`V`, `L`, `E`, `H`, or a voltage `B`); `K` two
+    /// inductors; `B`'s `V()` nodes some element connects.
+    fn check(&self) -> Result<(), Error> {
+        let kind = |n: &str| self.elements.iter().find(|e| e.name == n).map(|e| &e.kind);
+        for l in &self.later {
+            let (ok, what, name, line, file) = match l {
+                Later::Source(n, line, f) => (
+                    matches!(kind(n), Some(FlatKind::V { .. })),
+                    "source",
+                    n,
+                    line,
+                    f,
+                ),
+                Later::Branch(n, line, f) => (
+                    matches!(
+                        kind(n),
+                        Some(
+                            FlatKind::V { .. }
+                                | FlatKind::L { .. }
+                                | FlatKind::E { .. }
+                                | FlatKind::H { .. }
+                                | FlatKind::B { voltage: true, .. }
+                        )
+                    ),
+                    "source",
+                    n,
+                    line,
+                    f,
+                ),
+                Later::Inductor(n, line, f) => (
+                    matches!(kind(n), Some(FlatKind::L { .. })),
+                    "inductor",
+                    n,
+                    line,
+                    f,
+                ),
+                Later::Node(n, line, f) => (self.index.contains_key(n), "node", n, line, f),
+            };
+            if !ok {
+                return Err(in_file(undefined(*line, what, name), file.as_deref()));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -957,5 +1016,101 @@ mod tests {
             }
         );
         assert_eq!(f.elements.len(), 13);
+    }
+
+    #[test]
+    fn every_refusal_has_its_kind_and_line() {
+        let err = |t: &str| flat(t).unwrap_err();
+        let c = read("t\nV1 1 0 1\n");
+        let bad = Overrides {
+            sources: BTreeMap::from([("v9".into(), 3.0)]),
+            ..Overrides::default()
+        };
+        assert_eq!(flatten(&c, &bad), Err(undefined(0, "source", "v9")));
+        assert_eq!(err("t\nR1 1 0 {nope}\n"), undefined(2, "param", "nope"));
+        assert_eq!(
+            err("t\n.param a={b}\n.param b=1\nR1 1 0 1\n"),
+            undefined(2, "param", "b")
+        );
+        assert_eq!(err("t\n.param a={b} b={a}\n"), undefined(2, "param", "b"));
+        assert_eq!(err("t\nD1 1 0 dx\n"), undefined(2, "model", "dx"));
+        assert_eq!(err("t\nX1 1 0 nosub\n"), undefined(2, "subckt", "nosub"));
+        assert_eq!(
+            err("t\nF1 1 0 vx 2\nR1 1 0 1\n"),
+            undefined(2, "source", "vx")
+        );
+        assert_eq!(
+            err("t\nR9 1 0 1\nF1 1 0 r9 2\n"),
+            undefined(3, "source", "r9")
+        );
+        assert_eq!(
+            err("t\nK1 L1 L2 0.5\nL1 1 0 1\n"),
+            undefined(2, "inductor", "l2")
+        );
+        assert_eq!(err("t\nB1 1 0 v=V(zz)\n"), undefined(2, "node", "zz"));
+        assert_eq!(err("t\nB1 1 0 v=I(vq)\n"), undefined(2, "source", "vq"));
+        assert_eq!(err("t\nB1 1 0 v={k}*2\n"), undefined(2, "param", "k"));
+        assert_eq!(
+            err("t\n.subckt a 1\nX1 1 b\n.ends\n.subckt b 1\nX1 1 a\n.ends\nX1 1 a\n"),
+            perr(6, "recursive subcircuit a".into())
+        );
+        assert_eq!(
+            err("t\nR1 1 0 {1/0}\n"),
+            perr(2, "r1's value inf isn't finite".into())
+        );
+        assert_eq!(
+            err("t\nR1 1 0 1\nr1 2 0 1\n"),
+            perr(3, "r1 is written twice".into())
+        );
+        assert_eq!(
+            err("t\n.subckt s a b\n.ends\nX1 1 s\n"),
+            perr(4, "x1 has 1 nodes, s has 2 ports".into())
+        );
+        assert_eq!(
+            err("t\nT1 1 0 2 0 z0=50\n"),
+            perr(2, "t1 has neither td nor f".into())
+        );
+        assert_eq!(
+            err("t\nV1 1 0 pwl(1 0 0 1)\n"),
+            perr(2, "v1's PWL time 0 comes after 1".into())
+        );
+        assert_eq!(
+            err("t\n.model qn pnp\nD1 1 0 qn\n"),
+            Error::Unsupported {
+                line: 3,
+                what: "d1's model qn of type pnp".into()
+            }
+        );
+        assert_eq!(
+            err("t\n.subckt s a params: k=1\n.ends\nX1 1 s j=2\n"),
+            undefined(4, "param", "j of s")
+        );
+        assert_eq!(
+            err("t\nQ1 c b e nomodel\n"),
+            undefined(2, "model", "nomodel")
+        );
+        assert_eq!(
+            err("t\n.param p={V(a)}\n"),
+            perr(2, ".param p: V(a) in a parameter's value".into())
+        );
+    }
+
+    #[test]
+    fn refusals_inside_an_included_file_name_it() {
+        let files = |p: &str, _: Option<&str>| {
+            (p == "m.lib").then(|| b"* m\n.model dq npn bf={nope}\n".to_vec())
+        };
+        let c = parse(
+            b"t\n.include m.lib\nQ1 1 2 0 dq\n",
+            &ParseOptions {
+                title: true,
+                include: &files,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            flatten(&c, &Overrides::default()),
+            Err(undefined(2, "param", "nope (in m.lib)"))
+        );
     }
 }
