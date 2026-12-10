@@ -22,6 +22,7 @@
 
 pub mod controlled;
 pub mod coupled;
+pub mod diode;
 pub mod junction;
 pub mod line;
 pub mod passive;
