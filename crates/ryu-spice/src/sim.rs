@@ -323,23 +323,36 @@ impl<'a> Engine<'a> {
         }))
     }
 
-    /// SPICE3's `CKTop`: Newton from the junctions' starting voltages,
-    /// refused as `analysis` when it doesn't converge (Task 4 adds the
-    /// continuations).
+    /// SPICE3's `CKTop`: Newton, then gmin stepping, then source
+    /// stepping, each continuation recorded in the log; refused as
+    /// `analysis` when all fail.
     fn operating_point(&mut self, mode: Mode, analysis: &'static str) -> Result<(), Error> {
         let start = self.log.iterations;
+        let tried = self.log.continuations.len();
         self.hold_history();
         let plain = Step::new(mode, Init::Junction, self.options.itl1);
-        let fail = match self.newton(&plain)? {
+        let mut fail = match self.newton(&plain)? {
             Ok(()) => return Ok(()),
             Err(f) => f,
         };
+        let mut device = fail.device.take();
+        self.log.continuations.push("gmin".into());
+        match self.gmin_stepping(mode)? {
+            Ok(()) => return Ok(()),
+            Err(f) => fail = f,
+        }
+        device = fail.device.take().or(device);
+        self.log.continuations.push("source".into());
+        match self.source_stepping(mode)? {
+            Ok(()) => return Ok(()),
+            Err(f) => fail = f,
+        }
         Err(Error::NoConvergence {
             analysis,
             node: fail.node,
-            device: fail.device,
+            device: fail.device.or(device),
             iterations: (self.log.iterations - start) as usize,
-            continuations: Vec::new(),
+            continuations: self.log.continuations[tried..].to_vec(),
             time: None,
         })
     }
@@ -350,6 +363,69 @@ impl<'a> Engine<'a> {
         for s in rest {
             s.copy_from_slice(&s0[0]);
         }
+    }
+
+    /// A conductance of `gmin·10^k` on every node's diagonal for
+    /// `k = 10, 9, …, 0`, each from the last solution, then a solve
+    /// without it (SPICE3's gmin stepping).
+    fn gmin_stepping(&mut self, mode: Mode) -> Result<Result<(), Failure>, Error> {
+        let mut init = Init::Junction;
+        for k in (0..=10).rev() {
+            let mut g = self.options.gmin;
+            for _ in 0..k {
+                g *= 10.0;
+            }
+            let step = Step {
+                gdiag: g,
+                ..Step::new(mode, init, self.options.itl1)
+            };
+            if let Err(f) = self.newton(&step)? {
+                return Ok(Err(f));
+            }
+            init = Init::Float;
+        }
+        self.newton(&Step::new(mode, Init::Float, self.options.itl1))
+    }
+
+    /// Every independent source scaled from 0 to 1: a step of 0.1,
+    /// halved after a failure (from the last solution that converged)
+    /// down to 1e-4, doubled after a success up to 0.1 (SPICE3's source
+    /// stepping, simplified).
+    fn source_stepping(&mut self, mode: Mode) -> Result<Result<(), Failure>, Error> {
+        let itl1 = self.options.itl1;
+        let at0 = Step {
+            src_factor: 0.0,
+            ..Step::new(mode, Init::Junction, itl1)
+        };
+        if let Err(f) = self.newton(&at0)? {
+            return Ok(Err(f));
+        }
+        let mut factor: f64 = 0.0;
+        let mut step: f64 = 0.1;
+        let mut good = (self.x.clone(), self.states[0].clone());
+        while factor < 1.0 {
+            let next = (factor + step).min(1.0);
+            let s = Step {
+                src_factor: next,
+                ..Step::new(mode, Init::Float, itl1)
+            };
+            match self.newton(&s)? {
+                Ok(()) => {
+                    factor = next;
+                    good = (self.x.clone(), self.states[0].clone());
+                    step = (step * 2.0).min(0.1);
+                }
+                Err(f) => {
+                    self.x.copy_from_slice(&good.0);
+                    self.states[0].copy_from_slice(&good.1);
+                    step /= 2.0;
+                    if step < 1e-4 {
+                        return Ok(Err(f));
+                    }
+                }
+            }
+        }
+        Ok(Ok(()))
     }
 
     /// Real waveforms: one vector per unknown but ground, from `rows`
@@ -377,5 +453,112 @@ impl<'a> Engine<'a> {
             complex: Vec::new(),
             log: self.log.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dev::passive::Resistor;
+
+    /// A device that won't converge: until it has loaded `after` times
+    /// (its count in its state), or with `needs_source` until it has
+    /// seen its sources scaled below 1.
+    struct Stubborn {
+        after: f64,
+        needs_source: bool,
+        s: usize,
+    }
+
+    impl Device for Stubborn {
+        fn name(&self) -> &str {
+            "x1.stubborn"
+        }
+
+        fn states(&self) -> usize {
+            1
+        }
+
+        fn set_states(&mut self, first: usize) {
+            self.s = first;
+        }
+
+        fn load(&self, ctx: &mut Load) {
+            if self.needs_source {
+                if ctx.src_factor < 1.0 {
+                    ctx.state0[self.s] = 1.0;
+                }
+                if ctx.state0[self.s] == 0.0 {
+                    ctx.unconverged(self.name());
+                }
+            } else {
+                ctx.state0[self.s] += 1.0;
+                if ctx.state0[self.s] < self.after {
+                    ctx.unconverged(self.name());
+                }
+            }
+        }
+
+        fn ac_load(&self, _ctx: &mut crate::core::AcLoad) {}
+    }
+
+    /// An operating point of a resistor and `stub`: the log, or the
+    /// refusal.
+    fn op_with(stub: Stubborn) -> Result<RunLog, Error> {
+        let built = Built {
+            devices: vec![
+                Box::new(Resistor::new("r1", 1, 0, 1e3).unwrap()),
+                Box::new(stub),
+            ],
+            unknowns: vec!["0".into(), "v(a)".into()],
+            states: 1,
+        };
+        let (options, work) = (Options::default(), Work::default());
+        let mut e = Engine::new(built, 1, &options, &work, 27.0);
+        e.operating_point(Mode::Dc, "op").map(|()| e.log.clone())
+    }
+
+    #[test]
+    fn gmin_stepping_rescues_a_slow_operating_point() {
+        let log = op_with(Stubborn {
+            after: 150.0,
+            needs_source: false,
+            s: 0,
+        })
+        .unwrap();
+        assert_eq!(log.continuations, ["gmin"]);
+    }
+
+    #[test]
+    fn source_stepping_follows_gmin_stepping() {
+        let log = op_with(Stubborn {
+            after: 0.0,
+            needs_source: true,
+            s: 0,
+        })
+        .unwrap();
+        assert_eq!(log.continuations, ["gmin", "source"]);
+    }
+
+    #[test]
+    fn an_operating_point_that_never_converges_names_its_device() {
+        let e = op_with(Stubborn {
+            after: f64::INFINITY,
+            needs_source: false,
+            s: 0,
+        })
+        .unwrap_err();
+        // itl1 each: plain Newton, gmin's first step, source's first.
+        assert_eq!(
+            e,
+            Error::NoConvergence {
+                analysis: "op",
+                node: "v(a)".into(),
+                device: Some("x1.stubborn".into()),
+                iterations: 300,
+                continuations: vec!["gmin".into(), "source".into()],
+                time: None,
+            }
+        );
     }
 }
