@@ -543,3 +543,22 @@ fn a_tighter_tolerance_takes_more_steps_and_lands_closer() {
     // SPICE's defaults (trtol 7) allow a few per cent here.
     assert!(loose.1 < 3e-2, "{loose:?}");
 }
+
+#[test]
+fn time_points_land_on_a_piecewise_lines_corners() {
+    let pwl = Wave::Pwl(vec![(0.0, 0.0), (1e-3, 1.0), (1.5e-3, 1.0), (3e-3, -1.0)]);
+    let w = run(
+        Net::new()
+            .v("v1", "a", "0", wave(pwl.clone()))
+            .r("r1", "a", "0", 1e3)
+            .flat(),
+        &tran(1e-4, 4e-3, None, false),
+    )
+    .unwrap();
+    let va = w.real("v(a)").unwrap();
+    for corner in [1e-3, 1.5e-3, 3e-3, 4e-3] {
+        let k = w.x.iter().position(|&t| t == corner);
+        assert!(k.is_some(), "{corner} not in {:?}", w.x);
+        assert_eq!(va[k.unwrap()], pwl.value(corner, 1e-4, 4e-3));
+    }
+}

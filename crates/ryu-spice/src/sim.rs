@@ -252,8 +252,14 @@ impl Simulator {
             .iter()
             .map(|d| d.max_step())
             .fold(f64::INFINITY, f64::min);
-        // Task 10 adds the sources' breakpoints.
-        let bps = [spec.stop];
+        let mut bps = Vec::new();
+        for d in &e.devices {
+            d.breakpoints(spec.step, spec.stop, &mut bps);
+        }
+        bps.push(spec.stop);
+        bps.retain(|t| *t > 0.0 && *t <= spec.stop);
+        bps.sort_by(f64::total_cmp);
+        bps.dedup();
 
         let mut delta = spec.step.min(spec.stop / 100.0) / 10.0;
         let mut deltas = [delta; 4];
