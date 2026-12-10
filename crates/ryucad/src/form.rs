@@ -149,17 +149,228 @@ pub(crate) fn from_given(
     Ok(Feature::Form(Box::new(x)))
 }
 
-/// Builds a form: Task 17.
-pub(crate) fn build(
-    _part: &Part,
-    _solids: &crate::solid::Solids,
+use crate::rebuild::{Built, Made, Origins, Results, Run};
+use crate::solid::Solids;
+use ryukei::geom::{Frame, Vector3};
+use ryukei::name::{Event, Name, OpKey};
+use ryukei::sheet_metal::{FormShape, FormSpec, SheetOptions};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// A form's place key: `ryucad.form\0<part>\0<feature>\0<point>`.
+pub fn place_key(part: &Id, feature: &Id, point: &Id) -> Name {
+    Name::from_u128(OpKey::from_bytes(format!("ryucad.form\0{part}\0{feature}\0{point}").as_bytes()).0)
+}
+
+/// The kernel's shape of `x`'s sizes.
+pub(crate) fn shape(x: &Form) -> FormShape {
+    use crate::doc::form::{KERF_MM, Ramp, Shape};
+    match &x.shape {
+        Shape::Dimple {
+            diameter,
+            depth,
+            angle,
+            hole,
+        } => FormShape::Dimple {
+            diameter: diameter.meters(),
+            depth: depth.meters(),
+            angle: angle
+                .as_ref()
+                .map_or(core::f64::consts::FRAC_PI_2, |a| a.radians()),
+            hole: hole.as_ref().map(|h| h.meters()),
+        },
+        Shape::LancedBridge {
+            length,
+            width,
+            height,
+            ramp,
+            kerf,
+        } => {
+            let h = height.meters();
+            let run = match ramp {
+                Ramp::Angle(a) => h / ryukei::math::tan(a.radians()),
+                Ramp::Length(l) => l.meters(),
+            };
+            FormShape::LancedBridge {
+                length: length.meters(),
+                width: width.meters(),
+                height: h,
+                run,
+                kerf: kerf.as_ref().map_or(KERF_MM * 1e-3, |k| k.meters()),
+            }
+        }
+    }
+}
+
+/// Each place of `x`: its point and its frame (origin the point, `z` the
+/// sketch's normal, `x` the sketch's `x` turned by `rotation`).
+pub(crate) fn places(
+    part: &Part,
     id: &Id,
-    _x: &Form,
-    _before: &dyn crate::rebuild::Results,
-    _run: &crate::rebuild::Run,
-) -> Result<crate::rebuild::Made> {
-    Err(Error::new(
-        Code::SheetMetalFailed,
-        format!("form {id}: not built yet"),
-    ))
+    x: &Form,
+    before: &dyn Results,
+) -> Result<Vec<(Id, Frame)>> {
+    let solved = crate::rebuild::sketch_input(part, id, &x.sketch, before)?;
+    let at = crate::hole::sketch_points("form", id, &x.sketch, &x.points, solved)?;
+    let rot = x.rotation.as_ref().map_or(0.0, |r| r.radians());
+    let (sn, cs) = ryukei::math::sin_cos(rot);
+    let f = &solved.frame;
+    let ex = f.apply_vector(Vector3::new(cs, sn, 0.0));
+    let ez = f.apply_vector(Vector3::new(0.0, 0.0, 1.0));
+    at.into_iter()
+        .map(|(p, q)| {
+            let frame = Frame::new(q, ez, ex).map_err(|e| {
+                Error::new(Code::InvalidParam, format!("form {id}: {e}")).with("feature", id)
+            })?;
+            Ok((p, frame))
+        })
+        .collect()
+}
+
+/// The inner radius `x`'s bends take: its own, else its solid's
+/// founder's, else the thickness.
+pub(crate) fn radius(part: &Part, x: &Form, t: f64) -> f64 {
+    x.radius
+        .as_ref()
+        .map(|r| r.meters())
+        .or_else(|| crate::sheet_metal::founder(part, &x.target).map(|b| b.radius.meters()))
+        .unwrap_or(t)
+}
+
+/// A form: its places pressed into its target in one kernel call under
+/// the feature's key. The request's cancel is checked before and after.
+pub(crate) fn build(
+    part: &Part,
+    solids: &Solids,
+    id: &Id,
+    x: &Form,
+    before: &dyn Results,
+    run: &Run,
+) -> Result<Made> {
+    let target = crate::rebuild::target(part, solids, id, &x.target, before)?;
+    let refuse = |e| crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e);
+    let in_force = sites(target);
+    let model = ryukei::sheet_metal::recognize_with(&target.body, &SheetOptions::default(), &in_force)
+        .map_err(refuse)?;
+    let (shape, radius) = (shape(x), radius(part, x, model.thickness));
+    let at = places(part, id, x, before)?;
+    let specs: Vec<FormSpec> = at
+        .iter()
+        .map(|(p, frame)| FormSpec {
+            key: place_key(&part.id, id, p),
+            frame: *frame,
+            up: !x.down,
+            shape,
+            radius,
+        })
+        .collect();
+    run.job.check()?;
+    let key = crate::rebuild::op_key(&part.id, id);
+    let made = ryukei::sheet_metal::form(key, &target.body, &specs, &SheetOptions::default(), &in_force)
+        .map_err(|e| crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e))?;
+    run.job.check()?;
+    let labels: BTreeMap<Name, Value> = at
+        .iter()
+        .map(|(p, _)| (place_key(&part.id, id, p), json!({"feature": id, "form_at": p})))
+        .collect();
+    let origins = origins(id, target, &labels, &made);
+    let built = crate::rebuild::finish(id, "form", made, origins)?;
+    Ok(Made::new(vec![(x.target.clone(), Arc::new(built))]))
+}
+
+/// A form's origins: what each place's piece or cut `Placed` is that
+/// place's label with `part: form | cut`, carried through splits; a name
+/// the target had keeps its origin; anything else is the feature's.
+pub(crate) fn origins(
+    id: &Id,
+    target: &Built,
+    labels: &BTreeMap<Name, Value>,
+    made: &(ryukei::topo::Body, ryukei::name::Journal),
+) -> Origins {
+    let mut tools: BTreeMap<u128, (Value, &'static str)> = BTreeMap::new();
+    for (k, label) in labels {
+        tools.insert(k.to_u128(), (label.clone(), "form"));
+        tools.insert(ryukei::sheet_metal::cut_key(*k), (label.clone(), "cut"));
+    }
+    let mut from: BTreeMap<Name, Value> = BTreeMap::new();
+    for e in made.1.events() {
+        match e {
+            Event::Placed { tool, to, .. } => {
+                if let Some((label, part)) = tools.get(&tool.0) {
+                    let mut o = label.clone();
+                    o["part"] = json!(part);
+                    from.insert(*to, o);
+                }
+            }
+            Event::Split { parent, children } => {
+                if let Some(o) = from.get(parent).cloned() {
+                    for c in children {
+                        from.insert(*c, o.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    crate::rebuild::names(&made.0)
+        .into_iter()
+        .map(|n| {
+            let o = from
+                .get(&n)
+                .cloned()
+                .or_else(|| target.origins.get(&n.to_string()).map(|o| (*o).clone()))
+                .unwrap_or_else(|| json!({"feature": id}));
+            (n.to_string(), o)
+        })
+        .collect()
+}
+
+/// A form place's reference key from an origin: `<feature>/<point>`, or
+/// a pattern's `<pattern>/<seed>/<point>/<instance>`.
+pub(crate) fn form_ref_key(o: &Value) -> String {
+    let s = |k: &str| {
+        o.get(k).map(|v| match v {
+            Value::String(x) => x.clone(),
+            Value::Array(a) => a
+                .iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            other => other.to_string(),
+        })
+    };
+    let (feature, at) = (s("feature").unwrap_or_default(), s("form_at").unwrap_or_default());
+    match (s("seed"), s("instance")) {
+        (Some(seed), Some(i)) => format!("{feature}/{seed}/{at}/{i}"),
+        _ => format!("{feature}/{at}"),
+    }
+}
+
+/// The forms `b` holds, each with its reference key (see
+/// [`form_ref_key`]): its piece's faces grouped by the place their
+/// origins name, as the kernel's `Form`, named by a hash of the key.
+pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
+    let mut by: BTreeMap<String, Vec<Name>> = BTreeMap::new();
+    for f in b.body.faces() {
+        let n = b.body.face(f).expect("a face").name;
+        let Some(o) = b.origins.get(&n.to_string()) else {
+            continue;
+        };
+        if o.get("form_at").is_none() || o["part"] != "form" {
+            continue;
+        }
+        by.entry(form_ref_key(o)).or_default().push(n);
+    }
+    by.into_iter()
+        .map(|(k, mut faces)| {
+            faces.sort();
+            let name = Name::from_u128(OpKey::from_bytes(format!("ryucad.form\0{k}").as_bytes()).0);
+            (k, ryukei::sheet_metal::Form { name, faces })
+        })
+        .collect()
+}
+
+/// The forms `b` holds, as the kernel takes them.
+pub fn sites(b: &Built) -> Vec<ryukei::sheet_metal::Form> {
+    site_refs(b).into_iter().map(|(_, f)| f).collect()
 }

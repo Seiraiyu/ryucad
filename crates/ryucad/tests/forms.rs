@@ -1,0 +1,71 @@
+//! Forms through the protocol (ryucad 42.B): bridges and dimples on a
+//! plate, patterned, in sheet.get, flat.get, DXF, render --flat and
+//! forms.list; interference; edits and deletes.
+
+mod common;
+
+use common::{must, project};
+use ryucad::session::Session;
+use serde_json::{Value, json};
+
+fn add(s: &mut Session, f: Value) -> Value {
+    let mut f = f;
+    f["part"] = json!("p");
+    must(s, "feature.add", f)
+}
+
+/// A 100 × 60 × 2 mm plate `plate`, and a sketch `t` on its top with
+/// fixed points p1.. at `pts` (mm).
+fn plate_with_points(s: &mut Session, pts: &[[f64; 2]]) {
+    add(s, json!({"type": "sketch", "id": "s", "plane": "xy"}));
+    let mut ops = Vec::new();
+    for (i, at) in [[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 60.0]]
+        .iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "id": format!("q{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("q{}", i + 1)}));
+    }
+    for i in 1..=4 {
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
+    }
+    must(s, "sketch.edit", json!({"part": "p", "sketch": "s", "ops": ops}));
+    add(
+        s,
+        json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
+               "radius": "1 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    add(
+        s,
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
+    );
+    let mut ops = Vec::new();
+    for (i, at) in pts.iter().enumerate() {
+        ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    must(s, "sketch.edit", json!({"part": "p", "sketch": "t", "ops": ops}));
+}
+
+#[test]
+fn a_dimple_and_a_bridge_build_and_the_plate_stays_sheet_metal() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm", "direction": "down"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
+    let forms = v["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{v}");
+    assert_eq!(forms[0]["ref"], "p/b/p2", "{v}");
+    assert_eq!(forms[1]["ref"], "p/d/p1", "{v}");
+}
