@@ -26,6 +26,7 @@ pub mod coupled;
 pub mod diode;
 pub mod junction;
 pub mod line;
+pub mod mos;
 pub mod passive;
 pub mod source;
 pub mod switch;
