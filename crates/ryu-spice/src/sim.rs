@@ -235,10 +235,20 @@ impl Simulator {
     fn tran(&self, spec: &TranSpec, work: &Work) -> Result<Waveforms, Error> {
         check_tran(spec)?;
         let o = &self.options;
-        let mut e = self.engine(work, false)?;
+        let mut e = self.engine(work, spec.uic)?;
         e.tstep = spec.step;
         e.tstop = spec.stop;
-        e.operating_point(Mode::TranOp, "op")?;
+        if spec.uic {
+            e.load(
+                Mode::TranOp,
+                Init::Junction,
+                0.0,
+                Integration::default(),
+                1.0,
+            );
+        } else {
+            e.operating_point(Mode::TranOp, "op")?;
+        }
         for k in 1..4 {
             let (head, tail) = e.states.split_at_mut(k);
             tail[0].copy_from_slice(&head[0]);

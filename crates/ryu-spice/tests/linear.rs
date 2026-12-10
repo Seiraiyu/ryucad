@@ -562,3 +562,63 @@ fn time_points_land_on_a_piecewise_lines_corners() {
         assert_eq!(va[k.unwrap()], pwl.value(corner, 1e-4, 4e-3));
     }
 }
+
+/// A series RLC discharging its capacitor (`uic`, 1 V): `v(a) =
+/// e^{−αt}(cos ωd·t + α/ωd·sin ωd·t)`. With a step of at most 1 µs
+/// (ωd·h ≈ 0.03) the trapezoid's phase error over five periods is
+/// below 1e-3 of a period, so the waveform is within 1e-3 and each
+/// rising zero crossing within 1e-3 of a period of the closed form's.
+#[test]
+fn an_rlc_rings_at_its_damped_frequency() {
+    let (r, l, c) = (10.0, 1e-3, 1e-6);
+    let w = run(
+        Net::new()
+            .c("c1", "a", "0", c, Some(1.0))
+            .l("l1", "a", "b", l, None)
+            .r("r1", "b", "0", r)
+            .flat(),
+        &tran(1e-6, 1e-3, Some(1e-6), true),
+    )
+    .unwrap();
+    let alpha = r / (2.0 * l);
+    let wd = ryu_math::sqrt(1.0 / (l * c) - alpha * alpha);
+    let exact = |t: f64| {
+        ryu_math::exp(-alpha * t) * (ryu_math::cos(wd * t) + alpha / wd * ryu_math::sin(wd * t))
+    };
+    let va = w.real("v(a)").unwrap();
+    for (&t, &v) in w.x.iter().zip(va).skip(1) {
+        assert!((v - exact(t)).abs() < 1e-3, "{t}: {v} vs {}", exact(t));
+    }
+    // Rising crossings, linearly interpolated.
+    let mut ups = Vec::new();
+    for k in 2..w.x.len() {
+        if va[k - 1] < 0.0 && va[k] >= 0.0 {
+            let f = va[k - 1] / (va[k - 1] - va[k]);
+            ups.push(w.x[k - 1] + f * (w.x[k] - w.x[k - 1]));
+        }
+    }
+    let period = 2.0 * PI / wd;
+    assert!(ups.len() >= 4, "{ups:?}");
+    for p in ups.windows(2) {
+        assert!(((p[1] - p[0]) - period).abs() < 1e-3 * period, "{ups:?}");
+    }
+}
+
+/// A charged capacitor (`ic` 5 V, `uic`) into 1 kΩ: `5·e^{−t/RC}` within
+/// 1e-3 of its start.
+#[test]
+fn a_charged_capacitor_discharges_from_its_ic() {
+    let w = run(
+        Net::new()
+            .c("c1", "a", "0", 1e-6, Some(5.0))
+            .r("r1", "a", "0", 1e3)
+            .flat(),
+        &tran(1e-5, 5e-3, None, true),
+    )
+    .unwrap();
+    let va = w.real("v(a)").unwrap();
+    for (&t, &v) in w.x.iter().zip(va).skip(1) {
+        let want = 5.0 * ryu_math::exp(-t / 1e-3);
+        assert!((v - want).abs() < 5e-3, "{t}: {v} vs {want}");
+    }
+}
