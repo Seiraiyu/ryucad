@@ -8,7 +8,7 @@
 //! untouched one keeps its key through an update.
 
 use super::board::{Layers, arc_ops, contour_of};
-use super::footprint::{Holes, shapes_of, simple_pad};
+use super::footprint::{Holes, contours_shape, rings, shapes_of, simple_pad};
 use crate::altium::board::Left;
 use crate::board::file::{Contour, CopperLayer, Hole, Op, Track, Via};
 use crate::board::pour::{Islands, Pour};
@@ -74,12 +74,6 @@ pub fn net_refs(
         }
     }
     out
-}
-
-/// Whether a set is plain copper: no pad usage (`NONE` is none), no
-/// geometry usage, not a clearance.
-fn plain(s: &Set) -> bool {
-    s.pad_usage.as_deref().is_none_or(|u| u == "NONE") && s.geometry_usage.is_none() && !s.negative
 }
 
 /// A path's steps as tracks: one a segment, an arc each curve (a curve
@@ -151,6 +145,14 @@ fn path_tracks(
     degenerate
 }
 
+/// Whether a set's strokes are tracks: no geometry usage, not a
+/// clearance. Its pad usage doesn't count, as its pads are apart from its
+/// features: KiCad 10 draws a net's tracks in the set of its vias
+/// (`padUsage="VIA"`).
+fn strokes(s: &Set) -> bool {
+    s.geometry_usage.is_none() && !s.negative
+}
+
 /// Every copper stroke of a net as tracks (ryu-eda 11.E Task 16). A stroke
 /// on no net, or on a net no placed pad or rail is on, is left out and
 /// counted; a square pen is taken as round, said.
@@ -168,7 +170,7 @@ pub fn tracks(
         let Some(&layer) = layers.copper.get(&f.layer) else {
             continue;
         };
-        for s in f.sets.iter().filter(|s| plain(s)) {
+        for s in f.sets.iter().filter(|s| strokes(s)) {
             for d in &s.features {
                 let Drawn::Stroke { path, pen } = d else {
                     continue;
@@ -500,9 +502,8 @@ pub fn shapes(
                         *dropped.entry("primitive".into()).or_default() += free;
                     }
                 }
-                if !plain(s) {
-                    continue;
-                }
+                // Its features whatever its pad usage: KiCad 10 draws a
+                // net's zone fills in the set of its vias.
                 for d in &s.features {
                     let contour = match d {
                         Drawn::Area { contour, fill, .. } if *fill != Fill::Void => contour,
@@ -548,20 +549,50 @@ pub fn shapes(
                             c.edges.len()
                         ),
                     );
-                    if !crate::altium::board::contour_ok(&c) {
+                    // An outline touching itself (KiCad's zone fills run
+                    // in to each hole and back along a slit) is its
+                    // region's outer rings, a pour each: a pour's holes
+                    // are filled again, as a contour's cutouts are.
+                    let outlines = if crate::altium::board::contour_ok(&c) {
+                        vec![(key, c)]
+                    } else {
+                        let whole = ryu_ipc2581::parse::geom::Contour {
+                            outer: contour.outer.clone(),
+                            holes: Vec::new(),
+                        };
+                        let mut holes = 0;
+                        rings(&contours_shape(std::slice::from_ref(&whole)), &mut holes)
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(_, r)| r.len() >= 3)
+                            .map(|(i, r)| {
+                                let edges = r[1..]
+                                    .iter()
+                                    .chain(std::iter::once(&r[0]))
+                                    .map(|&to| Op::Line { to })
+                                    .collect();
+                                let k = Key::new("pour", format!("{}#{i}", key.key));
+                                (k, Contour { start: r[0], edges })
+                            })
+                            .filter(|(_, c)| crate::altium::board::contour_ok(c))
+                            .collect()
+                    };
+                    if outlines.is_empty() {
                         left.add("contour");
                         continue;
                     }
                     poured.insert((f.layer.clone(), net.clone()));
-                    let pour = Pour {
-                        contour: Some(c),
-                        whole: false,
-                        priority: 1,
-                        islands: Islands::Keep,
-                        ..Pour::whole("", layer)
-                    };
-                    if b.pours.insert(key, (nr.clone(), pour)).is_some() {
-                        left.add("duplicate");
+                    for (key, c) in outlines {
+                        let pour = Pour {
+                            contour: Some(c),
+                            whole: false,
+                            priority: 1,
+                            islands: Islands::Keep,
+                            ..Pour::whole("", layer)
+                        };
+                        if b.pours.insert(key, (nr.clone(), pour)).is_some() {
+                            left.add("duplicate");
+                        }
                     }
                 }
             }
@@ -719,6 +750,68 @@ mod tests {
             .map(|n| n.0.error.details["reason"].clone())
             .collect();
         assert_eq!(reasons, ["degenerate", "no_net", "square_pen"], "{notes:?}");
+    }
+
+    #[test]
+    fn strokes_and_areas_in_a_via_set_are_tracks_and_pours_too() {
+        // KiCad 10 writes a net's strokes and zone fills beside its vias
+        // in a set of padUsage VIA, wrapped in a UserSpecial (PDNLab's
+        // pad_shapes and thermal_relief).
+        let text = samples::SETS_DOC.replace(
+            "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+            "</LayerFeature><LayerFeature layerRef=\"BOTTOM\"><Set net=\"ZEROCROSS\" padUsage=\"VIA\"><Features><UserSpecial><Line startX=\"0\" startY=\"0\" endX=\"0.1\" endY=\"0\"><LineDesc lineWidth=\"0.008\" lineEnd=\"ROUND\"/></Line><Line startX=\"0.1\" startY=\"0\" endX=\"0.1\" endY=\"0.1\"><LineDesc lineWidth=\"0.008\" lineEnd=\"ROUND\"/></Line><Contour><Polygon><PolyBegin x=\"1\" y=\"1\"/><PolyStepSegment x=\"1.2\" y=\"1\"/><PolyStepSegment x=\"1.2\" y=\"1.2\"/><PolyStepSegment x=\"1\" y=\"1.2\"/><PolyStepSegment x=\"1\" y=\"1\"/></Polygon></Contour></UserSpecial></Features></Set></LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        tracks(&doc, &layers, &refs, &mut b, "b.xml", &mut Vec::new());
+        let bottom = b
+            .tracks
+            .values()
+            .filter(|(_, t)| t.layer == CopperLayer::Bottom)
+            .count();
+        assert_eq!(bottom, 2, "{:?}", b.tracks);
+        let mut notes = Vec::new();
+        shapes(&doc, &layers, &refs, &mut b, "b.xml", &mut notes);
+        let pours: Vec<_> = b
+            .pours
+            .values()
+            .filter(|(_, p)| p.layer == CopperLayer::Bottom)
+            .collect();
+        assert_eq!(pours.len(), 1, "{notes:?}");
+    }
+
+    #[test]
+    fn a_fractured_area_is_a_pour_of_its_outer_ring() {
+        // KiCad writes a zone fill with a hole as one outline that runs
+        // in to the hole and back along a slit (thermal_relief): it
+        // touches itself, so its outer ring is the pour.
+        let keyhole = "<PolyBegin x=\"0\" y=\"0\"/><PolyStepSegment x=\"0.5\" y=\"0\"/><PolyStepSegment x=\"0.5\" y=\"0.4\"/><PolyStepSegment x=\"0.4\" y=\"0.4\"/><PolyStepSegment x=\"0.4\" y=\"0.6\"/><PolyStepSegment x=\"0.6\" y=\"0.6\"/><PolyStepSegment x=\"0.6\" y=\"0.4\"/><PolyStepSegment x=\"0.5\" y=\"0.4\"/><PolyStepSegment x=\"0.5\" y=\"0\"/><PolyStepSegment x=\"1\" y=\"0\"/><PolyStepSegment x=\"1\" y=\"1\"/><PolyStepSegment x=\"0\" y=\"1\"/><PolyStepSegment x=\"0\" y=\"0\"/>";
+        let text = samples::SETS_DOC.replace(
+            "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+            &format!("</LayerFeature><LayerFeature layerRef=\"BOTTOM\"><Set net=\"ZEROCROSS\"><Features><Contour><Polygon>{keyhole}</Polygon></Contour></Features></Set></LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">"),
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        let mut notes = Vec::new();
+        shapes(&doc, &layers, &refs, &mut b, "b.xml", &mut notes);
+        let pours: Vec<_> = b
+            .pours
+            .values()
+            .filter(|(_, p)| p.layer == CopperLayer::Bottom)
+            .collect();
+        assert_eq!(pours.len(), 1, "{notes:?}");
+        let c = pours[0].1.contour.as_ref().unwrap();
+        let mut at: Vec<[i64; 2]> = std::iter::once(c.start)
+            .chain(c.edges.iter().map(|e| match e {
+                Op::Line { to } | Op::Arc { to, .. } => *to,
+            }))
+            .collect();
+        at.sort();
+        at.dedup();
+        assert_eq!(
+            at,
+            [[0, 0], [0, 25_400_000], [25_400_000, 0], [25_400_000, 25_400_000]]
+        );
     }
 
     #[test]

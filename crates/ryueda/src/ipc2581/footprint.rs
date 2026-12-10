@@ -236,7 +236,7 @@ pub(crate) fn board_contour(path: &Path) -> Option<ryu_board::geom::Contour> {
 
 /// Outer rings of a ryu-board shape, flattened (holes are counted in
 /// `holes`, as ryueda's custom pads hold none).
-fn rings(shape: &ryu_board::shape::Shape, holes: &mut usize) -> Vec<Vec<Point>> {
+pub(crate) fn rings(shape: &ryu_board::shape::Shape, holes: &mut usize) -> Vec<Vec<Point>> {
     use ryu_copper::poly;
     let opts = poly::FlattenOptions::new(FLATTEN_NM);
     let merged = poly::merge_layer(&poly::flatten_shape(shape, &opts), &[]);
@@ -251,7 +251,7 @@ fn rings(shape: &ryu_board::shape::Shape, holes: &mut usize) -> Vec<Vec<Point>> 
 }
 
 /// Regions of parsed contours as a ryu-board shape.
-fn contours_shape(cs: &[Contour]) -> ryu_board::shape::Shape {
+pub(crate) fn contours_shape(cs: &[Contour]) -> ryu_board::shape::Shape {
     use ryu_board::geom::Region;
     let regions = cs.iter().filter_map(|c| {
         let outer = board_contour(&c.outer)?;
