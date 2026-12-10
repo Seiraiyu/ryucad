@@ -159,3 +159,54 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Why `FlangesMeet` doesn't need the notch.** Design 1320 said `FlangesMeet` would learn the notch. It doesn't need to: the notch lies on another bend's strip, never on the flange's side plane, so it can't overlap a footprint `FlangesMeet` compares (question 1817 on plan 42.A).
 - **Testing.** `flange/tests.rs` covers bend ends, the relief refusal, the notch in every position, and `bend_ends`. `tests/sheet_metal.rs` covers #1465's L with tabs on both ends in every position, built, recognized, unfolded and refolded to itself, and a `bend_outside` tab unfolded and refolded. The `bend_ends` golden section has the L in each position, its flat, pattern and refold.
 - **Limits.** Tabs on both the web's and the leg's ends at one cap touch at their corner and fuse into one flange, so `unfold` is `BendLoop` (a closed box corner). Set one back to part them.
+
+## Forms (decided in ryucad 42.B)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.B (phases 2 and 3, issue #1508). The plan is document 1328.
+
+- **API.**
+  - `sheet_metal::form(key, &Body, &[FormSpec], &SheetOptions, &[Form]) -> (Body, Journal)` presses forms into a sheet-metal body that already holds `forms`.
+  - A `FormSpec` has:
+    - `key`, which keys its piece and names the form;
+    - `frame`, whose origin lies on a flange's side, its `z` that side's outward normal and its `x` the form's length;
+    - `up`;
+    - `shape`, a `FormShape::LancedBridge { length, width, height, run, kerf }` or `Dimple { diameter, depth, angle, hole }`;
+    - `radius`, the inner radius of its bends.
+  - A `Form` is a name and its faces' names. `recognize_with`, `flange_with` and `redraw_with` take the forms in force; `recognize`, `flange` and `redraw` are the same with none. `form_renamed` carries a form through a journal.
+- **Tools** (`form/tools.rs`).
+  - A form's piece is the sheet's section along its die line (`form/section.rs`, ryucad's bent-section offset ported for lines: each corner bent at `r` and `r + t` about one centre, keys by role and index). A dimple's section is revolved a whole turn, touching its axis or stopping at its hole. A bridge's section (a flat lead past each root, the ramps and the top) is extruded across its width.
+  - Its cut is the footprint through the sheet, `t` past both sides: a dimple's rim cylinder (`mouth + (r + t) tan((π − angle) / 4) + t`), or a bridge's rectangle (`length / 2 + (r + t) + t` long each way, `width / 2 + kerf` across).
+  - The piece's rim lies on the cut's walls, face to face.
+  - Sizes that can't make the shape are `BadFormSize { what: FormSize, form }`. A floor or a line its bends eat is refused by the section, as the size that ate it.
+- **Booleans.** Every cut is subtracted in one boolean (key `Name::derive(key, FormCut, [])`, each tool `cut_key(form)`), and every piece is united in another (under `key`, each tool the form's own key). New roles are `SheetMetalRole::Form` and `FormCut` (15/4 and 15/5). Before anything is built:
+  - **`meets`:** footprints as convex polygons in the first form's plane (a dimple's rim circumscribed by 64 sides), separating axes, refused `FormsMeet` within `SHORTEST`;
+  - **`inside`:** each cut intersected with the body may keep, of the body's own faces, only its flanges' sides and their split pieces, refused `FormOffFlange { form, face }`.
+
+  The result must recognize with the forms (renamed through the journal) and the new ones, else `NotSheetAfter`.
+- **Recognition.**
+  - `read(b, options, forms)` sets the forms' faces aside in every scan: cones, bend pieces, flat sides, sharp corners, the layout's free faces and walls.
+  - Each form is given to the one flange whose faces border it (`SheetModel::forms`, `FormIn { name, faces, flange }`). A bend, a wall or two flanges is `FormOnBend { form, face }`.
+  - `SheetModel`'s `Debug` is written by hand and writes `forms` only when there are some, so every golden that hashes a model's text kept it.
+- **Unfold and the pattern.**
+  - Unfold gives each form's faces its flange's region, so they move rigidly with it.
+  - The pattern (and `redraw_with`) leaves out the forms' faces and any loop touching them: a form's rim is no hole. A dimple's rim borders it all round; a bridge's runs along its lances' kerf between its attached ends. The lances are drawn as ryucad's marks, not loops.
+  - Refold needs nothing new: form faces lie in no strip and join their flange's group across their edges.
+- **Testing.**
+  - `form/tests.rs` covers:
+    - sections;
+    - a boss set aside and given to its flange;
+    - unfolding without its rim;
+    - redraw;
+    - dimples (up, down, pierced) and bridges, each piece and cut sound;
+    - refusals.
+  - `tests/sheet_metal.rs` covers:
+    - a dimple and a bridge pressed into a plate, recognized, unfolded and refolded to themselves;
+    - meeting and off-flange refusals;
+    - volumes (the plate less the footprint plus the piece, within `1e-12` m³);
+    - names across sizes;
+    - a flange beside a form.
+  - The `forms` golden section holds a holed dimple down and a bridge up: the body, the model, the flat with its pattern, and the refold. No other golden moved.
+- **Limits.**
+  - Bridges are lanced on both sides only (a one-sided bridge needs 42.C's cheeks).
+  - No form lies across a bend.
+  - The kernel never finds a form from geometry alone: a form is the names it is given.

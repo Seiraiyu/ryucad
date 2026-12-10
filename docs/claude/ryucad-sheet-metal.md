@@ -34,3 +34,56 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Behaviour.** A flange on an edge that ends on another bend's line (a tab on the end of a bent web) builds: the kernel notches that bend's end as deep as the flange trims the base (see `kernel-sheet-metal.md`, Bend ends). The notch's faces have the origin `{feature, flange_of: <edge>, part: bend_end}`. Nothing in the file changes; feature format 11 still.
 - **Refusals.** `relief_on_bend` (`edge`, `vertex`, `bend`; `setback` in millimetres rounded up to the hundredth; the hint gives `--end-setback <vertex>=<setback>mm` or the automatic notch). A flange's `not_sheet_after` whose edges end on bends (`ryukei::sheet_metal::bend_ends`) gets a hint naming those ends and both remedies.
 - **Testing.** `sheet_metal/tests.rs` covers the reason, setback and hints. `tests/sheet_metal.rs` (`tabs_on_an_ls_web_ends_notch_its_bend`) builds #1465's own L (20 mm web and leg, 1.5 mm, R1.5, 445.8 mm) with 16 mm tabs on both web ends. It checks the volume against the closed form (trim, notch, bend and straight), a `bend_end` face, three bends in `sheet.get`, and an unfold with three bend lines in `flat.get`.
+
+## Forms (decided in ryucad 42.B)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.B (phases 2 to 4, issue #1508). The plan is document 1328.
+
+- **The file.** `form` (`doc::form`, feature format 29) holds:
+  - `target`, `sketch` and `points` (sketch point IDs);
+  - `shape`, either `lanced_bridge` (`length`, `width`, `height`, `ramp` `{angle}` or `{length}`, and `kerf`, 0.1 mm unless written) or `dimple` (`diameter`, `depth`, `angle`, 90° unless written, and `hole_diameter`);
+  - `rotation`, which turns every place's length from the sketch's `x`;
+  - `direction`, `up` written as nothing, or `down`;
+  - `radius`, the founder's unless written.
+
+  The shape is `shape`, not `kind`, because `kind` is every file's header. There is one `rotation` per feature, because points are plain IDs to the protocol and renumbering. The owner accepted both on question 1824.
+- **Building.**
+  - One kernel `form` call per feature or pattern, under its `OpKey`. Each place is keyed `ryucad.form\0<part>\0<feature>\0<point>`; a pattern's instance takes the pattern's instance key.
+  - Origins are `{feature, form_at: <point>, part: form | cut}`, and a pattern's add `seed` and `instance`.
+  - A solid's forms are read from its faces' origins whenever they're needed (`form::site_refs`: the piece's faces grouped by place). Nothing goes in `Made` or the disk cache. Every feature that keeps names keeps forms: unfold, refold, patterns, mirrors and splits.
+  - Flanges, unfolds, flats and the sheet report recognize with them.
+- **Patterns.**
+  - A pattern repeats forms linearly or circularly, never mixed with other seeds. Mirror and fill patterns are refused `invalid_param`.
+  - An instance the kernel refuses as off its flange or meeting another form is skipped with `feature_no_effect`. With every instance skipped, the result is `operation_no_effect`.
+- **Frames and marks.**
+  - A form's frame comes from its own faces (`form::frame_of`): a dimple's axis from its cone and tori, and a bridge's middle from its vertices across its bends' axes and along its length. It stands up or down as seen from the plane it is measured on.
+  - Marks (`FlatOf::marks`) are drawn in the pattern's frame from the file's sizes:
+    - a dimple's rim circle and pierced hole;
+    - a bridge's footprint and two lances on the kerf's centre;
+    - a note: `BRIDGE 25×6×5 UP` or `DIMPLE ⌀12 ↧2.5 90° DOWN ⌀3 HOLE`.
+- **Where marks show.**
+  - **`flat.get`** gives `forms` (`ref`, `shape`, `direction`, `note`, `centre_mm`, `outline_mm`, `lances_mm`) and each pierced hole as a loop `{outer: false, form}`.
+  - **DXF** (`ryuformats::dxf::write_with`) adds the layers `LANCE`, `FORMS` (dashed) and `FORM_NOTES`, only when there are marks, so a flat without forms keeps its bytes.
+  - **`render --flat`** draws outlines dashed (`render::FORM`), lances and holes solid (`render::LANCE`), and with `labels` the notes.
+- **The reading.** `forms.list` / `ryucad forms PART [SOLID] [--csv] [--rev]` gives each form's:
+  - `ref`, `feature`, `shape`, `direction` and `note`;
+  - `centre_mm` and `axis` on the folded solid;
+  - `flange` and `faces`;
+  - `clearances_mm`: the least distances in the flat to a bend line, the outline, a hole and another form, measured between polylines at the display chord (`chord_mm`), `null` where there are none.
+- **Git and the app.**
+  - Textconv flattens a form one line a field.
+  - The merge driver takes `ramp` as one value.
+  - Renumbering follows `sketch`, `target` and `points`.
+  - The app's tree shows a form as an edge flange until it has a glyph and panel (#1510).
+- **A fix on the way.** `sketch.edit` reached an `unreachable!` for a base flange's sketch (the arm listing what sweeps and holes name). Base flanges and forms are in it now.
+- **Testing.**
+  - `tests/forms.rs` covers:
+    - a dimple and a bridge;
+    - a formed plate flanged, unfolded and flattened;
+    - a pattern;
+    - marks in `flat.get` and DXF;
+    - `forms.list` against the closed-form rim;
+    - #1508's acceptance tests 1 (ten bridges, twenty lances), 3 (a bridge pressed down clashes in `interference` and `check`, not once deleted) and 4 (a size edit, a moved point, a delete back to the plate's faces);
+    - a base flange's sketch edit.
+  - Unit tests cover the file, `Feature::Form`, the CLI's flags, frames, textconv, merge and renumbering.
+  - The fuzz seed `feature/4b8ad0ca…` has its regression test.
