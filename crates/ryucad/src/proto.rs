@@ -607,9 +607,27 @@ pub struct FeatureFields {
     /// A helix's number of turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turns: Option<Value>,
-    /// A helix's height along its axis.
+    /// A helix's height along its axis; a form's height (a bridge's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Value>,
+    /// A form's shape: `lanced_bridge` or `dimple`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// A form's width (a bridge's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Value>,
+    /// A bridge's lances' kerf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kerf: Option<Value>,
+    /// A bridge's ramp: `{angle}` or `{length}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<Value>,
+    /// How far a form's length turns from its sketch's x.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Value>,
+    /// A dimple's pierced hole's diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole_diameter: Option<Value>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,
