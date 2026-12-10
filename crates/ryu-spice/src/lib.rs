@@ -3,7 +3,9 @@
 //! resolves includes against its own files. 12.A holds the deck reader;
 //! 12.B adds circuits and the engine.
 
+pub mod circuit;
 pub mod deck;
 pub mod error;
+pub mod expr;
 
 pub use error::Error;
