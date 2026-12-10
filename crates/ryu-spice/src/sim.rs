@@ -53,28 +53,70 @@
 //!   point alone).
 //! - Answers are the accepted time points at or after `start`, never
 //!   interpolated to the printing step.
+//!
+//! From text (`Simulator::from_circuit`, `run_netlist`): the circuit's
+//! `.options` are read into `Options` (`read_options`), and the circuit
+//! is kept so a sweep of a `.param` can flatten it again at each point.
 
 use crate::Error;
 use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, TranSpec, Waveforms};
 use crate::circuit::{Flat, FlatKind};
 use crate::core::{
-    AcLoad, Accept, C64, Device, Init, Integration, Load, Mode, Options, Sink, Trunc, Work,
+    AcLoad, Accept, C64, Device, Init, Integration, Limits, Load, Method, Mode, Options, Sink,
+    Trunc, Work,
 };
 use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
+use crate::flatten::{Overrides, flatten_capped};
 use crate::matrix::{Pattern, Sparse};
+use crate::netlist::Circuit;
 use rayon::prelude::*;
 
-/// A flat circuit and its options, ready to run any analysis.
+/// A flat circuit and its options, ready to run any analysis; and the
+/// circuit as written, when it was made from one, for sweeps of a
+/// parameter.
 #[derive(Clone, Debug)]
 pub struct Simulator {
     flat: Flat,
     options: Options,
+    circuit: Option<Circuit>,
 }
 
 impl Simulator {
+    /// A simulator of a flat circuit. It can't sweep a `.param`, having
+    /// no text to flatten again: that is `from_circuit`'s.
     pub fn new(flat: Flat, options: Options) -> Simulator {
-        Simulator { flat, options }
+        Simulator {
+            flat,
+            options,
+            circuit: None,
+        }
+    }
+
+    /// A simulator of a circuit as written: flattened with no overrides,
+    /// its `.options` read by `read_options` (whose warnings join the
+    /// flat's), and the circuit kept so a parameter sweep flattens it
+    /// again at each point. Within `Limits::default()`'s `elements`.
+    pub fn from_circuit(c: &Circuit) -> Result<Simulator, Error> {
+        Simulator::from_circuit_capped(c, &Limits::default())
+    }
+
+    /// `from_circuit`, flattening at most `limits.elements` element
+    /// lines (`flatten::flatten_capped`).
+    pub fn from_circuit_capped(c: &Circuit, limits: &Limits) -> Result<Simulator, Error> {
+        let mut flat = flatten_capped(c, &Overrides::default(), limits.elements)?;
+        let (options, warnings) = read_options(&c.options)?;
+        flat.warnings.extend(warnings);
+        Ok(Simulator {
+            flat,
+            options,
+            circuit: Some(c.clone()),
+        })
+    }
+
+    /// The circuit as written, when it was made from one.
+    pub fn circuit(&self) -> Option<&Circuit> {
+        self.circuit.as_ref()
     }
 
     /// The circuit it runs.
@@ -378,6 +420,85 @@ impl Simulator {
         }
         Ok(e.real("tran", "time".into(), xs, &rows))
     }
+}
+
+/// The largest iteration count an option may set (`itl1`, `itl2`,
+/// `itl4`), so a text can't make a run's Newton unbounded.
+pub const MAX_ITERATIONS: f64 = 1_000.0;
+
+/// A circuit's `.options` (as `netlist::Circuit::options` holds them,
+/// in the order written, a later one replacing an earlier) into
+/// `Options`, starting from SPICE3's defaults: `reltol` (in `(0, 1)`),
+/// `abstol`, `vntol`, `chgtol`, `trtol` (each positive), `gmin` (not
+/// negative), `itl1`, `itl2`, `itl4` (whole, from 1 to
+/// `MAX_ITERATIONS`), `method=gear` or `method=trap` (`trapezoidal`),
+/// `maxord` (1 or 2). `temp` and `tnom` are `flatten`'s. A value an
+/// option can't take is `Error::Invalid` naming `.options <name>`; an
+/// option the engine doesn't know (`noacct`, `post`) is a warning,
+/// `Error::Unsupported` at line 0 (the circuit keeps no line for an
+/// option), never a refusal.
+pub fn read_options(written: &[(String, f64)]) -> Result<(Options, Vec<Error>), Error> {
+    let mut o = Options::default();
+    let mut warnings = Vec::new();
+    for (name, v) in written {
+        let v = *v;
+        let bad = |why: &str| Error::Invalid {
+            element: format!(".options {name}"),
+            message: format!("{v} {why}"),
+        };
+        let positive = |v: f64| {
+            if v.is_finite() && v > 0.0 {
+                Ok(v)
+            } else {
+                Err(bad("isn't a positive value"))
+            }
+        };
+        let iterations = |v: f64| {
+            if v.fract() == 0.0 && (1.0..=MAX_ITERATIONS).contains(&v) {
+                Ok(v as usize)
+            } else {
+                Err(bad("isn't a whole number of iterations from 1 to 1000"))
+            }
+        };
+        match name.as_str() {
+            "reltol" => {
+                o.reltol = positive(v)?;
+                if o.reltol >= 1.0 {
+                    return Err(bad("isn't below 1"));
+                }
+            }
+            "abstol" => o.abstol = positive(v)?,
+            "vntol" => o.vntol = positive(v)?,
+            "chgtol" => o.chgtol = positive(v)?,
+            "trtol" => o.trtol = positive(v)?,
+            "gmin" => {
+                if !(v.is_finite() && v >= 0.0) {
+                    return Err(bad("isn't a conductance"));
+                }
+                o.gmin = v;
+            }
+            "itl1" => o.itl1 = iterations(v)?,
+            "itl2" => o.itl2 = iterations(v)?,
+            "itl4" => o.itl4 = iterations(v)?,
+            "maxord" => {
+                if v != 1.0 && v != 2.0 {
+                    return Err(bad("isn't an order of 1 or 2"));
+                }
+                o.maxord = v as usize;
+            }
+            "method=gear" => o.method = Method::Gear,
+            "method=trap" | "method=trapezoidal" => o.method = Method::Trapezoidal,
+            "temp" | "tnom" => {}
+            _ if name.starts_with("method") => {
+                return Err(bad("names no integration method (gear, trap)"));
+            }
+            _ => warnings.push(Error::Unsupported {
+                line: 0,
+                what: format!(".options {name}"),
+            }),
+        }
+    }
+    Ok((o, warnings))
 }
 
 /// The values a sweep takes: `start + k·step` for
