@@ -809,7 +809,14 @@ pub fn mirror_copy(
         .into_iter()
         .map(|n| {
             let n = n.to_string();
-            let o = json!({"feature": id, "mirror_of": n});
+            let mut o = json!({"feature": id, "mirror_of": n});
+            // A form's face carries its form's origin (ryucad 42.B), so the
+            // copy holds the form too, under the mirror.
+            if let Some(src) = source.origins.get(&n)
+                && crate::form::form_origin(src).is_some()
+            {
+                o["form"] = (*src).clone();
+            }
             (n, o)
         })
         .collect();

@@ -412,3 +412,51 @@ fn a_base_flanges_sketch_edits() {
     let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
     assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
 }
+
+/// A mirror's copy of a formed plate holds the forms too, each under the
+/// mirror: its sheet report, flat and forms list read them.
+#[test]
+fn a_mirror_copy_keeps_its_forms() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "mirror", "id": "m", "solid": "plate", "plane": "yz", "operation": "new"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "m"}));
+    let refs: Vec<&str> = v["forms"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .map(|f| f["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs, ["p/m/b/p2", "p/m/d/p1"], "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "m"}));
+    let forms = f["forms"].as_array().unwrap_or_else(|| panic!("{f}"));
+    assert_eq!(forms.len(), 2, "{f}");
+    // The rims are no holes: the copy's outline alone.
+    assert_eq!(f["loops"].as_array().unwrap().len(), 1, "{f}");
+    let l = must(&mut s, "forms.list", json!({"part": "p", "solid": "m"}));
+    let d = l["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ref"] == "p/m/d/p1")
+        .unwrap_or_else(|| panic!("{l}"));
+    // Mirrored in yz: the dimple's centre at x = -25 mm.
+    let x = d["centre_mm"][0].as_f64().unwrap();
+    assert!((x + 25.0).abs() < 1e-6, "{d}");
+    // The source keeps its own.
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 2, "{v}");
+}

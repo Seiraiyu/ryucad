@@ -392,9 +392,23 @@ pub(crate) fn form_ref_key(o: &Value) -> String {
     }
 }
 
+/// A form piece's face's origin: its reference key and the origin that
+/// names its form. A mirror's copy (`{feature: m, mirror_of, form}`)
+/// carries the source face's origin in `form`, and its key is the
+/// source's under the mirror (`m/<key>`), as far as a chain of mirrors
+/// goes.
+pub(crate) fn form_origin(o: &Value) -> Option<(String, &Value)> {
+    if let Some(inner) = o.get("form") {
+        let (k, at) = form_origin(inner)?;
+        return Some((format!("{}/{k}", o.get("feature")?.as_str()?), at));
+    }
+    (o.get("form_at").is_some() && o["part"] == "form").then(|| (form_ref_key(o), o))
+}
+
 /// The forms `b` holds, each with its reference key (see
-/// [`form_ref_key`]): its piece's faces grouped by the place their
-/// origins name, as the kernel's `Form`, named by a hash of the key.
+/// [`form_ref_key`], under a mirror for a mirror's copy): its piece's
+/// faces grouped by the place their origins name, as the kernel's
+/// `Form`, named by a hash of the key.
 pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
     let mut by: BTreeMap<String, Vec<Name>> = BTreeMap::new();
     for f in b.body.faces() {
@@ -402,10 +416,10 @@ pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
         let Some(o) = b.origins.get(&n.to_string()) else {
             continue;
         };
-        if o.get("form_at").is_none() || o["part"] != "form" {
+        let Some((key, _)) = form_origin(o) else {
             continue;
-        }
-        by.entry(form_ref_key(o)).or_default().push(n);
+        };
+        by.entry(key).or_default().push(n);
     }
     by.into_iter()
         .map(|(k, mut faces)| {
@@ -646,10 +660,11 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
     };
     let mut out = Vec::new();
     for (key, site) in site_refs(&f.body) {
-        let Some(o) = site
+        let Some((_, o)) = site
             .faces
             .first()
             .and_then(|n| f.body.origins.get(&n.to_string()))
+            .and_then(|o| form_origin(o))
         else {
             continue;
         };
