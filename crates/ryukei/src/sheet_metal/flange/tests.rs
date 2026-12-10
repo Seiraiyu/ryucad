@@ -525,3 +525,46 @@ fn flanges_on_bodies_that_arent_sheet_metal_are_refused() {
         Err(crate::Error::InvalidSheetMetal(_))
     ));
 }
+
+/// The plate flanged square on its `+x` edge, material inside: an L
+/// whose `+y` top edge runs from its free end to the bend's line.
+fn l_bracket() -> Body {
+    let b = plate();
+    flanged(&b, &[square(east(&b))]).0
+}
+
+/// The L's top edge along its `+y` wall.
+fn north(b: &Body) -> Name {
+    edge_at(b, Point3::new(0.01, LY, T))
+}
+
+#[test]
+fn an_end_on_a_bends_line_is_a_bend_end() {
+    let b = l_bracket();
+    let p = &planned(&b, &[square(north(&b))]).unwrap()[0];
+    let on: Vec<usize> = (0..2).filter(|&k| p.bend_ends[k].is_some()).collect();
+    assert_eq!(on.len(), 1, "{:?}", p.bend_ends);
+    let k = on[0];
+    let at = if k == 0 {
+        p.start
+    } else {
+        p.at(p.length, 0.0, 0.0)
+    };
+    assert!((at.x - (LX - (R + T))).abs() < 1e-12, "{at:?}");
+    let end = p.bend_ends[k].unwrap();
+    assert!(close(end.radius, R));
+    assert!(close(end.angle, FRAC_PI_2));
+    // Set back from that end, it is no bend end.
+    let mut spec = square(north(&b));
+    spec.setbacks[k] = 0.005;
+    spec.reliefs[k] = Relief::Rectangular {
+        width: 0.001,
+        depth: 0.001,
+    };
+    let p = &planned(&b, &[spec]).unwrap()[0];
+    assert_eq!(p.bend_ends, [None, None]);
+    // On the plate alone, no end lies on a bend.
+    let plate = plate();
+    let p = &planned(&plate, &[square(east(&plate))]).unwrap()[0];
+    assert_eq!(p.bend_ends, [None, None]);
+}

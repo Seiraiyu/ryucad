@@ -2,11 +2,11 @@
 //! flange checked against the others, before anything is built.
 
 use super::super::shape::{self, flat};
-use super::super::{EdgeFlange, FlangePosition, Measure, Relief, SheetModel};
-use crate::geom::{Curve, Point3, UnitVector3};
+use super::super::{Bend, EdgeFlange, FlangePosition, Measure, Relief, SheetModel};
+use crate::geom::{Curve, Frame, Point3, UnitVector3};
 use crate::name::Name;
 use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
-use crate::topo::{Body, EdgeId, FaceId};
+use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::{FlangeSize, SheetMetalError};
 use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +14,22 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The shortest length a flange makes anything of: a bend's inner arc, a
 /// straight flange, the edge left between setbacks, a relief's width.
 pub(crate) const SHORTEST: f64 = 10.0 * LINEAR_RESOLUTION;
+
+/// Where an end of a flange's edge lies on another bend's line: the
+/// flange's cut runs on across that bend's strip there (the bend-end
+/// notch, [`super::tools::notch`]), so the new bend never meets the old
+/// one's end (#1465).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BendEnd {
+    /// The bend's name.
+    pub(crate) bend: Name,
+    /// Its axis frame: `z` along the axis, `x` towards its line on its
+    /// first flange, its angle running from 0 there to `angle`.
+    pub(crate) axis: Frame,
+    /// Its inner radius.
+    pub(crate) radius: f64,
+    pub(crate) angle: f64,
+}
 
 /// An edge flange resolved against its body, in the edge's frame: `s` along
 /// the edge from its start vertex, `x` into the base from the wall, and the
@@ -44,6 +60,9 @@ pub(crate) struct Planned {
     pub(crate) span: [f64; 2],
     /// The reliefs cut at the start and end: `None` where none is needed.
     pub(crate) reliefs: [Relief; 2],
+    /// The bends the start and end lie on the line of, with no setback
+    /// there: `None` elsewhere.
+    pub(crate) bend_ends: [Option<BendEnd>; 2],
 }
 
 impl Planned {
@@ -79,7 +98,7 @@ pub(crate) fn plan(
         if !seen.insert(spec.edge) {
             return Err(SheetMetalError::DuplicateFlange { edge: spec.edge });
         }
-        out.push(one(b, e, spec, &sides, model.thickness, tol)?);
+        out.push(one(b, e, spec, &sides, model, &by_name, tol)?);
     }
     out.sort_by_key(|p| p.edge);
     meets(&out)?;
@@ -92,9 +111,11 @@ fn one(
     e: EdgeId,
     spec: &EdgeFlange,
     sides: &BTreeMap<Name, UnitVector3>,
-    t: f64,
+    model: &SheetModel,
+    by_name: &BTreeMap<Name, EdgeId>,
     tol: f64,
 ) -> Result<Planned, SheetMetalError> {
+    let t = model.thickness;
     let edge = spec.edge;
     let not = SheetMetalError::NotAFlangeEdge { edge };
     let bad = |what| SheetMetalError::BadSize { what, edge };
@@ -188,6 +209,29 @@ fn one(
             _ => return Err(bad(FlangeSize::Relief)),
         };
     }
+    let mut bend_ends = [None; 2];
+    for (k, v) in [ed.start, ed.end].into_iter().enumerate() {
+        let Some(bend) = bend_at(b, model, by_name, v) else {
+            continue;
+        };
+        if spec.setbacks[k] > 0.0 {
+            continue;
+        }
+        if !shape::parallel(w, bend.axis.z(), ANGULAR_RESOLUTION) {
+            return Err(SheetMetalError::ReliefOnBend {
+                edge,
+                vertex: vertices[k],
+                bend: bend.name,
+                setback_nm: ((2.0 * t + SHORTEST) * 1e9).ceil() as u64,
+            });
+        }
+        bend_ends[k] = Some(BendEnd {
+            bend: bend.name,
+            axis: bend.axis,
+            radius: bend.radius,
+            angle: bend.angle,
+        });
+    }
     Ok(Planned {
         edge,
         vertices,
@@ -203,6 +247,25 @@ fn one(
         straight,
         span: [s0, length - s1],
         reliefs,
+        bend_ends,
+    })
+}
+
+/// The bend one of whose bend-line edges ends at vertex `v`, if any.
+pub(crate) fn bend_at<'m>(
+    b: &Body,
+    model: &'m SheetModel,
+    by_name: &BTreeMap<Name, EdgeId>,
+    v: VertexId,
+) -> Option<&'m Bend> {
+    let name = b.vertices[v].name;
+    model.bends.iter().find(|bend| {
+        bend.lines.iter().flatten().any(|l| {
+            by_name.get(l).is_some_and(|&e| {
+                let ed = &b.edges[e];
+                b.vertices[ed.start].name == name || b.vertices[ed.end].name == name
+            })
+        })
     })
 }
 
