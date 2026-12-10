@@ -274,3 +274,50 @@ fn acceptance_1_ten_bridges_and_twenty_lances() {
     assert_eq!(lances, 20);
     assert!(forms.iter().all(|x| x["note"] == "BRIDGE 25×6×5 UP"), "{f}");
 }
+
+/// #1508 acceptance 3: a lanced bridge pressed 5 mm down clashes with a
+/// part 3 mm under the sheet; with no bridge, nothing does. `check
+/// --interference` says so too.
+#[test]
+fn acceptance_3_a_bridge_pressed_down_clashes_with_what_is_under_it() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[50.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"},
+               "direction": "down"}),
+    );
+    // A block 3 mm under the sheet's bottom face (z = 0): its top at z = -3 mm.
+    must(&mut s, "part.create", json!({"part": "blk"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "blk", "type": "box", "id": "k", "params": {"x": 40, "y": 20, "z": 5}}),
+    );
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "asm", "kind": "assembly"}),
+    );
+    for (id, of, origin) in [("i1", "p", [0.0, 0.0, 0.0]), ("i2", "blk", [30.0, 20.0, -8.0])] {
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "asm", "type": "instance", "id": id, "of": of,
+                   "placement": {"origin": origin, "z": [0, 0, 1], "x": [1, 0, 0]}}),
+        );
+    }
+    let v = must(&mut s, "interference", json!({"part": "asm"}));
+    assert_eq!(v["interferences"].as_array().unwrap().len(), 1, "{v}");
+    let c = must(
+        &mut s,
+        "check",
+        json!({"part": "asm", "interference": true}),
+    );
+    let found = c.to_string().contains("instances_interfere");
+    assert!(found, "{c}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "b"}));
+    let v = must(&mut s, "interference", json!({"part": "asm"}));
+    assert!(v["interferences"].as_array().unwrap().is_empty(), "{v}");
+}
