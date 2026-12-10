@@ -39,7 +39,7 @@ fn derived(key: OpKey, role: SheetMetalRole, edge: Option<Name>) -> u128 {
 
 /// The key of the bend-end notch the flange on `edge` cuts at `vertex`:
 /// its sweep and its `ToolKey` share it.
-pub(crate) fn notch_key(key: OpKey, edge: Name, vertex: Name) -> u128 {
+pub fn notch_key(key: OpKey, edge: Name, vertex: Name) -> u128 {
     Name::derive(key, Role::SheetMetal(SheetMetalRole::Cut), &[edge, vertex]).to_u128()
 }
 

@@ -1299,3 +1299,16 @@ fn a_relief_on_a_bend_suggests_the_setback_that_clears_it() {
         "{hint}"
     );
 }
+
+#[test]
+fn a_flange_ending_on_a_bend_is_hinted_at_that_end() {
+    let part = Id::parse("p", "part").unwrap();
+    let v = ryukei::name::Name::from_u128(9);
+    let old = || Error::new(Code::SheetMetalFailed, "x").with("hint", "old");
+    let e = with_bend_ends(old(), &part, &id("plate"), &[v]);
+    let hint = e.details["hint"].as_str().unwrap();
+    assert!(hint.contains(&format!("p/plate/{v}")), "{hint}");
+    assert!(hint.contains("--end-setback"), "{hint}");
+    let e = with_bend_ends(old(), &part, &id("plate"), &[]);
+    assert_eq!(e.details["hint"], "old");
+}
