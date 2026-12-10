@@ -540,8 +540,11 @@ struct Failure {
 struct Engine<'a> {
     devices: Vec<Box<dyn Device>>,
     unknowns: Vec<String>,
-    /// Node unknowns are `1..=nodes`; branches follow.
-    nodes: usize,
+    /// Whether each `Var` is a voltage (a node, or a device's internal
+    /// node, `v(…)`) rather than a branch current: voltages converge
+    /// within `vntol` and take gmin stepping's diagonal, currents within
+    /// `abstol`.
+    voltage: Vec<bool>,
     options: &'a Options,
     work: &'a Work<'a>,
     temp: f64,
@@ -595,10 +598,16 @@ impl<'a> Engine<'a> {
                 d.load(&mut ctx);
             }
         }
+        let voltage = built
+            .unknowns
+            .iter()
+            .enumerate()
+            .map(|(v, name)| v > 0 && (v <= nodes || name.starts_with("v(")))
+            .collect();
         Engine {
             devices: built.devices,
             unknowns: built.unknowns,
-            nodes,
+            voltage,
             options,
             work,
             temp,
@@ -660,8 +669,10 @@ impl<'a> Engine<'a> {
             self.log.iterations += 1;
             let unconverged = self.load(s.mode, init, s.time, s.integration, s.src_factor);
             if s.gdiag > 0.0 {
-                for v in 0..self.nodes {
-                    self.matrix.add(v, v, s.gdiag);
+                for v in 1..self.voltage.len() {
+                    if self.voltage[v] {
+                        self.matrix.add(v - 1, v - 1, s.gdiag);
+                    }
                 }
             }
             let unknowns = &self.unknowns;
@@ -676,7 +687,7 @@ impl<'a> Engine<'a> {
                 let v = k + 1;
                 let old = self.x[v];
                 let change = (new - old).abs();
-                let tol = if v <= self.nodes { o.vntol } else { o.abstol };
+                let tol = if self.voltage[v] { o.vntol } else { o.abstol };
                 // A NaN never converges.
                 if change.is_nan() || change > o.reltol * new.abs().max(old.abs()) + tol {
                     converged = false;
@@ -981,6 +992,26 @@ mod tests {
         let (options, work) = (Options::default(), Work::default());
         let mut e = Engine::new(built, 1, &options, &work, 27.0);
         e.operating_point(Mode::Dc, "op").map(|()| e.log.clone())
+    }
+
+    /// A device's internal node (`v(<name>#…)`) is a voltage, like a
+    /// node: it converges within `vntol` and takes gmin stepping's
+    /// diagonal; a branch current doesn't.
+    #[test]
+    fn internal_nodes_are_voltages() {
+        let built = Built {
+            devices: vec![Box::new(Resistor::new("r1", 1, 0, 1e3).unwrap())],
+            unknowns: vec![
+                "0".into(),
+                "v(a)".into(),
+                "v(d1#internal)".into(),
+                "i(v1)".into(),
+            ],
+            states: 0,
+        };
+        let (options, work) = (Options::default(), Work::default());
+        let e = Engine::new(built, 1, &options, &work, 27.0);
+        assert_eq!(e.voltage, [false, true, true, false]);
     }
 
     #[test]
