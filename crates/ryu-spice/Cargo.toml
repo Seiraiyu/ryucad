@@ -7,3 +7,6 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+ryu-math = { path = "../ryu-math" }
+# Independent frequency points run in parallel, each its own solve.
+rayon = "1"
