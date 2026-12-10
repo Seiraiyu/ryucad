@@ -274,6 +274,10 @@ impl<T: Scalar> Sparse<T> {
     /// the order is a function of the pattern and the values alone. NaN is
     /// never a candidate.
     ///
+    /// The order found is reused by later solves as long as each of its
+    /// pivots is still a candidate when its step comes; when one is not,
+    /// the order is searched for again from the start, the same way.
+    ///
     /// The matrix is singular when, at some step, the active submatrix
     /// has no candidate, which happens exactly when every one of its
     /// entries is zero (a column's largest entry always passes the
@@ -283,11 +287,14 @@ impl<T: Scalar> Sparse<T> {
     /// pivoted, and `b` is left unspecified.
     pub fn solve(&mut self, b: &mut [T]) -> Result<(), usize> {
         assert_eq!(b.len(), self.n, "a right-hand side of the wrong length");
-        self.order.clear();
-        self.orderings += 1;
-        if let Err(j) = self.factor(true) {
+        let reused = !self.order.is_empty() && self.factor(false).is_ok();
+        if !reused {
             self.order.clear();
-            return Err(j);
+            self.orderings += 1;
+            if let Err(j) = self.factor(true) {
+                self.order.clear();
+                return Err(j);
+            }
         }
         self.substitute(b);
         Ok(())
@@ -688,5 +695,36 @@ mod tests {
     fn add_outside_the_pattern_panics() {
         let mut m = Sparse::<f64>::new(&Pattern::new(2));
         m.add(1, 0, 1.0);
+    }
+
+    #[test]
+    fn a_reused_order_gives_what_a_fresh_one_does() {
+        let a: &[&[f64]] = &[&[2.0, 1.0, 0.0], &[1.0, 3.0, 1.0], &[0.0, 1.0, 4.0]];
+        let a2: &[&[f64]] = &[&[5.0, -1.0, 0.0], &[2.0, 3.0, 0.5], &[0.0, 1.5, 4.0]];
+        let mut m = matrix(a);
+        m.solve(&mut [1.0, 2.0, 3.0]).unwrap();
+        fill(&mut m, a2);
+        let mut b = [1.0, 2.0, 3.0];
+        m.solve(&mut b).unwrap();
+        assert_eq!(m.orderings(), 1);
+        let mut fresh = matrix(a2);
+        let mut c = [1.0, 2.0, 3.0];
+        fresh.solve(&mut c).unwrap();
+        assert_eq!(m.order(), fresh.order());
+        assert_eq!(b.map(f64::to_bits), c.map(f64::to_bits));
+    }
+
+    #[test]
+    fn a_reused_pivot_that_fails_the_threshold_is_searched_again() {
+        let mut m = matrix(&[&[2.0, 1.0], &[1.0, 2.0]]);
+        m.solve(&mut [1.0, 1.0]).unwrap();
+        assert_eq!(m.order()[0], (0, 0));
+        fill(&mut m, &[&[1e-5, 1.0], &[1.0, 1.0]]);
+        let mut b = [1.0, 2.0];
+        m.solve(&mut b).unwrap();
+        assert_eq!(m.orderings(), 2);
+        assert_eq!(m.order()[0], (0, 1));
+        let x0 = 1.0 / (1.0 - 1e-5);
+        close(&b, &[x0, 1.0 - 1e-5 * x0]);
     }
 }
