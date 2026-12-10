@@ -3314,6 +3314,19 @@ mod tests {
     }
 
     #[test]
+    fn a_form_textconvs_one_line_a_field() {
+        let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "points": ["p1", "p2"], "shape": "lanced_bridge",
+                       "length": "25 mm", "width": "6 mm", "height": "5 mm",
+                       "ramp": {"angle": "45 deg"}, "direction": "down"});
+        let t = text(v);
+        for line in ["shape = lanced_bridge", "ramp.angle = 45 deg", "direction = down", "width = 6 mm"] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+        assert!(t.contains("points = p1, p2") || t.contains("points = [p1, p2]"), "{t}");
+    }
+
+    #[test]
     fn sheet_metal_features_textconv_one_line_a_field() {
         let n = |k: u8| format!("{k:032x}");
         let v = json!({"format": 11, "kind": "ryucad.feature", "type": "flange", "target": "plate",
