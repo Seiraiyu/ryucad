@@ -548,6 +548,134 @@ pub(crate) fn frame_of(
     Some((Frame::new(centre, n, x).ok()?, far > 0.0))
 }
 
+/// A form's mark in a flat (ryucad 42.B): its reference, shape and
+/// direction as seen from the pattern's viewer, and what DXF draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub reference: String,
+    pub shape: &'static str,
+    pub direction: &'static str,
+    pub mark: ryuformats::dxf::FormMark,
+}
+
+/// `x` (metres) in millimetres to three decimals, trailing zeros dropped.
+fn mm3(x: f64) -> String {
+    let s = format!("{:.3}", x * 1e3);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+/// The marks of `f`'s forms, read from its flat body's faces: each form's
+/// frame from its faces ([`frame_of`]), its footprint and lances from its
+/// file's sizes, in the pattern's frame; by reference.
+pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Mark> {
+    use ryukei::geom::{Plane, Point2};
+    let p = &f.pattern;
+    let plane = Plane::new(p.frame);
+    let t = p.thickness;
+    let flat = |q: ryukei::geom::Point3| {
+        let l = p.frame.to_local(q);
+        Point2::new(l.x, l.y)
+    };
+    let mut out = Vec::new();
+    for (key, site) in site_refs(&f.body) {
+        let Some(o) = site
+            .faces
+            .first()
+            .and_then(|n| f.body.origins.get(&n.to_string()))
+        else {
+            continue;
+        };
+        let owner = o.get("seed").or_else(|| o.get("feature")).and_then(Value::as_str);
+        let Some(Ok(Feature::Form(x))) = owner
+            .and_then(|s| Id::parse(s, "feature").ok())
+            .and_then(|id| part.features.get(&id))
+        else {
+            continue;
+        };
+        let Some((frame, stands)) = frame_of(&f.body.body, &site.faces, &plane) else {
+            continue;
+        };
+        let (shape, r) = (shape(x), radius(part, x, t));
+        let at = |u: f64, v: f64| flat(frame.origin() + frame.x().get() * u + frame.y().get() * v);
+        let direction = if stands { "UP" } else { "DOWN" };
+        let circle = |rad: f64| -> Vec<Point2> {
+            (0..64)
+                .map(|k| {
+                    let (sn, cs) =
+                        ryukei::math::sin_cos(core::f64::consts::TAU * k as f64 / 64.0);
+                    at(rad * cs, rad * sn)
+                })
+                .collect()
+        };
+        let (name, mark) = match shape {
+            FormShape::Dimple {
+                diameter,
+                depth,
+                angle,
+                hole,
+            } => {
+                let turn = 0.5 * (core::f64::consts::PI - angle);
+                let rim = 0.5 * diameter + (r + t) * ryukei::math::tan(0.5 * turn) + t;
+                let mut note = format!(
+                    "DIMPLE ⌀{} ↧{} {}° {direction}",
+                    mm3(diameter),
+                    mm3(depth),
+                    mm3(angle.to_degrees() * 1e-3)
+                );
+                if let Some(h) = hole {
+                    note.push_str(&format!(" ⌀{} HOLE", mm3(h)));
+                }
+                (
+                    "dimple",
+                    ryuformats::dxf::FormMark {
+                        note,
+                        centre: flat(frame.origin()),
+                        outline: circle(rim),
+                        lances: Vec::new(),
+                        cuts: hole.map(|h| vec![circle(0.5 * h)]).unwrap_or_default(),
+                    },
+                )
+            }
+            FormShape::LancedBridge {
+                length,
+                width,
+                height,
+                kerf,
+                ..
+            } => {
+                let half = 0.5 * length + (r + t) + t;
+                let (hw, lane) = (0.5 * width + kerf, 0.5 * width + 0.5 * kerf);
+                (
+                    "lanced_bridge",
+                    ryuformats::dxf::FormMark {
+                        note: format!(
+                            "BRIDGE {}×{}×{} {direction}",
+                            mm3(length),
+                            mm3(width),
+                            mm3(height)
+                        ),
+                        centre: flat(frame.origin()),
+                        outline: vec![at(-half, -hw), at(half, -hw), at(half, hw), at(-half, hw)],
+                        lances: vec![
+                            [at(-half, -lane), at(half, -lane)],
+                            [at(-half, lane), at(half, lane)],
+                        ],
+                        cuts: Vec::new(),
+                    },
+                )
+            }
+        };
+        out.push(Mark {
+            reference: format!("{}/{key}", part.id),
+            shape: name,
+            direction: if stands { "up" } else { "down" },
+            mark,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

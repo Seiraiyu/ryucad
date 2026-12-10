@@ -160,3 +160,47 @@ fn a_bridge_patterned_is_a_form_an_instance() {
     .unwrap_err();
     assert_eq!(e.code, ryucad::error::Code::InvalidParam, "{e:?}");
 }
+
+#[test]
+fn a_flats_forms_are_notes_and_lances() {
+    let (dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "12 mm", "depth": "2.5 mm", "hole_diameter": "3 mm", "direction": "down"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{f}");
+    let bridge = forms.iter().find(|x| x["shape"] == "lanced_bridge").unwrap();
+    assert_eq!(bridge["lances_mm"].as_array().unwrap().len(), 2);
+    let dimple = forms.iter().find(|x| x["shape"] == "dimple").unwrap();
+    // The flat's viewer looks at one side: the two forms stand opposite
+    // ways from it.
+    assert_ne!(bridge["direction"], dimple["direction"], "{f}");
+    let words = |x: &Value| x["direction"].as_str().unwrap().to_uppercase();
+    assert_eq!(bridge["note"], format!("BRIDGE 25×6×5 {}", words(bridge)));
+    assert_eq!(dimple["note"], format!("DIMPLE ⌀12 ↧2.5 90° {} ⌀3 HOLE", words(dimple)));
+    let c = dimple["centre_mm"].as_array().unwrap();
+    assert!(c.len() == 2);
+    // The plate's outline and the dimple's pierced hole; the rims aren't
+    // holes.
+    let loops = f["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 2, "{f}");
+    assert_eq!(loops[1]["form"], "p/d/p1");
+    let out = dir.path().join("plate.dxf");
+    let r = must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    assert_eq!(r["format"], "dxf", "{r}");
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(text.contains("LANCE") && text.contains("FORM_NOTES"));
+}

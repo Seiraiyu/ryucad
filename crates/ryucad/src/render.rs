@@ -669,6 +669,10 @@ pub const DASH: [f32; 2] = [6.0, 4.0];
 pub const BEND_UP: Rgb = [0.85, 0.65, 0.0];
 /// A bend line folding down (DXF's cyan).
 pub const BEND_DOWN: Rgb = [0.0, 0.6, 0.75];
+/// A form's outline in a flat render (ryucad 42.B).
+pub const FORM: Rgb = [0.55, 0.35, 0.75];
+/// A lance cut in a flat render.
+pub const LANCE: Rgb = [0.8, 0.1, 0.1];
 
 /// A sketch's colour for an entity in `state`.
 pub fn sketch_color(state: crate::sketch_view::EntityState) -> Rgb {
