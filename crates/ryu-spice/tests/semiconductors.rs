@@ -353,3 +353,248 @@ fn a_switching_transistor_settles() {
     let last = *c.last().unwrap();
     assert!(rel(last, want) < 1e-3, "{last} {want}");
 }
+
+// --- MOSFETs ---
+
+/// A reverse-biased bulk junction's current at `v ≤ 0`, as `MOS1load`
+/// computes it: `(is/vt + gmin)·v`.
+fn bulk(v: f64) -> f64 {
+    (1e-14 / VT + 1e-12) * v
+}
+
+/// The drain current of a level-1 device with its source and bulk
+/// grounded through sources: `id = ids − ibd`.
+fn drain_current(w: &Waveforms) -> Vec<f64> {
+    get(w, "i(vd)").iter().map(|i| -i).collect()
+}
+
+/// Level 1's square law: `β/2·vgst²·(1 + λ·vds)` in saturation and
+/// `β·(1 + λ·vds)·vds·(vgst − vds/2)` below, `β = kp·w/(l − 2·ld)`, with
+/// the drain junction's leakage `(is/vt + gmin)·vbd` taken off. Within
+/// 1e-9 relative: every terminal is fixed by a source.
+#[test]
+fn level_one_follows_the_square_law() {
+    let w = run(
+        "sq\nVD d 0 0\nVG g 0 2\nM1 d g 0 0 nm l=2u w=10u\n\
+         .model nm nmos vto=0.7 kp=100u lambda=0.02 ld=0.1u\n",
+        &dc("vd", 0.0, 5.0, 0.1),
+    )
+    .unwrap();
+    let id = drain_current(&w);
+    let beta = 100e-6 * 10e-6 / 1.8e-6;
+    let vgst = 1.3;
+    for (k, &vds) in w.x.iter().enumerate() {
+        let ids = if vds >= vgst {
+            beta / 2.0 * vgst * vgst * (1.0 + 0.02 * vds)
+        } else {
+            beta * (1.0 + 0.02 * vds) * vds * (vgst - vds / 2.0)
+        };
+        let want = ids - bulk(-vds);
+        assert!(
+            rel(id[k], want) < 1e-9 || (id[k] - want).abs() < 1e-20,
+            "{vds}: {} {want}",
+            id[k]
+        );
+    }
+}
+
+/// The body effect: with the bulk at `vbs`, the threshold is
+/// `vto + γ·(√(φ − vbs) − √φ)`; in saturation the current is
+/// `β/2·(vgs − vt)²`. Within 1e-9 relative, the junctions' leakage
+/// taken off as above.
+#[test]
+fn the_body_effect_raises_the_threshold() {
+    for vbs in [0.0, -1.0, -3.0] {
+        let w = op(&format!(
+            "body\nVD d 0 5\nVG g 0 3\nVB b 0 {vbs}\nM1 d g 0 b nm l=1u w=4u\n\
+             .model nm nmos vto=0.7 kp=50u gamma=0.6 phi=0.65\n"
+        ));
+        let vt = 0.7 + 0.6 * (ryu_math::sqrt(0.65 - vbs) - ryu_math::sqrt(0.65));
+        let ids = 50e-6 * 4.0 / 2.0 * (3.0 - vt) * (3.0 - vt);
+        let want = ids - bulk(vbs - 5.0);
+        let id = -get(&w, "i(vd)")[0];
+        assert!(rel(id, want) < 1e-9, "{vbs}: {id} {want}");
+    }
+}
+
+/// A pmos with every source reversed carries the nmos's currents
+/// reversed, within 1e-12 relative.
+#[test]
+fn a_pmos_mirrors_an_nmos() {
+    let model = "vto=0.8 kp=40u gamma=0.4 lambda=0.03 cbd=10f cgso=1n tox=20n";
+    let n = op(&format!(
+        "n\nVD d 0 3\nVG g 0 2\nVB b 0 -1\nRD d dd 1k\nM1 dd g 0 b nm l=1u w=4u\n.model nm nmos {model}\n"
+    ));
+    let p = op(&format!(
+        "p\nVD d 0 -3\nVG g 0 -2\nVB b 0 1\nRD d dd 1k\nM1 dd g 0 b pm l=1u w=4u\n.model pm pmos vto=-0.8 {}\n",
+        &model[8..]
+    ));
+    for name in ["i(vd)", "i(vb)", "v(dd)"] {
+        let (a, b) = (get(&n, name)[0], get(&p, name)[0]);
+        assert!(rel(-b, a) < 1e-12, "{name}: {a} {b}");
+    }
+}
+
+/// A CMOS inverter's switching threshold, where both devices saturate
+/// with equal currents (level 1, `λ = 0`):
+/// `vm = (vtn + r·(vdd − |vtp|))/(1 + r)`, `r = √(βp/βn)`. A millivolt
+/// below it the output is high, a millivolt above it low: with `λ = 0`
+/// the gain there is limited only by the junctions' leakage.
+#[test]
+fn a_cmos_inverter_switches_where_its_currents_balance() {
+    let net = |vin: f64| {
+        format!(
+            "inv\nVDD vdd 0 5\nVIN in 0 {vin}\nMN out in 0 0 nm l=1u w=2u\nMP out in vdd vdd pm l=1u w=4u\n\
+             .model nm nmos vto=0.7 kp=100u\n.model pm pmos vto=-0.8 kp=40u\n"
+        )
+    };
+    let r = ryu_math::sqrt(40e-6 * 4.0 / (100e-6 * 2.0));
+    let vm = (0.7 + r * (5.0 - 0.8)) / (1.0 + r);
+    let lo = get(&op(&net(vm - 1e-3)), "v(out)")[0];
+    let hi = get(&op(&net(vm + 1e-3)), "v(out)")[0];
+    assert!(lo > 2.5 + 0.5 && hi < 2.5 - 0.5, "{vm}: {lo} {hi}");
+}
+
+/// Meyer's gate capacitance in saturation is `2/3·cox·w·leff`, plus
+/// the overlaps `cgso·w` and `cgdo·w` (`cgd`'s Meyer part is 0 there):
+/// from the imaginary part of the gate current a 1 V AC source drives,
+/// divided by ω. Within 1e-9 relative.
+#[test]
+fn the_gate_capacitance_in_saturation_is_two_thirds_of_the_oxide() {
+    let w = run(
+        "cg\nVD d 0 5\nVG g 0 dc 2 ac 1\nM1 d g 0 0 nm l=2u w=10u\n\
+         .model nm nmos vto=0.7 kp=100u tox=20n cgso=0.2n cgdo=0.3n\n",
+        &ac(1e3, 1e6, 1),
+    )
+    .unwrap();
+    let cox = 3.9 * 8.854214871e-12 / 20e-9;
+    let want = 2.0 / 3.0 * cox * 10e-6 * 2e-6 + 0.2e-9 * 10e-6 + 0.3e-9 * 10e-6;
+    let i = w.complex("i(vg)").unwrap();
+    for (k, f) in w.x.iter().enumerate() {
+        let c = -i[k].im / (2.0 * std::f64::consts::PI * f);
+        assert!(rel(c, want) < 1e-9, "{f}: {c} {want}");
+    }
+}
+
+/// `rd` and `rs` add `v(m1#drain)` and `v(m1#source)`, each dropping
+/// the drain current times its resistance; within 1e-9 relative.
+#[test]
+fn drain_and_source_resistances_are_internal_nodes() {
+    let w = op("rds\nVD d 0 3\nVG g 0 2.5\nM1 d g 0 0 nm l=1u w=10u\n\
+                .model nm nmos vto=0.7 kp=100u rd=50 rs=20\n");
+    let v = |n: &str| get(&w, n)[0];
+    let id = -v("i(vd)");
+    assert!(rel(v("v(d)") - v("v(m1#drain)"), id * 50.0) < 1e-9);
+    // The source resistance carries the drain current less the drain
+    // junction's leakage plus the source junction's (both ~1e-12 A).
+    assert!(rel(v("v(m1#source)"), id * 20.0) < 1e-6);
+}
+
+/// The output characteristics of a level-2 and a level-3 device each
+/// form a monotone family: the drain current rises with `vds` at every
+/// gate voltage and with `vgs` at every drain voltage. The models carry
+/// every effect their level has: short channel (`xj`, `ld`), narrow
+/// width (`delta`), mobility degradation, velocity saturation, channel
+/// shortening and weak inversion.
+#[test]
+fn levels_two_and_three_give_monotone_output_characteristics() {
+    let models = [
+        "level=2 vto=0.8 tox=25n nsub=2e16 uexp=0.15 ucrit=5e4 vmax=6e4 neff=2 xj=0.3u \
+         ld=0.1u delta=0.4 nfs=1e11",
+        "level=2 vto=0.8 tox=25n nsub=2e16 uexp=0.15 ucrit=5e4 xj=0.3u ld=0.1u",
+        "level=3 vto=0.7 tox=20n nsub=1e16 theta=0.08 eta=0.3 kappa=0.4 vmax=1.2e5 \
+         xj=0.2u ld=0.1u delta=0.5 nfs=1e11",
+        "level=3 vto=0.7 tox=20n nsub=1e16 theta=0.08 eta=0.1 kappa=0.4 xj=0.2u ld=0.1u",
+    ];
+    for model in models {
+        let mut family: Vec<Vec<f64>> = Vec::new();
+        for vg in [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0] {
+            let w = run(
+                &format!(
+                    "fam\nVD d 0 0\nVG g 0 {vg}\nM1 d g 0 0 nm l=2u w=10u\n.model nm nmos {model}\n"
+                ),
+                &dc("vd", 0.0, 5.0, 0.1),
+            )
+            .unwrap_or_else(|e| panic!("{model} at {vg}: {e}"));
+            let id = drain_current(&w);
+            for k in 1..id.len() {
+                assert!(
+                    id[k] >= id[k - 1],
+                    "{model}: vg {vg} vd {}: {} < {}",
+                    w.x[k],
+                    id[k],
+                    id[k - 1]
+                );
+            }
+            if let Some(prev) = family.last() {
+                for k in 0..id.len() {
+                    assert!(id[k] >= prev[k], "{model}: vg {vg} vd {}", w.x[k]);
+                }
+            }
+            family.push(id);
+        }
+    }
+}
+
+/// A CMOS inverter of each level driving 100 fF settles after its
+/// input steps up: the last output is the operating point of the final
+/// input, within 1e-4 V (Newton's tolerances on a node near 0 V).
+#[test]
+fn inverters_of_every_level_settle() {
+    for level in [1, 2, 3] {
+        let net = |vin: &str| {
+            format!(
+                "inv\nVDD vdd 0 5\nVIN in 0 {vin}\nMN out in 0 0 nm l=1u w=2u ad=4p as=4p pd=8u ps=8u\n\
+                 MP out in vdd vdd pm l=1u w=4u ad=8p as=8p pd=12u ps=12u\nCL out 0 100f\n\
+                 .model nm nmos level={level} vto=0.7 tox=20n cj=0.3m cjsw=0.5n cgso=0.3n cgdo=0.3n\n\
+                 .model pm pmos level={level} vto=-0.8 tox=20n u0=250 cj=0.3m cjsw=0.5n cgso=0.3n cgdo=0.3n\n"
+            )
+        };
+        let w = run(&net("pulse(0 5 1n 0.5n 0.5n 1)"), &tran(0.1e-9, 10e-9))
+            .unwrap_or_else(|e| panic!("level {level}: {e}"));
+        let out = get(&w, "v(out)");
+        assert!(out[0] > 4.99, "level {level}: {}", out[0]);
+        let want = get(&op(&net("5")), "v(out)")[0];
+        let last = *out.last().unwrap();
+        assert!((last - want).abs() < 1e-4, "level {level}: {last} {want}");
+        assert!(w.log.accepted > 10);
+    }
+}
+
+#[test]
+fn mosfet_levels_beyond_three_are_refused() {
+    let e = run(
+        "l4\nVD d 0 1\nM1 d d 0 0 nm\n.model nm nmos level=4\n",
+        &Analysis::Op,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, Error::Unsupported { ref what, .. } if what == "MOSFET level 4"),
+        "{e:?}"
+    );
+    let e = run(
+        "ptf\nVC c 0 1\nQ1 c c 0 qm\n.model qm npn ptf=20 tf=1n\n",
+        &Analysis::Op,
+    )
+    .unwrap_err();
+    assert!(matches!(e, Error::Unsupported { .. }), "{e:?}");
+}
+
+/// The same sweeps, run twice, give the same bits: every device's
+/// arithmetic goes through `ryu_math`, in a fixed order.
+#[test]
+fn the_same_runs_give_the_same_bits() {
+    let nets = [
+        "d\nV1 a 0 0\nR1 a b 100\nD1 b 0 dm\n.model dm d is=1e-14 rs=2 cjo=1p bv=10\n",
+        "q\nV1 a 0 0\nVC c 0 3\nRB a b 10k\nQ1 c b 0 qm\n.model qm npn is=1e-15 bf=80 vaf=50 ikf=10m rb=100 re=1 rc=10\n",
+        "m\nV1 a 0 0\nVD d 0 3\nM1 d a 0 0 nm l=1u w=5u\n.model nm nmos level=3 vto=0.7 tox=20n nsub=1e16 theta=0.1 vmax=1e5 rd=10\n",
+    ];
+    for net in nets {
+        let a = run(net, &dc("v1", 0.0, 2.0, 0.05)).unwrap();
+        let b = run(net, &dc("v1", 0.0, 2.0, 0.05)).unwrap();
+        for ((n, x), (_, y)) in a.real.iter().zip(&b.real) {
+            let same = x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits());
+            assert!(same, "{n}");
+        }
+    }
+}

@@ -12,11 +12,14 @@
 //! channel current and its derivatives.
 
 use super::junction::{
-    CHARGE, EPS0, EPSOX, EPSSIL, NI, REFTEMP, Temps, any, egap, grading, invalid, junction_at,
-    non_negative, param, pbfact, positive, thermal_voltage,
+    CHARGE, Depletion, EPS0, EPSOX, EPSSIL, NI, REFTEMP, Temps, any, egap, fetlim, grading,
+    invalid, junction_at, limvds, non_negative, param, pbfact, pnjlim, positive, qmeyer,
+    thermal_voltage, vcrit,
 };
+use super::{mos1, mos2, mos3};
 use crate::Error;
-use crate::circuit::ModelParams;
+use crate::circuit::{ModelParams, MosGeometry, Node};
+use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Trunc, Var};
 
 /// SPICE3's default channel length and width (`defl`, `defw`), m.
 pub const DEFAULT_SIZE: f64 = 100e-6;
@@ -333,6 +336,524 @@ pub struct Channel {
     pub vdsat: f64,
 }
 
+/// The channel of `model`'s level for device `d` at `b`.
+pub fn channel(model: &MosModel, d: &Dims, b: Bias) -> Channel {
+    match model.level {
+        Level::One => mos1::channel(model, d, b),
+        Level::Two => mos2::channel(model, d, b),
+        Level::Three => mos3::channel(model, d, b),
+    }
+}
+
+// State slots, from the device's first.
+const VBD: usize = 0;
+const VBS: usize = 1;
+const VGS: usize = 2;
+const VDS: usize = 3;
+/// Meyer's half capacitances.
+const CAPGS: usize = 4;
+const CAPGD: usize = 5;
+const CAPGB: usize = 6;
+/// Each charge, then its current.
+const QGS: usize = 7;
+const QGD: usize = 9;
+const QGB: usize = 11;
+const QBD: usize = 13;
+const QBS: usize = 15;
+const VON: usize = 17;
+const VDSAT: usize = 18;
+const MODE: usize = 19;
+const GM: usize = 20;
+const GDS: usize = 21;
+const GMBS: usize = 22;
+const GBD: usize = 23;
+const GBS: usize = 24;
+const CAPBD: usize = 25;
+const CAPBS: usize = 26;
+const STATES: usize = 27;
+
+/// A MOSFET: drain, gate, source and bulk, and its inner drain and
+/// source (internal nodes when it has drain or source resistance).
+/// Twenty-seven states: the four terminal voltages of the last
+/// iteration, Meyer's half capacitances, five charges with their
+/// currents, the threshold and saturation voltages, the mode and the
+/// small-signal conductances and junction capacitances.
+#[derive(Clone, Debug)]
+pub struct Mosfet {
+    name: String,
+    d: Var,
+    g: Var,
+    s: Var,
+    b: Var,
+    dp: Var,
+    sp: Var,
+    model: MosModel,
+    dims: Dims,
+    /// The instance's multiplier.
+    m: f64,
+    /// The threshold at T with the model's sign, for the first
+    /// iteration.
+    vto: f64,
+    gdpr: f64,
+    gspr: f64,
+    drain_sat: f64,
+    source_sat: f64,
+    drain_vcrit: f64,
+    source_vcrit: f64,
+    bd: [Depletion; 2],
+    bs: [Depletion; 2],
+    /// Overlap capacitances, F.
+    cgso: f64,
+    cgdo: f64,
+    cgbo: f64,
+    off: bool,
+    uic: bool,
+    st: usize,
+}
+
+impl Mosfet {
+    /// The MOSFET `name` on nodes `[d, g, s, b]`, of `model` with
+    /// `geometry` (`l` and `w` 100 µm when not given, `m` a positive
+    /// multiplier of every current and charge), at `temps`; `off` starts
+    /// it off. An effective length `l − 2·ld` not above zero is
+    /// `Error::Invalid`.
+    pub fn new(
+        name: &str,
+        nodes: [Node; 4],
+        model: &ModelParams,
+        geometry: &MosGeometry,
+        off: bool,
+        temps: Temps,
+    ) -> Result<Mosfet, Error> {
+        let mm = MosModel::new(name, model, &temps)?;
+        let g = geometry;
+        let l = g.l.unwrap_or(DEFAULT_SIZE);
+        let w = g.w.unwrap_or(DEFAULT_SIZE);
+        let m = g.m;
+        for (what, v) in [("l", l), ("w", w), ("m", m)] {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(invalid(name, format!("{what} = {v} must be positive")));
+            }
+        }
+        for (what, v) in [
+            ("ad", g.ad),
+            ("as", g.as_),
+            ("pd", g.pd),
+            ("ps", g.ps),
+            ("nrd", g.nrd),
+            ("nrs", g.nrs),
+        ] {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(invalid(name, format!("{what} = {v} must not be negative")));
+            }
+        }
+        let leff = l - 2.0 * mm.ld;
+        if leff <= 0.0 {
+            return Err(invalid(
+                name,
+                format!("its effective length l − 2·ld = {leff} is not positive"),
+            ));
+        }
+        let at = mm.at(temps.temp);
+        let vt = at.vt;
+        // Junction saturation currents: by area when `js` and both areas
+        // are given, else `is` (MOS1temp).
+        let by_area = at.js != 0.0 && g.ad != 0.0 && g.as_ != 0.0;
+        let (drain_sat, source_sat) = if by_area {
+            (at.js * g.ad * m, at.js * g.as_ * m)
+        } else {
+            (at.is * m, at.is * m)
+        };
+        // Drain and source resistance: `rd`/`rs` when the model gives
+        // them (0 for none), else the sheet resistance times the squares.
+        let resistance = |name: &str, r: f64, nr: f64| {
+            if model.get(name).is_some() {
+                if r > 0.0 { m / r } else { 0.0 }
+            } else if mm.rsh > 0.0 && nr > 0.0 {
+                m / (mm.rsh * nr)
+            } else {
+                0.0
+            }
+        };
+        let gdpr = resistance("rd", mm.rd, g.nrd);
+        let gspr = resistance("rs", mm.rs, g.nrs);
+        let bottom =
+            |given: Option<f64>, area: f64| given.unwrap_or(mm.cj * area) * at.cap_bottom * m;
+        let dep = |cz: f64, grade: f64| Depletion::new(cz, at.pb, grade, mm.fc);
+        let bd = [
+            dep(bottom(mm.cbd, g.ad), mm.mj),
+            dep(mm.cjsw * at.cap_side * g.pd * m, mm.mjsw),
+        ];
+        let bs = [
+            dep(bottom(mm.cbs, g.as_), mm.mj),
+            dep(mm.cjsw * at.cap_side * g.ps * m, mm.mjsw),
+        ];
+        let dims = Dims {
+            beta: at.kp * w / leff,
+            oxide: mm.cox * w * leff,
+            w,
+            leff,
+            vbi: mm.polarity * at.vbi,
+            phi: at.phi,
+            vt,
+            u0: at.u0,
+            pb: at.pb,
+        };
+        Ok(Mosfet {
+            name: name.to_owned(),
+            d: nodes[0],
+            g: nodes[1],
+            s: nodes[2],
+            b: nodes[3],
+            dp: nodes[0],
+            sp: nodes[2],
+            cgso: mm.cgso * w * m,
+            cgdo: mm.cgdo * w * m,
+            cgbo: mm.cgbo * leff * m,
+            vto: at.vto,
+            model: mm,
+            dims,
+            m,
+            gdpr,
+            gspr,
+            drain_sat,
+            source_sat,
+            drain_vcrit: vcrit(vt, drain_sat),
+            source_vcrit: vcrit(vt, source_sat),
+            bd,
+            bs,
+            off,
+            uic: false,
+            st: 0,
+        })
+    }
+
+    /// The same MOSFET for a transient that starts from the elements'
+    /// initial conditions (`uic`): its terminals start at 0.
+    pub fn with_uic(mut self, uic: bool) -> Mosfet {
+        self.uic = uic;
+        self
+    }
+
+    /// Its model, after preprocessing.
+    pub fn model(&self) -> &MosModel {
+        &self.model
+    }
+
+    /// Its dimensions and temperature-scaled values.
+    pub fn dims(&self) -> &Dims {
+        &self.dims
+    }
+
+    /// The voltages `(vbs, vgs, vds)` this iteration evaluates at,
+    /// polarity removed, and whether limiting changed one (SPICE3's
+    /// `fetlim` on the gate, `limvds` on the drain, `pnjlim` on the
+    /// forward junction).
+    fn voltages(&self, ctx: &Load) -> ([f64; 3], bool) {
+        let ty = self.model.polarity;
+        match ctx.init {
+            Init::Junction if ctx.mode == Mode::TranOp && self.uic => ([0.0; 3], false),
+            Init::Junction if !self.off => ([-1.0, ty * self.vto, 0.0], false),
+            Init::Junction => ([0.0; 3], false),
+            Init::Fix if self.off => ([0.0; 3], false),
+            _ => {
+                let s0 = &ctx.state0[self.st..];
+                let vbs = ty * ctx.vd(self.b, self.sp);
+                let vgs = ty * ctx.vd(self.g, self.sp);
+                let vds = ty * ctx.vd(self.dp, self.sp);
+                let vgd = vgs - vds;
+                let von = ty * s0[VON];
+                let (vgs_old, vds_old) = (s0[VGS], s0[VDS]);
+                let (vgs, vds, fet) = if vds_old >= 0.0 {
+                    let lg = fetlim(vgs, vgs_old, von);
+                    let vd = lg - vgd;
+                    let ld = limvds(vd, vds_old);
+                    (lg, ld, lg != vgs || ld != vd)
+                } else {
+                    let lg = fetlim(vgd, vgs_old - vds_old, von);
+                    let vd = vgs - lg;
+                    let ld = -limvds(-vd, -vds_old);
+                    (lg + ld, ld, lg != vgd || ld != vd)
+                };
+                let (vbs, junction) = if vds >= 0.0 {
+                    pnjlim(vbs, s0[VBS], self.dims.vt, self.source_vcrit)
+                } else {
+                    let (vbd, l) = pnjlim(vbs - vds, s0[VBD], self.dims.vt, self.drain_vcrit);
+                    (vbd + vds, l)
+                };
+                ([vbs, vgs, vds], fet || junction)
+            }
+        }
+    }
+}
+
+/// A bulk junction's current and conductance at `v`, gmin across it
+/// (`MOS1load`: linear in reverse bias, the exponential forward,
+/// its argument held at 709 so it stays finite).
+fn bulk_junction(v: f64, sat: f64, vt: f64, gmin: f64) -> (f64, f64) {
+    if v <= 0.0 {
+        let g = sat / vt;
+        (g * v + gmin * v, g + gmin)
+    } else {
+        let ev = ryu_math::exp((v / vt).min(709.0));
+        (sat * (ev - 1.0) + gmin * v, sat * ev / vt + gmin)
+    }
+}
+
+/// The charge and capacitance of a junction's bottom and sidewall.
+fn depletion(d: &[Depletion; 2], v: f64) -> (f64, f64) {
+    let (q1, c1) = d[0].at(v);
+    let (q2, c2) = d[1].at(v);
+    (q1 + q2, c1 + c2)
+}
+
+impl Device for Mosfet {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn internal_nodes(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.gdpr > 0.0 {
+            out.push("drain");
+        }
+        if self.gspr > 0.0 {
+            out.push("source");
+        }
+        out
+    }
+
+    fn set_internal_nodes(&mut self, first: Var) {
+        let mut next = first;
+        if self.gdpr > 0.0 {
+            self.dp = next;
+            next += 1;
+        }
+        if self.gspr > 0.0 {
+            self.sp = next;
+        }
+    }
+
+    fn states(&self) -> usize {
+        STATES
+    }
+
+    fn set_states(&mut self, first: usize) {
+        self.st = first;
+    }
+
+    fn load(&self, ctx: &mut Load) {
+        let st = self.st;
+        let ty = self.model.polarity;
+        let ([vbs, vgs, vds], limited) = self.voltages(ctx);
+        if limited {
+            ctx.unconverged(&self.name);
+        }
+        let (vbd, vgd, vgb) = (vbs - vds, vgs - vds, vgs - vbs);
+        let vt = self.dims.vt;
+        let (mut cbs, mut gbs) = bulk_junction(vbs, self.source_sat, vt, ctx.gmin);
+        let (mut cbd, mut gbd) = bulk_junction(vbd, self.drain_sat, vt, ctx.gmin);
+
+        // The channel, in normal mode, for one device; m times it.
+        let mode = if vds >= 0.0 { 1.0 } else { -1.0 };
+        let bias = if mode > 0.0 {
+            Bias { vgs, vds, vbs }
+        } else {
+            Bias {
+                vgs: vgd,
+                vds: -vds,
+                vbs: vbd,
+            }
+        };
+        let ch = channel(&self.model, &self.dims, bias);
+        let m = self.m;
+        let (cdrain, gm, gds, gmbs) = (m * ch.cdrain, m * ch.gm, m * ch.gds, m * ch.gmbs);
+        let (von, vdsat) = (ch.von, ch.vdsat);
+
+        // The bulk junctions' charges.
+        let (qbd, capbd) = depletion(&self.bd, vbd);
+        let (qbs, capbs) = depletion(&self.bs, vbs);
+
+        // Meyer's gate capacitances, halves, swapped in reverse mode.
+        let oxide = self.dims.oxide * m;
+        let phi = self.dims.phi;
+        let (hgs, hgd, hgb) = if mode > 0.0 {
+            qmeyer(vgs, vgd, von, vdsat, phi, oxide)
+        } else {
+            let (a, b, c) = qmeyer(vgd, vgs, von, vdsat, phi, oxide);
+            (b, a, c)
+        };
+        let tran = ctx.mode == Mode::Tran;
+        let (capgs, capgd, capgb) = {
+            let s1 = &ctx.state1[st..];
+            if tran {
+                (
+                    hgs + s1[CAPGS] + self.cgso,
+                    hgd + s1[CAPGD] + self.cgdo,
+                    hgb + s1[CAPGB] + self.cgbo,
+                )
+            } else {
+                (
+                    2.0 * hgs + self.cgso,
+                    2.0 * hgd + self.cgdo,
+                    2.0 * hgb + self.cgbo,
+                )
+            }
+        };
+        let (qgs, qgd, qgb) = if tran {
+            let s1 = &ctx.state1[st..];
+            let vgs1 = s1[VGS];
+            let vgd1 = vgs1 - s1[VDS];
+            let vgb1 = vgs1 - s1[VBS];
+            (
+                (vgs - vgs1) * capgs + s1[QGS],
+                (vgd - vgd1) * capgd + s1[QGD],
+                (vgb - vgb1) * capgb + s1[QGB],
+            )
+        } else {
+            (vgs * capgs, vgd * capgd, vgb * capgb)
+        };
+
+        let s0 = &mut ctx.state0[st..];
+        s0[VBS] = vbs;
+        s0[VBD] = vbd;
+        s0[VGS] = vgs;
+        s0[VDS] = vds;
+        s0[CAPGS] = hgs;
+        s0[CAPGD] = hgd;
+        s0[CAPGB] = hgb;
+        s0[QGS] = qgs;
+        s0[QGD] = qgd;
+        s0[QGB] = qgb;
+        s0[QBD] = qbd;
+        s0[QBS] = qbs;
+        s0[VON] = ty * von;
+        s0[VDSAT] = ty * vdsat;
+        s0[MODE] = mode;
+        s0[GM] = gm;
+        s0[GDS] = gds;
+        s0[GMBS] = gmbs;
+        s0[GBD] = gbd;
+        s0[GBS] = gbs;
+        s0[CAPBD] = capbd;
+        s0[CAPBS] = capbs;
+
+        let (mut gcgs, mut gcgd, mut gcgb) = (0.0, 0.0, 0.0);
+        let (mut ceqgs, mut ceqgd, mut ceqgb) = (0.0, 0.0, 0.0);
+        if tran {
+            let (g, _) = ctx.integrate(st + QBD, capbd);
+            gbd += g;
+            cbd += ctx.state0[st + QBD + 1];
+            let (g, _) = ctx.integrate(st + QBS, capbs);
+            gbs += g;
+            cbs += ctx.state0[st + QBS + 1];
+            gcgs = ctx.integrate(st + QGS, capgs).0;
+            gcgd = ctx.integrate(st + QGD, capgd).0;
+            gcgb = ctx.integrate(st + QGB, capgb).0;
+            let s0 = &ctx.state0[st..];
+            ceqgs = s0[QGS + 1] - gcgs * vgs;
+            ceqgd = s0[QGD + 1] - gcgd * vgd;
+            ceqgb = s0[QGB + 1] - gcgb * vgb;
+        } else {
+            for q in [QGS, QGD, QGB, QBD, QBS] {
+                ctx.state0[st + q + 1] = 0.0;
+            }
+        }
+
+        // The companion (MOS1load's order).
+        let (xnrm, xrev) = if mode > 0.0 { (1.0, 0.0) } else { (0.0, 1.0) };
+        let cdreq = if mode > 0.0 {
+            ty * (cdrain - gds * vds - gm * vgs - gmbs * vbs)
+        } else {
+            -ty * (cdrain - gds * (-vds) - gm * vgd - gmbs * vbd)
+        };
+        let ceqbs = ty * (cbs - gbs * vbs);
+        let ceqbd = ty * (cbd - gbd * vbd);
+        let (d, g, s, b, dp, sp) = (self.d, self.g, self.s, self.b, self.dp, self.sp);
+        ctx.rhs(g, -(ty * (ceqgs + ceqgb + ceqgd)));
+        ctx.rhs(b, -(ceqbs + ceqbd - ty * ceqgb));
+        ctx.rhs(dp, ceqbd - cdreq + ty * ceqgd);
+        ctx.rhs(sp, cdreq + ceqbs + ty * ceqgs);
+        let (gdpr, gspr) = (self.gdpr, self.gspr);
+        ctx.add(d, d, gdpr);
+        ctx.add(g, g, gcgd + gcgs + gcgb);
+        ctx.add(s, s, gspr);
+        ctx.add(b, b, gbd + gbs + gcgb);
+        ctx.add(dp, dp, gdpr + gds + gbd + xrev * (gm + gmbs) + gcgd);
+        ctx.add(sp, sp, gspr + gds + gbs + xnrm * (gm + gmbs) + gcgs);
+        ctx.add(d, dp, -gdpr);
+        ctx.add(g, b, -gcgb);
+        ctx.add(g, dp, -gcgd);
+        ctx.add(g, sp, -gcgs);
+        ctx.add(s, sp, -gspr);
+        ctx.add(b, g, -gcgb);
+        ctx.add(b, dp, -gbd);
+        ctx.add(b, sp, -gbs);
+        ctx.add(dp, d, -gdpr);
+        ctx.add(dp, g, (xnrm - xrev) * gm - gcgd);
+        ctx.add(dp, b, -gbd + (xnrm - xrev) * gmbs);
+        ctx.add(dp, sp, -gds - xnrm * (gm + gmbs));
+        ctx.add(sp, g, -(xnrm - xrev) * gm - gcgs);
+        ctx.add(sp, s, -gspr);
+        ctx.add(sp, b, -gbs - (xnrm - xrev) * gmbs);
+        ctx.add(sp, dp, -gds - xrev * (gm + gmbs));
+    }
+
+    fn ac_load(&self, ctx: &mut AcLoad) {
+        let s0 = &ctx.state0[self.st..];
+        let (xnrm, xrev) = if s0[MODE] > 0.0 {
+            (1.0, 0.0)
+        } else {
+            (0.0, 1.0)
+        };
+        let (gm, gds, gmbs, gbd, gbs) = (s0[GM], s0[GDS], s0[GMBS], s0[GBD], s0[GBS]);
+        let w = ctx.omega;
+        let xgs = (2.0 * s0[CAPGS] + self.cgso) * w;
+        let xgd = (2.0 * s0[CAPGD] + self.cgdo) * w;
+        let xgb = (2.0 * s0[CAPGB] + self.cgbo) * w;
+        let xbd = s0[CAPBD] * w;
+        let xbs = s0[CAPBS] * w;
+        let (d, g, s, b, dp, sp) = (self.d, self.g, self.s, self.b, self.dp, self.sp);
+        let (gdpr, gspr) = (self.gdpr, self.gspr);
+        let y = C64::new;
+        ctx.add(g, g, y(0.0, xgd + xgs + xgb));
+        ctx.add(b, b, y(gbd + gbs, xgb + xbd + xbs));
+        ctx.add(dp, dp, y(gdpr + gds + gbd + xrev * (gm + gmbs), xgd + xbd));
+        ctx.add(sp, sp, y(gspr + gds + gbs + xnrm * (gm + gmbs), xgs + xbs));
+        ctx.add(g, b, y(0.0, -xgb));
+        ctx.add(g, dp, y(0.0, -xgd));
+        ctx.add(g, sp, y(0.0, -xgs));
+        ctx.add(b, g, y(0.0, -xgb));
+        ctx.add(b, dp, y(-gbd, -xbd));
+        ctx.add(b, sp, y(-gbs, -xbs));
+        ctx.add(dp, g, y((xnrm - xrev) * gm, -xgd));
+        ctx.add(dp, b, y(-gbd + (xnrm - xrev) * gmbs, -xbd));
+        ctx.add(sp, g, y(-(xnrm - xrev) * gm, -xgs));
+        ctx.add(sp, b, y(-gbs - (xnrm - xrev) * gmbs, -xbs));
+        ctx.add(d, d, y(gdpr, 0.0));
+        ctx.add(s, s, y(gspr, 0.0));
+        ctx.add(d, dp, y(-gdpr, 0.0));
+        ctx.add(s, sp, y(-gspr, 0.0));
+        ctx.add(dp, d, y(-gdpr, 0.0));
+        ctx.add(dp, sp, y(-gds - xnrm * (gm + gmbs), 0.0));
+        ctx.add(sp, s, y(-gspr, 0.0));
+        ctx.add(sp, dp, y(-gds - xrev * (gm + gmbs), 0.0));
+    }
+
+    fn trunc(&self, ctx: &Trunc) -> f64 {
+        let charged = self.dims.oxide > 0.0
+            || self.cgso + self.cgdo + self.cgbo > 0.0
+            || self.bd.iter().chain(&self.bs).any(|d| d.cz > 0.0);
+        if !charged {
+            return f64::INFINITY;
+        }
+        [QGS, QGD, QGB, QBD, QBS]
+            .iter()
+            .map(|q| ctx.terr(self.st + q))
+            .fold(f64::INFINITY, f64::min)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -448,5 +969,24 @@ pub(crate) mod tests {
         assert!((-4e-3..-1e-3).contains(&slope), "{slope}");
         let r = (REFTEMP + 50.0) / REFTEMP;
         assert!((hot.kp - 2e-5 / (r * ryu_math::sqrt(r))).abs() < 1e-20);
+    }
+
+    #[test]
+    fn a_channel_shorter_than_its_diffusions_is_invalid() {
+        let g = MosGeometry {
+            l: Some(1e-6),
+            m: 1.0,
+            ..MosGeometry::default()
+        };
+        let e = Mosfet::new(
+            "m1",
+            [1, 2, 0, 0],
+            &params("nmos", &[("ld", 0.6e-6)]),
+            &g,
+            false,
+            ROOM,
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::Invalid { ref element, .. } if element == "m1"));
     }
 }

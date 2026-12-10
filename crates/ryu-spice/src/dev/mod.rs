@@ -43,6 +43,7 @@ use coupled::Mutual;
 use diode::Diode;
 use junction::Temps;
 use line::Line;
+use mos::Mosfet;
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
@@ -299,6 +300,25 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
                     [*c, *base, *emitter, *s],
                     model,
                     *area,
+                    *off,
+                    Temps::of(flat),
+                )?
+                .with_uic(uic),
+            ),
+            FlatKind::M {
+                d,
+                g,
+                s,
+                b: bulk,
+                model,
+                geometry,
+                off,
+            } => Box::new(
+                Mosfet::new(
+                    &e.name,
+                    [*d, *g, *s, *bulk],
+                    model,
+                    geometry,
                     *off,
                     Temps::of(flat),
                 )?
