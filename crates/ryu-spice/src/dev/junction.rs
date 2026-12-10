@@ -163,6 +163,138 @@ impl Depletion {
     }
 }
 
+/// SPICE3's `DEVpnjlim`: limits a junction's new voltage `vnew` against
+/// its last `vold` where the exponential is steep (above `vcrit`, by
+/// more than `2·vt`), stepping it logarithmically. The voltage, and
+/// whether it was limited.
+pub fn pnjlim(vnew: f64, vold: f64, vt: f64, vcrit: f64) -> (f64, bool) {
+    if vnew > vcrit && (vnew - vold).abs() > vt + vt {
+        let v = if vold > 0.0 {
+            let arg = 1.0 + (vnew - vold) / vt;
+            if arg > 0.0 {
+                vold + vt * ryu_math::ln(arg)
+            } else {
+                vcrit
+            }
+        } else {
+            vt * ryu_math::ln(vnew / vt)
+        };
+        (v, true)
+    } else {
+        (vnew, false)
+    }
+}
+
+/// A junction's critical voltage: where its current's curvature is
+/// largest, `vte·ln(vte/(√2·is))` (SPICE3's `tVcrit`).
+pub fn vcrit(vte: f64, is: f64) -> f64 {
+    vte * ryu_math::ln(vte / (std::f64::consts::SQRT_2 * is))
+}
+
+/// SPICE3's `DEVfetlim`: limits a FET's new gate voltage `vnew` against
+/// its last `vold` around the threshold `vto`, so one Newton step
+/// neither jumps across the threshold nor far beyond it.
+pub fn fetlim(vnew: f64, vold: f64, vto: f64) -> f64 {
+    let vtsthi = (2.0 * (vold - vto)).abs() + 2.0;
+    let vtstlo = vtsthi / 2.0 + 2.0;
+    let vtox = vto + 3.5;
+    let delv = vnew - vold;
+    let mut v = vnew;
+    if vold >= vto {
+        if vold >= vtox {
+            if delv <= 0.0 {
+                // Going off.
+                if vnew >= vtox {
+                    if -delv > vtstlo {
+                        v = vold - vtstlo;
+                    }
+                } else {
+                    v = vnew.max(vto + 2.0);
+                }
+            } else if delv >= vtsthi {
+                // Staying on.
+                v = vold + vtsthi;
+            }
+        } else if delv <= 0.0 {
+            // The middle region, decreasing.
+            v = vnew.max(vto - 0.5);
+        } else {
+            // The middle region, increasing.
+            v = vnew.min(vto + 4.0);
+        }
+    } else if delv <= 0.0 {
+        // Off, going further off.
+        if -delv > vtsthi {
+            v = vold - vtsthi;
+        }
+    } else {
+        // Off, turning on.
+        let vtemp = vto + 0.5;
+        if vnew <= vtemp {
+            if delv > vtstlo {
+                v = vold + vtstlo;
+            }
+        } else {
+            v = vtemp;
+        }
+    }
+    v
+}
+
+/// SPICE3's `DEVlimvds`: limits a FET's new drain-source voltage against
+/// its last.
+pub fn limvds(vnew: f64, vold: f64) -> f64 {
+    if vold >= 3.5 {
+        if vnew > vold {
+            vnew.min(3.0 * vold + 2.0)
+        } else if vnew < 3.5 {
+            vnew.max(2.0)
+        } else {
+            vnew
+        }
+    } else if vnew > vold {
+        vnew.min(4.0)
+    } else {
+        vnew.max(-0.5)
+    }
+}
+
+/// Meyer's gate capacitances (SPICE3's `DEVqmeyer`; Meyer 1971), each
+/// half its value as SPICE3 stores it, so the average of two time
+/// points' halves is the capacitance over the step: `(cgs, cgd, cgb)`
+/// for gate-source `vgs`, gate-drain `vgd`, threshold `von`, saturation
+/// voltage `vdsat`, surface potential `phi` and gate oxide capacitance
+/// `cox` (F, the whole gate's). In saturation `cgs` is `cox/3`, so the
+/// capacitance is `2/3·cox`.
+pub fn qmeyer(vgs: f64, vgd: f64, von: f64, vdsat: f64, phi: f64, cox: f64) -> (f64, f64, f64) {
+    let vgst = vgs - von;
+    if vgst <= -phi {
+        (0.0, 0.0, cox / 2.0)
+    } else if vgst <= -phi / 2.0 {
+        (0.0, 0.0, -vgst * cox / (2.0 * phi))
+    } else if vgst <= 0.0 {
+        (
+            vgst * cox / (1.5 * phi) + cox / 3.0,
+            0.0,
+            -vgst * cox / (2.0 * phi),
+        )
+    } else {
+        let vds = vgs - vgd;
+        if vdsat <= vds {
+            (cox / 3.0, 0.0, 0.0)
+        } else {
+            let vddif = 2.0 * vdsat - vds;
+            let vddif1 = vdsat - vds;
+            let vddif2 = vddif * vddif;
+            (
+                cox * (1.0 - vddif1 * vddif1 / vddif2) / 3.0,
+                cox * (1.0 - vdsat * vdsat / vddif2) / 3.0,
+                0.0,
+            )
+        }
+    }
+}
+
 /// `Error::Invalid` for `element`.
 pub fn invalid(element: &str, message: String) -> Error {
     Error::Invalid {
@@ -260,5 +392,57 @@ mod tests {
         // Reverse biased: cz/(1 − v/pb)^m exactly.
         let want = 1e-12 / ryu_math::pow(1.0 + 2.0 / 0.7, 0.4);
         assert!((d.at(-2.0).1 - want).abs() < 1e-14 * want);
+    }
+
+    #[test]
+    fn pnjlim_steps_logarithmically_above_the_critical_voltage() {
+        let vt = 0.025;
+        // Below vcrit: untouched.
+        assert_eq!(pnjlim(0.5, 0.0, vt, 0.6), (0.5, false));
+        // From 0.6 asking 5 V: vold + vt·ln(1 + Δ/vt).
+        let (v, lim) = pnjlim(5.0, 0.6, vt, 0.6);
+        assert!(lim);
+        assert_eq!(v, 0.6 + vt * ryu_math::ln(1.0 + 4.4 / vt));
+        // From reverse bias: vt·ln(vnew/vt).
+        assert_eq!(pnjlim(5.0, -1.0, vt, 0.6).0, vt * ryu_math::ln(5.0 / vt));
+        // A small step above vcrit isn't limited.
+        assert_eq!(pnjlim(0.7, 0.69, vt, 0.6), (0.7, false));
+    }
+
+    #[test]
+    fn fetlim_holds_the_gate_near_the_threshold() {
+        // Off, turning far on: held at vto + 0.5.
+        assert_eq!(fetlim(10.0, 0.0, 1.0), 1.5);
+        // In the middle region, increasing: at most vto + 4.
+        assert_eq!(fetlim(10.0, 2.0, 1.0), 5.0);
+        // Well on, a large rise: vold + |2(vold − vto)| + 2.
+        assert_eq!(fetlim(20.0, 5.0, 1.0), 15.0);
+        // Well on, going off below vto + 3.5: held at vto + 2.
+        assert_eq!(fetlim(0.0, 5.0, 1.0), 3.0);
+        // A small step is untouched.
+        assert_eq!(fetlim(5.1, 5.0, 1.0), 5.1);
+    }
+
+    #[test]
+    fn limvds_bounds_the_drain_step() {
+        assert_eq!(limvds(10.0, 0.0), 4.0);
+        assert_eq!(limvds(-3.0, 0.0), -0.5);
+        assert_eq!(limvds(30.0, 4.0), 14.0);
+        assert_eq!(limvds(0.0, 4.0), 2.0);
+        assert_eq!(limvds(3.7, 4.0), 3.7);
+    }
+
+    #[test]
+    fn meyer_gives_two_thirds_of_the_oxide_in_saturation() {
+        // Saturation: cgs = cox/3 (half of 2/3·cox), cgd = cgb = 0.
+        assert_eq!(
+            qmeyer(3.0, 0.0, 1.0, 2.0, 0.6, 3e-15),
+            (3e-15 / 3.0, 0.0, 0.0)
+        );
+        // At vds = 0 in strong inversion: cgs = cgd = cox/4 (half of cox/2).
+        let (cgs, cgd, cgb) = qmeyer(3.0, 3.0, 1.0, 2.0, 0.6, 4e-15);
+        assert!((cgs - 1e-15).abs() < 1e-30 && (cgd - 1e-15).abs() < 1e-30 && cgb == 0.0);
+        // Accumulation: all to the bulk.
+        assert_eq!(qmeyer(-5.0, -5.0, 1.0, 0.0, 0.6, 2e-15), (0.0, 0.0, 1e-15));
     }
 }
