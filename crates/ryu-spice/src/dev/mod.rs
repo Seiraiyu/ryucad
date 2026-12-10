@@ -35,6 +35,7 @@ use coupled::Mutual;
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
+use switch::{Control, Switch, SwitchModel};
 
 /// A flat circuit's devices, ready to load.
 pub struct Built {
@@ -231,6 +232,21 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
             FlatKind::G { p, n, cp, cn, gain } => {
                 Box::new(Vccs::new(&e.name, *p, *n, *cp, *cn, *gain)?)
             }
+            FlatKind::S {
+                p,
+                n,
+                cp,
+                cn,
+                model,
+                on,
+            } => Box::new(Switch::new(
+                &e.name,
+                *p,
+                *n,
+                Control::Voltage(*cp, *cn),
+                SwitchModel::read(&e.name, model, false)?,
+                *on,
+            )),
             _ => return Err(unsupported(e)),
         };
         b.push(device);
@@ -248,9 +264,7 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
 
 /// A device that names other elements' branches, its names resolved
 /// through `branches` (and a `B`'s `V()` names through `nodes`, the
-/// flat circuit's node names by index). Those not built yet resolve
-/// their names (so an unknown name is `Undefined` already) and are
-/// refused as unsupported.
+/// flat circuit's node names by index).
 fn second_pass(
     e: &FlatElement,
     branches: &Branches,
@@ -291,10 +305,20 @@ fn second_pass(
             branches.inductor(e, l2)?,
             *k,
         )?),
-        FlatKind::W { vname, .. } => {
-            branches.source(e, vname)?;
-            return Err(unsupported(e));
-        }
+        FlatKind::W {
+            p,
+            n,
+            vname,
+            model,
+            on,
+        } => Box::new(Switch::new(
+            &e.name,
+            *p,
+            *n,
+            Control::Current(branches.source(e, vname)?),
+            SwitchModel::read(&e.name, model, true)?,
+            *on,
+        )),
         _ => return Err(unsupported(e)),
     })
 }

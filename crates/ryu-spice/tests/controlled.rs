@@ -254,3 +254,81 @@ fn coupled_inductors_are_shorts_in_dc() {
     assert!(close(real(&plain, "i(l1)")[0], 1e-3, 1e-12));
     assert_eq!(real(&plain, "v(p)")[0], 0.0);
 }
+
+const SWITCH: &str = "switch\nVc ctl 0 PWL(0 0 1m 2 2m 0)\nVdd vdd 0 1\nR1 vdd out 1k\n\
+     S1 out 0 ctl 0 sm\n.model sm sw vt=1 vh=0.5 ron=10 roff=1meg\n.tran 10u 2m\n";
+
+/// A switch driven by a triangle from 0 to 2 V and back: off until the
+/// control passes `vt + vh` = 1.5 V (at 0.75 ms), on until it falls
+/// below `vt − vh` = 0.5 V (at 1.75 ms), so it is on at 1 V on the way
+/// down and off at 1 V on the way up. The divider is exact to rounding
+/// (1e-9).
+#[test]
+fn a_switch_turns_on_and_off_across_its_hysteresis_band() {
+    let w = one(SWITCH);
+    let (on, off) = (10.0 / 1010.0, 1e6 / (1e6 + 1e3));
+    let out = real(&w, "v(out)");
+    let ctl = real(&w, "v(ctl)");
+    let mut seen = [false; 4];
+    for (k, &t) in w.x.iter().enumerate() {
+        let rising = t <= 1e-3;
+        let c = ctl[k];
+        let want = if rising {
+            if c > 1.5 + 1e-9 {
+                Some(on)
+            } else if c < 1.5 - 1e-9 {
+                Some(off)
+            } else {
+                None
+            }
+        } else if c > 0.5 + 1e-9 {
+            Some(on)
+        } else if c < 0.5 - 1e-9 {
+            Some(off)
+        } else {
+            None
+        };
+        if let Some(v) = want {
+            assert!(close(out[k], v, 1e-9), "{t}: {} {}", out[k], v);
+        }
+        // The band, both ways.
+        if (0.9..1.1).contains(&c) {
+            seen[usize::from(!rising)] = true;
+            assert!(close(out[k], if rising { off } else { on }, 1e-9), "{t}");
+        }
+        if c > 1.9 {
+            seen[2] = true;
+        }
+        if t > 1.9e-3 {
+            seen[3] = true;
+        }
+    }
+    assert_eq!(seen, [true; 4]);
+}
+
+/// A current-controlled switch at its operating point: on above
+/// `it + ih`, off below `it − ih`, and inside the band its `on` or
+/// `off` keyword decides; AC sees the operating point's conductance.
+#[test]
+fn a_current_switch_starts_where_its_keyword_says_inside_the_band() {
+    let deck = |ma: f64, word: &str| {
+        format!(
+            "w\nIc 0 c {ma}m\nVs c 0 0\nVdd vdd 0 DC 1 AC 1\nR1 vdd out 1k\n\
+             W1 out 0 vs cm {word}\n.model cm csw it=1m ih=0.2m ron=1 roff=1e6\n.op\n.ac lin 1 1k 1k\n"
+        )
+    };
+    let (on, off) = (1.0 / 1001.0, 1e6 / (1e6 + 1e3));
+    for (ma, word, want) in [
+        (2.0, "", on),
+        (0.5, "on", off),
+        (1.0, "on", on),
+        (1.0, "off", off),
+        (1.0, "", off),
+    ] {
+        let w = run(&deck(ma, word)).unwrap();
+        let v = real(&w[0], "v(out)")[0];
+        assert!(close(v, want, 1e-9), "{ma} {word}: {v}");
+        let ac = complex(&w[1], "v(out)")[0];
+        assert!(cclose(ac, C64::real(want), 1e-9), "{ma} {word}: {ac:?}");
+    }
+}
