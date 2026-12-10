@@ -412,6 +412,44 @@ fn shape_of_contour(c: &Contour, drill: i64, holes: &mut usize) -> Option<(PadSh
     )
 }
 
+/// Where a pin drawn by its outline alone has its pad, in the pin's own
+/// frame: the centre its arcs share when every step is an arc of one
+/// centre (a round pad), else the middle of the outline's bounds. Zuken
+/// writes every pin at `Location` 0,0 with its outline drawn where the
+/// pad is, so the pad goes there and not on the package's origin.
+fn outline_centre(c: &Contour) -> Point {
+    let o = &c.outer;
+    let mut centres = o.steps.iter().map(|s| match *s {
+        Step::Arc { center, .. } => Some(center),
+        Step::Line(_) => None,
+    });
+    if let Some(Some(first)) = centres.next()
+        && centres.all(|x| x == Some(first))
+    {
+        return first;
+    }
+    let pts = std::iter::once(o.start).chain(o.steps.iter().map(Step::to));
+    let b = pts.fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| {
+        [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ]
+    });
+    [b[0].midpoint(b[2]), b[1].midpoint(b[3])]
+}
+
+/// The offset of a pin's pad from its location before its own transform:
+/// its outline's centre when the outline alone draws it, else nothing.
+fn outline_offset(pin: &Pin, land: Option<&Pin>) -> Point {
+    let prim = pin.primitive.is_some() || land.is_some_and(|l| l.primitive.is_some());
+    match (&pin.outline, prim) {
+        (Some(o), false) => outline_centre(o),
+        _ => [0, 0],
+    }
+}
+
 fn pin_shape(
     doc: &Doc,
     pin: &Pin,
@@ -454,8 +492,19 @@ fn pin_shape(
         return Some((s, size, e.xform));
     }
     if let Some(outline) = pin.outline.as_ref() {
+        let about = Xform {
+            offset: {
+                let c = outline_centre(outline);
+                [-c[0], -c[1]]
+            },
+            ..Xform::default()
+        };
+        let moved = Contour {
+            outer: outline.outer.placed(&about),
+            holes: outline.holes.iter().map(|h| h.placed(&about)).collect(),
+        };
         let (s, size) = custom(
-            rings(&contours_shape(std::slice::from_ref(outline)), holes),
+            rings(&contours_shape(std::slice::from_ref(&moved)), holes),
             drill,
         )?;
         return Some((s, size, Xform::default()));
@@ -578,8 +627,11 @@ pub fn footprints(
             // Its pad's centre: its location, moved by its own transform's
             // offset (testcase6's resistors), and its dictionary entry's
             // offset placed by it.
+            let land = pkg.land.iter().find(|l| l.number == pin.number);
+            let drawn = outline_offset(pin, land);
             let pad_centre = |entry: &Xform| {
-                let q = geom::place(entry.offset, &pin.xform);
+                let o = [entry.offset[0] + drawn[0], entry.offset[1] + drawn[1]];
+                let q = geom::place(o, &pin.xform);
                 [pin.at[0] + q[0], pin.at[1] + q[1]]
             };
             // Its drill: the holes at its places, the most common if they
@@ -602,7 +654,6 @@ pub fn footprints(
                 .iter()
                 .max_by_key(|(k, n)| (**n, std::cmp::Reverse(**k)))
                 .map(|(k, _)| *k);
-            let land = pkg.land.iter().find(|l| l.number == pin.number);
             let d = drill.map_or(0, |d| d.0);
             let placed = (pin.primitive.is_none() && pin.outline.is_none())
                 .then(|| placed_contour(doc, pkg, &number, pad_centre(&Xform::default())))
@@ -924,5 +975,50 @@ mod tests {
             "{:?}",
             j.check()
         );
+    }
+
+    #[test]
+    fn a_pin_drawn_away_from_its_location_is_a_pad_at_its_outline() {
+        // Zuken's T4: every pin at Location 0,0, its outline drawn where
+        // the pad is. Pin 2's circle is at 0.4,0, over J1's hole H110
+        // (its land pad taken away, as Zuken writes none).
+        let doc = samples::step_doc()
+            .replace(
+                r#"<LandPattern><Pad><PinRef pin="2"/><Xform rotation="180.000"/><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="RECTCENTER_1"/></Pad></LandPattern>"#,
+                "",
+            )
+            .replace(
+            r#"<Pin number="2" type="THRU" electricalType="ELECTRICAL"><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin>"#,
+            r#"<Pin number="2" type="THRU" electricalType="ELECTRICAL"><Location x="0" y="0"/><Outline><Polygon><PolyBegin x="0.431" y="0"/><PolyStepCurve x="0.431" y="0" centerX="0.4" centerY="0" clockwise="true"/></Polygon><LineDesc lineEnd="ROUND" lineWidth="0"/></Outline></Pin>"#,
+            );
+        let doc = parse(&doc).unwrap();
+        let (f, _) = fps(&doc);
+        let j = &f["ELECTROMECH"].footprint;
+        let p2 = j
+            .pads
+            .values()
+            .find(|p| p.number.as_deref() == Some("2"))
+            .unwrap();
+        assert_eq!(p2.at, [10_160_000, 0], "the pad sits on its outline");
+        assert_eq!(p2.kind, PadKind::Through, "its hole is found there");
+        assert_eq!(
+            p2.drill,
+            Some(Drill::Round {
+                diameter_nm: 787_400,
+                offset: [0, 0]
+            })
+        );
+        let PadShape::Custom { primitives, .. } = &p2.shape else {
+            panic!("{:?}", p2.shape)
+        };
+        let Shape::Polygon { points, .. } = &primitives[0] else {
+            panic!()
+        };
+        // The circle about the pad's own origin, 0.031 in its radius.
+        assert!(points.iter().all(|p| {
+            let r2 = i128::from(p[0]).pow(2) + i128::from(p[1]).pow(2);
+            let r = (r2 as u128).isqrt() as i64;
+            (r - 787_400).abs() <= 1_000
+        }));
     }
 }
