@@ -16,6 +16,7 @@ pub mod drawing_template;
 pub mod edit;
 pub mod explode;
 pub mod files;
+pub mod form;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod fixtures;
