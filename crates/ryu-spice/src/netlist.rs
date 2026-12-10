@@ -979,6 +979,535 @@ fn assignment_eq(raw: &str) -> Option<usize> {
     None
 }
 
+/// `e` as it reads from inside `file`: the file named in its text.
+pub(crate) fn in_file(e: Error, file: Option<&str>) -> Error {
+    let Some(f) = file else { return e };
+    match e {
+        Error::Parse { line, message } => Error::Parse {
+            line,
+            message: format!("{f}: {message}"),
+        },
+        Error::Unsupported { line, what } => Error::Unsupported {
+            line,
+            what: format!("{f}: {what}"),
+        },
+        Error::Undefined { line, what, name } => Error::Undefined {
+            line,
+            what,
+            name: format!("{name} (in {f})"),
+        },
+        other => other,
+    }
+}
+
+/// How deep includes may nest, so a file including itself is refused.
+const MAX_INCLUDE_DEPTH: usize = 16;
+
+/// `s` without one pair of surrounding double or single quotes.
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    for q in ['"', '\''] {
+        if let Some(inner) = s.strip_prefix(q).and_then(|r| r.strip_suffix(q)) {
+            return inner;
+        }
+    }
+    s
+}
+
+/// The definitions being read: the top level, or a `.subckt` open
+/// (`head`, its body empty until its `.ends`).
+#[derive(Default)]
+struct Frame {
+    head: Option<Subckt>,
+    elements: Vec<Element>,
+    models: Vec<Model>,
+    subckts: Vec<Subckt>,
+    params: Vec<Param>,
+}
+
+struct Reader<'o> {
+    opts: &'o ParseOptions<'o>,
+    frames: Vec<Frame>,
+    c: Circuit,
+    depth: usize,
+}
+
+const OUTPUT: [&str; 10] = [
+    ".print",
+    ".plot",
+    ".probe",
+    ".save",
+    ".meas",
+    ".measure",
+    ".four",
+    ".width",
+    ".title",
+    ".backanno",
+];
+
+/// Reads SPICE text. See the module's notes for what it takes and how
+/// it refuses.
+pub fn parse(bytes: &[u8], opts: &ParseOptions) -> Result<Circuit, Error> {
+    let mut r = Reader {
+        opts,
+        frames: vec![Frame::default()],
+        c: Circuit::default(),
+        depth: 0,
+    };
+    if opts.title {
+        let text = deck::latin1(bytes);
+        let first = text.split('\n').next().unwrap_or("");
+        r.c.title = first.strip_suffix('\r').unwrap_or(first).trim().to_owned();
+    }
+    r.read(bytes, None, None, opts.title, opts.title)?;
+    let top = r.frames.pop().unwrap_or_default();
+    r.c.elements = top.elements;
+    r.c.models = top.models;
+    r.c.subckts = top.subckts;
+    r.c.params = top.params;
+    Ok(r.c)
+}
+
+impl Reader<'_> {
+    /// Reads `bytes` (from `file`, `None` for the text itself), only
+    /// library section `want` when given. `title` skips the first line;
+    /// `commands` allows analyses, options and `.temp`.
+    fn read(
+        &mut self,
+        bytes: &[u8],
+        file: Option<&str>,
+        want: Option<&str>,
+        title: bool,
+        commands: bool,
+    ) -> Result<(), Error> {
+        self.read_inner(bytes, file, want, title, commands)
+            .map_err(|e| in_file(e, file))
+    }
+
+    fn read_inner(
+        &mut self,
+        bytes: &[u8],
+        file: Option<&str>,
+        want: Option<&str>,
+        title: bool,
+        commands: bool,
+    ) -> Result<(), Error> {
+        if let Some(line) = deck::read(bytes).encrypted {
+            return Err(Error::Encrypted { line });
+        }
+        let open = self.frames.len();
+        let mut section: Option<String> = None;
+        let mut found = want.is_none();
+        let mut control: Option<usize> = None;
+        for l in deck::lines(bytes) {
+            if title && l.number == 1 {
+                continue;
+            }
+            let toks = tokens(&l.text);
+            let Some(head) = toks.first() else { continue };
+            let head = head.lower();
+            if control.is_some() {
+                if head == ".endc" {
+                    control = None;
+                }
+                continue;
+            }
+            match head.as_str() {
+                ".lib" if toks.len() == 2 => {
+                    if section.is_some() {
+                        return Err(perr(l.number, ".lib section inside another"));
+                    }
+                    let name = toks[1].lower();
+                    found |= want.is_some_and(|w| w.eq_ignore_ascii_case(&name));
+                    section = Some(name);
+                    continue;
+                }
+                ".endl" => {
+                    if section.take().is_none() {
+                        return Err(perr(l.number, ".endl without a .lib section"));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let reading = match (want, &section) {
+                (None, None) => true,
+                (Some(w), Some(s)) => w.eq_ignore_ascii_case(s),
+                _ => false,
+            };
+            if !reading {
+                continue;
+            }
+            if head == ".end" {
+                break;
+            }
+            if head == ".control" {
+                self.c
+                    .warnings
+                    .push(in_file(unsup(l.number, ".control"), file));
+                control = Some(l.number);
+                continue;
+            }
+            if head.starts_with('.') {
+                self.command(&l, &toks, &head, file, commands)?;
+            } else {
+                let e = element(&l, &toks, file)?;
+                self.frame().elements.push(e);
+            }
+        }
+        if let Some(w) = want
+            && !found
+        {
+            return Err(Error::Undefined {
+                line: 1,
+                what: "lib section",
+                name: w.to_ascii_lowercase(),
+            });
+        }
+        if self.frames.len() > open {
+            let line = self.frames[open].head.as_ref().map_or(1, |h| h.line);
+            return Err(perr(line, ".subckt without its .ends"));
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self) -> &mut Frame {
+        self.frames
+            .last_mut()
+            .expect("the top frame is never closed")
+    }
+
+    fn include(
+        &mut self,
+        line: usize,
+        path: &str,
+        section: Option<&str>,
+        commands: bool,
+    ) -> Result<(), Error> {
+        if self.depth >= MAX_INCLUDE_DEPTH {
+            return Err(perr(
+                line,
+                format!("includes nested more than {MAX_INCLUDE_DEPTH} deep at {path}"),
+            ));
+        }
+        let bytes = (self.opts.include)(path, section).ok_or_else(|| Error::Undefined {
+            line,
+            what: "file",
+            name: path.to_owned(),
+        })?;
+        self.depth += 1;
+        let r = self.read(&bytes, Some(path), section, false, commands);
+        self.depth -= 1;
+        r
+    }
+
+    fn command(
+        &mut self,
+        l: &deck::Line,
+        toks: &[Tok],
+        head: &str,
+        file: Option<&str>,
+        commands: bool,
+    ) -> Result<(), Error> {
+        let n = l.number;
+        let rest = l.text[toks[0].text.len()..].trim();
+        let inside = self.frames.len() > 1;
+        let place = if inside {
+            "a subcircuit"
+        } else {
+            "a model file"
+        };
+        match head {
+            ".model" => {
+                let m = model(n, toks, file)?;
+                self.frame().models.push(m);
+            }
+            ".subckt" => {
+                let name = toks
+                    .get(1)
+                    .ok_or_else(|| perr(n, ".subckt without a name"))?
+                    .lower();
+                let mut ports = Vec::new();
+                let mut tail = None;
+                for (i, t) in toks.iter().enumerate().skip(2) {
+                    let lw = t.lower();
+                    if lw.starts_with("optional:") {
+                        return Err(unsup(n, ".subckt with optional: nodes"));
+                    }
+                    if let Some(after) = lw.strip_prefix("params:") {
+                        tail = Some(t.at + t.text.len() - after.len());
+                        break;
+                    }
+                    if toks.get(i + 1).is_some_and(|x| x.text == "=") {
+                        tail = Some(t.at);
+                        break;
+                    }
+                    ports.push(lw);
+                }
+                let defaults = match tail {
+                    Some(at) => assignments(&l.text[at..])
+                        .map_err(|m| perr(n, format!(".subckt {name}: {m}")))?
+                        .into_iter()
+                        .map(|(k, v)| {
+                            value(&v)
+                                .map(|e| (k.clone(), e))
+                                .map_err(|m| perr(n, format!(".subckt {name}'s {k}: {m}")))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    None => Vec::new(),
+                };
+                self.frames.push(Frame {
+                    head: Some(Subckt {
+                        name,
+                        ports,
+                        defaults,
+                        elements: Vec::new(),
+                        models: Vec::new(),
+                        subckts: Vec::new(),
+                        params: Vec::new(),
+                        line: n,
+                        file: file.map(str::to_owned),
+                    }),
+                    ..Frame::default()
+                });
+            }
+            ".ends" => {
+                if !inside {
+                    return Err(perr(n, ".ends without a .subckt"));
+                }
+                let f = self.frames.pop().expect("inside a subcircuit");
+                let head = f.head.expect("a subcircuit's head");
+                self.frame().subckts.push(Subckt {
+                    elements: f.elements,
+                    models: f.models,
+                    subckts: f.subckts,
+                    params: f.params,
+                    ..head
+                });
+            }
+            ".param" => {
+                for (k, v) in assignments(rest).map_err(|m| perr(n, format!(".param: {m}")))? {
+                    let value = value(&v).map_err(|m| perr(n, format!(".param {k}: {m}")))?;
+                    self.frame().params.push(Param {
+                        name: k,
+                        value,
+                        line: n,
+                        file: file.map(str::to_owned),
+                    });
+                }
+            }
+            ".include" | ".inc" | ".incl" => {
+                if rest.is_empty() {
+                    return Err(perr(n, ".include without a file"));
+                }
+                self.include(n, unquote(rest), None, commands)?;
+            }
+            ".lib" => {
+                // `.lib file section`; a lone `.lib section` opens a block.
+                let (Some(f), Some(s)) = (toks.get(1), toks.get(2)) else {
+                    return Err(perr(n, ".lib without a file or a section"));
+                };
+                self.include(n, unquote(&f.text), Some(&s.text), commands)?;
+            }
+            ".op" | ".dc" | ".ac" | ".tran" | ".options" | ".option" | ".opt" | ".temp" => {
+                if inside || !commands {
+                    let what = if head.starts_with(".opt") || head == ".temp" {
+                        format!("{head} in {place}")
+                    } else {
+                        format!("an analysis in {place}")
+                    };
+                    return Err(unsup(n, what));
+                }
+                match head {
+                    ".op" => self.c.analyses.push((Analysis::Op, n)),
+                    ".dc" => self.c.analyses.push((Analysis::Dc(dc(n, &toks[1..])?), n)),
+                    ".ac" => self.c.analyses.push((Analysis::Ac(ac(n, &toks[1..])?), n)),
+                    ".tran" => self
+                        .c
+                        .analyses
+                        .push((Analysis::Tran(tran(n, &toks[1..])?), n)),
+                    ".temp" => {
+                        let t = toks
+                            .get(1)
+                            .ok_or_else(|| perr(n, ".temp without a value"))?;
+                        self.c.temp.get_or_insert(constant(n, ".temp", t)?);
+                    }
+                    _ => self.options(n, head, &toks[1..])?,
+                }
+            }
+            _ if OUTPUT.contains(&head) => self.c.warnings.push(in_file(unsup(n, head), file)),
+            _ => return Err(unsup(n, head)),
+        }
+        Ok(())
+    }
+
+    /// `.options` in the order written.
+    fn options(&mut self, n: usize, head: &str, toks: &[Tok]) -> Result<(), Error> {
+        let mut i = 0;
+        while i < toks.len() {
+            let t = &toks[i];
+            if toks.get(i + 1).is_some_and(|x| x.text == "=") {
+                let v = toks
+                    .get(i + 2)
+                    .ok_or_else(|| perr(n, format!("{head}: {} has no value", t.text)))?;
+                let option = match crate::num::number(&v.text) {
+                    Some(x) => (t.lower(), x),
+                    None => (format!("{}={}", t.lower(), v.lower()), 1.0),
+                };
+                self.c.options.push(option);
+                i += 3;
+            } else if t.text == "=" {
+                return Err(perr(n, format!("{head}: '=' without a name")));
+            } else {
+                self.c.options.push((t.lower(), 1.0));
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A constant: a value with no parameter.
+fn constant(n: usize, what: &str, t: &Tok) -> Result<f64, Error> {
+    let e = val(n, what, t)?;
+    if !e.params().is_empty() {
+        return Err(unsup(n, format!("a parameter in {what}'s values")));
+    }
+    e.eval(&|_| None)
+        .map_err(|m| perr(n, format!("{what}: {m}")))
+}
+
+fn model(n: usize, toks: &[Tok], file: Option<&str>) -> Result<Model, Error> {
+    let (Some(name), Some(kind)) = (toks.get(1), toks.get(2)) else {
+        return Err(perr(n, ".model without a name and a type"));
+    };
+    let kind = kind.lower();
+    if kind.starts_with("ako") {
+        return Err(unsup(n, ".model ako:"));
+    }
+    let who = format!(".model {}", name.text);
+    let a = args(&toks[3..], &[]).map_err(|m| perr(n, format!("{who}: {m}")))?;
+    if let Some(t) = a.pos.first() {
+        return Err(perr(n, format!("{who}: {} doesn't read", t.text)));
+    }
+    let params =
+        a.kv.iter()
+            .map(|(k, t)| val(n, &who, t).map(|e| (k.clone(), e)))
+            .collect::<Result<Vec<_>, _>>()?;
+    Ok(Model {
+        name: name.lower(),
+        kind,
+        params,
+        line: n,
+        file: file.map(str::to_owned),
+    })
+}
+
+/// `.dc [lin] [param] name start stop step [[param] name2 start2 stop2 step2]`:
+/// the first sweep inner, the second outer.
+fn dc(n: usize, toks: &[Tok]) -> Result<DcSweep, Error> {
+    let mut words: Vec<&Tok> = toks.iter().collect();
+    if words.first().is_some_and(|t| t.is("lin")) {
+        words.remove(0);
+    }
+    if let Some(t) = words
+        .first()
+        .filter(|t| t.is("dec") || t.is("oct") || t.is("list"))
+    {
+        return Err(unsup(n, format!(".dc {}", t.lower())));
+    }
+    let mut sweeps = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let param = words[i].is("param");
+        if param {
+            i += 1;
+        }
+        let Some(g) = words.get(i..i + 4) else {
+            return Err(perr(n, ".dc needs a name, a start, a stop and a step"));
+        };
+        let what = g[0].lower();
+        if what == "temp" && !param {
+            return Err(unsup(n, ".dc temp"));
+        }
+        let step = constant(n, ".dc", g[3])?;
+        if step == 0.0 {
+            return Err(perr(n, ".dc's step is 0"));
+        }
+        let param = param || !(what.starts_with('v') || what.starts_with('i'));
+        sweeps.push(DcSweep {
+            what,
+            param,
+            start: constant(n, ".dc", g[1])?,
+            stop: constant(n, ".dc", g[2])?,
+            step,
+            outer: None,
+        });
+        i += 4;
+    }
+    if sweeps.len() > 2 || sweeps.is_empty() {
+        return Err(perr(n, ".dc takes one or two sweeps"));
+    }
+    let mut inner = sweeps.remove(0);
+    inner.outer = sweeps.pop().map(Box::new);
+    Ok(inner)
+}
+
+fn ac(n: usize, toks: &[Tok]) -> Result<AcSweep, Error> {
+    let [scale, points, start, stop] = toks else {
+        return Err(perr(
+            n,
+            ".ac needs dec, oct or lin, a count, a start and a stop",
+        ));
+    };
+    let scale = match scale.lower().as_str() {
+        "dec" => AcScale::Dec,
+        "oct" => AcScale::Oct,
+        "lin" => AcScale::Lin,
+        other => {
+            return Err(perr(
+                n,
+                format!(".ac's scale {other} isn't dec, oct or lin"),
+            ));
+        }
+    };
+    let p = constant(n, ".ac", points)?;
+    if !(p >= 1.0 && p.fract() == 0.0 && p < 1e15) {
+        return Err(perr(
+            n,
+            format!(".ac's count {p} isn't a whole number from 1"),
+        ));
+    }
+    Ok(AcSweep {
+        scale,
+        points: p as u64,
+        start: constant(n, ".ac", start)?,
+        stop: constant(n, ".ac", stop)?,
+    })
+}
+
+fn tran(n: usize, toks: &[Tok]) -> Result<TranSpec, Error> {
+    let uic = toks.last().is_some_and(|t| t.is("uic"));
+    let vals = &toks[..toks.len() - usize::from(uic)];
+    if !(2..=4).contains(&vals.len()) {
+        return Err(perr(
+            n,
+            ".tran needs a step and a stop, then a start and a largest step",
+        ));
+    }
+    let v = vals
+        .iter()
+        .map(|t| constant(n, ".tran", t))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(TranSpec {
+        step: v[0],
+        stop: v[1],
+        start: v.get(2).copied().unwrap_or(0.0),
+        max_step: v.get(3).copied(),
+        uic,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1344,6 +1873,306 @@ mod tests {
             ("V1 1 0 1 2", "V1: unexpected 2"),
         ] {
             let e = elements(&format!("t\n{text}\n")).unwrap_err();
+            assert_eq!(
+                e,
+                Error::Parse {
+                    line: 2,
+                    message: message.into()
+                },
+                "{text}"
+            );
+        }
+    }
+
+    fn no_files(_: &str, _: Option<&str>) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn read(text: &str) -> Result<Circuit, Error> {
+        parse(
+            text.as_bytes(),
+            &ParseOptions {
+                title: true,
+                include: &no_files,
+            },
+        )
+    }
+
+    #[test]
+    fn subcircuits_models_and_params_keep_their_shape() {
+        let c = read(
+            "t\n.param vcc=5 r = {vcc*2}\n.model DX D(IS=1e-14, N=1.5)\n\
+             .SUBCKT Amp in out PARAMS: gain=10 rl={gain*1k}\n.model dx d is=2e-14\n\
+             .param inner=3\n.subckt deep a\nR1 a 0 1\n.ends deep\nE1 out 0 in 0 {gain}\n.ENDS Amp\n\
+             X1 1 2 amp params: gain=20\nX2 1 2 AMP gain={vcc}\nX3 1 2 amp\n",
+        )
+        .unwrap();
+        assert_eq!(c.params.len(), 2);
+        assert_eq!((c.params[1].name.as_str(), c.params[1].line), ("r", 2));
+        assert_eq!(c.models[0].name, "dx");
+        assert_eq!(
+            c.models[0].params,
+            [("is".into(), num(1e-14)), ("n".into(), num(1.5))]
+        );
+        let s = &c.subckts[0];
+        assert_eq!((s.name.as_str(), s.line), ("amp", 4));
+        assert_eq!(s.ports, ["in", "out"]);
+        assert_eq!(s.defaults[1].0, "rl");
+        assert_eq!(s.models[0].params[0].1, num(2e-14));
+        assert_eq!(s.params[0].name, "inner");
+        assert_eq!(s.subckts[0].name, "deep");
+        assert_eq!(s.elements.len(), 1);
+        assert_eq!(c.elements.len(), 3);
+        assert_eq!(
+            c.elements[0].kind,
+            ElementKind::X {
+                subckt: "amp".into(),
+                params: vec![("gain".into(), num(20.0))]
+            }
+        );
+        assert_eq!(c.elements[0].nodes, ["1", "2"]);
+        assert_eq!(
+            c.elements[1].kind,
+            ElementKind::X {
+                subckt: "amp".into(),
+                params: vec![("gain".into(), Expr::Param("vcc".into()))]
+            }
+        );
+    }
+
+    #[test]
+    fn analyses_options_and_temp() {
+        let c = read(
+            "t\n.op\n.dc V1 0 5 0.1 v2 0 1 0.5\n.dc param rv 1k 2k 100\n.ac dec 10 1 1meg\n\
+             .tran 1n 1u 0 2n uic\n.tran 1n 1u\n.options reltol=1e-4 gmin=1e-12 noacct method=gear\n\
+             .temp 50\n.print tran v(1)\n.control\nrun\n.endc\n.end\nR1 x y z\n",
+        )
+        .unwrap();
+        assert_eq!(c.title, "t");
+        let a: Vec<&Analysis> = c.analyses.iter().map(|(a, _)| a).collect();
+        assert_eq!(a[0], &Analysis::Op);
+        let Analysis::Dc(d) = a[1] else { panic!() };
+        assert_eq!(
+            (d.what.as_str(), d.param, d.start, d.stop, d.step),
+            ("v1", false, 0.0, 5.0, 0.1)
+        );
+        let o = d.outer.as_ref().unwrap();
+        assert_eq!((o.what.as_str(), o.step), ("v2", 0.5));
+        let Analysis::Dc(p) = a[2] else { panic!() };
+        assert_eq!((p.what.as_str(), p.param, p.start), ("rv", true, 1e3));
+        assert_eq!(
+            a[3],
+            &Analysis::Ac(AcSweep {
+                scale: AcScale::Dec,
+                points: 10,
+                start: 1.0,
+                stop: 1e6
+            })
+        );
+        assert_eq!(
+            a[4],
+            &Analysis::Tran(TranSpec {
+                step: 1e-9,
+                stop: 1e-6,
+                start: 0.0,
+                max_step: Some(2e-9),
+                uic: true
+            })
+        );
+        assert_eq!(
+            a[5],
+            &Analysis::Tran(TranSpec {
+                step: 1e-9,
+                stop: 1e-6,
+                start: 0.0,
+                max_step: None,
+                uic: false
+            })
+        );
+        assert_eq!(c.analyses[1].1, 3);
+        assert_eq!(
+            c.options,
+            [
+                ("reltol".into(), 1e-4),
+                ("gmin".into(), 1e-12),
+                ("noacct".into(), 1.0),
+                ("method=gear".into(), 1.0)
+            ]
+        );
+        assert_eq!(c.temp, Some(50.0));
+        let w: Vec<(Option<usize>, String)> = c
+            .warnings
+            .iter()
+            .map(|w| (w.line(), w.to_string()))
+            .collect();
+        assert_eq!(w[0].0, Some(10));
+        assert_eq!(w[1].0, Some(11));
+        assert_eq!(w.len(), 2);
+        // `.end` stops: the bad line after it is never read.
+        assert!(c.elements.is_empty());
+    }
+
+    fn files(path: &str, _: Option<&str>) -> Option<Vec<u8>> {
+        match path {
+            "models.lib" => Some(
+                b"* models\n.model d1 d is=1n\n.lib TT\n.model q1 npn bf=100\n.endl\n\
+                  .lib FF\n.model q1 npn bf=200\n.include extra.lib\n.endl\n"
+                    .to_vec(),
+            ),
+            "extra.lib" => Some(b".model dx d\n".to_vec()),
+            "bad.lib" => Some(b"* bad\n\nR1 1 2\n".to_vec()),
+            "nested.lib" => Some(b".include bad.lib\n".to_vec()),
+            "an.lib" => Some(b".tran 1 2\n".to_vec()),
+            "loop.lib" => Some(b".include loop.lib\n".to_vec()),
+            "enc.lib" => Some(b"* x\n$CDNENCSTART\nabc\n$CDNENCFINISH\n".to_vec()),
+            _ => None,
+        }
+    }
+
+    fn read_with_files(text: &str, title: bool) -> Result<Circuit, Error> {
+        parse(
+            text.as_bytes(),
+            &ParseOptions {
+                title,
+                include: &files,
+            },
+        )
+    }
+
+    #[test]
+    fn includes_and_sections_read_what_they_name() {
+        let c = read_with_files(
+            "t\n.include models.lib\n.lib models.lib FF\nR1 1 0 1\n",
+            true,
+        )
+        .unwrap();
+        let m: Vec<(&str, Option<&str>)> = c
+            .models
+            .iter()
+            .map(|m| (m.name.as_str(), m.file.as_deref()))
+            .collect();
+        // The plain include skips every section; FF's section and its
+        // include come with `.lib`.
+        assert_eq!(
+            m,
+            [
+                ("d1", Some("models.lib")),
+                ("q1", Some("models.lib")),
+                ("dx", Some("extra.lib"))
+            ]
+        );
+        assert_eq!(c.models[1].params[0].1, num(200.0));
+        assert_eq!(c.models[1].line, 7);
+    }
+
+    #[test]
+    fn refusals_name_their_line_and_file() {
+        let err = |t: &str| read_with_files(t, true).unwrap_err();
+        assert_eq!(
+            err("t\n\n.include nope.lib\n"),
+            Error::Undefined {
+                line: 3,
+                what: "file",
+                name: "nope.lib".into()
+            }
+        );
+        assert_eq!(
+            err("t\n.lib models.lib SS\n"),
+            Error::Undefined {
+                line: 1,
+                what: "lib section",
+                name: "ss (in models.lib)".into()
+            }
+        );
+        assert_eq!(
+            err("t\n.include bad.lib\n"),
+            Error::Parse {
+                line: 3,
+                message: "bad.lib: R1 has no value".into()
+            }
+        );
+        assert_eq!(
+            err("t\n.include nested.lib\n"),
+            Error::Parse {
+                line: 3,
+                message: "nested.lib: bad.lib: R1 has no value".into()
+            }
+        );
+        assert_eq!(err("t\n.include enc.lib\n"), Error::Encrypted { line: 2 });
+        assert!(matches!(
+            err("t\n.include loop.lib\n"),
+            Error::Parse { line: 1, .. }
+        ));
+        // Analyses in a model file, or in a subcircuit, are refused.
+        let e = read_with_files(".tran 1 2\n", false).unwrap_err();
+        assert_eq!(
+            e,
+            Error::Unsupported {
+                line: 1,
+                what: "an analysis in a model file".into()
+            }
+        );
+        let e = read_with_files(".include an.lib\n", false).unwrap_err();
+        assert_eq!(e.line(), Some(1));
+        let e = err("t\n.subckt a 1\n.op\n.ends\n");
+        assert_eq!(
+            e,
+            Error::Unsupported {
+                line: 3,
+                what: "an analysis in a subcircuit".into()
+            }
+        );
+        let e = err("t\n.subckt a 1\n.options gmin=1\n.ends\n");
+        assert_eq!(
+            e,
+            Error::Unsupported {
+                line: 3,
+                what: ".options in a subcircuit".into()
+            }
+        );
+    }
+
+    #[test]
+    fn commands_the_engine_doesnt_take_are_unsupported() {
+        for (text, what) in [
+            (".func f(x) {x}", ".func"),
+            (".ic v(1)=0", ".ic"),
+            (".nodeset v(1)=0", ".nodeset"),
+            (".global vdd", ".global"),
+            (".model q1 ako:q2 npn", ".model ako:"),
+            (".noise v(1) v1 dec 10 1 1k", ".noise"),
+        ] {
+            let e = read(&format!("t\n{text}\n")).unwrap_err();
+            assert_eq!(
+                e,
+                Error::Unsupported {
+                    line: 2,
+                    what: what.into()
+                },
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn commands_that_dont_read_are_parse_errors() {
+        for (text, message) in [
+            (".ends", ".ends without a .subckt"),
+            (".endl", ".endl without a .lib section"),
+            (".dc v1 0 1 0", ".dc's step is 0"),
+            (
+                ".ac dec 1.5 1 10",
+                ".ac's count 1.5 isn't a whole number from 1",
+            ),
+            (
+                ".tran 1",
+                ".tran needs a step and a stop, then a start and a largest step",
+            ),
+            (".subckt s 1", ".subckt without its .ends"),
+            (".param a", ".param: a doesn't read"),
+            (".model m", ".model without a name and a type"),
+        ] {
+            let e = read(&format!("t\n{text}\n")).unwrap_err();
             assert_eq!(
                 e,
                 Error::Parse {
