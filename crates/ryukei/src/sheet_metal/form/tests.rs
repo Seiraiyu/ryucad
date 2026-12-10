@@ -151,3 +151,70 @@ fn a_flat_with_a_form_redraws_without_its_rim() {
         super::super::redraw_with(&u.body, &u.pattern, &SheetOptions::default(), &[form]).unwrap();
     assert_eq!(again, u.pattern);
 }
+
+use super::super::{FormShape, FormSpec};
+use crate::geom::{Frame, Point3};
+
+fn at(x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
+    FormSpec {
+        key: Name::from_u128(9),
+        frame: Frame::new(
+            Point3::new(x, y, T),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up,
+        shape,
+        radius: 0.0005,
+    }
+}
+
+const DIMPLE: FormShape = FormShape::Dimple {
+    diameter: 0.008,
+    depth: 0.0015,
+    angle: core::f64::consts::FRAC_PI_2,
+    hole: None,
+};
+
+#[test]
+fn a_dimples_piece_is_sound_and_meets_its_cut_at_its_rim() {
+    for up in [true, false] {
+        let s = at(0.015, 0.02, up, DIMPLE);
+        let (piece, cut, rim) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        // The rim: the mouth's radius, the larger bend's trim and a
+        // thickness, whichever way the dimple stands.
+        let trim = (0.0005 + T) * crate::math::tan(0.25 * core::f64::consts::FRAC_PI_2);
+        assert!((rim - (0.004 + trim + T)).abs() < 1e-12, "{up}: {rim}");
+    }
+    let holed = FormShape::Dimple {
+        diameter: 0.008,
+        depth: 0.0015,
+        angle: core::f64::consts::FRAC_PI_2,
+        hole: Some(0.002),
+    };
+    let (piece, _, _) =
+        super::tools::tools(OpKey(3), OpKey(4), &at(0.015, 0.02, false, holed), T).unwrap();
+    assert!(crate::check::check(&piece).is_empty());
+}
+
+#[test]
+fn a_dimples_sizes_out_of_range_are_refused() {
+    let bad = FormShape::Dimple {
+        diameter: 0.008,
+        depth: 0.0,
+        angle: 1.0,
+        hole: None,
+    };
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &at(0.0, 0.0, true, bad), T),
+        Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
+            what: crate::FormSize::Depth,
+            ..
+        }))
+    ));
+}
+
+use crate::SheetMetalError;

@@ -2,6 +2,7 @@
 //! subtracted at once, every piece united, as flanges are.
 
 pub(crate) mod section;
+pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests;
