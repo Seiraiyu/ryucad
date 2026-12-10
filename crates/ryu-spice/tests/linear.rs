@@ -509,3 +509,37 @@ fn a_sine_across_a_resistor_is_the_sine() {
 fn a_transient_gives_the_same_bits_twice() {
     assert_eq!(rc_step(Method::Trapezoidal), rc_step(Method::Trapezoidal));
 }
+
+#[test]
+fn a_tighter_tolerance_takes_more_steps_and_lands_closer() {
+    // Steps as long as RC itself, so only the truncation error holds
+    // them back.
+    let worst = |reltol: f64| {
+        let w = Simulator::new(
+            Net::new()
+                .v("v1", "in", "0", step())
+                .r("r1", "in", "out", 1e3)
+                .c("c1", "out", "0", 1e-6, None)
+                .flat(),
+            Options {
+                reltol,
+                ..Options::default()
+            },
+        )
+        .run(&tran(1e-3, 5e-3, Some(1e-3), false), &Work::default())
+        .unwrap();
+        let out = w.real("v(out)").unwrap();
+        let err =
+            w.x.iter()
+                .zip(out)
+                .filter(|(t, _)| **t >= 1e-6)
+                .map(|(&t, &v)| (v - (1.0 - ryu_math::exp(-(t - 0.5e-9) / 1e-3))).abs())
+                .fold(0.0, f64::max);
+        (w.log.accepted, err)
+    };
+    let (loose, tight) = (worst(1e-3), worst(1e-5));
+    assert!(tight.0 > loose.0, "{loose:?} {tight:?}");
+    assert!(tight.1 < loose.1 / 5.0, "{loose:?} {tight:?}");
+    // SPICE's defaults (trtol 7) allow a few per cent here.
+    assert!(loose.1 < 3e-2, "{loose:?}");
+}

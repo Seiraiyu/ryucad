@@ -58,7 +58,7 @@ use crate::Error;
 use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, TranSpec, Waveforms};
 use crate::circuit::{Flat, FlatKind};
 use crate::core::{
-    AcLoad, Accept, C64, Device, Init, Integration, Load, Mode, Options, Sink, Work,
+    AcLoad, Accept, C64, Device, Init, Integration, Load, Mode, Options, Sink, Trunc, Work,
 };
 use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
@@ -259,6 +259,7 @@ impl Simulator {
         let mut deltas = [delta; 4];
         let mut order = 1;
         let mut time = 0.0;
+        let mut first = true;
         let mut bi = 0;
         let mut saved = e.x.clone();
         let mut xs = Vec::new();
@@ -298,7 +299,11 @@ impl Simulator {
                 }
                 continue;
             }
-            let newdelta = f64::INFINITY;
+            let newdelta = if first {
+                f64::INFINITY
+            } else {
+                e.trunc(&deltas, integration)
+            };
             if newdelta <= 0.9 * delta {
                 e.log.rejected += 1;
                 e.x.copy_from_slice(&saved);
@@ -313,6 +318,7 @@ impl Simulator {
                 continue;
             }
             time = t;
+            first = false;
             e.log.accepted += 1;
             {
                 let ctx = Accept {
@@ -782,6 +788,21 @@ impl<'a> Engine<'a> {
             }
         }
         Ok(Ok(()))
+    }
+
+    /// The largest next step every device's truncation error allows.
+    fn trunc(&self, deltas: &[f64; 4], integration: Integration) -> f64 {
+        let s = &self.states;
+        let ctx = Trunc {
+            states: [&s[0], &s[1], &s[2], &s[3]],
+            deltas: *deltas,
+            integration,
+            options: self.options,
+        };
+        self.devices
+            .iter()
+            .map(|d| d.trunc(&ctx))
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// Sets the swept source's DC value: its device built again with
