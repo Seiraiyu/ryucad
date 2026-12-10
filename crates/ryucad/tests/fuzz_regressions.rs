@@ -376,3 +376,12 @@ fn the_loft_851_stops_soon_after_a_cancel() {
         "a cancel took {worst:.3} s to stop the rebuild"
     );
 }
+
+/// A form seed (ryucad 42.B): a dimple on the fuzz part's bent section
+/// `w` at a point of a sketch on the box's top, off every flange side. It
+/// is refused in the agent's terms or builds clean, never a panic.
+#[test]
+fn a_form_seed_is_refused_or_builds_clean() {
+    let seed = include_str!("../../../fuzz/corpus/feature/4b8ad0cab0d6730e614b96d111a1375a16534617");
+    rebuilt_and_checked(seed);
+}
