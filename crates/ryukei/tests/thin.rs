@@ -235,3 +235,29 @@ fn a_cancel_stops_thin() {
     let e = ryukei::measure::thin_with(&tube(5.0 * UM), &ten_um(), &w).unwrap_err();
     assert!(matches!(e, ryukei::Error::Cancelled), "{e:?}");
 }
+
+/// #1494: faces whose tolerances are wider than the gap between them
+/// can't be certified clear of the threshold (the lower bound stays at
+/// zero). A pair measured at or past the threshold is unchecked, never
+/// thin; one measured under it is still thin.
+#[test]
+fn tolerances_wider_than_the_gap_leave_a_far_pair_unchecked_not_thin() {
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    // A bore's wall beside the plate's side: a cylinder and a plane, which
+    // only the mesh measures (planes alone have a closed form).
+    let wide = |gap: f64| {
+        let body = bored_near_the_side(4.0 * MM, gap);
+        ryukei_testkit::tolerant_bytes::tolerant_with(OpKey(9), &body, 3e-5, |_| x, |_| x).unwrap()
+    };
+    let far = thin(&wide(50.0 * UM), &ten_um()).unwrap();
+    assert!(
+        far.thin.iter().all(|t| t.distance.value() < 10.0 * UM),
+        "a pair measured at or past 10 µm is thin: {far:?}"
+    );
+    assert!(!far.unchecked.is_empty(), "{far:?}");
+    let near = thin(&wide(3.0 * UM), &ten_um()).unwrap();
+    assert!(
+        near.thin.iter().any(|t| t.distance.value() < 10.0 * UM),
+        "{near:?}"
+    );
+}
