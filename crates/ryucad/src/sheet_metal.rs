@@ -131,12 +131,25 @@ pub fn reason(e: &S) -> (&'static str, &'static str, Vec<(&'static str, Name)>) 
             "a flange set back from an end cuts into the base there, with no relief",
             vec![("edge", *edge), ("vertex", *vertex)],
         ),
+        S::ReliefOnBend {
+            edge, vertex, bend, ..
+        } => (
+            "relief_on_bend",
+            "a flange's end lies on a bend, and its relief would cut into that bend",
+            vec![("edge", *edge), ("vertex", *vertex), ("bend", *bend)],
+        ),
         S::NotSheetAfter { .. } => (
             "not_sheet_after",
             "the flanged solid isn't sheet metal",
             vec![],
         ),
     }
+}
+
+/// A setback in nanometres as millimetres rounded up to the hundredth:
+/// what a hint suggests.
+fn mm_up(nm: u64) -> f64 {
+    (nm as f64 / 1e4).ceil() / 100.0
 }
 
 fn size_name(w: FlangeSize) -> &'static str {
@@ -200,6 +213,9 @@ pub fn refusal(
         .with("kernel", format!("{e:?}"));
     match x {
         S::BadSize { what, .. } => err = err.with("what", size_name(*what)),
+        S::ReliefOnBend { setback_nm, .. } => {
+            err = err.with("setback", format!("{} mm", mm_up(*setback_nm)));
+        }
         S::NotSheetAfter { fault } => {
             let (inner, _, named) = reason(fault);
             err = err.with("fault", inner);
@@ -219,6 +235,11 @@ pub fn refusal(
             "give that end a relief: --end-relief {}=rectangular,1mm,0.5mm (or obround, tear), or the flange a --relief",
             at(vertex)
         )),
+        S::ReliefOnBend { vertex, setback_nm, .. } => Some(format!(
+            "that end lies on a bend: set it back past its relief (--end-setback {}={}mm), or leave its setback at 0 for the automatic notch into the bend",
+            at(vertex),
+            mm_up(*setback_nm)
+        )),
         S::FlangesMeet { vertex } => Some(format!(
             "set back the flanges' ends at that vertex (--end-setback {}=2mm, past their bends' radius and thickness), or flange one of the edges alone",
             at(vertex)
@@ -237,6 +258,24 @@ pub fn refusal(
         err = err.with("entities", entities);
     }
     err
+}
+
+/// A flange's `not_sheet_after` where its edges end on bends (`ends`,
+/// vertices of solid `solid`): the hint names those ends and what makes
+/// them build. With none, the error as it was.
+fn with_bend_ends(err: Error, part: &Id, solid: &Id, ends: &[Name]) -> Error {
+    let Some(first) = ends.first() else {
+        return err;
+    };
+    let list: Vec<String> = ends.iter().map(|v| format!("{part}/{solid}/{v}")).collect();
+    let v = format!("{part}/{solid}/{first}");
+    err.with(
+        "hint",
+        format!(
+            "the flange's edge ends on a bend at {}: leave that end's setback at 0 for the automatic notch into the bend, or set it back past a relief (--end-setback {v}=2mm --end-relief {v}=rectangular,1mm,0.5mm)",
+            list.join(", ")
+        ),
+    )
 }
 
 /// A flange's boolean refused, as `boolean_failed`.
@@ -600,7 +639,20 @@ pub fn flange(
     run.job.check()?;
     let made =
         ryukei::sheet_metal::flange(key, &r.built.body, &r.flanges, &SheetOptions::default())
-            .map_err(|e| refusal(&part.id, id, "flange", (r.target, r.built), e))?;
+            .map_err(|e| {
+                let after = matches!(e, ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. }));
+                let err = refusal(&part.id, id, "flange", (r.target, r.built), e);
+                if !after {
+                    return err;
+                }
+                let ends = ryukei::sheet_metal::bend_ends(
+                    &r.built.body,
+                    &r.flanges,
+                    &SheetOptions::default(),
+                )
+                .unwrap_or_default();
+                with_bend_ends(err, &part.id, r.target, &ends)
+            })?;
     run.job.check()?;
     let origins = flange_origins(id, key, r.built, &r.flanges, &made);
     let built = crate::rebuild::finish(id, "flange", made, origins)?;
@@ -608,8 +660,8 @@ pub fn flange(
 }
 
 /// A flange's origins: what its booleans `Placed` from one edge's bend,
-/// flange or cut is `{feature, flange_of: <edge>, part: bend | flange |
-/// cut}`, carried through splits and merges; a name the target had keeps
+/// flange, cut or bend-end notch is `{feature, flange_of: <edge>, part:
+/// bend | flange | cut | bend_end}`, carried through splits and merges; a name the target had keeps
 /// its origin; anything else is the feature's.
 fn flange_origins(
     id: &Id,
@@ -627,6 +679,14 @@ fn flange_origins(
         ] {
             let k = Name::derive(key, Role::SheetMetal(role), &[x.edge]).to_u128();
             tools.insert(ToolKey(k), (x.edge, word));
+        }
+        if let Some(ryukei::topo::EntityId::Edge(e)) = target.body.by_name(x.edge) {
+            let ed = target.body.edge(e).expect("an edge of the target");
+            for v in [ed.start, ed.end] {
+                let vn = target.body.vertex(v).expect("a vertex of the target").name;
+                let k = ryukei::sheet_metal::notch_key(key, x.edge, vn);
+                tools.insert(ToolKey(k), (x.edge, "bend_end"));
+            }
         }
     }
     let mut from: BTreeMap<Name, (Name, &'static str)> = BTreeMap::new();

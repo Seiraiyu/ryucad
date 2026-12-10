@@ -4163,6 +4163,7 @@ sections! {
     self_union => self_union_section,
     global_offsets => global_offsets_section,
     sheet_metal => sheet_metal_section,
+    bend_ends => bend_ends_section,
     flat_patterns => flat_patterns_section,
     bent => bent_section,
     silhouettes => silhouettes_section,
@@ -4569,6 +4570,61 @@ fn sheet_metal_section(golden: &mut Golden) {
     s.str(&format!("{:?}", u.pattern));
     let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
     hash_body(&mut s, &back, &j);
+}
+
+/// #1465's tabs (ryucad 42.A): an L's web flanged at both ends in each
+/// position, each end on the L's bend line, notching the bend; unfolded,
+/// its pattern, and refolded.
+fn bend_ends_section(golden: &mut Golden) {
+    use core::f64::consts::FRAC_PI_2;
+    use ryukei::sheet_metal::{
+        Allowance, EdgeFlange, FlangePosition, Measure, RefoldSpec, Relief, SheetOptions,
+        UnfoldSpec, flange, recognize, refold, unfold,
+    };
+    use ryukei_testkit::sheet_metal::{Leg, strip};
+    use ryukei_testkit::sheet_metal_bytes::edge_at;
+    let mut s = golden.section("bend_ends");
+    let key = OpKey(0x6265_6e64);
+    let (t, r, w) = (0.0015, 0.0015, 0.05);
+    let l = strip(
+        key,
+        &[
+            Leg::Run(0.02),
+            Leg::Turn {
+                angle: FRAC_PI_2,
+                radius: r,
+            },
+            Leg::Run(0.02),
+        ],
+        t,
+        w,
+    );
+    let opts = SheetOptions::default();
+    for position in [
+        FlangePosition::MaterialInside,
+        FlangePosition::MaterialOutside,
+        FlangePosition::BendOutside,
+    ] {
+        let specs = [0.0, w].map(|z| EdgeFlange {
+            edge: edge_at(&l, Point3::new(0.01, t, z)),
+            side: None,
+            angle: FRAC_PI_2,
+            length: 0.016,
+            measured: Measure::OuterMould,
+            radius: r,
+            position,
+            setbacks: [0.0; 2],
+            reliefs: [Relief::None; 2],
+        });
+        let (out, j) = flange(key, &l, &specs, &opts).unwrap();
+        hash_body(&mut s, &out, &j);
+        let m = recognize(&out, &opts).unwrap();
+        let u = unfold(key, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.44))).unwrap();
+        hash_body(&mut s, &u.body, &u.journal);
+        s.str(&format!("{:?}", u.pattern));
+        let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+        hash_body(&mut s, &back, &j);
+    }
 }
 
 /// Flat patterns kept and redrawn (ryucad plan 16.B): a jog's pattern

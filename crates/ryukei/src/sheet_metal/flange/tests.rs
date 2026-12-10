@@ -525,3 +525,123 @@ fn flanges_on_bodies_that_arent_sheet_metal_are_refused() {
         Err(crate::Error::InvalidSheetMetal(_))
     ));
 }
+
+/// The plate flanged square on its `+x` edge, material inside: an L
+/// whose `+y` top edge runs from its free end to the bend's line.
+fn l_bracket() -> Body {
+    let b = plate();
+    flanged(&b, &[square(east(&b))]).0
+}
+
+/// The L's top edge along its `+y` wall.
+fn north(b: &Body) -> Name {
+    edge_at(b, Point3::new(0.01, LY, T))
+}
+
+#[test]
+fn an_end_on_a_bends_line_is_a_bend_end() {
+    let b = l_bracket();
+    let p = &planned(&b, &[square(north(&b))]).unwrap()[0];
+    let on: Vec<usize> = (0..2).filter(|&k| p.bend_ends[k].is_some()).collect();
+    assert_eq!(on.len(), 1, "{:?}", p.bend_ends);
+    let k = on[0];
+    let at = if k == 0 {
+        p.start
+    } else {
+        p.at(p.length, 0.0, 0.0)
+    };
+    assert!((at.x - (LX - (R + T))).abs() < 1e-12, "{at:?}");
+    let end = p.bend_ends[k].unwrap();
+    assert!(close(end.radius, R));
+    assert!(close(end.angle, FRAC_PI_2));
+    // Set back from that end, it is no bend end.
+    let mut spec = square(north(&b));
+    spec.setbacks[k] = 0.005;
+    spec.reliefs[k] = Relief::Rectangular {
+        width: 0.001,
+        depth: 0.001,
+    };
+    let p = &planned(&b, &[spec]).unwrap()[0];
+    assert_eq!(p.bend_ends, [None, None]);
+    // On the plate alone, no end lies on a bend.
+    let plate = plate();
+    let p = &planned(&plate, &[square(east(&plate))]).unwrap()[0];
+    assert_eq!(p.bend_ends, [None, None]);
+}
+
+#[test]
+fn a_relief_reaching_the_bend_its_end_lies_on_is_refused() {
+    let b = l_bracket();
+    let e = north(&b);
+    let k = {
+        let p = &planned(&b, &[square(e)]).unwrap()[0];
+        (0..2).find(|&k| p.bend_ends[k].is_some()).unwrap()
+    };
+    let mut spec = square(e);
+    spec.setbacks[k] = 0.001;
+    spec.reliefs[k] = Relief::Rectangular {
+        width: 0.001,
+        depth: 0.0005,
+    };
+    let err = planned(&b, &[spec]).unwrap_err();
+    let SheetMetalError::ReliefOnBend {
+        edge, setback_nm, ..
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(edge, e);
+    assert_eq!(setback_nm, ((0.001 + SHORTEST) * 1e9).ceil() as u64);
+    // Set back past it, it plans, with no notch.
+    spec.setbacks[k] = 0.0011;
+    let p = &planned(&b, &[spec]).unwrap()[0];
+    assert_eq!(p.bend_ends, [None, None]);
+}
+
+#[test]
+fn a_tab_on_a_bends_end_notches_the_bend() {
+    for position in [
+        FlangePosition::MaterialInside,
+        FlangePosition::MaterialOutside,
+        FlangePosition::BendOutside,
+    ] {
+        let b = l_bracket();
+        let spec = EdgeFlange {
+            position,
+            ..square(north(&b))
+        };
+        let (out, _) = super::flange(KEY, &b, &[spec], &SheetOptions::default())
+            .unwrap_or_else(|e| panic!("{position:?}: {e:?}"));
+        assert!(crate::check::check(&out).is_empty(), "{position:?}");
+        let m = recognize(&out, &SheetOptions::default()).unwrap();
+        assert_eq!((m.flanges.len(), m.bends.len()), (3, 2), "{position:?}");
+        // The east bend's inner line now ends where the trim stops.
+        let trim = match position {
+            FlangePosition::MaterialInside => R + T,
+            FlangePosition::MaterialOutside => R,
+            FlangePosition::BendOutside => 0.0,
+        };
+        assert!(
+            has_vertex(&out, Point3::new(LX - (R + T), LY - trim, T)),
+            "{position:?}"
+        );
+    }
+}
+
+#[test]
+fn bend_ends_names_the_ends_lying_on_bends() {
+    let b = l_bracket();
+    let ends = super::bend_ends(&b, &[square(north(&b))], &SheetOptions::default()).unwrap();
+    assert_eq!(ends.len(), 1);
+    let v = b
+        .vertices()
+        .find(|&v| b.vertices[v].name == ends[0])
+        .unwrap();
+    assert!((b.vertices[v].point.x - (LX - (R + T))).abs() < 1e-12);
+    let p = plate();
+    assert!(
+        super::bend_ends(&p, &[square(east(&p))], &SheetOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}

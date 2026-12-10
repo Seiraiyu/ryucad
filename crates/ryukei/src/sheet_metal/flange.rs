@@ -8,8 +8,9 @@
 //! Each flange's tools are exact sweeps ([`tools`]), keyed from the call's
 //! key and the edge's name, so moving or resizing a flange renames nothing
 //! but what it makes new or takes away. Two booleans apply them: every cut
-//! is subtracted at once (under the key `SheetMetalRole::Cut` derives from
-//! the call's), then every bend and flange is united (under the call's own
+//! is subtracted at once (each flange's trim and reliefs, and a notch
+//! into each bend an end of its edge lies on; under the key
+//! `SheetMetalRole::Cut` derives from the call's), then every bend and flange is united (under the call's own
 //! key), so tools' entities are `Placed` under their `ToolKey`s and the
 //! base's keep their names. The result must recognize as sheet metal, with
 //! each planned bend's inner face on a bend; the journal is the two
@@ -36,6 +37,12 @@ fn derived(key: OpKey, role: SheetMetalRole, edge: Option<Name>) -> u128 {
     Name::derive(key, Role::SheetMetal(role), &parents).to_u128()
 }
 
+/// The key of the bend-end notch the flange on `edge` cuts at `vertex`:
+/// its sweep and its `ToolKey` share it.
+pub fn notch_key(key: OpKey, edge: Name, vertex: Name) -> u128 {
+    Name::derive(key, Role::SheetMetal(SheetMetalRole::Cut), &[edge, vertex]).to_u128()
+}
+
 /// Adds the bends and flanges `flanges` describe to `body`, a sheet-metal
 /// part: see the module's documentation. Refusals are
 /// `Error::InvalidSheetMetal`, made before anything is built where
@@ -58,6 +65,15 @@ pub fn flange(
         let k = |role| derived(key, role, Some(p.edge));
         if let Some(c) = tools::cut(OpKey(k(SheetMetalRole::Cut)), p)? {
             cuts.push((ToolKey(k(SheetMetalRole::Cut)), c));
+        }
+        for (k, end) in p.bend_ends.iter().enumerate() {
+            let Some(end) = end else {
+                continue;
+            };
+            let nk = notch_key(key, p.edge, p.vertices[k]);
+            if let Some(c) = tools::notch(OpKey(nk), p, end)? {
+                cuts.push((ToolKey(nk), c));
+            }
         }
         let bend = tools::bend(OpKey(k(SheetMetalRole::Bend)), p)?;
         bends.push((ToolKey(k(SheetMetalRole::Bend)), faces_on(&bend, p.radius)));
@@ -105,6 +121,33 @@ pub fn flange(
         journal.push(Event::Created(outer));
     }
     Ok((out, journal))
+}
+
+/// The vertices of `flanges`' edges in `body` that lie on another bend's
+/// line, whatever their setbacks: where a flange's end meets a bend, for
+/// a caller's hint after a refusal. An edge `body` doesn't have is left
+/// out.
+pub fn bend_ends(
+    body: &Body,
+    flanges: &[EdgeFlange],
+    options: &SheetOptions,
+) -> Result<Vec<Name>, Error> {
+    let model = read(body, options)?.model;
+    let by_name: std::collections::BTreeMap<Name, crate::topo::EdgeId> =
+        body.edges().map(|e| (body.edges[e].name, e)).collect();
+    let mut out = std::collections::BTreeSet::new();
+    for f in flanges {
+        let Some(&e) = by_name.get(&f.edge) else {
+            continue;
+        };
+        let ed = &body.edges[e];
+        for v in [ed.start, ed.end] {
+            if plan::bend_at(body, &model, &by_name, v).is_some() {
+                out.insert(body.vertices[v].name);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// Tools in place where they were made.

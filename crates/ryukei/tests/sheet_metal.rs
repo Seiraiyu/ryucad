@@ -832,3 +832,56 @@ fn flanged_parts_refold_to_what_was_unfolded() {
         same_shape(&u.body, &again.body, 1e-12);
     }
 }
+
+/// #1465: an L's web flanged at both its ends (each end cap's edge on the
+/// web's inner side, ending on the L's bend line) builds in every
+/// position, recognizes, unfolds and refolds to itself.
+#[test]
+fn tabs_on_a_bent_webs_ends_build_unfold_and_refold() {
+    let l = strip(K, &[Leg::Run(0.02), turn(FRAC_PI_2), Leg::Run(0.02)], T, W);
+    let ends = [
+        edge_at(&l, Point3::new(0.01, T, 0.0)),
+        edge_at(&l, Point3::new(0.01, T, W)),
+    ];
+    for position in [
+        FlangePosition::MaterialInside,
+        FlangePosition::MaterialOutside,
+        FlangePosition::BendOutside,
+    ] {
+        let specs = ends.map(|e| EdgeFlange {
+            position,
+            length: 0.016,
+            ..edge_flange(e)
+        });
+        let (out, _) = flange(K, &l, &specs, &SheetOptions::default())
+            .unwrap_or_else(|e| panic!("{position:?}: {e:?}"));
+        assert!(ryukei::check::check(&out).is_empty(), "{position:?}");
+        let m = model(&out);
+        assert_eq!((m.flanges.len(), m.bends.len()), (4, 3), "{position:?}");
+        let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5)))
+            .unwrap_or_else(|e| panic!("{position:?}: {e:?}"));
+        let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default())
+            .unwrap_or_else(|e| panic!("{position:?}: {e:?}"));
+        same_shape(&back, &out, 1e-9);
+    }
+}
+
+/// A tab bent outside on an L web's end (no trim, so no notch) unfolds:
+/// the edge where its bend's end wall meets the L's bend's end wall moves
+/// with the web, the flange both bends join. It refolds to itself.
+#[test]
+fn a_bend_outside_tab_beside_a_bend_unfolds_and_refolds() {
+    let l = strip(K, &[Leg::Run(0.02), turn(FRAC_PI_2), Leg::Run(0.02)], T, W);
+    let spec = EdgeFlange {
+        position: FlangePosition::BendOutside,
+        length: 0.016,
+        ..edge_flange(edge_at(&l, Point3::new(0.01, T, 0.0)))
+    };
+    let (out, _) = flange(K, &l, &[spec], &SheetOptions::default()).unwrap();
+    let m = model(&out);
+    let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+    assert!(ryukei::check::check(&u.body).is_empty());
+    assert_eq!(u.pattern.loops.len(), 1);
+    let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    same_shape(&back, &out, 1e-9);
+}

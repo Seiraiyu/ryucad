@@ -137,6 +137,15 @@ fn every_kernel_reason_has_a_name() {
         (S::DuplicateFlange { edge: n }, "duplicate_flange"),
         (S::FlangesMeet { vertex: n }, "flanges_meet"),
         (S::ReliefNeeded { edge: n, vertex: n }, "relief_needed"),
+        (
+            S::ReliefOnBend {
+                edge: n,
+                vertex: n,
+                bend: n,
+                setback_nm: 1,
+            },
+            "relief_on_bend",
+        ),
     ] {
         assert_eq!(reason(&e).0, want);
     }
@@ -1262,4 +1271,44 @@ fn the_sheet_report_says_flat_partly_or_folded() {
     )
     .unwrap();
     assert_eq!(state(&mut s), json!(["folded", null, 0]));
+}
+
+#[test]
+fn a_relief_on_a_bend_suggests_the_setback_that_clears_it() {
+    use ryukei::SheetMetalError as S;
+    let b = plate();
+    let part = Id::parse("p", "part").unwrap();
+    let (edge, vertex) = (first(&b, true), first(&b, false));
+    let e = refusal(
+        &part,
+        &id("f"),
+        "flange",
+        (&id("plate"), &b),
+        ryukei::Error::InvalidSheetMetal(S::ReliefOnBend {
+            edge,
+            vertex,
+            bend: edge,
+            setback_nm: 1_000_100,
+        }),
+    );
+    assert_eq!(e.details["reason"], "relief_on_bend");
+    assert_eq!(e.details["setback"], "1.01 mm");
+    let hint = e.details["hint"].as_str().unwrap();
+    assert!(
+        hint.contains(&format!("--end-setback p/plate/{vertex}=1.01mm")),
+        "{hint}"
+    );
+}
+
+#[test]
+fn a_flange_ending_on_a_bend_is_hinted_at_that_end() {
+    let part = Id::parse("p", "part").unwrap();
+    let v = ryukei::name::Name::from_u128(9);
+    let old = || Error::new(Code::SheetMetalFailed, "x").with("hint", "old");
+    let e = with_bend_ends(old(), &part, &id("plate"), &[v]);
+    let hint = e.details["hint"].as_str().unwrap();
+    assert!(hint.contains(&format!("p/plate/{v}")), "{hint}");
+    assert!(hint.contains("--end-setback"), "{hint}");
+    let e = with_bend_ends(old(), &part, &id("plate"), &[]);
+    assert_eq!(e.details["hint"], "old");
 }

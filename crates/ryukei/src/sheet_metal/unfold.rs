@@ -297,7 +297,49 @@ impl Plan {
             .filter(|k| walls.iter().all(|w| w.contains(k)))
             .min()
             .copied();
-        common.map(|k| self.of_bend(k)).ok_or(at)
+        if let Some(k) = common {
+            return Ok(self.of_bend(k));
+        }
+        self.beside_every(b, e, &walls).ok_or(at)
+    }
+
+    /// The flange an edge between walls of different bends moves with:
+    /// one every such bend joins, the edge lying at or past each bend's
+    /// line on that flange's side, where the strip's map is the flange's
+    /// motion. A tab's bend end wall meeting another bend's end wall, at
+    /// the web they share, is such an edge (#1465).
+    fn beside_every(&self, b: &Body, e: EdgeId, walls: &[&Vec<usize>]) -> Option<Map> {
+        let ks: std::collections::BTreeSet<usize> =
+            walls.iter().flat_map(|w| w.iter().copied()).collect();
+        let ends = |k: usize| [self.bends[k].near, self.bends[k].far];
+        let first = *ks.iter().next()?;
+        let eps = shape::edge_tolerance(b, e) + crate::tol::LINEAR_RESOLUTION;
+        let [p0, p1] = shape::ends(b, e);
+        let points = [p0, shape::middle(b, e), p1];
+        'flange: for f in ends(first) {
+            for &k in &ks {
+                let o = &self.bends[k];
+                if !ends(k).contains(&f) {
+                    continue 'flange;
+                }
+                for &p in &points {
+                    let l = o.axis.to_local(p);
+                    let rho = crate::math::hypot(l.x, l.y);
+                    let phi = o.spanned(crate::geom::polar_angle(l.y, l.x));
+                    let slack = eps / rho.max(o.radius);
+                    let beside = if f == o.near {
+                        phi <= slack
+                    } else {
+                        phi >= o.angle - slack
+                    };
+                    if !beside {
+                        continue 'flange;
+                    }
+                }
+            }
+            return Some(Map::Rigid(f));
+        }
+        None
     }
 
     /// A point of a bend's region in the flat.
