@@ -16,5 +16,6 @@ pub mod flatten;
 pub mod matrix;
 pub mod netlist;
 pub mod num;
+pub mod sim;
 
 pub use error::Error;
