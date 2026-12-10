@@ -374,3 +374,115 @@ pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
 pub fn sites(b: &Built) -> Vec<ryukei::sheet_metal::Form> {
     site_refs(b).into_iter().map(|(_, f)| f).collect()
 }
+
+/// A pattern of forms: every instance of every seed's places, each its
+/// seed's frame carried by the instance's motion, pressed in one kernel
+/// call under the pattern's key. An instance the kernel refuses as off
+/// its flange or meeting another form is skipped with a
+/// `feature_no_effect` warning, as a hole instance off its targets is;
+/// with every instance skipped, `operation_no_effect`.
+pub(crate) fn build_pattern(
+    part: &Part,
+    solids: &Solids,
+    id: &Id,
+    p: &crate::doc::pattern::Pattern,
+    before: &dyn Results,
+    run: &Run,
+) -> Result<Made> {
+    use crate::pattern::Motion;
+    let Some(target_id) = p.targets.first() else {
+        return Err(Error::new(Code::InvalidParam, format!("pattern {id} has no target")).with("feature", id));
+    };
+    let target = crate::rebuild::target(part, solids, id, target_id, before)?;
+    let in_force = sites(target);
+    let model = ryukei::sheet_metal::recognize_with(&target.body, &SheetOptions::default(), &in_force)
+        .map_err(|e| crate::sheet_metal::refusal(&part.id, id, "pattern", (target_id, target), e))?;
+    let motions = crate::pattern::motions(part, id, p, before)?;
+    // Each instance's spec and label, by its key.
+    let mut specs: Vec<(FormSpec, Value)> = Vec::new();
+    for seed in &p.features {
+        let Some(Ok(Feature::Form(x))) = part.features.get(seed) else {
+            continue;
+        };
+        let (shape, radius) = (shape(x), radius(part, x, model.thickness));
+        for (pt, frame) in places(part, seed, x, before)? {
+            for (instance, m) in &motions {
+                let Motion::Rigid(m) = m else {
+                    continue;
+                };
+                let moved = Frame::new(
+                    m.apply_point(frame.origin()),
+                    m.apply_vector(frame.z().get()),
+                    m.apply_vector(frame.x().get()),
+                )
+                .map_err(|e| Error::new(Code::InvalidParam, format!("pattern {id}: {e}")))?;
+                let key = Name::from_u128(
+                    crate::pattern::instance_key(&part.id, id, seed, Some(&pt), *instance).0,
+                );
+                let label = json!({"feature": id, "seed": seed, "form_at": pt,
+                                   "instance": crate::rebuild::instance_json(p, *instance)});
+                specs.push((
+                    FormSpec {
+                        key,
+                        frame: moved,
+                        up: !x.down,
+                        shape,
+                        radius,
+                    },
+                    label,
+                ));
+            }
+        }
+    }
+    let key = crate::rebuild::op_key(&part.id, id);
+    let mut warnings = Vec::new();
+    loop {
+        if specs.is_empty() {
+            return Err(Error::new(
+                Code::OperationNoEffect,
+                format!("pattern {id}: every instance was skipped"),
+            )
+            .with("feature", id));
+        }
+        run.job.check()?;
+        let kernel: Vec<FormSpec> = specs.iter().map(|(s, _)| *s).collect();
+        match ryukei::sheet_metal::form(key, &target.body, &kernel, &SheetOptions::default(), &in_force) {
+            Ok(made) => {
+                run.job.check()?;
+                let labels: BTreeMap<Name, Value> =
+                    specs.iter().map(|(s, l)| (s.key, l.clone())).collect();
+                let origins = origins(id, target, &labels, &made);
+                let built = crate::rebuild::finish(id, "pattern", made, origins)?;
+                return Ok(Made {
+                    warnings,
+                    ..Made::new(vec![(target_id.clone(), Arc::new(built))])
+                });
+            }
+            Err(ryukei::Error::InvalidSheetMetal(
+                ref e @ (ryukei::SheetMetalError::FormOffFlange { form, .. }
+                | ryukei::SheetMetalError::FormsMeet { forms: [_, form] }),
+            )) if specs.iter().any(|(s, _)| s.key == form) => {
+                let i = specs.iter().position(|(s, _)| s.key == form).expect("found");
+                let (_, label) = specs.remove(i);
+                let err = Error::new(
+                    Code::FeatureNoEffect,
+                    format!("pattern {id}: an instance's form can't be pressed ({e})"),
+                )
+                .with("feature", id)
+                .with("seed", label["seed"].clone())
+                .with("instance", label["instance"].clone())
+                .with("point", label["form_at"].clone());
+                warnings.push(crate::rebuild::no_effect_warning(&part.id, &err));
+            }
+            Err(e) => {
+                return Err(crate::sheet_metal::refusal(
+                    &part.id,
+                    id,
+                    "pattern",
+                    (target_id, target),
+                    e,
+                ));
+            }
+        }
+    }
+}

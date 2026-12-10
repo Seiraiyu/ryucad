@@ -124,3 +124,39 @@ fn a_formed_plate_flanges_unfolds_and_flattens() {
     let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
     assert_eq!(f["loops"].as_array().unwrap().len(), 1, "{f}");
 }
+
+#[test]
+fn a_bridge_patterned_is_a_form_an_instance() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[20.0, 10.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
+               "direction": "y", "spacing": "10 mm", "count": 5}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    let refs: Vec<&str> = v["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        refs,
+        ["p/b/p1", "p/row/b/p1/1", "p/row/b/p1/2", "p/row/b/p1/3", "p/row/b/p1/4"],
+        "{v}"
+    );
+    // A dimple can't seed a mirror pattern.
+    let e = common::call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "pattern", "id": "m", "form": "mirror", "features": ["b"], "plane": "yz"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::InvalidParam, "{e:?}");
+}
