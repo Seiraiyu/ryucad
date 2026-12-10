@@ -196,12 +196,49 @@ fn body_findings(
     // having no material between its faces.
     if thin > 0.0 && b.body.kind() != ryukei::topo::BodyKind::Sheet {
         let opts = ryukei::measure::ThinOptions { threshold: thin };
-        let r =
-            ryukei::measure::thin_with(&b.body, &opts, &crate::work::work(job)).map_err(|e| {
-                crate::work::stopped(&e, job)
-                    .unwrap_or_else(|| Error::new(Code::Internal, format!("check: {e}")))
-            })?;
-        out.extend(thin_findings(part, feature, b, thin, &r));
+        let work = crate::work::work(job);
+        let started = std::time::Instant::now();
+        let r = ryukei::measure::thin_with(&b.body, &opts, &work).map_err(|e| {
+            crate::work::stopped(&e, job)
+                .unwrap_or_else(|| Error::new(Code::Internal, format!("check: {e}")))
+        })?;
+        // The census the thin pass's cap comes from (#1496): each solid's
+        // units and time, on stderr.
+        if std::env::var_os("RYUCAD_THIN_UNITS").is_some() {
+            eprintln!(
+                "thin-units {part}/{feature} faces={} units={} secs={:.3} {}",
+                b.body.faces().count(),
+                work.spent(),
+                started.elapsed().as_secs_f64(),
+                if r.capped { "capped" } else { "done" }
+            );
+        }
+        if r.capped {
+            // Past its cap (#1496): what it found stands, and one
+            // cannot_check says how many pairs went unmeasured.
+            let found = ryukei::measure::ThinReport {
+                unchecked: Vec::new(),
+                ..r.clone()
+            };
+            out.extend(thin_findings(part, feature, b, thin, &found));
+            let mut f = finding(
+                "cannot_check",
+                part,
+                feature,
+                format!(
+                    "{part}/{feature}: the thin-wall check stopped at its work cap; {} pair(s) of \
+                     faces weren't measured",
+                    r.unchecked.len()
+                ),
+            );
+            f["check"] = json!("thin");
+            f["reason"] = json!("budget");
+            f["unmeasured"] = json!(r.unchecked.len());
+            f["cap"] = json!(ryukei::measure::THIN_CAP);
+            out.push(f);
+        } else {
+            out.extend(thin_findings(part, feature, b, thin, &r));
+        }
     }
     Ok(out)
 }

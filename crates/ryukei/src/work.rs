@@ -153,11 +153,14 @@ pub(crate) enum Scope {
     /// One face pair a re-trim's table meets (design 1170, plan 25.D):
     /// `face_face`, its traces and searches, and a held pair's seams.
     Meet,
+    /// One body's thin-wall pass (#1496, release 12.B): its pre-filter
+    /// mesh and every pair it measures.
+    Thin,
 }
 
 impl Scope {
     #[cfg_attr(not(feature = "work-stats"), allow(dead_code))]
-    pub(crate) const ALL: [Scope; 8] = [
+    pub(crate) const ALL: [Scope; 9] = [
         Scope::Trace,
         Scope::Search,
         Scope::Fit,
@@ -166,6 +169,7 @@ impl Scope {
         Scope::Rung,
         Scope::Gap,
         Scope::Meet,
+        Scope::Thin,
     ];
 
     pub(crate) fn limit(self) -> u64 {
@@ -178,6 +182,7 @@ impl Scope {
             Scope::Rung => RUNG,
             Scope::Gap => GAP,
             Scope::Meet => MEET,
+            Scope::Thin => THIN,
         }
     }
 
@@ -192,6 +197,7 @@ impl Scope {
             Scope::Rung => "rung",
             Scope::Gap => "gap",
             Scope::Meet => "meet",
+            Scope::Thin => "thin",
         }
     }
 }
@@ -206,6 +212,15 @@ impl Scope {
 /// enclosures now cost 8). Plan 15.A's were trace 2,866,615, search
 /// 65,515, fit 1,005,613 and beside 191,434, under caps of `1 << 26`,
 /// `1 << 21`, `1 << 24` and `1 << 23`.
+/// One body's thin-wall pass (#1496, release 12.B). The owner's
+/// exception to the 16-times rule: census XIX (cox-worker-2, 2026-12-10)
+/// found the largest pass of the committed corpus and the pinned STEP
+/// corpora at 26,361,355 units (the radial-engine project's propeller hub,
+/// 482 faces), so `1 << 25` is a margin of 1.27 times (GAP's 3.88, question
+/// 1662, is the precedent). The rule's `1 << 29` let the Voron Switchwire's
+/// check take about 1.6 times v0.11.1's; this keeps a warning check's time
+/// bounded, and a capped body's pairs are reported unchecked.
+pub(crate) const THIN: u64 = 1 << 25;
 const TRACE: u64 = 1 << 26;
 const SEARCH: u64 = 1 << 23;
 const FIT: u64 = 1 << 25;
@@ -718,6 +733,9 @@ mod tests {
     /// rung's cap.
     #[test]
     fn a_meets_cap_is_its_scopes() {
+        assert_eq!(Scope::Thin.limit(), 1 << 25);
+        assert_eq!(Scope::Thin.name(), "thin");
+        assert!(Scope::ALL.contains(&Scope::Thin));
         assert_eq!(Scope::Meet.limit(), 1 << 23);
         assert_eq!(Scope::Meet.name(), "meet");
         assert!(Scope::ALL.contains(&Scope::Meet));

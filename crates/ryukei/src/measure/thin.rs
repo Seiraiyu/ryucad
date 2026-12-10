@@ -80,7 +80,15 @@ pub struct Thin {
 pub struct ThinReport {
     pub thin: Vec<Thin>,
     pub unchecked: Vec<[FaceId; 2]>,
+    /// The pass reached [`THIN_CAP`] (#1496): `unchecked` then also holds
+    /// every pair it had no room left to measure.
+    pub capped: bool,
 }
+
+/// The work one body's thin pass may take (`Scope::Thin`, #1496): past
+/// it, the pairs left are unchecked. The owner's exception to the
+/// 16-times rule; see `crate::work::THIN`.
+pub const THIN_CAP: u64 = crate::work::THIN;
 
 /// The pairs of `body`'s faces that share no vertex and lie closer than
 /// `opts.threshold`. See the module documentation.
@@ -90,7 +98,25 @@ pub fn thin(body: &Body, opts: &ThinOptions) -> Result<ThinReport, Error> {
 
 /// [`thin`] under `work`: `Cancelled` or `BudgetExceeded` when it stops.
 pub fn thin_with(body: &Body, opts: &ThinOptions, work: &Work) -> Result<ThinReport, Error> {
-    crate::work::run(work, |m| thin_in(body, opts, m))
+    thin_with_cap(body, opts, work, THIN_CAP)
+}
+
+/// [`thin_with`] under a cap of `units` rather than [`THIN_CAP`]: the
+/// tests' small caps.
+#[doc(hidden)]
+pub fn thin_with_cap(
+    body: &Body,
+    opts: &ThinOptions,
+    work: &Work,
+    units: u64,
+) -> Result<ThinReport, Error> {
+    crate::work::run(work, |m| {
+        m.capped_with(crate::work::Scope::Thin, units, || {
+            let mut r = thin_in(body, opts, m)?;
+            r.capped = m.exhausted();
+            Ok(r)
+        })
+    })
 }
 
 /// One pair's verdict.
@@ -278,6 +304,10 @@ fn pair(body: &Body, faces: [FaceId; 2], t: f64, m: &Meter<'_>) -> Result<Pair, 
     ) {
         Ok(d) => d,
         Err(Error::InvalidMeasure(_)) => return Ok(Pair::Unchecked(faces)),
+        // The pass's cap reached (not a cancel or a budget): unmeasured.
+        Err(Error::Cancelled) if m.exhausted() && !m.halted() => {
+            return Ok(Pair::Unchecked(faces));
+        }
         Err(e) => return Err(e),
     };
     let (v, lower) = (d.distance.value(), d.distance.value() - d.distance.bound());
