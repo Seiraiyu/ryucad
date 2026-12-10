@@ -55,9 +55,10 @@
 //!   interpolated to the printing step.
 
 use crate::Error;
-use crate::analysis::{Analysis, RunLog, Waveforms};
-use crate::circuit::Flat;
+use crate::analysis::{Analysis, DcSweep, RunLog, Waveforms};
+use crate::circuit::{Flat, FlatKind};
 use crate::core::{Device, Init, Integration, Load, Mode, Options, Sink, Work};
+use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
 use crate::matrix::{Pattern, Sparse};
 
@@ -88,6 +89,7 @@ impl Simulator {
         work.poll()?;
         match analysis {
             Analysis::Op => self.op(work),
+            Analysis::Dc(s) => self.dc(s, work),
             _ => Err(Error::Unsupported {
                 line: 0,
                 what: "this analysis (a later 12.B task)".into(),
@@ -111,6 +113,112 @@ impl Simulator {
         e.operating_point(Mode::Dc, "op")?;
         let rows = vec![e.x.clone()];
         Ok(e.real("op", String::new(), Vec::new(), &rows))
+    }
+
+    fn dc(&self, sweep: &DcSweep, work: &Work) -> Result<Waveforms, Error> {
+        let mut sweeps = vec![sweep];
+        if let Some(outer) = &sweep.outer {
+            sweeps.push(outer);
+        }
+        let mut values = Vec::new();
+        for s in &sweeps {
+            if s.param {
+                return Err(Error::Unsupported {
+                    line: 0,
+                    what: format!(
+                        "a sweep of the parameter {} (a later 12.B task re-flattens the text)",
+                        s.what
+                    ),
+                });
+            }
+            values.push(sweep_values(s)?);
+        }
+        let total = values.iter().map(|v| v.len() as u64).product::<u64>();
+        if total > work.limits.sweep_points {
+            return Err(Error::CapExceeded {
+                cap: "sweep_points",
+                limit: work.limits.sweep_points,
+            });
+        }
+        let mut e = self.engine(work, false)?;
+        let swept: Vec<Swept> = sweeps
+            .iter()
+            .map(|s| Swept::find(&self.flat, &e.devices, &s.what))
+            .collect::<Result<_, _>>()?;
+        let outer_values = values.get(1).cloned().unwrap_or_else(|| vec![f64::NAN]);
+        let mut xs = Vec::new();
+        let mut rows = Vec::new();
+        for &ov in &outer_values {
+            if let Some(s) = swept.get(1) {
+                e.set_source(&self.flat, s, ov);
+            }
+            for &v in &values[0] {
+                e.set_source(&self.flat, &swept[0], v);
+                if rows.is_empty() {
+                    e.operating_point(Mode::Dc, "dc")?;
+                } else {
+                    let step = Step::new(Mode::Dc, Init::Float, self.options.itl2);
+                    if e.newton(&step)?.is_err() {
+                        e.operating_point(Mode::Dc, "dc")?;
+                    }
+                }
+                xs.push(v);
+                rows.push(e.x.clone());
+            }
+        }
+        Ok(e.real(
+            "dc",
+            self.flat.elements[swept[0].element].name.clone(),
+            xs,
+            &rows,
+        ))
+    }
+}
+
+/// The values a sweep takes: `start + k·step` for
+/// `k = 0..=floor((stop − start)/step + 1e-9)`; a step of the wrong sign,
+/// zero or not finite is `Error::Invalid`.
+fn sweep_values(s: &DcSweep) -> Result<Vec<f64>, Error> {
+    let span = (s.stop - s.start) / s.step;
+    if !(span.is_finite() && span >= 0.0 && s.start.is_finite()) {
+        return Err(Error::Invalid {
+            element: s.what.clone(),
+            message: format!(
+                "a sweep from {} to {} by {} has no points",
+                s.start, s.stop, s.step
+            ),
+        });
+    }
+    let count = (span + 1e-9).floor() as u64 + 1;
+    Ok((0..count).map(|k| s.start + k as f64 * s.step).collect())
+}
+
+/// A swept source: its flat element and its device.
+struct Swept {
+    element: usize,
+    device: usize,
+}
+
+impl Swept {
+    fn find(flat: &Flat, devices: &[Box<dyn Device>], name: &str) -> Result<Swept, Error> {
+        let undefined = || Error::Undefined {
+            line: 0,
+            what: "source",
+            name: name.to_owned(),
+        };
+        let element = flat
+            .elements
+            .iter()
+            .position(|e| {
+                e.name.eq_ignore_ascii_case(name)
+                    && matches!(e.kind, FlatKind::V { .. } | FlatKind::I { .. })
+            })
+            .ok_or_else(undefined)?;
+        let device = devices
+            .iter()
+            .position(|d| d.name() == flat.elements[element].name)
+            .ok_or_else(undefined)?;
+        Ok(Swept { element, device })
     }
 }
 
@@ -428,6 +536,37 @@ impl<'a> Engine<'a> {
         Ok(Ok(()))
     }
 
+    /// Sets the swept source's DC value: its device built again with
+    /// the value, on the same branch.
+    fn set_source(&mut self, flat: &Flat, s: &Swept, value: f64) {
+        let e = &flat.elements[s.element];
+        let mut d: Box<dyn Device> = match &e.kind {
+            FlatKind::V { p, n, src } => Box::new(Vsource::new(
+                &e.name,
+                *p,
+                *n,
+                &crate::circuit::SourceValues {
+                    dc: value,
+                    ..src.clone()
+                },
+            )),
+            FlatKind::I { p, n, src } => Box::new(Isource::new(
+                &e.name,
+                *p,
+                *n,
+                &crate::circuit::SourceValues {
+                    dc: value,
+                    ..src.clone()
+                },
+            )),
+            _ => unreachable!("Swept::find takes only sources"),
+        };
+        if let Some(b) = self.devices[s.device].branch() {
+            d.set_branches(b);
+        }
+        self.devices[s.device] = d;
+    }
+
     /// Real waveforms: one vector per unknown but ground, from `rows`
     /// (each a solution by `Var`).
     fn real(
@@ -560,5 +699,28 @@ mod tests {
                 time: None,
             }
         );
+    }
+
+    #[test]
+    fn sweep_points_include_the_stop() {
+        let s = DcSweep {
+            what: "v1".into(),
+            param: false,
+            start: 0.0,
+            stop: 1.0,
+            step: 0.1,
+            outer: None,
+        };
+        let v = sweep_values(&s).unwrap();
+        assert_eq!(v.len(), 11);
+        let down = DcSweep {
+            start: 1.0,
+            stop: -1.0,
+            step: -0.5,
+            ..s.clone()
+        };
+        assert_eq!(sweep_values(&down).unwrap(), [1.0, 0.5, 0.0, -0.5, -1.0]);
+        let wrong = DcSweep { step: -0.1, ..s };
+        assert!(matches!(sweep_values(&wrong), Err(Error::Invalid { .. })));
     }
 }

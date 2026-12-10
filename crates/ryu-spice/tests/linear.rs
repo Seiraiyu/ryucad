@@ -3,7 +3,7 @@
 //! and the caps. Each check states its tolerance and why.
 
 use ryu_spice::Error;
-use ryu_spice::analysis::{Analysis, Waveforms};
+use ryu_spice::analysis::{Analysis, DcSweep, Waveforms};
 use ryu_spice::circuit::{Flat, FlatElement, FlatKind, Node, SourceValues};
 use ryu_spice::core::{Options, Work};
 use ryu_spice::sim::Simulator;
@@ -191,5 +191,76 @@ fn a_floating_node_is_singular() {
         Error::Singular {
             unknown: "v(f)".into()
         }
+    );
+}
+
+fn dc_sweep(what: &str, start: f64, stop: f64, step: f64) -> DcSweep {
+    DcSweep {
+        what: what.into(),
+        param: false,
+        start,
+        stop,
+        step,
+        outer: None,
+    }
+}
+
+#[test]
+fn a_swept_divider_is_a_line() {
+    let w = run(
+        Net::new()
+            .v("v1", "in", "0", dc(0.0))
+            .r("r1", "in", "mid", 1e3)
+            .r("r2", "mid", "0", 1e3)
+            .flat(),
+        &Analysis::Dc(dc_sweep("v1", 0.0, 5.0, 0.5)),
+    )
+    .unwrap();
+    assert_eq!((w.analysis, w.scale.as_str()), ("dc", "v1"));
+    assert_eq!(w.x.len(), 11);
+    let mid = w.real("v(mid)").unwrap();
+    for (k, (&x, &v)) in w.x.iter().zip(mid).enumerate() {
+        assert_eq!(x, k as f64 * 0.5);
+        // Within 1e-12 absolute: one solve's roundings on volts.
+        assert!((v - x / 2.0).abs() < 1e-12, "{x}: {v}");
+    }
+}
+
+#[test]
+fn a_nested_sweep_runs_the_inner_once_per_outer_point() {
+    let w = run(
+        Net::new()
+            .v("v1", "a", "0", dc(0.0))
+            .v("v2", "b", "0", dc(0.0))
+            .r("r1", "a", "m", 1e3)
+            .r("r2", "b", "m", 1e3)
+            .flat(),
+        &Analysis::Dc(DcSweep {
+            outer: Some(Box::new(dc_sweep("v2", 0.0, 2.0, 1.0))),
+            ..dc_sweep("v1", 0.0, 1.0, 0.5)
+        }),
+    )
+    .unwrap();
+    assert_eq!(w.x, [0.0, 0.5, 1.0, 0.0, 0.5, 1.0, 0.0, 0.5, 1.0]);
+    let m = w.real("v(m)").unwrap();
+    for (k, (&x, &v)) in w.x.iter().zip(m).enumerate() {
+        let want = (x + (k / 3) as f64) / 2.0;
+        assert!((v - want).abs() < 1e-12, "{k}: {v}");
+    }
+}
+
+#[test]
+fn a_sweep_of_an_unknown_source_is_undefined() {
+    let e = run(
+        Net::new()
+            .v("v1", "a", "0", dc(1.0))
+            .r("r1", "a", "0", 1.0)
+            .flat(),
+        &Analysis::Dc(dc_sweep("v9", 0.0, 1.0, 0.5)),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, Error::Undefined { what: "source", .. }),
+        "{e:?}"
     );
 }
