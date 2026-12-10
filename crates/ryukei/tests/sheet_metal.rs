@@ -865,3 +865,21 @@ fn tabs_on_a_bent_webs_ends_build_unfold_and_refold() {
         same_shape(&back, &out, 1e-9);
     }
 }
+
+/// A tab bent outside on an L web's end (no trim, so no notch) unfolds:
+/// the edge where its bend's end wall meets the L's bend's end wall moves
+/// with the web, the flange both bends join.
+#[test]
+fn a_bend_outside_tab_beside_a_bend_unfolds() {
+    let l = strip(K, &[Leg::Run(0.02), turn(FRAC_PI_2), Leg::Run(0.02)], T, W);
+    let spec = EdgeFlange {
+        position: FlangePosition::BendOutside,
+        length: 0.016,
+        ..edge_flange(edge_at(&l, Point3::new(0.01, T, 0.0)))
+    };
+    let (out, _) = flange(K, &l, &[spec], &SheetOptions::default()).unwrap();
+    let m = model(&out);
+    let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+    assert!(ryukei::check::check(&u.body).is_empty());
+    assert_eq!(u.pattern.loops.len(), 1);
+}
