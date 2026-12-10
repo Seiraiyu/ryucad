@@ -368,3 +368,53 @@ pub struct RefoldSpec {
     /// A strip left flat is carried rigidly with the flange before it.
     pub bends: Option<Vec<Name>>,
 }
+
+/// A form pressed into a sheet-metal solid (ryucad 42.B): its name (its
+/// place's key) and its faces' names. Recognition sets these faces aside
+/// and gives the form to the flange it borders; unfolding moves them
+/// with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Form {
+    pub name: Name,
+    pub faces: Vec<Name>,
+}
+
+/// One form to press: `key` keys its piece (and, derived, its cut) and
+/// names the form; `frame`'s origin lies on a flange's side, its `z` that
+/// side's outward normal and its `x` the form's length; the form stands
+/// out along `z` (`up`) or `-z`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FormSpec {
+    pub key: Name,
+    pub frame: Frame,
+    pub up: bool,
+    pub shape: FormShape,
+    /// The inner radius of its bends.
+    pub radius: f64,
+}
+
+/// A form's shape and sizes, in metres and radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FormShape {
+    /// A strip pressed out between two lances along `x`: `length`
+    /// between its ramps' roots (mould lines on the sketched side),
+    /// `width` across, `height` to the top's mould line, each ramp
+    /// running `run` along `x`; the lances `kerf` wide.
+    LancedBridge {
+        length: f64,
+        width: f64,
+        height: f64,
+        run: f64,
+        kerf: f64,
+    },
+    /// A round dimple: `diameter` at its mouth (mould line on the
+    /// sketched side), `depth` to its floor's mould line, `angle` its
+    /// walls' included angle (`π / 2` for a 90 deg countersink), and a
+    /// pierced `hole` in its floor.
+    Dimple {
+        diameter: f64,
+        depth: f64,
+        angle: f64,
+        hole: Option<f64>,
+    },
+}

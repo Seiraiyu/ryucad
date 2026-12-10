@@ -138,6 +138,26 @@ pub fn reason(e: &S) -> (&'static str, &'static str, Vec<(&'static str, Name)>) 
             "a flange's end lies on a bend, and its relief would cut into that bend",
             vec![("edge", *edge), ("vertex", *vertex), ("bend", *bend)],
         ),
+        S::FormOnBend { form, face } => (
+            "form_on_bend",
+            "a form borders a bend, a wall or two flanges: it must lie inside one flange",
+            vec![("form", *form), ("face", *face)],
+        ),
+        S::FormOffFlange { form, face } => (
+            "form_off_flange",
+            "a form's footprint reaches past its flange's side",
+            vec![("form", *form), ("face", *face)],
+        ),
+        S::FormsMeet { forms: [a, b] } => (
+            "forms_meet",
+            "two forms' footprints overlap",
+            vec![("a", *a), ("b", *b)],
+        ),
+        S::BadFormSize { form, .. } => (
+            "bad_form_size",
+            "a size out of range for the form",
+            vec![("form", *form)],
+        ),
         S::NotSheetAfter { .. } => (
             "not_sheet_after",
             "the flanged solid isn't sheet metal",
@@ -213,6 +233,7 @@ pub fn refusal(
         .with("kernel", format!("{e:?}"));
     match x {
         S::BadSize { what, .. } => err = err.with("what", size_name(*what)),
+        S::BadFormSize { what, .. } => err = err.with("what", what.as_str()),
         S::ReliefOnBend { setback_nm, .. } => {
             err = err.with("setback", format!("{} mm", mm_up(*setback_nm)));
         }

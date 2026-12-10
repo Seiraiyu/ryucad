@@ -158,6 +158,50 @@ pub enum SheetMetalError {
     /// refusal, or `NoSuchBend` naming a planned bend's inner face where
     /// no bend has it.
     NotSheetAfter { fault: Box<SheetMetalError> },
+    /// A form whose faces border a face that isn't one flange's: a bend,
+    /// a wall, or two flanges.
+    FormOnBend { form: Name, face: Name },
+    /// A form whose footprint isn't inside one flange's side: `face` is a
+    /// face of the body its cut reaches other than that flange's sides.
+    FormOffFlange { form: Name, face: Name },
+    /// Two forms whose footprints overlap, or come within the resolution,
+    /// sorted.
+    FormsMeet { forms: [Name; 2] },
+    /// A size out of range for the form named.
+    BadFormSize { what: FormSize, form: Name },
+}
+
+/// Which of a form's sizes is out of range (ryucad 42.B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FormSize {
+    Length,
+    Width,
+    Height,
+    Ramp,
+    Kerf,
+    Diameter,
+    Depth,
+    Angle,
+    Hole,
+    Radius,
+}
+
+impl FormSize {
+    /// The size's name in snake case.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FormSize::Length => "length",
+            FormSize::Width => "width",
+            FormSize::Height => "height",
+            FormSize::Ramp => "ramp",
+            FormSize::Kerf => "kerf",
+            FormSize::Diameter => "diameter",
+            FormSize::Depth => "depth",
+            FormSize::Angle => "angle",
+            FormSize::Hole => "hole",
+            FormSize::Radius => "radius",
+        }
+    }
 }
 
 /// Which size of an edge flange is out of range.
@@ -1421,6 +1465,17 @@ impl fmt::Display for SheetMetalError {
                 f,
                 "the flange on edge {edge} has a relief at vertex {vertex} reaching bend {bend}: set that end back at least {setback_nm} nm"
             ),
+            Self::FormOnBend { form, face } => {
+                write!(f, "form {form} borders face {face}, which isn't its flange's")
+            }
+            Self::FormOffFlange { form, face } => write!(
+                f,
+                "form {form}'s footprint reaches face {face}: it must lie inside one flange's side"
+            ),
+            Self::FormsMeet { forms: [a, b] } => write!(f, "forms {a} and {b} meet"),
+            Self::BadFormSize { what, form } => {
+                write!(f, "form {form} has a {} out of range", what.as_str())
+            }
             Self::NotSheetAfter { fault } => {
                 write!(f, "the flanged body isn't sheet metal: {fault}")
             }
@@ -1596,6 +1651,26 @@ mod tests {
         assert_eq!(
             SheetMetalError::FlangesMeet { vertex: m }.to_string(),
             format!("flanges meet at vertex {m}")
+        );
+        assert_eq!(
+            SheetMetalError::FormOnBend { form: n, face: m }.to_string(),
+            format!("form {n} borders face {m}, which isn't its flange's")
+        );
+        assert_eq!(
+            SheetMetalError::FormOffFlange { form: n, face: m }.to_string(),
+            format!("form {n}'s footprint reaches face {m}: it must lie inside one flange's side")
+        );
+        assert_eq!(
+            SheetMetalError::FormsMeet { forms: [n, m] }.to_string(),
+            format!("forms {n} and {m} meet")
+        );
+        assert_eq!(
+            SheetMetalError::BadFormSize {
+                what: FormSize::Height,
+                form: n
+            }
+            .to_string(),
+            format!("form {n} has a height out of range")
         );
     }
 

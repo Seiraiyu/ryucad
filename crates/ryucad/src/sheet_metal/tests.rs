@@ -146,6 +146,16 @@ fn every_kernel_reason_has_a_name() {
             },
             "relief_on_bend",
         ),
+        (S::FormOnBend { form: n, face: n }, "form_on_bend"),
+        (S::FormOffFlange { form: n, face: n }, "form_off_flange"),
+        (S::FormsMeet { forms: [n, n] }, "forms_meet"),
+        (
+            S::BadFormSize {
+                what: ryukei::FormSize::Depth,
+                form: n,
+            },
+            "bad_form_size",
+        ),
     ] {
         assert_eq!(reason(&e).0, want);
     }
