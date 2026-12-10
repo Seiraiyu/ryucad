@@ -33,6 +33,7 @@ pub mod switch;
 use crate::Error;
 use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
+use bjt::Bjt;
 use controlled::{Behavioural, Cccs, Ccvs, Vccs, Vcvs};
 use coupled::Mutual;
 use diode::Diode;
@@ -279,6 +280,25 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
             } => Box::new(
                 Diode::new(&e.name, *a, *k, model, *area, *off, *ic, Temps::of(flat))?
                     .with_uic(uic),
+            ),
+            FlatKind::Q {
+                c,
+                b: base,
+                e: emitter,
+                s,
+                model,
+                area,
+                off,
+            } => Box::new(
+                Bjt::new(
+                    &e.name,
+                    [*c, *base, *emitter, *s],
+                    model,
+                    *area,
+                    *off,
+                    Temps::of(flat),
+                )?
+                .with_uic(uic),
             ),
             _ => return Err(unsupported(e)),
         };

@@ -9,10 +9,12 @@
 //! inner and the outer base, and the substrate junction.
 
 use super::junction::{
-    Temps, any, grading, junction_at, non_negative, param, positive, thermal_voltage,
+    Depletion, Temps, any, grading, invalid, junction_at, non_negative, param, pnjlim, positive,
+    pow_neg, thermal_voltage, vcrit,
 };
 use crate::Error;
-use crate::circuit::ModelParams;
+use crate::circuit::{ModelParams, Node};
+use crate::core::{AcLoad, C64, Device, Init, Load, Mode, Trunc, Var};
 
 /// A Gummel-Poon model's parameters (SPICE3's names and defaults),
 /// checked. An infinite `vaf`, `var`, `ikf`, `ikr` or `vtf` (not given,
@@ -203,6 +205,481 @@ impl BjtModel {
             cjc: self.cjc * fcc,
             vjc,
         }
+    }
+}
+
+// State slots, from the transistor's first.
+const VBE: usize = 0;
+const VBC: usize = 1;
+const GPI: usize = 2;
+const GMU: usize = 3;
+const GM: usize = 4;
+const GO: usize = 5;
+const GX: usize = 6;
+/// The charge `tf` couples between the junctions, `∂qbe/∂vbc`.
+const GEQCB: usize = 7;
+const CAPBE: usize = 8;
+const CAPBC: usize = 9;
+const CAPCS: usize = 10;
+const CAPBX: usize = 11;
+/// Each charge, then its current.
+const QBE: usize = 12;
+const QBC: usize = 14;
+const QCS: usize = 16;
+const QBX: usize = 18;
+const STATES: usize = 20;
+
+/// A Gummel-Poon transistor: collector, base, emitter and substrate
+/// (ground when not given), and its inner collector, base and emitter
+/// (internal nodes when `rc`, `rb`, `re` are non-zero). Twenty states:
+/// the junction voltages, the small-signal conductances and
+/// capacitances, and four charges with their currents.
+#[derive(Clone, Debug)]
+pub struct Bjt {
+    name: String,
+    c: Var,
+    b: Var,
+    e: Var,
+    s: Var,
+    cp: Var,
+    bp: Var,
+    ep: Var,
+    polarity: f64,
+    vt: f64,
+    vcrit: f64,
+    /// `is·area`, and the betas.
+    csat: f64,
+    bf: f64,
+    br: f64,
+    nf: f64,
+    nr: f64,
+    inv_vaf: f64,
+    inv_var: f64,
+    /// `1/(ikf·area)`, `1/(ikr·area)`.
+    oik: f64,
+    oikr: f64,
+    /// Leakage saturation currents times area, and `ne·vt`, `nc·vt`.
+    c2: f64,
+    vte: f64,
+    c4: f64,
+    vtc: f64,
+    /// `rbm/area`, `rb/area − rbm/area`, `irb·area`.
+    rbpr: f64,
+    rbpi: f64,
+    xjrb: f64,
+    /// `area/rc`, `area/re`.
+    gcpr: f64,
+    gepr: f64,
+    tf: f64,
+    xtf: f64,
+    ovtf: f64,
+    /// `itf·area`.
+    xjtf: f64,
+    tr: f64,
+    be: Depletion,
+    /// The inner base's share of the base-collector depletion, and the
+    /// outer base's.
+    bc: Depletion,
+    bx: Depletion,
+    /// `cjs·area`, `vjs`, `mjs`.
+    czcs: f64,
+    ps: f64,
+    xms: f64,
+    off: bool,
+    uic: bool,
+    st: usize,
+}
+
+impl Bjt {
+    /// The transistor `name` on nodes `[c, b, e, s]`, of `model` scaled
+    /// by `area` (a positive multiplier), at `temps`; `off` starts it
+    /// off.
+    pub fn new(
+        name: &str,
+        nodes: [Node; 4],
+        model: &ModelParams,
+        area: f64,
+        off: bool,
+        temps: Temps,
+    ) -> Result<Bjt, Error> {
+        if !(area.is_finite() && area > 0.0) {
+            return Err(invalid(name, format!("area {area} must be positive")));
+        }
+        let m = BjtModel::new(name, model, &temps)?;
+        let t = m.at(temps.temp);
+        let [c, b, e, s] = nodes;
+        let csat = t.is * area;
+        let ctot = t.cjc * area;
+        let gr = |r: f64| if r > 0.0 { area / r } else { 0.0 };
+        Ok(Bjt {
+            name: name.to_owned(),
+            c,
+            b,
+            e,
+            s,
+            cp: c,
+            bp: b,
+            ep: e,
+            polarity: m.polarity,
+            vt: t.vt,
+            vcrit: vcrit(t.vt, csat),
+            csat,
+            bf: t.bf,
+            br: t.br,
+            nf: m.nf,
+            nr: m.nr,
+            inv_vaf: m.inv_vaf,
+            inv_var: m.inv_var,
+            oik: m.inv_ikf / area,
+            oikr: m.inv_ikr / area,
+            c2: t.ise * area,
+            vte: m.ne * t.vt,
+            c4: t.isc * area,
+            vtc: m.nc * t.vt,
+            rbpr: m.rbm / area,
+            rbpi: m.rb / area - m.rbm / area,
+            xjrb: m.irb * area,
+            gcpr: gr(m.rc),
+            gepr: gr(m.re),
+            tf: m.tf,
+            xtf: m.xtf,
+            ovtf: m.ovtf,
+            xjtf: m.itf * area,
+            tr: m.tr,
+            be: Depletion::new(t.cje * area, t.vje, m.mje, m.fc),
+            bc: Depletion::new(ctot * m.xcjc, t.vjc, m.mjc, m.fc),
+            bx: Depletion::new(ctot * (1.0 - m.xcjc), t.vjc, m.mjc, m.fc),
+            czcs: m.cjs * area,
+            ps: m.vjs,
+            xms: m.mjs,
+            off,
+            uic: false,
+            st: 0,
+        })
+    }
+
+    /// The same transistor for a transient that starts from the
+    /// elements' initial conditions (`uic`): its junctions start at 0.
+    pub fn with_uic(mut self, uic: bool) -> Bjt {
+        self.uic = uic;
+        self
+    }
+
+    fn has_base_resistance(&self) -> bool {
+        self.rbpr + self.rbpi > 0.0
+    }
+
+    fn has_charge(&self) -> bool {
+        self.tf != 0.0
+            || self.tr != 0.0
+            || self.be.cz != 0.0
+            || self.bc.cz != 0.0
+            || self.bx.cz != 0.0
+            || self.czcs != 0.0
+    }
+
+    /// The junction voltages `(vbe, vbc, vbx, vcs)` this iteration
+    /// evaluates at, polarity removed, and whether limiting changed one.
+    fn voltages(&self, ctx: &Load) -> ([f64; 4], bool) {
+        let ty = self.polarity;
+        match ctx.init {
+            Init::Junction if ctx.mode == Mode::TranOp && self.uic => ([0.0; 4], false),
+            Init::Junction if !self.off => ([self.vcrit, 0.0, 0.0, 0.0], false),
+            Init::Junction => ([0.0; 4], false),
+            Init::Fix if self.off => ([0.0; 4], false),
+            _ => {
+                let vbe = ty * ctx.vd(self.bp, self.ep);
+                let vbc = ty * ctx.vd(self.bp, self.cp);
+                let st = &ctx.state0[self.st..];
+                let (vbe, l1) = pnjlim(vbe, st[VBE], self.vt, self.vcrit);
+                let (vbc, l2) = pnjlim(vbc, st[VBC], self.vt, self.vcrit);
+                let vbx = ty * ctx.vd(self.b, self.cp);
+                let vcs = ty * ctx.vd(self.s, self.cp);
+                ([vbe, vbc, vbx, vcs], l1 || l2)
+            }
+        }
+    }
+
+    /// A junction's ideal and leakage currents and conductances at `v`:
+    /// `(c, g, cn, gn)` for saturation current `csat` with thermal
+    /// voltage `vtn`, leakage `cl` with `vtl`, gmin across the ideal one
+    /// (SPICE3: below `−5·vtn` both are linear in `v`).
+    fn junction(v: f64, csat: f64, vtn: f64, cl: f64, vtl: f64, gmin: f64) -> [f64; 4] {
+        if v > -5.0 * vtn {
+            let ev = ryu_math::exp(v / vtn);
+            let (cn, gn) = if cl == 0.0 {
+                (0.0, 0.0)
+            } else {
+                let evn = ryu_math::exp(v / vtl);
+                (cl * (evn - 1.0), cl * evn / vtl)
+            };
+            [csat * (ev - 1.0) + gmin * v, csat * ev / vtn + gmin, cn, gn]
+        } else {
+            let g = -csat / v + gmin;
+            let gn = -cl / v;
+            [g * v, g, gn * v, gn]
+        }
+    }
+}
+
+impl Device for Bjt {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn internal_nodes(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.gcpr > 0.0 {
+            out.push("collector");
+        }
+        if self.has_base_resistance() {
+            out.push("base");
+        }
+        if self.gepr > 0.0 {
+            out.push("emitter");
+        }
+        out
+    }
+
+    fn set_internal_nodes(&mut self, first: Var) {
+        let mut next = first;
+        if self.gcpr > 0.0 {
+            self.cp = next;
+            next += 1;
+        }
+        if self.has_base_resistance() {
+            self.bp = next;
+            next += 1;
+        }
+        if self.gepr > 0.0 {
+            self.ep = next;
+        }
+    }
+
+    fn states(&self) -> usize {
+        STATES
+    }
+
+    fn set_states(&mut self, first: usize) {
+        self.st = first;
+    }
+
+    fn load(&self, ctx: &mut Load) {
+        let st = self.st;
+        let gmin = ctx.gmin;
+        let ([vbe, vbc, vbx, vcs], limited) = self.voltages(ctx);
+        if limited {
+            ctx.unconverged(&self.name);
+        }
+        let csat = self.csat;
+        let [cbe, gbe, cben, gben] =
+            Bjt::junction(vbe, csat, self.vt * self.nf, self.c2, self.vte, gmin);
+        let [cbc, gbc, cbcn, gbcn] =
+            Bjt::junction(vbc, csat, self.vt * self.nr, self.c4, self.vtc, gmin);
+
+        // The base charge qb (normalised): the Early effect in q1, the
+        // knees in q2.
+        let q1 = 1.0 / (1.0 - self.inv_vaf * vbc - self.inv_var * vbe);
+        let (qb, dqbdve, dqbdvc) = if self.oik == 0.0 && self.oikr == 0.0 {
+            (q1, q1 * q1 * self.inv_var, q1 * q1 * self.inv_vaf)
+        } else {
+            let q2 = self.oik * cbe + self.oikr * cbc;
+            let arg = (1.0 + 4.0 * q2).max(0.0);
+            let sqarg = if arg != 0.0 { ryu_math::sqrt(arg) } else { 1.0 };
+            let qb = q1 * (1.0 + sqarg) / 2.0;
+            (
+                qb,
+                q1 * (qb * self.inv_var + self.oik * gbe / sqarg),
+                q1 * (qb * self.inv_vaf + self.oikr * gbc / sqarg),
+            )
+        };
+
+        // The terminal currents and their conductances.
+        let (cex, gex) = (cbe, gbe);
+        let mut cc = (cex - cbc) / qb - cbc / self.br - cbcn;
+        let mut cb = cbe / self.bf + cben + cbc / self.br + cbcn;
+        let gx = if self.has_base_resistance() {
+            let mut rx = self.rbpr + self.rbpi / qb;
+            if self.xjrb != 0.0 {
+                let arg1 = (cb / self.xjrb).max(1e-9);
+                let arg2 =
+                    (-1.0 + ryu_math::sqrt(1.0 + 14.59025 * arg1)) / 2.4317 / ryu_math::sqrt(arg1);
+                let t = ryu_math::tan(arg2);
+                rx = self.rbpr + 3.0 * self.rbpi * (t - arg2) / arg2 / t / t;
+            }
+            if rx != 0.0 { 1.0 / rx } else { 0.0 }
+        } else {
+            0.0
+        };
+        let mut gpi = gbe / self.bf + gben;
+        let mut gmu = gbc / self.br + gbcn;
+        let go = (gbc + (cex - cbc) * dqbdvc / qb) / qb;
+        let gm = (gex - (cex - cbc) * dqbdve / qb) / qb - go;
+
+        // The charges: diffusion (tf modulated by xtf, vtf, itf) and
+        // depletion, and the substrate's.
+        let (mut cbe_q, mut gbe_q, mut geqcb) = (cbe, gbe, 0.0);
+        if self.tf != 0.0 && vbe > 0.0 {
+            let (mut argtf, mut arg2, mut arg3) = (0.0, 0.0, 0.0);
+            if self.xtf != 0.0 {
+                argtf = self.xtf;
+                if self.ovtf != 0.0 {
+                    argtf *= ryu_math::exp(vbc * self.ovtf);
+                }
+                arg2 = argtf;
+                if self.xjtf != 0.0 {
+                    let temp = cbe / (cbe + self.xjtf);
+                    argtf = argtf * temp * temp;
+                    arg2 = argtf * (3.0 - temp - temp);
+                }
+                arg3 = cbe * argtf * self.ovtf;
+            }
+            cbe_q = cbe * (1.0 + argtf) / qb;
+            gbe_q = (gbe * (1.0 + arg2) - cbe_q * dqbdve) / qb;
+            geqcb = self.tf * (arg3 - cbe_q * dqbdvc) / qb;
+        }
+        let (qde, cde) = self.be.at(vbe);
+        let (qdc, cdc) = self.bc.at(vbc);
+        let (qbx, capbx) = self.bx.at(vbx);
+        let (qcs, capcs) = if self.czcs == 0.0 {
+            (0.0, 0.0)
+        } else if vcs < 0.0 {
+            let arg = 1.0 - vcs / self.ps;
+            let sarg = pow_neg(arg, self.xms);
+            (
+                self.ps * self.czcs * (1.0 - arg * sarg) / (1.0 - self.xms),
+                self.czcs * sarg,
+            )
+        } else {
+            (
+                vcs * self.czcs * (1.0 + self.xms * vcs / (2.0 * self.ps)),
+                self.czcs * (1.0 + self.xms * vcs / self.ps),
+            )
+        };
+        let capbe = self.tf * gbe_q + cde;
+        let capbc = self.tr * gbc + cdc;
+        let s0 = &mut ctx.state0[st..];
+        s0[VBE] = vbe;
+        s0[VBC] = vbc;
+        s0[GPI] = gpi;
+        s0[GMU] = gmu;
+        s0[GM] = gm;
+        s0[GO] = go;
+        s0[GX] = gx;
+        s0[GEQCB] = geqcb;
+        s0[CAPBE] = capbe;
+        s0[CAPBC] = capbc;
+        s0[CAPCS] = capcs;
+        s0[CAPBX] = capbx;
+        s0[QBE] = self.tf * cbe_q + qde;
+        s0[QBC] = self.tr * cbc + qdc;
+        s0[QCS] = qcs;
+        s0[QBX] = qbx;
+        let (mut gccs, mut geqbx) = (0.0, 0.0);
+        if ctx.mode == Mode::Tran {
+            let (geq, _) = ctx.integrate(st + QBE, capbe);
+            geqcb *= ctx.integration.ag[0];
+            gpi += geq;
+            cb += ctx.state0[st + QBE + 1];
+            let (geq, _) = ctx.integrate(st + QBC, capbc);
+            gmu += geq;
+            cb += ctx.state0[st + QBC + 1];
+            cc -= ctx.state0[st + QBC + 1];
+            gccs = ctx.integrate(st + QCS, capcs).0;
+            geqbx = ctx.integrate(st + QBX, capbx).0;
+        } else {
+            geqcb = 0.0;
+            for q in [QBE, QBC, QCS, QBX] {
+                ctx.state0[st + q + 1] = 0.0;
+            }
+        }
+
+        // The companion's currents and its matrix (BJTload's order).
+        let ty = self.polarity;
+        let s0 = &ctx.state0[st..];
+        let ceqcs = ty * (s0[QCS + 1] - vcs * gccs);
+        let ceqbx = ty * (s0[QBX + 1] - vbx * geqbx);
+        let ceqbe = ty * (cc + cb - vbe * (gm + go + gpi) + vbc * (go - geqcb));
+        let ceqbc = ty * (-cc + vbe * (gm + go) - vbc * (gmu + go));
+        let (c, b, e, s, cp, bp, ep) = (self.c, self.b, self.e, self.s, self.cp, self.bp, self.ep);
+        ctx.rhs(b, -ceqbx);
+        ctx.rhs(cp, ceqcs + ceqbx + ceqbc);
+        ctx.rhs(bp, -ceqbe - ceqbc);
+        ctx.rhs(ep, ceqbe);
+        ctx.rhs(s, -ceqcs);
+        let (gcpr, gepr) = (self.gcpr, self.gepr);
+        ctx.add(c, c, gcpr);
+        ctx.add(b, b, gx + geqbx);
+        ctx.add(e, e, gepr);
+        ctx.add(cp, cp, gmu + go + gcpr + gccs + geqbx);
+        ctx.add(bp, bp, gx + gpi + gmu + geqcb);
+        ctx.add(ep, ep, gpi + gepr + gm + go);
+        ctx.add(c, cp, -gcpr);
+        ctx.add(b, bp, -gx);
+        ctx.add(e, ep, -gepr);
+        ctx.add(cp, c, -gcpr);
+        ctx.add(cp, bp, -gmu + gm);
+        ctx.add(cp, ep, -gm - go);
+        ctx.add(bp, b, -gx);
+        ctx.add(bp, cp, -gmu - geqcb);
+        ctx.add(bp, ep, -gpi);
+        ctx.add(ep, e, -gepr);
+        ctx.add(ep, cp, -go + geqcb);
+        ctx.add(ep, bp, -gpi - gm - geqcb);
+        ctx.add(s, s, gccs);
+        ctx.add(cp, s, -gccs);
+        ctx.add(s, cp, -gccs);
+        ctx.add(b, cp, -geqbx);
+        ctx.add(cp, b, -geqbx);
+    }
+
+    fn ac_load(&self, ctx: &mut AcLoad) {
+        let s0 = &ctx.state0[self.st..];
+        let (gpi, gmu, gm, go, gx) = (s0[GPI], s0[GMU], s0[GM], s0[GO], s0[GX]);
+        let w = ctx.omega;
+        let (xcpi, xcmu, xcbx, xccs, xcmcb) = (
+            s0[CAPBE] * w,
+            s0[CAPBC] * w,
+            s0[CAPBX] * w,
+            s0[CAPCS] * w,
+            s0[GEQCB] * w,
+        );
+        let (c, b, e, s, cp, bp, ep) = (self.c, self.b, self.e, self.s, self.cp, self.bp, self.ep);
+        let (gcpr, gepr) = (self.gcpr, self.gepr);
+        let y = C64::new;
+        ctx.add(c, c, y(gcpr, 0.0));
+        ctx.add(b, b, y(gx, xcbx));
+        ctx.add(e, e, y(gepr, 0.0));
+        ctx.add(cp, cp, y(gmu + go + gcpr, xcmu + xccs + xcbx));
+        ctx.add(bp, bp, y(gx + gpi + gmu, xcpi + xcmu + xcmcb));
+        ctx.add(ep, ep, y(gpi + gepr + gm + go, xcpi));
+        ctx.add(c, cp, y(-gcpr, 0.0));
+        ctx.add(b, bp, y(-gx, 0.0));
+        ctx.add(e, ep, y(-gepr, 0.0));
+        ctx.add(cp, c, y(-gcpr, 0.0));
+        ctx.add(cp, bp, y(-gmu + gm, -xcmu));
+        ctx.add(cp, ep, y(-gm - go, 0.0));
+        ctx.add(bp, b, y(-gx, 0.0));
+        ctx.add(bp, cp, y(-gmu, -xcmu - xcmcb));
+        ctx.add(bp, ep, y(-gpi, -xcpi));
+        ctx.add(ep, e, y(-gepr, 0.0));
+        ctx.add(ep, cp, y(-go, xcmcb));
+        ctx.add(ep, bp, y(-gpi - gm, -xcpi - xcmcb));
+        ctx.add(s, s, y(0.0, xccs));
+        ctx.add(cp, s, y(0.0, -xccs));
+        ctx.add(s, cp, y(0.0, -xccs));
+        ctx.add(b, cp, y(0.0, -xcbx));
+        ctx.add(cp, b, y(0.0, -xcbx));
+    }
+
+    fn trunc(&self, ctx: &Trunc) -> f64 {
+        if !self.has_charge() {
+            return f64::INFINITY;
+        }
+        [QBE, QBC, QCS, QBX]
+            .iter()
+            .map(|q| ctx.terr(self.st + q))
+            .fold(f64::INFINITY, f64::min)
     }
 }
 

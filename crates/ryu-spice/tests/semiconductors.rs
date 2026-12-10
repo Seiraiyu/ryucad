@@ -208,3 +208,148 @@ fn a_diode_with_no_saturation_current_is_invalid() {
         "{e:?}"
     );
 }
+
+// --- Bipolar transistors ---
+
+/// A Gummel-Poon junction's current as `BJTload` computes it, gmin
+/// included: the exponential above `−5·vt`, linear below.
+fn gp_junction(v: f64, is: f64) -> f64 {
+    if v > -5.0 * VT {
+        is * (ryu_math::exp(v / VT) - 1.0) + 1e-12 * v
+    } else {
+        -is + 1e-12 * v
+    }
+}
+
+/// With `vaf = var = ikf = ikr = ∞` and no leakage, Gummel-Poon is
+/// Ebers-Moll's transport model: `ic = ibe − ibc − ibc/br`,
+/// `ib = ibe/bf + ibc/br` with `ibe = is·(e^{vbe/vt} − 1)` (and gmin),
+/// forward active and saturated alike. Within 1e-9 relative: the
+/// sources fix both junctions, so only rounding is left.
+#[test]
+fn gummel_poon_reduces_to_ebers_moll() {
+    let net = "em\nVB b 0 0.6\nVC c 0 2\nQ1 c b 0 qm\n.model qm npn is=1e-15 bf=50 br=2\n";
+    for vc in [2.0, 0.3, 0.05] {
+        let s = sim(net).unwrap();
+        let mut f = s.flat().clone();
+        for e in &mut f.elements {
+            if let ryu_spice::circuit::FlatKind::V { src, .. } = &mut e.kind
+                && e.name == "vc"
+            {
+                src.dc = vc;
+            }
+        }
+        let w = Simulator::new(f, Options::default())
+            .run(&dc("vb", 0.5, 0.75, 0.05), &Work::default())
+            .unwrap();
+        let (ic, ib) = (get(&w, "i(vc)"), get(&w, "i(vb)"));
+        for (k, &vb) in w.x.iter().enumerate() {
+            let ibe = gp_junction(vb, 1e-15);
+            let ibc = gp_junction(vb - vc, 1e-15);
+            let (want_c, want_b) = (ibe - ibc - ibc / 2.0, ibe / 50.0 + ibc / 2.0);
+            assert!(
+                rel(-ic[k], want_c) < 1e-9,
+                "vc {vc} vb {vb}: {} {want_c}",
+                -ic[k]
+            );
+            assert!(
+                rel(-ib[k], want_b) < 1e-9,
+                "vc {vc} vb {vb}: {} {want_b}",
+                -ib[k]
+            );
+        }
+    }
+}
+
+/// With `vaf` alone, `qb = 1/(1 − vbc/vaf)`, so `ic = (ibe − ibc)·(1 −
+/// vbc/vaf) − ibc/br`: the output characteristic's slope in the active
+/// region is `ibe/vaf`. Within 1e-9 relative, as above.
+#[test]
+fn the_early_voltage_tilts_the_output_characteristic() {
+    let w = run(
+        "early\nVB b 0 0.65\nVC c 0 1\nQ1 c b 0 qm\n.model qm npn is=1e-15 bf=80 vaf=40\n",
+        &dc("vc", 0.5, 5.0, 0.5),
+    )
+    .unwrap();
+    let ic = get(&w, "i(vc)");
+    let ibe = gp_junction(0.65, 1e-15);
+    for (k, &vc) in w.x.iter().enumerate() {
+        let vbc = 0.65 - vc;
+        let ibc = gp_junction(vbc, 1e-15);
+        let want = (ibe - ibc) * (1.0 - vbc / 40.0) - ibc;
+        assert!(rel(-ic[k], want) < 1e-9, "{vc}: {} {want}", -ic[k]);
+    }
+}
+
+/// A common-emitter stage's small-signal gain is `−gm·Rc` with
+/// `gm = ic/vt`: within 1 %, as the brief's hand analysis is (gm is
+/// `(ic + is)/vt + gmin`, and the collector's own conductance with
+/// `vaf = ∞` is gmin-sized).
+#[test]
+fn a_common_emitter_stage_has_gain_gm_times_rc() {
+    let net = "ce\nVCC vcc 0 10\nVB b 0 dc 0.62 ac 1\nRC vcc c 2k\nQ1 c b 0 qm\n\
+               .model qm npn is=1e-15 bf=100\n";
+    let w = op(net);
+    let ic = -get(&w, "i(vcc)")[0];
+    let gm = ic / VT;
+    let w = run(net, &ac(1e3, 1e3, 1)).unwrap();
+    let g = w.complex("v(c)").unwrap()[0];
+    assert!(
+        rel(g.re, -gm * 2e3) < 1e-2 && g.im.abs() < 1e-9,
+        "{g:?} {}",
+        -gm * 2e3
+    );
+}
+
+/// A pnp with every source reversed carries the npn's currents
+/// reversed: within 1e-12 relative (polarity is a sign, so the two
+/// runs differ only where rounding meets a sign).
+#[test]
+fn a_pnp_mirrors_an_npn() {
+    let n = op(
+        "n\nVB b 0 0.7\nVC c 0 3\nRB b bb 1k\nQ1 c bb 0 qm\n.model qm npn is=1e-15 bf=60 vaf=30 ikf=10m\n",
+    );
+    let p = op(
+        "p\nVB b 0 -0.7\nVC c 0 -3\nRB b bb 1k\nQ1 c bb 0 qm\n.model qm pnp is=1e-15 bf=60 vaf=30 ikf=10m\n",
+    );
+    for name in ["i(vb)", "i(vc)", "v(bb)"] {
+        let (a, b) = (get(&n, name)[0], get(&p, name)[0]);
+        assert!(rel(-b, a) < 1e-12, "{name}: {a} {b}");
+    }
+}
+
+/// `rb`, `re` and `rc` add the internal nodes `v(q1#base)`,
+/// `v(q1#emitter)`, `v(q1#collector)`, each dropping its current times
+/// its resistance (`rb` unmodulated: `rbm` defaults to `rb`). Within
+/// 1e-9 relative: the resistors are linear rows of the last solve.
+#[test]
+fn the_terminal_resistances_are_internal_nodes() {
+    let w = op(
+        "rx\nVB b 0 0.8\nVC c 0 3\nQ1 c b 0 qm\n.model qm npn is=1e-15 bf=50 rb=200 re=2 rc=20\n",
+    );
+    let v = |n: &str| get(&w, n)[0];
+    let (ib, ic) = (-v("i(vb)"), -v("i(vc)"));
+    assert!(rel(v("v(b)") - v("v(q1#base)"), ib * 200.0) < 1e-9);
+    assert!(rel(v("v(c)") - v("v(q1#collector)"), ic * 20.0) < 1e-9);
+    assert!(rel(v("v(q1#emitter)"), (ib + ic) * 2.0) < 1e-9);
+}
+
+/// A switching stage with charges (`tf`, `tr`, `cje`, `cjc`, `cjs`)
+/// settles after its input steps to the operating point of the final
+/// input: within 1e-3 relative, Newton's `reltol`.
+#[test]
+fn a_switching_transistor_settles() {
+    let net = |vin: &str| {
+        format!(
+            "sw\nVCC vcc 0 5\nVIN in 0 {vin}\nRB in b 10k\nRC vcc c 1k\nQ1 c b 0 0 qm\n\
+             .model qm npn is=1e-15 bf=100 tf=0.3n tr=10n cje=1p cjc=0.5p cjs=0.2p vaf=50 rb=50\n"
+        )
+    };
+    let w = run(&net("pulse(0 2 10n 5n 5n 1)"), &tran(5e-9, 2e-6)).unwrap();
+    let c = get(&w, "v(c)");
+    let done = op(&net("2"));
+    let want = get(&done, "v(c)")[0];
+    assert!(c[0] > 4.9, "{}", c[0]);
+    let last = *c.last().unwrap();
+    assert!(rel(last, want) < 1e-3, "{last} {want}");
+}
