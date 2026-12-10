@@ -497,6 +497,18 @@ pub trait Device: Send + Sync {
     /// The flat element's name (`x1.d3`).
     fn name(&self) -> &str;
 
+    /// Internal nodes it adds as unknowns (the inner terminal of a
+    /// series resistance), each by its suffix: the builder names them
+    /// `v(<name>#<suffix>)`, places them before the device's branches,
+    /// and the simulator treats them as voltages.
+    fn internal_nodes(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// Its first internal node's `Var` (the others follow in order),
+    /// before any load.
+    fn set_internal_nodes(&mut self, _first: Var) {}
+
     /// Branch currents it adds as unknowns.
     fn branches(&self) -> usize {
         0

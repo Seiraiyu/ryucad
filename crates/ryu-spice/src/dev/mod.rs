@@ -153,9 +153,17 @@ struct Builder {
 }
 
 impl Builder {
-    /// Assigns `d` its branches and states after those already placed,
-    /// names its branches and records its first in the lookup.
+    /// Assigns `d` its internal nodes, then its branches, then its
+    /// states after those already placed, names its unknowns and records
+    /// its first branch in the lookup.
     fn place(&mut self, d: &mut dyn Device) {
+        let internal = d.internal_nodes();
+        if !internal.is_empty() {
+            d.set_internal_nodes(self.unknowns.len());
+            for s in internal {
+                self.unknowns.push(format!("v({}#{s})", d.name()));
+            }
+        }
         d.set_branches(self.unknowns.len());
         for k in 0..d.branches() {
             self.unknowns.push(if k == 0 {
@@ -467,5 +475,57 @@ mod tests {
         assert_eq!(names, ["r1", "l1", "c1", "v1"]);
         assert_eq!(built.devices[1].branch(), Some(3));
         assert_eq!(built.devices[3].branch(), Some(4));
+    }
+
+    /// A device with internal nodes: two, then one branch.
+    struct Inner {
+        first: Var,
+        branch: Var,
+    }
+
+    impl Device for Inner {
+        fn name(&self) -> &str {
+            "x1.q1"
+        }
+
+        fn internal_nodes(&self) -> Vec<&'static str> {
+            vec!["base", "emitter"]
+        }
+
+        fn set_internal_nodes(&mut self, first: Var) {
+            self.first = first;
+        }
+
+        fn branches(&self) -> usize {
+            1
+        }
+
+        fn set_branches(&mut self, first: Var) {
+            self.branch = first;
+        }
+
+        fn load(&self, _ctx: &mut crate::core::Load) {}
+
+        fn ac_load(&self, _ctx: &mut crate::core::AcLoad) {}
+    }
+
+    #[test]
+    fn internal_nodes_come_before_a_devices_branches() {
+        let mut b = Builder {
+            devices: Vec::new(),
+            unknowns: vec!["0".into(), "v(a)".into()],
+            states: 0,
+            branches: Branches::default(),
+        };
+        let mut d = Inner {
+            first: 0,
+            branch: 0,
+        };
+        b.place(&mut d);
+        assert_eq!(
+            b.unknowns,
+            ["0", "v(a)", "v(x1.q1#base)", "v(x1.q1#emitter)", "i(x1.q1)"]
+        );
+        assert_eq!((d.first, d.branch), (2, 4));
     }
 }
