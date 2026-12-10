@@ -260,7 +260,7 @@ pub fn redraw(
 
 /// [`redraw`] of a flat holding `forms` (ryucad 42.B): their faces are
 /// never drawn (a dimple's floor lies parallel to the plane), and a loop
-/// all of whose edges border them is their rim, not a hole.
+/// any of whose edges borders them is their rim, not a hole.
 pub fn redraw_with(
     body: &Body,
     earlier: &FlatPattern,
@@ -354,13 +354,13 @@ fn draw(
             continue;
         }
         let mut segments = Vec::new();
-        let mut rim = true;
+        let mut rim = false;
         let mut fin = start;
         loop {
             used.insert(fin);
             let e = b.fins[fin].edge;
             let f = shape::face_of(b, fin);
-            rim &= shape::across(b, e, f).is_some_and(|g| aside.contains(&g));
+            rim |= shape::across(b, e, f).is_some_and(|g| aside.contains(&g));
             segments.push(segment(b, frame, fin).ok_or(fallback.clone())?);
             let next = from
                 .get(&b.end_of(fin))
@@ -373,7 +373,9 @@ fn draw(
         if b.end_of(fin) != b.start_of(start) {
             return Err(fallback.clone());
         }
-        // A form's rim (every fin bordering its faces) is no hole.
+        // A form's rim (a loop touching its faces: a dimple's all round,
+        // a bridge's at its ends, its lances' kerf between) is no hole:
+        // its lances are drawn as marks.
         if rim {
             continue;
         }

@@ -885,3 +885,102 @@ fn a_bend_outside_tab_beside_a_bend_unfolds_and_refolds() {
     let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
     same_shape(&back, &out, 1e-9);
 }
+
+use ryukei::sheet_metal::{Form, FormShape, FormSpec, form, recognize_with};
+
+fn form_at(key: u128, x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
+    FormSpec {
+        key: ryukei::name::Name::from_u128(key),
+        frame: Frame::new(
+            Point3::new(x, y, T),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up,
+        shape,
+        radius: 0.0005,
+    }
+}
+
+/// The faces each form made, from the journal's `Placed` events.
+fn forms_of(j: &ryukei::name::Journal, specs: &[FormSpec]) -> Vec<Form> {
+    specs
+        .iter()
+        .map(|s| {
+            let mut faces: Vec<_> = j
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    ryukei::name::Event::Placed { tool, to, .. } if tool.0 == s.key.to_u128() => {
+                        Some(*to)
+                    }
+                    _ => None,
+                })
+                .collect();
+            faces.sort();
+            faces.dedup();
+            Form {
+                name: s.key,
+                faces,
+            }
+        })
+        .collect()
+}
+
+const DIMPLE: FormShape = FormShape::Dimple {
+    diameter: 0.008,
+    depth: 0.0015,
+    angle: FRAC_PI_2,
+    hole: None,
+};
+
+#[test]
+fn dimples_and_bridges_press_into_a_plate_that_stays_sheet_metal() {
+    let b = plate();
+    let specs = [
+        form_at(1, 0.009, 0.015, false, DIMPLE),
+        form_at(
+            2,
+            0.026,
+            0.015,
+            true,
+            FormShape::LancedBridge {
+                length: 0.016,
+                width: 0.006,
+                height: 0.004,
+                run: 0.004,
+                kerf: 0.0001,
+            },
+        ),
+    ];
+    let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[]).unwrap();
+    assert!(ryukei::check::check(&out).is_empty());
+    assert!(ryukei::check::check_intersections(&out).is_empty());
+    let forms = forms_of(&j, &specs);
+    assert!(forms.iter().all(|f| !f.faces.is_empty()));
+    let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+    assert_eq!((m.flanges.len(), m.forms.len()), (1, 2));
+    let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+    assert_eq!(u.pattern.loops.len(), 1);
+    let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    same_shape(&back, &out, 1e-9);
+}
+
+#[test]
+fn forms_that_meet_or_leave_their_flange_are_refused() {
+    let b = plate();
+    let meet = [
+        form_at(1, 0.012, 0.015, false, DIMPLE),
+        form_at(2, 0.016, 0.015, false, DIMPLE),
+    ];
+    assert!(matches!(
+        form(K, &b, &meet, &SheetOptions::default(), &[]),
+        Err(Error::InvalidSheetMetal(SheetMetalError::FormsMeet { .. }))
+    ));
+    let off = [form_at(1, 0.001, 0.015, false, DIMPLE)];
+    assert!(matches!(
+        form(K, &b, &off, &SheetOptions::default(), &[]),
+        Err(Error::InvalidSheetMetal(SheetMetalError::FormOffFlange { .. }))
+    ));
+}

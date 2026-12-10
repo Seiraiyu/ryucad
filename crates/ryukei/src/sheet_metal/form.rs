@@ -1,8 +1,282 @@
-//! Pressing forms (ryucad 42.B): each form's piece and cut, every cut
-//! subtracted at once, every piece united, as flanges are.
+//! Pressing forms (ryucad 42.B): each [`FormSpec`]'s piece and cut
+//! ([`tools`]); every cut subtracted at once, every piece united, as
+//! flanges are. A footprint must lie inside one flange's side, clear of
+//! every other form's; the result must recognize with the forms already
+//! in it and the new ones.
 
 pub(crate) mod section;
 pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests;
+
+use super::flange::plan::SHORTEST;
+use super::recognize::read;
+use super::{Form, FormShape, FormSpec, SheetModel, SheetOptions};
+use crate::boolean::{BooleanOp, Tool, boolean};
+use crate::geom::{Point3, Rigid};
+use crate::name::{Event, Journal, Name, OpKey, Role, SheetMetalRole, ToolKey};
+use crate::topo::Body;
+use crate::{Error, SheetMetalError};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The key of a form's cut, derived from the form's own key: its sweep
+/// and its `ToolKey` share it.
+pub fn cut_key(form: Name) -> u128 {
+    Name::derive(
+        OpKey(form.to_u128()),
+        Role::SheetMetal(SheetMetalRole::FormCut),
+        &[],
+    )
+    .to_u128()
+}
+
+/// A form's piece, cut and reach (see [`tools::tools`]), keyed as
+/// [`form`] keys them: for tests and for callers drawing a form's
+/// footprint.
+#[doc(hidden)]
+pub fn form_tools(s: &FormSpec, t: f64) -> Result<(Body, Body, f64), Error> {
+    tools::tools(OpKey(s.key.to_u128()), OpKey(cut_key(s.key)), s, t)
+}
+
+fn placed(tools: &[(ToolKey, Body)]) -> Vec<Tool<'_>> {
+    tools
+        .iter()
+        .map(|(k, b)| Tool {
+            key: *k,
+            body: b,
+            place: Rigid::IDENTITY,
+        })
+        .collect()
+}
+
+/// `x` with its faces' names carried through `journal`: a split face's
+/// children, a merge's child; a deleted face dropped.
+pub fn form_renamed(x: &Form, journal: &Journal) -> Form {
+    let mut faces: BTreeSet<Name> = x.faces.iter().copied().collect();
+    for e in journal.events() {
+        match e {
+            Event::Split { parent, children } => {
+                if faces.remove(parent) {
+                    faces.extend(children.iter().copied());
+                }
+            }
+            Event::Merged { parents, child } => {
+                if parents.iter().any(|p| faces.remove(p)) {
+                    faces.insert(*child);
+                }
+            }
+            Event::Deleted(n) => {
+                faces.remove(n);
+            }
+            _ => {}
+        }
+    }
+    Form {
+        name: x.name,
+        faces: faces.into_iter().collect(),
+    }
+}
+
+/// Presses `specs` into `body`, a sheet-metal part with `forms` already
+/// in it: see the module's documentation. Refusals are
+/// `Error::InvalidSheetMetal` (sizes, `FormOffFlange`, `FormsMeet`,
+/// `NotSheetAfter`) or the booleans' own.
+pub fn form(
+    key: OpKey,
+    body: &Body,
+    specs: &[FormSpec],
+    options: &SheetOptions,
+    forms: &[Form],
+) -> Result<(Body, Journal), Error> {
+    let model = read(body, options, forms)?.model;
+    let t = model.thickness;
+    let mut specs: Vec<&FormSpec> = specs.iter().collect();
+    specs.sort_by_key(|s| s.key);
+    let mut cuts = Vec::with_capacity(specs.len());
+    let mut pieces = Vec::with_capacity(specs.len());
+    let mut reach = Vec::with_capacity(specs.len());
+    for s in &specs {
+        let k = s.key.to_u128();
+        let (piece, cut, r) = tools::tools(OpKey(k), OpKey(cut_key(s.key)), s, t)?;
+        reach.push(r);
+        cuts.push((ToolKey(cut_key(s.key)), cut));
+        pieces.push((ToolKey(k), piece));
+    }
+    meets(&specs, &reach)?;
+    inside(key, body, &model, &specs, &cuts)?;
+    let mut journal = Journal::new();
+    let cut_op = OpKey(Name::derive(key, Role::SheetMetal(SheetMetalRole::FormCut), &[]).to_u128());
+    let (base, j) = boolean(cut_op, BooleanOp::Subtract, body, &placed(&cuts))?;
+    journal.append(j);
+    let (out, j) = boolean(key, BooleanOp::Unite, &base, &placed(&pieces))?;
+    let mut made: BTreeMap<u128, BTreeSet<Name>> = BTreeMap::new();
+    for e in j.events() {
+        if let Event::Placed { tool, to, .. } = e {
+            made.entry(tool.0).or_default().insert(*to);
+        }
+    }
+    journal.append(j);
+    let mut after: Vec<Form> = forms.iter().map(|x| form_renamed(x, &journal)).collect();
+    for s in &specs {
+        let faces = made.remove(&s.key.to_u128()).unwrap_or_default();
+        after.push(Form {
+            name: s.key,
+            faces: faces.into_iter().collect(),
+        });
+    }
+    if let Err(fault) = read(&out, options, &after) {
+        return Err(SheetMetalError::NotSheetAfter {
+            fault: Box::new(fault),
+        }
+        .into());
+    }
+    Ok((out, journal))
+}
+
+/// A form's footprint on its side, as a convex polygon in world space: a
+/// dimple's rim circumscribed by 64 sides, a bridge's rectangle.
+fn footprint(s: &FormSpec, reach: f64) -> Vec<Point3> {
+    let f = s.frame;
+    let (o, x, y) = (f.origin(), f.x().get(), f.y().get());
+    match s.shape {
+        FormShape::Dimple { .. } => {
+            let n = 64;
+            let r = reach / crate::math::cos(core::f64::consts::PI / n as f64);
+            (0..n)
+                .map(|k| {
+                    let a = core::f64::consts::TAU * k as f64 / n as f64;
+                    let (sn, cs) = crate::math::sin_cos(a);
+                    o + x * (r * cs) + y * (r * sn)
+                })
+                .collect()
+        }
+        FormShape::LancedBridge { width, kerf, .. } => {
+            let w = 0.5 * width + kerf;
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .map(|&(a, b)| o + x * (a * reach) + y * (b * w))
+                .collect()
+        }
+    }
+}
+
+/// Refuses two forms whose footprints overlap or come within
+/// `SHORTEST`: separating axes over both polygons' sides, in the first
+/// one's plane. Forms on different planes are left to the booleans.
+fn meets(specs: &[&FormSpec], reach: &[f64]) -> Result<(), Error> {
+    let polys: Vec<Vec<Point3>> = specs
+        .iter()
+        .zip(reach)
+        .map(|(s, &r)| footprint(s, r))
+        .collect();
+    for i in 0..specs.len() {
+        for j in i + 1..specs.len() {
+            let (a, b) = (specs[i].frame, specs[j].frame);
+            let same = a.z().get().dot(b.z().get()).abs() >= 1.0 - 1e-12
+                && (b.origin() - a.origin()).dot(a.z().get()).abs() <= SHORTEST;
+            if !same {
+                continue;
+            }
+            let flat = |p: &Point3| {
+                let v = *p - a.origin();
+                (v.dot(a.x().get()), v.dot(a.y().get()))
+            };
+            let (pa, pb): (Vec<_>, Vec<_>) = (
+                polys[i].iter().map(flat).collect(),
+                polys[j].iter().map(flat).collect(),
+            );
+            if !apart(&pa, &pb) {
+                let mut names = [specs[i].key, specs[j].key];
+                names.sort();
+                return Err(SheetMetalError::FormsMeet { forms: names }.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two convex polygons are at least `SHORTEST` apart along some
+/// side's normal.
+fn apart(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    let sides = |p: &[(f64, f64)]| {
+        (0..p.len())
+            .map(|k| {
+                let (u, v) = (p[k], p[(k + 1) % p.len()]);
+                (v.1 - u.1, u.0 - v.0)
+            })
+            .collect::<Vec<_>>()
+    };
+    sides(a).into_iter().chain(sides(b)).any(|(nx, ny)| {
+        let l = crate::math::hypot(nx, ny);
+        if l == 0.0 {
+            return false;
+        }
+        let span = |p: &[(f64, f64)]| {
+            p.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], q| {
+                let d = (q.0 * nx + q.1 * ny) / l;
+                [lo.min(d), hi.max(d)]
+            })
+        };
+        let (sa, sb) = (span(a), span(b));
+        sa[0].max(sb[0]) - sa[1].min(sb[1]) >= SHORTEST
+    })
+}
+
+/// Refuses a footprint that reaches anything of `body` but its flanges'
+/// sides: each cut intersected with the body may keep, of the body's own
+/// faces, only those sides (or pieces split from them).
+fn inside(
+    key: OpKey,
+    body: &Body,
+    model: &SheetModel,
+    specs: &[&FormSpec],
+    cuts: &[(ToolKey, Body)],
+) -> Result<(), Error> {
+    let sides: BTreeSet<Name> = model
+        .flanges
+        .iter()
+        .flat_map(|f| f.sides.iter().flat_map(|s| s.faces.iter().copied()))
+        .collect();
+    for (s, (k, cut)) in specs.iter().zip(cuts) {
+        let tool = [Tool {
+            key: *k,
+            body: cut,
+            place: Rigid::IDENTITY,
+        }];
+        let (common, j) = boolean(key, BooleanOp::Intersect, body, &tool)?;
+        let mut parent: BTreeMap<Name, Name> = BTreeMap::new();
+        let mut from_tool = BTreeSet::new();
+        for e in j.events() {
+            match e {
+                Event::Placed { to, .. } => {
+                    from_tool.insert(*to);
+                }
+                Event::Split { parent: p, children } => {
+                    for c in children {
+                        parent.insert(*c, *p);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for f in common.faces() {
+            let n = common.faces[f].name;
+            if from_tool.contains(&n) {
+                continue;
+            }
+            let mut root = n;
+            while let Some(&p) = parent.get(&root) {
+                root = p;
+            }
+            if !sides.contains(&root) {
+                return Err(SheetMetalError::FormOffFlange {
+                    form: s.key,
+                    face: root,
+                }
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
