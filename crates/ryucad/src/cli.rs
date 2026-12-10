@@ -7186,6 +7186,36 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             }
             client::cancel(&root, participant(cli).as_deref(), token)
         }
+        // User preferences need no project (#834): where none is found they
+        // are read and set here, as a session would; a project or local
+        // setting says it needs one.
+        Command::Config(c) if matches!(find_project(&here), Err(ref e) if e.code == Code::ProjectNotFound) =>
+        {
+            let not_found = find_project(&here).expect_err("no project");
+            let scope = |s: &ScopeArgs| {
+                s.get()
+                    .as_deref()
+                    .map(ryucad::config::Scope::parse)
+                    .transpose()
+            };
+            let v = match c {
+                ConfigCmd::Get { key, scope: s } => {
+                    ryucad::config::get_without_project(not_found, key.as_deref(), scope(s)?)?
+                }
+                ConfigCmd::Set {
+                    key,
+                    value,
+                    scope: s,
+                    ..
+                } => ryucad::config::set_without_project(
+                    not_found,
+                    key,
+                    serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone())),
+                    scope(s)?,
+                )?,
+            };
+            Ok(lift(&cli.command, v, warnings))
+        }
         // A damaged project has no daemon and no session: doctor works on
         // the folder.
         Command::Doctor { repairs, params } if find_project(&here)?.1 => {

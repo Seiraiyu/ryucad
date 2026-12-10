@@ -53,7 +53,7 @@ mod unfold;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use flange::flange;
+pub use flange::{bend_ends, flange, notch_key};
 pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw};
 pub use recognize::recognize;
 pub use refold::refold;

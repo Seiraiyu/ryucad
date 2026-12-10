@@ -85,6 +85,9 @@ enum Rule {
     Int(i64, i64),
     /// A finite number from the first to the second.
     Number(f64, f64),
+    /// A length as text (`10 um`) or a bare number (the project's unit)
+    /// from zero to this many metres.
+    Length(f64),
     Paths(usize),
     Object,
     Url,
@@ -123,6 +126,13 @@ const KEYS: &[Key] = &[
         rule: Rule::OneOf(&["asme", "iso"]),
         default: || json!("asme"),
         about: "the drafting standard drawings follow unless one says another",
+    },
+    Key {
+        name: "check.thin_wall",
+        scope: Scope::Project,
+        rule: Rule::Length(0.01),
+        default: || json!("10 um"),
+        about: "how close two faces of a solid may lie before check warns (faces_too_close); 0 turns it off",
     },
     Key {
         name: "ui.theme",
@@ -474,6 +484,16 @@ fn key(name: &str) -> Result<&'static Key> {
     })
 }
 
+/// A length setting's text: a string as written, a number as a bare
+/// number (the project's unit).
+fn length_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 /// The scope a key belongs to.
 pub fn scope_of(name: &str) -> Result<Scope> {
     key(name).map(|k| k.scope)
@@ -486,6 +506,16 @@ impl Key {
             Rule::Bool => v.is_boolean(),
             Rule::Int(lo, hi) => v.as_i64().is_some_and(|n| (*lo..=*hi).contains(&n)),
             Rule::Number(lo, hi) => v.as_f64().is_some_and(|n| (*lo..=*hi).contains(&n)),
+            // A bare number is in the project's unit, which only the
+            // manifest knows: here it need only be a length at all, and
+            // `validate_project` judges its cap (#1437's review). A length
+            // with its unit is judged here.
+            Rule::Length(max) => length_text(v).is_some_and(|t| match t.trim().parse::<f64>() {
+                Ok(n) => n.is_finite() && n >= 0.0,
+                Err(_) => crate::units::Quantity::parse(&t, Unit::Mm).is_ok_and(|q| {
+                    q.dim() == crate::units::Dim::LENGTH && (0.0..=*max).contains(&q.meters())
+                }),
+            }),
             Rule::Paths(max) => v.as_array().is_some_and(|a| {
                 a.len() <= *max && a.iter().all(|p| p.as_str().is_some_and(|s| !s.is_empty()))
             }),
@@ -524,6 +554,7 @@ impl Key {
             Rule::Bool => "true or false".to_owned(),
             Rule::Int(lo, hi) => format!("an integer from {lo} to {hi}"),
             Rule::Number(lo, hi) => format!("a number from {lo} to {hi}"),
+            Rule::Length(max) => format!("a length such as \"10 um\", from 0 to {} mm", max * 1e3),
             Rule::Paths(max) => format!("a list of at most {max} paths"),
             Rule::Object => "a JSON object".to_owned(),
             Rule::Url => "an https:// URL (http:// only for this machine)".to_owned(),
@@ -632,20 +663,37 @@ fn project_values(m: &Manifest) -> Map<String, Value> {
     if let Some(s) = m.drawing_standard {
         out.insert("drawing.standard".into(), json!(s.as_str()));
     }
+    if let Some(t) = &m.thin_wall {
+        out.insert("check.thin_wall".into(), json!(t));
+    }
     out
 }
 
 /// The manifest with project setting `name` set to `value` (validated).
 pub fn set_project(m: &Manifest, name: &str, value: &Value) -> Manifest {
-    let text = value.as_str().expect("validated");
     match name {
         "drawing.standard" => Manifest {
-            drawing_standard: crate::doc::drawing::Standard::parse(text)
+            drawing_standard: value
+                .as_str()
+                .and_then(crate::doc::drawing::Standard::parse)
                 .filter(|s| *s != crate::doc::drawing::Standard::default()),
             ..m.clone()
         },
+        "check.thin_wall" => {
+            let text = length_text(value).expect("validated");
+            let meters = crate::units::Quantity::parse(&text, m.default_unit)
+                .expect("validated")
+                .meters();
+            // The default however written ("10 um" parses to an ulp under
+            // 1e-5) writes nothing.
+            let default = crate::doc::files::THIN_WALL;
+            Manifest {
+                thin_wall: ((meters - default).abs() > default * 1e-12).then_some(text),
+                ..m.clone()
+            }
+        }
         _ => Manifest {
-            default_unit: Unit::parse(text).expect("validated"),
+            default_unit: Unit::parse(value.as_str().expect("validated")).expect("validated"),
             ..m.clone()
         },
     }
@@ -719,6 +767,36 @@ pub fn validate(name: &str, value: &Value, scope: Option<Scope>) -> Result<Scope
     Ok(k.scope)
 }
 
+/// Project setting `name`'s `value` (already [`validate`]d) judged
+/// against the manifest it goes into: a length's bare number is in the
+/// project's unit, so its cap is judged in that unit (`check.thin_wall`:
+/// 5 in a metre project is 5 m, refused). Only `config set` caps it; a
+/// manifest written by hand is read as it says.
+pub fn validate_project(m: &Manifest, name: &str, value: &Value) -> Result<()> {
+    let k = key(name)?;
+    let Rule::Length(max) = k.rule else {
+        return Ok(());
+    };
+    let ok = length_text(value)
+        .and_then(|t| crate::units::Quantity::parse(&t, m.default_unit).ok())
+        .is_some_and(|q| q.dim() == crate::units::Dim::LENGTH && (0.0..=max).contains(&q.meters()));
+    if ok {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::InvalidSetting,
+        format!(
+            "{} must be a length from 0 to {} mm; a bare number is in the project's unit ({})",
+            k.name,
+            max * 1e3,
+            m.default_unit.as_str()
+        ),
+    )
+    .with("key", k.name)
+    .with("value", value)
+    .with("unit", m.default_unit.as_str()))
+}
+
 /// Sets a user preference.
 pub fn set_user(name: &str, value: Value) -> Result<Value> {
     validate(name, &value, Some(Scope::User))?;
@@ -727,6 +805,82 @@ pub fn set_user(name: &str, value: Value) -> Result<Value> {
         prefs.set(name, value)?;
         Ok(report(key(name)?, prefs.values.get(name)))
     })
+}
+
+/// `config.set` where no project was found (#834): a user preference is
+/// set as anywhere else; a project or local setting is refused with the
+/// lookup's own `project_not_found`, its message naming the scope.
+pub fn set_without_project(
+    not_found: Error,
+    name: &str,
+    value: Value,
+    scope: Option<Scope>,
+) -> Result<Value> {
+    match validate(name, &value, scope)? {
+        Scope::User => set_user(name, value),
+        s => Err(needs_project(not_found, Some(name), s)),
+    }
+}
+
+/// `config.get` where no project was found (#834): one user preference,
+/// or all of them with `--user`. A project or local setting, or every
+/// setting, needs the project.
+pub fn get_without_project(
+    not_found: Error,
+    name: Option<&str>,
+    scope: Option<Scope>,
+) -> Result<Value> {
+    let k = name.map(key).transpose()?;
+    if let Some(k) = k
+        && scope.is_some_and(|s| s != k.scope)
+    {
+        return Err(wrong_scope(k));
+    }
+    match k.map(|k| k.scope).or(scope) {
+        Some(Scope::User) => {}
+        Some(s) => return Err(needs_project(not_found, name, s)),
+        None => {
+            let message = format!(
+                "project and local settings need a project ({}); \
+                 `ryucad config get --user` reads the user's preferences anywhere",
+                not_found.message
+            );
+            return Err(Error {
+                message,
+                ..not_found
+            });
+        }
+    }
+    let prefs = Preferences::load()?;
+    let warnings: Vec<String> = prefs.problem.iter().cloned().collect();
+    if let Some(k) = k {
+        let mut v = report(k, prefs.values.get(k.name));
+        v["warnings"] = json!(warnings);
+        return Ok(v);
+    }
+    let settings: Vec<Value> = KEYS
+        .iter()
+        .filter(|k| k.scope == Scope::User)
+        .map(|k| report(k, prefs.values.get(k.name)))
+        .collect();
+    Ok(json!({"settings": settings, "warnings": warnings}))
+}
+
+/// `not_found` with its message saying first what needed the project.
+fn needs_project(not_found: Error, name: Option<&str>, scope: Scope) -> Error {
+    let what = match name {
+        Some(n) => format!("{n} is a {} setting and needs a project", scope.as_str()),
+        None => format!("{} settings need a project", scope.as_str()),
+    };
+    let e = Error {
+        message: format!("{what}: {}", not_found.message),
+        ..not_found
+    };
+    let e = match name {
+        Some(n) => e.with("key", n),
+        None => e,
+    };
+    e.with("scope", scope.as_str())
 }
 
 /// Runs a read-modify-write of the preferences holding their lock: the
@@ -1110,7 +1264,7 @@ pub(crate) mod tests {
             let user_only = get(&Manifest::new(Unit::In), None, Some(Scope::User)).unwrap();
             assert_eq!(
                 user_only["settings"].as_array().unwrap().len(),
-                KEYS.len() - 3
+                KEYS.len() - 4
             );
             // The drawing standard is the project's, ASME until it says
             // ISO, and setting it back to ASME writes nothing.
@@ -1128,6 +1282,38 @@ pub(crate) mod tests {
                     .code,
                 Code::InvalidSetting
             );
+            // The thin-wall threshold is the project's, 10 µm until set,
+            // and setting it back to 10 µm writes nothing (#1293).
+            let v = get(&m, Some("check.thin_wall"), None).unwrap();
+            assert_eq!(
+                (&v["value"], &v["default"]),
+                (&json!("10 um"), &json!(true))
+            );
+            validate("check.thin_wall", &json!("20 um"), None).unwrap();
+            validate("check.thin_wall", &json!(0), None).unwrap();
+            let twenty = set_project(&m, "check.thin_wall", &json!("20 um"));
+            assert_eq!(twenty.to_json()["check_thin_wall"], "20 um");
+            assert!((twenty.thin_wall() - 20e-6).abs() < 1e-18);
+            let off = set_project(&m, "check.thin_wall", &json!(0));
+            assert_eq!(off.thin_wall(), 0.0);
+            assert_eq!(set_project(&twenty, "check.thin_wall", &json!("10 um")), m);
+            // A bare number is in the project's unit, so its cap is judged
+            // there: 5 in a metre project is 5 m, in an inch one 127 mm.
+            for unit in [Unit::M, Unit::In] {
+                let e = validate_project(&Manifest::new(unit), "check.thin_wall", &json!(5))
+                    .unwrap_err();
+                assert_eq!(e.code, Code::InvalidSetting, "{unit:?}");
+            }
+            validate_project(&Manifest::new(Unit::M), "check.thin_wall", &json!(0.000_02)).unwrap();
+            validate_project(&Manifest::new(Unit::M), "check.thin_wall", &json!("5 mm")).unwrap();
+            validate_project(&m, "check.thin_wall", &json!(5)).unwrap();
+            for bad in [json!("3 deg"), json!("-1 um"), json!("2 m"), json!(true)] {
+                assert_eq!(
+                    validate("check.thin_wall", &bad, None).unwrap_err().code,
+                    Code::InvalidSetting,
+                    "{bad}"
+                );
+            }
         });
     }
 

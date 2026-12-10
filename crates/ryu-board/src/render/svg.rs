@@ -1,5 +1,5 @@
-//! The same scene as SVG: shapes as paths in integer nanometres (y
-//! negated, and x too when seen from below), arcs as SVG arcs, a group per
+//! The same scene as SVG: shapes as paths in micrometres, exact to the
+//! nanometre (#1439) (y negated, and x too when seen from below), arcs as SVG arcs, a group per
 //! layer at its opacity, and each run of negative parts a mask over what
 //! the layer drew before it. The text is fixed by construction: layers and
 //! parts in order, masks numbered in order, no time and nothing random.
@@ -28,6 +28,7 @@ pub fn svg_with(scene: &Scene, refs: &[Option<&str>]) -> String {
     let (w, h) = (shown.max.x - shown.min.x, shown.max.y - shown.min.y);
     let vx = if mirror { -shown.max.x } else { shown.min.x };
     let vy = -shown.max.y;
+    let (vx, vy, w, h) = (um(vx), um(vy), um(w), um(h));
     let mut out = String::new();
     writeln!(
         out,
@@ -113,6 +114,22 @@ fn hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
+/// Nanometres as micrometres, exactly: up to three decimals, trailing
+/// zeros dropped (`1234567` is `1234.567`, `-500` is `-0.5`). Browsers
+/// draw paths only within about 1.7e7 user units (Firefox, #1439); in
+/// micrometres a board a metre wide needs 1e6.
+fn um(n: Nm) -> String {
+    let a = n.unsigned_abs();
+    let (whole, frac) = (a / 1000, a % 1000);
+    let sign = if n < 0 { "-" } else { "" };
+    if frac == 0 {
+        format!("{sign}{whole}")
+    } else {
+        let f = format!("{frac:03}");
+        format!("{sign}{whole}.{}", f.trim_end_matches('0'))
+    }
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -145,21 +162,28 @@ fn xy(p: Point, mirror: bool) -> (Nm, Nm) {
 /// arc turns with SVG's angles (y down: a counterclockwise arc on the
 /// board turns that way only when x is negated too).
 fn arc_to(d: &mut String, a: &Arc, to: Point, mirror: bool, large: bool) {
-    let r = round_nm(a.radius()).max(1);
+    let r = um(round_nm(a.radius()).max(1));
     let sweep = u8::from((a.dir == Dir::Ccw) == mirror);
     let (x, y) = xy(to, mirror);
-    write!(d, " A{r} {r} 0 {} {sweep} {x} {y}", u8::from(large)).unwrap();
+    write!(
+        d,
+        " A{r} {r} 0 {} {sweep} {} {}",
+        u8::from(large),
+        um(x),
+        um(y)
+    )
+    .unwrap();
 }
 
 fn edge_to(d: &mut String, e: &Edge, mirror: bool) {
     match e {
         Edge::Segment(s) => {
             let (x, y) = xy(s.b, mirror);
-            write!(d, " L{x} {y}").unwrap();
+            write!(d, " L{} {}", um(x), um(y)).unwrap();
         }
         Edge::Arc(a) if a.is_degenerate() => {
             let (x, y) = xy(a.end, mirror);
-            write!(d, " L{x} {y}").unwrap();
+            write!(d, " L{} {}", um(x), um(y)).unwrap();
         }
         Edge::Arc(a) if a.is_full() => {
             // Two halves, through the point opposite the start.
@@ -173,7 +197,7 @@ fn edge_to(d: &mut String, e: &Edge, mirror: bool) {
 
 fn contour_d(d: &mut String, c: &Contour, mirror: bool) {
     let (x, y) = xy(c.edges()[0].start(), mirror);
-    write!(d, "M{x} {y}").unwrap();
+    write!(d, "M{} {}", um(x), um(y)).unwrap();
     for e in c.edges() {
         edge_to(d, e, mirror);
     }
@@ -182,7 +206,7 @@ fn contour_d(d: &mut String, c: &Contour, mirror: bool) {
 
 fn path_d(d: &mut String, path: &[Edge], mirror: bool) {
     let (x, y) = xy(path[0].start(), mirror);
-    write!(d, "M{x} {y}").unwrap();
+    write!(d, "M{} {}", um(x), um(y)).unwrap();
     for e in path {
         edge_to(d, e, mirror);
     }
@@ -196,7 +220,7 @@ fn rings_d(d: &mut String, rings: &[flatten::Ring]) {
             if i == 0 && !d.is_empty() {
                 d.push(' ');
             }
-            write!(d, "{c}{} {}", round_nm(p.0), round_nm(p.1)).unwrap();
+            write!(d, "{c}{} {}", um(round_nm(p.0)), um(round_nm(p.1))).unwrap();
             if i + 1 < ring.len() {
                 d.push(' ');
             }
@@ -224,7 +248,8 @@ fn element(piece: &Piece, paint: &str, map: &Map, tol: f64) -> String {
             let mut d = String::new();
             path_d(&mut d, &s.path, mirror);
             format!(
-                "<path d=\"{d}\" fill=\"none\" stroke=\"{paint}\" stroke-width=\"{w}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n"
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{paint}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n",
+                um(w)
             )
         }
         piece => {
@@ -296,14 +321,14 @@ mod tests {
         assert_eq!(
             s,
             concat!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 -500 1000 500\">\n",
-                "<path d=\"M0 -500 h1000 v500 h-1000Z\" fill=\"#101418\"/>\n",
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 -0.5 1 0.5\">\n",
+                "<path d=\"M0 -0.5 h1 v0.5 h-1Z\" fill=\"#101418\"/>\n",
                 "<g data-layer=\"top &amp; co\" opacity=\"0.902\">\n",
-                "<mask id=\"m1\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"-500\" width=\"1000\" height=\"500\"><path d=\"M0 -500 h1000 v500 h-1000Z\" fill=\"#fff\"/>\n",
-                "<path d=\"M600 -250 A100 100 0 0 0 400 -250 A100 100 0 0 0 600 -250Z\" fill=\"#000\"/>\n",
+                "<mask id=\"m1\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"-0.5\" width=\"1\" height=\"0.5\"><path d=\"M0 -0.5 h1 v0.5 h-1Z\" fill=\"#fff\"/>\n",
+                "<path d=\"M0.6 -0.25 A0.1 0.1 0 0 0 0.4 -0.25 A0.1 0.1 0 0 0 0.6 -0.25Z\" fill=\"#000\"/>\n",
                 "</mask>\n",
                 "<g mask=\"url(#m1)\">\n",
-                "<path d=\"M1000 0 L1000 -500 L0 -500 L0 0 L1000 0Z\" fill=\"#c88232\"/>\n",
+                "<path d=\"M1 0 L1 -0.5 L0 -0.5 L0 0 L1 0Z\" fill=\"#c88232\"/>\n",
                 "</g>\n",
                 "</g>\n",
                 "</svg>\n"
@@ -325,9 +350,9 @@ mod tests {
             }],
             true,
         ));
-        assert!(s.contains("viewBox=\"-1000 -500 1000 500\""), "{s}");
+        assert!(s.contains("viewBox=\"-1 -0.5 1 0.5\""), "{s}");
         assert!(
-            s.contains("<path d=\"M-600 -250 A100 100 0 0 1 -400 -250 A100 100 0 0 1 -600 -250Z\" fill=\"#101418\"/>"),
+            s.contains("<path d=\"M-0.6 -0.25 A0.1 0.1 0 0 1 -0.4 -0.25 A0.1 0.1 0 0 1 -0.6 -0.25Z\" fill=\"#101418\"/>"),
             "{s}"
         );
     }
@@ -365,9 +390,9 @@ mod tests {
             }],
             false,
         ));
-        assert!(s.contains("<path d=\"M0 0 L100 0\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"20\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"), "{s}");
+        assert!(s.contains("<path d=\"M0 0 L0.1 0\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"0.02\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"), "{s}");
         assert!(
-            s.contains("<path d=\"M-10 -10 L90 -110 L110 -110 L110 -90 L10 10 L-10 10Z\" fill=\"#ffffff\"/>"),
+            s.contains("<path d=\"M-0.01 -0.01 L0.09 -0.11 L0.11 -0.11 L0.11 -0.09 L0.01 0.01 L-0.01 0.01Z\" fill=\"#ffffff\"/>"),
             "{s}"
         );
     }
@@ -407,5 +432,55 @@ mod tests {
             "{tagged}"
         );
         assert!(tagged.contains("<g data-layer=\"a\">"), "{tagged}");
+    }
+
+    /// A board half a metre wide is written in micrometres, every number
+    /// well inside what browsers draw (#1439: Firefox stopped at about
+    /// 1.7e7 user units, so a board in nanometres was cut off past 17 mm).
+    #[test]
+    fn a_wide_boards_numbers_stay_small() {
+        let wide = Shape::regions(
+            Polarity::Positive,
+            [Region::solid(
+                rect(0, 0, 500_000_000, 100_000_000, &Corners::SHARP).unwrap(),
+            )],
+        );
+        let s = svg(&Scene {
+            view: View {
+                window: Rect::new(Point::new(0, 0), Point::new(500_000_000, 100_000_000)),
+                width: 1000,
+                height: 200,
+                mirror: false,
+            },
+            background: [0, 0, 0],
+            layers: vec![Layer {
+                name: "edge".into(),
+                ink: Ink::Paint {
+                    colour: [255, 255, 255],
+                    alpha: 255,
+                },
+                shapes: vec![&wide],
+            }],
+        });
+        assert!(s.contains("viewBox=\"0 -100000 500000 100000\""), "{s}");
+        let big = s
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .filter_map(|t| t.parse::<f64>().ok())
+            .fold(0.0_f64, f64::max);
+        assert!(big <= 1e6, "the largest number is {big}");
+    }
+
+    #[test]
+    fn micrometres_are_exact() {
+        for (nm, um) in [
+            (0, "0"),
+            (1, "0.001"),
+            (-500, "-0.5"),
+            (2000, "2"),
+            (1_234_567, "1234.567"),
+            (-1_000_010, "-1000.01"),
+        ] {
+            assert_eq!(super::um(nm), um, "{nm}");
+        }
     }
 }

@@ -37,6 +37,12 @@ const END_SIDE: SegmentKey = SegmentKey(16);
 const END_FLOOR: SegmentKey = SegmentKey(17);
 const END: SegmentKey = SegmentKey(18);
 
+/// The bend-end notch's segments by what they are.
+const NOTCH_INNER: SegmentKey = SegmentKey(21);
+const NOTCH_FLOOR: SegmentKey = SegmentKey(22);
+const NOTCH_OUTER: SegmentKey = SegmentKey(23);
+const NOTCH_MOUTH: SegmentKey = SegmentKey(24);
+
 /// One loop of segments, those of no length left out.
 fn profile(frame: Frame, segments: Vec<Segment>) -> Result<ValidProfile, Error> {
     let segments = segments
@@ -184,5 +190,52 @@ pub(crate) fn cut(key: OpKey, p: &Planned) -> Result<Option<Body>, Error> {
     let dir = -p.normal.get();
     Ok(Some(
         extrude(key, &section, dir, 0.0, p.thickness + 2.0 * m)?.0,
+    ))
+}
+
+/// The bend-end notch at an end of `p` lying on `end`'s line: that bend's
+/// section, from half its inner radius to `t` past its outer one, from
+/// `t` outside the wall `p`'s edge bounds to the flange's trim inside it,
+/// revolved through the bend's angle about its axis. Subtracted with the
+/// flange's cut, it cuts the bend's end back as far as the cut trims the
+/// base, so the new bend meets no end of the old one. `None` where
+/// nothing is trimmed.
+pub(crate) fn notch(
+    key: OpKey,
+    p: &Planned,
+    end: &super::plan::BendEnd,
+) -> Result<Option<Body>, Error> {
+    if p.trim == 0.0 {
+        return Ok(None);
+    }
+    let (t, m) = (p.thickness, p.thickness);
+    let ax = end.axis;
+    let z = ax.z().get();
+    let o = ax.origin();
+    let wall = (p.start - o).dot(z);
+    // Into the base along the axis: against the wall's outward normal.
+    let inward = if p.out.get().dot(z) < 0.0 { 1.0 } else { -1.0 };
+    let (mouth, floor) = (wall - inward * m, wall + inward * p.trim);
+    let (lo, hi) = (mouth.min(floor), mouth.max(floor));
+    let (lo_key, hi_key) = if floor < mouth {
+        (NOTCH_FLOOR, NOTCH_MOUTH)
+    } else {
+        (NOTCH_MOUTH, NOTCH_FLOOR)
+    };
+    let (r0, r1) = (0.5 * end.radius, end.radius + t + m);
+    // In the plane through the axis at the bend's first line: `u` along
+    // the axis, `v` out towards that line.
+    let frame = Frame::new(o, ax.y().get(), z)?;
+    let section = profile(
+        frame,
+        vec![
+            line(NOTCH_INNER, (lo, r0), (hi, r0))?,
+            line(hi_key, (hi, r0), (hi, r1))?,
+            line(NOTCH_OUTER, (hi, r1), (lo, r1))?,
+            line(lo_key, (lo, r1), (lo, r0))?,
+        ],
+    )?;
+    Ok(Some(
+        revolve(key, &section, Axis::new(o, z)?, 0.0, end.angle)?.0,
     ))
 }

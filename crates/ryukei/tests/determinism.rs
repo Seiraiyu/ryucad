@@ -2407,6 +2407,55 @@ fn farthest_section(golden: &mut Golden) {
     }
 }
 
+/// Thin regions (`measure::thin`, ryucad 36): a skin 3 µm thick under a
+/// plate's top, found exactly, and a bore 5 µm from a side, by the mesh.
+fn thin_section(golden: &mut Golden) {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::measure::{ThinKind, ThinOptions, thin};
+    let mut s = golden.section("thin");
+    let at = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z));
+    let plate = primitive::block(OpKey(1), 0.02, 0.02, 0.006, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let cut = |r: f64, place: Rigid| {
+        let bore = primitive::cylinder(OpKey(2), r, 0.007, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place,
+        };
+        boolean(OpKey(3), BooleanOp::Subtract, &plate, &[tool])
+            .unwrap()
+            .0
+    };
+    let bodies = [
+        cut(0.003, at(0.01, 0.01, 0.006 - 3e-6 - 0.007)),
+        cut(0.004, at(0.004 + 5e-6, 0.01, -0.0005)),
+    ];
+    let opts = ThinOptions { threshold: 1e-5 };
+    for b in &bodies {
+        let r = thin(b, &opts).unwrap();
+        s.u64(r.thin.len() as u64);
+        s.u64(r.unchecked.len() as u64);
+        for t in &r.thin {
+            s.u64(match t.kind {
+                ThinKind::Wall => 0,
+                ThinKind::Gap => 1,
+                ThinKind::Narrow => 2,
+            });
+            s.f64(t.distance.value());
+            s.f64(t.distance.bound());
+            for p in t.points {
+                for x in p.to_array() {
+                    s.f64(x);
+                }
+            }
+        }
+    }
+}
+
 /// Certified lengths of curves over ranges (`measure::curve_length`, plan
 /// 13.A): lines and circles exact, an ellipse, a NURBS and a NURBS circle
 /// bounded, each value and bound, on one thread and four.
@@ -4091,6 +4140,7 @@ sections! {
     measure => measure_section,
     extent => extent_section,
     farthest => farthest_section,
+    thin => thin_section,
     curve_length => curve_length_section,
     helix => helix_section,
     path_check => path_check_section,
@@ -4113,6 +4163,7 @@ sections! {
     self_union => self_union_section,
     global_offsets => global_offsets_section,
     sheet_metal => sheet_metal_section,
+    bend_ends => bend_ends_section,
     flat_patterns => flat_patterns_section,
     bent => bent_section,
     silhouettes => silhouettes_section,
@@ -4519,6 +4570,61 @@ fn sheet_metal_section(golden: &mut Golden) {
     s.str(&format!("{:?}", u.pattern));
     let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
     hash_body(&mut s, &back, &j);
+}
+
+/// #1465's tabs (ryucad 42.A): an L's web flanged at both ends in each
+/// position, each end on the L's bend line, notching the bend; unfolded,
+/// its pattern, and refolded.
+fn bend_ends_section(golden: &mut Golden) {
+    use core::f64::consts::FRAC_PI_2;
+    use ryukei::sheet_metal::{
+        Allowance, EdgeFlange, FlangePosition, Measure, RefoldSpec, Relief, SheetOptions,
+        UnfoldSpec, flange, recognize, refold, unfold,
+    };
+    use ryukei_testkit::sheet_metal::{Leg, strip};
+    use ryukei_testkit::sheet_metal_bytes::edge_at;
+    let mut s = golden.section("bend_ends");
+    let key = OpKey(0x6265_6e64);
+    let (t, r, w) = (0.0015, 0.0015, 0.05);
+    let l = strip(
+        key,
+        &[
+            Leg::Run(0.02),
+            Leg::Turn {
+                angle: FRAC_PI_2,
+                radius: r,
+            },
+            Leg::Run(0.02),
+        ],
+        t,
+        w,
+    );
+    let opts = SheetOptions::default();
+    for position in [
+        FlangePosition::MaterialInside,
+        FlangePosition::MaterialOutside,
+        FlangePosition::BendOutside,
+    ] {
+        let specs = [0.0, w].map(|z| EdgeFlange {
+            edge: edge_at(&l, Point3::new(0.01, t, z)),
+            side: None,
+            angle: FRAC_PI_2,
+            length: 0.016,
+            measured: Measure::OuterMould,
+            radius: r,
+            position,
+            setbacks: [0.0; 2],
+            reliefs: [Relief::None; 2],
+        });
+        let (out, j) = flange(key, &l, &specs, &opts).unwrap();
+        hash_body(&mut s, &out, &j);
+        let m = recognize(&out, &opts).unwrap();
+        let u = unfold(key, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.44))).unwrap();
+        hash_body(&mut s, &u.body, &u.journal);
+        s.str(&format!("{:?}", u.pattern));
+        let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+        hash_body(&mut s, &back, &j);
+    }
 }
 
 /// Flat patterns kept and redrawn (ryucad plan 16.B): a jog's pattern

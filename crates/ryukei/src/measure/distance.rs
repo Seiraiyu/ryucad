@@ -416,13 +416,16 @@ pub fn distance_with(
     opts: &DistanceOptions,
     work: &Work,
 ) -> Result<Distance, Error> {
-    crate::work::run(work, |m| distance_in(a, b, opts, m))
+    crate::work::run(work, |m| distance_in(a, b, opts, None, m))
 }
 
-fn distance_in(
+/// [`distance`] with a meter. Past `clear_of`, a mesh round whose lower
+/// bound is already beyond it ends the measure there ([`super::thin`]).
+pub(super) fn distance_in(
     a: (&Body, Entity, &Rigid),
     b: (&Body, Entity, &Rigid),
     opts: &DistanceOptions,
+    clear_of: Option<f64>,
     meter: &Meter,
 ) -> Result<Distance, Error> {
     let (a, b) = (Side::new(a)?, Side::new(b)?);
@@ -474,6 +477,19 @@ fn distance_in(
         let (mut xa, mut at_a) = a.lift(near.a.0, ha[near.a.1 as usize]);
         let (mut xb, mut at_b) = b.lift(near.b.0, hb[near.b.1 as usize]);
         let mut upper = xa.distance(xb);
+        // Surely clear of `clear_of` already: no finer round can matter
+        // to [`super::thin`].
+        if let Some(c) = clear_of
+            && lower > c
+        {
+            return Ok(Distance {
+                distance: Value::Bounded {
+                    value: upper,
+                    bound: upper - lower,
+                },
+                points: [xa, xb],
+            });
+        }
         for _ in 0..40 {
             // A pair of Newton projections.
             meter.charge(1).map_err(|_| Error::Cancelled)?;

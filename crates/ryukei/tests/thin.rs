@@ -1,0 +1,237 @@
+//! Thin regions (ryucad 36, design 1230, #1293): faces of one body that
+//! don't touch yet lie closer than a threshold, found and told apart.
+
+use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::geom::{Rigid, Vector3};
+use ryukei::measure::{ThinKind, ThinOptions, Value, thin};
+use ryukei::name::OpKey;
+use ryukei::primitive;
+use ryukei::topo::Body;
+
+const MM: f64 = 1e-3;
+const UM: f64 = 1e-6;
+
+fn at(x: f64, y: f64, z: f64) -> Rigid {
+    Rigid::translation(Vector3::new(x, y, z))
+}
+
+fn run(op: BooleanOp, target: &Body, tools: &[(&Body, Rigid)]) -> Body {
+    let tools: Vec<Tool> = tools
+        .iter()
+        .enumerate()
+        .map(|(i, (b, place))| Tool {
+            key: ToolKey(i as u128 + 1),
+            body: b,
+            place: *place,
+        })
+        .collect();
+    boolean(OpKey(100), op, target, &tools).unwrap().0
+}
+
+/// The plate #1293 found: 20 × 20 × 6 mm, a ⌀6 mm bore cut up from
+/// below and stopping `skin` short of the top.
+fn skinned(skin: f64) -> Body {
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), 3.0 * MM, 7.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let top = 6.0 * MM - skin;
+    run(
+        BooleanOp::Subtract,
+        &plate,
+        &[(&bore, at(10.0 * MM, 10.0 * MM, top - 7.0 * MM))],
+    )
+}
+
+fn ten_um() -> ThinOptions {
+    ThinOptions {
+        threshold: 10.0 * UM,
+    }
+}
+
+#[test]
+fn a_skin_three_microns_thick_is_a_wall_found_exactly() {
+    let r = thin(&skinned(3.0 * UM), &ten_um()).unwrap();
+    assert!(r.unchecked.is_empty(), "{r:?}");
+    assert_eq!(r.thin.len(), 1, "{r:?}");
+    let t = r.thin[0];
+    assert_eq!(t.kind, ThinKind::Wall);
+    assert!(t.distance.holds(3.0 * UM, 1e-12), "{:?}", t.distance);
+    assert!(matches!(t.distance, Value::Exact(_)), "{:?}", t.distance);
+}
+
+#[test]
+fn a_clean_through_bore_and_a_millimetre_skin_are_not_thin() {
+    // The bore through the top (no skin), and one stopping 1 mm short.
+    for skin in [-0.5 * MM, 1.0 * MM] {
+        let r = thin(&skinned(skin), &ten_um()).unwrap();
+        assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{skin}: {r:?}");
+    }
+    // A threshold of zero finds nothing, even the skin.
+    let none = thin(&skinned(3.0 * UM), &ThinOptions { threshold: 0.0 }).unwrap();
+    assert!(none.thin.is_empty());
+}
+
+#[test]
+fn a_cut_three_microns_short_of_the_far_side_is_a_wall() {
+    // The bore cut down from above the top, stopping 3 µm over the floor.
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), 3.0 * MM, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let b = run(
+        BooleanOp::Subtract,
+        &plate,
+        &[(&bore, at(10.0 * MM, 10.0 * MM, 3.0 * UM))],
+    );
+    let r = thin(&b, &ten_um()).unwrap();
+    assert_eq!(r.thin.len(), 1, "{r:?}");
+    assert_eq!(r.thin[0].kind, ThinKind::Wall);
+    assert!(r.thin[0].distance.holds(3.0 * UM, 1e-12));
+}
+
+#[test]
+fn a_slot_three_microns_wide_is_a_gap() {
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    // A slit 3 µm wide, 4 mm deep, right across the plate in y.
+    let slit = primitive::block(OpKey(2), 3.0 * UM, 30.0 * MM, 5.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let b = run(
+        BooleanOp::Subtract,
+        &plate,
+        &[(&slit, at(10.0 * MM, -5.0 * MM, 2.0 * MM))],
+    );
+    let r = thin(&b, &ten_um()).unwrap();
+    let gaps: Vec<_> = r.thin.iter().filter(|t| t.kind == ThinKind::Gap).collect();
+    assert_eq!(gaps.len(), 1, "{r:?}");
+    assert!(gaps[0].distance.holds(3.0 * UM, 1e-12));
+}
+
+#[test]
+fn a_join_seated_three_microns_low_is_a_narrow_step() {
+    let a = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    // Beside it, 10 mm wide in y, its top 3 µm under a's.
+    let b = primitive::block(
+        OpKey(2),
+        10.0 * MM,
+        10.0 * MM,
+        6.0 * MM - 3.0 * UM,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let joined = run(BooleanOp::Unite, &a, &[(&b, at(20.0 * MM, 5.0 * MM, 0.0))]);
+    let r = thin(&joined, &ten_um()).unwrap();
+    assert!(!r.thin.is_empty(), "{r:?}");
+    assert!(r.thin.iter().any(|t| t.kind == ThinKind::Narrow), "{r:?}");
+    for t in &r.thin {
+        assert!(
+            t.distance.value() <= 3.0 * UM + t.distance.bound() + 1e-12,
+            "{t:?}"
+        );
+    }
+}
+
+/// A plate with a ⌀`2r` bore whose wall comes within `gap` of the plate's
+/// x = 0 side.
+fn bored_near_the_side(r: f64, gap: f64) -> Body {
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), r, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    run(
+        BooleanOp::Subtract,
+        &plate,
+        &[(&bore, at(r + gap, 10.0 * MM, -2.0 * MM))],
+    )
+}
+
+/// A tube 10 mm long: outer radius 5 mm, a coaxial bore leaving `wall`.
+fn tube(wall: f64) -> Body {
+    let outer = primitive::cylinder(OpKey(1), 5.0 * MM, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), 5.0 * MM - wall, 14.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    run(
+        BooleanOp::Subtract,
+        &outer,
+        &[(&bore, at(0.0, 0.0, -2.0 * MM))],
+    )
+}
+
+#[test]
+fn a_bore_five_microns_from_the_side_is_a_wall_by_the_mesh() {
+    let r = thin(&bored_near_the_side(4.0 * MM, 5.0 * UM), &ten_um()).unwrap();
+    assert_eq!(r.thin.len(), 1, "{r:?}");
+    let t = r.thin[0];
+    assert_eq!(t.kind, ThinKind::Wall);
+    assert!(t.distance.holds(5.0 * UM, 0.0), "{:?}", t.distance);
+    assert!(t.distance.bound() <= 2.5 * UM, "{:?}", t.distance);
+}
+
+#[test]
+fn a_tube_five_microns_thick_is_a_wall_by_the_mesh() {
+    let r = thin(&tube(5.0 * UM), &ten_um()).unwrap();
+    assert_eq!(r.thin.len(), 1, "{r:?}");
+    assert_eq!(r.thin[0].kind, ThinKind::Wall);
+    assert!(
+        r.thin[0].distance.holds(5.0 * UM, 0.0),
+        "{:?}",
+        r.thin[0].distance
+    );
+}
+
+#[test]
+fn a_tube_a_millimetre_thick_clears_in_one_round() {
+    // Its two walls' boxes overlap, so the pair is a candidate. The one
+    // mesh of the body clears it unmeasured: 1,396 work units, where
+    // measuring it took 3,081 with the cut-off and 19,617 without
+    // (cox-worker-3).
+    let w = ryukei::work::Work::unlimited().with_budget(2_000);
+    let r = ryukei::measure::thin_with(&tube(1.0 * MM), &ten_um(), &w).unwrap();
+    assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{r:?}");
+}
+
+#[test]
+fn thin_gives_the_same_bits_on_one_thread_and_four() {
+    let bodies = [
+        skinned(3.0 * UM),
+        bored_near_the_side(4.0 * MM, 5.0 * UM),
+        tube(5.0 * UM),
+        tube(1.0 * MM),
+    ];
+    let work = || {
+        bodies
+            .iter()
+            .map(|b| thin(b, &ten_um()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    assert_eq!(pool(1).install(work), pool(4).install(work));
+}
+
+#[test]
+fn a_cancel_stops_thin() {
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let w = ryukei::work::Work::unlimited().with_cancel(&flag);
+    let e = ryukei::measure::thin_with(&tube(5.0 * UM), &ten_um(), &w).unwrap_err();
+    assert!(matches!(e, ryukei::Error::Cancelled), "{e:?}");
+}

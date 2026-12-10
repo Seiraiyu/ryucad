@@ -188,7 +188,12 @@ fn crossing(s: &[Point3; 2], t: &[Point3; 3]) -> Option<Point3> {
     let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
     let p = d.cross(e2);
     let det = e1.dot(p);
-    if det == 0.0 || !det.is_finite() {
+    // A segment parallel to the triangle's plane, to rounding, doesn't
+    // cross it: with a determinant of rounding's size its parameters are
+    // noise, -0.0 passing every range test (ryucad 36.B). The segment
+    // and point tests after this one measure it instead.
+    let scale = d.length() * e1.length() * e2.length();
+    if !det.is_finite() || det.abs() <= 1e-12 * scale {
         return None;
     }
     let inv = 1.0 / det;
@@ -233,6 +238,54 @@ mod tests {
         assert_eq!(point_triangle(p(2.0, -0.5, 0.0), &t), t[1]);
         assert_eq!(point_triangle(p(0.5, -2.0, 1.0), &t), p(0.5, 0.0, 0.0));
         assert_eq!(point_triangle(p(1.0, 1.0, 0.0), &t), p(0.5, 0.5, 0.0));
+    }
+
+    #[test]
+    fn a_segment_parallel_to_a_far_triangle_doesnt_cross_it() {
+        // ryucad 36.B: two triangles of a rotated part's mesh, 1.4 cm
+        // apart; an edge of one runs parallel to the other's plane, so the
+        // crossing test's determinant is -2e-25, and its parameters all
+        // -0.0, which passed every range test: a crossing at the edge's
+        // end, distance 0.
+        let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let a = [
+            p(
+                0.08442588023130541,
+                0.04562321130061835,
+                0.005176380902050419,
+            ),
+            p(
+                0.08327250790872831,
+                0.04575316716816452,
+                0.007653668647301797,
+            ),
+            p(
+                0.08381304501829492,
+                0.04510898088970124,
+                0.005176380902050419,
+            ),
+        ];
+        let b = [
+            p(
+                0.09706130115648856,
+                0.057323352215160925,
+                0.007653668647301797,
+            ),
+            p(
+                0.10062446884934494,
+                0.05307693935103393,
+                0.009949769241492337,
+            ),
+            p(
+                0.09760183826605517,
+                0.05667916593669765,
+                0.005176380902050419,
+            ),
+        ];
+        let (d, _, _) = between(&Prim::Triangle(a), &Prim::Triangle(b));
+        assert!(d > 0.01, "{d}");
+        let (d, _, _) = segment_triangle(&[b[2], b[0]], &a);
+        assert!(d > 0.01, "{d}");
     }
 
     #[test]

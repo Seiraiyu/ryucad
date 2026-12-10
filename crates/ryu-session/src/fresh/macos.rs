@@ -5,11 +5,12 @@
 //! that came late from a new one. This watcher keeps both. It makes one
 //! stream over the project and the markers' folder, created once (notify
 //! stopped and restarted its stream for each path it added), with
-//! notify's flags (file events, latency 0, no defer) and `MarkSelf`, so
-//! this process's own events are known. The stream runs on a run loop
-//! thread of its own, as notify's did. Unlike notify, stopping it purges
-//! no event history (`FSEventsPurgeEventsForDeviceUpToEventId` purges the
-//! whole device's, not the stream's).
+//! notify's flags (file events, latency 0, no defer) and nothing more
+//! (39.A's `MarkSelf` changed nothing measured; ryucad 39.B). The stream
+//! runs on a run loop thread of its own, as notify's did. Unlike notify,
+//! stopping it purges no event history
+//! (`FSEventsPurgeEventsForDeviceUpToEventId` purges the whole device's,
+//! not the stream's).
 
 use super::{Origin, Raw};
 use objc2_core_foundation as cf;
@@ -21,10 +22,9 @@ use std::ptr::NonNull;
 use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
 
-/// notify's flags, and this process's own events marked.
-const FLAGS: fs::FSEventStreamCreateFlags = fs::kFSEventStreamCreateFlagFileEvents
-    | fs::kFSEventStreamCreateFlagNoDefer
-    | fs::kFSEventStreamCreateFlagMarkSelf;
+/// notify's flags, and nothing more.
+const FLAGS: fs::FSEventStreamCreateFlags =
+    fs::kFSEventStreamCreateFlagFileEvents | fs::kFSEventStreamCreateFlagNoDefer;
 
 /// Events were lost, or IDs wrapped: every file must be checked.
 const DROPPED: fs::FSEventStreamEventFlags = fs::kFSEventStreamEventFlagMustScanSubDirs
@@ -92,8 +92,7 @@ unsafe extern "C-unwind" fn callback(
         };
         let path = Path::new(OsStr::from_bytes(path.to_bytes()));
         if let Some(raw) = read(flag, path) {
-            let own = flag & fs::kFSEventStreamEventFlagOwnEvent != 0;
-            on(raw, Origin { id, own });
+            on(raw, Origin { id });
         }
     }
 }
@@ -320,10 +319,22 @@ mod tests {
         (dir, root, w, rx)
     }
 
-    /// #1389: every event has an ID, the IDs grow, and this process's own
-    /// events are marked as such (`MarkSelf`).
+    /// The stream asks for notify's flags and nothing more. 39.A added
+    /// `MarkSelf`; ryuplm's debug script, interleaved, missed an outside
+    /// `git checkout` restore at the next request in 8 runs of 10 with
+    /// notify's watcher, 7 with `MarkSelf` and 8 without it (ryucad 39.B,
+    /// #1435): the flag bought nothing but the own-event mark.
     #[test]
-    fn events_carry_ids_and_this_process_s_are_marked() {
+    fn the_stream_asks_for_notify_s_flags_only() {
+        assert_eq!(
+            FLAGS,
+            fs::kFSEventStreamCreateFlagFileEvents | fs::kFSEventStreamCreateFlagNoDefer
+        );
+    }
+
+    /// #1389: every event has an ID, and the IDs grow.
+    #[test]
+    fn events_carry_ids_that_grow() {
         let (_d, root, _w, rx) = watched();
         let mut last = 0;
         for k in 0..5 {
@@ -335,7 +346,6 @@ mod tests {
                     .expect("an event within 10 s");
                 assert!(from.id > last, "{p:?}: id {} after {last}", from.id);
                 last = from.id;
-                assert!(from.own, "{p:?} not marked as this process's");
                 if p == f {
                     break;
                 }

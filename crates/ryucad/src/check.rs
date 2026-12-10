@@ -3,7 +3,8 @@
 //! `doctor`'s issues (stale sketches, conflict records and Git's setup
 //! among them), that no file is left unmerged in Git's index, that every
 //! feature builds, that every body passes ryukei's intersection check and
-//! meshes without faults, that the session's cached results are what a
+//! meshes without faults, that faces that don't touch lie no closer than
+//! `check.thin_wall` (`faces_too_close`, #1293), that the session's cached results are what a
 //! rebuild from nothing gives, that every saved motion of an assembly
 //! sweeps (solve-only; with interference under `--interference`), and
 //! ryupdm's release checks, and, under `--holes`, the hole checks
@@ -30,11 +31,12 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 30] = [
+pub const CODES: [(&str, &str); 31] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
     ("faces_intersect", "error"),
+    ("faces_too_close", "warning"),
     ("cannot_check", "warning"),
     ("mesh_faults", "error"),
     ("cache_mismatch", "error"),
@@ -114,6 +116,7 @@ fn body_findings(
     feature: &Id,
     b: &Built,
     mesh: &crate::mesh::DisplayMesh,
+    thin: f64,
     job: &ryu_session::job::Job,
 ) -> Result<Vec<Value>> {
     if b.reference {
@@ -189,7 +192,93 @@ fn body_findings(
         f["faults"] = json!(faults);
         out.push(f);
     }
+    // Faces closer than check.thin_wall (#1293): a solid's only, a sheet
+    // having no material between its faces.
+    if thin > 0.0 && b.body.kind() != ryukei::topo::BodyKind::Sheet {
+        let opts = ryukei::measure::ThinOptions { threshold: thin };
+        let r =
+            ryukei::measure::thin_with(&b.body, &opts, &crate::work::work(job)).map_err(|e| {
+                crate::work::stopped(&e, job)
+                    .unwrap_or_else(|| Error::new(Code::Internal, format!("check: {e}")))
+            })?;
+        out.extend(thin_findings(part, feature, b, thin, &r));
+    }
     Ok(out)
+}
+
+/// `faces_too_close` for each pair of a solid's faces closer than `thin`
+/// (`check.thin_wall`, #1293), naming the faces, the features that made
+/// them and what lies between; and `cannot_check` naming the pairs whose
+/// distance couldn't be measured.
+fn thin_findings(
+    part: &Id,
+    solid: &Id,
+    b: &Built,
+    thin: f64,
+    r: &ryukei::measure::ThinReport,
+) -> Vec<Value> {
+    use ryukei::measure::ThinKind;
+    let name = |f| b.body.face(f).expect("live").name.to_string();
+    let um = |x: f64| crate::measure::number(x * 1e6);
+    let mut out = Vec::new();
+    for t in &r.thin {
+        let faces = t.faces.map(name);
+        let features: Vec<Value> = faces
+            .iter()
+            .map(|n| {
+                b.origins
+                    .get(n)
+                    .and_then(|o| o.get("feature"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        let (kind, what) = match t.kind {
+            ThinKind::Wall => ("wall", "a wall"),
+            ThinKind::Gap => ("gap", "a gap"),
+            ThinKind::Narrow => ("narrow", "a narrow step"),
+        };
+        let mut f = finding(
+            "faces_too_close",
+            part,
+            solid,
+            format!(
+                "{part}/{solid}: faces {} and {} are {} µm apart ({what}), closer than check.thin_wall ({} µm)",
+                faces[0],
+                faces[1],
+                um(t.distance.value()),
+                um(thin)
+            ),
+        );
+        f["faces"] = json!(faces);
+        f["features"] = json!(features);
+        f["kind"] = json!(kind);
+        f["distance_m"] = json!(t.distance.value());
+        f["bound_m"] = json!(t.distance.bound());
+        f["at"] = json!(t.points.map(|p| p.to_array()));
+        f["threshold_m"] = json!(thin);
+        out.push(f);
+    }
+    if !r.unchecked.is_empty() {
+        let mut f = finding(
+            "cannot_check",
+            part,
+            solid,
+            format!(
+                "{part}/{solid}: {} pair(s) of faces could not be measured for thin walls",
+                r.unchecked.len()
+            ),
+        );
+        f["check"] = json!("thin");
+        f["pairs"] = json!(
+            r.unchecked
+                .iter()
+                .map(|p| json!([name(p[0]), name(p[1])]))
+                .collect::<Vec<_>>()
+        );
+        out.push(f);
+    }
+    out
 }
 
 /// A reference's findings: its faces the mesher left out, as a warning
@@ -636,10 +725,11 @@ pub fn run(
             usize::MAX,
             &job,
         )?;
+        let thin = session.project().manifest.thin_wall();
         let found: Vec<Result<Vec<Value>>> = bodies
             .par_iter()
             .zip(&meshes)
-            .map(|((solid, _, b), m)| body_findings(id, solid, b, m, &job))
+            .map(|((solid, _, b), m)| body_findings(id, solid, b, m, thin, &job))
             .collect();
         for f in found {
             findings.extend(f?);
@@ -681,6 +771,74 @@ mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "feature").unwrap()
+    }
+
+    /// #1293's plate: a cut started at `z` (3 µm under the top: a skin).
+    fn skinned(s: &mut Session, z: &str) {
+        call(s, "part.create", json!({"part": "p"})).unwrap();
+        call(
+            s,
+            "part.ensure",
+            json!({"part": "p", "features": [
+                {"id": "base", "type": "box", "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}},
+                {"id": "sk", "type": "sketch",
+                 "placement": {"origin": ["0 mm", "0 mm", z], "x": [1, 0, 0], "z": [0, 0, 1]},
+                 "ops": [{"op": "add", "type": "point", "id": "c", "at": ["10 mm", "10 mm"]},
+                         {"op": "add", "type": "circle", "id": "ci", "center": "c", "r": "3 mm"}]},
+                {"id": "cut", "type": "extrude", "sketch": "sk",
+                 "extent": {"type": "blind", "length": "7 mm"}, "reverse": true, "operation": "cut"}
+            ]}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_skin_microns_thick_is_a_warning_naming_its_faces_and_features() {
+        let (_dir, mut s) = fresh();
+        skinned(&mut s, "5.997 mm");
+        let v = call(&mut s, "check", json!({})).unwrap();
+        assert_eq!(v["passed"], true, "{v}");
+        let close: Vec<&Value> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "faces_too_close")
+            .collect();
+        assert_eq!(close.len(), 1, "{v}");
+        let f = close[0];
+        assert_eq!(
+            (&f["severity"], &f["kind"]),
+            (&json!("warning"), &json!("wall")),
+            "{f}"
+        );
+        let d = f["distance_m"].as_f64().unwrap();
+        assert!((d - 3e-6).abs() < 1e-9, "{d}");
+        let mut features: Vec<&str> = f["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        features.sort();
+        assert_eq!(features, ["base", "cut"], "{f}");
+        assert_eq!(f["faces"].as_array().unwrap().len(), 2);
+        // Off, nothing.
+        call(
+            &mut s,
+            "config.set",
+            json!({"key": "check.thin_wall", "value": 0}),
+        )
+        .unwrap();
+        let v = call(&mut s, "check", json!({})).unwrap();
+        assert!(!v.to_string().contains("faces_too_close"), "{v}");
+    }
+
+    #[test]
+    fn a_cut_from_the_top_face_leaves_nothing_thin() {
+        let (_dir, mut s) = fresh();
+        skinned(&mut s, "6 mm");
+        let v = call(&mut s, "check", json!({})).unwrap();
+        assert!(!v.to_string().contains("faces_too_close"), "{v}");
     }
 
     #[test]

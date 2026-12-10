@@ -293,3 +293,25 @@ fn smoke_draws_a_project_with_no_design_at_once() {
     assert_eq!(v["sheet"], serde_json::Value::Null);
     assert!(v["frame"]["drawn_pixels"].as_u64().unwrap() > 0, "{v}");
 }
+
+/// `--smoke` on a project of two designs draws the first (#1440), as
+/// the window opens on it, not "the project has 2 designs: name one".
+#[test]
+fn smoke_draws_a_project_with_two_designs() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // The breakout (design `board`) and a second design on its sensor
+    // block, as an envelope board brings one (the e2e's `d` and `dp`).
+    let root = breakout("smoke-two-designs");
+    cli(
+        &root,
+        &[
+            "design", "create", "Sensor", "--root", "sensor", "--id", "z2",
+        ],
+    );
+    let v = ryueda_app::ui::smoke::run_with(&root, daemon()).unwrap();
+    assert!(v["sheet"].is_string(), "{v}");
+    assert!(v["frame"]["drawn_pixels"].as_u64().unwrap() > 0, "{v}");
+}

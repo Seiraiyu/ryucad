@@ -1293,7 +1293,7 @@ fn every_error_code_has_its_exit_code() {
     }
     p.write(
         "ryucad.json",
-        r#"{"default_unit":"mm","format":5,"kind":"ryucad.project"}"#,
+        r#"{"default_unit":"mm","format":6,"kind":"ryucad.project"}"#,
     );
     p.fails(&["part", "list"], "format_too_new", 3);
 }
@@ -1863,6 +1863,83 @@ fn settings_and_preferences() {
     p.ok(&["part", "create", "q"]);
     let r = p.ok(&["feature", "add", "q", "sphere", "--param", "radius=1"]);
     assert_eq!(r["feature"]["params"]["radius"]["value"], "1 in");
+}
+
+/// #834: outside a project, user preferences are set and read; a project
+/// or local setting says it needs a project, and nothing is written where
+/// the command ran.
+#[test]
+fn user_preferences_need_no_project() {
+    let p = Pair::new();
+    let url = "https://cache.example.com";
+    let v = p.ok(&["config", "set", "cache.remote", url]);
+    assert_eq!(
+        (&v["key"], &v["scope"], &v["value"]),
+        (
+            &Value::from("cache.remote"),
+            &Value::from("user"),
+            &Value::from(url)
+        )
+    );
+    assert_eq!(p.ok(&["config", "get", "cache.remote"])["value"], url);
+    let all = p.ok(&["config", "get", "--user"]);
+    let settings = all["settings"].as_array().unwrap();
+    assert!(settings.iter().all(|s| s["scope"] == "user"), "{all}");
+    assert!(
+        settings
+            .iter()
+            .any(|s| s["key"] == "cache.remote" && s["value"] == url),
+        "{all}"
+    );
+    let tree = r#"{"format":1,"open":{"part:p":true}}"#;
+    for (args, says) in [
+        (
+            &["config", "set", "default_unit", "in"][..],
+            "default_unit is a project setting and needs a project: ",
+        ),
+        (
+            &["config", "set", "ui.tree", tree, "--local"],
+            "ui.tree is a local setting and needs a project: ",
+        ),
+        (
+            &["config", "get", "default_unit"],
+            "default_unit is a project setting and needs a project: ",
+        ),
+        (
+            &["config", "get", "--local"],
+            "local settings need a project: ",
+        ),
+        (
+            &["config", "get"],
+            "project and local settings need a project",
+        ),
+    ] {
+        let e = p.fails(args, "project_not_found", 3);
+        let message = e["message"].as_str().unwrap();
+        assert!(message.starts_with(says), "{args:?}: {e}");
+    }
+    let e = p.fails(
+        &["config", "set", "default_unit", "in"],
+        "project_not_found",
+        3,
+    );
+    assert_eq!(
+        (&e["details"]["key"], &e["details"]["scope"]),
+        (&Value::from("default_unit"), &Value::from("project"))
+    );
+    // A user key asked for in another scope is refused as in a project.
+    p.fails(
+        &["config", "set", "cache.remote", url, "--project"],
+        "invalid_setting",
+        1,
+    );
+    // Nothing was written where the commands ran.
+    for root in [&p.direct, &p.daemon] {
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0, "{}", root.display());
+    }
+    // A project made afterwards reads the same preference.
+    p.ok(&["init"]);
+    assert_eq!(p.ok(&["config", "get", "cache.remote"])["value"], url);
 }
 
 #[test]
@@ -2525,6 +2602,79 @@ fn diff_and_check_through_the_cli() {
 
 /// #672: a parameter nothing reads is a warning `check` passes with, and
 /// `diff` says a change to it reaches nothing, both ways.
+/// #1293: a cut started 3 µm inside the plate's top leaves a skin that
+/// `check` reports, naming the faces and the features that made them;
+/// `check.thin_wall` moves the line and 0 turns it off.
+#[test]
+fn a_skin_microns_thick_is_found_by_check() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    let repro =
+        serde_json::json!({"ops": [{"method": "part.ensure", "params": {"part": "p", "features": [
+            {"id": "base", "type": "box", "params": {"x": "20 mm", "y": "20 mm", "z": "6 mm"}},
+            {"id": "sk", "type": "sketch",
+             "placement": {"origin": ["0 mm", "0 mm", "5.997 mm"], "x": [1, 0, 0], "z": [0, 0, 1]},
+             "ops": [{"op": "add", "type": "point", "id": "c", "at": ["10 mm", "10 mm"]},
+                     {"op": "add", "type": "circle", "id": "ci", "center": "c", "r": "3 mm"}]},
+            {"id": "cut", "type": "extrude", "sketch": "sk",
+             "extent": {"type": "blind", "length": "7 mm"}, "reverse": true, "operation": "cut"}
+        ]}}]})
+        .to_string();
+    for root in [&p.direct, &p.daemon] {
+        fs::write(root.join("repro.json"), &repro).unwrap();
+    }
+    p.ok(&["batch", "repro.json"]);
+    let close = |c: &Value| -> Vec<Value> {
+        c["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "faces_too_close")
+            .cloned()
+            .collect()
+    };
+    let c = p.ok(&["check"]);
+    assert_eq!(c["passed"], true, "{c}");
+    let found = close(&c);
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["kind"], "wall");
+    // A threshold under the skin's 3 µm finds nothing; 0 is off.
+    p.ok(&["config", "set", "check.thin_wall", "2 um"]);
+    assert!(close(&p.ok(&["check"])).is_empty());
+    p.ok(&["config", "set", "check.thin_wall", "0"]);
+    assert!(close(&p.ok(&["check"])).is_empty());
+    p.fails(
+        &["config", "set", "check.thin_wall", "3 deg"],
+        "invalid_setting",
+        1,
+    );
+}
+
+/// #1437's review: a bare number for `check.thin_wall` is in the
+/// project's unit, through `config set` itself. 5 in a metre project is
+/// 5 m, past the 10 mm cap; 20 in a micrometre project is 20 µm.
+#[test]
+fn a_bare_thin_wall_is_in_the_projects_unit() {
+    let metres = Pair::new();
+    metres.ok(&["init", "--unit", "m"]);
+    let v = metres.fails(
+        &["config", "set", "check.thin_wall", "5"],
+        "invalid_setting",
+        1,
+    );
+    assert_eq!(v["details"]["unit"], "m", "{v}");
+    let microns = Pair::new();
+    microns.ok(&["init", "--unit", "um"]);
+    microns.ok(&["config", "set", "check.thin_wall", "20"]);
+    let g = microns.ok(&["config", "get", "check.thin_wall"]);
+    assert_eq!(
+        (&g["value"], &g["default"]),
+        (&serde_json::json!("20"), &serde_json::json!(false)),
+        "{g}"
+    );
+}
+
 /// #816: a cut inside a bore changes nothing. It builds with a
 /// `feature_no_effect` warning, the join after it applies, `check`
 /// passes with the warning, and the volume is the control's.

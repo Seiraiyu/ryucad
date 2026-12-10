@@ -166,6 +166,10 @@ mod refusals {
     use super::*;
     use crate::error::Code;
 
+    /// A model file with nothing to import: the smoke library's KiCad stub
+    /// (ryueda 9.D), a lone point.
+    const LONE_POINT: &[u8] = b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('empty'),'2;1');\nFILE_NAME('empty','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n";
+
     /// `import` of `text` as `two.pcba.json`, laid out with the box model:
     /// its error, after checking nothing was written.
     fn refused(
@@ -273,7 +277,7 @@ mod refusals {
     /// import.
     #[test]
     fn a_model_with_no_body_warns_and_is_left_out() {
-        let bytes = b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('empty'),'2;1');\nFILE_NAME('empty','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n".to_vec();
+        let bytes = LONE_POINT.to_vec();
         let b3 = blake3::hash(&bytes).to_hex().to_string();
         let mut d = mcad::testing::two_parts();
         d.parts.get_mut("s1/u1").unwrap().models[0].model = mcad::ModelRef::Step {
@@ -301,6 +305,54 @@ mod refusals {
             .filter_map(|f| f.instance())
             .count();
         assert_eq!(n, 1, "the board alone");
+    }
+
+    /// #1400's case as committed files, for release 12.B's e2e to import
+    /// without ryueda: `two_parts()` with U1 the committed box and R1 the
+    /// lone point. `UPDATE_FIXTURES=1` writes them.
+    #[test]
+    fn the_committed_empty_model_fixture() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pcba/empty-model");
+        let (mut d, model) = two_parts();
+        let b3 = blake3::hash(LONE_POINT).to_hex().to_string();
+        d.parts.get_mut("r1").unwrap().models = vec![mcad::Model {
+            model: mcad::ModelRef::Step {
+                file: format!("models/{b3}.step"),
+                blake3: b3.clone(),
+            },
+            offset_nm: [0, 0, 0],
+            rotation_mdeg: [0, 0, 0],
+            scale_ppm: [1_000_000; 3],
+        }];
+        let mcad::ModelRef::Step { file: box_file, .. } = &d.parts["s1/u1"].models[0].model else {
+            unreachable!("two_parts() gives U1 a STEP model")
+        };
+        let files = [
+            ("two.pcba.json".to_owned(), mcad::to_text(&d).into_bytes()),
+            (box_file.clone(), model),
+            (format!("models/{b3}.step"), LONE_POINT.to_vec()),
+        ];
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            for (f, bytes) in &files {
+                std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(f), bytes).unwrap();
+            }
+        }
+        for (f, bytes) in &files {
+            let on_disk = std::fs::read(dir.join(f)).unwrap_or_default();
+            assert!(
+                &on_disk == bytes,
+                "{f} differs: UPDATE_FIXTURES=1 writes it"
+            );
+        }
+        let (_dir, mut s) = fresh();
+        let a = import(&mut s, &dir.join("two.pcba.json"), json!({})).unwrap();
+        assert_eq!(
+            a["warnings"],
+            json!([{"code": "pcba_model_empty", "blake3": b3, "occurrences": ["r1"]}]),
+            "{a}"
+        );
+        assert_eq!(a["pcba"]["models"].as_array().map(Vec::len), Some(1), "{a}");
     }
 
     #[test]
