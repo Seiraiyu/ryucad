@@ -16,8 +16,86 @@ pub use ryueda_parts::category::Category;
 pub use ryueda_parts::record::Offer;
 
 pub const KIND: &str = "ryueda.libcomp";
-/// The newest format read: 2 holds `category` and `alternates`, written only by files that have them ([`format_of`]).
-pub const FORMAT: u64 = 2;
+/// The newest format read: 2 holds `category` and `alternates`, 3 `sim`;
+/// each written only by files that have them ([`format_of`]).
+pub const FORMAT: u64 = 3;
+
+/// A built-in simulation model: its value is the component's (or a
+/// `params` entry: `r`, `c`, `l`, `dc`), its nodes `+ -`, a diode's `A K`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Builtin {
+    R,
+    C,
+    L,
+    V,
+    I,
+    D,
+}
+
+impl Builtin {
+    pub const ALL: [Builtin; 6] = [
+        Builtin::R,
+        Builtin::C,
+        Builtin::L,
+        Builtin::V,
+        Builtin::I,
+        Builtin::D,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Builtin::R => "r",
+            Builtin::C => "c",
+            Builtin::L => "l",
+            Builtin::V => "v",
+            Builtin::I => "i",
+            Builtin::D => "d",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Builtin> {
+        Builtin::ALL.into_iter().find(|b| b.as_str() == s)
+    }
+
+    /// Its node names in order.
+    pub fn nodes(self) -> &'static [&'static str] {
+        match self {
+            Builtin::D => &["A", "K"],
+            _ => &["+", "-"],
+        }
+    }
+}
+
+/// A model in a SPICE file of the component's own library.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRef {
+    /// A file in `library/spice/`, by its name.
+    pub file: String,
+    /// A subcircuit or `.model` card it defines (or includes).
+    pub name: String,
+}
+
+/// How a component simulates (ryueda 12, design 1144): exactly one of a
+/// built-in, a model, or excluded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sim {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<Builtin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    /// Left out of simulation on purpose (a mounting hole, a fiducial).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude: bool,
+    /// Symbol pin numbers in the model's node order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<String>,
+    /// The model's parameters, as written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
 
 /// A library object a file names: in another library by its alias, or
 /// (no `library`) in the library the file is in.
@@ -70,6 +148,9 @@ pub struct LibComp {
     /// The first is the default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub footprints: Vec<Use>,
+    /// Its simulation model (format 3, ryueda 12.A).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim: Option<Sim>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,10 +162,13 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 2 when it has a category
-/// or alternates, else 1, so every other file reads in older ryuedas.
+/// The format a component's file is written at: 3 with a simulation
+/// binding, else 2 with a category or alternates, else 1, so every other
+/// file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if c.category.is_some() || !c.alternates.is_empty() {
+    if c.sim.is_some() {
+        3
+    } else if c.category.is_some() || !c.alternates.is_empty() {
         2
     } else {
         1
@@ -319,6 +403,54 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .code,
             Code::InvalidDocument
+        );
+    }
+
+    #[test]
+    fn format_3_holds_a_simulation_binding() {
+        let mut c = r_100k();
+        c.sim = Some(Sim {
+            builtin: Some(Builtin::R),
+            pins: vec!["1".into(), "2".into()],
+            ..Sim::default()
+        });
+        assert_eq!(format_of(&c), 3);
+        let text = doc::to_string(&c, KIND, format_of(&c));
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["sim"], json!({"builtin": "r", "pins": ["1", "2"]}));
+        assert_eq!(v["format"], 3);
+        assert_eq!(
+            doc::read::<LibComp>(text.as_bytes(), "c.json", KIND, FORMAT).unwrap(),
+            c
+        );
+        assert_eq!(
+            doc::read::<LibComp>(text.as_bytes(), "c.json", KIND, 2)
+                .unwrap_err()
+                .code,
+            Code::FormatTooNew
+        );
+        // Without one, a file keeps the format it had.
+        c.sim = None;
+        assert_eq!(format_of(&c), 1);
+        let bad = text.replace("\"pins\"", "\"legs\"");
+        assert_eq!(
+            doc::read::<LibComp>(bad.as_bytes(), "c.json", KIND, FORMAT)
+                .unwrap_err()
+                .code,
+            Code::InvalidDocument
+        );
+        let model: Sim = serde_json::from_value(json!({
+            "model": {"file": "opamp.lib", "name": "RYU_OPAMP"},
+            "pins": ["3", "2", "7", "4", "6"],
+            "params": {"gain": "1e5"}
+        }))
+        .unwrap();
+        assert_eq!(model.model.as_ref().unwrap().name, "RYU_OPAMP");
+        let off: Sim = serde_json::from_value(json!({"exclude": true})).unwrap();
+        assert!(off.exclude);
+        assert_eq!(
+            serde_json::to_value(&off).unwrap(),
+            json!({"exclude": true})
         );
     }
 

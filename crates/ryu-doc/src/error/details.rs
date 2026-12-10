@@ -1204,7 +1204,45 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),
         key("field", Str, "The field or model dropped (`Sim.Device`)."),
-        key("reason", Str, "Why, as a word agents branch on (`no_binding`, `unmapped`)."),
+        key("reason", Str, "Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
+    ],
+    // Simulation models (ryueda 12.A, design 1144). `path` and `pointer`
+    // (common keys) name the component's file and the binding's field.
+    SimModelNotFound => [
+        key("file", Str, "The SPICE file, as the binding or an include names it."),
+        key("name", Str, "The model or subcircuit looked for."),
+        key("included_by", Str, "The file whose include names a missing file."),
+        key("searched", Arr, "The files searched, in the order reached."),
+    ],
+    SimModelAmbiguous => [
+        key("name", Str, "The name defined more than once."),
+        key("defined", Arr, "Each definition as file:line."),
+    ],
+    SimModelPath => [
+        key("file", Str, "The path as written."),
+        key("included_by", Str, "The file whose include wrote it, if any."),
+        key("line", Num, "That include's line."),
+        key("name", Str, "The model or subcircuit looked for."),
+    ],
+    SimModelEncrypted => [
+        key("file", Str, "The encrypted file."),
+        key("line", Num, "Where its encrypted block starts."),
+    ],
+    SimModelUnsupported => [
+        key("file", Str, "The file defining it."),
+        key("name", Str, "The model's name."),
+        key("kind", Str, "Its type, as SPICE names it."),
+    ],
+    SimPinMap => [
+        key("pin", Str, "The pin at fault, if one is."),
+        key("pins", Arr, "The binding's pins."),
+        key("expected", Arr, "The node counts the model takes."),
+        key("nodes", Arr, "The model's node names in order."),
+    ],
+    SimValueInvalid => [
+        key("value", Str, "The text read."),
+        key("builtin", Str, "The built-in model."),
+        key("unit", Str, "The unit it must be in."),
     ],
 }
 

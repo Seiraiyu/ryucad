@@ -1098,6 +1098,13 @@ fn comp_faults(p: &Project, c: &crate::libcomp::LibComp) -> Vec<Fault> {
         .collect();
     let mut out = c.check(p.symbol(SELF, &c.symbol), &footprints);
     out.extend(c.check_data());
+    if let Ok(lib) = p.library(SELF) {
+        out.extend(crate::sim::check::check(
+            c,
+            p.symbol(SELF, &c.symbol).ok(),
+            lib,
+        ));
+    }
     out
 }
 
@@ -1379,6 +1386,7 @@ pub fn libcomp_create(
         category: None,
         alternates: Vec::new(),
         footprints: Vec::new(),
+        sim: None,
     };
     fill(&mut c, fields)?;
     let errors = added_errors(&[], &comp_faults(p, &c));
@@ -1895,5 +1903,356 @@ mod part_data_tests {
             (r.mpn.as_str(), r.offers[0].supplier.as_str()),
             ("CL05B104KO5NNNC", "DigiKey")
         );
+    }
+}
+
+/// What `libcomp.sim.set` asks for: exactly one of `builtin`, `model`
+/// (`FILE:NAME`) or `exclude` (ryueda 12.A).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SimFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude: bool,
+    /// Symbol pins in the model's node order; the symbol's pins in
+    /// natural order when left out and their count fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
+
+impl SimFields {
+    /// The binding asked for, its pins as given (or none yet).
+    pub fn binding(&self) -> Result<crate::libcomp::Sim> {
+        use crate::libcomp::{Builtin, ModelRef, Sim};
+        let asked = usize::from(self.builtin.is_some())
+            + usize::from(self.model.is_some())
+            + usize::from(self.exclude);
+        if asked != 1 {
+            return Err(Error::new(
+                Code::Usage,
+                "give exactly one of --builtin, --model or --exclude",
+            ));
+        }
+        let builtin = match &self.builtin {
+            None => None,
+            Some(b) => Some(Builtin::parse(b).ok_or_else(|| {
+                Error::new(Code::InvalidParam, format!("{b:?} isn't a built-in model"))
+                    .with("param", "builtin")
+                    .with("value", b)
+                    .with("known", Builtin::ALL.map(Builtin::as_str))
+            })?),
+        };
+        let model = match &self.model {
+            None => None,
+            Some(m) => {
+                let (file, name) = m
+                    .split_once(':')
+                    .filter(|(f, n)| !f.is_empty() && !n.is_empty())
+                    .ok_or_else(|| {
+                        Error::new(Code::InvalidParam, format!("{m:?} isn't FILE:NAME"))
+                            .with("param", "model")
+                    })?;
+                Some(ModelRef {
+                    file: file.to_owned(),
+                    name: name.to_owned(),
+                })
+            }
+        };
+        Ok(Sim {
+            builtin,
+            model,
+            exclude: self.exclude,
+            pins: self.pins.clone().unwrap_or_default(),
+            params: self.params.clone(),
+        })
+    }
+}
+
+/// Pin numbers in natural order: numbers by value, then the rest by text.
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
+        (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+        (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+        _ => a.cmp(b),
+    }
+}
+
+/// A component's binding as `libcomp.sim.show` answers it.
+fn sim_json(lib: &Library, c: &crate::libcomp::LibComp) -> Value {
+    let Some(sim) = &c.sim else {
+        return json!({"sim": null});
+    };
+    let mut v = json!({"sim": sim});
+    match crate::sim::check::nodes(sim, lib) {
+        Ok(Some(n)) => {
+            let map: Vec<Value> = n
+                .names
+                .iter()
+                .enumerate()
+                .map(|(i, node)| json!({"node": node, "pin": sim.pins.get(i)}))
+                .collect();
+            v["nodes"] = json!(map);
+        }
+        Ok(None) => {}
+        Err(f) => v["unresolved"] = f.to_json(),
+    }
+    if let Some(m) = &sim.model {
+        v["files"] = json!(crate::sim::resolve::reached(lib, &m.file));
+        if let Ok(found) = crate::sim::resolve::find(lib, &m.file, &m.name) {
+            v["defined_in"] = json!(found.file);
+            v["definition"] = json!(match found.def {
+                crate::sim::resolve::Def::Subckt(_) => "subckt",
+                crate::sim::resolve::Def::Model(_) => "model",
+            });
+        }
+    }
+    v
+}
+
+/// `libcomp.sim.set`: writes the binding, refused if it adds an error.
+pub fn libcomp_sim_set(
+    session: &mut Session,
+    target: &str,
+    fields: &SimFields,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    let mut sim = fields.binding()?;
+    if fields.pins.is_none() && !sim.exclude {
+        let mut pins: Vec<String> = p
+            .symbol(SELF, &c.symbol)
+            .map(|s| s.pins.keys().cloned().collect())
+            .unwrap_or_default();
+        pins.sort_by(|a, b| natural(a, b));
+        // The model's own fault first: a missing file isn't a pin map
+        // (#1484). A card the engine doesn't take has no node order to
+        // fill pins in, so it asks for them.
+        let fits = match crate::sim::check::nodes(&sim, lib) {
+            Ok(Some(n)) => n.counts.contains(&pins.len()),
+            Ok(None) => false,
+            Err(f) if f.error.code == Code::SimModelUnsupported => {
+                let mut e = f.error;
+                e.message.push_str(": give --pins to bind it anyway");
+                return Err(e);
+            }
+            Err(f) => return Err(f.error),
+        };
+        if !fits {
+            return Err(Error::new(
+                Code::SimPinMap,
+                "the symbol's pins don't fit the model's nodes in order: give --pins",
+            )
+            .with("pins", &pins));
+        }
+        sim.pins = pins;
+    }
+    c.sim = Some(sim);
+    let errors = added_errors(&loaded.faults, &comp_faults(p, &c));
+    if !errors.is_empty() {
+        return Err(refused(&format!("libcomp {id}"), &errors));
+    }
+    let path = lib.path(ObjKind::Libcomp, &id);
+    save(
+        session,
+        &path,
+        &c,
+        crate::libcomp::KIND,
+        crate::libcomp::format_of(&c),
+    )?;
+    libcomp_sim_show(session.project(), &at)
+}
+
+/// `libcomp.sim.clear`: removes the binding (a no-op answer when none).
+pub fn libcomp_sim_clear(
+    session: &mut Session,
+    target: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    if c.sim.take().is_some() {
+        let path = lib.path(ObjKind::Libcomp, &id);
+        save(
+            session,
+            &path,
+            &c,
+            crate::libcomp::KIND,
+            crate::libcomp::format_of(&c),
+        )?;
+    }
+    libcomp_sim_show(session.project(), &at)
+}
+
+/// One SPICE file as `sim model check` reads it.
+fn spice_json(lib: &Library, name: &str, f: &crate::library::SpiceFile) -> Value {
+    let d = &f.deck;
+    let subckts: Vec<Value> = d
+        .subckts
+        .iter()
+        .map(|s| {
+            let mut v = json!({"name": s.name, "ports": s.ports, "line": s.line});
+            if let Some(sec) = &s.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let models: Vec<Value> = d
+        .models
+        .iter()
+        .map(|m| {
+            let mut v = json!({
+                "name": m.name, "kind": m.kind, "line": m.line,
+                "supported": crate::sim::check::card_nodes(&m.kind).is_some(),
+            });
+            if let Some(sec) = &m.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let includes: Vec<Value> = d
+        .includes
+        .iter()
+        .map(|i| {
+            let plain = !i.path.contains(['/', '\\', ':']);
+            let mut v = json!({
+                "path": i.path, "line": i.line,
+                "found": plain && lib.spice.contains_key(&i.path), "plain": plain,
+            });
+            if let Some(sec) = &i.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let problems: Vec<Value> = d
+        .problems
+        .iter()
+        .map(|p| json!({"line": p.line, "message": p.message}))
+        .collect();
+    let dir = crate::source::join(&lib.base, crate::library::DIR);
+    let mut v = json!({
+        "file": name,
+        "path": crate::source::join(&crate::source::join(&dir, crate::library::SPICE), name),
+        "blake3": f.blake3,
+        "bytes": f.len,
+        "subckts": subckts,
+        "models": models,
+        "includes": includes,
+        "problems": problems,
+    });
+    if let Some(line) = d.encrypted {
+        v["encrypted_at"] = json!(line);
+    }
+    v
+}
+
+/// `sim.model.check`: what each SPICE file of a library defines,
+/// includes and lacks (one file with `file`: a name, or
+/// `lib/<alias>/spice/<name>`).
+pub fn sim_model_check(p: &Project, file: Option<&str>, library: Option<&str>) -> Result<Value> {
+    let (alias, one) = match file {
+        Some(f) => match f.strip_prefix("lib/").and_then(|r| r.split_once("/spice/")) {
+            Some((a, n)) => (a.to_owned(), Some(n.to_owned())),
+            None => (library.unwrap_or(SELF).to_owned(), Some(f.to_owned())),
+        },
+        None => (library.unwrap_or(SELF).to_owned(), None),
+    };
+    let lib = p.library(&alias)?;
+    let files: Vec<Value> = match &one {
+        Some(n) => {
+            let f = lib.spice.get(n).ok_or_else(|| {
+                Error::new(
+                    Code::NotFound,
+                    format!("{n} isn't in {alias}'s library/spice/"),
+                )
+                .with("path", format!("library/spice/{n}"))
+            })?;
+            vec![spice_json(lib, n, f)]
+        }
+        None => lib
+            .spice
+            .iter()
+            .map(|(n, f)| spice_json(lib, n, f))
+            .collect(),
+    };
+    Ok(json!({"library": lib.alias, "revision": lib.revision, "files": files}))
+}
+
+/// `libcomp.sim.show`: the binding, its nodes and pins, the files it
+/// reaches and its faults.
+pub fn libcomp_sim_show(p: &Project, target: &str) -> Result<Value> {
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = p.library(&alias)?;
+    let mut v = comp_json(lib, &id)?;
+    let c = lib.components[&id].item.as_ref().map_err(Clone::clone)?;
+    if let Some(s) = sim_json(lib, c).as_object() {
+        for (k, x) in s {
+            v[k] = x.clone();
+        }
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.remove("libcomp");
+    }
+    Ok(v)
+}
+
+#[cfg(test)]
+mod sim_tests {
+    use super::*;
+
+    #[test]
+    fn pins_sort_naturally_and_fields_build_a_binding() {
+        let mut pins = vec!["10".to_owned(), "2".into(), "A".into(), "1".into()];
+        pins.sort_by(|a, b| natural(a, b));
+        assert_eq!(pins, ["1", "2", "10", "A"]);
+        let f = SimFields {
+            model: Some("opamp.lib:OP".into()),
+            ..SimFields::default()
+        };
+        let s = f.binding().unwrap();
+        assert_eq!(s.model.unwrap().name, "OP");
+        assert_eq!(
+            SimFields::default().binding().unwrap_err().code,
+            Code::Usage
+        );
+        let two = SimFields {
+            builtin: Some("r".into()),
+            exclude: true,
+            ..SimFields::default()
+        };
+        assert_eq!(two.binding().unwrap_err().code, Code::Usage);
+        let bad = SimFields {
+            builtin: Some("q".into()),
+            ..SimFields::default()
+        };
+        assert_eq!(bad.binding().unwrap_err().code, Code::InvalidParam);
+        let nameless = SimFields {
+            model: Some("opamp.lib".into()),
+            ..SimFields::default()
+        };
+        assert_eq!(nameless.binding().unwrap_err().code, Code::InvalidParam);
     }
 }

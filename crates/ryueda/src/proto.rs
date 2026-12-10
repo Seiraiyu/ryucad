@@ -395,6 +395,38 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A library component's simulation model: a built-in, a model in
+    /// `library/spice/` (`FILE:NAME`), or excluded (ryueda 12.A).
+    #[serde(rename = "libcomp.sim.set")]
+    LibcompSimSet {
+        libcomp: String,
+        #[serde(default, flatten)]
+        fields: crate::libcmd::SimFields,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "libcomp.sim.clear")]
+    LibcompSimClear {
+        libcomp: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// What a library's SPICE files define, include and lack (12.A).
+    #[serde(rename = "sim.model.check")]
+    SimModelCheck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    #[serde(rename = "libcomp.sim.show")]
+    LibcompSimShow {
+        libcomp: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// Parts by category and typed conditions: the project's libraries
     /// (6.A); outside sources come with later plans behind `in`.
     #[serde(rename = "parts.search")]
@@ -564,6 +596,9 @@ pub enum Request {
         /// What KiCad's model path variables stand for.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         models: Vec<String>,
+        /// What `Sim.Library` paths' variables stand for (ryueda 12.A).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        spice: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         into: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2515,6 +2550,8 @@ impl Request {
             | Request::BoardRender { rev, .. }
             | Request::SymbolShow { rev, .. }
             | Request::LibcompShow { rev, .. }
+            | Request::LibcompSimShow { rev, .. }
+            | Request::SimModelCheck { rev, .. }
             | Request::LibCheck { rev, .. }
             | Request::Scene { rev, .. } => rev.as_deref(),
             _ => None,
@@ -2664,6 +2701,8 @@ impl Request {
                 | Request::FootprintDelete { .. }
                 | Request::LibcompCreate { .. }
                 | Request::LibcompEdit { .. }
+                | Request::LibcompSimSet { .. }
+                | Request::LibcompSimClear { .. }
                 | Request::LibcompDelete { .. }
                 | Request::ImportKicad { .. }
                 | Request::ImportAltium { dry_run: false, .. }
@@ -2944,6 +2983,27 @@ mod tests {
             },
             Request::Subscribe {
                 topics: vec!["project".into()],
+            },
+            Request::LibcompSimSet {
+                libcomp: "r".into(),
+                fields: crate::libcmd::SimFields {
+                    builtin: Some("r".into()),
+                    ..Default::default()
+                },
+                expected_revision: Some("r".into()),
+            },
+            Request::LibcompSimClear {
+                libcomp: "r".into(),
+                expected_revision: None,
+            },
+            Request::LibcompSimShow {
+                libcomp: "r".into(),
+                rev: None,
+            },
+            Request::SimModelCheck {
+                file: Some("a.lib".into()),
+                library: None,
+                rev: None,
             },
         ];
         for r in reqs {

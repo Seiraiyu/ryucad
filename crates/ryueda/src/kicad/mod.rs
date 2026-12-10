@@ -20,6 +20,7 @@ pub mod project;
 pub mod rules;
 pub mod sch;
 pub mod sexpr;
+pub mod sim;
 pub mod symbol;
 
 use crate::coord;

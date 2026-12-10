@@ -14,3 +14,5 @@ imports symbols 10217
 imports components 22172
 imports footprints 15361
 imports models 7047
+imports sim_builtin 129
+imports sim_exclude 32

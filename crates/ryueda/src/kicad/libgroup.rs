@@ -154,7 +154,7 @@ pub fn group(
                         Code::ImportSimModelDropped,
                         "library",
                         &key,
-                        "a simulation field: ryueda holds no simulation data yet",
+                        "a simulation field: the design import doesn't bind simulation models yet; `ryueda import kicad --spice DIR` on the symbol library does",
                     )
                     .with("field", field)
                     .with("reason", "no_binding"),

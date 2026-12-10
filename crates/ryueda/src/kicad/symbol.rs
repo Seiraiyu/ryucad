@@ -30,6 +30,9 @@ pub struct Item {
     /// net its name gives, as KiCad joins it (a schematic's import reads
     /// this; libraries don't).
     pub hidden: std::collections::BTreeSet<String>,
+    /// KiCad's `exclude_from_sim yes`: the component is left out of
+    /// simulation (ryueda 12.A).
+    pub exclude_from_sim: bool,
 }
 
 /// A library file, read: each symbol by name (or why it can't be read),
@@ -197,6 +200,7 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
         symbol: None,
         properties: Vec::new(),
         hidden: Default::default(),
+        exclude_from_sim: false,
     };
     let mut pins: BTreeMap<String, Pin> = BTreeMap::new();
     let mut graphics: BTreeMap<Id, Graphic> = BTreeMap::new();
@@ -234,7 +238,7 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
             Some("pin_names" | "pin_numbers" | "embedded_fonts") => {}
             // KiCad's flags at their defaults say nothing.
             Some("in_bom" | "on_board") if yes(child) => {}
-            Some("exclude_from_sim") if !yes(child) => {}
+            Some("exclude_from_sim") => it.exclude_from_sim = yes(child),
             Some(h) => notes.ignore(format!("symbol.{h}")),
             None => return Err(unreadable(child.pos(), "a list was expected")),
         }
@@ -676,6 +680,22 @@ pub(crate) mod tests {
         assert_eq!(
             lib.notes.ignored.iter().collect::<Vec<_>>(),
             ["some_new_thing", "symbol.future_field"]
+        );
+    }
+
+    #[test]
+    fn excluded_from_simulation_is_kept() {
+        let text = r#"(kicad_symbol_lib (version 20241209) (generator "t")
+  (symbol "MH" (exclude_from_sim yes) (in_bom no) (on_board yes)
+    (property "Reference" "H" (at 0 0 0))
+    (symbol "MH_1_1" (pin passive line (at 0 0 0) (length 1) (name "1") (number "1")))))"#;
+        let lib = read(text).unwrap();
+        let it = lib.items[0].1.as_ref().unwrap();
+        assert!(it.exclude_from_sim);
+        assert!(
+            !lib.notes.ignored.contains("symbol.exclude_from_sim"),
+            "{:?}",
+            lib.notes
         );
     }
 
