@@ -123,6 +123,33 @@ pub fn flange(
     Ok((out, journal))
 }
 
+/// The vertices of `flanges`' edges in `body` that lie on another bend's
+/// line, whatever their setbacks: where a flange's end meets a bend, for
+/// a caller's hint after a refusal. An edge `body` doesn't have is left
+/// out.
+pub fn bend_ends(
+    body: &Body,
+    flanges: &[EdgeFlange],
+    options: &SheetOptions,
+) -> Result<Vec<Name>, Error> {
+    let model = read(body, options)?.model;
+    let by_name: std::collections::BTreeMap<Name, crate::topo::EdgeId> =
+        body.edges().map(|e| (body.edges[e].name, e)).collect();
+    let mut out = std::collections::BTreeSet::new();
+    for f in flanges {
+        let Some(&e) = by_name.get(&f.edge) else {
+            continue;
+        };
+        let ed = &body.edges[e];
+        for v in [ed.start, ed.end] {
+            if plan::bend_at(body, &model, &by_name, v).is_some() {
+                out.insert(body.vertices[v].name);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
 /// Tools in place where they were made.
 fn placed(tools: &[(ToolKey, Body)]) -> Vec<Tool<'_>> {
     tools

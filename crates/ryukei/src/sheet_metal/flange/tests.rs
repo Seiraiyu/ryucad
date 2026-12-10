@@ -627,3 +627,21 @@ fn a_tab_on_a_bends_end_notches_the_bend() {
         );
     }
 }
+
+#[test]
+fn bend_ends_names_the_ends_lying_on_bends() {
+    let b = l_bracket();
+    let ends = super::bend_ends(&b, &[square(north(&b))], &SheetOptions::default()).unwrap();
+    assert_eq!(ends.len(), 1);
+    let v = b
+        .vertices()
+        .find(|&v| b.vertices[v].name == ends[0])
+        .unwrap();
+    assert!((b.vertices[v].point.x - (LX - (R + T))).abs() < 1e-12);
+    let p = plate();
+    assert!(
+        super::bend_ends(&p, &[square(east(&p))], &SheetOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
