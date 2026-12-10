@@ -232,6 +232,14 @@ pub enum SheetMetalRole {
     /// Likewise for its cut: the base trimmed back for its position, with
     /// its reliefs. With no parent, the key of the boolean that cuts.
     Cut,
+    /// A form's piece (ryucad 42.B): its section revolved or extruded. A
+    /// piece is keyed by the form's own key, which the caller gives; this
+    /// role marks names derived for it.
+    Form,
+    /// A stand-in for the key of a form's cut (its footprint through the
+    /// sheet), derived from the form's own key; with no parent, the key
+    /// of the boolean that cuts every footprint.
+    FormCut,
 }
 
 /// The entities of a boolean (see [`crate::boolean`]).
@@ -441,6 +449,8 @@ impl fmt::Display for Role {
                 SheetMetalRole::Bend => "flange-bend",
                 SheetMetalRole::Flange => "flange",
                 SheetMetalRole::Cut => "flange-cut",
+                SheetMetalRole::Form => "form",
+                SheetMetalRole::FormCut => "form-cut",
             }),
             Self::Thicken(r) => f.write_str(match r {
                 ThickenRole::Front => "thicken-front",
@@ -719,6 +729,8 @@ mod tests {
             SheetMetalRole::Bend,
             SheetMetalRole::Flange,
             SheetMetalRole::Cut,
+            SheetMetalRole::Form,
+            SheetMetalRole::FormCut,
         ] {
             roles.push(Role::SheetMetal(r));
         }
@@ -756,5 +768,13 @@ mod tests {
             recipe("blend", OpKey(5), Role::Blend(BlendRole::Rail), &["a", "b"]),
             "blend#5(a,b)/rail"
         );
+    }
+
+    #[test]
+    fn form_roles_follow_the_flange_roles() {
+        assert_eq!(Role::SheetMetal(SheetMetalRole::Form).code(), [15, 4]);
+        assert_eq!(Role::SheetMetal(SheetMetalRole::FormCut).code(), [15, 5]);
+        assert_eq!(Role::SheetMetal(SheetMetalRole::Form).to_string(), "form");
+        assert_eq!(Role::SheetMetal(SheetMetalRole::FormCut).to_string(), "form-cut");
     }
 }
