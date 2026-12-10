@@ -349,40 +349,52 @@ fn acceptance_3_a_bridge_pressed_down_clashes_with_what_is_under_it() {
     assert!(v["interferences"].as_array().unwrap().is_empty(), "{v}");
 }
 
-/// The names of the plate's faces as feature `f` leaves them.
-fn face_names(s: &mut Session, f: &str) -> Vec<String> {
-    let b = must(s, "inspect", json!({"part": "p", "feature": f}))["bodies"][0].clone();
-    let mut out: Vec<String> = b["faces"]
+/// The shown solid's face names and its highest point in z (mm): what
+/// `inspect` gives with no feature, the part's result.
+fn shown(s: &mut Session) -> (Vec<String>, f64) {
+    let b = must(s, "inspect", json!({"part": "p"}))["bodies"][0].clone();
+    let mut names: Vec<String> = b["faces"]
         .as_array()
         .unwrap()
         .iter()
         .map(|x| x["name"].as_str().unwrap().to_owned())
         .collect();
-    out.sort();
-    out
+    names.sort();
+    let top = b["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["point"][2].as_f64().unwrap() * 1e3)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (names, top)
 }
 
-/// #1508 acceptance 4: editing a form's sizes or its sketch rebuilds it;
-/// deleting it gives back the plate as it was.
+/// #1508 acceptance 4: editing a form's sizes or its sketch rebuilds it
+/// (the built dimple's floor at the new depth, its centre at the moved
+/// point); deleting it gives back the plate as it was, face for face.
 #[test]
 fn acceptance_4_edits_rebuild_and_a_delete_restores_the_plate() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[[30.0, 30.0]]);
-    let plain = face_names(&mut s, "plate");
+    let (plain, plain_top) = shown(&mut s);
+    assert!((plain_top - 2.0).abs() < 1e-9, "{plain_top}");
     add(
         &mut s,
         json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
                "diameter": "12 mm", "depth": "2.5 mm"}),
     );
-    let one = must(&mut s, "forms.list", json!({"part": "p"}));
-    assert_eq!(one["forms"][0]["note"], "DIMPLE ⌀12 ↧2.5 90° UP", "{one}");
+    // Pressed up 2.5 mm from the top (z = 2 mm): its floor's mould line,
+    // the highest point, at 4.5 mm.
+    let (formed, top) = shown(&mut s);
+    assert_ne!(formed, plain);
+    assert!((top - 4.5).abs() < 1e-9, "{top}");
     must(
         &mut s,
         "feature.edit",
         json!({"part": "p", "id": "d", "depth": "3 mm"}),
     );
-    let two = must(&mut s, "forms.list", json!({"part": "p"}));
-    assert_eq!(two["forms"][0]["note"], "DIMPLE ⌀12 ↧3 90° UP", "{two}");
+    let (_, top) = shown(&mut s);
+    assert!((top - 5.0).abs() < 1e-9, "{top}");
     // The sketch's point moves: the form follows.
     must(
         &mut s,
@@ -393,7 +405,9 @@ fn acceptance_4_edits_rebuild_and_a_delete_restores_the_plate() {
     let x = three["forms"][0]["centre_mm"][0].as_f64().unwrap();
     assert!((x - 60.0).abs() < 1e-6, "{three}");
     must(&mut s, "feature.delete", json!({"part": "p", "id": "d"}));
-    assert_eq!(face_names(&mut s, "plate"), plain);
+    let (after, top) = shown(&mut s);
+    assert_eq!(after, plain);
+    assert!((top - 2.0).abs() < 1e-9, "{top}");
     let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
     assert!(v.get("forms").is_none(), "{v}");
 }
