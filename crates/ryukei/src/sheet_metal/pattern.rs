@@ -255,6 +255,26 @@ pub fn redraw(
     earlier: &FlatPattern,
     options: &super::SheetOptions,
 ) -> Result<FlatPattern, crate::Error> {
+    redraw_with(body, earlier, options, &[])
+}
+
+/// [`redraw`] of a flat holding `forms` (ryucad 42.B): their faces are
+/// never drawn (a dimple's floor lies parallel to the plane), and a loop
+/// all of whose edges border them is their rim, not a hole.
+pub fn redraw_with(
+    body: &Body,
+    earlier: &FlatPattern,
+    options: &super::SheetOptions,
+    forms: &[super::Form],
+) -> Result<FlatPattern, crate::Error> {
+    let mut aside: BTreeSet<FaceId> = BTreeSet::new();
+    for x in forms {
+        for &n in &x.faces {
+            if let Some(EntityId::Face(f)) = body.by_name(n) {
+                aside.insert(f);
+            }
+        }
+    }
     if !options.tolerance.is_finite() {
         return Err(SheetMetalError::BadTolerance.into());
     }
@@ -265,7 +285,7 @@ pub fn redraw(
         at: least.unwrap_or(Name::from_u128(0)),
     };
     let mut drawn: BTreeSet<FaceId> = BTreeSet::new();
-    for f in body.faces() {
+    for f in body.faces().filter(|f| !aside.contains(f)) {
         let Some(fl) = shape::flat(body, f) else {
             continue;
         };
@@ -280,7 +300,7 @@ pub fn redraw(
     if drawn.is_empty() {
         return Err(fallback.into());
     }
-    let (loops, bounds) = draw(body, &frame, &drawn, &BTreeSet::new(), &fallback)?;
+    let (loops, bounds) = draw(body, &frame, &drawn, &aside, &fallback)?;
     let bend_lines = earlier
         .bend_lines
         .iter()

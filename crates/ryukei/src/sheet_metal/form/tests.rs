@@ -139,3 +139,15 @@ fn a_form_unfolds_with_its_flange_and_its_rim_is_no_hole() {
     // The plate's outline only: the boss's rim isn't a hole.
     assert_eq!(u.pattern.loops.len(), 1, "{:?}", u.pattern.loops.len());
 }
+
+#[test]
+fn a_flat_with_a_form_redraws_without_its_rim() {
+    let b = bossed();
+    let form = boss_form(&b);
+    let m = recognize_with(&b, &SheetOptions::default(), &[form.clone()]).unwrap();
+    let spec = super::super::UnfoldSpec::all(super::super::Allowance::KFactor(0.5));
+    let u = super::super::unfold(OpKey(5), &b, &m, &spec).unwrap();
+    let again =
+        super::super::redraw_with(&u.body, &u.pattern, &SheetOptions::default(), &[form]).unwrap();
+    assert_eq!(again, u.pattern);
+}
