@@ -85,3 +85,19 @@ fn a_transconductance_into_a_capacitor_integrates() {
         assert!(cclose(out[k], ideal, 2e-7), "{f}");
     }
 }
+
+/// `F1 0 out vsense 2` puts twice the sensed current out of node 0,
+/// through itself, into `out`; `H1 hout 0 vsense 1k` makes 1 kΩ times
+/// it. The sensed current is 1 mA, into `vsense`'s positive node. Exact
+/// to rounding (1e-12).
+#[test]
+fn current_controlled_sources_mirror_and_transresist() {
+    let w = one(
+        "mirror\nV1 1 0 1\nR1 1 2 1k\nVsense 2 0 0\nF1 0 out vsense 2\nRL out 0 1k\n\
+         H1 hout 0 vsense 1k\nRH hout 0 1meg\n.op\n",
+    );
+    assert!(close(real(&w, "i(vsense)")[0], 1e-3, 1e-12));
+    assert!(close(real(&w, "v(out)")[0], 2.0, 1e-12));
+    assert!(close(real(&w, "v(hout)")[0], 1.0, 1e-12));
+    assert!(close(real(&w, "i(h1)")[0], -1e-6, 1e-9));
+}

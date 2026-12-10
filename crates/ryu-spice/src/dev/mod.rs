@@ -30,7 +30,7 @@ pub mod switch;
 use crate::Error;
 use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
-use controlled::{Vccs, Vcvs};
+use controlled::{Cccs, Ccvs, Vccs, Vcvs};
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
@@ -246,21 +246,35 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
 }
 
 /// A device that names other elements' branches, its names resolved
-/// through `branches`. None is built yet: each resolves its names (so an
-/// unknown name is `Undefined` already) and is refused as unsupported.
+/// through `branches`. Those not built yet resolve their names (so an
+/// unknown name is `Undefined` already) and are refused as unsupported.
 fn second_pass(e: &FlatElement, branches: &Branches) -> Result<Box<dyn Device>, Error> {
-    match &e.kind {
+    Ok(match &e.kind {
+        FlatKind::F { p, n, vname, gain } => Box::new(Cccs::new(
+            &e.name,
+            *p,
+            *n,
+            branches.source(e, vname)?,
+            *gain,
+        )?),
+        FlatKind::H { p, n, vname, gain } => Box::new(Ccvs::new(
+            &e.name,
+            *p,
+            *n,
+            branches.source(e, vname)?,
+            *gain,
+        )?),
         FlatKind::K { l1, l2, .. } => {
             branches.inductor(e, l1)?;
             branches.inductor(e, l2)?;
-            Err(unsupported(e))
+            return Err(unsupported(e));
         }
-        FlatKind::F { vname, .. } | FlatKind::H { vname, .. } | FlatKind::W { vname, .. } => {
+        FlatKind::W { vname, .. } => {
             branches.source(e, vname)?;
-            Err(unsupported(e))
+            return Err(unsupported(e));
         }
-        _ => Err(unsupported(e)),
-    }
+        _ => return Err(unsupported(e)),
+    })
 }
 
 #[cfg(test)]
