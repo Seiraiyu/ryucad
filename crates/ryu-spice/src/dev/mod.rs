@@ -30,7 +30,7 @@ pub mod switch;
 use crate::Error;
 use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
-use controlled::{Cccs, Ccvs, Vccs, Vcvs};
+use controlled::{Behavioural, Cccs, Ccvs, Vccs, Vcvs};
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
@@ -235,7 +235,7 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
         b.push(device);
     }
     for e in later {
-        let device = second_pass(e, &b.branches)?;
+        let device = second_pass(e, &b.branches, &flat.nodes)?;
         b.push(device);
     }
     Ok(Built {
@@ -246,9 +246,15 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
 }
 
 /// A device that names other elements' branches, its names resolved
-/// through `branches`. Those not built yet resolve their names (so an
-/// unknown name is `Undefined` already) and are refused as unsupported.
-fn second_pass(e: &FlatElement, branches: &Branches) -> Result<Box<dyn Device>, Error> {
+/// through `branches` (and a `B`'s `V()` names through `nodes`, the
+/// flat circuit's node names by index). Those not built yet resolve
+/// their names (so an unknown name is `Undefined` already) and are
+/// refused as unsupported.
+fn second_pass(
+    e: &FlatElement,
+    branches: &Branches,
+    nodes: &[String],
+) -> Result<Box<dyn Device>, Error> {
     Ok(match &e.kind {
         FlatKind::F { p, n, vname, gain } => Box::new(Cccs::new(
             &e.name,
@@ -263,6 +269,20 @@ fn second_pass(e: &FlatElement, branches: &Branches) -> Result<Box<dyn Device>, 
             *n,
             branches.source(e, vname)?,
             *gain,
+        )?),
+        FlatKind::B {
+            p,
+            n,
+            voltage,
+            expr,
+        } => Box::new(Behavioural::new(
+            &e.name,
+            *p,
+            *n,
+            *voltage,
+            expr,
+            &|name| nodes.iter().position(|x| x == name),
+            &|name| branches.branch(name),
         )?),
         FlatKind::K { l1, l2, .. } => {
             branches.inductor(e, l1)?;
