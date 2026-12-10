@@ -2152,6 +2152,29 @@ mod tests {
         }
     }
 
+    /// A pattern of forms keeps its own format (design 1320's seventh
+    /// departure, the owner's call on #1521): its seed form's file, at
+    /// 29, is what stops a ryucad from before forms, whose newest format
+    /// is 28, from reading the part.
+    #[test]
+    fn an_older_reader_refuses_a_formed_part_through_its_seed() {
+        let form = json!({"format": 29, "kind": FEATURE_KIND, "type": "form", "target": "plate",
+                          "sketch": "t", "points": ["p1"], "shape": "dimple", "diameter": "8 mm",
+                          "depth": "1.5 mm"});
+        let pattern = json!({"format": 3, "kind": FEATURE_KIND, "type": "pattern", "form": "linear",
+                             "features": ["d"], "direction": "x", "spacing": "10 mm", "count": 3,
+                             "targets": ["plate"]});
+        let p = Feature::from_json(&pattern, Unit::Mm, &Env::empty()).unwrap();
+        assert_eq!((p.format(), feature_format(&pattern)), (3, 3));
+        assert_eq!(feature_format(&form), super::super::form::FORMAT);
+        let older = super::super::form::FORMAT - 1;
+        assert!(header(&pattern, FEATURE_KIND, older).is_ok());
+        let Err(e) = header(&form, FEATURE_KIND, older) else {
+            panic!("an older reader read a form");
+        };
+        assert_eq!(e.code, Code::FormatTooNew, "{e:?}");
+    }
+
     #[test]
     fn a_thin_wall_threshold_is_format_5_and_round_trips() {
         let mut m = Manifest::new(Unit::Mm);

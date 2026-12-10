@@ -47,6 +47,8 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - `radius`, the founder's unless written.
 
   The shape is `shape`, not `kind`, because `kind` is every file's header. There is one `rotation` per feature, because points are plain IDs to the protocol and renumbering. The owner accepted both on question 1824.
+
+  A pattern of forms keeps its own format: a file's format is worked out from that file alone (writes, the merge driver, validation, canonical round trips), and a pattern's file doesn't say what its seeds are. Its seed form's file, at 29, is what stops a ryucad from before forms reading the part (`an_older_reader_refuses_a_formed_part_through_its_seed`). This is design 1320's seventh departure, the owner's call in the review of #1521.
 - **Building.**
   - One kernel `form` call per feature or pattern, under its `OpKey`. Each place is keyed `ryucad.form\0<part>\0<feature>\0<point>`; a pattern's instance takes the pattern's instance key.
   - Origins are `{feature, form_at: <point>, part: form | cut}`, and a pattern's add `seed` and `instance`.
