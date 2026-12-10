@@ -727,4 +727,57 @@ mod tests {
         let x0 = 1.0 / (1.0 - 1e-5);
         close(&b, &[x0, 1.0 - 1e-5 * x0]);
     }
+
+    #[test]
+    fn a_complex_system_solves_to_its_hand_values() {
+        // A = [[2, j, 0], [j, 3, 1], [0, 1, 1 + j]] and x = [1, j, 1]
+        // give b = [2 + j·j, j + 3j + 1, j + 1 + j] = [1, 1 + 4j, 1 + 2j].
+        let mut p = Pattern::new(3);
+        for (r, c) in [(0, 1), (1, 0), (1, 2), (2, 1)] {
+            p.insert(r, c);
+        }
+        let mut m = Sparse::<C64>::new(&p);
+        m.add(0, 0, C64::real(2.0));
+        m.add(0, 1, C64::imag(1.0));
+        m.add(1, 0, C64::imag(1.0));
+        m.add(1, 1, C64::real(3.0));
+        m.add(1, 2, C64::real(1.0));
+        m.add(2, 1, C64::real(1.0));
+        m.add(2, 2, C64::new(1.0, 1.0));
+        let mut b = [C64::real(1.0), C64::new(1.0, 4.0), C64::new(1.0, 2.0)];
+        m.solve(&mut b).unwrap();
+        let want = [C64::real(1.0), C64::imag(1.0), C64::real(1.0)];
+        for (g, w) in b.iter().zip(want) {
+            assert!((*g - w).abs() <= 1e-14, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_floating_node_is_singular_at_its_unknown() {
+        // Node 1 touches nothing: its row and column are zero.
+        let mut p = Pattern::new(3);
+        p.insert(0, 2);
+        p.insert(2, 0);
+        let mut m = Sparse::<f64>::new(&p);
+        m.add(0, 0, 1.0);
+        m.add(0, 2, 1.0);
+        m.add(2, 0, 1.0);
+        assert_eq!(m.solve(&mut [0.0, 0.0, 1.0]), Err(1));
+        assert!(m.order().is_empty());
+    }
+
+    #[test]
+    fn a_loop_of_voltage_sources_is_singular_at_the_second_source() {
+        // Node 1 with 1 Ω to ground, and two sources from node 1 to
+        // ground: unknowns v1, i1, i2. Their rows are equal, so the
+        // second's elimination leaves an exact zero.
+        let mut m = matrix(&[&[1.0, 1.0, 1.0], &[1.0, 0.0, 0.0], &[1.0, 0.0, 0.0]]);
+        assert_eq!(m.solve(&mut [0.0, 1.0, 2.0]), Err(2));
+    }
+
+    #[test]
+    fn an_empty_matrix_solves() {
+        let mut m = Sparse::<f64>::new(&Pattern::new(0));
+        assert_eq!(m.solve(&mut []), Ok(()));
+    }
 }
