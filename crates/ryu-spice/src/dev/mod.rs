@@ -32,6 +32,7 @@ use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
 use controlled::{Behavioural, Cccs, Ccvs, Vccs, Vcvs};
 use coupled::Mutual;
+use line::Line;
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
@@ -247,6 +248,14 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
                 SwitchModel::read(&e.name, model, false)?,
                 *on,
             )),
+            FlatKind::T {
+                a1,
+                b1,
+                a2,
+                b2,
+                z0,
+                td,
+            } => Box::new(Line::new(&e.name, *a1, *b1, *a2, *b2, *z0, *td)?),
             _ => return Err(unsupported(e)),
         };
         b.push(device);

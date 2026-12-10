@@ -332,3 +332,61 @@ fn a_current_switch_starts_where_its_keyword_says_inside_the_band() {
         assert!(cclose(ac, C64::real(want), 1e-9), "{ma} {word}: {ac:?}");
     }
 }
+
+/// The input impedance of a line shorted at its far end is
+/// `j·z0·tan(ω·td)`: open at a quarter wave (the source's full 1 V
+/// appears, within 1e-12 of `tan`'s pole at the float nearest π/2), a
+/// short at a half wave, and the closed form between (1e-9).
+#[test]
+fn a_shorted_line_is_open_at_a_quarter_wave_and_shorted_at_a_half() {
+    let td = 1e-9;
+    let at = |f: f64| {
+        let w = one(&format!(
+            "stub\nV1 in 0 DC 0 AC 1\nRs in a 50\nT1 a 0 0 0 z0=50 td={td}\n.ac lin 1 {f} {f}\n"
+        ));
+        complex(&w, "v(a)")[0]
+    };
+    let quarter = at(1.0 / (4.0 * td));
+    assert!(cclose(quarter, C64::real(1.0), 1e-12), "{quarter:?}");
+    let half = at(1.0 / (2.0 * td));
+    assert!(half.abs() < 1e-12, "{half:?}");
+    let f = 1e8;
+    let zin = C64::imag(50.0 * ryu_math::tan(2.0 * PI * f * td));
+    let want = zin / (C64::real(50.0) + zin);
+    assert!(cclose(at(f), want, 1e-9));
+}
+
+/// In DC a line is a pair of wires: both ports at the same voltage, the
+/// current through (exact to rounding, 1e-12).
+#[test]
+fn a_line_carries_dc_through() {
+    let w = one("dc\nV1 in 0 1\nR1 in a 1k\nT1 a 0 b 0 z0=50 td=1n\nR2 b 0 1k\n.op\n");
+    assert!(close(real(&w, "v(a)")[0], 0.5, 1e-12));
+    assert!(close(real(&w, "v(b)")[0], 0.5, 1e-12));
+    assert!(close(real(&w, "i(t1)")[0], 0.5e-3, 1e-12));
+    assert!(close(real(&w, "i(t1#2)")[0], -0.5e-3, 1e-12));
+}
+
+/// Every value these devices can't take is refused, naming the element.
+#[test]
+fn values_the_devices_cannot_take_are_invalid() {
+    let invalid = |text: &str, name: &str| {
+        let e = run(&format!("bad\n{text}.op\n")).unwrap_err();
+        assert!(
+            matches!(&e, Error::Invalid { element, .. } if element == name),
+            "{text}: {e:?}"
+        );
+    };
+    let ls = "V1 1 0 1\nR1 1 2 1\nL1 2 0 1m\nL2 3 0 1m\nR2 3 0 1\n";
+    invalid(&format!("{ls}K1 L1 L2 1\n"), "k1");
+    invalid(&format!("{ls}K1 L1 L2 -1.5\n"), "k1");
+    invalid(&format!("{ls}K1 L1 L2 0\n"), "k1");
+    let line = "V1 1 0 1\nR1 1 0 1\nR2 2 0 1\n";
+    invalid(&format!("{line}T1 1 0 2 0 z0=0 td=1n\n"), "t1");
+    invalid(&format!("{line}T1 1 0 2 0 z0=50 td=0\n"), "t1");
+    let sw = "V1 1 0 1\nR1 1 0 1\nR2 2 0 1\n";
+    invalid(&format!("{sw}S1 2 0 1 0 m\n.model m sw ron=0\n"), "s1");
+    invalid(&format!("{sw}S1 2 0 1 0 m\n.model m sw roff=-1\n"), "s1");
+    invalid(&format!("{sw}S1 2 0 1 0 m\n.model m sw vh=-0.1\n"), "s1");
+    invalid(&format!("{sw}W1 2 0 v1 m\n.model m csw ron=0\n"), "w1");
+}
