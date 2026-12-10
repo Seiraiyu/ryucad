@@ -635,9 +635,11 @@ pub fn footprints(
                 [pin.at[0] + q[0], pin.at[1] + q[1]]
             };
             // Its drill: the holes at its places, the most common if they
-            // differ.
+            // differ. A pin written SURFACE has none: a hole at it is a
+            // via in its pad (Zuken's T4 puts them in 0402s' pads).
+            let surface = pin.kind.eq_ignore_ascii_case("SURFACE");
             let mut drills: BTreeMap<(i64, bool), usize> = BTreeMap::new();
-            for c in &instances {
+            for c in instances.iter().filter(|_| !surface) {
                 let x = Xform {
                     offset: c.at,
                     ..c.xform
@@ -975,6 +977,27 @@ mod tests {
             "{:?}",
             j.check()
         );
+    }
+
+    #[test]
+    fn a_surface_pin_over_a_hole_stays_a_surface_pad() {
+        // Zuken's T4: a via in an 0402's pad is a plated hole at the pin's
+        // place, and the pin is written SURFACE: its pad has no drill.
+        let doc = samples::step_doc().replace(
+            r#"<Pin number="2" type="THRU" electricalType="ELECTRICAL">"#,
+            r#"<Pin number="2" type="SURFACE" electricalType="ELECTRICAL">"#,
+        );
+        let doc = parse(&doc).unwrap();
+        let (f, _) = fps(&doc);
+        let j = &f["ELECTROMECH"].footprint;
+        let p2 = j
+            .pads
+            .values()
+            .find(|p| p.number.as_deref() == Some("2"))
+            .unwrap();
+        assert_eq!((p2.kind, &p2.drill), (PadKind::Smd, &None));
+        let p1 = j.pads.values().next().unwrap();
+        assert_eq!(p1.kind, PadKind::Through, "a THRU pin keeps its drill");
     }
 
     #[test]
