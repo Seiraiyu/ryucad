@@ -568,3 +568,32 @@ fn an_end_on_a_bends_line_is_a_bend_end() {
     let p = &planned(&plate, &[square(east(&plate))]).unwrap()[0];
     assert_eq!(p.bend_ends, [None, None]);
 }
+
+#[test]
+fn a_relief_reaching_the_bend_its_end_lies_on_is_refused() {
+    let b = l_bracket();
+    let e = north(&b);
+    let k = {
+        let p = &planned(&b, &[square(e)]).unwrap()[0];
+        (0..2).find(|&k| p.bend_ends[k].is_some()).unwrap()
+    };
+    let mut spec = square(e);
+    spec.setbacks[k] = 0.001;
+    spec.reliefs[k] = Relief::Rectangular {
+        width: 0.001,
+        depth: 0.0005,
+    };
+    let err = planned(&b, &[spec]).unwrap_err();
+    let SheetMetalError::ReliefOnBend {
+        edge, setback_nm, ..
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(edge, e);
+    assert_eq!(setback_nm, ((0.001 + SHORTEST) * 1e9).ceil() as u64);
+    // Set back past it, it plans, with no notch.
+    spec.setbacks[k] = 0.0011;
+    let p = &planned(&b, &[spec]).unwrap()[0];
+    assert_eq!(p.bend_ends, [None, None]);
+}

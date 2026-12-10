@@ -215,6 +215,16 @@ fn one(
             continue;
         };
         if spec.setbacks[k] > 0.0 {
+            if let Some((width, _)) = relief_size(reliefs[k])
+                && width + SHORTEST > spec.setbacks[k]
+            {
+                return Err(SheetMetalError::ReliefOnBend {
+                    edge,
+                    vertex: vertices[k],
+                    bend: bend.name,
+                    setback_nm: ((width + SHORTEST) * 1e9).ceil() as u64,
+                });
+            }
             continue;
         }
         if !shape::parallel(w, bend.axis.z(), ANGULAR_RESOLUTION) {
