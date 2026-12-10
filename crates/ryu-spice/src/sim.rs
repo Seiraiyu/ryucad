@@ -698,6 +698,7 @@ impl<'a> Engine<'a> {
                 }
                 Init::Float => {
                     if converged {
+                        self.check_states(s)?;
                         return Ok(Ok(()));
                     }
                 }
@@ -707,6 +708,37 @@ impl<'a> Engine<'a> {
             node: self.unknowns[worst].clone(),
             device,
         }))
+    }
+
+    /// A converged point's states must be finite: a device that keeps a
+    /// value that isn't (a behavioural source's expression at the
+    /// solution) is `Error::Invalid` naming it. States are placed in
+    /// device order, so the owner is found by counting.
+    fn check_states(&self, s: &Step) -> Result<(), Error> {
+        let Some(k) = self.states[0].iter().position(|v| !v.is_finite()) else {
+            return Ok(());
+        };
+        let mut first = 0;
+        let owner = self
+            .devices
+            .iter()
+            .find(|d| {
+                first += d.states();
+                k < first
+            })
+            .map_or("?", |d| d.name());
+        let at = if s.mode == Mode::Tran {
+            format!(" at {:e} s", s.time)
+        } else {
+            String::new()
+        };
+        Err(Error::Invalid {
+            element: owner.to_owned(),
+            message: format!(
+                "a value it computes is {} at the solution{at}",
+                self.states[0][k]
+            ),
+        })
     }
 
     /// SPICE3's `CKTop`: Newton, then gmin stepping, then source

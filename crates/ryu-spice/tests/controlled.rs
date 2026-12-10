@@ -170,3 +170,18 @@ fn a_behavioural_source_reads_a_sources_current() {
     // positive node), so out2 is −2 mV.
     assert!(close(real(&w, "v(out2)")[0], -2e-3, 1e-9));
 }
+
+/// A behavioural value that isn't finite at the solution is refused,
+/// naming the source; a partial that isn't finite only keeps Newton
+/// going.
+#[test]
+fn a_behavioural_value_that_isnt_finite_is_invalid() {
+    let e = run("nan\nV1 a 0 -1\nB1 out 0 v=ln(V(a))\nR1 out 0 1k\n.op\n").unwrap_err();
+    assert!(
+        matches!(&e, Error::Invalid { element, .. } if element == "b1"),
+        "{e:?}"
+    );
+    // sqrt at 0 has an infinite slope; at 4 it is 2.
+    let w = one("sqrt\nV1 a 0 4\nB1 out 0 v=sqrt(V(a))\nR1 out 0 1k\n.op\n");
+    assert!(close(real(&w, "v(out)")[0], 2.0, 1e-12));
+}
