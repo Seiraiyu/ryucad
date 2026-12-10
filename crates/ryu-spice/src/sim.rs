@@ -55,7 +55,7 @@
 //!   interpolated to the printing step.
 
 use crate::Error;
-use crate::analysis::{Analysis, DcSweep, RunLog, Waveforms};
+use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, Waveforms};
 use crate::circuit::{Flat, FlatKind};
 use crate::core::{Device, Init, Integration, Load, Mode, Options, Sink, Work};
 use crate::dev::source::{Isource, Vsource};
@@ -191,6 +191,59 @@ fn sweep_values(s: &DcSweep) -> Result<Vec<f64>, Error> {
     }
     let count = (span + 1e-9).floor() as u64 + 1;
     Ok((0..count).map(|k| s.start + k as f64 * s.step).collect())
+}
+
+/// An AC sweep's frequencies: `Dec` and `Oct` from `start`, multiplying
+/// by `10^(1/points)` (`2^(1/points)`) as `start·exp(k·ln(base)/points)`
+/// while not above `stop·(1 + 1e-12)`; `Lin` `points` evenly from
+/// `start` to `stop`. More than `cap` is `Error::CapExceeded`.
+pub fn frequencies(s: &AcSweep, cap: u64) -> Result<Vec<f64>, Error> {
+    let low = if s.scale == AcScale::Lin {
+        0.0
+    } else {
+        f64::MIN_POSITIVE
+    };
+    if !(s.points >= 1 && s.start >= low && s.stop >= s.start && s.stop.is_finite()) {
+        return Err(Error::Invalid {
+            element: "ac".into(),
+            message: format!(
+                "{} points from {} to {} Hz is no sweep",
+                s.points, s.start, s.stop
+            ),
+        });
+    }
+    let too_many = Error::CapExceeded {
+        cap: "freq_points",
+        limit: cap,
+    };
+    match s.scale {
+        AcScale::Lin => {
+            if s.points > cap {
+                return Err(too_many);
+            }
+            if s.points == 1 {
+                return Ok(vec![s.start]);
+            }
+            let d = (s.stop - s.start) / (s.points - 1) as f64;
+            Ok((0..s.points).map(|k| s.start + k as f64 * d).collect())
+        }
+        AcScale::Dec | AcScale::Oct => {
+            let base = ryu_math::ln(if s.scale == AcScale::Dec { 10.0 } else { 2.0 });
+            let limit = s.stop * (1.0 + 1e-12);
+            let mut out = Vec::new();
+            for k in 0u64.. {
+                let f = s.start * ryu_math::exp(k as f64 * base / s.points as f64);
+                if f > limit {
+                    break;
+                }
+                if out.len() as u64 == cap {
+                    return Err(too_many);
+                }
+                out.push(f);
+            }
+            Ok(out)
+        }
+    }
 }
 
 /// A swept source: its flat element and its device.
@@ -722,5 +775,43 @@ mod tests {
         assert_eq!(sweep_values(&down).unwrap(), [1.0, 0.5, 0.0, -0.5, -1.0]);
         let wrong = DcSweep { step: -0.1, ..s };
         assert!(matches!(sweep_values(&wrong), Err(Error::Invalid { .. })));
+    }
+
+    fn sweep(scale: AcScale, points: u64, start: f64, stop: f64) -> AcSweep {
+        AcSweep {
+            scale,
+            points,
+            start,
+            stop,
+        }
+    }
+
+    #[test]
+    fn a_decade_sweep_includes_both_ends() {
+        let f = frequencies(&sweep(AcScale::Dec, 10, 1.0, 1e3), 1000).unwrap();
+        assert_eq!(f.len(), 31);
+        assert_eq!(f[0], 1.0);
+        assert!((f[30] - 1e3).abs() < 1e-9);
+        let o = frequencies(&sweep(AcScale::Oct, 1, 1.0, 8.0), 1000).unwrap();
+        assert_eq!(o.len(), 4);
+    }
+
+    #[test]
+    fn a_linear_sweep_spaces_its_points_evenly() {
+        let f = frequencies(&sweep(AcScale::Lin, 5, 0.0, 4.0), 1000).unwrap();
+        assert_eq!(f, [0.0, 1.0, 2.0, 3.0, 4.0]);
+        let one = frequencies(&sweep(AcScale::Lin, 1, 7.0, 9.0), 1000).unwrap();
+        assert_eq!(one, [7.0]);
+    }
+
+    #[test]
+    fn too_many_frequencies_pass_the_cap() {
+        assert_eq!(
+            frequencies(&sweep(AcScale::Dec, 100, 1.0, 1e6), 50),
+            Err(Error::CapExceeded {
+                cap: "freq_points",
+                limit: 50
+            })
+        );
     }
 }
