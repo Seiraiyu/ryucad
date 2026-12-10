@@ -356,7 +356,7 @@ import_sim_model_dropped exit 1 "Import sim model dropped"
   source str The source file, as the import names it.
   item str The source item the model or field belongs to.
   field str The field or model dropped (`Sim.Device`).
-  reason str Why, as a word agents branch on (`no_binding`, `unmapped`).
+  reason str Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`.
 
 import_part_moved exit 1 "Import part moved"
   source str The source file, as the import names it.

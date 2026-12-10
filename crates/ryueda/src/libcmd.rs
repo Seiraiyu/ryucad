@@ -2038,9 +2038,18 @@ pub fn libcomp_sim_set(
             .map(|s| s.pins.keys().cloned().collect())
             .unwrap_or_default();
         pins.sort_by(|a, b| natural(a, b));
+        // The model's own fault first: a missing file isn't a pin map
+        // (#1484). A card the engine doesn't take has no node order to
+        // fill pins in, so it asks for them.
         let fits = match crate::sim::check::nodes(&sim, lib) {
             Ok(Some(n)) => n.counts.contains(&pins.len()),
-            _ => false,
+            Ok(None) => false,
+            Err(f) if f.error.code == Code::SimModelUnsupported => {
+                let mut e = f.error;
+                e.message.push_str(": give --pins to bind it anyway");
+                return Err(e);
+            }
+            Err(f) => return Err(f.error),
         };
         if !fits {
             return Err(Error::new(

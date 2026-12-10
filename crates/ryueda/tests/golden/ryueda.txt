@@ -6,7 +6,7 @@ diff.breakout.layout f0e5ff9b95e64ff77cc10d8cdd4b133a
 diff.breakout.netlist d3417f340a6c613970f6810cff47c5b9
 generated.erc 78239ee711bef7fca90a828cc74caab3
 generated.netlist 5320f73be71d1afe60130384cd00fcea
-import.kicad.project.answer 877cf22b88efbfc58f810c9212e55eea
+import.kicad.project.answer 7c35f793ad746d71b04b47160e477f52
 import.kicad.project.board.drc 28a3eed0a09d7c00dc62f82a4d1d997d
 import.kicad.project.board.top.png d336fde1776ea6b48f93be30d663fa3d
 import.kicad.project.files 9591b6902f43aea0409db67640f9dab9

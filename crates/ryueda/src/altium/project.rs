@@ -489,7 +489,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
                     Code::ImportSimModelDropped,
                     "library",
                     &d.symbol,
-                    "a simulation model: ryueda holds no simulation data yet",
+                    "a simulation model: Altium's aren't mapped to ryueda's simulation bindings yet",
                 )
                 .with("field", "SIM")
                 .with("reason", "no_binding"),

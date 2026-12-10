@@ -447,6 +447,15 @@ fn kicads_simulation_fields_become_bindings() {
     assert_eq!(dropped.len(), 1, "{r}");
     assert_eq!(dropped[0]["details"]["item"], "VSIN_SIM");
     assert_eq!(dropped[0]["details"]["field"], "Sim.Type");
+    // A word agents branch on, the sentence in the message (#1484).
+    assert_eq!(dropped[0]["details"]["reason"], "waveform");
+    assert!(
+        dropped[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("testbench"),
+        "{r}"
+    );
     // Byte for byte, and Git told so.
     assert_eq!(
         std::fs::read(root.join("library/spice/ryu_opamp.lib")).unwrap(),

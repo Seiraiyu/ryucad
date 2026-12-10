@@ -29,9 +29,30 @@ pub enum Plan {
     File(FileModel),
     Drop {
         field: String,
-        reason: String,
+        /// A word agents branch on: `import_sim_model_dropped`'s
+        /// `details.reason` (see [`REASONS`]).
+        reason: &'static str,
+        /// The same in a sentence, for the message.
+        why: String,
     },
 }
+
+/// Every word an `import_sim_model_dropped` from a KiCad import gives as
+/// its reason.
+pub const REASONS: &[&str] = &[
+    "spice6",
+    "no_device",
+    "kicad_builtin",
+    "unreadable",
+    "waveform",
+    "pin_map",
+    "no_library",
+    "unsupported",
+    "not_defined",
+    "kind_mismatch",
+    "extension",
+    "name_taken",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileModel {
@@ -70,10 +91,12 @@ pub fn pairs(text: &str) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-fn drop(field: &str, reason: impl Into<String>) -> Plan {
+fn drop(field: &str, reason: &'static str, why: impl Into<String>) -> Plan {
+    debug_assert!(REASONS.contains(&reason), "{reason}");
     Plan::Drop {
         field: field.to_owned(),
-        reason: reason.into(),
+        reason,
+        why: why.into(),
     }
 }
 
@@ -138,9 +161,10 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
         return match props.iter().find(|(k, _)| consumed(k)) {
             Some((k, _)) if k.starts_with("Spice_") => drop(
                 k,
+                "spice6",
                 "KiCad 6's Spice fields aren't read; KiCad 7 and later convert them to Sim.*",
             ),
-            Some((k, _)) => drop(k, "Sim fields without Sim.Device"),
+            Some((k, _)) => drop(k, "no_device", "Sim fields without Sim.Device"),
             None => Plan::Nothing,
         };
     };
@@ -150,17 +174,22 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
     if name.is_some_and(|n| n.starts_with("kicad_builtin_")) {
         return drop(
             "Sim.Name",
+            "kicad_builtin",
             "KiCad's own built-in model, which has no SPICE text",
         );
     }
     let Some(params) = pairs(get("Sim.Params").unwrap_or("")) else {
-        return drop("Sim.Params", "Sim.Params isn't name=value pairs");
+        return drop(
+            "Sim.Params",
+            "unreadable",
+            "Sim.Params isn't name=value pairs",
+        );
     };
     let map = match get("Sim.Pins") {
         None => None,
         Some(t) => match pairs(t) {
             Some(m) => Some(m),
-            None => return drop("Sim.Pins", "Sim.Pins isn't pin=node pairs"),
+            None => return drop("Sim.Pins", "unreadable", "Sim.Pins isn't pin=node pairs"),
         },
     };
     let builtin = match (device.as_str(), ty.as_str(), library) {
@@ -173,6 +202,7 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
         ("V" | "I", _, None) => {
             return drop(
                 "Sim.Type",
+                "waveform",
                 format!(
                     "a source of Sim.Type {ty}: its waveform belongs in a testbench (ryueda 12.C)"
                 ),
@@ -189,12 +219,13 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
                 params: lower(params),
                 ..Sim::default()
             }),
-            Err(why) => drop("Sim.Pins", why),
+            Err(why) => drop("Sim.Pins", "pin_map", why),
         };
     }
     match (device.as_str(), library, name) {
         ("D" | "NPN" | "PNP" | "NMOS" | "PMOS" | "SUBCKT", None, _) if ty.is_empty() => drop(
             "Sim.Device",
+            "no_library",
             format!(
                 "a {device} with no model file (Sim.Library): bind one with libcomp sim set --model FILE:NAME"
             ),
@@ -211,6 +242,7 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
         }
         _ => drop(
             "Sim.Device",
+            "unsupported",
             format!(
                 "ryueda has no model for Sim.Device {device}{}{ty}",
                 if ty.is_empty() { "" } else { " of Sim.Type " }
@@ -220,30 +252,51 @@ pub fn plan(props: &[(String, String)], exclude: bool, symbol_pins: &[String]) -
 }
 
 impl FileModel {
-    /// The binding, once the file's deck is read and stored as `file`.
-    pub fn finish(&self, deck: &ryu_spice::deck::Deck, file: &str) -> Result<Sim, String> {
+    /// The binding, once the file's deck is read and stored as `file`;
+    /// else the reason's word (see [`REASONS`]) and a sentence.
+    pub fn finish(
+        &self,
+        deck: &ryu_spice::deck::Deck,
+        file: &str,
+    ) -> Result<Sim, (&'static str, String)> {
         let (nodes, counts): (Vec<String>, Vec<usize>) = if self.device == "SUBCKT" {
-            let s = deck
-                .subckt(&self.name)
-                .ok_or_else(|| format!("{file} defines no subcircuit {}", self.name))?;
+            let s = deck.subckt(&self.name).ok_or_else(|| {
+                (
+                    "not_defined",
+                    format!("{file} defines no subcircuit {}", self.name),
+                )
+            })?;
             (s.ports.clone(), vec![s.ports.len()])
         } else {
             let card = deck
                 .models
                 .iter()
                 .find(|m| m.name.eq_ignore_ascii_case(&self.name))
-                .ok_or_else(|| format!("{file} defines no .model {}", self.name))?;
+                .ok_or_else(|| {
+                    (
+                        "not_defined",
+                        format!("{file} defines no .model {}", self.name),
+                    )
+                })?;
             if card.kind != self.device.to_ascii_lowercase() {
-                return Err(format!(
-                    "{} is a .model {}, not {}",
-                    self.name, card.kind, self.device
+                return Err((
+                    "kind_mismatch",
+                    format!(
+                        "{} is a .model {}, not {}",
+                        self.name, card.kind, self.device
+                    ),
                 ));
             }
-            let n = card_nodes(&card.kind)
-                .ok_or_else(|| format!("ryueda doesn't simulate .model {}", card.kind))?;
+            let n = card_nodes(&card.kind).ok_or_else(|| {
+                (
+                    "unsupported",
+                    format!("ryueda doesn't simulate .model {}", card.kind),
+                )
+            })?;
             (n.names, n.counts)
         };
-        let pins = order(&self.map, &self.symbol_pins, &nodes, &counts)?;
+        let pins =
+            order(&self.map, &self.symbol_pins, &nodes, &counts).map_err(|w| ("pin_map", w))?;
         Ok(Sim {
             model: Some(ModelRef {
                 file: file.to_owned(),
@@ -362,32 +415,73 @@ mod tests {
 
     #[test]
     fn what_cant_map_is_dropped_with_its_field() {
-        for (list, field) in [
-            (vec![("Sim.Device", "V"), ("Sim.Type", "SIN")], "Sim.Type"),
+        // Each with the word agents branch on, never a sentence (#1484).
+        for (list, field, word) in [
+            (
+                vec![("Sim.Device", "V"), ("Sim.Type", "SIN")],
+                "Sim.Type",
+                "waveform",
+            ),
             (
                 vec![("Sim.Device", "NPN"), ("Sim.Type", "GUMMELPOON")],
                 "Sim.Device",
+                "unsupported",
             ),
-            (vec![("Sim.Device", "SPICE")], "Sim.Device"),
+            (vec![("Sim.Device", "SPICE")], "Sim.Device", "unsupported"),
+            (vec![("Sim.Device", "NPN")], "Sim.Device", "no_library"),
             (
                 vec![
                     ("Sim.Device", "SUBCKT"),
                     ("Sim.Name", "kicad_builtin_opamp_dual"),
                 ],
                 "Sim.Name",
+                "kicad_builtin",
             ),
-            (vec![("Spice_Primitive", "R")], "Spice_Primitive"),
+            (vec![("Spice_Primitive", "R")], "Spice_Primitive", "spice6"),
+            (vec![("Sim.Pins", "1=+")], "Sim.Pins", "no_device"),
+            (
+                vec![("Sim.Device", "R"), ("Sim.Params", "r")],
+                "Sim.Params",
+                "unreadable",
+            ),
             (
                 vec![("Sim.Device", "R"), ("Sim.Pins", "1=x 2=y")],
                 "Sim.Pins",
+                "pin_map",
             ),
         ] {
             let p = plan(&props(&list), false, &pins(&["1", "2"]));
-            let Plan::Drop { field: f, .. } = &p else {
+            let Plan::Drop {
+                field: f, reason, ..
+            } = &p
+            else {
                 panic!("{list:?}: {p:?}")
             };
-            assert_eq!(f, field, "{list:?}");
+            assert_eq!((f.as_str(), *reason), (field, word), "{list:?}");
+            assert!(REASONS.contains(reason));
         }
+        let f = FileModel {
+            library: "q.lib".into(),
+            name: "Q1".into(),
+            device: "NPN".into(),
+            map: None,
+            symbol_pins: pins(&["1", "2", "3"]),
+            params: BTreeMap::new(),
+        };
+        for (deck, word) in [
+            (&b".model Q2 npn\n"[..], "not_defined"),
+            (b".model Q1 pnp\n", "kind_mismatch"),
+            (b".model Q1 npn\n", "ok"),
+        ] {
+            let got = f.finish(&ryu_spice::deck::read(deck), "q.lib");
+            assert_eq!(got.err().map_or("ok", |e| e.0), word);
+        }
+        let g = FileModel {
+            device: "SUBCKT".into(),
+            ..f.clone()
+        };
+        let got = g.finish(&ryu_spice::deck::read(b".subckt Q1 a b\n.ends\n"), "q.lib");
+        assert_eq!(got.unwrap_err().0, "pin_map");
         assert!(consumed("Sim.Device") && consumed("Spice_Model") && !consumed("Simulator"));
     }
 }

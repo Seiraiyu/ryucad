@@ -1204,7 +1204,7 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),
         key("field", Str, "The field or model dropped (`Sim.Device`)."),
-        key("reason", Str, "Why, as a word agents branch on (`no_binding`, `unmapped`)."),
+        key("reason", Str, "Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
     ],
     // Simulation models (ryueda 12.A, design 1144). `path` and `pointer`
     // (common keys) name the component's file and the binding's field.

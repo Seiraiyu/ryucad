@@ -423,11 +423,13 @@ fn spice_file_name(source: &Path) -> Option<String> {
 }
 
 /// A simulation model the import couldn't map, as a notice.
-fn sim_dropped(path: &Path, item: &str, field: &str, reason: &str) -> Fault {
+/// `reason` is a word agents branch on (`kicad::sim::REASONS`), `why`
+/// the same in a sentence.
+fn sim_dropped(path: &Path, item: &str, field: &str, reason: &str, why: &str) -> Fault {
     let p = shown(path);
     Fault::warning(
         Code::ImportSimModelDropped,
-        format!("{p}: {item}'s simulation model isn't imported: {reason}"),
+        format!("{p}: {item}'s simulation model isn't imported: {why}"),
     )
     .with("path", &p)
     .with("item", item)
@@ -469,6 +471,7 @@ fn bind_from_file(
             path,
             item,
             "Sim.Library",
+            "extension",
             "not a SPICE file extension",
         ));
         return Ok(None);
@@ -516,8 +519,8 @@ fn bind_from_file(
     }
     let sim = match f.finish(&deck, &want) {
         Ok(s) => s,
-        Err(reason) => {
-            notices.push(sim_dropped(path, item, "Sim.Name", &reason));
+        Err((reason, why)) => {
+            notices.push(sim_dropped(path, item, "Sim.Name", reason, &why));
             return Ok(None);
         }
     };
@@ -534,6 +537,7 @@ fn bind_from_file(
                 path,
                 item,
                 "Sim.Library",
+                "name_taken",
                 &format!("{name} is taken by another file in library/spice/"),
             ));
             return Ok(None);
@@ -1000,8 +1004,8 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         match crate::kicad::sim::plan(&props, excluded, &symbol_pins) {
             crate::kicad::sim::Plan::Nothing => {}
             crate::kicad::sim::Plan::Bind(s) => c.sim = Some(s),
-            crate::kicad::sim::Plan::Drop { field, reason } => {
-                notices.push(sim_dropped(path, n, &field, &reason))
+            crate::kicad::sim::Plan::Drop { field, reason, why } => {
+                notices.push(sim_dropped(path, n, &field, reason, &why))
             }
             crate::kicad::sim::Plan::File(f) => {
                 c.sim = bind_from_file(&f, path, n, opts, &mut spice, &mut notices)?;

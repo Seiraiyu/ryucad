@@ -1383,6 +1383,21 @@ fn simulation_bindings_from_the_cli() {
         1,
     );
     p.fails(&["libcomp", "sim", "set", "r_10k"], "usage", 2);
+    // Without --pins, the model's own fault, not a pin map (#1484).
+    let e = p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--model", "typo.lib:X"],
+        "sim_model_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["file"], "typo.lib", "{e}");
+    p.write("board/library/spice/sw.lib", ".model SW1 sw\n");
+    let e = p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--model", "sw.lib:SW1"],
+        "sim_model_unsupported",
+        1,
+    );
+    assert_eq!(e["details"]["kind"], "sw", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("--pins"), "{e}");
     p.write("board/library/spice/bad.lib", ".include ../x.lib\n");
     p.fails(
         &[
@@ -1409,9 +1424,10 @@ fn simulation_bindings_from_the_cli() {
         .iter()
         .map(|f| f["file"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["bad.lib", "two.lib"]);
+    assert_eq!(names, ["bad.lib", "sw.lib", "two.lib"]);
+    assert_eq!(checked["files"][1]["models"][0]["supported"], false);
     assert_eq!(
-        checked["files"][1]["subckts"],
+        checked["files"][2]["subckts"],
         json!([{"name": "TWO", "ports": ["b", "a"], "line": 1}])
     );
     assert_eq!(
