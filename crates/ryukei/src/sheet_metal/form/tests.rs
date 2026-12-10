@@ -53,3 +53,78 @@ fn a_corner_that_eats_a_line_is_refused() {
     ];
     assert!(bent(&pts, 0.001, 0.001, false).is_none());
 }
+
+use super::super::{Form, SheetOptions, recognize, recognize_with};
+use crate::boolean::{BooleanOp, Tool, boolean};
+use crate::geom::{Rigid, Vector3};
+use crate::name::{Name, OpKey, ToolKey};
+use crate::topo::Body;
+
+const T: f64 = 0.001;
+
+/// A 30 × 20 × 1 mm plate with a 4 × 4 mm boss 2 mm tall on its top,
+/// clear of its edges: the boss stands for a form.
+fn bossed() -> Body {
+    let plate = crate::primitive::block(OpKey(1), 0.03, 0.02, T, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let boss = crate::primitive::block(
+        OpKey(2),
+        0.004,
+        0.004,
+        2.0 * T,
+        &Rigid::translation(Vector3::new(0.013, 0.008, T)),
+    )
+    .unwrap()
+    .0;
+    let tools = [Tool {
+        key: ToolKey(3),
+        body: &boss,
+        place: Rigid::IDENTITY,
+    }];
+    boolean(OpKey(4), BooleanOp::Unite, &plate, &tools).unwrap().0
+}
+
+/// The faces of `b` reaching above the plate's top.
+fn boss_faces(b: &Body) -> Vec<Name> {
+    let mut out: Vec<Name> = b
+        .faces()
+        .filter(|&f| {
+            super::super::shape::edges_of(b, f).iter().any(|&e| {
+                super::super::shape::ends(b, e)
+                    .iter()
+                    .any(|p| p.z > T + 1e-9)
+            })
+        })
+        .map(|f| b.faces[f].name)
+        .collect();
+    out.sort();
+    out
+}
+
+fn boss_form(b: &Body) -> Form {
+    Form {
+        name: Name::from_u128(77),
+        faces: boss_faces(b),
+    }
+}
+
+#[test]
+fn a_forms_faces_are_set_aside_and_it_joins_its_flange() {
+    let b = bossed();
+    assert!(recognize(&b, &SheetOptions::default()).is_err());
+    let form = boss_form(&b);
+    assert_eq!(form.faces.len(), 5);
+    let m = recognize_with(&b, &SheetOptions::default(), &[form.clone()]).unwrap();
+    assert_eq!(m.flanges.len(), 1);
+    assert_eq!(m.forms.len(), 1);
+    assert_eq!(m.forms[0].flange, 0);
+    assert_eq!(m.forms[0].name, form.name);
+    assert!((m.thickness - T).abs() < 1e-15);
+    // With no forms, the model's Debug text has no `forms`.
+    let plate = crate::primitive::block(OpKey(1), 0.03, 0.02, T, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let m = recognize(&plate, &SheetOptions::default()).unwrap();
+    assert!(!format!("{m:?}").contains("forms"));
+}

@@ -54,7 +54,7 @@ pub fn flange(
     flanges: &[EdgeFlange],
     options: &SheetOptions,
 ) -> Result<(Body, Journal), Error> {
-    let model = read(body, options)?.model;
+    let model = read(body, options, &[])?.model;
     let tol = super::recognize::tolerance(options)?;
     let planned = plan::plan(body, &model, flanges, tol)?;
     // Every tool, before anything is applied.
@@ -99,7 +99,7 @@ pub fn flange(
         }
     }
     journal.append(j);
-    let after = match read(&out, options) {
+    let after = match read(&out, options, &[]) {
         Ok(r) => r.model,
         Err(fault) => {
             return Err(SheetMetalError::NotSheetAfter {
@@ -132,7 +132,7 @@ pub fn bend_ends(
     flanges: &[EdgeFlange],
     options: &SheetOptions,
 ) -> Result<Vec<Name>, Error> {
-    let model = read(body, options)?.model;
+    let model = read(body, options, &[])?.model;
     let by_name: std::collections::BTreeMap<Name, crate::topo::EdgeId> =
         body.edges().map(|e| (body.edges[e].name, e)).collect();
     let mut out = std::collections::BTreeSet::new();

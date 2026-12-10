@@ -56,7 +56,7 @@ pub(crate) mod tests;
 
 pub use flange::{bend_ends, flange, notch_key};
 pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw};
-pub use recognize::recognize;
+pub use recognize::{recognize, recognize_with};
 pub use refold::refold;
 pub use unfold::unfold;
 
@@ -87,7 +87,7 @@ impl Default for SheetOptions {
 }
 
 /// A body read as sheet metal.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SheetModel {
     pub thickness: f64,
     /// The tolerance it was recognized within: what unfolding adds to an
@@ -103,6 +103,27 @@ pub struct SheetModel {
     /// The first loop the flanges and bends make, if they make one. A body
     /// with a loop is recognized, but can't be unfolded.
     pub cycle: Option<Cycle>,
+    /// The forms set aside (ryucad 42.B), by name, each with the flange
+    /// it moves with.
+    pub forms: Vec<FormIn>,
+}
+
+/// The derived text, with `forms` written only when there are some: the
+/// golden sections hash a model's `Debug` text.
+impl core::fmt::Debug for SheetModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("SheetModel");
+        d.field("thickness", &self.thickness)
+            .field("tolerance", &self.tolerance)
+            .field("flanges", &self.flanges)
+            .field("bends", &self.bends)
+            .field("fixed", &self.fixed)
+            .field("cycle", &self.cycle);
+        if !self.forms.is_empty() {
+            d.field("forms", &self.forms);
+        }
+        d.finish()
+    }
 }
 
 impl SheetModel {
@@ -417,4 +438,13 @@ pub enum FormShape {
         angle: f64,
         hole: Option<f64>,
     },
+}
+
+/// A form as recognized: its name, its faces, and the flange it moves
+/// with (an index into [`SheetModel::flanges`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormIn {
+    pub name: Name,
+    pub faces: Vec<Name>,
+    pub flange: usize,
 }
