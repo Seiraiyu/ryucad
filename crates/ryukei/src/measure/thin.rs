@@ -80,15 +80,25 @@ pub struct Thin {
 pub struct ThinReport {
     pub thin: Vec<Thin>,
     pub unchecked: Vec<[FaceId; 2]>,
-    /// The pass reached [`THIN_CAP`] (#1496): `unchecked` then also holds
-    /// every pair it had no room left to measure.
+    /// The pass spent its cap ([`THIN_CAP`], #1496): `unchecked` then
+    /// also holds every pair it had no room left to measure.
     pub capped: bool,
 }
 
-/// The work one body's thin pass may take (`Scope::Thin`, #1496): past
-/// it, the pairs left are unchecked. The owner's exception to the
-/// 16-times rule; see `crate::work::THIN`.
-pub const THIN_CAP: u64 = crate::work::THIN;
+/// The work one body's thin pass may take (#1496, release 12.B): once
+/// its pairs have spent it, the pairs left are unchecked. The owner's
+/// exception to the 16-times rule of `docs/claude/kernel-work.md`: census
+/// XIX (cox-worker-2, 2026-12-10) found the largest pass of the committed
+/// corpus and the pinned STEP corpora at 26,361,355 units (the
+/// radial-engine project's propeller hub, 482 faces), so `1 << 25` is a
+/// margin of 1.27 times (GAP's 3.88, question 1662, is the precedent).
+/// The rule's `1 << 29` would let the Voron Switchwire's check take about
+/// 1.6 times v0.11.1's; a warning check's time is bounded instead.
+pub const THIN_CAP: u64 = 1 << 25;
+
+/// Pairs measured between looks at the cap: a cap is passed by at most
+/// one chunk's work, and a chunk is the same on any thread count.
+const CHUNK: usize = 64;
 
 /// The pairs of `body`'s faces that share no vertex and lie closer than
 /// `opts.threshold`. See the module documentation.
@@ -98,25 +108,20 @@ pub fn thin(body: &Body, opts: &ThinOptions) -> Result<ThinReport, Error> {
 
 /// [`thin`] under `work`: `Cancelled` or `BudgetExceeded` when it stops.
 pub fn thin_with(body: &Body, opts: &ThinOptions, work: &Work) -> Result<ThinReport, Error> {
-    thin_with_cap(body, opts, work, THIN_CAP)
+    thin_with_cap(body, opts, work, THIN_CAP, CHUNK)
 }
 
-/// [`thin_with`] under a cap of `units` rather than [`THIN_CAP`]: the
-/// tests' small caps.
+/// [`thin_with`] with its pairs measured `chunk` at a time and stopped
+/// once they have spent `cap`: the tests' small caps and chunks.
 #[doc(hidden)]
 pub fn thin_with_cap(
     body: &Body,
     opts: &ThinOptions,
     work: &Work,
-    units: u64,
+    cap: u64,
+    chunk: usize,
 ) -> Result<ThinReport, Error> {
-    crate::work::run(work, |m| {
-        m.capped_with(crate::work::Scope::Thin, units, || {
-            let mut r = thin_in(body, opts, m)?;
-            r.capped = m.exhausted();
-            Ok(r)
-        })
-    })
+    crate::work::run(work, |m| thin_in(body, opts, cap, chunk.max(1), m))
 }
 
 /// One pair's verdict.
@@ -126,7 +131,14 @@ enum Pair {
     Unchecked([FaceId; 2]),
 }
 
-fn thin_in(body: &Body, opts: &ThinOptions, m: &Meter<'_>) -> Result<ThinReport, Error> {
+fn thin_in(
+    body: &Body,
+    opts: &ThinOptions,
+    cap: u64,
+    chunk: usize,
+    m: &Meter<'_>,
+) -> Result<ThinReport, Error> {
+    let start = m.spent();
     let t = opts.threshold;
     if !(t.is_finite() && t > 0.0) {
         return Ok(ThinReport::default());
@@ -144,13 +156,31 @@ fn thin_in(body: &Body, opts: &ThinOptions, m: &Meter<'_>) -> Result<ThinReport,
         .filter(|&(i, j)| corners[i].is_disjoint(&corners[j]))
         .collect();
     let near = Near::of(body, &faces, &pairs, m);
-    let found = m.par_map(&pairs, |m, &(i, j)| {
-        if near.clear(i, j, t) {
-            return Ok(Pair::Clear);
+    // The pairs a chunk at a time; past the cap the rest are unchecked
+    // (#1496). The pre-filter's mesh counts towards it.
+    let mut found = Vec::with_capacity(pairs.len());
+    let mut capped = false;
+    for chunk in pairs.chunks(chunk) {
+        if m.spent().saturating_sub(start) >= cap {
+            capped = true;
+            found.extend(
+                chunk
+                    .iter()
+                    .map(|&(i, j)| Ok(Pair::Unchecked([faces[i], faces[j]]))),
+            );
+            continue;
         }
-        pair(body, [faces[i], faces[j]], t, m)
-    });
-    let mut out = ThinReport::default();
+        found.extend(m.par_map(chunk, |m, &(i, j)| {
+            if near.clear(i, j, t) {
+                return Ok(Pair::Clear);
+            }
+            pair(body, [faces[i], faces[j]], t, m)
+        }));
+    }
+    let mut out = ThinReport {
+        capped,
+        ..ThinReport::default()
+    };
     for p in found {
         match p? {
             Pair::Clear => {}
@@ -304,10 +334,6 @@ fn pair(body: &Body, faces: [FaceId; 2], t: f64, m: &Meter<'_>) -> Result<Pair, 
     ) {
         Ok(d) => d,
         Err(Error::InvalidMeasure(_)) => return Ok(Pair::Unchecked(faces)),
-        // The pass's cap reached (not a cancel or a budget): unmeasured.
-        Err(Error::Cancelled) if m.exhausted() && !m.halted() => {
-            return Ok(Pair::Unchecked(faces));
-        }
         Err(e) => return Err(e),
     };
     let (v, lower) = (d.distance.value(), d.distance.value() - d.distance.bound());
