@@ -6,9 +6,13 @@
 //! charge with SPICE's `fc` linearisation, all scaled by `area` and by
 //! temperature.
 
-use super::junction::{Temps, any, grading, non_negative, param, positive, thermal_voltage};
+use super::junction::{
+    Depletion, Temps, any, grading, invalid, junction_at, non_negative, param, pnjlim, positive,
+    thermal_voltage, vcrit,
+};
 use crate::Error;
-use crate::circuit::ModelParams;
+use crate::circuit::{ModelParams, Node};
+use crate::core::{AcLoad, Device, Init, Load, Mode, Trunc, Var};
 
 /// A diode model's parameters (SPICE3's names and defaults), checked.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +112,234 @@ impl DiodeModel {
             }
         }
         Some(xbv)
+    }
+}
+
+/// State slots, from the diode's first.
+const VD: usize = 0;
+const ID: usize = 1;
+const GD: usize = 2;
+const CAP: usize = 3;
+/// The charge, then its current.
+const Q: usize = 4;
+const STATES: usize = 6;
+
+/// A junction diode from anode `a` to cathode `k`. Six states: its
+/// junction voltage, current and conductance (the last iteration's, for
+/// limiting and for AC), its small-signal capacitance, and its charge
+/// with the charge's current.
+#[derive(Clone, Debug)]
+pub struct Diode {
+    name: String,
+    a: Var,
+    k: Var,
+    /// The junction's anode side: `a` without `rs`, else the internal
+    /// node.
+    inner: Var,
+    /// `area/rs`, or 0 without `rs`.
+    gspr: f64,
+    /// `is` at the circuit's temperature, times `area`.
+    csat: f64,
+    /// `n·vt`.
+    vte: f64,
+    vcrit: f64,
+    /// The breakdown voltage the exponential is shifted to.
+    xbv: Option<f64>,
+    tt: f64,
+    depletion: Depletion,
+    off: bool,
+    ic: Option<f64>,
+    uic: bool,
+    s: usize,
+}
+
+impl Diode {
+    /// The diode `name` from `a` to `k`, of `model` scaled by `area` (a
+    /// positive multiplier), at `temps`; `off` starts it off, `ic` is its
+    /// voltage for a transient with `uic`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: &str,
+        a: Node,
+        k: Node,
+        model: &ModelParams,
+        area: f64,
+        off: bool,
+        ic: Option<f64>,
+        temps: Temps,
+    ) -> Result<Diode, Error> {
+        if !(area.is_finite() && area > 0.0) {
+            return Err(invalid(name, format!("area {area} must be positive")));
+        }
+        if ic.is_some_and(|v| !v.is_finite()) {
+            return Err(invalid(name, "its ic must be finite".into()));
+        }
+        let m = DiodeModel::new(name, model, &temps)?;
+        let t = temps.temp;
+        let vt = thermal_voltage(t);
+        let vte = m.n * vt;
+        let csat = m.saturation_at(t) * area;
+        let (pot, capfact) = junction_at(m.vj, m.m, m.tnom, t);
+        Ok(Diode {
+            name: name.to_owned(),
+            a,
+            k,
+            inner: a,
+            gspr: if m.rs > 0.0 { area / m.rs } else { 0.0 },
+            csat,
+            vte,
+            vcrit: vcrit(vte, csat),
+            xbv: m.breakdown_at(t),
+            tt: m.tt,
+            depletion: Depletion::new(m.cjo * capfact * area, pot, m.m, m.fc),
+            off,
+            ic,
+            uic: false,
+            s: 0,
+        })
+    }
+
+    /// The same diode for a transient that starts from the elements'
+    /// initial conditions (`uic`): it starts at its `ic` (0 when none).
+    pub fn with_uic(mut self, uic: bool) -> Diode {
+        self.uic = uic;
+        self
+    }
+
+    /// Its junction's critical voltage at the circuit's temperature.
+    pub fn critical_voltage(&self) -> f64 {
+        self.vcrit
+    }
+
+    /// Its saturation current at the circuit's temperature, area
+    /// included.
+    pub fn saturation_current(&self) -> f64 {
+        self.csat
+    }
+
+    fn has_charge(&self) -> bool {
+        self.tt != 0.0 || self.depletion.cz != 0.0
+    }
+
+    /// The junction voltage this iteration evaluates at, and whether
+    /// limiting changed it.
+    fn junction_voltage(&self, ctx: &Load) -> (f64, bool) {
+        match ctx.init {
+            Init::Junction if ctx.mode == Mode::TranOp && self.uic => {
+                (self.ic.unwrap_or(0.0), false)
+            }
+            Init::Junction if self.off => (0.0, false),
+            Init::Junction => (self.vcrit, false),
+            Init::Fix if self.off => (0.0, false),
+            _ => {
+                let vd = ctx.vd(self.inner, self.k);
+                let old = ctx.state0[self.s + VD];
+                match self.xbv {
+                    Some(xbv) if vd < (-xbv + 10.0 * self.vte).min(0.0) => {
+                        let (v, lim) = pnjlim(-(vd + xbv), -(old + xbv), self.vte, self.vcrit);
+                        (-(v + xbv), lim)
+                    }
+                    _ => pnjlim(vd, old, self.vte, self.vcrit),
+                }
+            }
+        }
+    }
+
+    /// The junction's current and conductance at `vd`, gmin across it
+    /// (SPICE3's three regions: forward and slightly reverse, reverse
+    /// to the breakdown, breakdown).
+    fn current(&self, vd: f64, gmin: f64) -> (f64, f64) {
+        let (csat, vte) = (self.csat, self.vte);
+        if vd >= -3.0 * vte {
+            let evd = ryu_math::exp(vd / vte);
+            (csat * (evd - 1.0) + gmin * vd, csat * evd / vte + gmin)
+        } else if self.xbv.is_none_or(|xbv| vd >= -xbv) {
+            let arg = 3.0 * vte / (vd * std::f64::consts::E);
+            let arg = arg * arg * arg;
+            (
+                -csat * (1.0 + arg) + gmin * vd,
+                csat * 3.0 * arg / vd + gmin,
+            )
+        } else {
+            let xbv = self.xbv.unwrap_or(0.0);
+            let evrev = ryu_math::exp(-(xbv + vd) / self.vte);
+            (-csat * evrev + gmin * vd, csat * evrev / vte + gmin)
+        }
+    }
+}
+
+impl Device for Diode {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn internal_nodes(&self) -> Vec<&'static str> {
+        if self.gspr > 0.0 {
+            vec!["internal"]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn set_internal_nodes(&mut self, first: Var) {
+        self.inner = first;
+    }
+
+    fn states(&self) -> usize {
+        STATES
+    }
+
+    fn set_states(&mut self, first: usize) {
+        self.s = first;
+    }
+
+    fn load(&self, ctx: &mut Load) {
+        let s = self.s;
+        let (vd, limited) = self.junction_voltage(ctx);
+        if limited {
+            ctx.unconverged(&self.name);
+        }
+        let (mut cd, mut gd) = self.current(vd, ctx.gmin);
+        // The charge: diffusion and depletion. Its capacitance is kept
+        // for AC; outside a transient the charge is stored so a
+        // transient starts from it, with no current.
+        let (qdep, cdep) = self.depletion.at(vd);
+        let q = self.tt * cd + qdep;
+        let capd = self.tt * gd + cdep;
+        ctx.state0[s + CAP] = capd;
+        ctx.state0[s + Q] = q;
+        if ctx.mode == Mode::Tran {
+            let (geq, _) = ctx.integrate(s + Q, capd);
+            gd += geq;
+            cd += ctx.state0[s + Q + 1];
+        } else {
+            ctx.state0[s + Q + 1] = 0.0;
+        }
+        ctx.state0[s + VD] = vd;
+        ctx.state0[s + ID] = cd;
+        ctx.state0[s + GD] = gd;
+        if self.gspr > 0.0 {
+            ctx.conductance(self.a, self.inner, self.gspr);
+        }
+        ctx.conductance(self.inner, self.k, gd);
+        ctx.current(self.inner, self.k, cd - gd * vd);
+    }
+
+    fn ac_load(&self, ctx: &mut AcLoad) {
+        let gd = ctx.state0[self.s + GD];
+        let cap = ctx.state0[self.s + CAP];
+        if self.gspr > 0.0 {
+            ctx.admittance(self.a, self.inner, self.gspr, 0.0);
+        }
+        ctx.admittance(self.inner, self.k, gd, cap);
+    }
+
+    fn trunc(&self, ctx: &Trunc) -> f64 {
+        if self.has_charge() {
+            ctx.terr(self.s + Q)
+        } else {
+            f64::INFINITY
+        }
     }
 }
 

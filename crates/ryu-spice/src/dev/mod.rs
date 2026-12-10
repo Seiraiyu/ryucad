@@ -34,6 +34,8 @@ use crate::circuit::{Flat, FlatElement, FlatKind};
 use crate::core::{Device, Limits, Var};
 use controlled::{Behavioural, Cccs, Ccvs, Vccs, Vcvs};
 use coupled::Mutual;
+use diode::Diode;
+use junction::Temps;
 use line::Line;
 use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
@@ -266,6 +268,17 @@ pub fn build_with(flat: &Flat, limits: &Limits, uic: bool) -> Result<Built, Erro
                 z0,
                 td,
             } => Box::new(Line::new(&e.name, *a1, *b1, *a2, *b2, *z0, *td)?),
+            FlatKind::D {
+                a,
+                k,
+                model,
+                area,
+                off,
+                ic,
+            } => Box::new(
+                Diode::new(&e.name, *a, *k, model, *area, *off, *ic, Temps::of(flat))?
+                    .with_uic(uic),
+            ),
             _ => return Err(unsupported(e)),
         };
         b.push(device);
