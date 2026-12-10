@@ -5011,6 +5011,7 @@ dependencies = [
 name = "ryu-spice"
 version = "0.0.0"
 dependencies = [
+ "divan",
  "rayon",
  "ryu-math",
 ]

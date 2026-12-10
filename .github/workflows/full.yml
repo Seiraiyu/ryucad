@@ -337,6 +337,10 @@ jobs:
         run: cargo test -p ryucad-app --release --test open_memory -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryudfm --release --test bar -- --nocapture
+      # Design 1144's bar: a 1,000-element RC ladder's transient (ten
+      # times looser without RYUSPICE_BARS).
+      - if: matrix.part != 1
+        run: cargo test -p ryu-spice --release --test bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryudfm --release --test copper_corpus -- --nocapture
       - if: matrix.part != 1
