@@ -692,16 +692,113 @@ fn ipc_model(
             );
         }
         for (pin, to) in &c.pins {
+            if matches!(to, ryueda::import::model::To::Nc) {
+                continue;
+            }
             nets.entry(format!("{to:?}"))
                 .or_default()
                 .insert(format!("{}.{pin}", c.refdes));
         }
     }
-    (places, nets.into_values().filter(|n| n.len() > 1).collect())
+    (places, nets.into_values().collect())
 }
 
-/// Revisions of one board known to differ, with what they are.
-const KNOWN_REVISIONS: [(&str, &str); 0] = [];
+/// IPC-2581 boards whose `PhyNet`s and import differ, each with how many
+/// pins may differ and why.
+const KNOWN_IPC2581: &[(&str, usize, &str)] = &[];
+
+/// The file's own physical netlist: each `PhyNet`'s pins (`designator.pin`),
+/// a pin being one whose pad (a set's pad naming it) lies within half a
+/// mil of one of the net's `PhyNetPoint`s on the point's layer. `None`
+/// when the file writes no `PhyNet` (Zuken's, KiCad's).
+fn phy_netlist(text: &str) -> Option<Vec<BTreeSet<String>>> {
+    use ryu_ipc2581::parse::{Units, length};
+    let doc = ryu_ipc2581::parse::parse(text).unwrap();
+    if doc.step.phy_nets == 0 {
+        return None;
+    }
+    let xml = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            nodes_limit: u32::MAX,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let units = xml
+        .descendants()
+        .find(|n| n.has_tag_name("CadHeader"))
+        .and_then(|n| n.attribute("units"))
+        .and_then(Units::from_attr)
+        .unwrap_or(Units::Millimeter);
+    // Each layer's pin pads by a coarse grid cell.
+    const NEAR: i64 = 12_701;
+    let cell = |p: [i64; 2]| (p[0].div_euclid(NEAR), p[1].div_euclid(NEAR));
+    type Cells = BTreeMap<(String, (i64, i64)), Vec<([i64; 2], String)>>;
+    let mut pads: Cells = BTreeMap::new();
+    for f in &doc.step.features {
+        for s in &f.sets {
+            for p in &s.pads {
+                if let Some((c, pin)) = &p.pin
+                    && !c.is_empty()
+                {
+                    pads.entry((f.layer.clone(), cell(p.at)))
+                        .or_default()
+                        .push((p.at, format!("{c}.{pin}")));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for net in xml.descendants().filter(|n| n.has_tag_name("PhyNet")) {
+        let mut pins = BTreeSet::new();
+        for pt in net.children().filter(|n| n.has_tag_name("PhyNetPoint")) {
+            let mut r = (0, 0);
+            let (Some(x), Some(y), Some(layer)) = (
+                pt.attribute("x")
+                    .and_then(|v| length(v, units, &mut r).ok()),
+                pt.attribute("y")
+                    .and_then(|v| length(v, units, &mut r).ok()),
+                pt.attribute("layerRef"),
+            ) else {
+                continue;
+            };
+            let (cx, cy) = cell([x, y]);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for (at, pin) in pads
+                        .get(&(layer.to_owned(), (cx + dx, cy + dy)))
+                        .into_iter()
+                        .flatten()
+                    {
+                        if (at[0] - x).abs() <= NEAR && (at[1] - y).abs() <= NEAR {
+                            pins.insert(pin.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if !pins.is_empty() {
+            out.push(pins);
+        }
+    }
+    Some(out)
+}
+
+/// Revisions of one board known to differ: the set, the designator
+/// prefix of the parts it leaves out, and why.
+const KNOWN_REVISIONS: &[(&str, &str, &str)] = &[
+    (
+        "testcase3-c",
+        "OR",
+        "revision C writes no part-less mechanical symbol (OR1, the SHIELD); A and B do",
+    ),
+    (
+        "testcase5-c",
+        "OR",
+        "revision C writes no part-less mechanical symbol (OR1 to OR7, the WEEE marks and logos); A and B do",
+    ),
+];
 
 /// The pinned IPC-2581 boards (ryueda 11.E): each imported with its check
 /// clean and an update writing nothing, against
@@ -758,6 +855,34 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
                 "{set}: an update of the unchanged source wrote: {u}"
             ));
         }
+        // The oracle: the file's PhyNets against the import's nets.
+        match phy_netlist(&std::fs::read_to_string(&file).unwrap()) {
+            None => println!("{set}: no PhyNet: its nets go unchecked"),
+            Some(phy) => {
+                let ours: Vec<BTreeSet<String>> = ipc_model(&file).1.into_iter().collect();
+                let theirs = partition(&phy);
+                let shared = partition(&ours)
+                    .keys()
+                    .filter(|k| theirs.contains_key(*k))
+                    .count();
+                let d = netlist_differs(&ours, &phy);
+                println!(
+                    "{set}: {} PhyNets, {shared} pins on both sides, {} differ",
+                    phy.len(),
+                    d.len()
+                );
+                for p in d.iter().take(8) {
+                    println!("  {p}: ours {:?}", partition(&ours).get(p));
+                }
+                let allowed = KNOWN_IPC2581.iter().find(|k| k.0 == set).map_or(0, |k| k.1);
+                if shared == 0 || d.len() > allowed {
+                    failed.push(format!(
+                        "{set}: {} of {shared} pins' nets differ from its PhyNets",
+                        d.len()
+                    ));
+                }
+            }
+        }
     }
     if only.is_none() {
         for board in ["testcase3", "testcase5"] {
@@ -777,8 +902,13 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
             for (i, (set, _)) in files.iter().enumerate().skip(1) {
                 let (want, got_) = (&models[0], &models[i]);
                 let mut moved = Vec::new();
+                let left_out = KNOWN_REVISIONS
+                    .iter()
+                    .find(|k| k.0 == set.as_str())
+                    .map(|k| k.1);
                 for (r, (at, top, rot)) in &want.0 {
                     match got_.0.get(r) {
+                        None if left_out.is_some_and(|p| r.starts_with(p)) => {}
                         Some((a, t, ro))
                             if (a[0] - at[0]).abs() <= 25_400
                                 && (a[1] - at[1]).abs() <= 25_400
@@ -787,13 +917,15 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
                         other => moved.push(format!("{r}: {:?} against {other:?}", (at, top, rot))),
                     }
                 }
-                let parts = (
-                    want.1.len(),
-                    got_.1.len(),
-                    want.1.symmetric_difference(&got_.1).count(),
+                // Pins compared on both sides, so a part one revision
+                // leaves out doesn't count twice.
+                let (w, g): (Vec<_>, Vec<_>) = (
+                    want.1.iter().cloned().collect(),
+                    got_.1.iter().cloned().collect(),
                 );
+                let parts = (want.1.len(), got_.1.len(), netlist_differs(&w, &g).len());
                 println!(
-                    "{set} against {}: {} parts differ, nets {} and {}, {} differ",
+                    "{set} against {}: {} parts differ, nets {} and {}, {} pins' nets differ",
                     files[0].0,
                     moved.len(),
                     parts.0,
@@ -803,10 +935,9 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
                 for m in moved.iter().take(5) {
                     println!("  {m}");
                 }
-                let known = KNOWN_REVISIONS.iter().find(|k| k.0 == set.as_str());
-                if (!moved.is_empty() || parts.2 > 0) && known.is_none() {
+                if !moved.is_empty() || parts.2 > 0 {
                     failed.push(format!(
-                        "{set}: {} parts and {} nets differ from {}",
+                        "{set}: {} parts and {} pins' nets differ from {}",
                         moved.len(),
                         parts.2,
                         files[0].0
@@ -833,6 +964,297 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A board read through the import model, for comparing two reads of
+/// one board: each designator's place, side and turn; its pins'
+/// partition; per copper layer its tracks' count and summed length; its
+/// vias by place and drill; its pours by layer and the pins of their net.
+#[derive(Debug, Default)]
+struct Summary {
+    places: BTreeMap<String, ([i64; 2], bool, i64)>,
+    nets: Vec<BTreeSet<String>>,
+    tracks: BTreeMap<String, (usize, f64)>,
+    vias: BTreeSet<([i64; 2], i64)>,
+    pours: BTreeSet<(String, BTreeSet<String>)>,
+}
+
+fn summary(m: &ryueda::import::model::Import) -> Summary {
+    use ryueda::board::file::Op;
+    use ryueda::import::model::{NetRef, To};
+    let d = m.design.as_ref().unwrap();
+    let root = &d.blocks[&d.root];
+    let b = m.boards.values().next().unwrap();
+    let mut s = Summary::default();
+    let mut refdes = BTreeMap::new();
+    let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (k, c) in &root.components {
+        refdes.insert(vec![k.clone()], c.refdes.clone());
+        if let Some(pl) = b.placements.get(&vec![k.clone()]) {
+            s.places.insert(
+                c.refdes.clone(),
+                (
+                    pl.at,
+                    pl.side.is_top(),
+                    pl.rotation_mdeg.rem_euclid(360_000),
+                ),
+            );
+        }
+        for (pin, to) in &c.pins {
+            if matches!(to, To::Nc) {
+                continue;
+            }
+            nets.entry(format!("{to:?}"))
+                .or_default()
+                .insert(format!("{}.{pin}", c.refdes));
+        }
+    }
+    // A net reference as the pins of its net (a rail's own name when it
+    // holds none).
+    let pins_of = |n: &NetRef| -> BTreeSet<String> {
+        match n {
+            NetRef::Pad(path, pin) => {
+                let r = refdes.get(path).cloned().unwrap_or_default();
+                let p = format!("{r}.{pin}");
+                nets.values()
+                    .find(|v| v.contains(&p))
+                    .cloned()
+                    .unwrap_or_else(|| BTreeSet::from([p]))
+            }
+            NetRef::Rail(r) => nets
+                .get(&format!("{:?}", To::Rail(r.clone())))
+                .cloned()
+                .unwrap_or_else(|| BTreeSet::from([format!("rail {r}")])),
+        }
+    };
+    let dist =
+        |a: [i64; 2], b: [i64; 2]| ryu_math::hypot((a[0] - b[0]) as f64, (a[1] - b[1]) as f64);
+    for (_, t) in b.tracks.values() {
+        let mut len = 0.0;
+        for w in t.points.windows(2) {
+            len += dist(w[0], w[1]);
+        }
+        if let Some(p) = &t.path {
+            let mut at = p.start;
+            for e in &p.edges {
+                match e {
+                    Op::Line { to } => {
+                        len += dist(at, *to);
+                        at = *to;
+                    }
+                    Op::Arc { mid, to } => {
+                        // The arc through three points: its angle about
+                        // the circle's centre times its radius.
+                        let (a, m_, c) = (at, *mid, *to);
+                        let (ax, ay, bx, by, cx, cy) = (
+                            a[0] as f64,
+                            a[1] as f64,
+                            m_[0] as f64,
+                            m_[1] as f64,
+                            c[0] as f64,
+                            c[1] as f64,
+                        );
+                        let dd = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+                        if dd.abs() < 1e-6 {
+                            len += dist(a, c);
+                        } else {
+                            let sq = |x: f64, y: f64| x * x + y * y;
+                            let ux = (sq(ax, ay) * (by - cy)
+                                + sq(bx, by) * (cy - ay)
+                                + sq(cx, cy) * (ay - by))
+                                / dd;
+                            let uy = (sq(ax, ay) * (cx - bx)
+                                + sq(bx, by) * (ax - cx)
+                                + sq(cx, cy) * (bx - ax))
+                                / dd;
+                            let r = ryu_math::hypot(ax - ux, ay - uy);
+                            let ang = |x: f64, y: f64| ryu_math::atan2(y - uy, x - ux);
+                            let tau = std::f64::consts::TAU;
+                            let (t0, t1, t2) = (ang(ax, ay), ang(bx, by), ang(cx, cy));
+                            let ccw = |from: f64, to: f64| (to - from).rem_euclid(tau);
+                            let sweep = if ccw(t0, t1) <= ccw(t0, t2) {
+                                ccw(t0, t2)
+                            } else {
+                                tau - ccw(t0, t2)
+                            };
+                            len += r * sweep;
+                        }
+                        at = *to;
+                    }
+                }
+            }
+        }
+        let e = s.tracks.entry(format!("{:?}", t.layer)).or_default();
+        e.0 += 1;
+        e.1 += len;
+    }
+    for (_, v) in b.vias.values() {
+        s.vias.insert((v.at, v.drill_nm));
+    }
+    for (n, p) in b.pours.values() {
+        s.pours.insert((format!("{:?}", p.layer), pins_of(n)));
+    }
+    s.nets = nets.into_values().collect();
+    s
+}
+
+/// What a KiCad board read directly and through its IPC-2581 export
+/// differ in, each named.
+fn summaries_differ(kicad: &Summary, ipc: &Summary) -> Vec<String> {
+    let mut out = Vec::new();
+    for (r, (at, top, rot)) in &kicad.places {
+        match ipc.places.get(r) {
+            Some((a, t, ro))
+                if (a[0] - at[0]).abs() <= 1_000
+                    && (a[1] - at[1]).abs() <= 1_000
+                    && t == top
+                    && ro == rot => {}
+            other => out.push(format!(
+                "{r}: placed {:?}, through IPC-2581 {other:?}",
+                (at, top, rot)
+            )),
+        }
+    }
+    for r in ipc.places.keys().filter(|r| !kicad.places.contains_key(*r)) {
+        out.push(format!("{r}: only through IPC-2581"));
+    }
+    for p in netlist_differs(&kicad.nets, &ipc.nets) {
+        out.push(format!("pin {p}: its net differs"));
+    }
+    let layers: BTreeSet<&String> = kicad.tracks.keys().chain(ipc.tracks.keys()).collect();
+    for l in layers {
+        let (a, b) = (
+            kicad.tracks.get(l).copied().unwrap_or_default(),
+            ipc.tracks.get(l).copied().unwrap_or_default(),
+        );
+        if a.0 != b.0 || (a.1 - b.1).abs() > 1_000.0 * a.0.max(1) as f64 {
+            out.push(format!(
+                "{l}: {} tracks of {:.0} nm, through IPC-2581 {} of {:.0} nm",
+                a.0, a.1, b.0, b.1
+            ));
+        }
+    }
+    let side = |direct: bool| {
+        if direct {
+            "only read directly"
+        } else {
+            "only through IPC-2581"
+        }
+    };
+    for v in kicad.vias.symmetric_difference(&ipc.vias) {
+        let s = side(kicad.vias.contains(v));
+        out.push(format!("via at {:?} drill {}: {s}", v.0, v.1));
+    }
+    for p in kicad.pours.symmetric_difference(&ipc.pours) {
+        let s = side(kicad.pours.contains(p));
+        out.push(format!("pour on {} of {:?}: {s}", p.0, p.1));
+    }
+    out
+}
+
+/// KiCad boards whose two reads differ, each difference's start and why.
+const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[];
+
+/// Each KiCad board read two ways (ryueda 11.E): directly, and through
+/// the IPC-2581 KiCad wrote of it (PDNLab's committed pairs; in the
+/// devcontainer, `kicad-cli`'s export of each pinned KiCad project). The
+/// components at the same places within a micrometre, sides and turns;
+/// the same pin partition; per copper layer the same track count and
+/// lengths within a micrometre a track; the same vias by place and
+/// drill; pours by layer and net.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn kicad_boards_through_ipc2581_match_their_direct_import() {
+    let job = ryu_session::job::Job::default();
+    let mut pairs: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (kind, set, rest) in cadence_lines() {
+        if kind == "kicad-pair" && seen.insert(set.clone()) {
+            let files: Vec<PathBuf> = cadence_lines()
+                .into_iter()
+                .filter(|l| l.0 == "kicad-pair" && l.1 == set)
+                .map(|l| cadence_file(&set, &l.2[2]))
+                .collect();
+            let pcb = files
+                .iter()
+                .find(|f| f.extension().is_some_and(|e| e == "kicad_pcb"));
+            let xml = files
+                .iter()
+                .find(|f| f.extension().is_some_and(|e| e == "xml"));
+            if let (Some(p), Some(x)) = (pcb, xml) {
+                pairs.push((set.clone(), p.clone(), x.clone()));
+            }
+            let _ = rest;
+        }
+    }
+    // kicad-cli's exports beside the pinned KiCad projects, when the
+    // devcontainer's fetch made them.
+    for name in pinned() {
+        let dir = corpus().join(&name);
+        let xml = dir.join("ipc2581.xml");
+        let pro = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "kicad_pro"));
+        if let (true, Some(pro)) = (xml.is_file(), pro) {
+            pairs.push((name, pro, xml));
+        } else if std::env::var_os("RYUEDA_REQUIRE_KICAD_CLI").is_some() {
+            panic!(
+                "no {}: run scripts/fetch-import-corpus.sh in the devcontainer",
+                xml.display()
+            );
+        }
+    }
+    let mut failed = Vec::new();
+    let mut compared = 0;
+    for (set, pcb, xml) in &pairs {
+        if !pcb.is_file() || !xml.is_file() {
+            if std::env::var_os("RYUEDA_REQUIRE_IPC2581").is_some() {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", xml.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let (k, _) = ryueda::kicad::project::read_project(pcb, &job).unwrap();
+        let (i, _) = ryueda::ipc2581::read(xml, &job).unwrap();
+        let d = summaries_differ(&summary(&k), &summary(&i));
+        compared += 1;
+        println!("{set}: {} differences", d.len());
+        for x in &d {
+            println!("  {x}");
+            let known = KNOWN_KICAD_IPC
+                .iter()
+                .find(|(s, start, _)| s == set && x.starts_with(start));
+            if known.is_none() {
+                failed.push(format!("{set}: {x}"));
+            }
+        }
+    }
+    if std::env::var_os("RYUEDA_REQUIRE_IPC2581").is_some() {
+        assert!(compared > 0, "no pair compared");
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Allegro's expanded netlist (`pstxnet.dat`): each `NET_NAME`'s
+/// `NODE_NAME` lines' pins as `designator.pin`. A test-only reader of
+/// only those lines.
+fn pstxnet(text: &str) -> Vec<BTreeSet<String>> {
+    let mut out: Vec<BTreeSet<String>> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("NET_NAME") {
+            out.push(BTreeSet::new());
+        } else if let Some(rest) = line.strip_prefix("NODE_NAME") {
+            let mut w = rest.split_whitespace();
+            if let (Some(r), Some(pin), Some(net)) = (w.next(), w.next(), out.last_mut()) {
+                net.insert(format!("{r}.{pin}"));
+            }
+        }
+    }
+    out.retain(|n| !n.is_empty());
+    out
 }
 
 /// The pinned Capture design (ryueda 11.E): Clay R6, the one licensed
@@ -887,6 +1309,25 @@ fn pinned_capture_designs_import() {
         u["revision"], a["revision"],
         "an update of the unchanged source wrote: {u}"
     );
+    // Allegro's netlist beside it is four weeks newer than the EDIF: the
+    // pins both hold are compared and printed, not asserted.
+    let dat = cadence_file("clay", "pstxnet.dat");
+    if dat.is_file() {
+        let design = a["design"].as_str().unwrap();
+        let ours = design_netlist(&ok(&root, &["netlist", design]));
+        let theirs = pstxnet(&std::fs::read_to_string(&dat).unwrap());
+        let (po, pt) = (partition(&ours), partition(&theirs));
+        let shared = po.keys().filter(|k| pt.contains_key(*k)).count();
+        let d = netlist_differs(&ours, &theirs);
+        println!(
+            "clay: {} nets in pstxnet.dat, {shared} pins on both sides, {} differ (the netlist is newer)",
+            theirs.len(),
+            d.len()
+        );
+        for p in &d {
+            println!("  {p}: EDIF {:?}, pstxnet {:?}", po.get(p), pt.get(p));
+        }
+    }
     let path = here().join("tests/import/edif-manifest.txt");
     let head = "# ryueda's Capture EDIF corpus (tests/import_corpus.rs,\n\
                 # pinned_capture_designs_import): a block per design, written by\n\

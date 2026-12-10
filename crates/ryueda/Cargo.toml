@@ -71,6 +71,8 @@ ryu-board = { path = "../ryu-board", features = ["testing"] }
 ryu-mcad = { path = "../ryu-mcad", features = ["testing"] }
 # Its reader of its own IPC-2581, for the export's tests.
 ryu-ipc2581 = { path = "../ryu-ipc2581", features = ["testing"] }
+# IPC-2581 files' PhyNets read for the pinned boards' oracle (ryueda 11.E).
+roxmltree = "0.21"
 ryu-review = { path = "../ryu-review", features = ["testing"] }
 # Attestations signed with the test key, for approvals verified offline.
 ryupdm = { path = "../ryupdm", default-features = false, features = ["testing"] }
