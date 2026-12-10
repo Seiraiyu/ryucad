@@ -19,7 +19,7 @@ use super::graph::{self, Walk};
 use super::radial::{self, Wall};
 use super::shape::{self, Flat, across, edges_of, flat, unwrap};
 use super::slab;
-use super::{Bend, BendDirection, Cycle, Flange, SheetModel, SheetOptions, Side};
+use super::{Bend, BendDirection, Cycle, Flange, Form, FormIn, SheetModel, SheetOptions, Side};
 use crate::geom::{Curve, Frame, Plane, Surface, UnitVector3};
 use crate::name::Name;
 use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
@@ -53,7 +53,18 @@ struct Group {
 /// what it checks; refusals are `Error::InvalidSheetMetal`, naming faces,
 /// edges and bends by name.
 pub fn recognize(body: &Body, options: &SheetOptions) -> Result<SheetModel, Error> {
-    Ok(read(body, options)?.model)
+    Ok(read(body, options, &[])?.model)
+}
+
+/// [`recognize`], with `forms`' faces set aside (ryucad 42.B): each form
+/// is given to the one flange whose faces border it
+/// ([`SheetModel::forms`]). A name `body` doesn't have is left out.
+pub fn recognize_with(
+    body: &Body,
+    options: &SheetOptions,
+    forms: &[Form],
+) -> Result<SheetModel, Error> {
+    Ok(read(body, options, forms)?.model)
 }
 
 /// A recognized body: the model, and what unfolding reads beside it.
@@ -61,19 +72,34 @@ pub(super) struct Read {
     pub(super) model: SheetModel,
 }
 
-pub(super) fn read(b: &Body, options: &SheetOptions) -> Result<Read, SheetMetalError> {
+pub(super) fn read(
+    b: &Body,
+    options: &SheetOptions,
+    forms: &[Form],
+) -> Result<Read, SheetMetalError> {
     let tol = tolerance(options)?;
     let scale = size(b);
     let name = |f: FaceId| b.faces[f].name;
-    conical(b)?;
-    let found = bends::find(b, tol)?;
+    // Forms' faces, set aside: recognition reads the sheet around them.
+    let by_name: BTreeMap<Name, FaceId> = if forms.is_empty() {
+        BTreeMap::new()
+    } else {
+        b.faces().map(|f| (b.faces[f].name, f)).collect()
+    };
+    let aside: BTreeSet<FaceId> = forms
+        .iter()
+        .flat_map(|x| x.faces.iter().filter_map(|n| by_name.get(n).copied()))
+        .collect();
+    conical(b, &aside)?;
+    let found = bends::find(b, tol, &aside)?;
     let t = match piece_thickness(b, &found, tol)? {
         Some(t) => t,
-        None => match flanges::flat_sides(b, tol, scale) {
+        None => match flanges::flat_sides(b, tol, scale, &aside) {
             Some((.., d)) => d,
             None => {
                 let face = b
                     .faces()
+                    .filter(|f| !aside.contains(f))
                     .map(name)
                     .min()
                     .ok_or(SheetMetalError::Disconnected)?;
@@ -81,8 +107,8 @@ pub(super) fn read(b: &Body, options: &SheetOptions) -> Result<Read, SheetMetalE
             }
         },
     };
-    sharp(b, &found, t, tol, scale)?;
-    let layout = flanges::layout(b, &found, t, tol, scale)?;
+    sharp(b, &found, t, tol, scale, &aside)?;
+    let layout = flanges::layout(b, &found, t, tol, scale, &aside)?;
     let groups = group(b, &found, &layout, tol);
     let group_name = |pieces: &[usize]| {
         pieces
@@ -220,6 +246,49 @@ pub(super) fn read(b: &Body, options: &SheetOptions) -> Result<Read, SheetMetalE
         let near = w.near[k].expect("every bend reached");
         out.push(oriented(b, &found, g, *bend, near, &index, &wall_of, k)?);
     }
+    // Each form, given to the one flange whose faces border it.
+    let mut placed = Vec::with_capacity(forms.len());
+    for x in forms {
+        let own: BTreeSet<FaceId> = x
+            .faces
+            .iter()
+            .filter_map(|n| by_name.get(n).copied())
+            .collect();
+        let mut flange = None;
+        for &f in &own {
+            for e in edges_of(b, f) {
+                let Some(g) = across(b, e, f) else { continue };
+                if own.contains(&g) {
+                    continue;
+                }
+                let Some(part) = layout.of_face.get(&g) else {
+                    return Err(SheetMetalError::FormOnBend {
+                        form: x.name,
+                        face: name(g),
+                    });
+                };
+                let i = index[part];
+                if *flange.get_or_insert(i) != i {
+                    return Err(SheetMetalError::FormOnBend {
+                        form: x.name,
+                        face: name(g),
+                    });
+                }
+            }
+        }
+        let Some(flange) = flange else {
+            let face = x.faces.first().copied().unwrap_or(x.name);
+            return Err(SheetMetalError::FormOnBend { form: x.name, face });
+        };
+        let mut faces: Vec<Name> = own.iter().map(|&f| name(f)).collect();
+        faces.sort_unstable();
+        placed.push(FormIn {
+            name: x.name,
+            faces,
+            flange,
+        });
+    }
+    placed.sort_by_key(|x| x.name);
     let mut model = SheetModel {
         thickness: t,
         tolerance: tol,
@@ -227,6 +296,7 @@ pub(super) fn read(b: &Body, options: &SheetOptions) -> Result<Read, SheetMetalE
         bends: out,
         fixed: 0,
         cycle,
+        forms: placed,
     };
     directions(&mut model, &w, 0);
     Ok(Read { model })
@@ -244,8 +314,8 @@ fn plane(f: &Flat) -> Plane {
 }
 
 /// Refuses a cone met by a plane along a ruling: a conical bend.
-fn conical(b: &Body) -> Result<(), SheetMetalError> {
-    for f in b.faces() {
+fn conical(b: &Body, aside: &BTreeSet<FaceId>) -> Result<(), SheetMetalError> {
+    for f in b.faces().filter(|f| !aside.contains(f)) {
         if !matches!(b.surfaces[b.faces[f].surface], Surface::Cone(_)) {
             continue;
         }
@@ -283,9 +353,17 @@ fn piece_thickness(b: &Body, found: &Found, tol: f64) -> Result<Option<f64>, She
 /// Refuses sharp corners: an edge between two planes, each a side by
 /// having a partner `t` behind it, whose planes aren't parallel; and a
 /// lone cylinder rounding such a corner on one side only.
-fn sharp(b: &Body, found: &Found, t: f64, tol: f64, scale: f64) -> Result<(), SheetMetalError> {
+fn sharp(
+    b: &Body,
+    found: &Found,
+    t: f64,
+    tol: f64,
+    scale: f64,
+    aside: &BTreeSet<FaceId>,
+) -> Result<(), SheetMetalError> {
     let planar: Vec<(FaceId, Flat)> = b
         .faces()
+        .filter(|f| !aside.contains(f))
         .filter_map(|f| flat(b, f).map(|p| (f, p)))
         .collect();
     let mut partnered = BTreeSet::new();

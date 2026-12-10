@@ -1,0 +1,476 @@
+//! Forms through the protocol (ryucad 42.B): bridges and dimples on a
+//! plate, patterned, in sheet.get, flat.get, DXF, render --flat and
+//! forms.list; interference; edits and deletes.
+
+mod common;
+
+use common::{must, project};
+use ryucad::session::Session;
+use serde_json::{Value, json};
+
+fn add(s: &mut Session, f: Value) -> Value {
+    let mut f = f;
+    f["part"] = json!("p");
+    must(s, "feature.add", f)
+}
+
+/// A 100 × 60 × 2 mm plate `plate`, and a sketch `t` on its top with
+/// fixed points p1.. at `pts` (mm).
+fn plate_with_points(s: &mut Session, pts: &[[f64; 2]]) {
+    add(s, json!({"type": "sketch", "id": "s", "plane": "xy"}));
+    let mut ops = Vec::new();
+    for (i, at) in [[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 60.0]]
+        .iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "id": format!("q{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("q{}", i + 1)}));
+    }
+    for i in 1..=4 {
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
+    }
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": ops}),
+    );
+    add(
+        s,
+        json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
+               "radius": "1 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    add(
+        s,
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
+    );
+    let mut ops = Vec::new();
+    for (i, at) in pts.iter().enumerate() {
+        ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+}
+
+#[test]
+fn a_dimple_and_a_bridge_build_and_the_plate_stays_sheet_metal() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm", "direction": "down"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
+    let forms = v["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{v}");
+    assert_eq!(forms[0]["ref"], "p/b/p2", "{v}");
+    assert_eq!(forms[1]["ref"], "p/d/p1", "{v}");
+}
+
+#[test]
+fn a_formed_plate_flanges_unfolds_and_flattens() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    let b = must(&mut s, "inspect", json!({"part": "p", "feature": "d"}))["bodies"][0].clone();
+    let point = |name: &Value| {
+        b["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| &v["name"] == name)
+            .unwrap()["point"]
+            .clone()
+    };
+    let near = |p: &Value, x: f64, z: f64| {
+        (p[0].as_f64().unwrap() - x).abs() < 1e-9 && (p[2].as_f64().unwrap() - z).abs() < 1e-9
+    };
+    let rim = b["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            let (a, c) = (point(&e["start"]), point(&e["end"]));
+            near(&a, 0.1, 0.002) && near(&c, 0.1, 0.002)
+        })
+        .map(|e| format!("p/plate/{}", e["name"].as_str().unwrap()))
+        .unwrap();
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "f", "edges": [rim], "angle": "90 deg", "length": "20 mm"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(
+        (
+            v["bends"].as_array().unwrap().len(),
+            v["forms"].as_array().unwrap().len()
+        ),
+        (1, 1),
+        "{v}"
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(f["loops"].as_array().unwrap().len(), 1, "{f}");
+    add(
+        &mut s,
+        json!({"type": "unfold", "id": "u", "target": "plate"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(f["loops"].as_array().unwrap().len(), 1, "{f}");
+}
+
+#[test]
+fn a_bridge_patterned_is_a_form_an_instance() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[20.0, 10.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
+               "direction": "y", "spacing": "10 mm", "count": 5}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    let refs: Vec<&str> = v["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            "p/b/p1",
+            "p/row/b/p1/1",
+            "p/row/b/p1/2",
+            "p/row/b/p1/3",
+            "p/row/b/p1/4"
+        ],
+        "{v}"
+    );
+    // A dimple can't seed a mirror pattern.
+    let e = common::call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "pattern", "id": "m", "form": "mirror", "features": ["b"], "plane": "yz"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::InvalidParam, "{e:?}");
+}
+
+#[test]
+fn a_flats_forms_are_notes_and_lances() {
+    let (dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "12 mm", "depth": "2.5 mm", "hole_diameter": "3 mm", "direction": "down"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{f}");
+    let bridge = forms
+        .iter()
+        .find(|x| x["shape"] == "lanced_bridge")
+        .unwrap();
+    assert_eq!(bridge["lances_mm"].as_array().unwrap().len(), 2);
+    let dimple = forms.iter().find(|x| x["shape"] == "dimple").unwrap();
+    // The flat's viewer looks at one side: the two forms stand opposite
+    // ways from it.
+    assert_ne!(bridge["direction"], dimple["direction"], "{f}");
+    let words = |x: &Value| x["direction"].as_str().unwrap().to_uppercase();
+    assert_eq!(bridge["note"], format!("BRIDGE 25×6×5 {}", words(bridge)));
+    assert_eq!(
+        dimple["note"],
+        format!("DIMPLE ⌀12 ↧2.5 90° {} ⌀3 HOLE", words(dimple))
+    );
+    let c = dimple["centre_mm"].as_array().unwrap();
+    assert!(c.len() == 2);
+    // The plate's outline and the dimple's pierced hole; the rims aren't
+    // holes.
+    let loops = f["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 2, "{f}");
+    assert_eq!(loops[1]["form"], "p/d/p1");
+    let out = dir.path().join("plate.dxf");
+    let r = must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    assert_eq!(r["format"], "dxf", "{r}");
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(text.contains("LANCE") && text.contains("FORM_NOTES"));
+}
+
+#[test]
+fn forms_list_gives_each_form_and_its_clearances() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    let rows = v["forms"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{v}");
+    let d = rows.iter().find(|r| r["ref"] == "p/d/p1").unwrap();
+    assert_eq!(d["shape"], "dimple");
+    assert_eq!(d["feature"], "d");
+    let c = &d["centre_mm"];
+    assert!((c[0].as_f64().unwrap() - 25.0).abs() < 1e-6, "{d}");
+    assert!((c[1].as_f64().unwrap() - 30.0).abs() < 1e-6, "{d}");
+    // The rim: the mouth's 4 mm, the bend's trim at r + t = 3 mm, and a
+    // thickness; the plate's nearest edge is 25 mm from the centre.
+    let rim = 4.0 + 3.0 * ryukei::math::tan(core::f64::consts::PI / 8.0) + 2.0;
+    let edge = d["clearances_mm"]["edge"].as_f64().unwrap();
+    assert!((edge - (25.0 - rim)).abs() < 0.05, "{edge} {d}");
+    assert!(d["clearances_mm"]["bend"].is_null(), "{d}");
+    assert!(d["clearances_mm"]["hole"].is_null(), "{d}");
+    assert!(d["clearances_mm"]["form"].as_f64().unwrap() > 0.0, "{d}");
+    assert!(v["chord_mm"].as_f64().is_some());
+    let csv = must(&mut s, "forms.list", json!({"part": "p", "csv": true}));
+    let text = csv["csv"].as_str().unwrap();
+    assert!(text.starts_with("ref,shape,"), "{text}");
+    assert_eq!(text.lines().count(), 3, "{text}");
+}
+
+/// #1508 acceptance 1: on a 2 mm plate, a lanced bridge 25 × 6 × 5 mm at
+/// a sketch point, patterned to 10, builds; sheet.get still reads one
+/// sheet-metal solid; flat.get lists 20 lance lines and 10 form notes.
+#[test]
+fn acceptance_1_ten_bridges_and_twenty_lances() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[20.0, 8.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
+               "direction": "x", "spacing": "45 mm", "count": 2,
+               "direction2": "y", "spacing2": "11 mm", "count2": 5}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["forms"].as_array().unwrap().len(), 10, "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 10, "{f}");
+    let lances: usize = forms
+        .iter()
+        .map(|x| x["lances_mm"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(lances, 20);
+    assert!(forms.iter().all(|x| x["note"] == "BRIDGE 25×6×5 UP"), "{f}");
+    // A two-way instance's reference holds a comma: CSV quotes it.
+    let csv = must(&mut s, "forms.list", json!({"part": "p", "csv": true}));
+    let text = csv["csv"].as_str().unwrap();
+    assert!(text.contains("\"p/row/b/p1/1,4\","), "{text}");
+}
+
+/// #1508 acceptance 3: a lanced bridge pressed 5 mm down clashes with a
+/// part 3 mm under the sheet; with no bridge, nothing does. `check
+/// --interference` says so too.
+#[test]
+fn acceptance_3_a_bridge_pressed_down_clashes_with_what_is_under_it() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[50.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"},
+               "direction": "down"}),
+    );
+    // A block 3 mm under the sheet's bottom face (z = 0): its top at z = -3 mm.
+    must(&mut s, "part.create", json!({"part": "blk"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "blk", "type": "box", "id": "k", "params": {"x": 40, "y": 20, "z": 5}}),
+    );
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "asm", "kind": "assembly"}),
+    );
+    for (id, of, origin) in [
+        ("i1", "p", [0.0, 0.0, 0.0]),
+        ("i2", "blk", [30.0, 20.0, -8.0]),
+    ] {
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "asm", "type": "instance", "id": id, "of": of,
+                   "placement": {"origin": origin, "z": [0, 0, 1], "x": [1, 0, 0]}}),
+        );
+    }
+    let v = must(&mut s, "interference", json!({"part": "asm"}));
+    assert_eq!(v["interferences"].as_array().unwrap().len(), 1, "{v}");
+    let c = must(
+        &mut s,
+        "check",
+        json!({"part": "asm", "interference": true}),
+    );
+    let found = c.to_string().contains("instances_interfere");
+    assert!(found, "{c}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "b"}));
+    let v = must(&mut s, "interference", json!({"part": "asm"}));
+    assert!(v["interferences"].as_array().unwrap().is_empty(), "{v}");
+}
+
+/// The shown solid's face names and its highest point in z (mm): what
+/// `inspect` gives with no feature, the part's result.
+fn shown(s: &mut Session) -> (Vec<String>, f64) {
+    let b = must(s, "inspect", json!({"part": "p"}))["bodies"][0].clone();
+    let mut names: Vec<String> = b["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    let top = b["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["point"][2].as_f64().unwrap() * 1e3)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (names, top)
+}
+
+/// #1508 acceptance 4: editing a form's sizes or its sketch rebuilds it
+/// (the built dimple's floor at the new depth, its centre at the moved
+/// point); deleting it gives back the plate as it was, face for face.
+#[test]
+fn acceptance_4_edits_rebuild_and_a_delete_restores_the_plate() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[30.0, 30.0]]);
+    let (plain, plain_top) = shown(&mut s);
+    assert!((plain_top - 2.0).abs() < 1e-9, "{plain_top}");
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "12 mm", "depth": "2.5 mm"}),
+    );
+    // Pressed up 2.5 mm from the top (z = 2 mm): its floor's mould line,
+    // the highest point, at 4.5 mm.
+    let (formed, top) = shown(&mut s);
+    assert_ne!(formed, plain);
+    assert!((top - 4.5).abs() < 1e-9, "{top}");
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "d", "depth": "3 mm"}),
+    );
+    let (_, top) = shown(&mut s);
+    assert!((top - 5.0).abs() < 1e-9, "{top}");
+    // The sketch's point moves: the form follows.
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [{"op": "move", "id": "p1", "at": [60, 30]}]}),
+    );
+    let three = must(&mut s, "forms.list", json!({"part": "p"}));
+    let x = three["forms"][0]["centre_mm"][0].as_f64().unwrap();
+    assert!((x - 60.0).abs() < 1e-6, "{three}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "d"}));
+    let (after, top) = shown(&mut s);
+    assert_eq!(after, plain);
+    assert!((top - 2.0).abs() < 1e-9, "{top}");
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert!(v.get("forms").is_none(), "{v}");
+}
+
+/// Moving a point of a base flange's sketch rebuilds it: the sketch edit
+/// once reached an `unreachable!` for base flanges (and forms).
+#[test]
+fn a_base_flanges_sketch_edits() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[30.0, 30.0]]);
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [{"op": "move", "id": "q3", "at": [110, 60]}]}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
+}
+
+/// A mirror's copy of a formed plate holds the forms too, each under the
+/// mirror: its sheet report, flat and forms list read them.
+#[test]
+fn a_mirror_copy_keeps_its_forms() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "mirror", "id": "m", "solid": "plate", "plane": "yz", "operation": "new"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "m"}));
+    let refs: Vec<&str> = v["forms"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .map(|f| f["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs, ["p/m/b/p2", "p/m/d/p1"], "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "m"}));
+    let forms = f["forms"].as_array().unwrap_or_else(|| panic!("{f}"));
+    assert_eq!(forms.len(), 2, "{f}");
+    // The rims are no holes: the copy's outline alone.
+    assert_eq!(f["loops"].as_array().unwrap().len(), 1, "{f}");
+    let l = must(&mut s, "forms.list", json!({"part": "p", "solid": "m"}));
+    let d = l["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ref"] == "p/m/d/p1")
+        .unwrap_or_else(|| panic!("{l}"));
+    // Mirrored in yz: the dimple's centre at x = -25 mm.
+    let x = d["centre_mm"][0].as_f64().unwrap();
+    assert!((x + 25.0).abs() < 1e-6, "{d}");
+    // The source keeps its own.
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 2, "{v}");
+}

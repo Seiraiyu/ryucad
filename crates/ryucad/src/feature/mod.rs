@@ -434,6 +434,7 @@ pub(crate) static KINDS: &[&dyn FeatureKind] = &[
     &crate::path::Paths,
     &crate::body::WholeBodies,
     &crate::sheet_metal::SheetMetal,
+    &crate::form::Forms,
     &crate::tweak::Tweaks,
     &import::Imports,
     &blank::Blanks,
@@ -608,8 +609,13 @@ pub(crate) fn check_sweep(part: &Part, order: &[Id], id: &Id, f: &Feature) -> Re
     };
     // A hole's points must be points of its sketch; whether it has any
     // to drill when it lists none only rebuild can tell.
-    if let Feature::Hole(h) = f {
-        for (i, e) in h.points.iter().enumerate() {
+    let points = match f {
+        Feature::Hole(h) => Some((&h.points, "a hole drills at points")),
+        Feature::Form(x) => Some((&x.points, "a form presses at points")),
+        _ => None,
+    };
+    if let Some((points, what)) = points {
+        for (i, e) in points.iter().enumerate() {
             match sk.entities.get(e).map(|x| &x.geometry) {
                 None => {
                     return Err(
@@ -623,7 +629,7 @@ pub(crate) fn check_sweep(part: &Part, order: &[Id], id: &Id, f: &Feature) -> Re
                 Some(g) => {
                     return Err(Error::new(
                         Code::ReferenceWrongKind,
-                        format!("a hole drills at points; {e} is a {}", g.type_name()),
+                        format!("{what}; {e} is a {}", g.type_name()),
                     )
                     .with("entity", e)
                     .with("pointer", format!("/points/{i}")));
@@ -892,6 +898,7 @@ mod tests {
             ("flange", solid, Never),
             ("unfold", solid, Never),
             ("refold", solid, Never),
+            ("form", solid, Never),
             ("move_face", None, Never),
             ("replace_face", None, Never),
             ("draft", None, Never),

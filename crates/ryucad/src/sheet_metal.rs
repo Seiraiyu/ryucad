@@ -138,6 +138,26 @@ pub fn reason(e: &S) -> (&'static str, &'static str, Vec<(&'static str, Name)>) 
             "a flange's end lies on a bend, and its relief would cut into that bend",
             vec![("edge", *edge), ("vertex", *vertex), ("bend", *bend)],
         ),
+        S::FormOnBend { form, face } => (
+            "form_on_bend",
+            "a form borders a bend, a wall or two flanges: it must lie inside one flange",
+            vec![("form", *form), ("face", *face)],
+        ),
+        S::FormOffFlange { form, face } => (
+            "form_off_flange",
+            "a form's footprint reaches past its flange's side",
+            vec![("form", *form), ("face", *face)],
+        ),
+        S::FormsMeet { forms: [a, b] } => (
+            "forms_meet",
+            "two forms' footprints overlap",
+            vec![("a", *a), ("b", *b)],
+        ),
+        S::BadFormSize { form, .. } => (
+            "bad_form_size",
+            "a size out of range for the form",
+            vec![("form", *form)],
+        ),
         S::NotSheetAfter { .. } => (
             "not_sheet_after",
             "the flanged solid isn't sheet metal",
@@ -213,6 +233,7 @@ pub fn refusal(
         .with("kernel", format!("{e:?}"));
     match x {
         S::BadSize { what, .. } => err = err.with("what", size_name(*what)),
+        S::BadFormSize { what, .. } => err = err.with("what", what.as_str()),
         S::ReliefOnBend { setback_nm, .. } => {
             err = err.with("setback", format!("{} mm", mm_up(*setback_nm)));
         }
@@ -637,22 +658,25 @@ pub fn flange(
     let r = resolve(part, solids, id, f, before)?;
     let key = crate::rebuild::op_key(&part.id, id);
     run.job.check()?;
-    let made =
-        ryukei::sheet_metal::flange(key, &r.built.body, &r.flanges, &SheetOptions::default())
-            .map_err(|e| {
-                let after = matches!(e, ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. }));
-                let err = refusal(&part.id, id, "flange", (r.target, r.built), e);
-                if !after {
-                    return err;
-                }
-                let ends = ryukei::sheet_metal::bend_ends(
-                    &r.built.body,
-                    &r.flanges,
-                    &SheetOptions::default(),
-                )
+    let forms = crate::form::sites(r.built);
+    let made = ryukei::sheet_metal::flange_with(
+        key,
+        &r.built.body,
+        &r.flanges,
+        &SheetOptions::default(),
+        &forms,
+    )
+    .map_err(|e| {
+        let after = matches!(e, ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. }));
+        let err = refusal(&part.id, id, "flange", (r.target, r.built), e);
+        if !after {
+            return err;
+        }
+        let ends =
+            ryukei::sheet_metal::bend_ends(&r.built.body, &r.flanges, &SheetOptions::default())
                 .unwrap_or_default();
-                with_bend_ends(err, &part.id, r.target, &ends)
-            })?;
+        with_bend_ends(err, &part.id, r.target, &ends)
+    })?;
     run.job.check()?;
     let origins = flange_origins(id, key, r.built, &r.flanges, &made);
     let built = crate::rebuild::finish(id, "flange", made, origins)?;
@@ -1224,7 +1248,7 @@ impl FeatureKind for SheetMetal {
     }
 
     fn default_target(&self, ty: &str, cx: &mut Write<'_>) -> crate::error::Result<()> {
-        if !matches!(ty, "flange" | "unfold" | "refold")
+        if !matches!(ty, "flange" | "unfold" | "refold" | "form")
             || cx.given.fields.target.is_some()
             || cx.given.fields.targets.is_some()
         {

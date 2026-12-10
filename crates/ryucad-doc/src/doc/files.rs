@@ -7,6 +7,7 @@ use super::blend::{Chamfer, Fillet};
 use super::body::{Mirror, Offset, Shell, Split};
 use super::datum::Datum;
 use super::edit::{DeleteBlend, DeleteFace, ResizeBlend};
+use super::form::Form;
 use super::geometry::GeomRef;
 use super::hole::Hole;
 use super::id::{Id, ProjectId};
@@ -90,7 +91,7 @@ pub const THIN_WALL: f64 = 1e-5;
 /// 25.C), 25 a hole's new geometry and cosmetic threads (ryucad 28.B), 26
 /// a hole at places and a fill pattern (ryucad 28.C), 27 a partial
 /// `delete_blend` (ryukei 23.D), 28 a board blank and an instance's
-/// `pcba` usage (ryueda 9.B). A
+/// `pcba` usage (ryueda 9.B), 29 a form (ryucad 42.B). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -107,6 +108,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::edit::FORMAT,
         super::edit::PARTIAL_FORMAT,
         super::blank::FORMAT,
+        super::form::FORMAT,
         super::hole::INTENT_FORMAT,
         super::hole::GEOMETRY_FORMAT,
         super::hole::PLACES_FORMAT,
@@ -264,6 +266,7 @@ pub enum Feature {
     Unfold(Box<Unfold>),
     /// A sheet metal solid folded back by its unfold's flat map.
     Refold(Box<Refold>),
+    Form(Box<Form>),
     /// Faces of a solid moved: translated, turned or offset (ryucad 17).
     MoveFace(Box<MoveFace>),
     /// Faces of a solid given another face's surface or a plane.
@@ -689,6 +692,12 @@ fn expression_strings(v: &mut Value) -> Vec<&mut String> {
                 out.extend(super::sheet_metal::expression_strings(k, x));
             }
             ("thickness", Value::String(s)) => out.push(s),
+            // A form's sizes (ryucad 42.B); its ramp is {angle} or {length}.
+            ("width" | "kerf" | "rotation" | "hole_diameter", Value::String(s)) => out.push(s),
+            ("ramp", Value::Object(r)) => out.extend(r.values_mut().filter_map(|x| match x {
+                Value::String(s) => Some(s),
+                _ => None,
+            })),
             ("faces", g) => out.extend(super::body::expression_strings(g)),
             ("diameter", Value::String(s)) => out.push(s),
             ("distance", Value::String(s)) => out.push(s),
@@ -828,8 +837,11 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a board blank and an instance's pcba usage are 28
-    // (ryueda 9.B).
+    // Highest first: a form is 29 (ryucad 42.B).
+    if ty == Some("form") {
+        return super::form::FORMAT;
+    }
+    // Then a board blank and an instance's pcba usage are 28 (ryueda 9.B).
     if ty == Some("board_blank") || (ty == Some("instance") && v.get("pcba").is_some()) {
         return super::blank::FORMAT;
     }
@@ -1148,7 +1160,7 @@ pub fn feature_acts(v: &Value) -> Acts {
             out.acts_on = ids(v.get("target"));
         }
         Some("base_flange") => out.founds = true,
-        Some("flange" | "unfold" | "refold") => out.acts_on = ids(v.get("target")),
+        Some("flange" | "unfold" | "refold" | "form") => out.acts_on = ids(v.get("target")),
         Some("shell" | "offset") => out.acts_on = ids(v.get("target")),
         Some(
             "move_face" | "replace_face" | "draft" | "delete_face" | "delete_blend"
@@ -1189,7 +1201,7 @@ pub fn rename_in_feature(v: &mut Value, from: &str, to: &str) -> bool {
 fn unknown_type(s: &str) -> Error {
     Error::new(
         Code::UnknownFeatureType,
-        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, insert, delete_body, plane, axis, point, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
+        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, insert, delete_body, plane, axis, point, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, form, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
     )
     .with("type", s)
 }
@@ -1227,6 +1239,7 @@ impl Feature {
             Feature::Flange(_) => "flange",
             Feature::Unfold(_) => "unfold",
             Feature::Refold(_) => "refold",
+            Feature::Form(_) => "form",
             Feature::Planar(_) => "planar",
             Feature::Fill(_) => "fill",
             Feature::Extract(_) => "extract",
@@ -1277,6 +1290,9 @@ impl Feature {
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
         // Highest first, as `feature_format`.
+        if let Feature::Form(_) = self {
+            return super::form::FORMAT;
+        }
         if let Feature::DeleteBlend(d) = self
             && d.partial
         {
@@ -1397,6 +1413,7 @@ impl Feature {
             Feature::Planar(_) => super::sweep::SURFACE_FORMAT,
             Feature::BaseFlange(_) | Feature::Flange(_) => super::sheet_metal::FORMAT,
             Feature::Unfold(_) | Feature::Refold(_) => super::sheet_metal::UNFOLD_FORMAT,
+            Feature::Form(_) => super::form::FORMAT,
             Feature::Fill(_) | Feature::Extract(_) | Feature::Sew(_) | Feature::Thicken(_) => {
                 super::surface::FORMAT
             }
@@ -1448,6 +1465,7 @@ impl Feature {
             Feature::Flange(f) => f.fields(),
             Feature::Unfold(u) => u.fields(),
             Feature::Refold(r) => r.fields(),
+            Feature::Form(x) => x.fields(),
             Feature::Fill(x) => x.fields(),
             Feature::Extract(x) => x.fields(),
             Feature::Sew(x) => x.fields(),
@@ -1505,6 +1523,7 @@ impl Feature {
             "flange" => Feature::Flange(Box::new(Flange::from_fields(&mut o, default, env)?)),
             "unfold" => Feature::Unfold(Box::new(Unfold::from_fields(&mut o, default, env)?)),
             "refold" => Feature::Refold(Box::new(Refold::from_fields(&mut o)?)),
+            "form" => Feature::Form(Box::new(Form::from_fields(&mut o, default, env)?)),
             "hole" => Feature::Hole(Box::new(Hole::from_fields(&mut o, default, env)?)),
             "cosmetic_thread" => Feature::CosmeticThread(Box::new(
                 super::thread::CosmeticThread::from_fields(&mut o, default, env)?,
@@ -1588,6 +1607,7 @@ impl Feature {
             | Feature::Flange(_)
             | Feature::Unfold(_)
             | Feature::Refold(_)
+            | Feature::Form(_)
             | Feature::MoveFace(_)
             | Feature::ReplaceFace(_)
             | Feature::Draft(_)
@@ -1622,6 +1642,7 @@ impl Feature {
             Feature::Flange(f) => vec![&f.target],
             Feature::Unfold(u) => vec![&u.target],
             Feature::Refold(r) => vec![&r.target],
+            Feature::Form(x) => vec![&x.target],
             // The sheets a sew consumes, as a boolean's tools are its.
             Feature::Sew(s) => s.sheets.iter().collect(),
             // A thicken's targets, then the sheet it consumes.
@@ -1907,6 +1928,7 @@ impl Feature {
             Feature::Loft(l) => l.sketches(),
             Feature::Planar(p) => p.profile.sketch().into_iter().collect(),
             Feature::BaseFlange(b) => vec![&b.sketch],
+            Feature::Form(x) => vec![&x.sketch],
             _ => Vec::new(),
         }
     }
@@ -2090,6 +2112,68 @@ fn vector(v: &Value, at: &str) -> Result<[f64; 3]> {
 mod tests {
     use super::*;
     use crate::doc::canonical;
+
+    #[test]
+    fn a_form_is_format_29_and_reads_its_sketch_and_target() {
+        const { assert!(FEATURE_FORMAT >= super::super::form::FORMAT) };
+        let id = |s: &str| Id::parse(s, "feature").unwrap();
+        let v = json!({"format": 29, "kind": FEATURE_KIND, "type": "form", "target": "plate",
+                       "sketch": "s", "points": ["p1"], "shape": "dimple", "diameter": "8 mm",
+                       "depth": "1.5 mm"});
+        let f = Feature::from_json(&v, Unit::Mm, &Env::empty()).unwrap();
+        assert_eq!((f.type_name(), f.format()), ("form", 29));
+        assert_eq!(feature_format(&v), 29);
+        assert_eq!(f.targets(), [&id("plate")]);
+        assert_eq!(f.profiles(), [&id("s")]);
+        assert!(!f.founds() && f.combine().is_none());
+        assert!(f.references().is_empty());
+        assert_eq!(
+            feature_acts(&v),
+            Acts {
+                acts_on: vec![id("plate")],
+                ..Acts::default()
+            }
+        );
+        assert_eq!(f.to_json(), v);
+        let b = json!({"format": 29, "kind": FEATURE_KIND, "type": "form", "target": "plate",
+                       "sketch": "s", "points": ["p1"], "shape": "lanced_bridge", "length": "25 mm",
+                       "width": "w", "height": "5 mm", "ramp": {"angle": "a"}, "kerf": "0.2 mm",
+                       "rotation": "r"});
+        let fields: Vec<String> = expression_fields(&b).into_iter().map(|(p, _)| p).collect();
+        for p in [
+            "/length",
+            "/width",
+            "/height",
+            "/ramp/angle",
+            "/kerf",
+            "/rotation",
+        ] {
+            assert!(fields.iter().any(|x| x == p), "{p}: {fields:?}");
+        }
+    }
+
+    /// A pattern of forms keeps its own format (design 1320's seventh
+    /// departure, the owner's call on #1521): its seed form's file, at
+    /// 29, is what stops a ryucad from before forms, whose newest format
+    /// is 28, from reading the part.
+    #[test]
+    fn an_older_reader_refuses_a_formed_part_through_its_seed() {
+        let form = json!({"format": 29, "kind": FEATURE_KIND, "type": "form", "target": "plate",
+                          "sketch": "t", "points": ["p1"], "shape": "dimple", "diameter": "8 mm",
+                          "depth": "1.5 mm"});
+        let pattern = json!({"format": 3, "kind": FEATURE_KIND, "type": "pattern", "form": "linear",
+                             "features": ["d"], "direction": "x", "spacing": "10 mm", "count": 3,
+                             "targets": ["plate"]});
+        let p = Feature::from_json(&pattern, Unit::Mm, &Env::empty()).unwrap();
+        assert_eq!((p.format(), feature_format(&pattern)), (3, 3));
+        assert_eq!(feature_format(&form), super::super::form::FORMAT);
+        let older = super::super::form::FORMAT - 1;
+        assert!(header(&pattern, FEATURE_KIND, older).is_ok());
+        let Err(e) = header(&form, FEATURE_KIND, older) else {
+            panic!("an older reader read a form");
+        };
+        assert_eq!(e.code, Code::FormatTooNew, "{e:?}");
+    }
 
     #[test]
     fn a_thin_wall_threshold_is_format_5_and_round_trips() {

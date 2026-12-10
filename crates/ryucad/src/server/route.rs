@@ -298,6 +298,12 @@ pub(crate) fn dispatch(
             min_engagement,
             rev.as_deref(),
         ),
+        Request::FormsList {
+            part,
+            solid,
+            csv,
+            rev,
+        } => crate::form::request(session, &part, solid.as_deref(), csv, rev.as_deref()),
         Request::HolesList {
             part,
             solid,

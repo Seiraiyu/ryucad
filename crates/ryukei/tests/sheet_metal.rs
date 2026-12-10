@@ -885,3 +885,198 @@ fn a_bend_outside_tab_beside_a_bend_unfolds_and_refolds() {
     let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
     same_shape(&back, &out, 1e-9);
 }
+
+use ryukei::sheet_metal::{Form, FormShape, FormSpec, form, recognize_with};
+
+fn form_at(key: u128, x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
+    FormSpec {
+        key: ryukei::name::Name::from_u128(key),
+        frame: Frame::new(
+            Point3::new(x, y, T),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up,
+        shape,
+        radius: 0.0005,
+    }
+}
+
+/// The faces each form made, from the journal's `Placed` events.
+fn forms_of(j: &ryukei::name::Journal, specs: &[FormSpec]) -> Vec<Form> {
+    specs
+        .iter()
+        .map(|s| {
+            let mut faces: Vec<_> = j
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    ryukei::name::Event::Placed { tool, to, .. } if tool.0 == s.key.to_u128() => {
+                        Some(*to)
+                    }
+                    _ => None,
+                })
+                .collect();
+            faces.sort();
+            faces.dedup();
+            Form { name: s.key, faces }
+        })
+        .collect()
+}
+
+const DIMPLE: FormShape = FormShape::Dimple {
+    diameter: 0.008,
+    depth: 0.0015,
+    angle: FRAC_PI_2,
+    hole: None,
+};
+
+#[test]
+fn dimples_and_bridges_press_into_a_plate_that_stays_sheet_metal() {
+    let b = plate();
+    let specs = [
+        form_at(1, 0.009, 0.015, false, DIMPLE),
+        form_at(
+            2,
+            0.026,
+            0.015,
+            true,
+            FormShape::LancedBridge {
+                length: 0.016,
+                width: 0.006,
+                height: 0.004,
+                run: 0.004,
+                kerf: 0.0001,
+            },
+        ),
+    ];
+    let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[]).unwrap();
+    assert!(ryukei::check::check(&out).is_empty());
+    assert!(ryukei::check::check_intersections(&out).is_empty());
+    let forms = forms_of(&j, &specs);
+    assert!(forms.iter().all(|f| !f.faces.is_empty()));
+    let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+    assert_eq!((m.flanges.len(), m.forms.len()), (1, 2));
+    let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+    assert_eq!(u.pattern.loops.len(), 1);
+    let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    same_shape(&back, &out, 1e-9);
+}
+
+#[test]
+fn forms_that_meet_or_leave_their_flange_are_refused() {
+    let b = plate();
+    let meet = [
+        form_at(1, 0.012, 0.015, false, DIMPLE),
+        form_at(2, 0.016, 0.015, false, DIMPLE),
+    ];
+    assert!(matches!(
+        form(K, &b, &meet, &SheetOptions::default(), &[]),
+        Err(Error::InvalidSheetMetal(SheetMetalError::FormsMeet { .. }))
+    ));
+    let off = [form_at(1, 0.001, 0.015, false, DIMPLE)];
+    assert!(matches!(
+        form(K, &b, &off, &SheetOptions::default(), &[]),
+        Err(Error::InvalidSheetMetal(
+            SheetMetalError::FormOffFlange { .. }
+        ))
+    ));
+}
+
+/// A pressed form's solid is the plate less its footprint plus its
+/// piece, and a deeper or taller form renames no face the shallower one
+/// had.
+#[test]
+fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_rename_nothing() {
+    let b = plate();
+    let vol = |x: &Body| {
+        mass(x, 1.0, &MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    let names = |x: &Body| {
+        x.faces()
+            .map(|f| x.face(f).unwrap().name)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let shapes = [
+        (
+            FormShape::Dimple {
+                diameter: 0.008,
+                depth: 0.0015,
+                angle: FRAC_PI_2,
+                hole: Some(0.002),
+            },
+            FormShape::Dimple {
+                diameter: 0.008,
+                depth: 0.002,
+                angle: FRAC_PI_2,
+                hole: Some(0.002),
+            },
+        ),
+        (
+            FormShape::LancedBridge {
+                length: 0.018,
+                width: 0.006,
+                height: 0.004,
+                run: 0.004,
+                kerf: 0.0001,
+            },
+            FormShape::LancedBridge {
+                length: 0.018,
+                width: 0.006,
+                height: 0.005,
+                run: 0.004,
+                kerf: 0.0001,
+            },
+        ),
+    ];
+    for (shape, deeper) in shapes {
+        let s = form_at(1, 0.02, 0.015, true, shape);
+        let (out, _) = form(K, &b, &[s], &SheetOptions::default(), &[]).unwrap();
+        let (piece, cut, _) = ryukei::sheet_metal::form_tools(&s, T).unwrap();
+        // The cut is 3 t high: its footprint times t is a third of it.
+        let footprint = vol(&cut) / 3.0;
+        let want = vol(&b) - footprint + vol(&piece);
+        assert!(
+            (vol(&out) - want).abs() < 1e-12,
+            "{shape:?}: {} {}",
+            vol(&out),
+            want
+        );
+        let (out2, _) = form(
+            K,
+            &b,
+            &[form_at(1, 0.02, 0.015, true, deeper)],
+            &SheetOptions::default(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(names(&out), names(&out2), "{shape:?}");
+    }
+}
+
+#[test]
+fn a_flange_beside_a_form_keeps_it() {
+    let b = plate();
+    let s = form_at(1, 0.012, 0.015, false, DIMPLE);
+    let (formed, j) = form(K, &b, &[s], &SheetOptions::default(), &[]).unwrap();
+    let forms = forms_of(&j, &[s]);
+    let e = top_edges(&formed)[0];
+    let (out, j2) = ryukei::sheet_metal::flange_with(
+        OpKey(12),
+        &formed,
+        &[edge_flange(e)],
+        &SheetOptions::default(),
+        &forms,
+    )
+    .unwrap();
+    let forms: Vec<Form> = forms
+        .iter()
+        .map(|x| ryukei::sheet_metal::form_renamed(x, &j2))
+        .collect();
+    let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+    assert_eq!((m.flanges.len(), m.bends.len(), m.forms.len()), (2, 1, 1));
+}
