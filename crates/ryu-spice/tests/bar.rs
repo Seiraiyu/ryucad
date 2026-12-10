@@ -12,7 +12,12 @@ use std::time::{Duration, Instant};
 /// machine (`RYUSPICE_BARS=1 cargo test -p ryu-spice --release --test
 /// bar -- --nocapture` prints the time), with headroom, and recorded
 /// with the machine it was measured on.
-const BAR_MS: Option<u64> = None;
+///
+/// Measured 2026-12-10 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs
+/// in the container, 32 GB; load 0.30), release, unpinned, at 9d98ee014:
+/// 11.92, 12.04 and 11.90 ms (124 points, v(n500) ending at 0.5246 V).
+/// Twice the slowest, rounded up to the next 10 ms.
+const BAR_MS: Option<u64> = Some(30);
 
 /// Whether this machine is set aside for measuring (`RYUSPICE_BARS=1`).
 fn strict() -> bool {
