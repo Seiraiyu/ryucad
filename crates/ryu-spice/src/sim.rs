@@ -57,10 +57,11 @@
 use crate::Error;
 use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, Waveforms};
 use crate::circuit::{Flat, FlatKind};
-use crate::core::{Device, Init, Integration, Load, Mode, Options, Sink, Work};
+use crate::core::{AcLoad, C64, Device, Init, Integration, Load, Mode, Options, Sink, Work};
 use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
 use crate::matrix::{Pattern, Sparse};
+use rayon::prelude::*;
 
 /// A flat circuit and its options, ready to run any analysis.
 #[derive(Clone, Debug)]
@@ -90,6 +91,7 @@ impl Simulator {
         match analysis {
             Analysis::Op => self.op(work),
             Analysis::Dc(s) => self.dc(s, work),
+            Analysis::Ac(s) => self.ac(s, work),
             _ => Err(Error::Unsupported {
                 line: 0,
                 what: "this analysis (a later 12.B task)".into(),
@@ -172,6 +174,63 @@ impl Simulator {
             xs,
             &rows,
         ))
+    }
+
+    fn ac(&self, spec: &AcSweep, work: &Work) -> Result<Waveforms, Error> {
+        let freqs = frequencies(spec, work.limits.freq_points)?;
+        let mut e = self.engine(work, false)?;
+        e.operating_point(Mode::Dc, "op")?;
+        e.load(Mode::Dc, Init::Float, 0.0, Integration::default(), 1.0);
+        let n = e.x.len() - 1;
+        let mut pattern = Pattern::new(n);
+        {
+            let mut ctx = AcLoad {
+                sink: Sink::Pattern(&mut pattern),
+                x: &e.x,
+                state0: &e.states[0],
+                omega: 0.0,
+            };
+            for d in &e.devices {
+                d.ac_load(&mut ctx);
+            }
+        }
+        let (devices, x, state0, unknowns) = (&e.devices, &e.x, &e.states[0], &e.unknowns);
+        let solved: Vec<Result<Vec<C64>, Error>> = (0..freqs.len())
+            .into_par_iter()
+            .map(|k| {
+                work.poll()?;
+                let mut m = Sparse::<C64>::new(&pattern);
+                let mut b = vec![C64::ZERO; n];
+                let mut ctx = AcLoad {
+                    sink: Sink::Values(&mut m, &mut b),
+                    x,
+                    state0,
+                    omega: 2.0 * std::f64::consts::PI * freqs[k],
+                };
+                for d in devices {
+                    d.ac_load(&mut ctx);
+                }
+                m.solve(&mut b).map_err(|i| Error::Singular {
+                    unknown: unknowns[i + 1].clone(),
+                })?;
+                Ok(b)
+            })
+            .collect();
+        let mut rows = Vec::with_capacity(solved.len());
+        for r in solved {
+            rows.push(r?);
+        }
+        let complex = (1..=n)
+            .map(|v| (unknowns[v].clone(), rows.iter().map(|r| r[v - 1]).collect()))
+            .collect();
+        Ok(Waveforms {
+            analysis: "ac",
+            scale: "frequency".into(),
+            x: freqs,
+            real: Vec::new(),
+            complex,
+            log: e.log.clone(),
+        })
     }
 }
 

@@ -3,10 +3,11 @@
 //! and the caps. Each check states its tolerance and why.
 
 use ryu_spice::Error;
-use ryu_spice::analysis::{Analysis, DcSweep, Waveforms};
+use ryu_spice::analysis::{AcScale, AcSweep, Analysis, DcSweep, Waveforms};
 use ryu_spice::circuit::{Flat, FlatElement, FlatKind, Node, SourceValues};
-use ryu_spice::core::{Options, Work};
+use ryu_spice::core::{C64, Options, Work};
 use ryu_spice::sim::Simulator;
+use std::f64::consts::PI;
 
 /// A flat circuit written by hand: nodes by name, elements in order,
 /// each element's line its position from 1.
@@ -50,6 +51,11 @@ impl Net {
     fn c(mut self, name: &str, a: &str, b: &str, c: f64, ic: Option<f64>) -> Net {
         let (a, b) = (self.node(a), self.node(b));
         self.add(name, FlatKind::C { a, b, c, ic })
+    }
+
+    fn l(mut self, name: &str, a: &str, b: &str, l: f64, ic: Option<f64>) -> Net {
+        let (a, b) = (self.node(a), self.node(b));
+        self.add(name, FlatKind::L { a, b, l, ic })
     }
 
     fn v(mut self, name: &str, p: &str, n: &str, src: SourceValues) -> Net {
@@ -263,4 +269,124 @@ fn a_sweep_of_an_unknown_source_is_undefined() {
         matches!(e, Error::Undefined { what: "source", .. }),
         "{e:?}"
     );
+}
+
+fn ac(mag: f64) -> SourceValues {
+    SourceValues {
+        ac_mag: mag,
+        ..SourceValues::default()
+    }
+}
+
+fn rc_lowpass() -> Flat {
+    Net::new()
+        .v("v1", "in", "0", ac(1.0))
+        .r("r1", "in", "out", 1e3)
+        .c("c1", "out", "0", 1e-6, None)
+        .flat()
+}
+
+/// AC is one complex solve a point: within 1e-9 relative of
+/// `1/(1 + jωRC)`, far above the solve's roundings.
+#[test]
+fn an_rc_low_pass_is_3db_down_at_its_corner() {
+    let (r, c) = (1e3, 1e-6);
+    let fc = 1.0 / (2.0 * PI * r * c);
+    let w = run(
+        rc_lowpass(),
+        &Analysis::Ac(AcSweep {
+            scale: AcScale::Dec,
+            points: 1,
+            start: fc / 100.0,
+            stop: fc * 100.0,
+        }),
+    )
+    .unwrap();
+    assert_eq!((w.analysis, w.scale.as_str()), ("ac", "frequency"));
+    assert_eq!(w.x.len(), 5);
+    let out = w.complex("v(out)").unwrap();
+    for (&f, &h) in w.x.iter().zip(out) {
+        let want = C64::real(1.0) / C64::new(1.0, 2.0 * PI * f * r * c);
+        assert!((h - want).abs() <= 1e-9 * want.abs(), "{f}: {h:?}");
+    }
+    let corner = run(
+        rc_lowpass(),
+        &Analysis::Ac(AcSweep {
+            scale: AcScale::Lin,
+            points: 1,
+            start: fc,
+            stop: fc,
+        }),
+    )
+    .unwrap();
+    let h = corner.complex("v(out)").unwrap()[0];
+    let db = 20.0 * ryu_math::ln(h.abs()) / ryu_math::ln(10.0);
+    assert!((db - -3.0103).abs() < 1e-4, "{db}");
+    assert!((h.phase_deg() - -45.0).abs() < 1e-9, "{}", h.phase_deg());
+}
+
+/// A parallel RLC driven by a current: at `1/(2π√(LC))` the L and C
+/// cancel and the node sees R alone; everywhere its impedance.
+#[test]
+fn a_tank_resonates_at_its_frequency() {
+    let (r, l, c) = (1e3, 1e-3, 1e-6);
+    let f0 = 1.0 / (2.0 * PI * ryu_math::sqrt(l * c));
+    let tank = || {
+        Net::new()
+            .i("i1", "0", "t", ac(1.0))
+            .r("r1", "t", "0", r)
+            .l("l1", "t", "0", l, None)
+            .c("c1", "t", "0", c, None)
+            .flat()
+    };
+    let w = run(
+        tank(),
+        &Analysis::Ac(AcSweep {
+            scale: AcScale::Lin,
+            points: 1,
+            start: f0,
+            stop: f0,
+        }),
+    )
+    .unwrap();
+    let v = w.complex("v(t)").unwrap()[0];
+    assert!((v - C64::real(r)).abs() <= 1e-9 * r, "{v:?}");
+    let sweep = run(
+        tank(),
+        &Analysis::Ac(AcSweep {
+            scale: AcScale::Oct,
+            points: 4,
+            start: f0 / 4.0,
+            stop: f0 * 4.0,
+        }),
+    )
+    .unwrap();
+    let vt = sweep.complex("v(t)").unwrap();
+    for (&f, &v) in sweep.x.iter().zip(vt) {
+        let om = 2.0 * PI * f;
+        let y = C64::new(1.0 / r, om * c - 1.0 / (om * l));
+        let z = C64::real(1.0) / y;
+        assert!((v - z).abs() <= 1e-9 * z.abs(), "{f}: {v:?}");
+        assert!(v.abs() <= r * (1.0 + 1e-12));
+    }
+}
+
+#[test]
+fn ac_is_the_same_on_one_thread_or_four() {
+    let spec = Analysis::Ac(AcSweep {
+        scale: AcScale::Dec,
+        points: 20,
+        start: 1.0,
+        stop: 1e6,
+    });
+    let on = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| run(rc_lowpass(), &spec).unwrap())
+    };
+    let (one, four) = (on(1), on(4));
+    assert_eq!(one.x.len(), 121);
+    assert_eq!(one, four);
 }
