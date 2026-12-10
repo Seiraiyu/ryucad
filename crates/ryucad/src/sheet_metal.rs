@@ -1245,7 +1245,7 @@ impl FeatureKind for SheetMetal {
     }
 
     fn default_target(&self, ty: &str, cx: &mut Write<'_>) -> crate::error::Result<()> {
-        if !matches!(ty, "flange" | "unfold" | "refold")
+        if !matches!(ty, "flange" | "unfold" | "refold" | "form")
             || cx.given.fields.target.is_some()
             || cx.given.fields.targets.is_some()
         {
