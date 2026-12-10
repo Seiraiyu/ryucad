@@ -103,6 +103,19 @@ enum Command {
     /// Hole tools that need no model.
     #[command(subcommand)]
     Hole(HoleCmd),
+    /// Every form of a part's sheet-metal solid, patterns expanded: its ref,
+    /// shape, direction, note, centre, flange, faces, and its least
+    /// clearances in the flat to a bend line, the outline, a hole and another form.
+    Forms {
+        part: String,
+        /// Only this solid's forms.
+        solid: Option<String>,
+        /// One row per form as CSV.
+        #[arg(long)]
+        csv: bool,
+        #[command(flatten)]
+        rev: RevArg,
+    },
     /// Every hole of a part, patterns and mirrors expanded: its ref, spec, type,
     /// position, axis, sizes, depths, thread, faces and feature.
     Holes {
@@ -5407,6 +5420,17 @@ fn request(cmd: &Command) -> Option<Request> {
             offline: *offline,
             dry_run: *dry_run,
             expected_revision: expect.clone(),
+        },
+        Command::Forms {
+            part,
+            solid,
+            csv,
+            rev,
+        } => Request::FormsList {
+            part: part.clone(),
+            solid: solid.clone(),
+            csv: *csv,
+            rev: rev.rev.clone(),
         },
         Command::Holes {
             part,

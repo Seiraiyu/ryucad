@@ -1391,6 +1391,20 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<u32>,
     },
+    /// Every form of a part's sheet-metal solid (`forms`, ryucad 42.B):
+    /// its shape, sizes, direction, centre, flange, faces and clearances
+    /// in the flat; or as CSV.
+    #[serde(rename = "forms.list")]
+    FormsList {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solid: Option<String>,
+        /// One row per form as CSV text, in `csv`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        csv: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// Every hole of a part (`holes`): each place of each hole feature,
     /// with patterns and mirrors expanded, in a fixed order; or one by its
     /// reference, as CSV, or grouped by spec.

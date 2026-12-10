@@ -676,6 +676,181 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
     out
 }
 
+/// The least distance between two segments in the plane.
+fn seg_seg(a: [ryukei::geom::Point2; 2], b: [ryukei::geom::Point2; 2]) -> f64 {
+    use ryukei::geom::Point2;
+    let pt_seg = |p: Point2, s: [Point2; 2]| {
+        let (dx, dy) = (s[1].x - s[0].x, s[1].y - s[0].y);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 == 0.0 {
+            0.0
+        } else {
+            (((p.x - s[0].x) * dx + (p.y - s[0].y) * dy) / l2).clamp(0.0, 1.0)
+        };
+        p.distance(Point2::new(s[0].x + t * dx, s[0].y + t * dy))
+    };
+    let cross = |o: Point2, p: Point2, q: Point2| (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+    let (d1, d2) = (cross(b[0], b[1], a[0]), cross(b[0], b[1], a[1]));
+    let (d3, d4) = (cross(a[0], a[1], b[0]), cross(a[0], a[1], b[1]));
+    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+        return 0.0;
+    }
+    pt_seg(a[0], b)
+        .min(pt_seg(a[1], b))
+        .min(pt_seg(b[0], a))
+        .min(pt_seg(b[1], a))
+}
+
+/// The least distance between two polylines, `closed` saying whether
+/// each closes on itself.
+fn poly_poly(a: &[ryukei::geom::Point2], ca: bool, b: &[ryukei::geom::Point2], cb: bool) -> f64 {
+    let segs = |p: &[ryukei::geom::Point2], closed: bool| {
+        let n = if closed { p.len() } else { p.len().saturating_sub(1) };
+        (0..n).map(|k| [p[k], p[(k + 1) % p.len()]]).collect::<Vec<_>>()
+    };
+    let (sa, sb) = (segs(a, ca), segs(b, cb));
+    sa.iter()
+        .flat_map(|x| sb.iter().map(move |y| seg_seg(*x, *y)))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// `forms.list` (`ryucad forms`): each form of a part's sheet-metal solid
+/// (one solid, as `sheet.get` picks it), its shape, sizes, direction,
+/// centre and axis on the folded solid, flange, faces, and its least
+/// clearances in the flat to a bend line, the outline, a hole and another
+/// form, measured between polylines at the display chord (`chord_mm`).
+pub fn request(
+    session: &mut crate::session::Session,
+    part: &str,
+    solid: Option<&str>,
+    csv: bool,
+    rev: Option<&str>,
+) -> Result<Value> {
+    use ryukei::geom::Plane;
+    let (commit, f) = crate::sheet_metal::flat::of(
+        session,
+        part,
+        solid,
+        rev,
+        &crate::sheet_metal::flat::Options::default(),
+    )?;
+    let (_, s) = session.at(rev)?;
+    let pid = crate::part::part_id(part)?;
+    let p = s.project().part(&pid)?.clone();
+    let solids = Solids::of(&p);
+    let r = s.rebuilt(&pid)?.clone();
+    let (solid, _, built) = crate::sheet_metal::report::pick(&p, &r, &solids, Some(f.solid.as_str()))?;
+    let refs = site_refs(&built);
+    let forms: Vec<ryukei::sheet_metal::Form> = refs.iter().map(|(_, x)| x.clone()).collect();
+    let model = ryukei::sheet_metal::recognize_with(&built.body, &SheetOptions::default(), &forms)
+        .map_err(|e| crate::sheet_metal::refusal(&pid, &solid, "forms", (&solid, &built), e))?;
+    let flange_of: BTreeMap<Name, usize> = model.forms.iter().map(|x| (x.name, x.flange)).collect();
+    let pat = &f.pattern;
+    let b = pat.bounds;
+    let chord = crate::mesh::Quality::preferred()
+        .params((b.max() - b.min()).length().max(1e-3))
+        .chord;
+    let lines = |outer: bool| -> Vec<Vec<ryukei::geom::Point2>> {
+        pat.loops
+            .iter()
+            .filter(|l| l.outer == outer)
+            .map(|l| {
+                l.segments
+                    .iter()
+                    .flat_map(|sg| crate::sheet_metal::flat::polyline(sg, chord))
+                    .collect()
+            })
+            .collect()
+    };
+    let (outlines, holes) = (lines(true), lines(false));
+    let least = |of: &[ryukei::geom::Point2], others: &[Vec<ryukei::geom::Point2>], closed: bool| {
+        let d = others
+            .iter()
+            .map(|o| poly_poly(of, true, o, closed))
+            .fold(f64::INFINITY, f64::min);
+        d.is_finite().then(|| d * 1e3)
+    };
+    let mut rows = Vec::new();
+    for m in &f.marks {
+        let Some((key, site)) = refs
+            .iter()
+            .find(|(k, _)| format!("{pid}/{k}") == m.reference)
+        else {
+            continue;
+        };
+        let Some(&fl) = flange_of.get(&site.name) else {
+            continue;
+        };
+        let flange = &model.flanges[fl];
+        let side = Plane::new(*flange.sides[0].plane.frame());
+        let (centre, axis) = match frame_of(&built.body, &site.faces, &side) {
+            Some((fr, _)) => (
+                Some(fr.origin()),
+                Some(fr.z().get()),
+            ),
+            None => (None, None),
+        };
+        let bends: Vec<Vec<ryukei::geom::Point2>> =
+            pat.bend_lines.iter().map(|l| vec![l.start, l.end]).collect();
+        let others: Vec<Vec<ryukei::geom::Point2>> = f
+            .marks
+            .iter()
+            .filter(|o| o.reference != m.reference)
+            .map(|o| o.mark.outline.clone())
+            .collect();
+        let clear = json!({
+            "bend": least(&m.mark.outline, &bends, false),
+            "edge": least(&m.mark.outline, &outlines, true),
+            "hole": least(&m.mark.outline, &holes, true),
+            "form": least(&m.mark.outline, &others, true),
+        });
+        let owner = key.split('/').next().unwrap_or_default();
+        rows.push(json!({
+            "ref": m.reference,
+            "feature": owner,
+            "shape": m.shape,
+            "direction": m.direction,
+            "note": m.mark.note,
+            "centre_mm": centre.map(|c| json!([c.x * 1e3, c.y * 1e3, c.z * 1e3])),
+            "axis": axis.map(|a| json!([a.x, a.y, a.z])),
+            "flange": format!("{pid}/{solid}/{}", flange.name),
+            "faces": site.faces.iter().map(|n| format!("{pid}/{solid}/{n}")).collect::<Vec<_>>(),
+            "clearances_mm": clear,
+        }));
+    }
+    let mut v = if csv {
+        let num = |x: &Value| x.as_f64().map(|v| format!("{v}")).unwrap_or_default();
+        let mut text = String::from(
+            "ref,shape,direction,x_mm,y_mm,z_mm,flange,bend_mm,edge_mm,hole_mm,form_mm\n",
+        );
+        for r in &rows {
+            let c = &r["centre_mm"];
+            let k = &r["clearances_mm"];
+            text.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{},{},{}\n",
+                r["ref"].as_str().unwrap_or_default(),
+                r["shape"].as_str().unwrap_or_default(),
+                r["direction"].as_str().unwrap_or_default(),
+                num(&c[0]),
+                num(&c[1]),
+                num(&c[2]),
+                r["flange"].as_str().unwrap_or_default(),
+                num(&k["bend"]),
+                num(&k["edge"]),
+                num(&k["hole"]),
+                num(&k["form"]),
+            ));
+        }
+        json!({"csv": text})
+    } else {
+        json!({"schema": 1, "part": pid, "solid": solid, "forms": rows, "chord_mm": chord * 1e3})
+    };
+    if let Some(c) = commit {
+        v["commit"] = json!(c);
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

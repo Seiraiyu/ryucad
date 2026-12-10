@@ -204,3 +204,41 @@ fn a_flats_forms_are_notes_and_lances() {
     let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
     assert!(text.contains("LANCE") && text.contains("FORM_NOTES"));
 }
+
+#[test]
+fn forms_list_gives_each_form_and_its_clearances() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    let rows = v["forms"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{v}");
+    let d = rows.iter().find(|r| r["ref"] == "p/d/p1").unwrap();
+    assert_eq!(d["shape"], "dimple");
+    assert_eq!(d["feature"], "d");
+    let c = &d["centre_mm"];
+    assert!((c[0].as_f64().unwrap() - 25.0).abs() < 1e-6, "{d}");
+    assert!((c[1].as_f64().unwrap() - 30.0).abs() < 1e-6, "{d}");
+    // The rim: the mouth's 4 mm, the bend's trim at r + t = 3 mm, and a
+    // thickness; the plate's nearest edge is 25 mm from the centre.
+    let rim = 4.0 + 3.0 * (core::f64::consts::PI / 8.0).tan() + 2.0;
+    let edge = d["clearances_mm"]["edge"].as_f64().unwrap();
+    assert!((edge - (25.0 - rim)).abs() < 0.05, "{edge} {d}");
+    assert!(d["clearances_mm"]["bend"].is_null(), "{d}");
+    assert!(d["clearances_mm"]["hole"].is_null(), "{d}");
+    assert!(d["clearances_mm"]["form"].as_f64().unwrap() > 0.0, "{d}");
+    assert!(v["chord_mm"].as_f64().is_some());
+    let csv = must(&mut s, "forms.list", json!({"part": "p", "csv": true}));
+    let text = csv["csv"].as_str().unwrap();
+    assert!(text.starts_with("ref,shape,"), "{text}");
+    assert_eq!(text.lines().count(), 3, "{text}");
+}
