@@ -54,7 +54,20 @@ pub fn flange(
     flanges: &[EdgeFlange],
     options: &SheetOptions,
 ) -> Result<(Body, Journal), Error> {
-    let model = read(body, options, &[])?.model;
+    flange_with(key, body, flanges, options, &[])
+}
+
+/// [`flange`] of a part holding `forms` (ryucad 42.B): recognized with
+/// them set aside before and after, their faces carried through the
+/// booleans' journal.
+pub fn flange_with(
+    key: OpKey,
+    body: &Body,
+    flanges: &[EdgeFlange],
+    options: &SheetOptions,
+    forms: &[super::Form],
+) -> Result<(Body, Journal), Error> {
+    let model = read(body, options, forms)?.model;
     let tol = super::recognize::tolerance(options)?;
     let planned = plan::plan(body, &model, flanges, tol)?;
     // Every tool, before anything is applied.
@@ -99,7 +112,11 @@ pub fn flange(
         }
     }
     journal.append(j);
-    let after = match read(&out, options, &[]) {
+    let carried: Vec<super::Form> = forms
+        .iter()
+        .map(|x| super::form::form_renamed(x, &journal))
+        .collect();
+    let after = match read(&out, options, &carried) {
         Ok(r) => r.model,
         Err(fault) => {
             return Err(SheetMetalError::NotSheetAfter {

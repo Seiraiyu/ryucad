@@ -1053,3 +1053,26 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
         assert_eq!(names(&out), names(&out2), "{shape:?}");
     }
 }
+
+#[test]
+fn a_flange_beside_a_form_keeps_it() {
+    let b = plate();
+    let s = form_at(1, 0.012, 0.015, false, DIMPLE);
+    let (formed, j) = form(K, &b, &[s], &SheetOptions::default(), &[]).unwrap();
+    let forms = forms_of(&j, &[s]);
+    let e = top_edges(&formed)[0];
+    let (out, j2) = ryukei::sheet_metal::flange_with(
+        OpKey(12),
+        &formed,
+        &[edge_flange(e)],
+        &SheetOptions::default(),
+        &forms,
+    )
+    .unwrap();
+    let forms: Vec<Form> = forms
+        .iter()
+        .map(|x| ryukei::sheet_metal::form_renamed(x, &j2))
+        .collect();
+    let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+    assert_eq!((m.flanges.len(), m.bends.len(), m.forms.len()), (2, 1, 1));
+}
