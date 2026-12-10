@@ -658,9 +658,15 @@ pub fn flange(
     let r = resolve(part, solids, id, f, before)?;
     let key = crate::rebuild::op_key(&part.id, id);
     run.job.check()?;
-    let made =
-        ryukei::sheet_metal::flange(key, &r.built.body, &r.flanges, &SheetOptions::default())
-            .map_err(|e| {
+    let forms = crate::form::sites(r.built);
+    let made = ryukei::sheet_metal::flange_with(
+        key,
+        &r.built.body,
+        &r.flanges,
+        &SheetOptions::default(),
+        &forms,
+    )
+    .map_err(|e| {
                 let after = matches!(e, ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. }));
                 let err = refusal(&part.id, id, "flange", (r.target, r.built), e);
                 if !after {

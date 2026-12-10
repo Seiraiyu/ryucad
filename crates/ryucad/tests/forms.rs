@@ -69,3 +69,58 @@ fn a_dimple_and_a_bridge_build_and_the_plate_stays_sheet_metal() {
     assert_eq!(forms[0]["ref"], "p/b/p2", "{v}");
     assert_eq!(forms[1]["ref"], "p/d/p1", "{v}");
 }
+
+#[test]
+fn a_formed_plate_flanges_unfolds_and_flattens() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    let b = must(&mut s, "inspect", json!({"part": "p", "feature": "d"}))["bodies"][0].clone();
+    let point = |name: &Value| {
+        b["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| &v["name"] == name)
+            .unwrap()["point"]
+            .clone()
+    };
+    let near = |p: &Value, x: f64, z: f64| {
+        (p[0].as_f64().unwrap() - x).abs() < 1e-9 && (p[2].as_f64().unwrap() - z).abs() < 1e-9
+    };
+    let rim = b["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            let (a, c) = (point(&e["start"]), point(&e["end"]));
+            near(&a, 0.1, 0.002) && near(&c, 0.1, 0.002)
+        })
+        .map(|e| format!("p/plate/{}", e["name"].as_str().unwrap()))
+        .unwrap();
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "f", "edges": [rim], "angle": "90 deg", "length": "20 mm"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(
+        (
+            v["bends"].as_array().unwrap().len(),
+            v["forms"].as_array().unwrap().len()
+        ),
+        (1, 1),
+        "{v}"
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(f["loops"].as_array().unwrap().len(), 1, "{f}");
+    add(
+        &mut s,
+        json!({"type": "unfold", "id": "u", "target": "plate"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(f["loops"].as_array().unwrap().len(), 1, "{f}");
+}

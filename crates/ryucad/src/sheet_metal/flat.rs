@@ -170,8 +170,10 @@ pub fn of(
                     format!("unfold {u} of {solid} is in force: its own allowances made this flat"),
                 ));
             }
-            let pattern = ryukei::sheet_metal::redraw(&built.body, &flat.pattern, &options)
-                .map_err(kernel)?;
+            let forms = crate::form::sites(&built);
+            let pattern =
+                ryukei::sheet_metal::redraw_with(&built.body, &flat.pattern, &options, &forms)
+                    .map_err(kernel)?;
             let bends = pattern
                 .bend_lines
                 .iter()
@@ -197,7 +199,9 @@ pub fn of(
             }
         }
         None => {
-            let model = ryukei::sheet_metal::recognize(&built.body, &options).map_err(kernel)?;
+            let forms = crate::form::sites(&built);
+            let model = ryukei::sheet_metal::recognize_with(&built.body, &options, &forms)
+                .map_err(kernel)?;
             // A name of the solid from a reference given as text.
             let name = |text: &str, pointer: &str| -> Result<Name> {
                 let r = Reference::parse(text, &pid).map_err(|e| e.with("pointer", pointer))?;
