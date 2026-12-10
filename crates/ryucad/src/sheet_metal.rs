@@ -131,6 +131,13 @@ pub fn reason(e: &S) -> (&'static str, &'static str, Vec<(&'static str, Name)>) 
             "a flange set back from an end cuts into the base there, with no relief",
             vec![("edge", *edge), ("vertex", *vertex)],
         ),
+        S::ReliefOnBend {
+            edge, vertex, bend, ..
+        } => (
+            "relief_on_bend",
+            "a flange's end lies on a bend, and its relief would cut into that bend",
+            vec![("edge", *edge), ("vertex", *vertex), ("bend", *bend)],
+        ),
         S::NotSheetAfter { .. } => (
             "not_sheet_after",
             "the flanged solid isn't sheet metal",

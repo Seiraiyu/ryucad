@@ -142,6 +142,18 @@ pub enum SheetMetalError {
     /// A flange set back from the vertex at an end of its edge, cutting
     /// into the base there, with no relief.
     ReliefNeeded { edge: Name, vertex: Name },
+    /// An end of the flange on `edge` lies on a line of `bend`, and its
+    /// relief would reach that bend: `setback_nm` is the least end setback
+    /// (in nanometres, rounded up) that clears it. Also the refusal where
+    /// the bend-end notch can't be cut: the wall the edge bounds isn't
+    /// square to that bend's axis (`setback_nm` then leaves room for a
+    /// relief `t` wide).
+    ReliefOnBend {
+        edge: Name,
+        vertex: Name,
+        bend: Name,
+        setback_nm: u64,
+    },
     /// The flanged body isn't the sheet metal planned: recognition's
     /// refusal, or `NoSuchBend` naming a planned bend's inner face where
     /// no bend has it.
@@ -1400,6 +1412,15 @@ impl fmt::Display for SheetMetalError {
                 f,
                 "the flange on edge {edge} needs a relief at vertex {vertex}"
             ),
+            Self::ReliefOnBend {
+                edge,
+                vertex,
+                bend,
+                setback_nm,
+            } => write!(
+                f,
+                "the flange on edge {edge} has a relief at vertex {vertex} reaching bend {bend}: set that end back at least {setback_nm} nm"
+            ),
             Self::NotSheetAfter { fault } => {
                 write!(f, "the flanged body isn't sheet metal: {fault}")
             }
@@ -1550,6 +1571,18 @@ mod tests {
         assert_eq!(
             SheetMetalError::ReliefNeeded { edge: n, vertex: m }.to_string(),
             format!("the flange on edge {n} needs a relief at vertex {m}")
+        );
+        assert_eq!(
+            SheetMetalError::ReliefOnBend {
+                edge: n,
+                vertex: m,
+                bend: n,
+                setback_nm: 1_000_100,
+            }
+            .to_string(),
+            format!(
+                "the flange on edge {n} has a relief at vertex {m} reaching bend {n}: set that end back at least 1000100 nm"
+            )
         );
         assert_eq!(
             Error::from(SheetMetalError::NotSheetAfter {

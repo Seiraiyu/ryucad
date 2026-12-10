@@ -137,6 +137,15 @@ fn every_kernel_reason_has_a_name() {
         (S::DuplicateFlange { edge: n }, "duplicate_flange"),
         (S::FlangesMeet { vertex: n }, "flanges_meet"),
         (S::ReliefNeeded { edge: n, vertex: n }, "relief_needed"),
+        (
+            S::ReliefOnBend {
+                edge: n,
+                vertex: n,
+                bend: n,
+                setback_nm: 1,
+            },
+            "relief_on_bend",
+        ),
     ] {
         assert_eq!(reason(&e).0, want);
     }
