@@ -309,6 +309,9 @@ pub(super) fn classify(
                     Region::Group(g) => Some(Region::Group(g)),
                     _ => None,
                 })
+                .or_else(|| {
+                    beside_every(b, e, &faces, &strips, &edge_points[&e], &near, &far, eps)
+                })
                 .ok_or(SheetMetalError::Uncertain {
                     at: b.edges[e].name,
                 })?,
@@ -346,4 +349,40 @@ pub(super) fn classify(
         axes,
         sides,
     })
+}
+
+/// The group an edge between walls running across different strips moves
+/// with: the one beside each such strip on the edge's side of it, the
+/// edge lying at or past that strip's near or far bend line (#1465: a
+/// tab's bend end wall meeting another bend's end wall).
+#[allow(clippy::too_many_arguments)]
+fn beside_every(
+    b: &Body,
+    e: EdgeId,
+    faces: &BTreeMap<FaceId, Region>,
+    strips: &[(usize, &Strip)],
+    points: &[Point3],
+    near: &[Option<usize>],
+    far: &[Option<usize>],
+    eps: f64,
+) -> Option<Region> {
+    let mut group = None;
+    for f in shape::faces_of(b, e) {
+        let Region::Across(k) = faces[&f] else {
+            return None;
+        };
+        let s = strips.iter().find(|(j, _)| *j == k)?.1;
+        let xs: Vec<f64> = points.iter().map(|&p| local(s, p).x).collect();
+        let g = if xs.iter().all(|&x| x <= eps) {
+            near[k]?
+        } else if xs.iter().all(|&x| x >= s.length - eps) {
+            far[k]?
+        } else {
+            return None;
+        };
+        if *group.get_or_insert(g) != g {
+            return None;
+        }
+    }
+    group.map(Region::Group)
 }
