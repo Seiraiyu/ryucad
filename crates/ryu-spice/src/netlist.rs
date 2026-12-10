@@ -416,6 +416,174 @@ fn args(toks: &[Tok], flags: &[&str]) -> Result<Args, String> {
     Ok(a)
 }
 
+fn perr(line: usize, message: impl Into<String>) -> Error {
+    Error::Parse {
+        line,
+        message: message.into(),
+    }
+}
+
+fn unsup(line: usize, what: impl Into<String>) -> Error {
+    Error::Unsupported {
+        line,
+        what: what.into(),
+    }
+}
+
+/// A value with its line: `Parse` naming `who` when it doesn't read.
+fn val(line: usize, who: &str, t: &Tok) -> Result<Expr, Error> {
+    value(&t.text).map_err(|m| perr(line, format!("{who}: {m}")))
+}
+
+/// The SPICE2 polynomial `p0 + p1·x1 + … + pn·xn + p(n+1)·x1² + p(n+2)·x1·x2 + …`:
+/// each degree's monomials in lexicographic order of their
+/// non-decreasing variable indices, as many terms as coefficients. A
+/// one-variable polynomial with one coefficient is `p1·x1`.
+fn polynomial(vars: &[Expr], coefs: Vec<Expr>) -> Expr {
+    let mut coefs = coefs;
+    if vars.len() == 1 && coefs.len() == 1 {
+        coefs.insert(0, Expr::Num(0.0));
+    }
+    let n = vars.len();
+    let mut terms = Vec::new();
+    let mut combo: Vec<usize> = Vec::new();
+    for c in coefs {
+        let mut t = c;
+        for &i in &combo {
+            t = Expr::Binary(Binary::Mul, Box::new(t), Box::new(vars[i].clone()));
+        }
+        terms.push(t);
+        // The next monomial: the next non-decreasing tuple of this
+        // degree, or the first of the next degree.
+        let mut k = combo.len();
+        loop {
+            if k == 0 {
+                combo = vec![0; combo.len() + 1];
+                break;
+            }
+            k -= 1;
+            if combo[k] + 1 < n {
+                let v = combo[k] + 1;
+                for slot in &mut combo[k..] {
+                    *slot = v;
+                }
+                break;
+            }
+        }
+    }
+    let mut it = terms.into_iter();
+    let first = it.next().unwrap_or(Expr::Num(0.0));
+    it.fold(first, |a, t| {
+        Expr::Binary(Binary::Add, Box::new(a), Box::new(t))
+    })
+}
+
+/// The keywords of a source line.
+const SOURCE_WORDS: [&str; 6] = ["dc", "ac", "pulse", "sin", "exp", "pwl"];
+
+/// Source waveforms the engine doesn't take.
+const SOURCE_UNSUPPORTED: [&str; 7] = [
+    "sffm", "am", "trnoise", "trrandom", "pat", "distof1", "distof2",
+];
+
+/// An independent source's words after its nodes.
+fn source(n: usize, who: &str, toks: &[Tok]) -> Result<Source, Error> {
+    let mut s = Source::default();
+    let is_value = |t: &Tok| {
+        let lw = t.lower();
+        t.text != "("
+            && t.text != ")"
+            && !SOURCE_WORDS.contains(&lw.as_str())
+            && !SOURCE_UNSUPPORTED.contains(&lw.as_str())
+    };
+    let mut i = 0;
+    while i < toks.len() {
+        let t = &toks[i];
+        let lw = t.lower();
+        i += 1;
+        match lw.as_str() {
+            "(" | ")" => {}
+            "dc" => {
+                let v = toks
+                    .get(i)
+                    .filter(|t| is_value(t))
+                    .ok_or_else(|| perr(n, format!("{who}'s dc has no value")))?;
+                s.dc = Some(val(n, who, v)?);
+                i += 1;
+            }
+            "ac" => {
+                let mut mag = Expr::Num(1.0);
+                let mut phase = None;
+                if let Some(v) = toks.get(i).filter(|t| is_value(t)) {
+                    mag = val(n, who, v)?;
+                    i += 1;
+                    if let Some(p) = toks.get(i).filter(|t| is_value(t)) {
+                        phase = Some(val(n, who, p)?);
+                        i += 1;
+                    }
+                }
+                s.ac = Some((mag, phase));
+            }
+            "pulse" | "sin" | "exp" | "pwl" => {
+                let (kind, max) = match lw.as_str() {
+                    "pulse" => (WaveKind::Pulse, 7),
+                    "sin" => (WaveKind::Sin, 6),
+                    "exp" => (WaveKind::Exp, 6),
+                    _ => (WaveKind::Pwl, usize::MAX),
+                };
+                let paren = toks.get(i).is_some_and(|t| t.text == "(");
+                if paren {
+                    i += 1;
+                }
+                let mut args = Vec::new();
+                while let Some(t) = toks.get(i) {
+                    if paren && t.text == ")" {
+                        i += 1;
+                        break;
+                    }
+                    if !paren && !is_value(t) {
+                        break;
+                    }
+                    if toks.get(i + 1).is_some_and(|x| x.text == "=") {
+                        return Err(unsup(
+                            n,
+                            format!("{who}'s {} option {}", lw.to_ascii_uppercase(), t.lower()),
+                        ));
+                    }
+                    args.push(val(n, who, t)?);
+                    i += 1;
+                }
+                let ok = match kind {
+                    WaveKind::Pwl => !args.is_empty() && args.len() % 2 == 0,
+                    _ => !args.is_empty() && args.len() <= max,
+                };
+                if !ok {
+                    return Err(perr(
+                        n,
+                        format!(
+                            "{who}'s {} has {} values",
+                            lw.to_ascii_uppercase(),
+                            args.len()
+                        ),
+                    ));
+                }
+                s.wave = Some(WaveSpec { kind, args });
+            }
+            w if SOURCE_UNSUPPORTED.contains(&w) => {
+                return Err(unsup(n, format!("{who}'s {}", w.to_ascii_uppercase())));
+            }
+            _ if toks.get(i).is_some_and(|x| x.text == "=") => {
+                return Err(unsup(n, format!("{who}'s parameter {lw}")));
+            }
+            _ if s.dc.is_none() && s.ac.is_none() && s.wave.is_none() => {
+                s.dc = Some(val(n, who, t)?);
+            }
+            _ => return Err(perr(n, format!("{who}: unexpected {}", t.text))),
+        }
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +632,50 @@ mod tests {
         );
         assert!(assignments("x a=1").is_err());
         assert!(assignments("a=").is_err());
+    }
+
+    fn num(v: f64) -> Expr {
+        Expr::Num(v)
+    }
+
+    #[test]
+    fn the_polynomial_runs_through_every_degree() {
+        let v = [Expr::Param("a".into()), Expr::Param("b".into())];
+        let p = polynomial(&v, (0..10).map(|i| num(f64::from(i))).collect());
+        let x = p
+            .eval(&|n| if n == "a" { Some(2.0) } else { Some(3.0) })
+            .unwrap();
+        // 0 + 1a + 2b + 3a² + 4ab + 5b² + 6a³ + 7a²b + 8ab² + 9b³ at a=2, b=3.
+        assert_eq!(
+            x,
+            2.0 + 6.0 + 12.0 + 24.0 + 45.0 + 48.0 + 84.0 + 144.0 + 243.0
+        );
+    }
+
+    fn src(text: &str) -> Result<Source, Error> {
+        source(1, "V1", &tokens(text))
+    }
+
+    #[test]
+    fn a_source_reads_its_values_and_waves() {
+        assert_eq!(src("5").unwrap().dc, Some(num(5.0)));
+        let s = src("DC 1 AC 2 45 SIN(0 1 1k)").unwrap();
+        assert_eq!(s.dc, Some(num(1.0)));
+        assert_eq!(s.ac, Some((num(2.0), Some(num(45.0)))));
+        assert_eq!(
+            s.wave,
+            Some(WaveSpec {
+                kind: WaveKind::Sin,
+                args: vec![num(0.0), num(1.0), num(1e3)]
+            })
+        );
+        let s = src("pulse 0 5 {td} ac").unwrap();
+        assert_eq!(s.wave.unwrap().args[2], Expr::Param("td".into()));
+        assert_eq!(s.ac, Some((num(1.0), None)));
+        assert_eq!(src("pwl(0 0 1 1 2)"), Err(perr(1, "V1's PWL has 5 values")));
+        assert_eq!(src("pwl(0 0 1 1 r=0)"), Err(unsup(1, "V1's PWL option r")));
+        assert_eq!(src("dc"), Err(perr(1, "V1's dc has no value")));
+        assert_eq!(src("am(1 2 3)"), Err(unsup(1, "V1's AM")));
+        assert_eq!(src("1 2"), Err(perr(1, "V1: unexpected 2")));
     }
 }
