@@ -1317,3 +1317,71 @@ fn mesh_get_meshes_the_flat_body_by_its_solid() {
     let e = call(&mut s, "mesh.get", json!({"part": "p", "flat": "nope"})).unwrap_err();
     assert_eq!(e.code, ryucad::error::Code::NotFound, "{e:?}");
 }
+
+/// The edges of `solid` from `a` to `b` (mm, in `x` and `y`) at each end
+/// of its depth: its vertices' least and greatest `z`.
+fn at_both_ends(body: &Value, solid: &str, a: [f64; 2], b: [f64; 2]) -> [String; 2] {
+    let zs: Vec<f64> = body["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["point"][2].as_f64().unwrap() * 1e3)
+        .collect();
+    let lo = zs.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    [lo, hi].map(|z| edge(body, solid, [a[0], a[1], z], [b[0], b[1], z]))
+}
+
+/// #1465: an L (web and leg 20 mm, 1.5 mm, R1.5, 445.8 mm long) with a
+/// 16 mm tab on each end of its web. Each tab's edge ends on the L's bend
+/// line, so the flange notches the bend there. It builds with the volume
+/// its pieces give, reads as sheet metal with three bends, and unfolds.
+#[test]
+fn tabs_on_an_ls_web_ends_notch_its_bend() {
+    let (_dir, mut s) = project();
+    let (t, r, d) = (1.5, 1.5, 445.8);
+    chain(
+        &mut s,
+        "l",
+        "xy",
+        &[[20.0, 0.0], [0.0, 0.0], [0.0, 20.0]],
+        false,
+    );
+    base(
+        &mut s,
+        "bl",
+        "l",
+        json!({"depth": "445.8 mm", "radius": "1.5 mm"}),
+    );
+    let b = body(&mut s, "bl");
+    let ends = at_both_ends(&b, "bl", [r, 0.0], [20.0, 0.0]);
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "tabs", "edges": ends, "angle": "90 deg", "length": "16 mm"}),
+    );
+    // Each end: the web trimmed back by r + t along the edge, the L's
+    // bend notched as deep, a quarter-turn bend and its straight flange
+    // added (16 mm to the outer mould line).
+    let ring = core::f64::consts::FRAC_PI_4 * ((r + t) * (r + t) - r * r);
+    let (edge_len, trim, straight) = (20.0 - r, r + t, 16.0 - (r + t));
+    let per_end = -edge_len * trim * t - ring * trim + edge_len * ring + edge_len * t * straight;
+    let want = d * section(t, (20.0 - r) + (20.0 - r), &[(Q, r)]) + 2.0 * per_end;
+    holds(certified(&mut s, "tabs", "bl"), want);
+    // The notch's faces are the flange's.
+    let b = body(&mut s, "tabs");
+    assert!(
+        b["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["origin"]["part"] == "bend_end"),
+        "no bend_end face"
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "bl"}));
+    assert_eq!(v["bends"].as_array().unwrap().len(), 3, "{v}");
+    unfold(&mut s, "u", "bl", json!({}));
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "bl"}));
+    assert_eq!(v["state"], "flat", "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "bl"}));
+    assert_eq!(f["bend_lines"].as_array().unwrap().len(), 3, "{f}");
+}
