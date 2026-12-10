@@ -69,7 +69,7 @@ use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
 use crate::flatten::{Overrides, flatten_capped};
 use crate::matrix::{Pattern, Sparse};
-use crate::netlist::Circuit;
+use crate::netlist::{Circuit, Include, ParseOptions};
 use rayon::prelude::*;
 
 /// A flat circuit and its options, ready to run any analysis; and the
@@ -420,6 +420,30 @@ impl Simulator {
         }
         Ok(e.real("tran", "time".into(), xs, &rows))
     }
+}
+
+/// Every analysis a netlist holds (a title line first), run in the order
+/// written on its own circuit and options
+/// (`Simulator::from_circuit_capped`, within `work`'s caps). `include`
+/// gives the bytes of the files `.include` and `.lib` name. A text with
+/// no analysis is `Error::Parse` at line 1; the first refusal of any
+/// analysis is the answer.
+pub fn run_netlist(bytes: &[u8], include: &Include, work: &Work) -> Result<Vec<Waveforms>, Error> {
+    let c = crate::netlist::parse(
+        bytes,
+        &ParseOptions {
+            title: true,
+            include,
+        },
+    )?;
+    if c.analyses.is_empty() {
+        return Err(Error::Parse {
+            line: 1,
+            message: "no analysis".into(),
+        });
+    }
+    let sim = Simulator::from_circuit_capped(&c, &work.limits)?;
+    c.analyses.iter().map(|(a, _)| sim.run(a, work)).collect()
 }
 
 /// The largest iteration count an option may set (`itl1`, `itl2`,
