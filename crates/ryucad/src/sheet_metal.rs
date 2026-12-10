@@ -640,10 +640,7 @@ pub fn flange(
     let made =
         ryukei::sheet_metal::flange(key, &r.built.body, &r.flanges, &SheetOptions::default())
             .map_err(|e| {
-                let after = matches!(
-                    e,
-                    ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. })
-                );
+                let after = matches!(e, ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. }));
                 let err = refusal(&part.id, id, "flange", (r.target, r.built), e);
                 if !after {
                     return err;

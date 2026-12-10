@@ -309,9 +309,7 @@ pub(super) fn classify(
                     Region::Group(g) => Some(Region::Group(g)),
                     _ => None,
                 })
-                .or_else(|| {
-                    beside_every(b, e, &faces, &strips, &edge_points[&e], &near, &far, eps)
-                })
+                .or_else(|| beside_every(b, e, &faces, &strips, &edge_points[&e], &near, &far, eps))
                 .ok_or(SheetMetalError::Uncertain {
                     at: b.edges[e].name,
                 })?,
