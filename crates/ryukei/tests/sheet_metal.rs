@@ -984,3 +984,72 @@ fn forms_that_meet_or_leave_their_flange_are_refused() {
         Err(Error::InvalidSheetMetal(SheetMetalError::FormOffFlange { .. }))
     ));
 }
+
+/// A pressed form's solid is the plate less its footprint plus its
+/// piece, and a deeper or taller form renames no face the shallower one
+/// had.
+#[test]
+fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_rename_nothing() {
+    let b = plate();
+    let vol = |x: &Body| mass(x, 1.0, &MassOptions::default()).unwrap().volume.value();
+    let names = |x: &Body| {
+        x.faces()
+            .map(|f| x.face(f).unwrap().name)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let shapes = [
+        (
+            FormShape::Dimple {
+                diameter: 0.008,
+                depth: 0.0015,
+                angle: FRAC_PI_2,
+                hole: Some(0.002),
+            },
+            FormShape::Dimple {
+                diameter: 0.008,
+                depth: 0.002,
+                angle: FRAC_PI_2,
+                hole: Some(0.002),
+            },
+        ),
+        (
+            FormShape::LancedBridge {
+                length: 0.018,
+                width: 0.006,
+                height: 0.004,
+                run: 0.004,
+                kerf: 0.0001,
+            },
+            FormShape::LancedBridge {
+                length: 0.018,
+                width: 0.006,
+                height: 0.005,
+                run: 0.004,
+                kerf: 0.0001,
+            },
+        ),
+    ];
+    for (shape, deeper) in shapes {
+        let s = form_at(1, 0.02, 0.015, true, shape);
+        let (out, _) = form(K, &b, &[s], &SheetOptions::default(), &[]).unwrap();
+        let (piece, cut, _) = ryukei::sheet_metal::form_tools(&s, T).unwrap();
+        // The cut is 3 t high: its footprint times t is a third of it.
+        let footprint = vol(&cut) / 3.0;
+        let want = vol(&b) - footprint + vol(&piece);
+        assert!(
+            (vol(&out) - want).abs() < 1e-12,
+            "{shape:?}: {} {}",
+            vol(&out),
+            want
+        );
+        let (out2, _) = form(
+            K,
+            &b,
+            &[form_at(1, 0.02, 0.015, true, deeper)],
+            &SheetOptions::default(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(names(&out), names(&out2), "{shape:?}");
+    }
+}
