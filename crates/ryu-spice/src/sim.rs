@@ -55,9 +55,11 @@
 //!   interpolated to the printing step.
 
 use crate::Error;
-use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, Waveforms};
+use crate::analysis::{AcScale, AcSweep, Analysis, DcSweep, RunLog, TranSpec, Waveforms};
 use crate::circuit::{Flat, FlatKind};
-use crate::core::{AcLoad, C64, Device, Init, Integration, Load, Mode, Options, Sink, Work};
+use crate::core::{
+    AcLoad, Accept, C64, Device, Init, Integration, Load, Mode, Options, Sink, Work,
+};
 use crate::dev::source::{Isource, Vsource};
 use crate::dev::{self, Built};
 use crate::matrix::{Pattern, Sparse};
@@ -92,10 +94,7 @@ impl Simulator {
             Analysis::Op => self.op(work),
             Analysis::Dc(s) => self.dc(s, work),
             Analysis::Ac(s) => self.ac(s, work),
-            _ => Err(Error::Unsupported {
-                line: 0,
-                what: "this analysis (a later 12.B task)".into(),
-            }),
+            Analysis::Tran(s) => self.tran(s, work),
         }
     }
 
@@ -232,6 +231,122 @@ impl Simulator {
             log: e.log.clone(),
         })
     }
+
+    fn tran(&self, spec: &TranSpec, work: &Work) -> Result<Waveforms, Error> {
+        check_tran(spec)?;
+        let o = &self.options;
+        let mut e = self.engine(work, false)?;
+        e.tstep = spec.step;
+        e.tstop = spec.stop;
+        e.operating_point(Mode::TranOp, "op")?;
+        for k in 1..4 {
+            let (head, tail) = e.states.split_at_mut(k);
+            tail[0].copy_from_slice(&head[0]);
+        }
+        let maxstep = spec
+            .max_step
+            .unwrap_or(spec.step.min((spec.stop - spec.start) / 50.0));
+        let delmin = 1e-11 * maxstep;
+        let device_max = e
+            .devices
+            .iter()
+            .map(|d| d.max_step())
+            .fold(f64::INFINITY, f64::min);
+        // Task 10 adds the sources' breakpoints.
+        let bps = [spec.stop];
+
+        let mut delta = spec.step.min(spec.stop / 100.0) / 10.0;
+        let mut deltas = [delta; 4];
+        let mut order = 1;
+        let mut time = 0.0;
+        let mut bi = 0;
+        let mut saved = e.x.clone();
+        let mut xs = Vec::new();
+        let mut rows = Vec::new();
+        if spec.start <= 0.0 {
+            xs.push(0.0);
+            rows.push(e.x.clone());
+        }
+        while bi < bps.len() {
+            work.poll()?;
+            let bp = bps[bi];
+            let landing = time + delta >= bp - delmin;
+            if landing {
+                delta = bp - time;
+            }
+            let t = if landing { bp } else { time + delta };
+            deltas[0] = delta;
+            let integration = Integration::new(o.method, order, delta, deltas[1]);
+            let (s0, rest) = e.states.split_at_mut(1);
+            s0[0].copy_from_slice(&rest[0]);
+            let step = Step {
+                time: t,
+                integration,
+                ..Step::new(Mode::Tran, Init::Float, o.itl4)
+            };
+            if let Err(f) = e.newton(&step)? {
+                e.log.rejected += 1;
+                e.x.copy_from_slice(&saved);
+                delta /= 8.0;
+                order = 1;
+                if delta < delmin {
+                    return Err(Error::TimestepTooSmall {
+                        time,
+                        step: delta,
+                        device: f.device,
+                    });
+                }
+                continue;
+            }
+            let newdelta = f64::INFINITY;
+            if newdelta <= 0.9 * delta {
+                e.log.rejected += 1;
+                e.x.copy_from_slice(&saved);
+                delta = newdelta;
+                if delta < delmin {
+                    return Err(Error::TimestepTooSmall {
+                        time,
+                        step: delta,
+                        device: None,
+                    });
+                }
+                continue;
+            }
+            time = t;
+            e.log.accepted += 1;
+            {
+                let ctx = Accept {
+                    time,
+                    x: &e.x,
+                    state0: &e.states[0],
+                };
+                for d in e.devices.iter_mut() {
+                    d.accept(&ctx);
+                }
+            }
+            e.states.rotate_right(1);
+            deltas.rotate_right(1);
+            saved.copy_from_slice(&e.x);
+            if time >= spec.start {
+                xs.push(time);
+                rows.push(e.x.clone());
+            }
+            let next = (2.0 * delta).min(newdelta).min(maxstep).min(device_max);
+            if landing {
+                bi += 1;
+                while bi < bps.len() && bps[bi] <= time + delmin {
+                    bi += 1;
+                }
+                let dist = bps.get(bi).map_or(f64::INFINITY, |b| b - time);
+                order = 1;
+                delta = next.min(0.1 * delta.min(dist));
+            } else {
+                order = o.maxord;
+                delta = next;
+            }
+        }
+        Ok(e.real("tran", "time".into(), xs, &rows))
+    }
 }
 
 /// The values a sweep takes: `start + k·step` for
@@ -302,6 +417,27 @@ pub fn frequencies(s: &AcSweep, cap: u64) -> Result<Vec<f64>, Error> {
             }
             Ok(out)
         }
+    }
+}
+
+fn check_tran(s: &TranSpec) -> Result<(), Error> {
+    let ok = s.step.is_finite()
+        && s.step > 0.0
+        && s.stop.is_finite()
+        && s.stop > 0.0
+        && s.start >= 0.0
+        && s.start < s.stop
+        && s.max_step.is_none_or(|m| m.is_finite() && m > 0.0);
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid {
+            element: "tran".into(),
+            message: format!(
+                "step {} stop {} start {} max step {:?} is no transient",
+                s.step, s.stop, s.start, s.max_step
+            ),
+        })
     }
 }
 

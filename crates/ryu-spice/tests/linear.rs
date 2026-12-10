@@ -3,9 +3,9 @@
 //! and the caps. Each check states its tolerance and why.
 
 use ryu_spice::Error;
-use ryu_spice::analysis::{AcScale, AcSweep, Analysis, DcSweep, Waveforms};
-use ryu_spice::circuit::{Flat, FlatElement, FlatKind, Node, SourceValues};
-use ryu_spice::core::{C64, Options, Work};
+use ryu_spice::analysis::{AcScale, AcSweep, Analysis, DcSweep, TranSpec, Waveforms};
+use ryu_spice::circuit::{Flat, FlatElement, FlatKind, Node, SourceValues, Wave};
+use ryu_spice::core::{C64, Method, Options, Work};
 use ryu_spice::sim::Simulator;
 use std::f64::consts::PI;
 
@@ -389,4 +389,123 @@ fn ac_is_the_same_on_one_thread_or_four() {
     let (one, four) = (on(1), on(4));
     assert_eq!(one.x.len(), 121);
     assert_eq!(one, four);
+}
+
+fn wave(w: Wave) -> SourceValues {
+    SourceValues {
+        wave: Some(w),
+        ..SourceValues::default()
+    }
+}
+
+/// A one-volt step at time 0 with a nanosecond's edge, held past any stop.
+fn step() -> SourceValues {
+    wave(Wave::Pulse([
+        Some(0.0),
+        Some(1.0),
+        Some(0.0),
+        Some(1e-9),
+        Some(1e-9),
+        Some(1.0),
+        Some(2.0),
+    ]))
+}
+
+fn tran(step: f64, stop: f64, max_step: Option<f64>, uic: bool) -> Analysis {
+    Analysis::Tran(TranSpec {
+        step,
+        stop,
+        start: 0.0,
+        max_step,
+        uic,
+    })
+}
+
+fn rc_step(method: Method) -> Waveforms {
+    let options = Options {
+        method,
+        ..Options::default()
+    };
+    Simulator::new(
+        Net::new()
+            .v("v1", "in", "0", step())
+            .r("r1", "in", "out", 1e3)
+            .c("c1", "out", "0", 1e-6, None)
+            .flat(),
+        options,
+    )
+    .run(&tran(1e-5, 5e-3, None, false), &Work::default())
+    .unwrap()
+}
+
+/// After the edge, `v = 1 − e^{−(t − tr/2)/RC}` within 1e-3 of the
+/// step: SPICE's own accuracy with `reltol` 1e-3 and `trtol` 7.
+#[test]
+fn an_rc_charges_exponentially() {
+    for method in [Method::Trapezoidal, Method::Gear] {
+        let w = rc_step(method);
+        assert_eq!((w.analysis, w.scale.as_str()), ("tran", "time"));
+        assert_eq!(*w.x.last().unwrap(), 5e-3);
+        let out = w.real("v(out)").unwrap();
+        for (&t, &v) in w.x.iter().zip(out) {
+            if t < 1e-6 {
+                continue;
+            }
+            let want = 1.0 - ryu_math::exp(-(t - 0.5e-9) / 1e-3);
+            assert!((v - want).abs() < 1e-3, "{method:?} {t}: {v} vs {want}");
+        }
+        assert!(w.log.accepted > 10, "{:?}", w.log);
+    }
+}
+
+#[test]
+fn an_rl_current_rises_exponentially() {
+    let w = run(
+        Net::new()
+            .v("v1", "in", "0", step())
+            .r("r1", "in", "a", 10.0)
+            .l("l1", "a", "0", 10e-3, None)
+            .flat(),
+        &tran(1e-5, 5e-3, None, false),
+    )
+    .unwrap();
+    let i = w.real("i(l1)").unwrap();
+    for (&t, &i) in w.x.iter().zip(i) {
+        if t < 1e-6 {
+            continue;
+        }
+        // Within 1e-3 of the final 0.1 A, as for the RC.
+        let want = 0.1 * (1.0 - ryu_math::exp(-(t - 0.5e-9) / 1e-3));
+        assert!((i - want).abs() < 1e-4, "{t}: {i} vs {want}");
+    }
+}
+
+/// A source across a resistor: the node is the source's value at every
+/// point, within an ulp or two (the LU's elimination order rounds the
+/// solve; the source's value itself is exact).
+#[test]
+fn a_sine_across_a_resistor_is_the_sine() {
+    let sin = Wave::Sin([Some(0.0), Some(1.0), Some(1e3), None, None, None]);
+    let w = run(
+        Net::new()
+            .v("v1", "a", "0", wave(sin.clone()))
+            .r("r1", "a", "0", 1e3)
+            .flat(),
+        &tran(1e-5, 2e-3, None, false),
+    )
+    .unwrap();
+    let (va, iv) = (w.real("v(a)").unwrap(), w.real("i(v1)").unwrap());
+    for ((&t, &v), &i) in w.x.iter().zip(va).zip(iv) {
+        let want = sin.value(t, 1e-5, 2e-3);
+        assert!(
+            (v - want).abs() <= 4.0 * f64::EPSILON * want.abs().max(1e-300),
+            "{t}: {v} vs {want}"
+        );
+        assert!((i + v / 1e3).abs() < 1e-15);
+    }
+}
+
+#[test]
+fn a_transient_gives_the_same_bits_twice() {
+    assert_eq!(rc_step(Method::Trapezoidal), rc_step(Method::Trapezoidal));
 }
