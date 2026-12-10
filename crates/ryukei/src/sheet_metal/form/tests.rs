@@ -218,3 +218,36 @@ fn a_dimples_sizes_out_of_range_are_refused() {
 }
 
 use crate::SheetMetalError;
+
+const BRIDGE: FormShape = FormShape::LancedBridge {
+    length: 0.025,
+    width: 0.006,
+    height: 0.005,
+    run: 0.005,
+    kerf: 0.0001,
+};
+
+#[test]
+fn a_bridges_piece_is_sound_and_its_cut_is_its_footprint() {
+    for up in [true, false] {
+        let s = at(0.04, 0.02, up, BRIDGE);
+        let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        assert!(half > 0.0125, "{half}");
+    }
+    let narrow = FormShape::LancedBridge {
+        length: 0.025,
+        width: 0.006,
+        height: 0.005,
+        run: 0.005,
+        kerf: 0.0,
+    };
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, narrow), T),
+        Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
+            what: crate::FormSize::Kerf,
+            ..
+        }))
+    ));
+}

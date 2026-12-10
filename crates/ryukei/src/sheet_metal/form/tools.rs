@@ -116,12 +116,56 @@ pub(crate) fn tools(
 }
 
 fn bridge(
-    _piece: OpKey,
-    _cut: OpKey,
-    _s: &FormSpec,
-    _t: f64,
-    _axes: (Point3, Vector3, Vector3, Vector3),
-    _sign: f64,
+    piece: OpKey,
+    cut: OpKey,
+    s: &FormSpec,
+    t: f64,
+    (o, x, y, z): (Point3, Vector3, Vector3, Vector3),
+    sign: f64,
 ) -> Result<(Body, Body, f64), Error> {
-    unimplemented!("Task 8")
+    let FormShape::LancedBridge {
+        length,
+        width,
+        height,
+        run,
+        kerf,
+    } = s.shape
+    else {
+        unreachable!("a bridge");
+    };
+    if !(kerf.is_finite() && kerf >= SHORTEST) {
+        return Err(bad(FormSize::Kerf, s));
+    }
+    if !(width.is_finite() && width > t) {
+        return Err(bad(FormSize::Width, s));
+    }
+    if !(height.is_finite() && height > t) {
+        return Err(bad(FormSize::Height, s));
+    }
+    if !(run.is_finite() && run > 0.0) {
+        return Err(bad(FormSize::Ramp, s));
+    }
+    if !(length.is_finite() && length > 2.0 * run) {
+        return Err(bad(FormSize::Length, s));
+    }
+    // A flat lead past each root: past the root's bend and a thickness.
+    let lead = (s.radius + t) + t;
+    let half = 0.5 * length + lead;
+    let pts = [
+        Point2::new(-half, 0.0),
+        Point2::new(-0.5 * length, 0.0),
+        Point2::new(-0.5 * length + run, sign * height),
+        Point2::new(0.5 * length - run, sign * height),
+        Point2::new(0.5 * length, 0.0),
+        Point2::new(half, 0.0),
+    ];
+    // Walking +x, the sheet (behind the sketched side) is on the right.
+    let start = o - y * (0.5 * width);
+    let profile = section(s, start, x, &pts, t, false, FormSize::Length)?;
+    let (piece, _) = crate::sweep::extrude(piece, &profile, y, 0.0, width)?;
+    let corner = o - x * half - y * (0.5 * width + kerf) - z * (2.0 * t);
+    let place = Rigid::from_frame(&Frame::new(corner, z, x)?);
+    let (cut, _) =
+        crate::primitive::block(cut, 2.0 * half, width + 2.0 * kerf, 3.0 * t, &place)?;
+    Ok((piece, cut, half))
 }
