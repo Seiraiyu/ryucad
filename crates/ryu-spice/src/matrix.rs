@@ -18,6 +18,7 @@
 //! give the same bits on every platform and in every build.
 
 use crate::core::C64;
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -110,23 +111,158 @@ impl Pattern {
     }
 }
 
+/// The factors of one factorisation, step by step: step `s` pivots on
+/// `order[s] = (p, q)` with value `pivot[s]`, its multipliers are
+/// `lower[l_start[s]..l_start[s + 1]]` as `(row, l)`, and its row of U
+/// (the pivot's row without the pivot) is `upper[u_start[s]..u_start[s + 1]]`
+/// as `(column, u)`, sorted by column.
+struct Factors<T> {
+    pivot: Vec<T>,
+    l_start: Vec<usize>,
+    lower: Vec<(usize, T)>,
+    u_start: Vec<usize>,
+    upper: Vec<(usize, T)>,
+}
+
+impl<T: Scalar> Factors<T> {
+    fn clear(&mut self) {
+        self.pivot.clear();
+        self.l_start.clear();
+        self.l_start.push(0);
+        self.lower.clear();
+        self.u_start.clear();
+        self.u_start.push(0);
+        self.upper.clear();
+    }
+}
+
+/// The active submatrix during elimination: its rows as sorted
+/// `(column, value)` lists (fill-in included) and, for each column, the
+/// rows holding an entry in it. Pivoted rows and columns are empty.
+/// Kept between solves so their allocations are reused.
+struct Active<T> {
+    rows: Vec<Vec<(usize, T)>>,
+    cols: Vec<Vec<usize>>,
+    col_done: Vec<bool>,
+    /// Scratch: a row being merged with the pivot's row.
+    merged: Vec<(usize, T)>,
+    /// Scratch: the rows a step updates.
+    hit: Vec<usize>,
+    /// Active rows and columns as `(entries, index)`, for the search.
+    by_row: BTreeSet<(usize, usize)>,
+    by_col: BTreeSet<(usize, usize)>,
+    /// A column's largest magnitude, valid while `colmax_at[j]` is the
+    /// current step plus one.
+    colmax: Vec<f64>,
+    colmax_at: Vec<usize>,
+}
+
+/// A sparse n × n matrix over a fixed [`Pattern`], and its LU factors.
 pub struct Sparse<T> {
-    _v: Vec<T>,
+    n: usize,
+    /// The matrix as compressed rows: row `i`'s entries are
+    /// `col[start[i]..start[i + 1]]` (sorted) with values `val[..]`.
+    start: Vec<usize>,
+    col: Vec<usize>,
+    val: Vec<T>,
+    /// The pivots as `(row, column)`, in elimination order; empty until a
+    /// solve has found them.
+    order: Vec<(usize, usize)>,
+    orderings: usize,
+    factors: Factors<T>,
+    active: Active<T>,
+    x: Vec<T>,
 }
 
 impl<T: Scalar> Sparse<T> {
-    pub fn new(_p: &Pattern) -> Sparse<T> {
-        todo!()
+    /// A matrix of zeros over `p`'s entries.
+    pub fn new(p: &Pattern) -> Sparse<T> {
+        let n = p.n;
+        let mut start = Vec::with_capacity(n + 1);
+        start.push(0);
+        let mut col = Vec::with_capacity(p.len());
+        for row in &p.rows {
+            col.extend_from_slice(row);
+            start.push(col.len());
+        }
+        let val = vec![T::ZERO; col.len()];
+        Sparse {
+            n,
+            start,
+            col,
+            val,
+            order: Vec::new(),
+            orderings: 0,
+            factors: Factors {
+                pivot: Vec::with_capacity(n),
+                l_start: vec![0],
+                lower: Vec::new(),
+                u_start: vec![0],
+                upper: Vec::new(),
+            },
+            active: Active {
+                rows: vec![Vec::new(); n],
+                cols: vec![Vec::new(); n],
+                col_done: vec![false; n],
+                merged: Vec::new(),
+                hit: Vec::new(),
+                by_row: BTreeSet::new(),
+                by_col: BTreeSet::new(),
+                colmax: vec![0.0; n],
+                colmax_at: vec![0; n],
+            },
+            x: vec![T::ZERO; n],
+        }
     }
+
+    /// n.
+    pub fn size(&self) -> usize {
+        self.n
+    }
+
+    /// Every value zero again; the pivot order found is kept.
     pub fn clear(&mut self) {
-        todo!()
+        self.val.fill(T::ZERO);
     }
-    pub fn add(&mut self, _r: usize, _c: usize, _v: T) {
-        todo!()
+
+    /// The position of entry `(r, c)` in `val`, if the pattern holds it.
+    fn at(&self, r: usize, c: usize) -> Option<usize> {
+        if r >= self.n || c >= self.n {
+            return None;
+        }
+        let (a, b) = (self.start[r], self.start[r + 1]);
+        self.col[a..b].binary_search(&c).ok().map(|k| a + k)
     }
-    pub fn get(&self, _r: usize, _c: usize) -> T {
-        todo!()
+
+    /// `v` added into entry `(r, c)`. An entry outside the pattern is a
+    /// device's bug (it stamped what its pattern load didn't insert), and
+    /// panics naming it.
+    pub fn add(&mut self, r: usize, c: usize, v: T) {
+        match self.at(r, c) {
+            Some(k) => self.val[k] = self.val[k] + v,
+            None => panic!("matrix entry ({r}, {c}) is outside the pattern"),
+        }
     }
+
+    /// Entry `(r, c)` as added since the last clear (factoring never
+    /// changes it); zero outside the pattern.
+    pub fn get(&self, r: usize, c: usize) -> T {
+        self.at(r, c).map_or(T::ZERO, |k| self.val[k])
+    }
+
+    /// The pivots of the last successful factorisation, as `(row, column)`
+    /// in elimination order; empty before one.
+    pub fn order(&self) -> &[(usize, usize)] {
+        &self.order
+    }
+
+    /// How many times a pivot order has been searched for: once at the
+    /// first solve, and once more each time a reused order failed.
+    pub fn orderings(&self) -> usize {
+        self.orderings
+    }
+
+    /// `A x = b` solved, `b` becoming `x` (Task 3).
     pub fn solve(&mut self, _b: &mut [T]) -> Result<(), usize> {
         todo!()
     }
@@ -151,5 +287,25 @@ mod tests {
     #[should_panic(expected = "matrix entry (3, 0)")]
     fn a_pattern_refuses_an_entry_outside_the_matrix() {
         Pattern::new(3).insert(3, 0);
+    }
+
+    #[test]
+    fn add_accumulates_and_clear_zeroes() {
+        let mut p = Pattern::new(2);
+        p.insert(0, 1);
+        let mut m = Sparse::<f64>::new(&p);
+        m.add(0, 1, 2.0);
+        m.add(0, 1, 0.5);
+        assert_eq!(m.get(0, 1), 2.5);
+        assert_eq!(m.get(1, 0), 0.0);
+        m.clear();
+        assert_eq!(m.get(0, 1), 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "matrix entry (1, 0) is outside the pattern")]
+    fn add_outside_the_pattern_panics() {
+        let mut m = Sparse::<f64>::new(&Pattern::new(2));
+        m.add(1, 0, 1.0);
     }
 }
