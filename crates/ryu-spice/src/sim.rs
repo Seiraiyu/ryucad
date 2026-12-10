@@ -257,6 +257,7 @@ impl Simulator {
             .max_step
             .unwrap_or(spec.step.min((spec.stop - spec.start) / 50.0));
         let delmin = 1e-11 * maxstep;
+        // A line's delay bounds every step, the first too.
         let device_max = e
             .devices
             .iter()
@@ -271,7 +272,7 @@ impl Simulator {
         bps.sort_by(f64::total_cmp);
         bps.dedup();
 
-        let mut delta = spec.step.min(spec.stop / 100.0) / 10.0;
+        let mut delta = (spec.step.min(spec.stop / 100.0) / 10.0).min(device_max);
         let mut deltas = [delta; 4];
         let mut order = 1;
         let mut time = 0.0;

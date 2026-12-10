@@ -390,3 +390,100 @@ fn values_the_devices_cannot_take_are_invalid() {
     invalid(&format!("{sw}S1 2 0 1 0 m\n.model m sw vh=-0.1\n"), "s1");
     invalid(&format!("{sw}W1 2 0 v1 m\n.model m csw ron=0\n"), "w1");
 }
+
+/// A 50 Ω line of 2 ns into 50 Ω from a 50 Ω source: the far end is
+/// the near end's half-height pulse 2 ns later, and nothing returns.
+/// Away from the edges (whose incident wave is interpolated between
+/// accepted points) the levels are exact to rounding (1e-9).
+#[test]
+fn a_matched_line_delays_a_pulse_without_reflection() {
+    let w = one(
+        "matched\nV1 in 0 PULSE(0 1 1n 0.1n 0.1n 5n 100n)\nRs in a 50\nT1 a 0 b 0 z0=50 td=2n\n\
+         RL b 0 50\n.tran 0.05n 12n\n",
+    );
+    let (a, b) = (real(&w, "v(a)"), real(&w, "v(b)"));
+    let pulse = |t: f64| {
+        if t <= 1e-9 {
+            0.0
+        } else if t <= 1.1e-9 {
+            (t - 1e-9) / 0.1e-9
+        } else if t <= 6.1e-9 {
+            1.0
+        } else if t <= 6.2e-9 {
+            1.0 - (t - 6.1e-9) / 0.1e-9
+        } else {
+            0.0
+        }
+    };
+    let flat = |t: f64| {
+        [1e-9, 1.1e-9, 6.1e-9, 6.2e-9]
+            .iter()
+            .all(|c| (t - c).abs() > 0.15e-9)
+    };
+    let mut checked = 0;
+    for (k, &t) in w.x.iter().enumerate() {
+        if flat(t) {
+            assert!((a[k] - 0.5 * pulse(t)).abs() < 1e-9, "a {t}: {}", a[k]);
+        }
+        if flat(t - 2e-9) {
+            assert!(
+                (b[k] - 0.5 * pulse(t - 2e-9)).abs() < 1e-9,
+                "b {t}: {}",
+                b[k]
+            );
+            checked += 1;
+        }
+        assert!(b[k] <= 0.5 + 1e-9 && a[k] <= 0.5 + 1e-9);
+    }
+    assert!(checked > 20);
+}
+
+/// No step is longer than the line's delay, the first included (the
+/// transient's own first step, a tenth of its printing step, is five
+/// times the delay here), so the incident wave is always history: a
+/// ramp, which linear interpolation follows exactly, arrives delayed by
+/// `td` to rounding (1e-9) away from its corner.
+#[test]
+fn a_line_bounds_every_step_by_its_delay() {
+    let td = 0.1e-9;
+    let w = one(
+        "short delay\nV1 in 0 PWL(0 0 0.5n 1)\nRs in a 50\nT1 a 0 b 0 z0=50 td=0.1n\n\
+         RL b 0 50\n.tran 5n 500n\n",
+    );
+    for pair in w.x.windows(2) {
+        assert!(pair[1] - pair[0] <= td * (1.0 + 1e-9), "{pair:?}");
+    }
+    let b = real(&w, "v(b)");
+    let ramp = |t: f64| 0.5 * (t / 0.5e-9).clamp(0.0, 1.0);
+    for (k, &t) in w.x.iter().enumerate() {
+        if (t - 0.6e-9).abs() > 0.11e-9 {
+            assert!((b[k] - ramp(t - td)).abs() < 1e-9, "{t}: {}", b[k]);
+        }
+    }
+}
+
+/// The same line into an open end doubles the step there, and the
+/// reflection arrives back at the source after 2·td with the same
+/// sign; into a short it cancels the step (opposite sign). Levels
+/// away from the edges are exact to rounding (1e-9).
+#[test]
+fn an_open_line_reflects_in_phase_and_a_shorted_one_inverted() {
+    for (load, far, back) in [("", 1.0, 1.0), ("Rs2 b 0 1e-6\n", 0.0, 0.0)] {
+        let w = one(&format!(
+            "reflect\nV1 in 0 PULSE(0 1 1n 0.1n 0.1n 50n 100n)\nRs in a 50\n\
+             T1 a 0 b 0 z0=50 td=2n\n{load}.tran 0.05n 9n\n"
+        ));
+        let (a, b) = (real(&w, "v(a)"), real(&w, "v(b)"));
+        for (k, &t) in w.x.iter().enumerate() {
+            if (1.3e-9..4.9e-9).contains(&t) {
+                assert!((a[k] - 0.5).abs() < 1e-9, "{load} a {t}: {}", a[k]);
+            }
+            if t > 5.4e-9 {
+                assert!((a[k] - back * 1.0).abs() < 1e-5, "{load} a {t}: {}", a[k]);
+            }
+            if t > 3.4e-9 {
+                assert!((b[k] - far).abs() < 1e-5, "{load} b {t}: {}", b[k]);
+            }
+        }
+    }
+}
