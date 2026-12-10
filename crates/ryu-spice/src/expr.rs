@@ -792,32 +792,227 @@ impl Expr {
 }
 
 impl Expr {
-    pub fn substitute(&self, _lookup: &dyn Fn(&str) -> Option<f64>) -> Expr {
-        todo!()
+    /// Rebuilds the tree, each leaf through `leaf` (which returns `None`
+    /// to keep it).
+    fn map(&self, leaf: &dyn Fn(&Expr) -> Option<Expr>) -> Expr {
+        if let Some(e) = leaf(self) {
+            return e;
+        }
+        match self {
+            Expr::Unary(op, a) => Expr::Unary(*op, Box::new(a.map(leaf))),
+            Expr::Binary(op, a, b) => {
+                Expr::Binary(*op, Box::new(a.map(leaf)), Box::new(b.map(leaf)))
+            }
+            Expr::Cond(c, a, b) => Expr::Cond(
+                Box::new(c.map(leaf)),
+                Box::new(a.map(leaf)),
+                Box::new(b.map(leaf)),
+            ),
+            Expr::Call(f, args) => Expr::Call(*f, args.iter().map(|e| e.map(leaf)).collect()),
+            leafy => leafy.clone(),
+        }
     }
-    pub fn rename(&self, _node: &dyn Fn(&str) -> String, _source: &dyn Fn(&str) -> String) -> Expr {
-        todo!()
+
+    /// The parameters `lookup` knows replaced by their values; the rest
+    /// kept. Nothing else is folded, so evaluation does the same
+    /// operations in the same order.
+    pub fn substitute(&self, lookup: &dyn Fn(&str) -> Option<f64>) -> Expr {
+        self.map(&|e| match e {
+            Expr::Param(p) => lookup(p).map(Expr::Num),
+            _ => None,
+        })
     }
+
+    /// The names inside `V()` through `node` and inside `I()` through
+    /// `source`.
+    pub fn rename(&self, node: &dyn Fn(&str) -> String, source: &dyn Fn(&str) -> String) -> Expr {
+        self.map(&|e| match e {
+            Expr::V(a, b) => Some(Expr::V(node(a), b.as_deref().map(node))),
+            Expr::I(s) => Some(Expr::I(source(s))),
+            _ => None,
+        })
+    }
+
+    /// Compiled against the unknowns: `V()` names through `node`, `I()`
+    /// names through `branch`. An unknown name or a parameter left is an
+    /// error.
     pub fn compile(
         &self,
-        _node: &dyn Fn(&str) -> Option<Var>,
-        _branch: &dyn Fn(&str) -> Option<Var>,
+        node: &dyn Fn(&str) -> Option<Var>,
+        branch: &dyn Fn(&str) -> Option<Var>,
     ) -> Result<Compiled, String> {
-        todo!()
+        // The unknowns first, so `deps` is ascending before any step
+        // refers to it.
+        let mut vars = Vec::new();
+        let mut leaves = Vec::new();
+        self.leaves(&mut leaves);
+        for leaf in leaves {
+            match leaf {
+                Expr::V(a, b) => {
+                    for n in std::iter::once(a).chain(b.as_ref()) {
+                        vars.push(node(n).ok_or_else(|| format!("no node {n}"))?);
+                    }
+                }
+                Expr::I(s) => vars.push(branch(s).ok_or_else(|| format!("no source {s}"))?),
+                Expr::Param(p) => return Err(format!("no parameter {p}")),
+                _ => {}
+            }
+        }
+        vars.retain(|v| *v != GROUND);
+        vars.sort_unstable();
+        vars.dedup();
+        let mut c = Compiled {
+            deps: vars,
+            steps: Vec::new(),
+        };
+        c.emit(self, node, branch);
+        Ok(c)
     }
 }
 
+/// One step of a compiled expression: its operands are earlier steps.
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Const(f64),
+    /// The unknown `deps[i]`.
+    Dep(usize),
+    Time,
+    Unary(Unary, usize),
+    Binary(Binary, usize, usize),
+    Cond(usize, usize, usize),
+    Call(Func, Vec<usize>),
+}
+
+/// An expression compiled against the unknowns: a tape of steps in the
+/// tree's order, evaluated with forward-mode derivatives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Compiled {
     deps: Vec<Var>,
+    steps: Vec<Step>,
 }
 
 impl Compiled {
+    /// The distinct unknowns it reads, ascending, ground never.
     pub fn deps(&self) -> &[Var] {
         &self.deps
     }
-    pub fn eval(&self, _x: &[f64], _time: f64, _grad: &mut [f64]) -> f64 {
-        todo!()
+
+    fn push(&mut self, s: Step) -> usize {
+        self.steps.push(s);
+        self.steps.len() - 1
+    }
+
+    fn var(&mut self, v: Var) -> usize {
+        match self.deps.binary_search(&v) {
+            Ok(i) => self.push(Step::Dep(i)),
+            Err(_) => self.push(Step::Const(0.0)),
+        }
+    }
+
+    /// Appends `e`'s steps, the names already known to resolve.
+    fn emit(
+        &mut self,
+        e: &Expr,
+        node: &dyn Fn(&str) -> Option<Var>,
+        branch: &dyn Fn(&str) -> Option<Var>,
+    ) -> usize {
+        match e {
+            Expr::Num(v) => self.push(Step::Const(*v)),
+            Expr::Param(_) => unreachable!("compile refuses parameters"),
+            Expr::Time => self.push(Step::Time),
+            Expr::V(a, b) => {
+                let va = self.var(node(a).unwrap_or(GROUND));
+                match b {
+                    None => va,
+                    Some(b) => {
+                        let vb = self.var(node(b).unwrap_or(GROUND));
+                        self.push(Step::Binary(Binary::Sub, va, vb))
+                    }
+                }
+            }
+            Expr::I(s) => self.var(branch(s).unwrap_or(GROUND)),
+            Expr::Unary(op, a) => {
+                let a = self.emit(a, node, branch);
+                self.push(Step::Unary(*op, a))
+            }
+            Expr::Binary(op, a, b) => {
+                let a = self.emit(a, node, branch);
+                let b = self.emit(b, node, branch);
+                self.push(Step::Binary(*op, a, b))
+            }
+            Expr::Cond(c, a, b) => {
+                let c = self.emit(c, node, branch);
+                let a = self.emit(a, node, branch);
+                let b = self.emit(b, node, branch);
+                self.push(Step::Cond(c, a, b))
+            }
+            Expr::Call(f, args) => {
+                let args = args.iter().map(|a| self.emit(a, node, branch)).collect();
+                self.push(Step::Call(*f, args))
+            }
+        }
+    }
+
+    /// The value at the iterate `x` (by `Var`) and `time`, with
+    /// `∂/∂x[deps[i]]` into `grad[i]` (`grad` as long as `deps`). Each
+    /// step's gradient is its partials times its operands' gradients,
+    /// summed in operand order; a zero operand gradient adds nothing, so
+    /// an infinite partial of a constant operand never makes a NaN.
+    pub fn eval(&self, x: &[f64], time: f64, grad: &mut [f64]) -> f64 {
+        let k = self.deps.len();
+        assert_eq!(grad.len(), k, "grad must be as long as deps");
+        let n = self.steps.len();
+        let mut val = vec![0.0; n];
+        let mut der = vec![0.0; n * k];
+        let mut partial = Vec::new();
+        for (i, step) in self.steps.iter().enumerate() {
+            let (head, row) = der.split_at_mut(i * k);
+            let row = &mut row[..k];
+            // `row += p · der[j]`, skipping zero entries.
+            let chain = |row: &mut [f64], p: f64, j: usize| {
+                for (r, &t) in row.iter_mut().zip(&head[j * k..j * k + k]) {
+                    if t != 0.0 {
+                        *r += p * t;
+                    }
+                }
+            };
+            val[i] = match step {
+                Step::Const(v) => *v,
+                Step::Dep(d) => {
+                    row[*d] = 1.0;
+                    x[self.deps[*d]]
+                }
+                Step::Time => time,
+                Step::Unary(op, a) => {
+                    let (v, p) = unary(*op, val[*a]);
+                    chain(row, p, *a);
+                    v
+                }
+                Step::Binary(op, a, b) => {
+                    let (v, pa, pb) = binary(*op, val[*a], val[*b]);
+                    chain(row, pa, *a);
+                    chain(row, pb, *b);
+                    v
+                }
+                Step::Cond(c, a, b) => {
+                    let j = if val[*c] != 0.0 { *a } else { *b };
+                    row.copy_from_slice(&head[j * k..j * k + k]);
+                    val[j]
+                }
+                Step::Call(f, args) => {
+                    let a: Vec<f64> = args.iter().map(|&j| val[j]).collect();
+                    partial.clear();
+                    partial.resize(a.len(), 0.0);
+                    let v = call(*f, &a, &mut partial);
+                    for (&j, &p) in args.iter().zip(&partial) {
+                        chain(row, p, j);
+                    }
+                    v
+                }
+            };
+        }
+        grad.copy_from_slice(&der[(n - 1) * k..]);
+        val[n - 1]
     }
 }
 
@@ -952,5 +1147,139 @@ mod tests {
         assert_eq!(v.eval(&none), Err("V(out) in a parameter's value".into()));
         assert!(parse("time").unwrap().eval(&none).is_err());
         assert!(parse("I(v1)").unwrap().eval(&none).is_err());
+    }
+
+    #[test]
+    fn substitute_rename_and_names() {
+        let e = parse("a*V(In, x1.N) + I(Vs) + b").unwrap();
+        assert_eq!(e.nodes(), ["in", "x1.n"]);
+        assert_eq!(e.sources(), ["vs"]);
+        let s = e.substitute(&|p| (p == "a").then_some(2.0));
+        assert_eq!(s.params(), ["b"]);
+        let r = s.rename(&|n| format!("x2.{n}"), &|v| format!("x2.{v}"));
+        assert_eq!(r.nodes(), ["x2.in", "x2.x1.n"]);
+        assert_eq!(r.sources(), ["x2.vs"]);
+        assert_eq!(
+            parse("V(a)").unwrap().substitute(&none),
+            Expr::V("a".into(), None)
+        );
+    }
+
+    fn compiled(s: &str) -> Compiled {
+        let node = |n: &str| match n {
+            "0" => Some(0),
+            "a" => Some(1),
+            "b" => Some(2),
+            _ => None,
+        };
+        let branch = |n: &str| (n == "v1").then_some(3);
+        parse(s).unwrap().compile(&node, &branch).unwrap()
+    }
+
+    #[test]
+    fn compile_resolves_names_and_refuses_the_rest() {
+        let c = compiled("V(b) * I(v1) + V(a, 0) + V(b, a)");
+        assert_eq!(c.deps(), [1, 2, 3]);
+        let none_var = |_: &str| None;
+        let e = parse("V(q)").unwrap();
+        assert_eq!(e.compile(&none_var, &none_var), Err("no node q".into()));
+        let e = parse("I(vx)").unwrap();
+        assert_eq!(e.compile(&none_var, &none_var), Err("no source vx".into()));
+        let e = parse("k*time").unwrap();
+        assert_eq!(
+            e.compile(&none_var, &none_var),
+            Err("no parameter k".into())
+        );
+        assert_eq!(compiled("V(0) + 1").deps(), [] as [Var; 0]);
+    }
+
+    /// Checks the derivatives against a central difference at `x`: a step
+    /// of 1e-6 leaves a truncation error near 1e-12 times the third
+    /// derivative and a rounding error near 1e-10 relative, so 1e-6
+    /// relative separates a right derivative from a wrong one.
+    fn check(s: &str, x: [f64; 4], time: f64) {
+        let c = compiled(s);
+        let k = c.deps().len();
+        let mut g = vec![0.0; k];
+        let v = c.eval(&x, time, &mut g);
+        for (i, &dep) in c.deps().iter().enumerate() {
+            let h = 1e-6 * x[dep].abs().max(1.0);
+            let (mut xp, mut xm) = (x, x);
+            xp[dep] += h;
+            xm[dep] -= h;
+            let mut scratch = vec![0.0; k];
+            let fd =
+                (c.eval(&xp, time, &mut scratch) - c.eval(&xm, time, &mut scratch)) / (2.0 * h);
+            assert!(
+                (g[i] - fd).abs() <= 1e-6 * fd.abs().max(1.0),
+                "{s}: d/dx{dep} {} vs {fd} (value {v})",
+                g[i]
+            );
+        }
+    }
+
+    #[test]
+    fn derivatives_follow_the_chain_rule() {
+        let x = [0.0, 0.7, -0.3, 1.9];
+        for s in [
+            "V(a)*V(b) + I(v1)/V(a)",
+            "V(a)^3 - V(b)**2",
+            "pow(V(a), I(v1))",
+            "pwr(V(b), 1.5)",
+            "pwr(V(b), I(v1))",
+            "abs(V(b))",
+            "sqrt(V(a))",
+            "exp(V(a)*V(b))",
+            "ln(V(a)) + log(I(v1)) + log10(V(a))",
+            "min(V(a), V(b)) + max(V(a), V(b))",
+            "limit(V(a), V(b), 0.5) + limit(V(a), 0, 1)",
+            "if(V(a) > 0.5, V(b)^2, V(a))",
+            "V(a) < 0.5 ? 1 : V(b)*V(a)",
+            "sin(V(a)) * cos(V(b)) + tan(V(a))",
+            "asin(V(b)) + acos(V(a)) + atan(I(v1))",
+            "sinh(V(a)) + cosh(V(b)) + tanh(V(a)*2)",
+            "floor(V(a)) + ceil(V(b)) + int(V(a)) + round(V(b)) + sgn(V(b)) + u(V(a))",
+            "uramp(V(a)) + uramp(V(b))",
+            "table(V(a), 0, V(b), 1, 2*I(v1), 3, 5)",
+            "table(V(a), V(b), 1, 1, 2)",
+            "V(a) % V(b) + time*V(a)",
+            "-V(a) + !V(b)",
+            "V(a, b) * V(b, a)",
+        ] {
+            check(s, x, 2.5);
+        }
+    }
+
+    #[test]
+    fn non_smooth_points_take_the_side_of_the_value() {
+        let x = [0.0, 0.0, 2.0, 1.0];
+        let grad = |s: &str| {
+            let c = compiled(s);
+            let mut g = vec![0.0; c.deps().len()];
+            c.eval(&x, 0.0, &mut g);
+            g
+        };
+        assert_eq!(grad("abs(V(a)) + V(b)"), [0.0, 1.0]);
+        assert_eq!(grad("min(V(a), V(a)) + 0*V(b)"), [1.0, 0.0]);
+        assert_eq!(grad("limit(V(b), 0, 1) + 0*V(a)"), [0.0, 0.0]);
+        assert_eq!(grad("u(V(a)) + uramp(V(a)) + 0*V(b)"), [0.0, 0.0]);
+        // sqrt's infinite slope at 0 never multiplies a constant's zero.
+        assert_eq!(grad("sqrt(0) * V(a) + V(b)")[1], 1.0);
+    }
+
+    #[test]
+    fn compiled_values_match_eval_bit_for_bit() {
+        let e = parse("exp(-a/3) * sin(2*pi*a) + pwr(a, 0.3) - table(a, 0, 1, 5, 2)").unwrap();
+        let direct = e.eval(&|p| (p == "a").then_some(1.7)).unwrap();
+        let viaa =
+            parse("exp(-V(a)/3) * sin(2*pi*V(a)) + pwr(V(a), 0.3) - table(V(a), 0, 1, 5, 2)")
+                .unwrap()
+                .compile(&|n| (n == "a").then_some(1), &|_| None)
+                .unwrap();
+        let mut g = [0.0];
+        assert_eq!(
+            viaa.eval(&[0.0, 1.7], 0.0, &mut g).to_bits(),
+            direct.to_bits()
+        );
     }
 }
