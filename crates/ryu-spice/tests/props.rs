@@ -368,3 +368,58 @@ fn random_networks_give_the_same_bits_on_one_thread_and_eight() {
         assert_eq!(bits(&a), bits(&b), "seed {seed}");
     }
 }
+
+/// 50 seeded RC networks of 2 to 15 nodes (R, V, I and C, each
+/// capacitor starting at a random voltage with `uic`) run for twenty
+/// times a bound on their slowest time constant (every resistance
+/// times every capacitance, summed) settle to the operating point of
+/// the network with its capacitors removed: what is left of the start
+/// is below `e^{−20}`, 2e-9 of it. With Gear's formulas, which damp
+/// every mode, the last point is within `1e-6·(1 + max |v|)`. The
+/// trapezoidal rule hardly damps a mode much faster than its step (its
+/// factor per step tends to −1), so what the first steps leave of the
+/// fastest modes rings on, alternating about the answer, as in SPICE3,
+/// within what the truncation error's bound lets a charge keep
+/// (`trtol·reltol`, 7e-3, of it): the last point is within `7e-3·(1 +
+/// max |v|)` (the worst of the 50, seed 10, is 2.1e-3; seed 1
+/// rings by 3.4e-4 V about −0.12 V with almost no decay).
+#[test]
+fn random_rc_networks_settle_to_their_operating_points() {
+    let kinds = Kinds {
+        controlled: false,
+        caps: true,
+    };
+    for seed in 0..50 {
+        let mut g = Lcg::new(1000 + seed);
+        let net = Network::random(&mut g, kinds, 15);
+        let (rs, cs) = net.els.iter().fold((0.0, 0.0), |(r, c), el| match *el {
+            El::R(_, _, v) => (r + v, c),
+            El::C(_, _, v, _) => (r, c + v),
+            _ => (r, c),
+        });
+        if cs == 0.0 {
+            continue;
+        }
+        let stop = 20.0 * rs * cs;
+        let op = run(&net.text(".op\n", false));
+        let op = &op[0];
+        let max = op.real.iter().fold(0.0f64, |m, (_, v)| m.max(v[0].abs()));
+        for (method, tol) in [("gear", 1e-6), ("trap", 7e-3)] {
+            let tail = format!(
+                ".options method={method}\n.tran {:e} {stop:e} uic\n",
+                stop / 50.0
+            );
+            let tran = run(&net.text(&tail, true));
+            for node in 1..=net.n {
+                let name = format!("v(n{node})");
+                let v = tran[0].real(&name).unwrap();
+                let settled = *v.last().unwrap();
+                let want = op.real(&name).unwrap()[0];
+                assert!(
+                    (settled - want).abs() <= tol * (1.0 + max),
+                    "seed {seed} {method} {name}: {settled} against {want}"
+                );
+            }
+        }
+    }
+}
