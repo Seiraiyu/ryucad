@@ -316,6 +316,12 @@ fn pair(body: &Body, faces: [FaceId; 2], t: f64, m: &Meter<'_>) -> Result<Pair, 
     if v <= 0.0 || lower >= t {
         return Ok(Pair::Clear);
     }
+    // Measured at or past the threshold but not surely clear of it (the
+    // faces' tolerances wider than their gap hold the lower bound down,
+    // #1494): undecided, never a thin pair named at a distance past `t`.
+    if v >= t {
+        return Ok(Pair::Unchecked(faces));
+    }
     Ok(Pair::Thin(Thin {
         faces,
         distance: d.distance,
