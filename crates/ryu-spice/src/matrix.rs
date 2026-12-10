@@ -609,6 +609,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_holds_its_diagonal_and_ignores_duplicates() {
+        let mut p = Pattern::new(3);
+        assert_eq!(p.len(), 3);
+        p.insert(0, 2);
+        p.insert(0, 2);
+        p.insert(2, 0);
+        assert_eq!(p.len(), 5);
+        assert_eq!(p.size(), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "matrix entry (3, 0)")]
+    fn a_pattern_refuses_an_entry_outside_the_matrix() {
+        Pattern::new(3).insert(3, 0);
+    }
+
+    #[test]
+    fn add_accumulates_and_clear_zeroes() {
+        let mut p = Pattern::new(2);
+        p.insert(0, 1);
+        let mut m = Sparse::<f64>::new(&p);
+        m.add(0, 1, 2.0);
+        m.add(0, 1, 0.5);
+        assert_eq!(m.get(0, 1), 2.5);
+        assert_eq!(m.get(1, 0), 0.0);
+        m.clear();
+        assert_eq!(m.get(0, 1), 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "matrix entry (1, 0) is outside the pattern")]
+    fn add_outside_the_pattern_panics() {
+        let mut m = Sparse::<f64>::new(&Pattern::new(2));
+        m.add(1, 0, 1.0);
+    }
+
+    #[test]
     fn a_zero_diagonal_is_pivoted_off_the_diagonal() {
         let mut m = matrix(&[&[0.0, 2.0], &[4.0, 0.0]]);
         let mut b = [6.0, 8.0];
@@ -658,43 +695,6 @@ mod tests {
         assert_eq!(m.order()[0], (0, 1));
         let x0 = 1.0 / (1.0 - 1e-4);
         close(&b, &[x0, 1.0 - 1e-4 * x0]);
-    }
-
-    #[test]
-    fn a_pattern_holds_its_diagonal_and_ignores_duplicates() {
-        let mut p = Pattern::new(3);
-        assert_eq!(p.len(), 3);
-        p.insert(0, 2);
-        p.insert(0, 2);
-        p.insert(2, 0);
-        assert_eq!(p.len(), 5);
-        assert_eq!(p.size(), 3);
-    }
-
-    #[test]
-    #[should_panic(expected = "matrix entry (3, 0)")]
-    fn a_pattern_refuses_an_entry_outside_the_matrix() {
-        Pattern::new(3).insert(3, 0);
-    }
-
-    #[test]
-    fn add_accumulates_and_clear_zeroes() {
-        let mut p = Pattern::new(2);
-        p.insert(0, 1);
-        let mut m = Sparse::<f64>::new(&p);
-        m.add(0, 1, 2.0);
-        m.add(0, 1, 0.5);
-        assert_eq!(m.get(0, 1), 2.5);
-        assert_eq!(m.get(1, 0), 0.0);
-        m.clear();
-        assert_eq!(m.get(0, 1), 0.0);
-    }
-
-    #[test]
-    #[should_panic(expected = "matrix entry (1, 0) is outside the pattern")]
-    fn add_outside_the_pattern_panics() {
-        let mut m = Sparse::<f64>::new(&Pattern::new(2));
-        m.add(1, 0, 1.0);
     }
 
     #[test]
@@ -779,5 +779,45 @@ mod tests {
     fn an_empty_matrix_solves() {
         let mut m = Sparse::<f64>::new(&Pattern::new(0));
         assert_eq!(m.solve(&mut []), Ok(()));
+    }
+
+    /// A tridiagonal n × n: 2 on the diagonal, -1 beside it, so its
+    /// solution for `b = A·1` is all ones.
+    fn ladder(n: usize) -> (Sparse<f64>, Vec<f64>) {
+        let mut p = Pattern::new(n);
+        for i in 1..n {
+            p.insert(i, i - 1);
+            p.insert(i - 1, i);
+        }
+        let mut m = Sparse::new(&p);
+        let mut b = vec![0.0; n];
+        for (i, bi) in b.iter_mut().enumerate() {
+            m.add(i, i, 2.0);
+            *bi += 2.0;
+            if i > 0 {
+                m.add(i, i - 1, -1.0);
+                *bi -= 1.0;
+            }
+            if i + 1 < n {
+                m.add(i, i + 1, -1.0);
+                *bi -= 1.0;
+            }
+        }
+        (m, b)
+    }
+
+    #[test]
+    fn a_ten_thousand_unknown_ladder_solves_without_fill() {
+        let (mut m, b0) = ladder(10_000);
+        let mut b = b0.clone();
+        m.solve(&mut b).unwrap();
+        // Roundoff grows with n on this system; 1e-6 is far above it.
+        assert!(b.iter().all(|x| (x - 1.0).abs() < 1e-6));
+        assert!(m.factors.upper.len() + m.factors.lower.len() <= 2 * 10_000);
+        for _ in 0..3 {
+            let mut b = b0.clone();
+            m.solve(&mut b).unwrap();
+        }
+        assert_eq!(m.orderings(), 1);
     }
 }
